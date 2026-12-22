@@ -27,7 +27,9 @@ read (see CONTRIBUTING.md).
   `cargo test -p gypaete-desktop -- --ignored` runs the window tests, which
   need a graphics adapter and fonts: run them when you touch the desktop crate.
 - `nix flake check path:.` runs formatting, clippy, tests, cargo-deny and the
-  package build. It is what CI runs. Run it before declaring a task finished.
+  package build. It is what CI runs. Run it before declaring a task finished:
+  CI does not run on pushes to `main`, so between two tags it is the only
+  check there is.
 - Build output goes to `$CARGO_TARGET_DIR`, outside the repository. Never
   build into the tree: `path:.` copies the whole directory to the Nix store.
 - With `path:.`, Nix sees untracked files too. `git add` a new file anyway, or
@@ -49,3 +51,7 @@ read (see CONTRIBUTING.md).
 - Code, comments, commit messages and documentation are in English.
 - Commit messages follow Conventional Commits, scoped by crate name without the
   `gypaete-` prefix, for example `feat(term): ...`.
+- CI runs when a tag is pushed, not on every push to `main`. A tag marks a
+  finished roadmap milestone, an intermediate state that matters, or a request
+  from the owner: do not create one for anything else. Naming is in
+  CONTRIBUTING.md.

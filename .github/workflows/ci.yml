@@ -1,15 +1,18 @@
 name: CI
 
+# Not on every push to main: when a tag is pushed, on pull requests, and when
+# started by hand. CONTRIBUTING.md says when a tag is created.
 on:
   push:
-    branches: [main]
+    tags: ["**"]
   pull_request:
+  workflow_dispatch:
   schedule:
     # Mondays at 06:00 UTC: an advisory can be published against a dependency
     # without anything changing in this repository.
     - cron: "0 6 * * 1"
 
-# A newer push to the same branch makes the run in progress pointless.
+# A newer push to the same pull request makes the run in progress pointless.
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -21,6 +24,9 @@ permissions:
 jobs:
   check:
     name: nix flake check
+    # The weekly run only looks for new advisories. The code is checked when
+    # a tag is pushed, not on a schedule.
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:

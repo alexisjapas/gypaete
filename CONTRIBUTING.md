@@ -71,10 +71,11 @@ Run these inside the development shell.
 | `nix flake check path:.` | Formatting, clippy, tests, licenses and the package build |
 | `nix build path:.` / `nix run path:.` | Builds / runs the desktop app as a Nix package |
 
-Run `nix flake check path:.` before opening a pull request. CI runs the same
-command, plus `cargo deny check advisories`, which needs the network and so
-cannot run inside a Nix build. A CI run takes about eleven minutes, because
-nothing is cached between runs yet.
+Run `nix flake check path:.` before you push, and before opening a pull
+request. CI runs the same command, plus `cargo deny check advisories`, which
+needs the network and so cannot run inside a Nix build. A CI run takes about
+eleven minutes, because nothing is cached between runs yet. It does not run
+on every push: see [Tags and CI](#tags-and-ci).
 
 `GYPAETE_LOG=info` (or `debug`, `trace`) makes the application print what GPUI
 and its dependencies log, for example which graphics adapter was selected.
@@ -94,6 +95,33 @@ docs(adr): add 0013 on the wire format
 Common types: `feat`, `fix`, `docs`, `refactor`, `perf`, `test`, `build`, `ci`,
 `chore`. Use the crate name without the `gypaete-` prefix as the scope. Keep
 each commit to one logical change; it makes review and `git bisect` practical.
+
+### Tags and CI
+
+CI does not run on every push to `main`. It runs:
+
+- when a tag is pushed;
+- on pull requests;
+- when started by hand, with `gh workflow run CI` or from the Actions page.
+
+Once a week it also checks the dependencies against the advisory database,
+and nothing else.
+
+Between two tags, then, your own run of `nix flake check path:.` is the only
+thing that says `main` is sound.
+
+A tag is created when a roadmap milestone is finished, at an intermediate
+state that matters enough to be checked and kept as a reference, or when the
+owner asks for one. Tags are annotated and named `vMAJOR.MINOR.PATCH`. While
+the project is pre-alpha, the major number stays 0, the minor number is the
+last finished milestone of the [roadmap](docs/roadmap.md), and the patch
+number counts the tags made since. The tagged commit carries the same version
+in `Cargo.toml`.
+
+```sh
+git tag -a v0.1.0 -m "Milestone 1: daemon and sessions"
+git push origin v0.1.0
+```
 
 ### Architecture decisions
 
