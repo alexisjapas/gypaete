@@ -210,8 +210,10 @@ How it is organized:
   asked for. A snapshot is refilled in place, so drawing frame after frame
   allocates nothing once warmed up. It is also the natural thing to send to a
   client that is not in the same process.
-- Keys and pasted text are turned into bytes by pure functions, given the
-  input modes of the snapshot.
+- Keys, pasted text and mouse events are turned into bytes by pure functions,
+  given the input modes of the snapshot. The same functions decide where the
+  wheel goes: to the program if it asked for the mouse, as cursor keys to a
+  full-screen program that did not, to the terminal's own history otherwise.
 
 The prototype's desktop application uses the crate in-process: its terminal
 view asks for a snapshot when an event says the screen changed, and draws it

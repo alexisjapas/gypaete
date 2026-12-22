@@ -93,21 +93,23 @@ What the prototype does and does not do:
   when the program exits.
 - Covered by automated tests that drive a real window off screen: colors and
   text styles, wide and combining characters, box drawing, typing, control
-  keys, scrollback with Shift+PageUp and Shift+PageDown, paste with
-  Ctrl+Shift+V, and copies requested by the program (OSC 52).
-- Implemented but not covered by a test: scrolling with the mouse wheel.
-- Not there yet: selecting text with the mouse, mouse reporting to programs,
-  showing text while an input method composes it, the kitty keyboard protocol,
-  settings. The font is the first installed one from a built-in list;
-  `GYPAETE_FONT` chooses another.
+  keys, scrollback with the wheel and with Shift+PageUp and Shift+PageDown,
+  paste with Ctrl+Shift+V, copies requested by the program (OSC 52), and the
+  mouse events a program asks for: wheel, clicks and drags. Holding Shift
+  keeps the wheel for the terminal's own scrollback.
+- Not there yet: selecting text with the mouse in the terminal itself,
+  telling a program when the window gains or loses focus, showing text while
+  an input method composes it, the kitty keyboard protocol, settings. The
+  font is the first installed one from a built-in list; `GYPAETE_FONT`
+  chooses another.
 - `--metrics` prints timing and memory statistics at exit, and
   `--bench-typing` types by itself to measure input latency. The results and
   the budgets derived from them are in
   [docs/performance.md](docs/performance.md).
 
-So far the window has been driven by tests and benchmarks, on NixOS under
-Wayland only. It has not been used for real work yet, and the X11 backend is
-compiled in but has not been tried.
+It has been exercised on NixOS under Wayland only: by tests and benchmarks,
+and by one working session of Claude Code so far. The X11 backend is compiled
+in but has not been tried.
 
 ## Repository layout
 

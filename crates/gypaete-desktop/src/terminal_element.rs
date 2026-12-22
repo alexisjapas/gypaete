@@ -61,6 +61,35 @@ pub(crate) struct CellSize {
     pub(crate) height: Pixels,
 }
 
+/// Where the grid was drawn in the last frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct GridLayout {
+    /// Top-left corner of the first cell, in the window.
+    pub(crate) origin: Point<Pixels>,
+    pub(crate) cell: CellSize,
+    pub(crate) size: GridSize,
+}
+
+impl GridLayout {
+    /// The cell, as `(column, row)`, under a position in the window. A
+    /// position outside the grid, in the padding or past the last whole
+    /// cell, counts for the nearest cell: a drag that leaves the grid keeps
+    /// reporting its edge.
+    pub(crate) fn cell_at(&self, position: Point<Pixels>) -> (u16, u16) {
+        let index = |offset: Pixels, cell: Pixels, count: u16| {
+            if cell <= px(0.) {
+                return 0;
+            }
+            let last = f32::from(count.saturating_sub(1));
+            (offset / cell).floor().clamp(0., last) as u16
+        };
+        (
+            index(position.x - self.origin.x, self.cell.width, self.size.cols),
+            index(position.y - self.origin.y, self.cell.height, self.size.rows),
+        )
+    }
+}
+
 impl Element for TerminalElement {
     type RequestLayoutState = ();
     type PrepaintState = Frame;
@@ -210,7 +239,11 @@ impl Element for TerminalElement {
         self.view.update(cx, |view, _| {
             view.snapshot = snapshot;
             view.cursor_bounds = cursor_bounds;
-            view.cell = Some(cell);
+            view.layout = Some(GridLayout {
+                origin: bounds.origin,
+                cell,
+                size: grid,
+            });
         });
         frame
     }
@@ -572,6 +605,25 @@ mod tests {
             ..cell(' ', black)
         };
         assert!(!is_blank(&underlined));
+    }
+
+    #[test]
+    fn positions_map_to_cells_and_stay_on_the_grid() {
+        let layout = GridLayout {
+            origin: point(px(6.), px(6.)),
+            cell: CellSize {
+                width: px(8.),
+                height: px(17.),
+            },
+            size: GridSize::new(80, 24),
+        };
+        assert_eq!(layout.cell_at(point(px(6.), px(6.))), (0, 0));
+        assert_eq!(layout.cell_at(point(px(13.9), px(22.9))), (0, 0));
+        assert_eq!(layout.cell_at(point(px(14.), px(23.))), (1, 1));
+        // In the padding, and far outside.
+        assert_eq!(layout.cell_at(point(px(0.), px(0.))), (0, 0));
+        assert_eq!(layout.cell_at(point(px(-50.), px(9000.))), (0, 23));
+        assert_eq!(layout.cell_at(point(px(9000.), px(6.))), (79, 0));
     }
 
     #[test]

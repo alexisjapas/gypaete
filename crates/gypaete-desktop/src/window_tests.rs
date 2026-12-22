@@ -11,7 +11,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AppContext as _, ClipboardItem, HeadlessAppContext, Keystroke, Pixels, WindowHandle, px, size,
+    AppContext as _, ClipboardItem, HeadlessAppContext, Keystroke, Modifiers, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta,
+    ScrollEvent, WindowHandle, point, px, size,
 };
 use gpui_renderer_wgpu::CosmicTextSystem;
 use gypaete_term::pty::Command;
@@ -123,6 +125,75 @@ impl Harness {
                 })
                 .expect("window is open");
         }
+    }
+
+    /// Hands the window an event as the platform would.
+    fn dispatch(&mut self, event: PlatformInput) {
+        self.cx
+            .update_window(self.window.into(), |_, window, cx| {
+                window.dispatch_event(event, cx);
+            })
+            .expect("window is open");
+    }
+
+    /// Window position of the middle of the cell at `(col, row)`.
+    fn middle_of(&mut self, col: u16, row: u16) -> Point<Pixels> {
+        let layout = self
+            .window
+            .update(&mut self.cx, |view, _, _| view.layout)
+            .expect("window is open")
+            .expect("a frame was drawn");
+        point(
+            layout.origin.x + layout.cell.width * (f32::from(col) + 0.5),
+            layout.origin.y + layout.cell.height * (f32::from(row) + 0.5),
+        )
+    }
+
+    /// Turns the wheel by `lines` over a cell; positive scrolls up.
+    fn turn_wheel(&mut self, col: u16, row: u16, lines: f32) {
+        let position = self.middle_of(col, row);
+        self.dispatch(PlatformInput::Scroll(ScrollEvent {
+            position,
+            delta: ScrollDelta::Lines(point(0., lines)),
+            ..ScrollEvent::default()
+        }));
+    }
+
+    fn press_button(&mut self, col: u16, row: u16) {
+        let position = self.middle_of(col, row);
+        self.dispatch(PlatformInput::MouseDown(MouseDownEvent {
+            button: MouseButton::Left,
+            position,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+            first_mouse: false,
+        }));
+    }
+
+    fn release_button(&mut self, col: u16, row: u16) {
+        let position = self.middle_of(col, row);
+        self.dispatch(PlatformInput::MouseUp(MouseUpEvent {
+            button: MouseButton::Left,
+            position,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+        }));
+    }
+
+    /// Moves the pointer to a cell, with the left button held or not.
+    fn move_pointer(&mut self, col: u16, row: u16, held: bool) {
+        let position = self.middle_of(col, row);
+        self.dispatch(PlatformInput::MouseMove(MouseMoveEvent {
+            position,
+            pressed_button: held.then_some(MouseButton::Left),
+            modifiers: Modifiers::default(),
+        }));
+    }
+
+    /// Presses and releases the left button on a cell.
+    fn click(&mut self, col: u16, row: u16) {
+        self.press_button(col, row);
+        self.release_button(col, row);
     }
 
     /// Renders the current frame to an image.
@@ -388,4 +459,90 @@ fn a_program_can_copy_to_the_clipboard() {
         );
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn the_wheel_scrolls_the_history_when_no_program_asks_for_it() {
+    let mut harness = Harness::start(concat!(
+        r"i=1; while [ $i -le 60 ]; do printf 'line %s\r\n' $i; i=$((i + 1)); done; ",
+        r"read -r _",
+    ));
+    harness.wait_until("the last line is printed", |snapshot| {
+        snapshot.text().contains("line 60")
+    });
+
+    harness.turn_wheel(0, 0, 3.);
+    harness.wait_until("the view went three lines back", |snapshot| {
+        snapshot.display_offset == 3
+    });
+
+    harness.turn_wheel(0, 0, -3.);
+    harness.wait_until("the view is back on the last lines", |snapshot| {
+        snapshot.display_offset == 0
+    });
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn the_mouse_is_reported_to_a_program_that_asks_for_it() {
+    // The program asks for mouse events in the SGR encoding, on the alternate
+    // screen like a full-screen agent interface. It reads nothing: what the
+    // terminal sends it is echoed on the screen by the pseudo-terminal, with
+    // the escape character shown as `^[`.
+    let mut harness =
+        Harness::start(r"printf '\033[?1049h\033[?1000h\033[?1006hready\r\n'; read -r _");
+    harness.wait_for_cursor(0, 1);
+
+    // One notch up over the third column of the second row.
+    harness.turn_wheel(2, 1, 1.);
+    harness.wait_until(
+        "the wheel is reported, and not as cursor keys",
+        |snapshot| snapshot.row_text(1) == "^[[<64;3;2M",
+    );
+
+    // A click on the fifth column of the first row: a press, then a release.
+    harness.click(4, 0);
+    harness.wait_until("the click is reported", |snapshot| {
+        snapshot.row_text(1) == "^[[<64;3;2M^[[<0;5;1M^[[<0;5;1m"
+    });
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_drag_is_reported_cell_by_cell() {
+    // Mode 1002: presses, releases, and movement while a button is held.
+    let mut harness = Harness::start(r"printf '\033[?1002h\033[?1006hready\r\n'; read -r _");
+    harness.wait_for_cursor(0, 1);
+
+    // Moving without a button is not something this mode reports.
+    harness.move_pointer(1, 0, false);
+    harness.press_button(4, 0);
+    // Twice on the same cell: reported once.
+    harness.move_pointer(6, 0, true);
+    harness.move_pointer(6, 0, true);
+    harness.release_button(6, 0);
+
+    harness.wait_until("press, one movement, release", |snapshot| {
+        snapshot.row_text(1) == "^[[<0;5;1M^[[<32;7;1M^[[<0;7;1m"
+    });
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn the_wheel_sends_cursor_keys_to_a_full_screen_program_without_mouse() {
+    let mut harness = Harness::start(r"printf '\033[?1049hready\r\n'; read -r _");
+    harness.wait_for_cursor(0, 1);
+
+    harness.turn_wheel(0, 0, 2.);
+    harness.wait_until("two up arrows reach the program", |snapshot| {
+        snapshot.row_text(1) == "^[[A^[[A"
+    });
+
+    // A click is not something this program asked to hear about.
+    harness.click(4, 0);
+    harness.press("x");
+    harness.wait_until("only the key arrives", |snapshot| {
+        snapshot.row_text(1) == "^[[A^[[Ax"
+    });
 }

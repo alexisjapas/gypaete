@@ -148,6 +148,15 @@ impl Terminal {
         let _ = self.input.send(bytes);
     }
 
+    /// Sends the program a report it asked for, such as a mouse event. Unlike
+    /// typing, it leaves the view where it is.
+    pub fn send_report(&self, bytes: Vec<u8>) {
+        if !bytes.is_empty() {
+            // As in `send_input`: a failed send means the program is gone.
+            let _ = self.input.send(bytes);
+        }
+    }
+
     /// Resizes the grid and tells the program. Does nothing if unchanged.
     pub fn resize(&self, size: GridSize, cell_pixels: (u16, u16)) {
         let size = size.at_least_min();

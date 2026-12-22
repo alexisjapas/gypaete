@@ -1,6 +1,6 @@
 //! Encoding of user input into the bytes a terminal program expects.
 //!
-//! This is the classic xterm encoding. The kitty keyboard protocol, which
+//! Keys, pasted text and mouse events. This is the classic xterm encoding. The kitty keyboard protocol, which
 //! lets programs tell `Enter` from `Shift+Enter` without ambiguity, is not
 //! implemented yet: the emulator does not advertise it, so programs fall back
 //! to this encoding.
@@ -109,16 +109,156 @@ pub fn encode_paste(text: &str, modes: Modes) -> Vec<u8> {
     }
 }
 
-/// Encodes wheel movement on the alternate screen as cursor keys, for
-/// full-screen programs that scroll with arrows. `lines` is positive to
-/// scroll up. Returns `None` when the mode does not apply.
-pub fn encode_alternate_scroll(lines: i32, modes: Modes) -> Option<Vec<u8>> {
-    if lines == 0 || !modes.contains(Modes::ALT_SCREEN | Modes::ALTERNATE_SCROLL) {
+/// A mouse button. Terminals report the wheel as buttons too: one press per
+/// notch, never a release.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MouseButton {
+    Left,
+    Middle,
+    Right,
+    WheelUp,
+    WheelDown,
+}
+
+impl MouseButton {
+    fn code(self) -> u8 {
+        match self {
+            MouseButton::Left => 0,
+            MouseButton::Middle => 1,
+            MouseButton::Right => 2,
+            MouseButton::WheelUp => 64,
+            MouseButton::WheelDown => 65,
+        }
+    }
+
+    fn is_wheel(self) -> bool {
+        matches!(self, MouseButton::WheelUp | MouseButton::WheelDown)
+    }
+}
+
+/// What the mouse did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MouseAction {
+    Press(MouseButton),
+    Release(MouseButton),
+    /// The pointer entered another cell, with this button held if any.
+    Move(Option<MouseButton>),
+}
+
+/// "No button": a movement with nothing held, and every release in the
+/// original encoding, which cannot say which button was released.
+const NO_BUTTON: u8 = 3;
+/// Added to the button of a movement.
+const MOTION: u8 = 32;
+
+/// Encodes a mouse event on the cell at `col`, `row` (counted from zero) for
+/// a program that asked for mouse events.
+///
+/// Returns `None` when the program did not ask for this kind of event, when
+/// the position does not fit in the encoding it chose, and when Shift is
+/// held: by convention Shift keeps the mouse for the terminal itself, so that
+/// its own history stays reachable while a program owns the mouse.
+pub fn encode_mouse(
+    action: MouseAction,
+    col: u16,
+    row: u16,
+    modifiers: Modifiers,
+    modes: Modes,
+) -> Option<Vec<u8>> {
+    if modifiers.shift {
         return None;
     }
+    let (button, released) = match action {
+        MouseAction::Press(button) if modes.intersects(Modes::MOUSE) => (button.code(), false),
+        MouseAction::Release(button) if modes.intersects(Modes::MOUSE) && !button.is_wheel() => {
+            (button.code(), true)
+        }
+        MouseAction::Move(Some(button))
+            if modes.intersects(Modes::MOUSE_DRAG | Modes::MOUSE_MOTION) && !button.is_wheel() =>
+        {
+            (button.code() + MOTION, false)
+        }
+        MouseAction::Move(None) if modes.contains(Modes::MOUSE_MOTION) => {
+            (NO_BUTTON + MOTION, false)
+        }
+        _ => return None,
+    };
+    let held = 8 * u8::from(modifiers.alt) + 16 * u8::from(modifiers.control);
+    // Positions are sent counted from one.
+    let (x, y) = (u32::from(col) + 1, u32::from(row) + 1);
+
+    if modes.contains(Modes::MOUSE_SGR) {
+        let end = if released { 'm' } else { 'M' };
+        return Some(format!("\x1b[<{};{x};{y}{end}", button + held).into_bytes());
+    }
+
+    // The original encoding: three values, each offset by 32 to be printable.
+    let button = if released { NO_BUTTON } else { button };
+    let utf8 = modes.contains(Modes::MOUSE_UTF8);
+    let mut out = b"\x1b[M".to_vec();
+    for value in [u32::from(button + held), x, y] {
+        push_legacy_value(&mut out, value + 32, utf8)?;
+    }
+    Some(out)
+}
+
+/// Appends one value of an original-encoding mouse report: a single byte,
+/// which limits positions to 223, or in the UTF-8 variant a character of at
+/// most two bytes, which limits them to 2015.
+fn push_legacy_value(out: &mut Vec<u8>, value: u32, utf8: bool) -> Option<()> {
+    if utf8 {
+        let character = char::from_u32(value).filter(|_| value <= 0x7ff)?;
+        out.extend_from_slice(character.encode_utf8(&mut [0; 4]).as_bytes());
+    } else {
+        out.push(u8::try_from(value).ok()?);
+    }
+    Some(())
+}
+
+/// What a movement of the wheel must do.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Wheel {
+    /// Send these bytes to the program.
+    Input(Vec<u8>),
+    /// Scroll the terminal's own history by this many lines; positive goes
+    /// back in time.
+    History(i32),
+    /// Nothing: the alternate screen has no history to scroll.
+    Ignored,
+}
+
+/// Decides what `lines` of wheel movement over the cell at `col`, `row` do.
+/// `lines` is positive to scroll up.
+///
+/// A program that asked for mouse events gets them. Failing that, a
+/// full-screen program gets cursor keys (xterm's "alternate scroll").
+/// Otherwise the wheel scrolls the terminal's own history.
+pub fn wheel(lines: i32, col: u16, row: u16, modifiers: Modifiers, modes: Modes) -> Wheel {
+    if lines == 0 {
+        return Wheel::Ignored;
+    }
+    let count = lines.unsigned_abs() as usize;
+    let button = if lines > 0 {
+        MouseButton::WheelUp
+    } else {
+        MouseButton::WheelDown
+    };
+    if let Some(report) = encode_mouse(MouseAction::Press(button), col, row, modifiers, modes) {
+        return Wheel::Input(report.repeat(count));
+    }
+    if !modes.contains(Modes::ALT_SCREEN) {
+        return Wheel::History(lines);
+    }
+    // A program that owns the mouse scrolls by itself: sending it keys as
+    // well would move something else, such as its input history.
+    if modes.intersects(Modes::MOUSE) || !modes.contains(Modes::ALTERNATE_SCROLL) {
+        return Wheel::Ignored;
+    }
     let key = if lines > 0 { Key::Up } else { Key::Down };
-    let one = encode_key(key, Modifiers::NONE, modes)?;
-    Some(one.repeat(lines.unsigned_abs() as usize))
+    match encode_key(key, Modifiers::NONE, modes) {
+        Some(one) => Wheel::Input(one.repeat(count)),
+        None => Wheel::Ignored,
+    }
 }
 
 fn with_alt(modifiers: Modifiers, bytes: &[u8]) -> Vec<u8> {
@@ -328,15 +468,142 @@ mod tests {
         );
     }
 
+    const NO_MODIFIERS: Modifiers = Modifiers::NONE;
+    const SGR: Modes = Modes::MOUSE_CLICK.union(Modes::MOUSE_SGR);
+
+    fn mouse(action: MouseAction, col: u16, row: u16, modes: Modes) -> Option<Vec<u8>> {
+        encode_mouse(action, col, row, NO_MODIFIERS, modes)
+    }
+
     #[test]
-    fn wheel_becomes_cursor_keys_on_the_alternate_screen() {
-        let modes = Modes::ALT_SCREEN | Modes::ALTERNATE_SCROLL;
+    fn mouse_events_in_the_sgr_encoding() {
+        let press = MouseAction::Press(MouseButton::Left);
+        assert_eq!(mouse(press, 0, 0, SGR), Some(b"\x1b[<0;1;1M".to_vec()));
+        // A release names its button and ends with a lowercase `m`.
+        let release = MouseAction::Release(MouseButton::Right);
+        assert_eq!(mouse(release, 9, 4, SGR), Some(b"\x1b[<2;10;5m".to_vec()));
+        // The wheel is a button, pressed once per notch.
+        let up = MouseAction::Press(MouseButton::WheelUp);
+        assert_eq!(mouse(up, 299, 99, SGR), Some(b"\x1b[<64;300;100M".to_vec()));
+        let down = MouseAction::Press(MouseButton::WheelDown);
+        assert_eq!(mouse(down, 0, 0, SGR), Some(b"\x1b[<65;1;1M".to_vec()));
         assert_eq!(
-            encode_alternate_scroll(2, modes),
-            Some(b"\x1b[A\x1b[A".to_vec())
+            mouse(MouseAction::Release(MouseButton::WheelUp), 0, 0, SGR),
+            None
         );
-        assert_eq!(encode_alternate_scroll(-1, modes), Some(b"\x1b[B".to_vec()));
-        assert_eq!(encode_alternate_scroll(0, modes), None);
-        assert_eq!(encode_alternate_scroll(3, Modes::ALT_SCREEN), None);
+
+        let control_alt = Modifiers {
+            control: true,
+            alt: true,
+            ..Modifiers::NONE
+        };
+        assert_eq!(
+            encode_mouse(press, 0, 0, control_alt, SGR),
+            Some(b"\x1b[<24;1;1M".to_vec())
+        );
+    }
+
+    #[test]
+    fn mouse_events_in_the_original_encoding() {
+        let modes = Modes::MOUSE_CLICK;
+        let press = MouseAction::Press(MouseButton::Left);
+        assert_eq!(mouse(press, 0, 0, modes), Some(b"\x1b[M !!".to_vec()));
+        // A release does not say which button.
+        let release = MouseAction::Release(MouseButton::Middle);
+        assert_eq!(mouse(release, 1, 2, modes), Some(b"\x1b[M#\"#".to_vec()));
+        // One byte per value: the last position that fits is the 223rd.
+        assert_eq!(mouse(press, 222, 0, modes), Some(b"\x1b[M \xff!".to_vec()));
+        assert_eq!(mouse(press, 223, 0, modes), None);
+
+        // The UTF-8 variant goes further, with two-byte characters.
+        let utf8 = Modes::MOUSE_CLICK | Modes::MOUSE_UTF8;
+        assert_eq!(
+            mouse(press, 223, 0, utf8),
+            Some("\x1b[M \u{100}!".as_bytes().to_vec())
+        );
+        assert_eq!(
+            mouse(press, 2014, 0, utf8).map(|bytes| bytes.len()),
+            Some(7)
+        );
+        assert_eq!(mouse(press, 2015, 0, utf8), None);
+    }
+
+    #[test]
+    fn programs_only_get_the_mouse_events_they_asked_for() {
+        let press = MouseAction::Press(MouseButton::Left);
+        let drag = MouseAction::Move(Some(MouseButton::Left));
+        let hover = MouseAction::Move(None);
+        let sgr = Modes::MOUSE_SGR;
+
+        assert_eq!(mouse(press, 0, 0, sgr), None);
+
+        let click = Modes::MOUSE_CLICK | sgr;
+        assert!(mouse(press, 0, 0, click).is_some());
+        assert_eq!(mouse(drag, 0, 0, click), None);
+        assert_eq!(mouse(hover, 0, 0, click), None);
+
+        let dragging = Modes::MOUSE_DRAG | sgr;
+        assert!(mouse(press, 0, 0, dragging).is_some());
+        assert_eq!(mouse(drag, 2, 1, dragging), Some(b"\x1b[<32;3;2M".to_vec()));
+        assert_eq!(mouse(hover, 0, 0, dragging), None);
+
+        let motion = Modes::MOUSE_MOTION | sgr;
+        assert_eq!(mouse(hover, 2, 1, motion), Some(b"\x1b[<35;3;2M".to_vec()));
+
+        // Shift keeps the mouse for the terminal.
+        let shift = Modifiers {
+            shift: true,
+            ..Modifiers::NONE
+        };
+        assert_eq!(encode_mouse(press, 0, 0, shift, motion), None);
+    }
+
+    #[test]
+    fn the_wheel_goes_to_whoever_handles_it() {
+        let shift = Modifiers {
+            shift: true,
+            ..Modifiers::NONE
+        };
+        let full_screen = Modes::ALT_SCREEN | Modes::ALTERNATE_SCROLL;
+
+        // No program involved: the terminal's own history.
+        assert_eq!(
+            wheel(3, 0, 0, NO_MODIFIERS, Modes::empty()),
+            Wheel::History(3)
+        );
+        assert_eq!(
+            wheel(-1, 0, 0, NO_MODIFIERS, Modes::ALTERNATE_SCROLL),
+            Wheel::History(-1)
+        );
+        assert_eq!(wheel(0, 0, 0, NO_MODIFIERS, Modes::empty()), Wheel::Ignored);
+
+        // A program that asked for the mouse gets one report per line.
+        assert_eq!(
+            wheel(2, 4, 1, NO_MODIFIERS, SGR | full_screen),
+            Wheel::Input(b"\x1b[<64;5;2M\x1b[<64;5;2M".to_vec())
+        );
+        assert_eq!(
+            wheel(-1, 4, 1, NO_MODIFIERS, SGR),
+            Wheel::Input(b"\x1b[<65;5;2M".to_vec())
+        );
+
+        // A full-screen program that did not gets cursor keys.
+        assert_eq!(
+            wheel(2, 0, 0, NO_MODIFIERS, full_screen),
+            Wheel::Input(b"\x1b[A\x1b[A".to_vec())
+        );
+        assert_eq!(
+            wheel(-1, 0, 0, NO_MODIFIERS, full_screen | Modes::APP_CURSOR),
+            Wheel::Input(b"\x1bOB".to_vec())
+        );
+        assert_eq!(
+            wheel(1, 0, 0, NO_MODIFIERS, Modes::ALT_SCREEN),
+            Wheel::Ignored
+        );
+
+        // Shift takes the wheel back from the program: to the history if
+        // there is one, and never as keys to a program that owns the mouse.
+        assert_eq!(wheel(2, 0, 0, shift, SGR), Wheel::History(2));
+        assert_eq!(wheel(2, 0, 0, shift, SGR | full_screen), Wheel::Ignored);
     }
 }

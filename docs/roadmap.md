@@ -41,11 +41,11 @@ What came out of it:
   under Wayland with a Vulkan adapter. The flake provides what GPUI needs, as
   a development shell and as a package.
 - The measurements and the budgets are in [performance.md](performance.md).
-- Claude Code was started once in the prototype, off screen, and its first
-  screen (the prompt asking whether to trust the folder) was drawn correctly.
-  That was a manual check, not an automated test, and nobody has used the
-  prototype for a real working session yet: it is the first thing to do before
-  starting milestone 1.
+- A first working session of Claude Code ran in the prototype the same day.
+  It showed one defect: the wheel moved through the input history instead of
+  scrolling, because the terminal did not report mouse events to programs
+  that ask for them. Mouse reporting was added, with tests that reproduce the
+  case. Nothing else was reported in that session.
 - An unplanned finding: this repository uses git's SHA-256 object format, and
   released versions of Nix cannot read such a repository. The repository keeps
   that format ([ADR-0013](adr/0013-sha-256-repository-format.md)); the

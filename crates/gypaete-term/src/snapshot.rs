@@ -87,7 +87,7 @@ pub struct Cursor {
 bitflags! {
     /// Terminal modes that change how input must be encoded or routed.
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-    pub struct Modes: u8 {
+    pub struct Modes: u16 {
         /// Cursor keys send application sequences (`ESC O A`).
         const APP_CURSOR = 1;
         /// Pasted text must be wrapped in bracketed-paste markers.
@@ -96,8 +96,19 @@ bitflags! {
         const ALT_SCREEN = 1 << 2;
         /// On the alternate screen, the wheel sends cursor keys.
         const ALTERNATE_SCROLL = 1 << 3;
-        /// The program asked for mouse events.
-        const MOUSE = 1 << 4;
+        /// The program asked for mouse presses and releases.
+        const MOUSE_CLICK = 1 << 4;
+        /// The program also asked for movement while a button is held.
+        const MOUSE_DRAG = 1 << 5;
+        /// The program also asked for every movement.
+        const MOUSE_MOTION = 1 << 6;
+        /// Mouse events use the SGR encoding, which has no limit on the
+        /// coordinates and tells which button was released.
+        const MOUSE_SGR = 1 << 7;
+        /// Without SGR, large coordinates are sent as UTF-8 characters.
+        const MOUSE_UTF8 = 1 << 8;
+        /// The program asked for mouse events of some kind.
+        const MOUSE = Self::MOUSE_CLICK.bits() | Self::MOUSE_DRAG.bits() | Self::MOUSE_MOTION.bits();
     }
 }
 

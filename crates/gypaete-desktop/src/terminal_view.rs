@@ -7,10 +7,10 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     App, Bounds, ClipboardItem, Context, EntityInputHandler, FocusHandle, Focusable, Font,
-    KeyDownEvent, Keystroke, MouseButton, MouseDownEvent, Pixels, Point, ScrollEvent, SharedString,
-    Task, UTF16Selection, Window, div, font, prelude::*, px,
+    KeyDownEvent, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
+    Point, ScrollEvent, SharedString, Task, UTF16Selection, Window, div, font, prelude::*, px,
 };
-use gypaete_term::input::{self, Key, Modifiers};
+use gypaete_term::input::{self, Key, Modifiers, MouseAction, Wheel};
 use gypaete_term::pty::Command;
 use gypaete_term::{
     GridSize, Modes, Palette, Snapshot, Terminal, TerminalConfig, TerminalError, TerminalEvent,
@@ -18,7 +18,7 @@ use gypaete_term::{
 
 use crate::cli::Options;
 use crate::metrics::Metrics;
-use crate::terminal_element::{CellSize, TerminalElement};
+use crate::terminal_element::{GridLayout, TerminalElement};
 
 pub(crate) const WINDOW_TITLE: &str = "Gypaete";
 
@@ -76,8 +76,11 @@ pub(crate) struct TerminalView {
     pub(crate) font_size: Pixels,
     /// Where the cursor was last drawn, for input-method popups.
     pub(crate) cursor_bounds: Option<Bounds<Pixels>>,
-    /// Cell size of the last frame; `None` before the first one.
-    pub(crate) cell: Option<CellSize>,
+    /// Where the grid was drawn in the last frame; `None` before the first.
+    pub(crate) layout: Option<GridLayout>,
+    /// The cell the pointer was last seen on: programs are told about
+    /// movement from cell to cell, not from pixel to pixel.
+    pointer_cell: Option<(u16, u16)>,
     pub(crate) metrics: Metrics,
     print_metrics: bool,
     /// Wheel movement not yet turned into whole lines.
@@ -108,7 +111,8 @@ impl TerminalView {
             font: pick_font(cx),
             font_size: FONT_SIZE,
             cursor_bounds: None,
-            cell: None,
+            layout: None,
+            pointer_cell: None,
             metrics: Metrics::new(Instant::now()),
             print_metrics: options.metrics,
             scroll_remainder: px(0.),
@@ -313,11 +317,7 @@ impl TerminalView {
             }
         }
 
-        let modifiers = Modifiers {
-            shift: held.shift,
-            alt: held.alt,
-            control: held.control,
-        };
+        let modifiers = translate_modifiers(held);
         let Some(key) = translate_key(keystroke, event.prefer_character_input) else {
             // Plain text: left to the input handler below, which also
             // receives what dead keys and input methods compose.
@@ -332,47 +332,113 @@ impl TerminalView {
 
     fn on_scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
         // No frame yet means nothing to scroll.
-        let (Some(line_height), Some(modes)) = (
-            self.cell.map(|cell| cell.height),
-            self.terminal().map(Terminal::modes),
-        ) else {
+        let (Some(layout), Some(modes)) = (self.layout, self.terminal().map(Terminal::modes))
+        else {
             return;
         };
+        let line_height = layout.cell.height;
         self.scroll_remainder += event.delta.pixel_delta(line_height).y;
         let lines = (self.scroll_remainder / line_height).trunc();
         if lines == 0. {
             return;
         }
         self.scroll_remainder -= line_height * lines;
-        let lines = lines as i32;
 
-        if let Some(bytes) = input::encode_alternate_scroll(lines, modes) {
-            // Full-screen programs scroll themselves: hand them cursor keys.
-            self.send_input(bytes);
-        } else if !modes.intersects(Modes::ALT_SCREEN | Modes::MOUSE)
-            && let Some(terminal) = self.terminal()
-        {
-            terminal.scroll(lines);
-            cx.notify();
+        let (col, row) = layout.cell_at(event.position);
+        let modifiers = translate_modifiers(event.modifiers);
+        match input::wheel(lines as i32, col, row, modifiers, modes) {
+            Wheel::Input(bytes) => self.send_report(bytes),
+            Wheel::History(lines) => {
+                if let Some(terminal) = self.terminal() {
+                    terminal.scroll(lines);
+                    cx.notify();
+                }
+            }
+            Wheel::Ignored => {}
         }
     }
 
-    fn on_mouse_down(&mut self, _: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    /// Sends the program something it asked to be told about. Not counted
+    /// as input for the latency statistics: nothing says the program will
+    /// react to it.
+    fn send_report(&mut self, bytes: Vec<u8>) {
+        if let Some(terminal) = self.terminal() {
+            terminal.send_report(bytes);
+        }
+    }
+
+    /// Tells the program about a mouse event, if it asked for such events.
+    fn report_mouse(
+        &mut self,
+        action: MouseAction,
+        position: Point<Pixels>,
+        held: gpui::Modifiers,
+    ) {
+        let (Some(layout), Some(modes)) = (self.layout, self.terminal().map(Terminal::modes))
+        else {
+            return;
+        };
+        let (col, row) = layout.cell_at(position);
+        if let Some(bytes) = input::encode_mouse(action, col, row, translate_modifiers(held), modes)
+        {
+            self.send_report(bytes);
+        }
+    }
+
+    fn on_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         window.focus(&self.focus_handle, cx);
+        if let Some(button) = translate_button(event.button) {
+            self.report_mouse(MouseAction::Press(button), event.position, event.modifiers);
+        }
+    }
+
+    fn on_mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
+        if let Some(button) = translate_button(event.button) {
+            self.report_mouse(
+                MouseAction::Release(button),
+                event.position,
+                event.modifiers,
+            );
+        }
+    }
+
+    fn on_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, _: &mut Context<Self>) {
+        let Some(layout) = self.layout else {
+            return;
+        };
+        let cell = layout.cell_at(event.position);
+        if self.pointer_cell.replace(cell) == Some(cell) {
+            return;
+        }
+        let button = event.pressed_button.and_then(translate_button);
+        self.report_mouse(MouseAction::Move(button), event.position, event.modifiers);
     }
 }
 
 impl Render for TerminalView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
+        let mut root = div()
             .size_full()
             .p(PADDING)
             .bg(crate::terminal_element::to_hsla(self.snapshot.background))
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::on_key_down))
             .on_scroll(cx.listener(Self::on_scroll))
-            .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
-            .child(TerminalElement::new(cx.entity()))
+            .on_any_mouse_down(cx.listener(Self::on_mouse_down))
+            .on_mouse_move(cx.listener(Self::on_mouse_move));
+        for button in [MouseButton::Left, MouseButton::Middle, MouseButton::Right] {
+            root = root
+                .on_mouse_up(button, cx.listener(Self::on_mouse_up))
+                // A button pressed on the terminal and released elsewhere is
+                // released all the same: the program must hear about it.
+                .on_mouse_up_out(button, cx.listener(Self::on_mouse_up));
+        }
+        root.child(TerminalElement::new(cx.entity()))
     }
 }
 
@@ -460,6 +526,25 @@ impl EntityInputHandler for TerminalView {
         _: &mut Context<Self>,
     ) -> Option<usize> {
         None
+    }
+}
+
+fn translate_modifiers(held: gpui::Modifiers) -> Modifiers {
+    Modifiers {
+        shift: held.shift,
+        alt: held.alt,
+        control: held.control,
+    }
+}
+
+/// Maps a button to one a terminal can report; the navigation buttons of a
+/// mouse have no terminal equivalent.
+fn translate_button(button: MouseButton) -> Option<input::MouseButton> {
+    match button {
+        MouseButton::Left => Some(input::MouseButton::Left),
+        MouseButton::Middle => Some(input::MouseButton::Middle),
+        MouseButton::Right => Some(input::MouseButton::Right),
+        MouseButton::Navigate(_) => None,
     }
 }
 

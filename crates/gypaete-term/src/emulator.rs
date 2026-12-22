@@ -386,7 +386,14 @@ fn convert_modes(mode: TermMode) -> Modes {
         Modes::ALTERNATE_SCROLL,
         mode.contains(TermMode::ALTERNATE_SCROLL),
     );
-    modes.set(Modes::MOUSE, mode.intersects(TermMode::MOUSE_MODE));
+    modes.set(
+        Modes::MOUSE_CLICK,
+        mode.contains(TermMode::MOUSE_REPORT_CLICK),
+    );
+    modes.set(Modes::MOUSE_DRAG, mode.contains(TermMode::MOUSE_DRAG));
+    modes.set(Modes::MOUSE_MOTION, mode.contains(TermMode::MOUSE_MOTION));
+    modes.set(Modes::MOUSE_SGR, mode.contains(TermMode::SGR_MOUSE));
+    modes.set(Modes::MOUSE_UTF8, mode.contains(TermMode::UTF8_MOUSE));
     modes
 }
 
@@ -518,6 +525,17 @@ mod tests {
 
         emulator.advance(b"\x1b[?1049l");
         assert!(!emulator.modes().contains(Modes::ALT_SCREEN));
+
+        // Mouse: presses with the SGR encoding, then movement while dragging.
+        assert!(!emulator.modes().intersects(Modes::MOUSE));
+        emulator.advance(b"\x1b[?1000h\x1b[?1006h");
+        let modes = emulator.modes();
+        assert!(modes.contains(Modes::MOUSE_CLICK | Modes::MOUSE_SGR));
+        assert!(!modes.intersects(Modes::MOUSE_DRAG | Modes::MOUSE_MOTION));
+        emulator.advance(b"\x1b[?1002h");
+        assert!(emulator.modes().contains(Modes::MOUSE_DRAG));
+        emulator.advance(b"\x1b[?1000l\x1b[?1002l");
+        assert!(!emulator.modes().intersects(Modes::MOUSE));
     }
 
     #[test]
