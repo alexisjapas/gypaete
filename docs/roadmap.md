@@ -4,8 +4,8 @@ Milestones are ordered so that each one ends with something usable every day,
 and so that the riskiest technical assumptions are tested first. A milestone is
 finished when its exit criterion is met, not when its list is ticked.
 
-**Current status: milestone 0, exit criterion met; CI written but not run yet.**
-Nothing beyond milestone 0 is implemented.
+**Current status: milestone 0 done.** Nothing beyond milestone 0 is
+implemented.
 
 | # | Milestone | Exit criterion |
 |---|---|---|
@@ -20,8 +20,8 @@ Nothing beyond milestone 0 is implemented.
 
 ## 0. Foundations
 
-**Status: exit criterion met on 2026-12-22. One item is open: the CI workflow
-is written but has never run, because nothing has been pushed yet.**
+**Status: done. The exit criterion was met on 2026-12-22, and the first CI run
+passed the same day.**
 
 The goal is to remove the largest technical risk before building on it: does a
 GPUI application with an embedded terminal behave well on NixOS?
@@ -157,3 +157,10 @@ Also expected, but not placed on the roadmap yet:
 - Gemini CLI and OpenCode adapters. They come after Codex; where exactly
   depends on how cheap the second adapter turns out to be in milestone 2.
 - An iOS client, reusing the shared client core built for Android.
+- A simple project tracker, requested by the owner on 2026-12-22: the tasks to
+  do, in progress and done, in the same place as the agents that work on them.
+  The worktree model already makes the task the unit of work
+  ([ADR-0010](adr/0010-worktree-model.md)), so a task would naturally carry
+  its worktree, its session and its pull request. Its scope is not defined
+  yet, in particular whether tasks live only in Gypaete or mirror GitHub
+  issues.

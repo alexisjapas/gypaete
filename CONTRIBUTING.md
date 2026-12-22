@@ -38,6 +38,12 @@ plain `nix develop`. `path:.` can go once a release that contains it is what
 contributors and CI run. Why the repository stays in this format is recorded
 in [ADR-0013](docs/adr/0013-sha-256-repository-format.md).
 
+The same limit applies to fetching the repository from GitHub. With a released
+Nix (2.35.6 was tried), `github:alexisjapas/gypaete` fails because the
+revision is not a SHA-1 name; the development build of 2.37 accepts it. Until
+then, the tarball URL given in the README does the job: built from it, the
+package has the same store path as when built from a local checkout.
+
 It has two consequences:
 
 - Nix copies the whole directory, `.git` included, to its store each time
@@ -67,7 +73,8 @@ Run these inside the development shell.
 
 Run `nix flake check path:.` before opening a pull request. CI runs the same
 command, plus `cargo deny check advisories`, which needs the network and so
-cannot run inside a Nix build.
+cannot run inside a Nix build. A CI run takes about eleven minutes, because
+nothing is cached between runs yet.
 
 `GYPAETE_LOG=info` (or `debug`, `trace`) makes the application print what GPUI
 and its dependencies log, for example which graphics adapter was selected.

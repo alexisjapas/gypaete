@@ -46,7 +46,7 @@ including the closest existing project, OxiMux.
 
 | Feature | Milestone | Status |
 |---|---|---|
-| Cargo workspace, Nix flake, CI, GPUI terminal prototype | 0 | Done, except that CI has not run yet |
+| Cargo workspace, Nix flake, CI, GPUI terminal prototype | 0 | Done |
 | Daemon, session host processes, attach and detach, CLI | 1 | Planned |
 | Worktrees, setup scripts, agent status, dashboard, notifications | 2 | Planned |
 | Diff review, line comments sent back to the agent, commit and push | 3 | Planned |
@@ -75,9 +75,17 @@ nix run path:.            # build and run the desktop app
 nix flake check path:.    # formatting, clippy, tests, licenses, package build
 ```
 
-The `path:.` is not optional for now: this repository uses git's SHA-256
-object format, which Nix cannot read.
-[CONTRIBUTING.md](CONTRIBUTING.md#why-path) explains what that changes.
+Without cloning the repository:
+
+```sh
+nix run "https://github.com/alexisjapas/gypaete/archive/refs/heads/main.tar.gz"
+```
+
+The `path:.` and the long URL are not optional for now: this repository uses
+git's SHA-256 object format, which released versions of Nix cannot read. The
+usual `nix run github:alexisjapas/gypaete` only works with Nix 2.37, which is
+not released yet. [CONTRIBUTING.md](CONTRIBUTING.md#why-path) explains what
+that changes.
 
 What the prototype does and does not do:
 
