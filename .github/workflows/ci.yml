@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    # Mondays at 06:00 UTC: an advisory can be published against a dependency
+    # without anything changing in this repository.
+    - cron: "0 6 * * 1"
+
+# A newer push to the same branch makes the run in progress pointless.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+# Actions are pinned to a commit: a tag can be moved, a commit cannot.
+jobs:
+  check:
+    name: nix flake check
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+        with:
+          github_access_token: ${{ secrets.GITHUB_TOKEN }}
+      # The same command as on a developer's machine: formatting, clippy,
+      # tests, licenses, and the package build. `path:.` rather than `.`
+      # is explained in CONTRIBUTING.md.
+      - run: nix flake check path:. --print-build-logs
+
+  advisories:
+    name: security advisories
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+        with:
+          github_access_token: ${{ secrets.GITHUB_TOKEN }}
+      # Needs the network to fetch the advisory database, so it cannot be
+      # one of the flake's sandboxed checks.
+      - run: nix develop path:. --command cargo deny check advisories

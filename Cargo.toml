@@ -1,0 +1,49 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/alexisjapas/gypaete"
+publish = false
+
+[workspace.dependencies]
+gypaete-term = { path = "crates/gypaete-term" }
+
+# Terminal emulation and pseudo-terminals (ADR 0005).
+alacritty_terminal = { version = "0.26", default-features = false }
+portable-pty = "0.9"
+
+# Desktop UI (ADR 0004). GPUI is pre-1.0: both crates must be upgraded together.
+gpui = "0.3"
+gpui_platform = "0.3"
+
+anyhow = "1"
+async-channel = "2"
+bitflags = "2"
+log = "0.4"
+parking_lot = "0.12"
+thiserror = "2"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
+
+[workspace.lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+unwrap_used = "warn"
+
+# A terminal is unusable unoptimized, and GPUI's text shaping even more so:
+# optimize dependencies in dev builds, keep our own crates fast to compile.
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+strip = "debuginfo"

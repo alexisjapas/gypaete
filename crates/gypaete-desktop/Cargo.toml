@@ -1,0 +1,30 @@
+[package]
+name = "gypaete-desktop"
+description = "Gypaete desktop application"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+gypaete-term.workspace = true
+
+anyhow.workspace = true
+async-channel.workspace = true
+gpui.workspace = true
+gpui_platform = { workspace = true, features = ["wayland", "x11"] }
+log.workspace = true
+
+[dev-dependencies]
+# Headless windows with real text shaping and GPU rendering, for the
+# window tests (see src/window_tests.rs).
+gpui = { workspace = true, features = ["test-support"] }
+gpui_platform = { workspace = true, features = ["test-support"] }
+gpui_renderer_wgpu = { version = "0.3", features = ["test-support"] }
+# Only to name the type of a rendered frame; the version GPUI already uses.
+image = { version = "0.25", default-features = false }

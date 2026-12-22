@@ -1,0 +1,163 @@
+# Contributing to Gypaete
+
+Gypaete is pre-alpha. The architecture is written down but most of it is not
+built yet, so the most useful contributions right now are the ones that follow
+the [roadmap](docs/roadmap.md). Read [docs/architecture.md](docs/architecture.md)
+before changing anything structural.
+
+## Development environment
+
+The only supported setup today is the Nix flake at the repository root. It pins
+the Rust toolchain and provides the native libraries GPUI links against or
+loads at run time. Pinning everything in the flake means a build that works on
+one machine works on another, and in CI.
+
+```sh
+nix develop path:.   # enter the development shell
+# or, with direnv:
+direnv allow         # the shell loads automatically when you cd into the repo
+```
+
+A setup without Nix is not documented yet. If you get one working, a pull
+request documenting it is welcome.
+
+### Why `path:.`
+
+This repository uses git's SHA-256 object format. Nix reads git repositories
+through libgit2 and cannot open this one: a plain `nix develop` fails with
+`unknown object format 'sha256'` (checked with Nix 2.35 and 2.36).
+Writing the flake reference as `path:.` makes Nix read the directory as plain
+files instead. Every Nix command in this repository therefore takes `path:.`,
+and `.envrc` does the same.
+
+This is temporary. Support for SHA-256 repositories was merged into Nix's
+development branch on 2026-12-19
+([NixOS/nix#16997](https://github.com/NixOS/nix/pull/16997)), and a
+development build of Nix 2.37 (`2.37pre20261220`) opens this repository with a
+plain `nix develop`. `path:.` can go once a release that contains it is what
+contributors and CI run. Why the repository stays in this format is recorded
+in [ADR-0013](docs/adr/0013-sha-256-repository-format.md).
+
+It has two consequences:
+
+- Nix copies the whole directory, `.git` included, to its store each time
+  something in it changed. Build output would make that copy huge, so the
+  development shell sets `CARGO_TARGET_DIR` to a directory outside the tree,
+  `~/.cache/gypaete/target` by default. Do not build into the repository.
+- A normal flake only sees the files git tracks. With `path:.` it sees every
+  file in the directory, tracked or not. A file you forgot to `git add` works
+  on your machine and is missing in CI.
+
+## Everyday commands
+
+Run these inside the development shell.
+
+| Command | What it does |
+|---|---|
+| `cargo run -p gypaete-desktop` | Opens the prototype window running your shell |
+| `cargo run -p gypaete-desktop -- claude` | Same, running the given command |
+| `cargo test --workspace` | Runs the tests that need neither a display nor a graphics adapter |
+| `cargo test -p gypaete-desktop -- --ignored` | Runs the window tests (see below) |
+| `cargo fmt --all` | Formats the code |
+| `cargo clippy --workspace --all-targets -- --deny warnings` | Lints, as CI does |
+| `cargo deny check` | Licenses, banned crates, sources and security advisories |
+| `nixfmt flake.nix` | Formats the flake |
+| `nix flake check path:.` | Formatting, clippy, tests, licenses and the package build |
+| `nix build path:.` / `nix run path:.` | Builds / runs the desktop app as a Nix package |
+
+Run `nix flake check path:.` before opening a pull request. CI runs the same
+command, plus `cargo deny check advisories`, which needs the network and so
+cannot run inside a Nix build.
+
+`GYPAETE_LOG=info` (or `debug`, `trace`) makes the application print what GPUI
+and its dependencies log, for example which graphics adapter was selected.
+
+## Conventions
+
+### Commits
+
+Use [Conventional Commits](https://www.conventionalcommits.org/):
+
+```
+feat(term): reflow the grid on resize
+fix(desktop): do not drop key events while the PTY is busy
+docs(adr): add 0013 on the wire format
+```
+
+Common types: `feat`, `fix`, `docs`, `refactor`, `perf`, `test`, `build`, `ci`,
+`chore`. Use the crate name without the `gypaete-` prefix as the scope. Keep
+each commit to one logical change; it makes review and `git bisect` practical.
+
+### Architecture decisions
+
+Every structuring decision gets an
+[architecture decision record](docs/adr/README.md): a choice of dependency that
+is hard to swap, a process boundary, a protocol, a data model, a security
+property. If a change contradicts an accepted ADR, write a new ADR that
+supersedes it in the same pull request. Do not edit the old one beyond marking
+it superseded.
+
+### Code
+
+- `cargo fmt` formatting, clippy clean. Do not silence a lint without a comment
+  saying why.
+- Keep the dependency direction: `gypaete-term` has no UI dependency;
+  `gypaete-desktop` holds rendering and input and as little logic as possible.
+  Logic placed in the UI crate has to be rewritten for the daemon and for the
+  Android client.
+- No polling. React to events (PTY readiness, hooks, filesystem notifications).
+  A timer that wakes up to check something is a bug to design away.
+- Wrap third-party types that are hard to replace (terminal emulation, PTY, UI
+  toolkit, later git and transport) behind our own types, so a dependency can
+  be swapped without touching its users.
+- Never copy code from Zed's application crates. They are GPL-licensed; only
+  GPUI itself is Apache-2.0. See
+  [ADR-0012](docs/adr/0012-dual-license-mit-or-apache-2.0.md).
+
+### Tests
+
+There are three kinds, from the cheapest to the most complete:
+
+- **Unit tests**, next to the code: escape sequences in, grid out; keys in,
+  bytes out.
+- **Terminal tests** (`crates/gypaete-term/tests/`): a real program in a real
+  pseudo-terminal, with assertions on the grid a client would draw. No window.
+- **Window tests** (`crates/gypaete-desktop/src/window_tests.rs`): the same,
+  through a real GPUI window that is rendered to an image instead of a screen.
+  They press keys and look at pixels. They need a graphics adapter (a software
+  one is enough) and installed fonts, which a Nix build sandbox does not have,
+  so they are marked `#[ignore]`: `nix flake check` and CI do not run them.
+  Run them yourself when you touch the desktop crate. Set
+  `GYPAETE_SCREENSHOT_DIR` to a directory to keep the images they render.
+
+Rules:
+
+- Logic that does not need a window goes in a crate that does not depend on
+  GPUI, where it is cheap to test.
+- A bug fix comes with a test that fails without the fix.
+- Performance claims come with a measurement and the command that reproduces
+  it. [docs/performance.md](docs/performance.md) holds the current numbers and
+  the budgets.
+
+### Dependencies
+
+`cargo-deny` enforces the policy written in `deny.toml`: allowed licenses,
+no dependency from an unknown registry or git repository, no wildcard version.
+A new dependency must have a license compatible with `MIT OR Apache-2.0`
+distribution; an exception is a named entry in `deny.toml` with its reason.
+Prefer a small dependency you understand to a large one you do not.
+
+## Pull requests
+
+1. Branch from `main`.
+2. Keep the change focused; split unrelated work.
+3. Make sure `nix flake check path:.` passes, and the window tests if you
+   touched the desktop crate.
+4. Describe what changed and why, and how you verified it.
+
+## Licensing of contributions
+
+Gypaete is dual licensed under MIT or Apache-2.0, at the user's option. Unless
+you explicitly state otherwise, any contribution intentionally submitted for
+inclusion in this project by you, as defined in the Apache-2.0 license, shall
+be dual licensed as above, without any additional terms or conditions.

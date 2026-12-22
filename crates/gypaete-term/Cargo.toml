@@ -1,0 +1,19 @@
+[package]
+name = "gypaete-term"
+description = "UI-agnostic terminal core for Gypaete: pseudo-terminal and terminal emulation"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+alacritty_terminal.workspace = true
+bitflags.workspace = true
+parking_lot.workspace = true
+portable-pty.workspace = true
+thiserror.workspace = true

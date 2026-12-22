@@ -1,0 +1,591 @@
+//! Drawing a terminal [`Snapshot`] with GPUI.
+//!
+//! GPUI draws in two passes. `prepaint` decides what to draw: here it sizes
+//! the grid to the element, takes a snapshot and shapes its text. `paint`
+//! then issues the drawing commands. Text is the expensive part, so cells are
+//! grouped into as few shaped lines as correctness allows, and GPUI reuses
+//! from one frame to the next the lines whose content did not change.
+
+use std::time::Instant;
+
+use gpui::{
+    App, Bounds, Element, ElementId, ElementInputHandler, Entity, Font, FontStyle, FontWeight,
+    GlobalElementId, Hsla, InspectorElementId, LayoutId, PaintQuad, Pixels, Point, Rgba,
+    ShapedLine, SharedString, StrikethroughStyle, Style, TextAlign, TextRun, UnderlineStyle,
+    Window, fill, outline, point, px, relative, size,
+};
+use gypaete_term::{Cell, CellFlags, CursorShape, GridSize, Rgb, Snapshot};
+
+use crate::terminal_view::TerminalView;
+
+/// Height of a row relative to the font size, for a font that does not
+/// report its own metrics.
+const FALLBACK_LINE_HEIGHT_FACTOR: f32 = 1.2;
+/// Thickness of beam and underline cursors, and of text decorations.
+const STROKE: Pixels = px(1.);
+const CURSOR_STROKE: Pixels = px(2.);
+
+/// The attributes that change how a cell's text is shaped or decorated.
+const STYLE_FLAGS: CellFlags = CellFlags::BOLD
+    .union(CellFlags::ITALIC)
+    .union(CellFlags::UNDERLINE)
+    .union(CellFlags::STRIKEOUT);
+
+pub(crate) struct TerminalElement {
+    view: Entity<TerminalView>,
+}
+
+impl TerminalElement {
+    pub(crate) fn new(view: Entity<TerminalView>) -> Self {
+        Self { view }
+    }
+}
+
+/// Everything `paint` needs, computed by `prepaint`.
+pub(crate) struct Frame {
+    started: Instant,
+    background: Hsla,
+    cell_height: Pixels,
+    /// Cell backgrounds that differ from the terminal background.
+    rects: Vec<PaintQuad>,
+    lines: Vec<(Point<Pixels>, ShapedLine)>,
+    cursor: Option<PaintQuad>,
+    /// The character under a block cursor, redrawn on top of it.
+    cursor_text: Option<(Point<Pixels>, ShapedLine)>,
+}
+
+/// Size of one cell of the grid.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct CellSize {
+    pub(crate) width: Pixels,
+    pub(crate) height: Pixels,
+}
+
+impl Element for TerminalElement {
+    type RequestLayoutState = ();
+    type PrepaintState = Frame;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let mut style = Style::default();
+        style.size.width = relative(1.).into();
+        style.size.height = relative(1.).into();
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        let started = Instant::now();
+
+        let (font, font_size, focused) = {
+            let view = self.view.read(cx);
+            (
+                view.font.clone(),
+                view.font_size,
+                view.focus_handle.is_focused(window),
+            )
+        };
+        let cell = measure_cell(&font, font_size, window);
+        let grid = GridSize::new(
+            cells_that_fit(bounds.size.width, cell.width),
+            cells_that_fit(bounds.size.height, cell.height),
+        );
+        let cell_pixels = (
+            cell.width.as_f32().ceil() as u16,
+            cell.height.as_f32().ceil() as u16,
+        );
+
+        // The snapshot is borrowed from the view for the duration of this
+        // function and given back at its end.
+        let snapshot = self.view.update(cx, |view, cx| {
+            view.layout(grid, cell_pixels, window, cx);
+            view.take_snapshot()
+        });
+
+        let fonts = FontVariants::new(&font);
+        let mut frame = Frame {
+            started,
+            background: to_hsla(snapshot.background),
+            cell_height: cell.height,
+            rects: Vec::new(),
+            lines: Vec::new(),
+            cursor: None,
+            cursor_text: None,
+        };
+        let cell_origin = |col: usize, row: usize| {
+            point(
+                bounds.origin.x + cell.width * col as f32,
+                bounds.origin.y + cell.height * row as f32,
+            )
+        };
+
+        let cols = usize::from(snapshot.size.cols);
+        let mut shaper = LineShaper::new(&snapshot, &fonts, font_size, cell.width);
+        for row in 0..snapshot.size.rows {
+            let cells = snapshot.row(row);
+            let row = usize::from(row);
+
+            for (start, end, color) in background_spans(cells, snapshot.background) {
+                frame.rects.push(fill(
+                    Bounds::new(
+                        cell_origin(start, row),
+                        size(cell.width * (end - start) as f32, cell.height),
+                    ),
+                    to_hsla(color),
+                ));
+            }
+
+            shaper.shape_row(cells, row * cols, window, |start, line| {
+                frame.lines.push((cell_origin(start, row), line));
+            });
+        }
+
+        let mut cursor_bounds = None;
+        if let Some(cursor) = snapshot.cursor {
+            let (col, row) = (usize::from(cursor.col), usize::from(cursor.row));
+            let under = snapshot.row(cursor.row).get(col).copied();
+            let wide = under.is_some_and(|cell| cell.flags.contains(CellFlags::WIDE));
+            let origin = cell_origin(col, row);
+            let width = if wide { cell.width * 2. } else { cell.width };
+            let cell_bounds = Bounds::new(origin, size(width, cell.height));
+            let color = to_hsla(cursor.color);
+            cursor_bounds = Some(cell_bounds);
+
+            // Without focus, a block is hollow: the usual way to show which
+            // terminal is not receiving the keys.
+            let shape = match cursor.shape {
+                CursorShape::Block if !focused => CursorShape::HollowBlock,
+                shape => shape,
+            };
+            frame.cursor = Some(match shape {
+                CursorShape::Block => fill(cell_bounds, color),
+                CursorShape::HollowBlock => outline(cell_bounds, color, Default::default()),
+                CursorShape::Beam => {
+                    fill(Bounds::new(origin, size(CURSOR_STROKE, cell.height)), color)
+                }
+                CursorShape::Underline => fill(
+                    Bounds::new(
+                        point(origin.x, origin.y + cell.height - CURSOR_STROKE),
+                        size(width, CURSOR_STROKE),
+                    ),
+                    color,
+                ),
+            });
+
+            if shape == CursorShape::Block
+                && let Some(under) = under.filter(|cell| !is_blank(cell))
+            {
+                // A block hides its cell: redraw the character in the cell's
+                // background color, as inverse video would.
+                let inverted = Cell {
+                    fg: under.bg,
+                    ..under
+                };
+                let force_width = (!wide).then_some(cell.width);
+                let line = shaper.shape_cells(&[inverted], row * cols + col, force_width, window);
+                frame.cursor_text = Some((origin, line));
+            }
+        }
+
+        self.view.update(cx, |view, _| {
+            view.snapshot = snapshot;
+            view.cursor_bounds = cursor_bounds;
+            view.cell = Some(cell);
+        });
+        frame
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut Self::RequestLayoutState,
+        frame: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let focus_handle = self.view.read(cx).focus_handle.clone();
+        window.handle_input(
+            &focus_handle,
+            ElementInputHandler::new(bounds, self.view.clone()),
+            cx,
+        );
+
+        window.paint_quad(fill(bounds, frame.background));
+        for rect in frame.rects.drain(..) {
+            window.paint_quad(rect);
+        }
+        let cell_height = frame.cell_height;
+        let mut paint_line = |origin: Point<Pixels>, line: &ShapedLine, window: &mut Window| {
+            // Fails only for a glyph the font system cannot rasterize; the
+            // rest of the frame is still worth drawing.
+            if let Err(error) = line.paint(origin, cell_height, TextAlign::Left, None, window, cx) {
+                log::warn!("failed to paint terminal text: {error:#}");
+            }
+        };
+        for (origin, line) in &frame.lines {
+            paint_line(*origin, line, window);
+        }
+        if let Some(cursor) = frame.cursor.take() {
+            window.paint_quad(cursor);
+        }
+        if let Some((origin, line)) = &frame.cursor_text {
+            paint_line(*origin, line, window);
+        }
+
+        let started = frame.started;
+        self.view.update(cx, |view, _| {
+            let now = Instant::now();
+            view.metrics
+                .frame_built(now.saturating_duration_since(started), now);
+        });
+    }
+}
+
+/// Shapes the text of rows into lines, reusing its buffers across rows.
+struct LineShaper<'a> {
+    snapshot: &'a Snapshot,
+    fonts: &'a FontVariants,
+    font_size: Pixels,
+    cell_width: Pixels,
+    text: String,
+    runs: Vec<TextRun>,
+    /// Position in `snapshot.combining`; rows are visited in order, so it
+    /// only moves forward.
+    combining: usize,
+}
+
+impl<'a> LineShaper<'a> {
+    fn new(
+        snapshot: &'a Snapshot,
+        fonts: &'a FontVariants,
+        font_size: Pixels,
+        cell_width: Pixels,
+    ) -> Self {
+        Self {
+            snapshot,
+            fonts,
+            font_size,
+            cell_width,
+            text: String::new(),
+            runs: Vec::new(),
+            combining: 0,
+        }
+    }
+
+    /// Shapes one row and calls `emit` with each line and the column where
+    /// it starts. `first_index` is the snapshot index of the row's first cell.
+    ///
+    /// A line is a stretch of adjacent non-blank cells. Every glyph is forced
+    /// onto the grid by its position in the line, which is only right while
+    /// each glyph is one cell wide: so a line stops at a blank (nothing to
+    /// draw, and the next line restarts at an exact column) and a wide
+    /// character is always a line of its own.
+    fn shape_row(
+        &mut self,
+        cells: &[Cell],
+        first_index: usize,
+        window: &mut Window,
+        mut emit: impl FnMut(usize, ShapedLine),
+    ) {
+        let mut col = 0;
+        while col < cells.len() {
+            let cell = &cells[col];
+            if is_blank(cell) || cell.flags.contains(CellFlags::WIDE_SPACER) {
+                col += 1;
+                continue;
+            }
+
+            let start = col;
+            let wide = cell.flags.contains(CellFlags::WIDE);
+            col += 1;
+            if !wide {
+                while col < cells.len()
+                    && !is_blank(&cells[col])
+                    && !cells[col]
+                        .flags
+                        .intersects(CellFlags::WIDE | CellFlags::WIDE_SPACER)
+                {
+                    col += 1;
+                }
+            }
+
+            let force_width = (!wide).then_some(self.cell_width);
+            let line =
+                self.shape_cells(&cells[start..col], first_index + start, force_width, window);
+            emit(start, line);
+        }
+    }
+
+    /// Shapes adjacent cells into one line. `first_index` is the snapshot
+    /// index of the first cell, used to find its combining characters.
+    fn shape_cells(
+        &mut self,
+        cells: &[Cell],
+        first_index: usize,
+        force_width: Option<Pixels>,
+        window: &mut Window,
+    ) -> ShapedLine {
+        self.text.clear();
+        self.runs.clear();
+        let mut run_style: Option<(Rgb, CellFlags)> = None;
+
+        for (offset, cell) in cells.iter().enumerate() {
+            let before = self.text.len();
+            self.text.push(cell.ch);
+            self.push_combining(first_index + offset);
+            let len = self.text.len() - before;
+
+            let style = (cell.fg, cell.flags & STYLE_FLAGS);
+            match self.runs.last_mut() {
+                Some(run) if run_style == Some(style) => run.len += len,
+                _ => {
+                    run_style = Some(style);
+                    self.runs.push(text_run(len, style, self.fonts));
+                }
+            }
+        }
+
+        window.text_system().shape_line(
+            SharedString::from(self.text.clone()),
+            self.font_size,
+            &self.runs,
+            force_width,
+        )
+    }
+
+    /// Appends the combining characters of the cell at `index` to the text.
+    fn push_combining(&mut self, index: usize) {
+        let combining = &self.snapshot.combining;
+        // The cursor cell is shaped again after the rows: look it up afresh
+        // instead of from where the forward scan ended.
+        if combining
+            .get(self.combining)
+            .is_none_or(|(at, _)| *at as usize > index)
+        {
+            self.combining = combining.partition_point(|(at, _)| (*at as usize) < index);
+        }
+        while let Some((at, character)) = combining.get(self.combining) {
+            match (*at as usize).cmp(&index) {
+                std::cmp::Ordering::Less => self.combining += 1,
+                std::cmp::Ordering::Equal => {
+                    self.text.push(*character);
+                    self.combining += 1;
+                }
+                std::cmp::Ordering::Greater => break,
+            }
+        }
+    }
+}
+
+struct FontVariants {
+    regular: Font,
+    bold: Font,
+    italic: Font,
+    bold_italic: Font,
+}
+
+impl FontVariants {
+    fn new(font: &Font) -> Self {
+        let with = |weight, style| Font {
+            weight,
+            style,
+            ..font.clone()
+        };
+        Self {
+            regular: with(FontWeight::NORMAL, FontStyle::Normal),
+            bold: with(FontWeight::BOLD, FontStyle::Normal),
+            italic: with(FontWeight::NORMAL, FontStyle::Italic),
+            bold_italic: with(FontWeight::BOLD, FontStyle::Italic),
+        }
+    }
+
+    fn get(&self, flags: CellFlags) -> &Font {
+        match (
+            flags.contains(CellFlags::BOLD),
+            flags.contains(CellFlags::ITALIC),
+        ) {
+            (false, false) => &self.regular,
+            (true, false) => &self.bold,
+            (false, true) => &self.italic,
+            (true, true) => &self.bold_italic,
+        }
+    }
+}
+
+fn text_run(len: usize, (color, flags): (Rgb, CellFlags), fonts: &FontVariants) -> TextRun {
+    TextRun {
+        len,
+        font: fonts.get(flags).clone(),
+        color: to_hsla(color),
+        background_color: None,
+        underline: flags
+            .contains(CellFlags::UNDERLINE)
+            .then_some(UnderlineStyle {
+                thickness: STROKE,
+                color: None,
+                wavy: false,
+            }),
+        strikethrough: flags
+            .contains(CellFlags::STRIKEOUT)
+            .then_some(StrikethroughStyle {
+                thickness: STROKE,
+                color: None,
+            }),
+    }
+}
+
+/// A cell with nothing to draw besides its background.
+fn is_blank(cell: &Cell) -> bool {
+    cell.ch == ' '
+        && !cell
+            .flags
+            .intersects(CellFlags::UNDERLINE | CellFlags::STRIKEOUT)
+}
+
+/// Returns the stretches of a row whose background differs from `default`,
+/// as `(first column, end column, color)`, merging neighbors of one color.
+fn background_spans(cells: &[Cell], default: Rgb) -> impl Iterator<Item = (usize, usize, Rgb)> {
+    let mut col = 0;
+    std::iter::from_fn(move || {
+        while col < cells.len() && cells[col].bg == default {
+            col += 1;
+        }
+        let start = col;
+        let color = cells.get(start)?.bg;
+        while col < cells.len() && cells[col].bg == color {
+            col += 1;
+        }
+        Some((start, col, color))
+    })
+}
+
+pub(crate) fn measure_cell(font: &Font, font_size: Pixels, window: &Window) -> CellSize {
+    let text_system = window.text_system();
+    let font_id = text_system.resolve_font(font);
+    let width = text_system
+        .advance(font_id, font_size, 'm')
+        .map(|advance| advance.width)
+        // A font without an `m` is not a usable terminal font; any sane
+        // width keeps the window usable until another one is chosen.
+        .unwrap_or(font_size * 0.6);
+    let ascent = text_system.ascent(font_id, font_size);
+    let descent = text_system.descent(font_id, font_size).abs();
+    CellSize {
+        width,
+        height: cell_height(ascent + descent, font_size),
+    }
+}
+
+/// Height of a row for a font whose glyphs span `font_height`.
+///
+/// Rows are exactly as tall as the font, rounded up to whole pixels: the
+/// box-drawing characters of full-screen programs are designed to touch
+/// their neighbors at that height, and any extra spacing shows as gaps in
+/// every vertical line.
+fn cell_height(font_height: Pixels, font_size: Pixels) -> Pixels {
+    if font_height > px(0.) {
+        font_height.ceil()
+    } else {
+        (font_size * FALLBACK_LINE_HEIGHT_FACTOR).ceil()
+    }
+}
+
+/// How many whole cells of `cell` pixels fit in `available`.
+fn cells_that_fit(available: Pixels, cell: Pixels) -> u16 {
+    if cell <= px(0.) {
+        return 1;
+    }
+    (available / cell).floor().clamp(1., f32::from(u16::MAX)) as u16
+}
+
+pub(crate) fn to_hsla(color: Rgb) -> Hsla {
+    Hsla::from(Rgba {
+        r: f32::from(color.r) / 255.,
+        g: f32::from(color.g) / 255.,
+        b: f32::from(color.b) / 255.,
+        a: 1.,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cell(ch: char, bg: Rgb) -> Cell {
+        Cell {
+            ch,
+            fg: Rgb::new(255, 255, 255),
+            bg,
+            flags: CellFlags::empty(),
+        }
+    }
+
+    #[test]
+    fn background_spans_merge_neighbors_and_skip_the_default() {
+        let default = Rgb::new(0, 0, 0);
+        let red = Rgb::new(255, 0, 0);
+        let blue = Rgb::new(0, 0, 255);
+        let row = [
+            cell('a', default),
+            cell('b', red),
+            cell('c', red),
+            cell('d', blue),
+            cell('e', default),
+            cell('f', red),
+        ];
+
+        let spans: Vec<_> = background_spans(&row, default).collect();
+        assert_eq!(spans, [(1, 3, red), (3, 4, blue), (5, 6, red)]);
+        assert_eq!(background_spans(&row[..1], default).count(), 0);
+        assert_eq!(background_spans(&[], default).count(), 0);
+    }
+
+    #[test]
+    fn decorated_spaces_are_not_blank() {
+        let black = Rgb::new(0, 0, 0);
+        assert!(is_blank(&cell(' ', black)));
+        assert!(!is_blank(&cell('x', black)));
+        let underlined = Cell {
+            flags: CellFlags::UNDERLINE,
+            ..cell(' ', black)
+        };
+        assert!(!is_blank(&underlined));
+    }
+
+    #[test]
+    fn grid_never_collapses_to_zero() {
+        assert_eq!(cells_that_fit(px(100.), px(8.)), 12);
+        assert_eq!(cells_that_fit(px(3.), px(8.)), 1);
+        assert_eq!(cells_that_fit(px(100.), px(0.)), 1);
+    }
+
+    #[test]
+    fn rows_are_as_tall_as_the_font_in_whole_pixels() {
+        assert_eq!(cell_height(px(16.8), px(14.)), px(17.));
+        assert_eq!(cell_height(px(17.), px(14.)), px(17.));
+        // A font that reports no metrics still gets usable rows.
+        assert_eq!(cell_height(px(0.), px(14.)), px(17.));
+    }
+}

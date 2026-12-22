@@ -1,0 +1,51 @@
+# Instructions for coding agents
+
+Gypaete is a native cockpit, written in Rust, for supervising coding agents
+that run in parallel in git worktrees. Status: pre-alpha, milestone 0.
+
+## Read first
+
+- [docs/architecture.md](docs/architecture.md) for how the system is put
+  together. It marks what exists today and what is only planned.
+- [docs/adr/](docs/adr/README.md) for the decisions already taken and the
+  alternatives already rejected. Do not re-open one without new information.
+- [docs/roadmap.md](docs/roadmap.md) for what the current milestone covers.
+  Do not build features from later milestones unless asked.
+- [docs/performance.md](docs/performance.md) for the performance budgets. A
+  change that crosses one needs a fix or a recorded decision.
+
+## Environment and commands
+
+Everything runs inside the Nix development shell (`nix develop path:.`, or
+direnv). `cargo` is not on the PATH outside it. Every Nix command takes
+`path:.`: the repository uses git's SHA-256 object format, which Nix cannot
+read (see CONTRIBUTING.md).
+
+- `cargo run -p gypaete-desktop` opens the prototype window running a shell;
+  `cargo run -p gypaete-desktop -- <command>` runs that command instead.
+- `cargo test --workspace` runs the tests that need no display.
+  `cargo test -p gypaete-desktop -- --ignored` runs the window tests, which
+  need a graphics adapter and fonts: run them when you touch the desktop crate.
+- `nix flake check path:.` runs formatting, clippy, tests, cargo-deny and the
+  package build. It is what CI runs. Run it before declaring a task finished.
+- Build output goes to `$CARGO_TARGET_DIR`, outside the repository. Never
+  build into the tree: `path:.` copies the whole directory to the Nix store.
+- With `path:.`, Nix sees untracked files too. `git add` a new file anyway, or
+  it will be missing in CI.
+
+## Rules
+
+- `gypaete-term` must not depend on any UI crate. `gypaete-desktop` stays thin:
+  rendering and input only.
+- No polling loops or periodic timers to observe state. Use events.
+- Wrap hard-to-replace dependencies (terminal emulation, PTY, UI toolkit, git,
+  transport) behind project types.
+- Never copy code from Zed's application crates: they are GPL-licensed. GPUI
+  itself is Apache-2.0 and is the only part of that code base we may depend on.
+- A structuring decision needs an ADR in `docs/adr/`. A decision that
+  contradicts an accepted ADR needs a new ADR that supersedes it.
+- Do not state a measurement, a compatibility claim or a feature in the docs
+  unless it exists and you verified it. Mark planned things as planned.
+- Code, comments, commit messages and documentation are in English.
+- Commit messages follow Conventional Commits, scoped by crate name without the
+  `gypaete-` prefix, for example `feat(term): ...`.

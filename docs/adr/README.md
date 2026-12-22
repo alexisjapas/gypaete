@@ -1,0 +1,54 @@
+# Architecture decision records
+
+An architecture decision record (ADR) is a short document that captures one
+structuring decision: the situation that forced a choice, what was chosen, what
+follows from it, and what was rejected. The format comes from Michael Nygard's
+[Documenting Architecture Decisions](https://cognitect.com/blog/2011/11/15/documenting-architecture-decisions).
+
+They exist because the reasons behind a design are the first thing a project
+forgets. Code shows what was done; an ADR records why, and which alternatives
+were already considered, so nobody has to rediscover them or re-argue them
+without new information.
+
+## When to write one
+
+Write an ADR when a decision is expensive to reverse or shapes other work: a
+dependency that is hard to swap, a process boundary, a protocol or data format,
+a data model, a security property, a licensing choice. A decision that can be
+changed in an afternoon does not need one.
+
+## How to add one
+
+1. Copy [template.md](template.md) to `NNNN-short-title.md`, using the next
+   free number.
+2. Fill it in. Keep it to about one screen. State the alternatives honestly,
+   including what they would have done better.
+3. Add it to the index below.
+4. Submit it in the same pull request as the change it justifies.
+
+## Rules
+
+- An accepted ADR is not rewritten. If the decision changes, write a new ADR
+  that supersedes it, and change only the status line of the old one to
+  `Superseded by ADR-NNNN`. The history of why the project changed its mind is
+  part of the record.
+- Statuses: `Proposed`, `Accepted`, `Superseded by ADR-NNNN`, `Deprecated`.
+- Facts about other projects are dated and linked, because they go stale.
+
+## Index
+
+| ADR | Title | Status |
+|---|---|---|
+| [0001](0001-record-architecture-decisions.md) | Record architecture decisions | Accepted |
+| [0002](0002-daemon-per-machine-with-thin-clients.md) | One daemon per machine with thin clients | Accepted |
+| [0003](0003-pty-first-agent-integration-with-hook-based-status.md) | PTY-first agent integration with hook-based status | Accepted |
+| [0004](0004-gpui-for-the-desktop-ui.md) | GPUI for the desktop UI | Accepted |
+| [0005](0005-alacritty-terminal-and-portable-pty.md) | `alacritty_terminal` and `portable-pty` for the terminal core | Accepted |
+| [0006](0006-session-host-process.md) | A host process per session for agent survival | Accepted |
+| [0007](0007-iroh-for-remote-transport-and-pairing.md) | iroh for remote transport and QR pairing | Accepted |
+| [0008](0008-android-client-on-shared-rust-core.md) | Android client in Kotlin on a shared Rust core | Accepted |
+| [0009](0009-git-and-github-through-clis-behind-traits.md) | Git and GitHub through their CLIs, behind traits | Accepted |
+| [0010](0010-worktree-model.md) | Worktree model | Accepted |
+| [0011](0011-mediated-rooms-for-inter-agent-communication.md) | Mediated rooms for inter-agent communication | Accepted |
+| [0012](0012-dual-license-mit-or-apache-2.0.md) | Dual license, MIT or Apache-2.0 | Accepted |
+| [0013](0013-sha-256-repository-format.md) | Keep the repository in git's SHA-256 object format | Accepted |

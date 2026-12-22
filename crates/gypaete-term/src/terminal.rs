@@ -1,0 +1,290 @@
+//! An in-process terminal: a program in a pseudo-terminal plus its emulator.
+//!
+//! This is the glue used by the desktop prototype. In the target architecture
+//! the same pieces live in different processes (see `docs/architecture.md`);
+//! keeping them behind this one type is what will make that move local.
+
+use std::fmt;
+use std::io::{ErrorKind, Read, Write};
+use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::thread;
+use std::time::Instant;
+
+use parking_lot::Mutex;
+use portable_pty::{Child, ChildKiller, MasterPty};
+
+use crate::emulator::{Emulator, EmulatorConfig, EmulatorEvent};
+use crate::pty::{Command, Pty, PtyError};
+use crate::snapshot::{GridSize, Modes, Snapshot};
+
+/// Size of the buffer the program's output is read into. Large enough that a
+/// burst of output is parsed in few lock acquisitions.
+const READ_BUFFER_BYTES: usize = 64 * 1024;
+
+#[derive(Clone, Debug, Default)]
+pub struct TerminalConfig {
+    pub command: Command,
+    pub size: GridSize,
+    /// Size of one cell in pixels, `(0, 0)` when unknown.
+    pub cell_pixels: (u16, u16),
+    pub emulator: EmulatorConfig,
+}
+
+/// Something the owner of a [`Terminal`] should react to. Events are
+/// delivered on background threads: the callback must hand them over to the
+/// owner's own thread and return quickly.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TerminalEvent {
+    /// The screen may have changed: take a new [`Snapshot`].
+    Wakeup,
+    /// The program set the window title, or reset it with `None`.
+    Title(Option<String>),
+    Bell,
+    /// The program asked to copy this text to the clipboard.
+    ClipboardStore(String),
+    /// The program exited. `code` is `None` if its status could not be read.
+    Exited {
+        code: Option<u32>,
+    },
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum TerminalError {
+    #[error(transparent)]
+    Pty(#[from] PtyError),
+    #[error("failed to start a terminal thread")]
+    Thread(#[source] std::io::Error),
+}
+
+type EventCallback = Arc<dyn Fn(TerminalEvent) + Send + Sync>;
+
+/// A running program, its pseudo-terminal and its emulator.
+///
+/// Dropping the terminal hangs up on the program (`SIGHUP` on Unix), as
+/// closing a terminal window does.
+pub struct Terminal {
+    emulator: Arc<Mutex<Emulator>>,
+    master: Mutex<Box<dyn MasterPty + Send>>,
+    killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
+    input: Sender<Vec<u8>>,
+    /// Last size sent to the program, to skip redundant resizes.
+    size: Mutex<(GridSize, (u16, u16))>,
+}
+
+impl fmt::Debug for Terminal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Terminal")
+            .field("size", &self.size.lock().0)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Terminal {
+    /// Starts the program and the threads that serve it.
+    pub fn spawn(
+        config: TerminalConfig,
+        on_event: impl Fn(TerminalEvent) + Send + Sync + 'static,
+    ) -> Result<Self, TerminalError> {
+        let size = config.size.at_least_min();
+        let on_event: EventCallback = Arc::new(on_event);
+
+        let pty = Pty::spawn(&config.command, size, config.cell_pixels)?;
+        let reader = pty.reader()?;
+        let writer = pty.take_writer()?;
+        let killer = pty.killer();
+        let (master, child) = pty.into_parts();
+
+        let mut emulator = Emulator::new(size, config.emulator);
+        emulator.resize(size, config.cell_pixels);
+        let emulator = Arc::new(Mutex::new(emulator));
+
+        // Input goes through a thread: writing to a pseudo-terminal blocks
+        // when the program is not reading, and that must never freeze a UI.
+        let (input, input_receiver) = mpsc::channel::<Vec<u8>>();
+        spawn_thread("gypaete-pty-writer", move || {
+            write_loop(writer, &input_receiver);
+        })?;
+
+        let (sync_deadlines, sync_receiver) = mpsc::channel::<Instant>();
+        {
+            let emulator = Arc::clone(&emulator);
+            let input = input.clone();
+            let on_event = Arc::clone(&on_event);
+            spawn_thread("gypaete-pty-sync", move || {
+                sync_timeout_loop(&sync_receiver, &emulator, &input, &on_event);
+            })?;
+        }
+
+        {
+            let emulator = Arc::clone(&emulator);
+            let input = input.clone();
+            spawn_thread("gypaete-pty-reader", move || {
+                read_loop(reader, &emulator, &input, &sync_deadlines, &on_event);
+                on_event(TerminalEvent::Exited {
+                    code: exit_code(child),
+                });
+            })?;
+        }
+
+        Ok(Self {
+            emulator,
+            master: Mutex::new(master),
+            killer: Mutex::new(killer),
+            input,
+            size: Mutex::new((size, config.cell_pixels)),
+        })
+    }
+
+    /// Sends user input to the program and returns the view to the bottom,
+    /// as terminals do when typing while scrolled back.
+    pub fn send_input(&self, bytes: Vec<u8>) {
+        if bytes.is_empty() {
+            return;
+        }
+        self.emulator.lock().scroll_to_bottom();
+        // The writer thread only stops with the terminal: a failed send means
+        // the program is gone, and there is nobody left to receive input.
+        let _ = self.input.send(bytes);
+    }
+
+    /// Resizes the grid and tells the program. Does nothing if unchanged.
+    pub fn resize(&self, size: GridSize, cell_pixels: (u16, u16)) {
+        let size = size.at_least_min();
+        let mut current = self.size.lock();
+        if *current == (size, cell_pixels) {
+            return;
+        }
+        *current = (size, cell_pixels);
+        self.emulator.lock().resize(size, cell_pixels);
+        // Fails only once the program has exited: nothing to resize then.
+        let _ = self
+            .master
+            .lock()
+            .resize(crate::pty::pty_size(size, cell_pixels));
+    }
+
+    pub fn size(&self) -> GridSize {
+        self.size.lock().0
+    }
+
+    /// Fills `out` with the visible screen, reusing its allocations.
+    pub fn snapshot(&self, out: &mut Snapshot) {
+        self.emulator.lock().snapshot(out);
+    }
+
+    pub fn modes(&self) -> Modes {
+        self.emulator.lock().modes()
+    }
+
+    /// Scrolls the view by `lines`: positive moves back into history.
+    pub fn scroll(&self, lines: i32) {
+        self.emulator.lock().scroll(lines);
+    }
+}
+
+impl Drop for Terminal {
+    fn drop(&mut self) {
+        // Already-exited programs make this fail, which is the goal anyway.
+        let _ = self.killer.lock().kill();
+    }
+}
+
+fn spawn_thread(name: &str, body: impl FnOnce() + Send + 'static) -> Result<(), TerminalError> {
+    thread::Builder::new()
+        .name(name.to_owned())
+        .spawn(body)
+        .map(drop)
+        .map_err(TerminalError::Thread)
+}
+
+/// Reads the program's output until it exits, feeding the emulator.
+fn read_loop(
+    mut reader: Box<dyn Read + Send>,
+    emulator: &Mutex<Emulator>,
+    input: &Sender<Vec<u8>>,
+    sync_deadlines: &Sender<Instant>,
+    on_event: &EventCallback,
+) {
+    let mut buffer = vec![0; READ_BUFFER_BYTES];
+    let mut announced_deadline = None;
+    loop {
+        let read = match reader.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(read) => read,
+            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+            // Linux reports the program closing its end as an I/O error.
+            Err(_) => break,
+        };
+
+        let (events, deadline) = {
+            let mut emulator = emulator.lock();
+            emulator.advance(&buffer[..read]);
+            (emulator.take_events(), emulator.sync_deadline())
+        };
+        dispatch(events, input, on_event);
+
+        if deadline != announced_deadline {
+            announced_deadline = deadline;
+            if let Some(deadline) = deadline {
+                let _ = sync_deadlines.send(deadline);
+            }
+        }
+        on_event(TerminalEvent::Wakeup);
+    }
+}
+
+/// Writes queued input to the program until the terminal is dropped.
+fn write_loop(mut writer: Box<dyn Write + Send>, input: &Receiver<Vec<u8>>) {
+    while let Ok(bytes) = input.recv() {
+        if writer
+            .write_all(&bytes)
+            .and_then(|()| writer.flush())
+            .is_err()
+        {
+            // The program is gone: drain so senders never block or grow.
+            while input.recv().is_ok() {}
+            return;
+        }
+    }
+}
+
+/// Ends synchronized updates the program left open (see
+/// [`Emulator::end_expired_sync`]). The reader cannot do it: it is blocked
+/// waiting for output that, in this very case, does not come.
+fn sync_timeout_loop(
+    deadlines: &Receiver<Instant>,
+    emulator: &Mutex<Emulator>,
+    input: &Sender<Vec<u8>>,
+    on_event: &EventCallback,
+) {
+    while let Ok(deadline) = deadlines.recv() {
+        thread::sleep(deadline.saturating_duration_since(Instant::now()));
+        let events = {
+            let mut emulator = emulator.lock();
+            if !emulator.end_expired_sync(Instant::now()) {
+                continue;
+            }
+            emulator.take_events()
+        };
+        dispatch(events, input, on_event);
+        on_event(TerminalEvent::Wakeup);
+    }
+}
+
+fn dispatch(events: Vec<EmulatorEvent>, input: &Sender<Vec<u8>>, on_event: &EventCallback) {
+    for event in events {
+        match event {
+            EmulatorEvent::Reply(bytes) => {
+                let _ = input.send(bytes);
+            }
+            EmulatorEvent::Title(title) => on_event(TerminalEvent::Title(title)),
+            EmulatorEvent::Bell => on_event(TerminalEvent::Bell),
+            EmulatorEvent::ClipboardStore(text) => on_event(TerminalEvent::ClipboardStore(text)),
+        }
+    }
+}
+
+fn exit_code(mut child: Box<dyn Child + Send + Sync>) -> Option<u32> {
+    child.wait().ok().map(|status| status.exit_code())
+}
