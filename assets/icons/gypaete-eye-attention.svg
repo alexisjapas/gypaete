@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <!-- The eye of a bearded vulture with its red ring widened, as when the bird is alarmed. Drawn to say that something waits for the user; nothing uses it yet. -->
+  <defs>
+    <radialGradient id="ring" cx="32" cy="32" r="21.5" gradientUnits="userSpaceOnUse">
+      <stop offset=".45" stop-color="#FF4A3A"/>
+      <stop offset="1" stop-color="#C70F1A"/>
+    </radialGradient>
+    <radialGradient id="iris" cx="32" cy="32" r="10" gradientUnits="userSpaceOnUse">
+      <stop offset=".5" stop-color="#FBF4D2"/>
+      <stop offset="1" stop-color="#E7D089"/>
+    </radialGradient>
+  </defs>
+  <g transform="translate(32 32) scale(.96) translate(-32 -32)">
+    <path d="M1 43C11.65 4.55 30.51-2.15 63 21 52.35 59.45 33.49 66.15 1 43Z" fill="#15110E" stroke="#EFE6CF" stroke-width="2" stroke-linejoin="round"/>
+    <circle cx="32" cy="32" r="21.5" fill="url(#ring)"/>
+    <circle cx="32" cy="32" r="10" fill="url(#iris)"/>
+    <circle cx="32" cy="32" r="5" fill="#0C0A09"/>
+    <circle cx="30" cy="29.8" r="1.6" fill="#FFF" fill-opacity=".92"/>
+  </g>
+</svg>
