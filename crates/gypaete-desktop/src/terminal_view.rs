@@ -18,6 +18,7 @@ use gpui::{
 };
 use gypaete_client::{
     Client, ClientError, CreateSession, RemoteEvent, RemoteTerminal, SessionId, SessionInfo,
+    StartSession,
 };
 use gypaete_term::input::{self, Key, Modifiers, MouseAction, Wheel};
 use gypaete_term::{GridSize, Modes, Palette, Pointed, Selection, Snapshot, Unit};
@@ -62,6 +63,9 @@ pub(crate) enum Open {
     Create(CreateSession),
     /// A session that runs already.
     Attach(SessionId),
+    /// A session that is stopped: it is started again, in a terminal of
+    /// the size of the view, which then shows it.
+    Start(SessionId),
 }
 
 /// What a view tells whoever holds it.
@@ -69,6 +73,8 @@ pub(crate) enum Open {
 pub(crate) enum ViewEvent {
     /// The session the view was asked to create exists.
     Created(Box<SessionInfo>),
+    /// The stopped session the view was asked to start runs again.
+    Started(Box<SessionInfo>),
     /// The view cannot show its session; it shows why instead.
     Failed(String),
     /// `--bench-typing` has typed its last character.
@@ -76,10 +82,10 @@ pub(crate) enum ViewEvent {
 }
 
 enum State {
-    /// The session is created at the first layout, when the size of its
-    /// grid is known: created any earlier, its program would draw a first
-    /// screen for a size that is only a guess.
-    Unstarted(CreateSession),
+    /// The session is created, or started again, at the first layout, when
+    /// the size of its grid is known: any earlier, its program would draw
+    /// a first screen for a size that is only a guess.
+    Unstarted(Open),
     /// The daemon was asked for the session and has not answered yet.
     Opening,
     Attached(RemoteTerminal),
@@ -182,8 +188,8 @@ impl TerminalView {
             scroll_remainder: px(0.),
         };
         match open {
-            Open::Create(create) => view.state = State::Unstarted(create),
             Open::Attach(session) => view.open(Open::Attach(session), window, cx),
+            open @ (Open::Create(_) | Open::Start(_)) => view.state = State::Unstarted(open),
         }
         view
     }
@@ -194,7 +200,6 @@ impl TerminalView {
     }
 
     /// Why the view shows no session, if it cannot.
-    #[cfg(test)]
     pub(crate) fn failure(&self) -> Option<&str> {
         match &self.state {
             State::Failed(reason) => Some(reason),
@@ -228,13 +233,18 @@ impl TerminalView {
         self.grid = Some((grid, cell_pixels));
         match &self.state {
             State::Attached(terminal) => terminal.resize(grid, cell_pixels),
-            State::Unstarted(create) => {
+            State::Unstarted(Open::Create(create)) => {
                 let create = CreateSession {
                     size: grid,
                     cell_pixels,
                     ..create.clone()
                 };
                 self.open(Open::Create(create), window, cx);
+            }
+            // The size it is started with is the one just noted.
+            State::Unstarted(open) => {
+                let open = open.clone();
+                self.open(open, window, cx);
             }
             State::Opening | State::Failed(_) => {}
         }
@@ -355,11 +365,26 @@ impl TerminalView {
         // listens on the UI thread.
         let (sender, events) = async_channel::unbounded();
         let client = self.client.clone();
+        // What a session that is started again is started with: the size
+        // of this view, and the environment a new session would have.
+        let start = matches!(open, Open::Start(_)).then(|| {
+            let (size, cell_pixels) = self.grid.unwrap_or_default();
+            StartSession {
+                env: crate::environment::for_a_session(),
+                size,
+                cell_pixels,
+            }
+        });
         let opening = cx.background_spawn(async move {
-            let (created, session) = match open {
+            let (began, session) = match open {
                 Open::Create(create) => {
                     let info = client.create_session(create)?;
-                    (Some(info.clone()), info.id)
+                    let session = info.id.clone();
+                    (Some(ViewEvent::Created(Box::new(info))), session)
+                }
+                Open::Start(session) => {
+                    let info = client.start_session(&session, start.unwrap_or_default())?;
+                    (Some(ViewEvent::Started(Box::new(info))), session)
                 }
                 Open::Attach(session) => (None, session),
             };
@@ -367,15 +392,15 @@ impl TerminalView {
                 // Fails only when the view is gone.
                 let _ = sender.try_send(event);
             })?;
-            Ok::<_, ClientError>((created, terminal))
+            Ok::<_, ClientError>((began, terminal))
         });
 
         self.state = State::Opening;
         self.session_task = Some(cx.spawn_in(window, async move |this, cx| {
             match opening.await {
-                Ok((created, terminal)) => {
+                Ok((began, terminal)) => {
                     let opened = this.update_in(cx, |this, window, cx| {
-                        this.opened(created, terminal, window, cx);
+                        this.opened(began, terminal, window, cx);
                     });
                     if opened.is_err() {
                         return;
@@ -395,9 +420,11 @@ impl TerminalView {
         }));
     }
 
+    /// The view has its terminal. `began` is what to tell whoever holds
+    /// the view of a session it created, or started again, for that.
     fn opened(
         &mut self,
-        created: Option<SessionInfo>,
+        began: Option<ViewEvent>,
         terminal: RemoteTerminal,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -409,8 +436,8 @@ impl TerminalView {
         terminal.send_input(typed_ahead);
         self.state = State::Attached(terminal);
         self.told_focus = false;
-        if let Some(info) = created {
-            cx.emit(ViewEvent::Created(Box::new(info)));
+        if let Some(began) = began {
+            cx.emit(began);
         }
         if let Some(keystrokes) = self.bench_typing.take() {
             self.bench_task = Some(Self::bench(keystrokes, window, cx));
@@ -480,6 +507,7 @@ impl TerminalView {
             RemoteEvent::Title(_)
             | RemoteEvent::Bell
             | RemoteEvent::Exited(_)
+            | RemoteEvent::Stopped
             | RemoteEvent::Closed
             | RemoteEvent::Disconnected => {}
         }

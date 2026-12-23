@@ -97,9 +97,10 @@ much.
 
 That daemon still shares one thing with your real one: the data directory,
 `~/.local/share/gypaete` unless `XDG_DATA_HOME` says otherwise, which holds
-the list of repositories and the worktrees Gypaete creates. Set
-`GYPAETE_DATA_DIR` to another empty directory as well, so that an experiment
-neither lists your repositories nor creates worktrees among yours.
+the list of repositories, the worktrees Gypaete creates and what it keeps
+of the sessions to start them again. Set `GYPAETE_DATA_DIR` to another
+empty directory as well, so that an experiment neither lists your
+repositories nor creates worktrees among yours.
 
 A window opened on such a daemon still starts an icon in the notification
 area of your desktop, next to the one of your real sessions. Give it

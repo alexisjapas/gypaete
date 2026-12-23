@@ -65,6 +65,22 @@ pub(crate) fn outlive_interrupts() -> io::Result<()> {
     Ok(())
 }
 
+/// Calls `on_end` on a thread of its own when this program is asked to
+/// end, which it then no longer does by itself: for the host of a session,
+/// which has the screen of its terminal to keep first, and for the daemon,
+/// which has what it knows of its sessions to write.
+pub(crate) fn on_termination(on_end: impl Fn() + Send + 'static) -> io::Result<()> {
+    let mut signals = Signals::new([SIGTERM, SIGHUP, SIGINT])?;
+    thread::Builder::new()
+        .name("gypaete-signals".to_owned())
+        .spawn(move || {
+            for _ in signals.forever() {
+                on_end();
+            }
+        })?;
+    Ok(())
+}
+
 /// What the system tells a program about its terminal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Signal {

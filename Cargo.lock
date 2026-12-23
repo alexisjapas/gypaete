@@ -2485,6 +2485,7 @@ version = "0.0.0"
 dependencies = [
  "gypaete-proto",
  "gypaete-term",
+ "log",
  "parking_lot",
  "thiserror 2.0.21",
 ]

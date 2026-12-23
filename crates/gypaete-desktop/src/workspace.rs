@@ -243,7 +243,7 @@ pub(crate) struct Workspace {
     /// Another window was opened in the place of this one, which is on its
     /// way out.
     pub(crate) reopened: bool,
-    /// The daemon was asked to end every session and to stop: this window
+    /// The daemon was asked to stop every session and to stop: this window
     /// closes, and starts no daemon when that one hangs up.
     pub(crate) quitting: bool,
     /// The sessions looked at since the window opened. A session that is
@@ -392,6 +392,13 @@ impl Workspace {
         for session in gone {
             self.forget(&session);
         }
+        // Those that were stopped meanwhile have no terminal to follow.
+        let sessions = &self.sessions;
+        self.views.retain(|session, _| {
+            !sessions
+                .iter()
+                .any(|known| known.id == *session && known.stopped)
+        });
         if let Some(selected) = self.selected()
             && !self.sessions.iter().any(|known| known.id == *selected)
         {
@@ -444,8 +451,21 @@ impl Workspace {
                 let selected = self.selected() == Some(&info.id);
                 let before = self.sessions.iter().find(|known| known.id == info.id);
                 let notice = status::notice(before, &info);
+                // A session that was stopped under its terminal has none
+                // left to show: what is shown instead says so. A view that
+                // is starting the session, or says why it could not, stays.
+                let stopped = info.stopped
+                    && self
+                        .views
+                        .get(&info.id)
+                        .is_some_and(|shown| shown.view.read(cx).session().is_some());
+                if stopped {
+                    self.views.remove(&info.id);
+                }
                 self.remember(info);
-                if selected {
+                if selected && stopped {
+                    self.show_selection(window, cx);
+                } else if selected {
                     self.show_title(window);
                 }
                 // Whoever is looking at the session sees what it does.
@@ -982,6 +1002,8 @@ impl Workspace {
         self.start(create, None, window, cx);
     }
 
+    /// Shows a session. One that is stopped is not started for that: what
+    /// is shown says that it is stopped, and how to start it.
     pub(crate) fn select(
         &mut self,
         session: SessionId,
@@ -992,6 +1014,55 @@ impl Workspace {
             return;
         }
         self.selection = Selection::Session(session);
+        self.show_selection(window, cx);
+    }
+
+    /// What a click on the line of a session does: the session is shown,
+    /// and started again if it is stopped. Going through the list with the
+    /// keyboard starts nothing: the sessions passed over stay as they are.
+    pub(crate) fn open_session(
+        &mut self,
+        session: SessionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.select(session, window, cx);
+        self.start_shown(window, cx);
+    }
+
+    /// The stopped session that is looked at and is not being started:
+    /// the one Enter, or a click, starts again.
+    pub(crate) fn stopped_shown(&self, cx: &App) -> Option<SessionId> {
+        let selected = self.selected()?;
+        if !self.session(selected)?.stopped {
+            return None;
+        }
+        // A view that is starting it is left to: only one that says why it
+        // could not is tried again.
+        match self.views.get(selected) {
+            Some(shown) if shown.view.read(cx).failure().is_none() => None,
+            _ => Some(selected.clone()),
+        }
+    }
+
+    /// Starts the stopped session that is looked at, if there is one, and
+    /// shows its terminal: as it was when the session was stopped, as soon
+    /// as the daemon has started it.
+    pub(crate) fn start_shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(session), Some(client)) = (self.stopped_shown(cx), self.client.clone()) else {
+            return;
+        };
+        let metrics = self.metrics.clone();
+        let open = Open::Start(session.clone());
+        let view = cx.new(|cx| TerminalView::new(client, open, None, metrics, window, cx));
+        let subscription = cx.subscribe_in(&view, window, Self::on_view_event);
+        self.views.insert(
+            session,
+            Shown {
+                view,
+                _subscription: subscription,
+            },
+        );
         self.show_selection(window, cx);
     }
 
@@ -1071,6 +1142,9 @@ impl Workspace {
     fn show_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let (Selection::Session(session), Some(client)) = (&self.selection, &self.client)
             && !self.views.contains_key(session)
+            // A stopped session has no terminal to attach to: it is shown
+            // as stopped until it is started again.
+            && !self.session(session).is_some_and(|known| known.stopped)
         {
             let (client, session, metrics) =
                 (client.clone(), session.clone(), self.metrics.clone());
@@ -1135,6 +1209,14 @@ impl Workspace {
                     other => other,
                 };
                 self.show_selection(window, cx);
+            }
+            ViewEvent::Started(info) => {
+                // Only if the daemon has not said so yet: what it has said
+                // since is more recent than this.
+                if self.session(&info.id).is_some_and(|known| known.stopped) {
+                    self.remember(SessionInfo::clone(info));
+                    cx.notify();
+                }
             }
             ViewEvent::Failed(reason) => {
                 if self.bench {
@@ -1232,6 +1314,13 @@ impl Workspace {
             return;
         }
         let held = event.keystroke.modifiers;
+        // A stopped session that is looked at is started by Enter, as by
+        // a click on its line.
+        if event.keystroke.key == "enter" && !held.modified() && self.stopped_shown(cx).is_some() {
+            self.start_shown(window, cx);
+            cx.stop_propagation();
+            return;
+        }
         if !held.control || held.alt || held.platform {
             return;
         }
@@ -1446,7 +1535,7 @@ impl Render for Workspace {
                 );
             }
 
-            let (to_select, to_close) = (session.id.clone(), session.id.clone());
+            let (to_open, to_close) = (session.id.clone(), session.id.clone());
             let mut row = div()
                 .id(("session", index))
                 .flex_shrink_0()
@@ -1458,7 +1547,7 @@ impl Render for Workspace {
                 .cursor_pointer()
                 .hover(move |style| style.bg(hovered))
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    this.select(to_select.clone(), window, cx);
+                    this.open_session(to_open.clone(), window, cx);
                 }))
                 .on_mouse_down(
                     MouseButton::Right,
@@ -1471,6 +1560,10 @@ impl Render for Workspace {
                 .child(name);
             if selected.as_ref() == Some(&session.id) {
                 row = row.bg(chosen);
+            }
+            // Nothing runs in it: it stands back from those that do.
+            if session.stopped {
+                row = row.text_color(dim);
             }
             list = list.child(row);
         }
@@ -1540,8 +1633,7 @@ impl Render for Workspace {
                             .child(SharedString::from(format!("Close {label}?"))),
                     )
                     .child(small(format!(
-                        "{state} Closing the session ends it. Enter closes it, any other key \
-                         keeps it."
+                        "{state} Enter closes it, any other key keeps it."
                     )))
             }
             // A task is being asked for: what is typed, and for which
@@ -1631,9 +1723,26 @@ impl Render for Workspace {
         };
         let sidebar = sidebar.child(footer);
 
-        let shown: AnyElement = match self.shown_view() {
-            Some(view) => view.clone().into_any_element(),
-            None => div()
+        let stopped = self
+            .selected()
+            .and_then(|selected| self.session(selected))
+            .filter(|session| session.stopped);
+        let shown: AnyElement = match (self.shown_view(), stopped) {
+            (Some(view), _) => view.clone().into_any_element(),
+            // In the place of its terminal, until it is started again: a
+            // click here does it too.
+            (None, Some(session)) => div()
+                .id("stopped-session")
+                .size_full()
+                .p(PADDING)
+                .text_color(dim)
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.start_shown(window, cx);
+                }))
+                .child(SharedString::from(status::when_stopped(session)))
+                .into_any_element(),
+            (None, None) => div()
                 .size_full()
                 .p(PADDING)
                 .text_color(dim)

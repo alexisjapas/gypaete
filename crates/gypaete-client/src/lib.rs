@@ -34,7 +34,7 @@ use crate::terminal::Shared;
 pub use gypaete_proto::local::{RUNTIME_DIR_VARIABLE, RuntimeDir, build_of};
 pub use gypaete_proto::{
     AgentEvent, AgentEventKind, CreateSession, ErrorCode, Exit, InWorktree, RepositoryInfo,
-    SessionId, SessionInfo, Status, WorktreeInfo,
+    SessionId, SessionInfo, StartSession, Status, WorktreeInfo,
 };
 
 pub use crate::report::report;
@@ -112,7 +112,7 @@ pub enum ClientEvent {
     /// [`Client::subscribe`], and not for what git itself was asked behind
     /// the daemon.
     WorktreesChanged,
-    /// The daemon was asked to end every session and to stop, and does it
+    /// The daemon was asked to stop every session and to stop, and does it
     /// next: [`ClientEvent::Disconnected`] follows. Whoever starts a daemon
     /// when it finds none must not do it then. Only after
     /// [`Client::subscribe`].
@@ -279,10 +279,11 @@ impl Client {
         }
     }
 
-    /// Ends every session and stops the daemon: nothing is left running.
-    /// The clients that subscribed hear [`ClientEvent::Quitting`] first,
-    /// this one included. Returns once the sessions have ended, which is
-    /// when the daemon stops.
+    /// Stops every session and the daemon: nothing is left running. The
+    /// sessions are kept, each with what its terminal showed, and the next
+    /// daemon lists them as stopped. The clients that subscribed hear
+    /// [`ClientEvent::Quitting`] first, this one included. Returns once
+    /// nothing runs, which is when the daemon stops.
     pub fn quit(&self) -> Result<(), ClientError> {
         match self.inner.request_ok(ClientRequest::Quit) {
             // The daemon can be gone before its answer was read.
@@ -311,8 +312,30 @@ impl Client {
         }
     }
 
+    /// Starts a session that is stopped: the one [`SessionInfo::stopped`]
+    /// is said of. Its terminal shows what it showed, and in it an agent
+    /// goes on with its conversation, a shell is a new shell, and any
+    /// other program waits for the user to say that it is to run again.
+    /// Returns the session once it runs; one that runs already is
+    /// returned as it is.
+    pub fn start_session(
+        &self,
+        session: &SessionId,
+        start: StartSession,
+    ) -> Result<SessionInfo, ClientError> {
+        let request = ClientRequest::StartSession {
+            session: session.clone(),
+            start,
+        };
+        match self.inner.request(request)? {
+            ServerReply::Session(session) => Ok(session),
+            other => Err(unexpected(other)),
+        }
+    }
+
     /// Hangs up on the program of a session if it still runs, and forgets
-    /// the session. Returns once it no longer exists.
+    /// the session, with what was kept of it. Returns once it no longer
+    /// exists.
     pub fn close_session(&self, session: &SessionId) -> Result<(), ClientError> {
         self.inner
             .request_ok(ClientRequest::CloseSession(session.clone()))

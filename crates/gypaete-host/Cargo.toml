@@ -15,5 +15,6 @@ workspace = true
 gypaete-proto.workspace = true
 gypaete-term.workspace = true
 
+log.workspace = true
 parking_lot.workspace = true
 thiserror.workspace = true

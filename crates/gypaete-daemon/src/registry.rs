@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver as Inbox, SyncSender};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use gypaete_agents::{Agent, Start};
 use gypaete_host::{Asked, HostConfig};
@@ -14,15 +15,22 @@ use gypaete_proto::local::{
     REPOSITORY_VARIABLE, RUNTIME_DIR_VARIABLE, RuntimeDir, SESSION_VARIABLE, WORKTREE_VARIABLE,
 };
 use gypaete_proto::{
-    ClientMessage, ClientRequest, CreateSession, ErrorCode, ErrorReply, HostMessage, HostRequest,
-    InWorktree, Input, ServerEvent, ServerMessage, ServerReply, SessionId, SessionInfo,
+    AgentEvent, ClientMessage, ClientRequest, CreateSession, ErrorCode, ErrorReply, HostMessage,
+    HostRequest, InWorktree, Input, ServerEvent, ServerMessage, ServerReply, SessionId,
+    SessionInfo, StartSession,
 };
 use gypaete_term::EmulatorConfig;
 use gypaete_term::pty::Command;
 
 use crate::connection::{ClientLink, HostLink, HostReader, connect_host};
 use crate::launcher::{HostLauncher, Launch, Report};
+use crate::records::{Record, Records};
 use crate::repositories::{Pending, Repositories, Running};
+
+/// How long a daemon that stops gives what it queued for its clients and
+/// its hosts to be written. One that does not read is not waited for
+/// longer.
+const LAST_WORDS: Duration = Duration::from_secs(1);
 
 /// What reaches the thread that owns the state.
 pub(crate) enum Event {
@@ -34,10 +42,12 @@ pub(crate) enum Event {
     ClientGone {
         client: u64,
     },
-    /// The host of a session a client asked for is running.
+    /// The host of a session a client asked for is running: a new session,
+    /// or one that was stopped. `record` is what to keep of it.
     HostReady {
         host: HostLink,
         creator: Request,
+        record: Box<Record>,
     },
     LaunchFailed {
         creator: Request,
@@ -72,8 +82,19 @@ pub(crate) enum Event {
 /// build than the daemon, which is `daemon_build`. A host that told none is
 /// too old to tell, and is another build. A daemon that has none of its own
 /// has nothing to compare with, and says it of no session.
-fn described(mut info: SessionInfo, host_build: &str, daemon_build: &str) -> SessionInfo {
+///
+/// And with what is kept of it: a session was created when it first was,
+/// whichever host runs it now, which only knows when it started itself.
+fn described(
+    mut info: SessionInfo,
+    host_build: &str,
+    daemon_build: &str,
+    kept: Option<&Record>,
+) -> SessionInfo {
     info.host_is_another_build = !daemon_build.is_empty() && host_build != daemon_build;
+    if let Some(kept) = kept {
+        info.created_unix_ms = kept.created_unix_ms;
+    }
     info
 }
 
@@ -142,18 +163,30 @@ pub(crate) struct Registry {
     /// is said to be another build.
     build: String,
     repositories: Arc<Repositories>,
+    /// What is kept of every session, for it to be started again once its
+    /// host is gone. A session that is kept and has no host is stopped.
+    records: Records,
     events: SyncSender<Event>,
     /// Told when a client asks the daemon to stop: stopping is for whoever
     /// owns the daemon, which first stops taking new clients in.
     stop_asked: SyncSender<()>,
     clients: HashMap<u64, Client>,
+    /// The sessions that run: those that have a host.
     sessions: BTreeMap<SessionId, Session>,
     /// The sessions that are being started: asked for, and not yet among
     /// `sessions` or known to have failed. Each with the request it
     /// answers.
-    starting: Vec<(Request, Pending)>,
-    /// `Some` once the daemon was asked to end every session and to stop,
-    /// with the requests for it that wait for the last session to be gone.
+    starting: Vec<(Request, SessionId, Pending)>,
+    /// What the agents of those sessions reported already: the program of
+    /// a session runs before this thread hears of its host. Each report is
+    /// taken in, and answered, once the session is there.
+    early: Vec<(SessionId, Request, AgentEvent)>,
+    /// The stopped sessions among those, with the requests that wait for
+    /// each to run: the one it is started for first, which `starting` has
+    /// too, then those that asked meanwhile.
+    resuming: Vec<(SessionId, Vec<Request>)>,
+    /// `Some` once the daemon was asked to stop every session and to stop,
+    /// with the requests for it that wait for the last host to be gone.
     /// From then on no session is started: the daemon is on its way out.
     quitting: Option<Vec<Request>>,
     /// Shared with the threads that start hosts: each connection to a host
@@ -167,27 +200,45 @@ pub(crate) struct Registry {
     lost_sessions: Vec<SessionId>,
 }
 
+/// What a registry is made with.
+pub(crate) struct Parts {
+    pub(crate) directory: RuntimeDir,
+    pub(crate) launcher: Arc<dyn HostLauncher>,
+    /// The `gypaete` program, and which build of it this daemon is.
+    pub(crate) program: PathBuf,
+    pub(crate) build: String,
+    pub(crate) records: Records,
+    pub(crate) repositories: Repositories,
+    pub(crate) events: SyncSender<Event>,
+    pub(crate) stop_asked: SyncSender<()>,
+}
+
 impl Registry {
-    pub(crate) fn new(
-        directory: RuntimeDir,
-        launcher: Arc<dyn HostLauncher>,
-        program: PathBuf,
-        build: String,
-        repositories: Repositories,
-        events: SyncSender<Event>,
-        stop_asked: SyncSender<()>,
-    ) -> Self {
+    pub(crate) fn new(parts: Parts) -> Self {
+        let Parts {
+            directory,
+            launcher,
+            program,
+            build,
+            records,
+            repositories,
+            events,
+            stop_asked,
+        } = parts;
         Self {
             directory,
             launcher,
             program,
             build,
             repositories: Arc::new(repositories),
+            records,
             events,
             stop_asked,
             clients: HashMap::new(),
             sessions: BTreeMap::new(),
             starting: Vec::new(),
+            early: Vec::new(),
+            resuming: Vec::new(),
             quitting: None,
             next_link: Arc::new(AtomicU64::new(1)),
             next_subscription: 1,
@@ -203,11 +254,23 @@ impl Registry {
     /// Takes charge of a session whose host was found running.
     pub(crate) fn adopt(&mut self, host: HostLink) {
         log::info!("found session {} running", host.info.id);
+        // A session of a daemon from before sessions were kept: it is kept
+        // from now on, as its host describes it.
+        if self.records.get(&host.info.id).is_none() {
+            let shell = std::env::var("SHELL").ok();
+            self.records
+                .put(Record::of_host(&host.info, shell.as_deref()));
+        }
         self.insert(host);
     }
 
     fn insert(&mut self, host: HostLink) -> SessionInfo {
-        let info = described(host.info.clone(), &host.build, &self.build);
+        let info = described(
+            host.info.clone(),
+            &host.build,
+            &self.build,
+            self.records.get(&host.info.id),
+        );
         let session = Session {
             info: info.clone(),
             host,
@@ -239,22 +302,57 @@ impl Registry {
                     self.handle(request, message.request);
                 }
                 Event::ClientGone { client } => self.lost_clients.push(client),
-                Event::HostReady { host, creator } => {
+                Event::HostReady {
+                    host,
+                    creator,
+                    record,
+                } => {
+                    let resumed = self.resumed(|session, _| *session == host.info.id);
+                    self.records.put(*record);
                     // In this order: whoever asks what runs sees the
                     // session either as being started or as there.
                     let info = self.insert(host);
                     self.started(creator);
-                    self.reply(creator, ServerReply::Session(info.clone()));
-                    self.announce(&ServerEvent::SessionAdded(info.clone()), Vec::new());
+                    match resumed {
+                        // It was listed, as stopped: it is the same
+                        // session, which has changed.
+                        Some(waiting) => {
+                            for request in waiting {
+                                self.reply(request, ServerReply::Session(info.clone()));
+                            }
+                            self.announce(&ServerEvent::SessionChanged(info.clone()), Vec::new());
+                        }
+                        None => {
+                            self.reply(creator, ServerReply::Session(info.clone()));
+                            self.announce(&ServerEvent::SessionAdded(info.clone()), Vec::new());
+                        }
+                    }
+                    // What its agent reported before it was there.
+                    for (request, event) in self.take_early(&info.id) {
+                        self.agent_said(request, &info.id, event);
+                    }
                     // It was being started when everything was asked to
-                    // end: it ends as the others do.
+                    // stop: it stops as the others do.
                     if self.quitting.is_some() {
                         self.send_to_host(&info.id, HostRequest::Close);
                     }
                 }
                 Event::LaunchFailed { creator, error } => {
-                    self.started(creator);
-                    self.reply(creator, ServerReply::Error(error));
+                    if let Some(id) = self.started(creator) {
+                        for (request, _) in self.take_early(&id) {
+                            self.not_running(request, &id);
+                        }
+                    }
+                    // A session that could not be started again is still
+                    // stopped, and everyone who waited for it is told why.
+                    match self.resumed(|_, waiting| waiting.first() == Some(&creator)) {
+                        Some(waiting) => {
+                            for request in waiting {
+                                self.reply(request, ServerReply::Error(error.clone()));
+                            }
+                        }
+                        None => self.reply(creator, ServerReply::Error(error)),
+                    }
                 }
                 Event::Answer { request, reply } => self.reply(request, reply),
                 Event::WorktreesChanged => {
@@ -263,15 +361,13 @@ impl Registry {
                 Event::Running { reply } => {
                     // Whoever asked may have given up: nothing to do then.
                     let _ = reply.try_send(Running {
-                        sessions: self
-                            .sessions
-                            .values()
-                            .map(|session| session.info.clone())
-                            .collect(),
+                        // With those that are stopped: they are told apart
+                        // by what they say of themselves.
+                        sessions: self.listed(),
                         starting: self
                             .starting
                             .iter()
-                            .map(|(_, pending)| pending.clone())
+                            .map(|(_, _, pending)| pending.clone())
                             .collect(),
                     });
                 }
@@ -295,13 +391,37 @@ impl Registry {
             self.quit_once_nothing_runs();
         }
 
+        // What each program calls its session is kept with the rest: the
+        // hosts may be told to end at the same moment as this daemon, as
+        // when the machine shuts down, and a stopped session is told from
+        // another by its title.
+        let sessions = &self.sessions;
+        self.records.change_each(|record| {
+            if let Some(session) = sessions.get(&record.id) {
+                record.title.clone_from(&session.info.title);
+            }
+        });
+
         // Clients are hung up on, and hosts are let go of: their sessions
         // keep running, for the next daemon to find. Each connection is
         // closed by the thread that writes to it, once it has written what
         // was already queued: the answer to a request to stop is among
-        // that, and so is what was typed just before.
-        self.clients.clear();
-        self.sessions.clear();
+        // that, and so are what became of each session and what was typed
+        // just before. That is waited for: the process of a daemon ends
+        // when this thread does, whatever its other threads still hold.
+        let written: Vec<_> = std::mem::take(&mut self.clients)
+            .into_values()
+            .map(|client| client.link.finish())
+            .chain(
+                std::mem::take(&mut self.sessions)
+                    .into_values()
+                    .map(|session| session.host.finish()),
+            )
+            .collect();
+        let deadline = Instant::now() + LAST_WORDS;
+        for written in written {
+            written.wait(deadline);
+        }
     }
 
     fn is_current(&self, session: &SessionId, link: u64) -> bool {
@@ -315,11 +435,7 @@ impl Registry {
     fn handle(&mut self, request: Request, body: ClientRequest) {
         match body {
             ClientRequest::ListSessions => {
-                let mut sessions: Vec<SessionInfo> = self
-                    .sessions
-                    .values()
-                    .map(|session| session.info.clone())
-                    .collect();
+                let mut sessions = self.listed();
                 sessions.sort_by_key(|info| info.created_unix_ms);
                 self.reply(request, ServerReply::Sessions(sessions));
             }
@@ -329,12 +445,19 @@ impl Registry {
                 }
                 self.reply(request, ServerReply::Ok);
             }
-            ClientRequest::CreateSession(_) if self.quitting.is_some() => self.fail(
-                request,
-                ErrorCode::Failed,
-                "the daemon was asked to end every session and to stop",
-            ),
+            ClientRequest::CreateSession(_) | ClientRequest::StartSession { .. }
+                if self.quitting.is_some() =>
+            {
+                self.fail(
+                    request,
+                    ErrorCode::Failed,
+                    "the daemon was asked to stop every session and to stop",
+                );
+            }
             ClientRequest::CreateSession(create) => self.create(request, create),
+            ClientRequest::StartSession { session, start } => {
+                self.start_again(request, &session, start);
+            }
             ClientRequest::Attach(id) => self.attach(request, &id),
             ClientRequest::Detach(id) => {
                 self.detach(request.client, &id);
@@ -375,24 +498,38 @@ impl Registry {
                     );
                 }
             }
-            ClientRequest::CloseSession(id) => match self.sessions.get_mut(&id) {
-                Some(session) => {
+            ClientRequest::CloseSession(id) => {
+                if let Some(session) = self.sessions.get_mut(&id) {
                     // Answered when the host is gone, so that whoever asked
                     // knows the session no longer exists.
                     session.closing.push(request);
                     self.send_to_host(&id, HostRequest::Close);
+                } else if self.resuming.iter().any(|(resumed, _)| *resumed == id) {
+                    self.fail(
+                        request,
+                        ErrorCode::Failed,
+                        format!("session {id} is being started: ask again in a moment"),
+                    );
+                } else if self.records.get(&id).is_some() {
+                    // A stopped session: nothing runs, and what was kept of
+                    // it is all there is to remove.
+                    self.records.forget(&id);
+                    self.reply(request, ServerReply::Ok);
+                    self.announce(&ServerEvent::SessionRemoved(id), Vec::new());
+                } else {
+                    self.no_such_session(request, &id);
                 }
-                None => self.no_such_session(request, &id),
-            },
+            }
             ClientRequest::AgentEvent { session, event } => {
                 if self.sessions.contains_key(&session) {
-                    // The host keeps the status: it is told, and it says
-                    // what the session has become. Answered at once, so
-                    // that the hook that reports does not hold its agent up.
-                    self.send_to_host(&session, HostRequest::AgentEvent(event));
-                    self.reply(request, ServerReply::Ok);
+                    self.agent_said(request, &session, event);
+                } else if self.starting.iter().any(|(_, id, _)| *id == session) {
+                    // Its program runs already, and this thread has not
+                    // heard of its host yet: the report waits for it,
+                    // rather than being refused as one of no session.
+                    self.early.push((session, request, event));
                 } else {
-                    self.no_such_session(request, &session);
+                    self.not_running(request, &session);
                 }
             }
             ClientRequest::AddRepository { path, name } => {
@@ -443,7 +580,7 @@ impl Registry {
                 let _ = self.stop_asked.try_send(());
             }
             ClientRequest::Quit => {
-                log::info!("asked to end every session and to stop");
+                log::info!("asked to stop every session and to stop");
                 // First, for the clients that would start a daemon when
                 // this one hangs up: they are told before any of it shows.
                 if self.quitting.is_none() {
@@ -520,15 +657,11 @@ impl Registry {
         ) else {
             return;
         };
-        // What runs in the session finds its way back with these: the hooks
-        // of an agent first of all.
-        let session_env = vec![
-            (SESSION_VARIABLE.into(), id.as_str().into()),
-            (
-                RUNTIME_DIR_VARIABLE.into(),
-                self.directory.path().as_os_str().to_owned(),
-            ),
-        ];
+        // Its terminal starts with nothing: not with what a session that
+        // had the identifier before a restart of the machine left there.
+        self.records.forget_terminal(&id);
+        let terminal_file = self.records.terminal_file(&id);
+        let session_env = self.session_env(&id);
         let starting = Starting {
             launch: Launch {
                 config: HostConfig {
@@ -551,6 +684,7 @@ impl Registry {
                     // The host says which build it is: it can be
                     // another than this daemon.
                     build: String::new(),
+                    terminal_file,
                 },
                 env: (!create.env.is_empty()).then(|| {
                     create
@@ -563,16 +697,152 @@ impl Registry {
             agent,
             agent_dir,
             worktree: create.worktree,
+            again: None,
             link: self.next_link(),
             launcher: Arc::clone(&self.launcher),
             repositories: Arc::clone(&self.repositories),
             program: self.program.clone(),
         };
+        self.launch(request, pending, starting);
+    }
 
+    /// What runs in a session finds its way back with these: the hooks of
+    /// an agent first of all.
+    fn session_env(&self, id: &SessionId) -> Vec<(OsString, OsString)> {
+        vec![
+            (SESSION_VARIABLE.into(), id.as_str().into()),
+            (
+                RUNTIME_DIR_VARIABLE.into(),
+                self.directory.path().as_os_str().to_owned(),
+            ),
+        ]
+    }
+
+    /// Starts a session that is stopped: a new host for it, which shows
+    /// what its terminal showed, and in it what the session ran.
+    ///
+    /// An agent goes on with its conversation and a shell is a new shell,
+    /// both at once. Any other program, which would do again whatever it
+    /// did, waits in the terminal for the user to say so.
+    fn start_again(&mut self, request: Request, id: &SessionId, start: StartSession) {
+        // Asked of a session that runs, by whoever did not see it start:
+        // it is started, which is what was wanted.
+        if let Some(session) = self.sessions.get(id) {
+            let info = session.info.clone();
+            self.reply(request, ServerReply::Session(info));
+            return;
+        }
+        // Asked twice: one host is started, and both are answered.
+        if let Some((_, waiting)) = self.resuming.iter_mut().find(|(resumed, _)| resumed == id) {
+            waiting.push(request);
+            return;
+        }
+        let Some(record) = self.records.get(id).cloned() else {
+            self.no_such_session(request, id);
+            return;
+        };
+        let (Some(socket), Some(agent_dir)) =
+            (self.directory.host_socket(id), self.directory.agent_dir(id))
+        else {
+            self.no_such_session(request, id);
+            return;
+        };
+
+        // An agent this version does not know is a program like another.
+        let agent = (!record.agent.is_empty())
+            .then(|| Agent::resolve(&record.agent, "").ok().flatten())
+            .flatten();
+        // An agent that never said which conversation it is in is started
+        // as it was asked: with its first request, if it was given one.
+        let at_once = record.shell
+            || (agent.is_some() && (!record.conversation.is_empty() || record.args.is_empty()));
+        let program =
+            (!record.shell && !record.program.is_empty()).then(|| (&record.program).into());
+        let pending = Pending {
+            cwd: record.cwd.clone(),
+            branch: None,
+        };
+        let starting = Starting {
+            launch: Launch {
+                config: HostConfig {
+                    socket,
+                    id: id.clone(),
+                    name: record.name.clone(),
+                    agent: String::new(),
+                    asked: None,
+                    repository: String::new(),
+                    worktree: String::new(),
+                    command: Command {
+                        program,
+                        args: record.args.iter().map(OsString::from).collect(),
+                        cwd: Some(PathBuf::from(&record.cwd)),
+                        env: self.session_env(id),
+                    },
+                    size: start.size,
+                    cell_pixels: start.cell_pixels,
+                    emulator: EmulatorConfig::default(),
+                    build: String::new(),
+                    terminal_file: self.records.terminal_file(id),
+                },
+                // The environment is that of whoever starts the session
+                // now: the one it first had is not kept.
+                env: (!start.env.is_empty()).then(|| {
+                    start
+                        .env
+                        .into_iter()
+                        .map(|(name, value)| (name.into(), value.into()))
+                        .collect()
+                }),
+            },
+            agent,
+            agent_dir,
+            // Where it runs is there already, set up as it was.
+            worktree: None,
+            again: Some(Again {
+                record,
+                wait: !at_once,
+            }),
+            link: self.next_link(),
+            launcher: Arc::clone(&self.launcher),
+            repositories: Arc::clone(&self.repositories),
+            program: self.program.clone(),
+        };
+        self.resuming.push((id.clone(), vec![request]));
+        if !self.launch(request, pending, starting) {
+            self.resumed(|session, _| session == id);
+        }
+    }
+
+    /// The requests that wait for a stopped session to run, which is then
+    /// no longer being started: the first one that `is_it` holds for.
+    fn resumed(&mut self, is_it: impl Fn(&SessionId, &[Request]) -> bool) -> Option<Vec<Request>> {
+        let index = self
+            .resuming
+            .iter()
+            .position(|(session, waiting)| is_it(session, waiting))?;
+        Some(self.resuming.remove(index).1)
+    }
+
+    /// Every session: those that run, and those that are stopped.
+    fn listed(&self) -> Vec<SessionInfo> {
+        let running = self.sessions.values().map(|session| session.info.clone());
+        let stopped = self
+            .records
+            .all()
+            .filter(|record| !self.sessions.contains_key(&record.id))
+            .map(Record::stopped);
+        running.chain(stopped).collect()
+    }
+
+    /// Starts a host away from this thread, which hears how it went with
+    /// an event. Returns whether it is on its way: when it is not, whoever
+    /// asked was told.
+    fn launch(&mut self, request: Request, pending: Pending, starting: Starting) -> bool {
         // Starting a program takes time the other sessions must not wait
         // for, and creating a worktree for it even more: it happens on a
         // thread, which reports back with an event.
         let events = self.events.clone();
+        let id = starting.launch.config.id.clone();
         let spawned = thread::Builder::new()
             .name("gypaete-launch".to_owned())
             .spawn(move || {
@@ -582,11 +852,12 @@ impl Registry {
                     let _ = events.send(Event::WorktreesChanged);
                 };
                 match starting.start(made) {
-                    Ok((host, reader)) => {
+                    Ok((host, reader, record)) => {
                         // The session first, then what its host says of it.
                         let ready = Event::HostReady {
                             host,
                             creator: request,
+                            record: Box::new(record),
                         };
                         if events.send(ready).is_ok() {
                             reader.start(&events);
@@ -602,25 +873,59 @@ impl Registry {
             });
         match spawned {
             // Until that thread says how it went.
-            Ok(_) => self.starting.push((request, pending)),
-            Err(error) => self.fail(
-                request,
-                ErrorCode::Failed,
-                format!("failed to start a thread for the session: {error}"),
-            ),
+            Ok(_) => {
+                self.starting.push((request, id, pending));
+                true
+            }
+            Err(error) => {
+                self.fail(
+                    request,
+                    ErrorCode::Failed,
+                    format!("failed to start a thread for the session: {error}"),
+                );
+                false
+            }
         }
     }
 
     /// Notes that the session a request asked for is no longer being
-    /// started: it runs, or it never will.
-    fn started(&mut self, creator: Request) {
-        if let Some(index) = self
+    /// started: it runs, or it never will. Returns which session it is.
+    fn started(&mut self, creator: Request) -> Option<SessionId> {
+        let index = self
             .starting
             .iter()
-            .position(|(request, _)| *request == creator)
-        {
-            self.starting.remove(index);
+            .position(|(request, _, _)| *request == creator)?;
+        Some(self.starting.remove(index).1)
+    }
+
+    /// What the agent of a session reported while the session was being
+    /// started, in the order it did.
+    fn take_early(&mut self, id: &SessionId) -> Vec<(Request, AgentEvent)> {
+        let (of_it, others) = std::mem::take(&mut self.early)
+            .into_iter()
+            .partition(|(session, _, _)| session == id);
+        self.early = others;
+        of_it
+            .into_iter()
+            .map(|(_, request, event)| (request, event))
+            .collect()
+    }
+
+    /// Takes in what the agent of a session that runs reports.
+    fn agent_said(&mut self, request: Request, session: &SessionId, event: AgentEvent) {
+        // Which conversation the agent is in is what the session is
+        // started again with: it is kept as soon as it is told, and every
+        // time it is another.
+        if !event.conversation.is_empty() {
+            self.records.change(session, |record| {
+                record.conversation.clone_from(&event.conversation);
+            });
         }
+        // The host keeps the status: it is told, and it says what the
+        // session has become. Answered at once, so that the hook that
+        // reports does not hold its agent up.
+        self.send_to_host(session, HostRequest::AgentEvent(event));
+        self.reply(request, ServerReply::Ok);
     }
 
     /// Does what takes time for a request about repositories on a thread of
@@ -664,13 +969,16 @@ impl Registry {
             .ok()
             .and_then(|text| text.trim().parse::<u64>().ok())
             .unwrap_or(1);
-        // Never below a session that is running, whatever the file says.
+        // Never below a session that is running, whatever the file says,
+        // nor below one that is stopped: the file goes when the machine is
+        // restarted, and what is kept of the sessions does not.
         let highest = self
             .sessions
             .keys()
             .filter_map(|id| id.as_str().parse::<u64>().ok())
             .max()
-            .unwrap_or(0);
+            .unwrap_or(0)
+            .max(self.records.highest());
         let next = stored.max(highest + 1);
         std::fs::write(&path, (next + 1).to_string())
             .map_err(|error| format!("failed to write {}: {error}", path.display()))?;
@@ -684,7 +992,7 @@ impl Registry {
 
     fn attach(&mut self, request: Request, id: &SessionId) {
         let Some(session) = self.sessions.get_mut(id) else {
-            self.no_such_session(request, id);
+            self.not_running(request, id);
             return;
         };
         let Some(client) = self.clients.get_mut(&request.client) else {
@@ -745,7 +1053,7 @@ impl Registry {
 
     fn next_frame(&mut self, request: Request, id: &SessionId) {
         let Some(session) = self.sessions.get_mut(id) else {
-            self.no_such_session(request, id);
+            self.not_running(request, id);
             return;
         };
         let subscription = self
@@ -784,6 +1092,20 @@ impl Registry {
             ErrorCode::NotFound,
             format!("there is no session {id}"),
         );
+    }
+
+    /// Answers what was asked of a session that has no host: one that is
+    /// stopped, or none at all.
+    fn not_running(&mut self, request: Request, id: &SessionId) {
+        if self.records.get(id).is_some() {
+            self.fail(
+                request,
+                ErrorCode::Failed,
+                format!("session {id} is stopped: it is to be started again first"),
+            );
+        } else {
+            self.no_such_session(request, id);
+        }
     }
 
     fn fail(&mut self, request: Request, code: ErrorCode, message: impl Into<String>) {
@@ -850,7 +1172,7 @@ impl Registry {
                 if info.id != *id {
                     return;
                 }
-                let info = described(info, &session.host.build, &self.build);
+                let info = described(info, &session.host.build, &self.build, self.records.get(id));
                 session.info = info.clone();
                 let attached = session.attached();
                 self.announce(&ServerEvent::SessionChanged(info), attached);
@@ -899,7 +1221,7 @@ impl Registry {
 
     /// Forgets the clients and the sessions that were found gone. Forgetting
     /// one can reveal that another is gone too, hence the loop.
-    /// When everything was asked to end and the last session is gone:
+    /// When everything was asked to stop and the last host is gone:
     /// answers whoever asked, and has the daemon stopped as a request to
     /// stop does.
     fn quit_once_nothing_runs(&mut self) {
@@ -938,13 +1260,28 @@ impl Registry {
         }
     }
 
-    /// The host of a session is gone, and the session with it.
+    /// The host of a session is gone. The session goes with it when it was
+    /// asked to close. Otherwise it is stopped: when everything was asked
+    /// to stop, and when a host ends on its own, or is lost.
     fn forget_session(&mut self, id: &SessionId) {
         let Some(session) = self.sessions.remove(id) else {
             return;
         };
         session.host.close();
         let attached = session.attached();
+        let closed = !session.closing.is_empty();
+        if !closed {
+            // What its program last called it is how it is told from the
+            // other stopped sessions.
+            self.records.change(id, |record| {
+                record.title.clone_from(&session.info.title);
+            });
+        }
+        let stopped = self
+            .records
+            .get(id)
+            .filter(|_| !closed)
+            .map(Record::stopped);
         // Its socket is not touched: a host removes it when it ends, and if
         // this one is still alive behind a connection that broke, the socket
         // is how the next daemon finds it. What a killed host leaves behind
@@ -955,27 +1292,35 @@ impl Registry {
                 client.attached.remove(id);
             }
             if let Some(request) = subscription.waiting {
-                self.no_such_session(
-                    Request {
-                        client: subscription.client,
-                        id: request,
-                    },
-                    id,
-                );
+                let request = Request {
+                    client: subscription.client,
+                    id: request,
+                };
+                if closed {
+                    self.no_such_session(request, id);
+                } else {
+                    self.not_running(request, id);
+                }
             }
         }
         // What its agent was started with is only removed when the session
         // was asked to close: behind a connection that broke, the agent may
         // still be running. The rest is removed when a daemon starts.
-        if !session.closing.is_empty()
-            && let Some(agent_dir) = self.directory.agent_dir(id)
-        {
-            let _ = std::fs::remove_dir_all(agent_dir);
+        if closed {
+            if let Some(agent_dir) = self.directory.agent_dir(id) {
+                let _ = std::fs::remove_dir_all(agent_dir);
+            }
+            // After the host, which wrote what its terminal showed before
+            // it went: nothing is left of a session that was closed.
+            self.records.forget(id);
         }
         for request in session.closing {
             self.reply(request, ServerReply::Ok);
         }
-        self.announce(&ServerEvent::SessionRemoved(id.clone()), attached);
+        match stopped {
+            Some(info) => self.announce(&ServerEvent::SessionChanged(info), attached),
+            None => self.announce(&ServerEvent::SessionRemoved(id.clone()), attached),
+        }
     }
 }
 
@@ -989,6 +1334,8 @@ struct Starting {
     /// Where what the agent is started with is written.
     agent_dir: PathBuf,
     worktree: Option<InWorktree>,
+    /// For a session that was stopped: what it is started again from.
+    again: Option<Again>,
     /// The number of the connection to the host.
     link: u64,
     launcher: Arc<dyn HostLauncher>,
@@ -997,26 +1344,68 @@ struct Starting {
     program: PathBuf,
 }
 
+/// What a session that was stopped is started again from.
+struct Again {
+    /// What was kept of it.
+    record: Record,
+    /// Its program is not run again before the user says so, in the
+    /// terminal of the session: `gypaete run-again` asks, then becomes the
+    /// program.
+    wait: bool,
+}
+
 impl Starting {
     /// Starts the host of the session and connects to it. `made` is called
-    /// if a worktree had to be created for it.
-    fn start(self, made: impl FnOnce()) -> Result<(HostLink, HostReader), ErrorReply> {
+    /// if a worktree had to be created for it. Returns what to keep of the
+    /// session with the host.
+    fn start(self, made: impl FnOnce()) -> Result<(HostLink, HostReader, Record), ErrorReply> {
         let Self {
             mut launch,
             agent,
             agent_dir,
             worktree,
+            again,
             link,
             launcher,
             repositories,
             program,
         } = self;
         let failed = |message: String| ErrorReply::new(ErrorCode::Failed, message);
+        // A session can be stopped as far as the daemon knows and have a
+        // host all the same: one the daemon lost its connection to. That
+        // host is the session, and is found again rather than doubled.
+        if let Some(again) = &again {
+            let socket = &launch.config.socket;
+            match connect_host(socket, link) {
+                Ok((host, reader)) if host.info.id == launch.config.id => {
+                    return Ok((host, reader, again.record.clone()));
+                }
+                Ok((host, _)) => {
+                    let other = host.info.id.clone();
+                    host.close();
+                    return Err(failed(format!(
+                        "the host on {} says it runs session {other}",
+                        socket.display()
+                    )));
+                }
+                // Nobody listens: what a host that was killed left behind.
+                Err(error) if error.is_stale() => {
+                    let _ = std::fs::remove_file(socket);
+                }
+                Err(error) => {
+                    return Err(failed(format!(
+                        "the host of the session still runs, and cannot be reached: {}",
+                        Report(&error)
+                    )));
+                }
+            }
+        }
         let command = &mut launch.config.command;
         let asked = Asked {
             program: command.program.clone(),
             args: command.args.clone(),
         };
+        let shell = asked.program.is_none();
         let directory = command.cwd.clone().unwrap_or_default();
 
         // Where the session works: the worktree that was asked for, which
@@ -1074,6 +1463,11 @@ impl Starting {
                     cwd: command.cwd.as_deref().unwrap_or(&directory),
                     dir: &agent_dir,
                     hook_program: &program,
+                    // The one a session that is started again was in: the
+                    // agent goes on with it instead of starting another.
+                    conversation: again
+                        .as_ref()
+                        .map_or("", |again| again.record.conversation.as_str()),
                 })
                 .map_err(|error| failed(Report(&error).to_string()))?;
             command.args = prepared.into_iter().map(OsString::from).collect();
@@ -1091,6 +1485,15 @@ impl Starting {
             args.append(&mut command.args);
             command.program = Some(program.into_os_string());
             command.args = args;
+        } else if again.as_ref().is_some_and(|again| again.wait) {
+            // A program that is run again does again whatever it did: not
+            // before the user says so. `gypaete run-again` asks in the
+            // terminal of the session, then becomes the program.
+            let mut args: Vec<OsString> = vec!["run-again".into(), "--".into()];
+            args.extend(command.program.take());
+            args.append(&mut command.args);
+            command.program = Some(program.into_os_string());
+            command.args = args;
         }
         // The session is described by what was asked for.
         if command.program != asked.program || command.args != asked.args {
@@ -1099,6 +1502,32 @@ impl Starting {
 
         let socket = launch.config.socket.clone();
         launcher.launch(launch).map_err(failed)?;
-        connect_host(&socket, link).map_err(|error| failed(Report(&error).to_string()))
+        let (host, reader) =
+            connect_host(&socket, link).map_err(|error| failed(Report(&error).to_string()))?;
+        // What the host says of the session is what was asked for, and
+        // where it ended up running.
+        let info = &host.info;
+        let record = Record {
+            id: info.id.clone(),
+            name: info.name.clone(),
+            program: info.program.clone(),
+            args: info.args.clone(),
+            shell,
+            // Its program has not said yet: the one a session that is
+            // started again had is that of what ran before.
+            title: info.title.clone(),
+            agent: info.agent.clone(),
+            conversation: again
+                .as_ref()
+                .map(|again| again.record.conversation.clone())
+                .unwrap_or_default(),
+            cwd: info.cwd.clone(),
+            repository: info.repository.clone(),
+            worktree: info.worktree.clone(),
+            // A session was created when it first was.
+            created_unix_ms: again
+                .map_or(info.created_unix_ms, |again| again.record.created_unix_ms),
+        };
+        Ok((host, reader, record))
     }
 }

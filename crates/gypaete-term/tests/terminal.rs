@@ -178,3 +178,33 @@ fn dropping_the_terminal_hangs_up_on_the_program() {
     // The reader thread outlives the terminal just long enough to report it.
     wait_for_exit(&events);
 }
+
+#[test]
+fn a_terminal_goes_on_from_the_contents_it_is_given() {
+    let (sender, events) = mpsc::channel();
+    let config = TerminalConfig {
+        command: Command::new("sh").args(["-c", "printf 'after\\n'"]),
+        size: GridSize::new(80, 24),
+        // With what would make a terminal answer, and ring: nothing of it
+        // reaches the program or whoever listens.
+        contents: b"\x1b[32mbefore\x1b[0m\r\n\x1b[6n\x07".to_vec(),
+        ..TerminalConfig::default()
+    };
+    let terminal = Terminal::spawn(config, move |event| {
+        let _ = sender.send(event);
+    })
+    .expect("the terminal starts");
+
+    let mut heard = Vec::new();
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        match events.recv_timeout(remaining) {
+            Ok(TerminalEvent::Exited { .. }) => break,
+            Ok(event) => heard.push(event),
+            Err(error) => panic!("the program did not exit in time: {error}"),
+        }
+    }
+    assert_eq!(screen(&terminal), "before\nafter");
+    assert!(!heard.contains(&TerminalEvent::Bell), "{heard:?}");
+}

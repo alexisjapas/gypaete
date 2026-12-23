@@ -686,7 +686,7 @@ fn the_eye_follows_the_daemon_and_its_agents() {
             "Open Gypaete",
             "Restart Gypaete",
             "Stop everything",
-            "  End the session and stop Gypaete",
+            "  Stop the session and Gypaete",
         ],
     );
     assert_eq!(
@@ -720,7 +720,7 @@ fn the_eye_follows_the_daemon_and_its_agents() {
             "Open Gypaete",
             "Restart Gypaete",
             "Stop everything",
-            "  End the session and stop Gypaete",
+            "  Stop the session and Gypaete",
         ],
     );
 
@@ -769,7 +769,7 @@ fn the_eye_follows_the_daemon_and_its_agents() {
             "Open Gypaete",
             "Restart Gypaete",
             "Stop everything",
-            "  End the session and stop Gypaete",
+            "  Stop the session and Gypaete",
         ],
     );
     desktop.ran_nothing();
@@ -808,19 +808,37 @@ fn everything_stops_from_the_menu() {
             "Open Gypaete",
             "Restart Gypaete",
             "Stop everything",
-            "  End the 2 sessions and stop Gypaete",
+            "  Stop the 2 sessions and Gypaete",
         ],
     );
 
-    // The sessions end, the daemon stops, and the icon goes with them.
-    desktop.click(&item, "End the 2 sessions and stop Gypaete");
+    // The sessions stop, the daemon too, and the icon goes with them.
+    desktop.click(&item, "Stop the 2 sessions and Gypaete");
     assert!(tray.ended().success());
     serving.join().expect("the daemon stopped");
     assert!(!desktop.runtime_dir.daemon_socket().exists());
-    // Nothing is left for the next daemon.
+    // Nothing is left running for the next daemon, which lists the
+    // sessions as stopped: an icon that sees them has nothing to stop but
+    // Gypaete itself.
     let daemon = desktop.start_daemon();
     let sessions = desktop.client().list_sessions().expect("the sessions");
-    assert_eq!(sessions.len(), 0, "{sessions:?}");
+    assert_eq!(sessions.len(), 2, "{sessions:?}");
+    assert!(
+        sessions.iter().all(|session| session.stopped),
+        "{sessions:?}"
+    );
+    let tray = desktop.run_tray(&[]);
+    let item = desktop.registration();
+    desktop.wait_for_menu(
+        &item,
+        &[
+            "Open Gypaete",
+            "Restart Gypaete",
+            "Stop everything",
+            "  Stop Gypaete",
+        ],
+    );
+    drop(tray);
     drop(daemon);
     desktop.ran_nothing();
 }

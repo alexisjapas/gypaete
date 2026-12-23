@@ -63,7 +63,8 @@ pub(crate) struct Entered {
 /// under a program.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Running {
-    /// The sessions that exist.
+    /// The sessions that exist: those that run, and those that are stopped
+    /// and would run where they did when they are started again.
     pub(crate) sessions: Vec<SessionInfo>,
     /// The sessions that are being started.
     pub(crate) starting: Vec<Pending>,
@@ -498,7 +499,7 @@ impl Repositories {
                 "a session is being started in {name}: ask again in a moment"
             )));
         }
-        let running: Vec<&str> = sessions
+        let (stopped, running): (Vec<&SessionInfo>, Vec<&SessionInfo>) = sessions
             .iter()
             .filter(|session| {
                 session.exit.is_none()
@@ -507,8 +508,32 @@ impl Repositories {
                         // was not known yet says nothing of a worktree.
                         || real(Path::new(&session.cwd)).starts_with(&directory))
             })
-            .map(|session| session.id.as_str())
-            .collect();
+            .partition(|session| session.stopped);
+        let ids = |sessions: &[&SessionInfo]| -> Vec<String> {
+            sessions
+                .iter()
+                .map(|session| session.id.to_string())
+                .collect()
+        };
+        // A session that is stopped runs nothing, and is where its work
+        // was: it would have nowhere to start again.
+        match ids(&stopped).as_slice() {
+            [] => {}
+            [session] => {
+                return Err(failed(format!(
+                    "session {session} is stopped in {name}, and would start there again: close \
+                     it first"
+                )));
+            }
+            sessions => {
+                return Err(failed(format!(
+                    "sessions {} are stopped in {name}, and would start there again: close them \
+                     first",
+                    sessions.join(", ")
+                )));
+            }
+        }
+        let running = ids(&running);
         match running.as_slice() {
             [] => {}
             [session] => {
@@ -962,6 +987,7 @@ mod tests {
             repository: String::new(),
             worktree: String::new(),
             host_is_another_build: false,
+            stopped: false,
         };
         assert_eq!(
             refused(Some(Running {

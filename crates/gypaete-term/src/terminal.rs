@@ -29,6 +29,10 @@ pub struct TerminalConfig {
     /// Size of one cell in pixels, `(0, 0)` when unknown.
     pub cell_pixels: (u16, u16),
     pub emulator: EmulatorConfig,
+    /// What the terminal shows before the program writes anything: what
+    /// [`Emulator::contents`] gave of another terminal, which this one goes
+    /// on from. Empty for a terminal that starts with nothing.
+    pub contents: Vec<u8>,
 }
 
 /// Something the owner of a [`Terminal`] should react to. Events are
@@ -99,6 +103,13 @@ impl Terminal {
 
         let mut emulator = Emulator::new(size, config.emulator);
         emulator.resize(size, config.cell_pixels);
+        // Before anything the program writes is read. What these bytes ask
+        // of a terminal is not done: none of it comes from the program,
+        // which waits for no answer.
+        if !config.contents.is_empty() {
+            emulator.advance(&config.contents);
+            emulator.take_events();
+        }
         let emulator = Arc::new(Mutex::new(emulator));
 
         // Input goes through a thread: writing to a pseudo-terminal blocks

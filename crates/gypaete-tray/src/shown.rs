@@ -60,7 +60,8 @@ pub(crate) enum Action {
     /// Replace the daemon and this icon by those of the build that is
     /// installed. The sessions go on.
     Restart,
-    /// End every session, the daemon and this icon.
+    /// Stop every session, the daemon and this icon. The sessions are
+    /// kept: the next window lists them, stopped.
     Quit,
 }
 
@@ -123,9 +124,11 @@ pub(crate) fn shown(daemon: Daemon<'_>, failure: Option<&str>) -> Shown {
         }
     }
     // A session whose program has ended is neither waiting nor running.
+    // Neither those whose program ended nor those that are stopped: nothing
+    // runs in them, and nothing of them is waited for.
     let running: Vec<&SessionInfo> = sessions
         .iter()
-        .filter(|session| session.exit.is_none())
+        .filter(|session| session.exit.is_none() && !session.stopped)
         .collect();
     let waiting: Vec<&SessionInfo> = running
         .iter()
@@ -152,8 +155,8 @@ pub(crate) fn shown(daemon: Daemon<'_>, failure: Option<&str>) -> Shown {
         entries: vec![Entry::Line {
             label: match running.len() {
                 0 => "Stop Gypaete".to_owned(),
-                1 => "End the session and stop Gypaete".to_owned(),
-                count => format!("End the {count} sessions and stop Gypaete"),
+                1 => "Stop the session and Gypaete".to_owned(),
+                count => format!("Stop the {count} sessions and Gypaete"),
             },
             action: Action::Quit,
         }],
@@ -238,6 +241,7 @@ mod tests {
             repository: String::new(),
             worktree: String::new(),
             host_is_another_build: false,
+            stopped: false,
         }
     }
 
@@ -303,14 +307,26 @@ mod tests {
         let one = running(&[session("1", Status::Working, ""), ended.clone()]);
         assert_eq!(one.eye, Eye::Awake);
         assert_eq!(one.summary, "1 session");
-        assert_eq!(one.menu[2], stop("End the session and stop Gypaete"));
+        assert_eq!(one.menu[2], stop("Stop the session and Gypaete"));
         let two = running(&[
             session("1", Status::None, ""),
             session("2", Status::Done, "All tests pass."),
             ended,
         ]);
         assert_eq!(two.summary, "2 sessions");
-        assert_eq!(two.menu[2], stop("End the 2 sessions and stop Gypaete"));
+
+        // Nor what is stopped, whatever it was doing when it stopped.
+        let stopped = SessionInfo {
+            stopped: true,
+            ..session("4", Status::Waiting, "Bash: Run the tests")
+        };
+        let only = running(std::slice::from_ref(&stopped));
+        assert_eq!(only, running(&[]));
+        let with = running(&[session("1", Status::Working, ""), stopped]);
+        assert_eq!(with.eye, Eye::Awake);
+        assert_eq!(with.summary, "1 session");
+        assert_eq!(with.menu[2], stop("Stop the session and Gypaete"));
+        assert_eq!(two.menu[2], stop("Stop the 2 sessions and Gypaete"));
     }
 
     #[test]
@@ -340,7 +356,7 @@ mod tests {
                 Entry::Separator,
                 line("Open Gypaete", Action::Open(None)),
                 line("Restart Gypaete", Action::Restart),
-                stop("End the 3 sessions and stop Gypaete"),
+                stop("Stop the 3 sessions and Gypaete"),
             ]
         );
         assert_eq!(

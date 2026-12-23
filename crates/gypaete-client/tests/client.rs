@@ -1,7 +1,7 @@
 //! The client library against a daemon running in the test process, with
 //! real programs in the sessions.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver};
@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use gypaete_client::{
     Client, ClientError, ClientEvent, CreateSession, ErrorCode, Exit, RemoteEvent, RemoteTerminal,
-    RuntimeDir, SessionId,
+    RuntimeDir, SessionId, StartSession,
 };
 use gypaete_daemon::{Daemon, DaemonConfig, GitCli, ThreadLauncher};
 use gypaete_term::{GridSize, Modes, Snapshot};
@@ -34,14 +34,33 @@ impl TestDir {
     }
 
     fn start(&self) -> Daemon {
+        self.start_as("gypaete".into())
+    }
+
+    /// Starts a daemon whose `gypaete` program is `program`.
+    fn start_as(&self, program: PathBuf) -> Daemon {
         Daemon::start(DaemonConfig {
             runtime_dir: self.0.clone(),
             launcher: Arc::new(ThreadLauncher),
-            program: "gypaete".into(),
+            program,
             git: Arc::new(GitCli::default()),
             data_dir: self.0.path().join("data"),
         })
         .expect("the daemon starts")
+    }
+
+    /// Writes a `gypaete` program that runs a program again without
+    /// asking: what `gypaete run-again` does once the user has pressed
+    /// Enter. Returns its path.
+    fn program_that_runs_again(&self) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        std::fs::create_dir_all(self.0.path()).expect("create the directory");
+        let program = self.0.path().join("gypaete");
+        std::fs::write(&program, "#!/bin/sh\nshift 2\nexec \"$@\"\n").expect("write the program");
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
+            .expect("make it a program");
+        program
     }
 
     /// Connects a client, and returns it with the events it receives.
@@ -269,6 +288,97 @@ fn a_subscriber_and_a_terminal_hear_what_happens_to_a_session() {
     client.close_session(&session.id).expect("close");
     watched.event(|event| *event == RemoteEvent::Closed);
     assert_eq!(next(&events), ClientEvent::SessionRemoved(session.id));
+    assert_eq!(client.list_sessions().expect("list"), []);
+}
+
+#[test]
+fn a_session_that_stops_is_said_stopped_and_is_started_again() {
+    let directory = TestDir::new();
+    let program = directory.program_that_runs_again();
+    let daemon = directory.start_as(program.clone());
+    let (client, events) = directory.client();
+    client.subscribe().expect("subscribe");
+    let session = client
+        .create_session(script(r"printf 'one\r\n'; cat"))
+        .expect("create");
+    assert_eq!(next(&events), ClientEvent::SessionAdded(session.clone()));
+    let mut watched = Watched::attach(&client, &session.id);
+    watched.screen_until(|screen| screen.row_text(0) == "one");
+
+    // Everything stops: the terminal and the subscriber hear that the
+    // session is stopped, not that it is gone.
+    let serving = std::thread::spawn(move || daemon.wait());
+    let (other, _) = directory.client();
+    other.quit().expect("everything stops");
+    watched.event(|event| *event == RemoteEvent::Stopped);
+    assert!(watched.terminal.info().stopped);
+    loop {
+        match next(&events) {
+            ClientEvent::SessionChanged(info) if info.stopped => {
+                assert_eq!(info.id, session.id);
+                break;
+            }
+            ClientEvent::SessionRemoved(id) => panic!("session {id} was said removed"),
+            ClientEvent::Disconnected => panic!("the session was never said stopped"),
+            _ => {}
+        }
+    }
+    serving.join().expect("the daemon stopped");
+    drop((watched, client, other));
+
+    // The next daemon lists it, stopped. There is nothing to attach to
+    // before it is started again.
+    let _daemon = directory.start_as(program);
+    let (client, events) = directory.client();
+    client.subscribe().expect("subscribe");
+    let listed = client.list_sessions().expect("list");
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!(listed[0].id, session.id);
+    assert!(listed[0].stopped);
+    assert_eq!(listed[0].created_unix_ms, session.created_unix_ms);
+    let error = client
+        .attach(&session.id, |_| {})
+        .map(drop)
+        .expect_err("nothing runs in it");
+    assert!(matches!(
+        &error,
+        ClientError::Refused(error) if error.code == ErrorCode::Failed
+    ));
+    assert_eq!(
+        error.to_string(),
+        "session 1 is stopped: it is to be started again first"
+    );
+
+    // Started again, it is a session like another, whose terminal shows
+    // what it showed.
+    let start = StartSession {
+        size: GridSize::new(40, 6),
+        ..StartSession::default()
+    };
+    let started = client
+        .start_session(&session.id, start.clone())
+        .expect("start again");
+    assert!(!started.stopped);
+    assert_eq!(started.created_unix_ms, session.created_unix_ms);
+    assert!(matches!(
+        next(&events),
+        ClientEvent::SessionChanged(info) if info.id == session.id && !info.stopped
+    ));
+    let mut watched = Watched::attach(&client, &session.id);
+    watched.screen_until(|screen| screen.row_text(0) == "one" && screen.row_text(1) == "one");
+    watched.terminal.send_input(b"two\r".to_vec());
+    watched.screen_until(|screen| screen.row_text(3) == "two");
+
+    // Asked for again, it is the session that runs, and nothing starts.
+    let again = client
+        .start_session(&session.id, start)
+        .expect("it runs already");
+    assert_eq!(again.id, session.id);
+    assert!(!again.stopped);
+    assert_eq!(client.list_sessions().expect("list").len(), 1);
+
+    client.close_session(&session.id).expect("close");
+    watched.event(|event| *event == RemoteEvent::Closed);
     assert_eq!(client.list_sessions().expect("list"), []);
 }
 

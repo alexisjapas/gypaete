@@ -40,6 +40,10 @@ pub struct Start<'a> {
     pub dir: &'a Path,
     /// The `gypaete` program its hooks run.
     pub hook_program: &'a Path,
+    /// The conversation to take up again, as the agent named it in what it
+    /// reported ([`AgentEvent::conversation`]): the agent is started again
+    /// in a session that was stopped. Empty to start it as it was asked.
+    pub conversation: &'a str,
 }
 
 #[derive(Debug, thiserror::Error)]

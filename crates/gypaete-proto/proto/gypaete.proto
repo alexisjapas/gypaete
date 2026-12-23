@@ -132,6 +132,12 @@ message Session {
   // in that session. Set by the daemon, which knows both builds from the
   // two handshakes; a host leaves it unset.
   bool host_is_another_build = 18;
+  // No program runs in the session: it was stopped with everything else,
+  // by a restart of the machine, or its host was lost. The daemon kept
+  // what it was started with, and starts it again when asked
+  // (`start_session`). It has no terminal to attach to meanwhile, no
+  // process and no status, and its size says nothing.
+  bool stopped = 19;
 }
 
 // A git repository the daemon was told about: it can create worktrees of
@@ -299,6 +305,10 @@ message AgentEvent {
   // sub-agents gives each of them a key of its own, and the empty one to
   // itself, so that what one of them does never hides that another waits.
   string key = 3;
+  // How the agent itself names the conversation it is in, when it has such
+  // a name: what it is given to take the conversation up again, in a
+  // session that is started again. Empty when it gave none.
+  string conversation = 4;
 }
 
 enum AgentEventKind {
@@ -353,8 +363,8 @@ message ClientMessage {
     Resize resize = 17;
     // No reply.
     Scroll scroll = 18;
-    // Hang up on the program if it still runs, and forget the session.
-    // Reply: `Ok`.
+    // Hang up on the program if it still runs, and forget the session: what
+    // the daemon kept of it, and what its terminal showed. Reply: `Ok`.
     CloseSession close_session = 19;
     // Reply: `Ok`.
     AgentEvent agent_event = 20;
@@ -374,6 +384,11 @@ message ClientMessage {
     // Reply: `Ok` once every session has ended, and then the daemon stops.
     // The clients that subscribed are sent `Quitting` first.
     Quit quit = 27;
+    // Start a session that is stopped again: its program, in the directory
+    // it was in, in the terminal as it was when it stopped. An agent takes
+    // its conversation up again. Reply: `Session`, also for a session that
+    // already runs.
+    StartSession start_session = 28;
   }
 }
 
@@ -386,6 +401,16 @@ message CloseSession {}
 message EnvVar {
   string name = 1;
   string value = 2;
+}
+
+// What a session that is started again is given anew: the rest is what it
+// was first started with, which the daemon kept.
+message StartSession {
+  // The complete environment of the program. Empty: the daemon's own.
+  repeated EnvVar env = 1;
+  GridSize size = 2;
+  uint32 cell_width = 3;
+  uint32 cell_height = 4;
 }
 
 message CreateSession {
@@ -465,9 +490,11 @@ message RemoveWorktree {
 // programs go on: the daemon that is started next finds them.
 message StopDaemon {}
 
-// Ends every session, as `close_session` does for one, then stops the
-// daemon: nothing is left running for the user to come back to. While it
-// waits for the sessions to end, the daemon starts no other.
+// Stops every session, then the daemon: nothing is left running. The
+// sessions are not forgotten, as `close_session` forgets one: the daemon
+// that is started next lists them, stopped, and starts each again when
+// asked. While it waits for the programs to end, the daemon starts no
+// session.
 message Quit {}
 
 // Daemon to client.

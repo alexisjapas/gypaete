@@ -23,6 +23,11 @@ pub enum RemoteEvent {
     /// The program exited. The session stays, with its last screen, until it
     /// is closed.
     Exited(Exit),
+    /// The session was stopped: nothing runs in it any more, and it is
+    /// still there, to be started again. The terminal keeps the last
+    /// screen it was sent, and is sent no other: the session is attached
+    /// to anew once it runs.
+    Stopped,
     /// The session no longer exists.
     Closed,
     /// The connection to the daemon was lost. The session may well be
@@ -98,13 +103,20 @@ impl Shared {
 
     /// The daemon described the session again: reports what is new.
     pub(crate) fn session_changed(&self, info: &SessionInfo) {
-        let (title, exit) = {
+        let (title, exit, stopped) = {
             let mut state = self.state.lock();
-            let title = (state.info.title != info.title).then(|| info.title.clone());
+            let stopped = info.stopped && !state.info.stopped;
+            // A stopped session has no title: the one its program set
+            // stays with the last screen.
+            let title =
+                (!info.stopped && state.info.title != info.title).then(|| info.title.clone());
             let exit = info.exit.filter(|_| state.info.exit.is_none());
             state.info = info.clone();
-            (title, exit)
+            (title, exit, stopped)
         };
+        if stopped {
+            self.emit(RemoteEvent::Stopped);
+        }
         if let Some(title) = title {
             self.emit(RemoteEvent::Title(title));
         }

@@ -35,6 +35,9 @@ impl HostConfig {
         if !self.worktree.is_empty() {
             option("--worktree", self.worktree.clone().into());
         }
+        if let Some(file) = &self.terminal_file {
+            option("--terminal-file", file.clone().into());
+        }
         option("--cols", self.size.cols.to_string().into());
         option("--rows", self.size.rows.to_string().into());
         option("--cell-width", self.cell_pixels.0.to_string().into());
@@ -69,6 +72,7 @@ impl HostConfig {
         let mut agent = String::new();
         let mut repository = String::new();
         let mut worktree = String::new();
+        let mut terminal_file = None;
         let mut size = GridSize::default();
         let mut cell_pixels = (0, 0);
         let mut emulator = EmulatorConfig::default();
@@ -96,6 +100,7 @@ impl HostConfig {
                 "--agent" => agent = text(option, value)?,
                 "--repository" => repository = text(option, value)?,
                 "--worktree" => worktree = text(option, value)?,
+                "--terminal-file" => terminal_file = Some(PathBuf::from(value)),
                 "--asked-program" => asked_program = Some(value),
                 "--cols" => size.cols = number(option, value)?,
                 "--rows" => size.rows = number(option, value)?,
@@ -131,6 +136,7 @@ impl HostConfig {
             cell_pixels,
             emulator,
             build: String::new(),
+            terminal_file,
         })
     }
 }
@@ -173,6 +179,9 @@ mod tests {
             },
             // Not an argument: a host is not told which build it is.
             build: String::new(),
+            terminal_file: Some(PathBuf::from(
+                "/home/someone/.local/share/gypaete/7.terminal",
+            )),
         }
     }
 
@@ -186,6 +195,7 @@ mod tests {
         assert_eq!(left.asked, right.asked);
         assert_eq!(left.repository, right.repository);
         assert_eq!(left.worktree, right.worktree);
+        assert_eq!(left.terminal_file, right.terminal_file);
         assert_eq!(left.size, right.size);
         assert_eq!(left.cell_pixels, right.cell_pixels);
         assert_eq!(
@@ -208,6 +218,7 @@ mod tests {
             asked: None,
             repository: String::new(),
             worktree: String::new(),
+            terminal_file: None,
             ..config.clone()
         };
         let parsed = HostConfig::from_args(shell.to_args()).expect("parses");

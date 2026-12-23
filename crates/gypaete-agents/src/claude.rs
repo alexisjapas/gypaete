@@ -6,8 +6,11 @@
 //! is written to a file of theirs. Each hook receives one JSON object on its
 //! standard input, and inherits the environment of the agent.
 //!
+//! Claude Code names each conversation, tells that name to every hook, and
+//! takes it on its command line to go on with one: `--resume <name>`.
+//!
 //! What is relied on here was observed with Claude Code 2.1.347; the tests
-//! hold what it sent.
+//! hold what it sent, and its options are those its `--help` listed.
 
 use std::fs;
 use std::os::unix::fs::DirBuilderExt;
@@ -47,8 +50,66 @@ const EVENTS: &[&str] = &[
 /// How much of what the agent said is passed on, in characters.
 const MAX_DETAIL_CHARS: usize = 300;
 
+/// The option that makes Claude Code go on with a conversation.
+const RESUME_OPTION: &str = "--resume";
+
+/// How many words an option takes after it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Takes {
+    Nothing,
+    One,
+    /// Every word up to the next option.
+    Several,
+}
+
+/// The options a conversation that is taken up again is given anew, among
+/// those it was first started with: those that say how the agent works.
+///
+/// Whatever is not here is left out. The first request and what chose a
+/// conversation must be: the request would be made a second time, and the
+/// conversation is the one to go on with. An option this list does not know
+/// is left out as well, with the word after it, which may be its value:
+/// what is left is then always a command line Claude Code accepts.
+const KEPT_OPTIONS: &[(&str, Takes)] = &[
+    ("--add-dir", Takes::Several),
+    ("--agent", Takes::One),
+    ("--allow-dangerously-skip-permissions", Takes::Nothing),
+    ("--allowedTools", Takes::Several),
+    ("--allowed-tools", Takes::Several),
+    ("--append-system-prompt", Takes::One),
+    ("--autocompact", Takes::One),
+    ("--ax-screen-reader", Takes::Nothing),
+    ("--bare", Takes::Nothing),
+    ("--betas", Takes::Several),
+    ("--brief", Takes::Nothing),
+    ("--chrome", Takes::Nothing),
+    ("--dangerously-skip-permissions", Takes::Nothing),
+    ("--disable-slash-commands", Takes::Nothing),
+    ("--disallowedTools", Takes::Several),
+    ("--disallowed-tools", Takes::Several),
+    ("--effort", Takes::One),
+    ("--fallback-model", Takes::One),
+    ("--ide", Takes::Nothing),
+    ("--mcp-config", Takes::Several),
+    ("--model", Takes::One),
+    ("--no-chrome", Takes::Nothing),
+    ("--permission-mode", Takes::One),
+    ("--plugin-dir", Takes::One),
+    ("--plugin-url", Takes::One),
+    ("--restricted", Takes::Nothing),
+    ("--safe-mode", Takes::Nothing),
+    ("--setting-sources", Takes::One),
+    ("--strict-mcp-config", Takes::Nothing),
+    ("--system-prompt", Takes::One),
+    ("--tools", Takes::Several),
+    ("--verbose", Takes::Nothing),
+];
+
 pub(crate) fn prepare(start: Start<'_>) -> Result<Vec<String>, PrepareError> {
     let (given, mut args) = take_settings(start.args);
+    if !start.conversation.is_empty() {
+        args = to_resume(&args, start.conversation);
+    }
     let base = match given {
         Some(given) => read_settings(&given, start.cwd)?,
         None => Map::new(),
@@ -80,6 +141,48 @@ pub(crate) fn prepare(start: Start<'_>) -> Result<Vec<String>, PrepareError> {
 
     args.splice(0..0, [SETTINGS_OPTION.to_owned(), path_text.to_owned()]);
     Ok(args)
+}
+
+/// The arguments that take `conversation` up again, from those the agent
+/// was first started with: the options of [`KEPT_OPTIONS`], then the one
+/// that names the conversation.
+fn to_resume(args: &[String], conversation: &str) -> Vec<String> {
+    let is_option = |word: &str| word.starts_with('-') && word != "-";
+    let mut kept = Vec::new();
+    let mut args = args.iter().peekable();
+    while let Some(arg) = args.next() {
+        // What follows is the first request, whatever it looks like.
+        if arg == "--" {
+            break;
+        }
+        // `--option=value` is one word, whatever the option takes.
+        let name = arg.split_once('=').map_or(arg.as_str(), |(name, _)| name);
+        let takes = KEPT_OPTIONS
+            .iter()
+            .find(|(option, _)| *option == name)
+            .map(|(_, takes)| *takes);
+        let Some(takes) = takes else {
+            // Not kept. An option that is not known may take the word
+            // after it: that word is left out with it, by the next turn of
+            // this loop, where it is not an option either.
+            continue;
+        };
+        kept.push(arg.clone());
+        if name.len() != arg.len() {
+            continue;
+        }
+        match takes {
+            Takes::Nothing => {}
+            Takes::One => kept.extend(args.next().cloned()),
+            Takes::Several => {
+                while let Some(value) = args.next_if(|word| !is_option(word)) {
+                    kept.push(value.clone());
+                }
+            }
+        }
+    }
+    kept.extend([RESUME_OPTION.to_owned(), conversation.to_owned()]);
+    kept
 }
 
 /// Removes the settings option from the arguments, and returns the value
@@ -172,7 +275,13 @@ pub(crate) fn event(payload: &[u8]) -> Option<AgentEvent> {
     // what one of its sub-agents does.
     let agent = text("agent_id");
     let own = agent.is_empty();
-    let event = |kind| AgentEvent::new(kind).key(agent);
+    // Every hook is told which conversation it is run for. It is another
+    // one after `/clear`, and after a conversation was picked to go on
+    // with: the last one told is the one the session is in. Only what
+    // Claude Code itself does is taken to tell: a session is taken up
+    // again where it was, not where one of its sub-agents was.
+    let conversation = if own { text("session_id") } else { "" };
+    let event = |kind| AgentEvent::new(kind).key(agent).conversation(conversation);
 
     Some(match text("hook_event_name") {
         // After a compaction the session is where it was.
@@ -297,6 +406,7 @@ mod tests {
             cwd: &directory.0,
             dir: &dir,
             hook_program: Path::new("/opt/gypaete/bin/gypaete"),
+            conversation: "",
         })
         .expect("the start is prepared");
         assert_eq!(args[0], "--settings");
@@ -341,6 +451,7 @@ mod tests {
             cwd: &directory.0,
             dir: &directory.0,
             hook_program: Path::new("/home/some one/it's/gypaete"),
+            conversation: "",
         })
         .expect("the start is prepared");
         let settings = fs::read_to_string(&args[1]).expect("the settings were written");
@@ -409,6 +520,7 @@ mod tests {
                 cwd: &directory.0,
                 dir: &directory.0.join("agents"),
                 hook_program: Path::new("/opt/gypaete/bin/gypaete"),
+                conversation: "",
             });
             assert!(
                 matches!(prepared, Err(PrepareError::Settings(_))),
@@ -420,6 +532,100 @@ mod tests {
         // An option without its value is Claude Code's to refuse.
         let (args, _) = prepared(&directory, &["--settings"]);
         assert_eq!(args[2..], words(&["--settings"]));
+    }
+
+    #[test]
+    fn a_conversation_is_taken_up_again_as_the_agent_was_started() {
+        let resumed = |args: &[&str]| to_resume(&words(args), "bd1928a8");
+        let ends = ["--resume", "bd1928a8"];
+        assert_eq!(resumed(&[]), words(&ends));
+
+        // The first request is not made again, wherever it was.
+        assert_eq!(resumed(&["Fix the parser."]), words(&ends));
+        assert_eq!(
+            resumed(&["--model", "opus", "Fix the parser."]),
+            words(&["--model", "opus", "--resume", "bd1928a8"])
+        );
+        assert_eq!(
+            resumed(&[
+                "--dangerously-skip-permissions",
+                "--",
+                "--model is what to fix"
+            ]),
+            words(&["--dangerously-skip-permissions", "--resume", "bd1928a8"])
+        );
+
+        // Nor is what chose a conversation: there is one to go on with.
+        for chosen in [
+            &["--continue"][..],
+            &["-c"],
+            &["--resume", "another"],
+            &["-r", "another"],
+            &["--resume=another"],
+            &["--session-id", "0b47fdcb"],
+            &["--fork-session"],
+        ] {
+            assert_eq!(resumed(chosen), words(&ends), "{chosen:?}");
+        }
+
+        // How the agent works is said again, with every word it takes.
+        assert_eq!(
+            resumed(&[
+                "--permission-mode=plan",
+                "--add-dir",
+                "../lib",
+                "../docs",
+                "--effort",
+                "high",
+                "-p",
+                "--mcp-config",
+                "servers.json",
+                "--verbose",
+                "Fix it.",
+            ]),
+            words(&[
+                "--permission-mode=plan",
+                "--add-dir",
+                "../lib",
+                "../docs",
+                "--effort",
+                "high",
+                "--mcp-config",
+                "servers.json",
+                "--verbose",
+                "--resume",
+                "bd1928a8",
+            ])
+        );
+        // An option of another version goes with the word after it, which
+        // may be its value: what is left is a command line all the same.
+        assert_eq!(
+            resumed(&["--some-new-option", "value", "--model", "haiku"]),
+            words(&["--model", "haiku", "--resume", "bd1928a8"])
+        );
+    }
+
+    #[test]
+    fn the_settings_of_a_conversation_taken_up_again_hold_the_hooks_too() {
+        let directory = TempDir::new();
+        let args = words(&["--model", "opus", "--settings", "{}", "Fix the parser."]);
+        let dir = directory.0.join("agents").join("7");
+        let args = prepare(Start {
+            args: &args,
+            cwd: &directory.0,
+            dir: &dir,
+            hook_program: Path::new("/opt/gypaete/bin/gypaete"),
+            conversation: "bd1928a8",
+        })
+        .expect("the start is prepared");
+        assert_eq!(args[0], "--settings");
+        assert_eq!(
+            args[2..],
+            words(&["--model", "opus", "--resume", "bd1928a8"])
+        );
+        let settings = fs::read_to_string(&args[1]).expect("the settings were written");
+        let settings: Value = serde_json::from_str(&settings).expect("JSON");
+        assert_eq!(settings["hooks"]["Stop"], json!([own_hook()]));
     }
 
     /// What Claude Code 2.1.347 gave its hooks, with the fields every event
@@ -438,7 +644,10 @@ mod tests {
             said(
                 r#"{"session_id":"bd1928a8-ced5-4400-81de-0b47fdcbde8e","transcript_path":"/home/someone/.claude/projects/-work/bd1928a8.jsonl","cwd":"/work","hook_event_name":"SessionStart","source":"startup","model":"claude-haiku-5-5"}"#
             ),
-            plain(AgentEventKind::Started)
+            Some(
+                AgentEvent::new(AgentEventKind::Started)
+                    .conversation("bd1928a8-ced5-4400-81de-0b47fdcbde8e")
+            )
         );
         assert_eq!(
             said(r#"{"hook_event_name":"SessionStart","source":"compact"}"#),
@@ -556,9 +765,11 @@ mod tests {
 
     #[test]
     fn a_sub_agent_waits_under_its_own_key() {
+        // With the conversation, as every hook is told it: what a sub-agent
+        // does is not what says which one the session is in.
         let within = |event: &str| {
             said(&format!(
-                r#"{{"agent_id":"a96863dc4d3825ccb","agent_type":"Explore","hook_event_name":"{event}","tool_name":"Bash","tool_input":{{"command":"ls"}}}}"#
+                r#"{{"session_id":"bd1928a8","agent_id":"a96863dc4d3825ccb","agent_type":"Explore","hook_event_name":"{event}","tool_name":"Bash","tool_input":{{"command":"ls"}}}}"#
             ))
         };
         assert_eq!(

@@ -55,7 +55,7 @@ including the closest existing project, OxiMux.
 | Repositories, a worktree and a branch per task, setup scripts; tasks started from the window | 2 | Implemented, tried on a throwaway repository |
 | Adding a repository, opening and removing a worktree from the window | 2 | Implemented, tried in tests only |
 | Replacing the daemon without ending a session; a client says when the daemon is another build, when its own build was replaced, and which sessions run in a host of another build | 2 | Implemented, tried from the command line |
-| Sessions that come back after everything was stopped, or after a restart of the machine | 2 | Planned, next |
+| Sessions that come back after everything was stopped, or after a restart of the machine: listed as stopped, and started again by a click, with what their terminals showed | 2 | Implemented, tried without a real restart of the machine and with a stand-in for the agent |
 | Codex as a second agent | 2 | Planned |
 | Diff review, line comments sent back to the agent, commit and push | 3 | Planned |
 | Remote access over iroh, QR pairing, Android client | 4 | Planned |
@@ -119,7 +119,8 @@ What it does and does not do:
   and closed when nothing runs. A click opens its menu, which opens the
   window, on a session that waits when one does, restarts Gypaete as the
   build that is installed (the daemon, the icon and the windows; the
-  sessions keep running), and stops everything. `--no-tray` opens the
+  sessions keep running), and stops everything: the sessions are then
+  stopped, and kept. `--no-tray` opens the
   window without it. It needs a desktop with a notification area that
   speaks StatusNotifierItem; it is tested on a session bus of its own, and
   was seen in one panel only, that of COSMIC, before its last changes.
@@ -128,6 +129,18 @@ What it does and does not do:
   and Ctrl+Shift+Tab go from one to the next. A session whose program ended
   stays, with its last screen, until it is closed. Closing one whose program
   still runs is asked first.
+- Sessions come back after everything was stopped, and after a restart of
+  the machine: they are listed as stopped, and nothing runs in them. A
+  click on one starts it again, as does `gypaete attach`, in a terminal
+  that shows what it showed, history and colours included. A session
+  started as `claude` goes on with its conversation (`claude --resume`), a
+  shell is a new shell in the same directory, and any other program waits
+  for Enter before it runs again. What ran inside a shell does not come
+  back, a `claude` you typed there included, and a terminal is only kept
+  when its session ends in order: not after a power cut. Closing a session
+  forgets it. It was tried with the processes told to terminate as a
+  machine that shuts down tells them, not with a real restart, and with a
+  stand-in for Claude Code, not with the real one.
 - `gypaete` does the same from a terminal: `list`, `new`, `attach` and
   `close`. Two clients can show the same session at once, and each scrolls
   back through its history without moving the other.

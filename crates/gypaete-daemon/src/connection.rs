@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver as Queue, SyncSender};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gypaete_proto::handshake::{self, Protocol, Told};
 use gypaete_proto::{
@@ -41,6 +41,8 @@ pub(crate) struct Link<M> {
     pub(crate) id: u64,
     outbox: SyncSender<M>,
     stream: UnixStream,
+    /// Hung up on by the thread that writes, when it ends.
+    written: Queue<()>,
 }
 
 impl<M> Link<M> {
@@ -52,6 +54,27 @@ impl<M> Link<M> {
 
     pub(crate) fn close(&self) {
         let _ = self.stream.shutdown(Shutdown::Both);
+    }
+
+    /// Lets go of the connection: what was queued is written, and the
+    /// peer is then hung up on. Returns what tells when that is done.
+    pub(crate) fn finish(self) -> Written {
+        Written(self.written)
+    }
+}
+
+/// What a connection that was let go of still has to write.
+pub(crate) struct Written(Queue<()>);
+
+impl Written {
+    /// Returns once it is written, or at `deadline`: a peer that does not
+    /// read is not waited for.
+    pub(crate) fn wait(self, deadline: Instant) {
+        // Nothing is ever sent: this ends when the thread that writes
+        // does, or in time.
+        let _ = self
+            .0
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()));
     }
 }
 
@@ -78,6 +101,11 @@ impl HostLink {
 
     pub(crate) fn close(&self) {
         self.link.close();
+    }
+
+    /// See [`Link::finish`].
+    pub(crate) fn finish(self) -> Written {
+        self.link.finish()
     }
 }
 
@@ -259,14 +287,20 @@ fn start_writer<M: WireMessage + Send + 'static>(
 ) -> Option<Link<M>> {
     let (for_writer, for_link) = (stream.try_clone().ok()?, stream.try_clone().ok()?);
     let (outbox, messages) = mpsc::sync_channel(capacity);
+    let (writing, written) = mpsc::channel::<()>();
     thread::Builder::new()
         .name(name.to_owned())
-        .spawn(move || write_loop(&for_writer, &messages))
+        .spawn(move || {
+            write_loop(&for_writer, &messages);
+            // Whoever waits for what was queued is told by this.
+            drop(writing);
+        })
         .ok()?;
     Some(Link {
         id,
         outbox,
         stream: for_link,
+        written,
     })
 }
 

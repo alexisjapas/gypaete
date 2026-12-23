@@ -61,3 +61,4 @@ changed in an afternoon does not need one.
 | [0020](0020-text-is-selected-by-each-client.md) | Text is selected by each client, on the screen it shows (refines 0015 and 0016) | Proposed |
 | [0021](0021-each-client-has-its-own-place-in-the-history.md) | Each client has its own place in the history, kept by the session host (refines 0015 and 0016) | Proposed |
 | [0022](0022-an-icon-in-the-notification-area-as-a-client-of-its-own.md) | An icon in the notification area, as a client of its own (refines 0002 and 0019) | Proposed |
+| [0023](0023-sessions-are-kept-and-started-again-on-request.md) | Sessions are kept on disk, and started again on request (refines 0002, 0016, 0017 and 0022) | Proposed |

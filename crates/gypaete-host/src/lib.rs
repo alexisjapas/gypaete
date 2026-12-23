@@ -12,6 +12,10 @@
 //! events the agent reports through the daemon: like the terminal, it is
 //! still there when a daemon comes back.
 //!
+//! What the terminal shows outlasts the host itself, when the host is given
+//! a file for it (ADR 0023): the host writes it there when it is told to
+//! end, and the host that runs the session next starts from it.
+//!
 //! [`serve`] is the whole host. The `gypaete` binary calls it in its `host`
 //! mode; tests call it on a thread.
 
@@ -20,10 +24,12 @@ mod status;
 
 use std::collections::HashMap;
 use std::ffi::OsString;
-use std::io::{self, BufReader};
+use std::fs::{DirBuilder, File};
+use std::io::{self, BufReader, Write as _};
 use std::net::Shutdown;
+use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver as Inbox, SyncSender, TrySendError};
@@ -91,6 +97,26 @@ pub struct HostConfig {
     /// arguments of a host: the daemon that starts it can be another build,
     /// so whoever runs the host looks at the program it runs.
     pub build: String,
+    /// Where what the terminal shows is kept from one run of the session to
+    /// the next. The host starts from what the file holds, when there is
+    /// one, and writes it when it is told to end. `None`: nothing is kept.
+    pub terminal_file: Option<PathBuf>,
+}
+
+/// Ends a host from outside the daemon it serves: what the process of a
+/// host does when it is told to terminate, as when the machine shuts down.
+#[derive(Clone, Debug)]
+pub struct Ender {
+    events: SyncSender<Event>,
+}
+
+impl Ender {
+    /// Has the host keep what its terminal shows, if it was given where,
+    /// and end, as when the daemon asks it to close.
+    pub fn end(&self) {
+        // A host that is gone has ended already.
+        let _ = self.events.send(Event::End);
+    }
 }
 
 /// What a session was asked to run.
@@ -119,10 +145,26 @@ pub enum HostError {
 /// asks the host to close.
 ///
 /// `ready` is called once the program runs and the socket accepts
-/// connections. An error before that means the session never existed.
-pub fn serve(config: HostConfig, ready: impl FnOnce()) -> Result<(), HostError> {
+/// connections, with what ends the host from outside. An error before that
+/// means the session never existed.
+pub fn serve(config: HostConfig, ready: impl FnOnce(Ender)) -> Result<(), HostError> {
     let (events, inbox) = mpsc::sync_channel(INBOX_EVENTS);
+    let ender = Ender {
+        events: events.clone(),
+    };
     let news = Arc::new(Mutex::new(News::default()));
+    // What the terminal showed when the session was last stopped. A file
+    // that is not there is a session that starts with nothing, and one that
+    // cannot be read is no reason not to start.
+    let contents = match &config.terminal_file {
+        Some(file) => std::fs::read(file).unwrap_or_else(|error| {
+            if error.kind() != io::ErrorKind::NotFound {
+                log::warn!("cannot read {}: {error}", file.display());
+            }
+            Vec::new()
+        }),
+        None => Vec::new(),
+    };
 
     // The program first: if it cannot start, there is nothing to serve.
     let terminal = {
@@ -134,6 +176,7 @@ pub fn serve(config: HostConfig, ready: impl FnOnce()) -> Result<(), HostError> 
                 size: config.size,
                 cell_pixels: config.cell_pixels,
                 emulator: config.emulator.clone(),
+                contents,
             },
             move |event| {
                 news.lock().record(event);
@@ -169,8 +212,9 @@ pub fn serve(config: HostConfig, ready: impl FnOnce()) -> Result<(), HostError> 
         places: Vec::new(),
         generation: 1,
         anchor: 0,
+        terminal_file: config.terminal_file.clone(),
     };
-    ready();
+    ready(ender);
     host.run(&inbox);
 
     // Stop listening first. The accept loop only looks at the flag when a
@@ -224,6 +268,7 @@ fn session_info(config: &HostConfig, terminal: &Terminal) -> SessionInfo {
         worktree: config.worktree.clone(),
         // For the daemon to say: it knows which build it is itself.
         host_is_another_build: false,
+        stopped: false,
     }
 }
 
@@ -246,6 +291,8 @@ enum Event {
     Disconnected {
         connection: u64,
     },
+    /// The host is told to end by something else than its daemon.
+    End,
 }
 
 /// What the terminal reported since the main loop last looked.
@@ -330,6 +377,8 @@ struct Host {
     /// since, and the views of the clients are moved alike: each stays on
     /// the lines it showed.
     anchor: usize,
+    /// Where what the terminal shows is written when the host ends.
+    terminal_file: Option<PathBuf>,
 }
 
 impl Host {
@@ -351,8 +400,29 @@ impl Host {
                         self.disconnect();
                     }
                 }
+                Event::End => {
+                    self.keep_terminal();
+                    return;
+                }
             }
             self.take_news();
+        }
+    }
+
+    /// Writes what the terminal shows where the next host of the session
+    /// finds it. Whatever prevents it is said and no more: the host ends
+    /// all the same.
+    fn keep_terminal(&self) {
+        let Some(file) = &self.terminal_file else {
+            return;
+        };
+        let contents = self.terminal.with_emulator(Emulator::contents);
+        if let Err(error) = write_for_the_user(file, &contents) {
+            log::warn!(
+                "cannot keep the terminal of session {} in {}: {error}",
+                self.info.id,
+                file.display()
+            );
         }
     }
 
@@ -443,7 +513,13 @@ impl Host {
                 });
                 self.screen_changed();
             }
-            HostRequest::Close => return false,
+            HostRequest::Close => {
+                // Whether the session is closed for good or only stopped
+                // is for the daemon to know: it removes what is kept of a
+                // session it forgets.
+                self.keep_terminal();
+                return false;
+            }
             HostRequest::AgentEvent(event) => {
                 // A program that has ended reports nothing any more.
                 if self.info.exit.is_none() {
@@ -601,6 +677,30 @@ impl Host {
             self.send(frame);
         }
     }
+}
+
+/// Writes a file that only its owner reads: a terminal shows whatever was
+/// typed and printed in it. The file appears whole or not at all, beside
+/// the one it replaces until it is complete.
+fn write_for_the_user(file: &Path, contents: &[u8]) -> io::Result<()> {
+    if let Some(directory) = file.parent() {
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(directory)?;
+    }
+    let mut beside = file.as_os_str().to_owned();
+    beside.push(".new");
+    let beside = PathBuf::from(beside);
+    let mut written = File::options()
+        .create(true)
+        .truncate(true)
+        .write(true)
+        .mode(0o600)
+        .open(&beside)?;
+    written.write_all(contents)?;
+    written.sync_all()?;
+    std::fs::rename(&beside, file)
 }
 
 /// Every subscription, where a request tells whose view it is about: what

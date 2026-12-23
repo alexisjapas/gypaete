@@ -93,10 +93,12 @@ and the SQLite database. It has no UI.
 
 **Exists today:** the session registry, and the repositories. The daemon
 starts a host for each new session, relays requests and events between
-clients and hosts, and tells clients which sessions exist. It keeps two
-things on disk: the number of the next session, and the list of the
-repositories it was told about. When it starts, it finds the sessions that
-are running by connecting to the host sockets in its runtime directory. It
+clients and hosts, and tells clients which sessions exist. It keeps three
+things on disk: the number of the next session, the list of the
+repositories it was told about, and what it takes to start each session
+again (see [Sessions and survival](#sessions-and-survival)). When it starts,
+it finds the sessions that are running by connecting to the host sockets in
+its runtime directory, and those that are stopped in what it kept. It
 creates and removes worktrees by running git (see [Worktrees](#worktrees)).
 
 A client that finds no daemon starts one, which then outlives it. Running it
@@ -117,7 +119,8 @@ clients are new and the daemon is not.
 - A client asks the daemon to stop: `gypaete daemon stop`. The daemon stops
   taking clients in, removes its socket, hangs up on the clients it has and
   lets go of the hosts. The sessions go on, and the next daemon finds their
-  hosts.
+  hosts. A daemon that is told to terminate, as when the machine shuts
+  down, stops the same way.
 - A daemon is replaced by the one that takes its place: `gypaete daemon
   --replace`, which is what `gypaete daemon restart` and "Restart the
   daemon" in the window run. It takes the lock that serializes the start of
@@ -162,6 +165,15 @@ lives in the process that must not die. Its protocol with the daemon is
 versioned separately from the client protocol, because a host started by an
 old daemon must keep working with a newer one.
 
+A host that ends on request keeps what its terminal holds, for the next
+host of the session: when it is asked to close, and when it is told to
+terminate, as when the machine shuts down
+([ADR-0023](adr/0023-sessions-are-kept-and-started-again-on-request.md)).
+It writes the history and the screen to a file as the bytes that would
+print them again, text and the sequences that set colours and styles, and a
+host that is given such a file hands it to its emulator before it starts
+the program.
+
 ### Clients
 
 - **Desktop** (`gypaete-desktop`, **exists today**): a GPUI application
@@ -177,8 +189,12 @@ old daemon must keep working with a newer one.
   opens the build that is now where it was started from, on the session it
   shows, and closes; when no other build is there, it says that it is the
   one to open again. It closes when the daemon says that everything is
-  being ended. `--session` opens it on one session. A session whose host is
-  another build than the daemon says so in its line. Text is selected in the terminal
+  being stopped. `--session` opens it on one session. A session whose host is
+  another build than the daemon says so in its line. A session that is
+  stopped says so too, in a line that is dimmed: a click on the line starts
+  it again, and so does Enter where its terminal would be, which says so.
+  Going through the list with the keyboard starts nothing, and closing a
+  stopped session asks first, as closing one that runs does. Text is selected in the terminal
   with the mouse and copied
   ([ADR-0020](adr/0020-text-is-selected-by-each-client.md)): what is
   selected is view state, of this window alone. It holds no state of its own
@@ -195,8 +211,10 @@ old daemon must keep working with a newer one.
   the program of
   the icon again, as the build that is installed where it was started from;
   that one replaces the daemon by the daemon of its build, and the windows
-  of the build before open again by themselves when they can. Stopping ends
-  every session, the daemon, the windows and the icon. The window starts the
+  of the build before open again by themselves when they can. Stopping
+  stops every session, the daemon, the windows and the icon: the sessions
+  are kept, and the next window lists them as stopped. The icon counts the
+  sessions that run, not those that are stopped. The window starts the
   icon when it opens, unless it is given `--no-tray`; there is one icon per
   runtime directory, and it becomes the build of the window opened last. It
   starts no daemon: the kernel tells it when the socket of one appears. It
@@ -208,8 +226,11 @@ old daemon must keep working with a newer one.
 - **CLI** (`gypaete`, **exists today**): `list`, `new`, `attach` and `close`
   for sessions, `repo` and `worktree` for repositories and their worktrees.
   `gypaete attach` shows a session in the terminal it is run from and leaves
-  it running when detached. For agents, `gypaete hook` is what their hooks
-  run to report what they do (see [Status from hooks](#status-from-hooks)).
+  it running when detached; a session that is stopped is started again
+  first. `gypaete list` says which sessions are stopped, and `gypaete close`
+  forgets one as it ends one that runs. For agents, `gypaete hook` is what
+  their hooks run to report what they do (see
+  [Status from hooks](#status-from-hooks)).
 
 All of them use `gypaete-client`, a Rust library that implements the
 connection, the protocol and the synchronization of state (**exists
@@ -230,7 +251,7 @@ creates it readable by its owner only.
 | `daemon.lock` | Locked by the daemon for as long as it runs, which is what makes it one per directory. Holds its process identifier. |
 | `daemon.starting` | Locked by a daemon while it starts, so that a client waiting for one knows when it is ready. |
 | `daemon.log` | What a daemon started by a client logs, and its hosts with it. When a daemon is started and the log is larger than 1 MiB, it becomes `daemon.log.old`, in place of the one before. |
-| `next-session` | The number of the next session. Sessions are numbered from 1 and a number is never used twice. |
+| `next-session` | The number of the next session. Sessions are numbered from 1 and a number is never used twice: where this file was lost, as after a restart of the machine, the next number is above those of the sessions that are kept. |
 | `hosts/<session>.sock` | The socket of a session's host. The host removes it when it ends; a daemon that finds nobody listening on one at startup removes it too. |
 | `agents/<session>/` | What the agent of a session was started with: for Claude Code, `claude-settings.json`, the settings that hold its hooks. Removed when the session is closed, and by the next daemon for a session that ended without one. |
 | `tray.lock` | Locked by the icon of the notification area for as long as it runs, which is what makes it one per directory. |
@@ -260,6 +281,8 @@ not the runtime directory: `$GYPAETE_DATA_DIR` if set, else
 | `repositories.json` | The repositories the daemon was told about: a name and the path of the main working tree, for each. Written beside itself and renamed, so that it is never read half written. |
 | `repositories.lock` | Locked while that list is changed, so that two daemons sharing the directory do not lose each other's change. |
 | `worktrees/<repository>/<worktree>/` | The worktrees Gypaete created. They hold work that may not be committed, which is why they are not in the runtime directory. |
+| `sessions/<runtime directory>/sessions.json` | What it takes to start each session of that runtime directory again ([ADR-0023](adr/0023-sessions-are-kept-and-started-again-on-request.md), proposed): the command that was asked for, the directory, the agent and its conversation, the last title. The directory is named after the path of the runtime directory, with `%2F` for each `/`, so that two daemons that share a data directory keep their sessions apart. For the user alone, like its directory: the arguments of an agent hold what was asked of it. Written beside itself and renamed. A file that cannot be read is put aside as `sessions.json.unusable`, and the list starts empty. |
+| `sessions/<runtime directory>/<session>.terminal` | What the terminal of a session held when its host ended on request: its history and its screen, as the bytes that print them again. For the user alone. Removed when the session is closed, and before a new session is given the same number. |
 
 ### Threads
 
@@ -268,12 +291,17 @@ threads and blocking input and output, with no asynchronous runtime. In each
 process one thread owns the state and handles events one at a time, taken
 from a bounded queue: a request, a message from a host, a connection that
 ended. Each connection has a thread that reads and a thread that writes.
-Nothing polls and nothing wakes up on a timer.
+Nothing polls and nothing wakes up on a timer. The daemon has one more
+thread, which writes the list of the sessions it keeps: the thread that
+owns the state is on the way of every key that is typed, and never waits
+for a disk.
 
 A peer that stops reading is never waited for. What is sent to it goes to a
 bounded queue, and a peer whose queue is full is disconnected: a stuck client
 cannot slow down the daemon or the other clients, and it gets the current
-screen again when it reconnects.
+screen again when it reconnects. A daemon that stops gives what it queued
+one second to be written, so that its clients hear what became of each
+session before they are hung up on.
 
 ## Protocol and transports
 
@@ -322,7 +350,9 @@ sessions, and is then told when one appears, changes or goes away. A client
 attached to a session is also told when the program rings the bell or copies
 to the clipboard. One request does not come from a user: an event that the
 agent of a session reports about itself, which the daemon hands to the host
-of that session. Repositories are added, listed and forgotten, and worktrees
+of that session. One that arrives while the session is still being started
+waits for it: the program of a session runs before the daemon has heard of
+its host. Repositories are added, listed and forgotten, and worktrees
 listed and removed, by requests with replies; a worktree is created by the
 request that starts a session in it. A client that subscribed is told when
 the daemon changed its repositories or their worktrees, without being told
@@ -330,11 +360,14 @@ what changed: it asks for the list again.
 
 Two requests are about the daemon itself. `StopDaemon` stops it and leaves
 the sessions to the next one
-([ADR-0019](adr/0019-the-daemon-is-replaced-on-request.md)). `Quit` ends
+([ADR-0019](adr/0019-the-daemon-is-replaced-on-request.md)). `Quit` stops
 everything: the daemon first tells the clients that subscribed, which is
-when a window closes, then closes every session and starts no other,
-answers once they have ended, and stops
+when a window closes, then asks every host to end and starts no session,
+answers once the hosts are gone, and stops
 ([ADR-0022](adr/0022-an-icon-in-the-notification-area-as-a-client-of-its-own.md)).
+The sessions are kept, stopped. `StartSession` starts one of them again,
+and answers with the session once it runs
+([ADR-0023](adr/0023-sessions-are-kept-and-started-again-on-request.md)).
 
 The protocol between the daemon and a host has the same framing and
 handshake, and its own version number.
@@ -352,13 +385,42 @@ knows that repository. Its host keeps both, so they survive the daemon.
 | The desktop window is closed, or the UI crashes | None. The daemon keeps tracking the session. | Exists today |
 | A client loses its connection (phone goes offline) | None. On reconnection the client gets the current screen, then live updates. | Exists today, for local clients |
 | The daemon crashes or is upgraded | None. Hosts keep the agents alive; the new daemon finds the hosts and asks each one for its screen. | Exists today |
-| A host process crashes | That session's process is lost. Other sessions are unaffected. The conversation can be resumed as after a reboot. | Exists today, without the resume |
-| The machine reboots, or everything was stopped | Processes are gone. The daemon restores the list of sessions from the database and relaunches them using the agent's own session resume (for example `claude --resume`), where the agent has one. | Planned, next in milestone 2 |
+| A host process crashes | That session's process is lost, and what its terminal showed with it. Other sessions are unaffected. The session stays in the list, stopped, and is started again as after a reboot. | Exists today |
+| The machine reboots, or everything was stopped | Processes are gone. The sessions are still listed, stopped, and each one is started again when it is asked for: an agent with its own resume (`claude --resume`), in a terminal that shows what it showed. | Exists today, tried with stand-ins for the reboot and for the agent |
 
 The last row is a deliberate limit. Gypaete does not try to checkpoint
-processes. It will record enough (agent kind, working directory, the agent's
-own session identifier) to restart the conversation where the agent's native
-resume allows it.
+processes. It keeps enough (the command, the working directory, the agent
+and the agent's own session identifier, what the terminal showed) to start
+the session again where the agent's native resume allows it.
+
+**Stopped sessions, exist today**
+([ADR-0023](adr/0023-sessions-are-kept-and-started-again-on-request.md),
+proposed). The daemon keeps a record of each session from the moment it
+knows it, in the data directory (see
+[Files that outlast a daemon](#files-that-outlast-a-daemon)). A session
+that has a record and no host is *stopped*: it is listed with the others,
+nothing runs in it, and there is nothing to attach to.
+
+- A session becomes stopped when its host ends without having been asked to
+  close it: when everything is stopped, when the host is told to terminate,
+  when it is lost. Closing a session is what forgets it, running or
+  stopped.
+- Nothing starts a stopped session but a client that asks for it: a click
+  on its line in the window, Enter where its terminal would be, or `gypaete
+  attach`. It keeps its identifier, its name and the date it was created.
+- What starts depends on what the session was. An agent goes on with its
+  conversation (see [Status from hooks](#status-from-hooks)). The shell of
+  the user is a new shell, in the same directory. Any other program would
+  do again whatever it did, so it waits: a line in the terminal of the
+  session says which command it is, and Enter runs it. The worktree of the
+  session is neither created nor set up again.
+- The terminal shows what it showed. A host that ends on request writes the
+  history and the screen of its terminal, with their colours, and the next
+  host of the session starts from them: the program writes below. Only the
+  main screen is kept: what a full-screen program drew on the alternate
+  one is not, nor the modes it had set.
+- A worktree is not removed under a stopped session, which would start
+  there again: the session is closed first.
 
 A session whose program ended stays in the list, with its last screen and its
 exit status, until it is closed. A session can be watched by several clients
@@ -433,6 +495,14 @@ sequenceDiagram
   blocked, unblocked, turn ended, ended) and sends it to the daemon. It
   prints nothing and always succeeds, so that it can never change what the
   agent does; without a daemon it gives up at once.
+- **Taking a conversation up again.** What Claude Code reports carries the
+  identifier of its conversation, which the daemon keeps with the session.
+  A session that is started again is given the options it was first started
+  with, those that say how the agent works, then `--resume` and that
+  identifier: not its first request, which would be made a second time, nor
+  what chose a conversation. An option the adapter does not know is left
+  out, with its value. Without an identifier, an agent that was started
+  with arguments waits to be asked for, as any other program does.
 - **Keeping the status.** The host of the session keeps it, with the terminal
   state: it survives the daemon. The session is waiting as long as one wait
   is not over, whatever else happens, and otherwise it is what the last turn
@@ -467,9 +537,9 @@ plain shells: the terminal bell, desktop-notification escape sequences, title
 changes, and the exit of the child process.
 
 Each agent is described by an adapter in `gypaete-agents`: how to start it so
-that it reports, and what its reports mean; how to resume a session is
-planned. The adapter boundary is validated in milestone 2 by adding Codex
-after Claude Code.
+that it reports, what its reports mean, and how to start it again in the
+conversation it was in. The adapter boundary is validated in milestone 2 by
+adding Codex after Claude Code.
 
 ## Terminal
 
@@ -683,18 +753,22 @@ Planned: the daemon keeps durable state in one SQLite database: sessions
 resume, status history), paired devices. One file,
 no server, transactional, easy to back up and to inspect.
 
-**Today** there is no database. The running hosts are the list of sessions,
-git is the list of worktrees, and the list of repositories is a small JSON
-file in the data directory (see
-[Files that outlast a daemon](#files-that-outlast-a-daemon)). That file moves
-into the database when there is one.
-([ADR-0018](adr/0018-git-is-the-record-of-worktrees.md), proposed)
+**Today** there is no database. The running hosts are the sessions that run,
+git is the list of worktrees, and two small JSON files in the data directory
+hold the list of repositories and what it takes to start each session again
+(see [Files that outlast a daemon](#files-that-outlast-a-daemon)). Those
+files move into the database when there is one.
+([ADR-0018](adr/0018-git-is-the-record-of-worktrees.md) and
+[ADR-0023](adr/0023-sessions-are-kept-and-started-again-on-request.md),
+proposed)
 
 User configuration lives in text files, so it can be versioned and managed
 declaratively, which matters on NixOS.
 
-Terminal contents are not persisted. They live in memory, bounded by a
-scrollback limit, and do not survive a reboot.
+Terminal contents live in memory, bounded by a scrollback limit of 10 000
+lines. They are written to the data directory when a host ends on request,
+and only then: a host that is killed outright, or a machine that loses its
+power, leaves what the stop before wrote, or nothing.
 
 ## Security model
 
@@ -703,6 +777,10 @@ scrollback limit, and do not survive a reboot.
   can control the daemon, which is the same trust level as that user's shell.
   A program in a session can copy to the clipboard of the clients attached to
   it; nothing lets it read a clipboard.
+- **What is kept of a session** (**exists today**) is in the data directory,
+  in files that only their owner can read: the command of each session, and
+  what its terminal showed when it was stopped. A secret that was printed
+  in a terminal is in that file until the session is closed.
 - **Remote access is off by default** and enabled explicitly.
 - **Identity is a key, not an account.** The daemon and each device have a key
   pair. Connections are authenticated by key and encrypted end to end. When a
@@ -776,8 +854,9 @@ is meant to be achieved. The measurements and the budgets are in
   that sessions come back with the same screen.
 - **Command line, exists today:** end-to-end tests that run the real `gypaete`
   program: a daemon and hosts as separate processes, the daemon killed
-  outright, and `gypaete attach` running in a pseudo-terminal whose screen the
-  test reads.
+  outright, the daemon and a host told to terminate as a machine that shuts
+  down tells them, sessions stopped and started again, and `gypaete attach`
+  running in a pseudo-terminal whose screen the test reads.
 - **Desktop window, exists today:** tests that run real programs in a real
   GPUI window rendered off screen, on a daemon started inside the test
   process. They press keys and check both the grid and the pixels of the
@@ -888,12 +967,49 @@ What the icon of the notification area leaves out so far:
   stopped: hung up on, it starts a daemon again. A daemon built before then
   does not know the request: the icon says so in its menu.
 - The hosts of the sessions are not restarted, as before.
-- When everything is stopped, the daemon waits for every session to have
-  ended. If the host of one does not end, the daemon stays and starts no
+- When everything is stopped, the daemon waits for every host to be gone.
+  If the host of one session does not end, the daemon stays and starts no
   session until it is replaced, by `gypaete daemon restart`. Nothing ends
   that host by force.
 - Two installations that share a runtime directory take the icon from each
   other, each time a window of one is opened.
+
+What sessions that come back leave out so far
+([ADR-0023](adr/0023-sessions-are-kept-and-started-again-on-request.md)):
+
+- A restart of the machine was not tried, nor a logout. The tests and a
+  trial by hand, on 2026-12-23, did what one does to the processes: the
+  daemon and the hosts were told to terminate, the runtime directory was
+  taken away, and the sessions were then listed and started again.
+- A conversation of the real Claude Code was not taken up again through
+  Gypaete: the tests use a stand-in that reports an identifier as Claude
+  Code does. That `claude --resume` takes that identifier was read in its
+  help, version 2.1.347.
+- The window was tried in its tests, drawn off screen: a stopped session
+  started by a click and by Enter. A real window on a desktop was not.
+- Only a host that ends on request keeps its terminal. One that is killed
+  outright, or that crashes, leaves what an earlier stop wrote, which can
+  be older than what the session last showed, or nothing.
+- A host started by a build from before 2026-12-23 keeps nothing, and its
+  session is only known to a daemon of a later build that found it
+  running: it comes back in the list, with an empty terminal.
+- What ran inside a shell does not come back, nor the variables of the
+  shell. An agent that was typed by hand in a shell session is such a
+  program: only a session started as an agent goes on with its
+  conversation.
+- What a full-screen program showed on the alternate screen is not kept,
+  nor the modes a program had set, the place of the cursor, or where a
+  client had scrolled to.
+- A session whose directory is gone cannot be started again: it says why,
+  stays stopped, and is closed by hand.
+- A stopped session is started by the first client that asks, with the
+  environment of that client. Nothing starts several at once, and nothing
+  starts one when the daemon does.
+- The options Claude Code is started again with are a list in its adapter:
+  one that is not in it is left out, and so is a first request.
+- A window, an icon or a command line built before 2026-12-23 does not know
+  that a session can be stopped: it lists it as one that runs, and is
+  refused when it attaches to it.
 
 What the status of agents leaves out so far:
 

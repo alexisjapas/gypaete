@@ -106,6 +106,10 @@ pub struct AgentEvent {
     /// For a wait and for what ends it: who waits. Empty for the agent
     /// itself, something else for each of its sub-agents.
     pub key: String,
+    /// How the agent itself names the conversation it is in, when it has
+    /// such a name: what it is given to take the conversation up again, in
+    /// a session that is started again. Empty when it gave none.
+    pub conversation: String,
 }
 
 impl AgentEvent {
@@ -115,6 +119,7 @@ impl AgentEvent {
             kind,
             detail: String::new(),
             key: String::new(),
+            conversation: String::new(),
         }
     }
 
@@ -125,6 +130,11 @@ impl AgentEvent {
 
     pub fn key(mut self, key: impl Into<String>) -> Self {
         self.key = key.into();
+        self
+    }
+
+    pub fn conversation(mut self, conversation: impl Into<String>) -> Self {
+        self.conversation = conversation.into();
         self
     }
 }
@@ -172,6 +182,12 @@ pub struct SessionInfo {
     /// Said by the daemon, which knows both builds. Always `false` from a
     /// daemon that has no build of its own to compare with.
     pub host_is_another_build: bool,
+    /// No program runs in the session: it was stopped with everything
+    /// else, by a restart of the machine, or its host was lost. The daemon
+    /// kept what it was started with, and starts it again when asked
+    /// ([`ClientRequest::StartSession`]). Meanwhile it has no terminal to
+    /// attach to, no process and no status, and its size says nothing.
+    pub stopped: bool,
 }
 
 /// A git repository the daemon was told about: it can create worktrees of
@@ -253,6 +269,17 @@ pub struct CreateSession {
     pub worktree: Option<InWorktree>,
 }
 
+/// What a session that is started again is given anew: the rest is what it
+/// was first started with, which the daemon kept.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StartSession {
+    /// The complete environment of the program. Empty: the daemon's own.
+    pub env: Vec<(String, String)>,
+    pub size: GridSize,
+    /// Size of one cell in pixels, `(0, 0)` when unknown.
+    pub cell_pixels: (u16, u16),
+}
+
 /// Bytes for the program.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Input {
@@ -328,9 +355,18 @@ pub enum ClientRequest {
     /// positive goes back. Not answered. A client that is not attached to
     /// the session has no view there, and scrolls nothing.
     Scroll { session: SessionId, lines: i32 },
-    /// Hangs up on the program if it still runs, and forgets the session.
-    /// Answered with [`ServerReply::Ok`].
+    /// Hangs up on the program if it still runs, and forgets the session:
+    /// what the daemon kept of it is gone, and so is what its terminal
+    /// showed. Answered with [`ServerReply::Ok`].
     CloseSession(SessionId),
+    /// Starts a session that is stopped again: its program, in the
+    /// directory it was in, in the terminal as it was when it stopped. An
+    /// agent takes its conversation up again. Answered with
+    /// [`ServerReply::Session`], also for a session that already runs.
+    StartSession {
+        session: SessionId,
+        start: StartSession,
+    },
     /// What the agent of a session reports about itself. Answered with
     /// [`ServerReply::Ok`].
     AgentEvent {
@@ -363,9 +399,10 @@ pub enum ClientRequest {
     /// Stops the daemon, which hangs up on its clients; the sessions go on.
     /// Answered with [`ServerReply::Ok`] before it stops.
     StopDaemon,
-    /// Ends every session, then stops the daemon: nothing is left running.
+    /// Stops every session, then the daemon: nothing is left running. The
+    /// sessions are kept, stopped, for the daemon that is started next.
     /// The clients that subscribed are sent [`ServerEvent::Quitting`]
-    /// first. Answered with [`ServerReply::Ok`] once the sessions have
+    /// first. Answered with [`ServerReply::Ok`] once the programs have
     /// ended, before the daemon stops.
     Quit,
     /// A request this version does not know.
@@ -410,7 +447,7 @@ pub enum ServerEvent {
     /// The repositories the daemon knows, or the worktrees it made or
     /// removed, changed: a list that was asked for is out of date.
     WorktreesChanged,
-    /// The daemon was asked to end every session and to stop, and does it
+    /// The daemon was asked to stop every session and to stop, and does it
     /// next. A client that starts a daemon when it finds none must not do
     /// it when this one hangs up.
     Quitting,
@@ -498,14 +535,7 @@ impl WireMessage for ClientMessage {
                     program: create.program.clone(),
                     args: create.args.clone(),
                     cwd: create.cwd.clone(),
-                    env: create
-                        .env
-                        .iter()
-                        .map(|(name, value)| wire::EnvVar {
-                            name: name.clone(),
-                            value: value.clone(),
-                        })
-                        .collect(),
+                    env: env_to_wire(&create.env),
                     size: Some(size_to_wire(create.size)),
                     cell_width: u32::from(create.cell_pixels.0),
                     cell_height: u32::from(create.cell_pixels.1),
@@ -572,6 +602,15 @@ impl WireMessage for ClientMessage {
             ),
             ClientRequest::StopDaemon => (None, Body::StopDaemon(wire::StopDaemon {})),
             ClientRequest::Quit => (None, Body::Quit(wire::Quit {})),
+            ClientRequest::StartSession { session, start } => (
+                Some(session),
+                Body::StartSession(wire::StartSession {
+                    env: env_to_wire(&start.env),
+                    size: Some(size_to_wire(start.size)),
+                    cell_width: u32::from(start.cell_pixels.0),
+                    cell_height: u32::from(start.cell_pixels.1),
+                }),
+            ),
             ClientRequest::Unknown => {
                 return wire::ClientMessage {
                     id: self.id,
@@ -602,11 +641,7 @@ impl WireMessage for ClientMessage {
                 program: create.program,
                 args: create.args,
                 cwd: create.cwd,
-                env: create
-                    .env
-                    .into_iter()
-                    .map(|variable| (variable.name, variable.value))
-                    .collect(),
+                env: env_from_wire(create.env),
                 // A client that does not know its size yet gets the default.
                 size: match create.size {
                     Some(size) => size_from_wire(Some(size))?,
@@ -659,6 +694,19 @@ impl WireMessage for ClientMessage {
             },
             Some(Body::StopDaemon(wire::StopDaemon {})) => ClientRequest::StopDaemon,
             Some(Body::Quit(wire::Quit {})) => ClientRequest::Quit,
+            Some(Body::StartSession(start)) => ClientRequest::StartSession {
+                session: session()?,
+                start: StartSession {
+                    env: env_from_wire(start.env),
+                    // A client that does not know its size yet gets the
+                    // default.
+                    size: match start.size {
+                        Some(size) => size_from_wire(Some(size))?,
+                        None => GridSize::default(),
+                    },
+                    cell_pixels: cell_pixels_from_wire(start.cell_width, start.cell_height),
+                },
+            },
             None => ClientRequest::Unknown,
         };
         Ok(ClientMessage {
@@ -956,7 +1004,23 @@ fn session_to_wire(session: &SessionInfo) -> wire::Session {
         repository: session.repository.clone(),
         worktree: session.worktree.clone(),
         host_is_another_build: session.host_is_another_build,
+        stopped: session.stopped,
     }
+}
+
+fn env_to_wire(env: &[(String, String)]) -> Vec<wire::EnvVar> {
+    env.iter()
+        .map(|(name, value)| wire::EnvVar {
+            name: name.clone(),
+            value: value.clone(),
+        })
+        .collect()
+}
+
+fn env_from_wire(env: Vec<wire::EnvVar>) -> Vec<(String, String)> {
+    env.into_iter()
+        .map(|variable| (variable.name, variable.value))
+        .collect()
 }
 
 fn repository_to_wire(repository: &RepositoryInfo) -> wire::Repository {
@@ -1001,6 +1065,7 @@ fn session_from_wire(session: wire::Session) -> Result<SessionInfo, ProtocolErro
         repository: session.repository,
         worktree: session.worktree,
         host_is_another_build: session.host_is_another_build,
+        stopped: session.stopped,
     })
 }
 
@@ -1019,6 +1084,7 @@ fn agent_event_to_wire(event: &AgentEvent) -> wire::AgentEvent {
         } as i32,
         detail: event.detail.clone(),
         key: event.key.clone(),
+        conversation: event.conversation.clone(),
     }
 }
 
@@ -1037,6 +1103,7 @@ fn agent_event_from_wire(event: wire::AgentEvent) -> AgentEvent {
         },
         detail: event.detail,
         key: event.key,
+        conversation: event.conversation,
     }
 }
 
@@ -1129,6 +1196,7 @@ mod tests {
             repository: String::new(),
             worktree: String::new(),
             host_is_another_build: false,
+            stopped: false,
         }
     }
 
@@ -1162,6 +1230,17 @@ mod tests {
         AgentEvent::new(AgentEventKind::Blocked)
             .detail("Bash: run the tests")
             .key("a96863dc")
+            .conversation("bd1928a8-ced5-4400-81de-0b47fdcbde8e")
+    }
+
+    /// A session nothing runs in: what the daemon kept of it.
+    fn stopped(id: &str) -> SessionInfo {
+        SessionInfo {
+            stopped: true,
+            pid: 0,
+            size: GridSize::default(),
+            ..session(id)
+        }
     }
 
     fn exited(id: &str, code: Option<u32>) -> SessionInfo {
@@ -1291,6 +1370,18 @@ mod tests {
             },
             ClientRequest::StopDaemon,
             ClientRequest::Quit,
+            ClientRequest::StartSession {
+                session: SessionId::new("s1"),
+                start: StartSession {
+                    env: vec![("TERM".to_owned(), "xterm-256color".to_owned())],
+                    size: GridSize::new(132, 43),
+                    cell_pixels: (9, 18),
+                },
+            },
+            ClientRequest::StartSession {
+                session: SessionId::new("s2"),
+                start: StartSession::default(),
+            },
             ClientRequest::Unknown,
         ];
         round_trip(
@@ -1316,6 +1407,7 @@ mod tests {
                 session("s1"),
                 exited("s2", Some(1)),
                 exited("s3", None),
+                stopped("s4"),
                 with_status("s4", Status::Idle, ""),
                 with_status("s5", Status::Working, ""),
                 with_status("s6", Status::Waiting, "Which color do you prefer?"),
@@ -1359,6 +1451,7 @@ mod tests {
             [
                 ServerEvent::SessionAdded(session("s1")),
                 ServerEvent::SessionChanged(exited("s1", Some(0))),
+                ServerEvent::SessionChanged(stopped("s1")),
                 ServerEvent::SessionRemoved(id.clone()),
                 ServerEvent::Bell(id.clone()),
                 ServerEvent::ClipboardStore {

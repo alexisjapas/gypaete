@@ -18,8 +18,8 @@ use std::time::Duration;
 
 use gypaete_agents::Agent;
 use gypaete_client::{
-    Client, ClientEvent, CreateSession, InWorktree, SessionId, SessionInfo, Status, WorktreeInfo,
-    build_of, daemon_program, replace_daemon,
+    Client, ClientEvent, CreateSession, InWorktree, SessionId, SessionInfo, StartSession, Status,
+    WorktreeInfo, build_of, daemon_program, replace_daemon,
 };
 use gypaete_daemon::{Daemon, DaemonConfig, DaemonError, GitCli, ProcessLauncher, Report};
 use gypaete_host::HostConfig;
@@ -107,6 +107,7 @@ fn run(command: Command) -> Result<ExitCode, String> {
         Command::Host(args) => return host(args),
         Command::Hook(args) => return Ok(hook(&args)),
         Command::AfterSetup(args) => return Ok(after_setup(args)),
+        Command::RunAgain(args) => return Ok(run_again(args)),
         Command::List => {
             let client = connect()?;
             let sessions = client.list_sessions().map_err(explain)?;
@@ -137,7 +138,11 @@ fn run(command: Command) -> Result<ExitCode, String> {
             }
         }
         Command::New(new) => return create(&connect()?, new),
-        Command::Attach(session) => return attach_to(&connect()?, &session),
+        Command::Attach(session) => {
+            let client = connect()?;
+            start_if_stopped(&client, &session)?;
+            return attach_to(&client, &session);
+        }
         Command::Close(sessions) => {
             let client = connect()?;
             return Ok(each(sessions, |session| client.close_session(&session)));
@@ -323,6 +328,14 @@ fn daemon(replace: bool) -> Result<ExitCode, String> {
     };
     match started {
         Ok(daemon) => {
+            // Told to terminate, as when the machine shuts down, the
+            // daemon stops as when it is asked to: what it keeps of its
+            // sessions is written first, and the sessions are not its to
+            // end.
+            let stopper = daemon.stopper();
+            if let Err(error) = tty::on_termination(move || stopper.stop()) {
+                log::warn!("cannot listen to signals: {error}");
+            }
             print(READY_LINE);
             daemon.wait();
         }
@@ -356,7 +369,17 @@ fn host(args: Vec<OsString>) -> Result<ExitCode, String> {
             .ok()
             .and_then(|program| build_of(&program))
             .unwrap_or_default();
-        gypaete_host::serve(config, || print(READY_LINE)).map_err(explain)
+        let ready = |ender: gypaete_host::Ender| {
+            // Told to terminate, as when the machine shuts down or the
+            // user logs out, the host keeps what its terminal shows and
+            // ends: the session is then found stopped, as it was. Without
+            // this it would only be cut off.
+            if let Err(error) = tty::on_termination(move || ender.end()) {
+                log::warn!("cannot listen to signals: {error}");
+            }
+            print(READY_LINE);
+        };
+        gypaete_host::serve(config, ready).map_err(explain)
     });
     match served {
         Ok(()) => Ok(ExitCode::SUCCESS),
@@ -440,13 +463,7 @@ fn create(client: &Client, new: New) -> Result<ExitCode, String> {
             program: program.next().unwrap_or_default(),
             args: program.collect(),
             cwd,
-            // The program runs as if started here: with the variables of the
-            // shell this command was typed in, not those of the daemon.
-            env: std::env::vars_os()
-                .filter_map(|(name, value)| {
-                    Some((name.into_string().ok()?, value.into_string().ok()?))
-                })
-                .collect(),
+            env: own_env(),
             size,
             cell_pixels,
             name: new.name,
@@ -468,9 +485,49 @@ fn create(client: &Client, new: New) -> Result<ExitCode, String> {
     }
 }
 
+/// The variables of this command. A program it starts runs as if started
+/// here: with the variables of the shell this command was typed in, not
+/// those of the daemon.
+fn own_env() -> Vec<(String, String)> {
+    std::env::vars_os()
+        .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
+        .collect()
+}
+
+/// Starts a session again if it is stopped, in the terminal this command
+/// is typed in and with its variables, for it to be attached to next.
+fn start_if_stopped(client: &Client, session: &SessionId) -> Result<(), String> {
+    // Asked first: a daemon from before sessions were kept lists none
+    // that is stopped, and is then asked nothing it does not know.
+    let sessions = client.list_sessions().map_err(explain)?;
+    let stopped = sessions
+        .iter()
+        .any(|listed| listed.id == *session && listed.stopped);
+    if !stopped {
+        return Ok(());
+    }
+    // Not started to be left alone: without a terminal nothing attaches.
+    if !tty::is_interactive() {
+        return Err("attaching needs a terminal on standard input and output".to_owned());
+    }
+    let (size, cell_pixels) = tty::size().unwrap_or_default();
+    let start = StartSession {
+        env: own_env(),
+        size,
+        cell_pixels,
+    };
+    client
+        .start_session(session, start)
+        .map(drop)
+        .map_err(explain)
+}
+
 fn attach_to(client: &Client, session: &SessionId) -> Result<ExitCode, String> {
     match attach::attach(client, session)? {
         Ending::Detached => say(&format!("[detached from session {session}]")),
+        Ending::Stopped => say(&format!(
+            "[session {session} was stopped; `gypaete attach {session}` starts it again]"
+        )),
         Ending::Exited(exit) => say(&format!(
             "[session {session}: {}; `gypaete close {session}` forgets it]",
             attach::describe_exit(exit)
@@ -518,6 +575,8 @@ fn table(sessions: &[SessionInfo], home: &str) -> String {
     let mut rows = vec![["ID", "STATE", "NAME", "COMMAND", "WHERE", "STATUS"].map(str::to_owned)];
     rows.extend(sessions.iter().map(|session| {
         let state = match (session.exit, session.status) {
+            // Nothing runs in it: it is started again when attached to.
+            _ if session.stopped => "stopped".to_owned(),
             (None, Status::None) => "running".to_owned(),
             // What the agent says of itself tells more than that it runs.
             (None, status) => status.as_str().to_owned(),
@@ -732,6 +791,74 @@ fn after_setup(args: Vec<OsString>) -> ExitCode {
     })
 }
 
+/// Asks, in the terminal of a session that was stopped and is started
+/// again, whether its program is to run again, then becomes that program.
+///
+/// A program that is neither a shell nor an agent does again whatever it
+/// did when it is run again: a build, a deployment. It is only run when
+/// the user says so, below what the terminal showed when the session was
+/// stopped, which is what they came to see.
+fn run_again(args: Vec<OsString>) -> ExitCode {
+    use std::os::unix::process::CommandExt as _;
+
+    let mut args = args.into_iter();
+    let (Some(separator), Some(program)) = (args.next(), args.next()) else {
+        say("gypaete: run-again expects --, then a program");
+        return ExitCode::from(2);
+    };
+    if separator != "--" {
+        say("gypaete: run-again expects --, then a program");
+        return ExitCode::from(2);
+    }
+    let args: Vec<OsString> = args.collect();
+
+    let mut command = shown(&program);
+    for arg in &args {
+        command.push(' ');
+        command.push_str(&shown(arg));
+    }
+    // On one line, whatever the arguments hold, and without what a
+    // terminal would take as an order.
+    let command = shorten(&command, 200);
+    say(&format!(
+        "[gypaete: this session was stopped. Press Enter to run again: {command}]"
+    ));
+    // A line, whatever it holds: the terminal gives it when Enter is
+    // pressed. Without one, as on Ctrl+D, nothing is run.
+    let mut line = String::new();
+    if !matches!(io::stdin().read_line(&mut line), Ok(read) if read > 0) {
+        say("[gypaete: nothing was run.]");
+        return ExitCode::SUCCESS;
+    }
+
+    // From here on this process is the program of the session: `exec`
+    // only returns when it could not be.
+    let error = std::process::Command::new(&program).args(args).exec();
+    say(&format!(
+        "gypaete: cannot start {}: {error}",
+        program.display()
+    ));
+    ExitCode::from(match error.kind() {
+        io::ErrorKind::NotFound => 127,
+        _ => 126,
+    })
+}
+
+/// A word of a command line as it is shown to the user: quoted when it
+/// would otherwise read as several words, or as none.
+fn shown(word: &std::ffi::OsStr) -> String {
+    let word = word.to_string_lossy();
+    let plain = !word.is_empty()
+        && word
+            .chars()
+            .all(|ch| ch.is_alphanumeric() || "-_=+./:,@%".contains(ch));
+    if plain {
+        word.into_owned()
+    } else {
+        format!("'{}'", word.replace('\'', r"'\''"))
+    }
+}
+
 /// Cuts a text to `length` characters, ending it with an ellipsis, and
 /// leaves out what would break a line.
 fn shorten(text: &str, length: usize) -> String {
@@ -815,6 +942,7 @@ mod tests {
             repository: String::new(),
             worktree: String::new(),
             host_is_another_build: false,
+            stopped: false,
         }
     }
 

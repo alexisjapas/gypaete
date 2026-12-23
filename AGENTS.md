@@ -40,8 +40,10 @@ read (see CONTRIBUTING.md).
   outlive it, and stop it with `gypaete daemon stop` and the same variable
   set. Never stop the daemon of the user's own sessions. Set
   `GYPAETE_DATA_DIR` to another directory of your own too: it is where the
-  list of repositories is kept and where worktrees are created, and without
-  it your experiments share those of the user.
+  list of repositories is kept, where worktrees are created and where
+  sessions are kept to be started again, and without it your experiments
+  share those of the user. A session whose host ended is not gone: it is
+  listed as stopped until it is closed.
 - A build does not replace the daemon that runs: it is still the build
   before, and may not know what the new clients ask. `run-gypaete daemon
   restart` replaces it by the one of the checkout, and the sessions keep

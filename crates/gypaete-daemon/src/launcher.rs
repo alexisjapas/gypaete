@@ -135,7 +135,7 @@ impl HostLauncher for ThreadLauncher {
         thread::Builder::new()
             .name("gypaete-host".to_owned())
             .spawn(move || {
-                let served = gypaete_host::serve(config, move || {
+                let served = gypaete_host::serve(config, move |_| {
                     let _ = ready.send(());
                 });
                 if let Err(error) = served {

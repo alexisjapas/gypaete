@@ -120,6 +120,35 @@ impl Harness {
         self.daemon = None;
     }
 
+    /// Stops every session and the daemon, as the icon of the notification
+    /// area does when it is asked to stop everything. The window hears of
+    /// it, and is left as it is for the test to look at.
+    fn stop_everything(&mut self) {
+        let socket = self.connector.runtime_dir.daemon_socket();
+        let other = gypaete_client::Client::connect(&socket, "test icon", |_| {})
+            .expect("connect to the daemon");
+        let asking = std::thread::spawn(move || other.quit());
+        self.wait_for_window("the window is on its way out", |window| window.quitting);
+        asking
+            .join()
+            .expect("the other client ended")
+            .expect("everything stopped");
+        self.stop_daemon();
+    }
+
+    /// Gives the daemons started from here on a `gypaete` program that
+    /// runs a program again without asking: what `gypaete run-again` does
+    /// once the user has pressed Enter.
+    fn run_programs_again_without_asking(&mut self) {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let program = self.connector.runtime_dir.path().join("gypaete");
+        std::fs::write(&program, "#!/bin/sh\nshift 2\nexec \"$@\"\n").expect("write the program");
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
+            .expect("make it a program");
+        self.connector.daemon_program = Some(program);
+    }
+
     fn start_daemon(&mut self) {
         self.daemon = Some(start_daemon(&self.connector));
     }
@@ -449,6 +478,18 @@ impl Harness {
                 )
             })
             .expect("window is open");
+        let image = self.picture(name);
+        Rendering {
+            image,
+            cell,
+            origin,
+            scale,
+        }
+    }
+
+    /// Renders the current frame to an image, whether the window shows a
+    /// terminal or not, and keeps it where `GYPAETE_SCREENSHOT_DIR` says.
+    fn picture(&mut self, name: &str) -> image::RgbaImage {
         let image = self
             .cx
             .capture_screenshot(self.window.into())
@@ -457,12 +498,7 @@ impl Harness {
             let path = std::path::Path::new(&directory).join(format!("{name}.png"));
             image.save(&path).expect("screenshot is saved");
         }
-        Rendering {
-            image,
-            cell,
-            origin,
-            scale,
-        }
+        image
     }
 }
 
@@ -2179,6 +2215,145 @@ fn a_window_closes_when_everything_is_asked_to_end() {
         assert!(window.quitting);
         assert!(!window.is_reconnecting());
         assert_eq!(window.disconnected(), None);
+    });
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_stopped_session_is_started_again_by_a_click_or_by_enter() {
+    let mut harness = Harness::start(r"printf 'started\r\n'; cat");
+    harness.wait_until("the session", |snapshot| snapshot.row_text(0) == "started");
+    harness.press("h i enter");
+    harness.wait_until("the program answers", |snapshot| {
+        snapshot.row_text(2) == "hi"
+    });
+    let mut shown = None;
+    harness.act(|window, _, _| shown = window.selected().cloned());
+    let session = shown.expect("a session is shown");
+    harness.run_programs_again_without_asking();
+
+    // Everything stops under the window: its session is still listed,
+    // stopped, and the terminal it showed is no longer there.
+    harness.stop_everything();
+    harness.wait_for_window("the session is stopped", |window| {
+        window.sessions.len() == 1 && window.sessions[0].stopped && window.shown_view().is_none()
+    });
+
+    // Gypaete is opened again: the session is there, and nothing runs.
+    harness.start_daemon();
+    harness.reopen_window();
+    harness.wait_for_window("the stopped session is listed", |window| {
+        window.sessions.len() == 1 && window.sessions[0].stopped
+    });
+    harness.act(|window, _, cx| {
+        assert_eq!(window.selected(), Some(&session));
+        assert!(window.shown_view().is_none());
+        assert_eq!(window.stopped_shown(cx), Some(session.clone()));
+    });
+    harness.picture("stopped_session");
+    // Going through the list with the keyboard starts nothing.
+    harness.press("ctrl-tab");
+    harness.draw();
+    harness.act(|window, _, _| {
+        assert!(window.sessions[0].stopped);
+        assert!(window.shown_view().is_none());
+    });
+
+    // A click on its line starts it: the terminal shows what it showed,
+    // and the program runs below.
+    harness.click_at(FIRST_SESSION);
+    harness.wait_until("what the terminal showed, then the program", |snapshot| {
+        snapshot.row_text(3) == "started"
+    });
+    let screen = harness.screen();
+    assert_eq!(screen.row_text(0), "started");
+    assert_eq!(screen.row_text(1), "hi");
+    assert_eq!(screen.row_text(2), "hi");
+    harness.wait_for_window("the session runs", |window| !window.sessions[0].stopped);
+    harness.act(|window, _, cx| assert_eq!(window.stopped_shown(cx), None));
+    // It has the keys, as any session that is shown.
+    harness.press("o k enter");
+    harness.wait_until("the program answers", |snapshot| {
+        snapshot.row_text(5) == "ok"
+    });
+    // A second click on a session that runs starts nothing more.
+    harness.click_at(FIRST_SESSION);
+    harness.draw();
+    assert_eq!(harness.screen().row_text(6), "");
+
+    // Once more, with Enter where its terminal would be.
+    harness.stop_everything();
+    harness.start_daemon();
+    harness.reopen_window();
+    harness.wait_for_window("the stopped session is listed", |window| {
+        window.sessions.len() == 1 && window.sessions[0].stopped
+    });
+    harness.press("enter");
+    harness.wait_until("the program, a third time", |snapshot| {
+        snapshot.row_text(6) == "started"
+    });
+    harness.wait_for_window("the session runs", |window| !window.sessions[0].stopped);
+    // Enter is then a key like another, for the program. The window is
+    // small: what was shown first has gone up into the history by now.
+    harness.press("y enter");
+    harness.wait_until("the program answers", |snapshot| {
+        let text = snapshot.text();
+        let lines: Vec<&str> = text.lines().filter(|line| !line.is_empty()).collect();
+        lines.ends_with(&["ok", "ok", "started", "y", "y"])
+    });
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_stopped_session_that_cannot_be_started_says_why_and_is_closed_from_its_menu() {
+    // Without a `gypaete` to ask whether its program is to run again.
+    let mut harness = Harness::start(r"printf 'started\r\n'; cat");
+    harness.wait_until("the session", |snapshot| snapshot.row_text(0) == "started");
+    harness.stop_everything();
+    harness.start_daemon();
+    harness.reopen_window();
+    harness.wait_for_window("the stopped session is listed", |window| {
+        window.sessions.len() == 1 && window.sessions[0].stopped
+    });
+
+    harness.click_at(FIRST_SESSION);
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        harness.draw();
+        let view = harness.view();
+        let failure = harness
+            .cx
+            .update(|cx| view.read(cx).failure().map(str::to_owned));
+        if let Some(reason) = failure {
+            assert!(reason.contains("gypaete"), "{reason}");
+            break;
+        }
+        assert!(Instant::now() < deadline, "the failure was never shown");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // It is still stopped, and can be tried again.
+    harness.act(|window, _, cx| {
+        assert!(window.sessions[0].stopped);
+        assert!(window.stopped_shown(cx).is_some());
+    });
+
+    // Closing it asks first, and says what closing does to it.
+    let session = harness.window.update(&mut harness.cx, |window, _, _| {
+        window.sessions[0].id.clone()
+    });
+    let session = session.expect("window is open");
+    harness.right_click_at(FIRST_SESSION);
+    harness.act(|window, window_handle, cx| {
+        window.choose(Action::CloseSession(session.clone()), window_handle, cx);
+    });
+    harness.draw();
+    harness.act(|window, _, _| {
+        assert_eq!(window.said, Some(Said::Closing(session.clone())));
+    });
+    harness.picture("closing_a_stopped_session");
+    harness.press("enter");
+    harness.wait_for_window("the session is forgotten", |window| {
+        window.sessions.is_empty()
     });
 }
 

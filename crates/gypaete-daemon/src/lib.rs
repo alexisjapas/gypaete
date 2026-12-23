@@ -13,6 +13,7 @@
 
 mod connection;
 mod launcher;
+mod records;
 mod registry;
 mod repositories;
 
@@ -35,7 +36,8 @@ use gypaete_proto::{
 };
 
 use crate::connection::{Identity, accept_clients, connect_host};
-use crate::registry::{Event, Registry};
+use crate::records::Records;
+use crate::registry::{Event, Parts, Registry};
 use crate::repositories::Repositories;
 
 pub use crate::launcher::{HostLauncher, Launch, ProcessLauncher, Report, ThreadLauncher};
@@ -138,12 +140,31 @@ pub enum DaemonError {
     NotStopped(String),
 }
 
+/// Asks a daemon to stop from wherever it cannot be asked as a client
+/// does: what the process of a daemon does when it is told to terminate.
+#[derive(Clone, Debug)]
+pub struct Stopper {
+    ask: SyncSender<()>,
+}
+
+impl Stopper {
+    /// Has [`Daemon::wait`] return, as a request to stop does. The daemon
+    /// stops when it is then dropped: what it keeps of its sessions is
+    /// written, and the sessions go on.
+    pub fn stop(&self) {
+        // Asked twice, it is told once: fails only when it already was.
+        let _ = self.ask.try_send(());
+    }
+}
+
 /// A running daemon. Dropping it stops serving clients; the sessions and
 /// their hosts are left running, as when a daemon is killed.
 #[derive(Debug)]
 pub struct Daemon {
     events: SyncSender<Event>,
-    /// Receives when a client asked the daemon to stop.
+    /// Tells this daemon to stop, as a client that asks does.
+    stop: SyncSender<()>,
+    /// Receives when the daemon was asked to stop.
     stop_asked: Receiver<()>,
     socket: PathBuf,
     closing: Arc<AtomicBool>,
@@ -250,15 +271,16 @@ impl Daemon {
         let identity = Arc::new(Identity { build, replaced });
         let (events, inbox) = mpsc::sync_channel(INBOX_EVENTS);
         let (ask_to_stop, stop_asked) = mpsc::sync_channel(1);
-        let mut registry = Registry::new(
-            directory.clone(),
-            config.launcher,
-            config.program,
-            identity.build.clone(),
-            Repositories::new(config.git, config.data_dir),
-            events.clone(),
-            ask_to_stop,
-        );
+        let mut registry = Registry::new(Parts {
+            directory: directory.clone(),
+            launcher: config.launcher,
+            program: config.program,
+            build: identity.build.clone(),
+            records: Records::open(&config.data_dir, directory.path()),
+            repositories: Repositories::new(config.git, config.data_dir),
+            events: events.clone(),
+            stop_asked: ask_to_stop.clone(),
+        });
         // Before the first client is served, so that it sees every session.
         for (id, socket) in host_sockets(&directory) {
             match connect_host(&socket, registry.next_link()) {
@@ -299,6 +321,7 @@ impl Daemon {
         // `startup` is released here: a daemon is ready.
         Ok(Daemon {
             events,
+            stop: ask_to_stop,
             stop_asked,
             socket,
             closing,
@@ -308,9 +331,15 @@ impl Daemon {
         })
     }
 
-    /// Serves until a client asks the daemon to stop, and then stops it as
-    /// dropping it does. Without such a request, until the process is
-    /// terminated.
+    /// What stops the daemon without a client.
+    pub fn stopper(&self) -> Stopper {
+        Stopper {
+            ask: self.stop.clone(),
+        }
+    }
+
+    /// Serves until the daemon is asked to stop, by a client or through
+    /// its [`Stopper`], and then stops it as dropping it does.
     pub fn wait(self) {
         // Also returns if the thread that owns the state is no more: there
         // is nothing left to serve with.

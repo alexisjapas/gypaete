@@ -11,6 +11,7 @@ use std::time::Instant;
 
 use alacritty_terminal::event::{Event, EventListener, WindowSize};
 use alacritty_terminal::grid::{Dimensions, Scroll};
+use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term::cell::{Cell as TermCell, Flags};
 use alacritty_terminal::term::color::Colors;
 use alacritty_terminal::term::{Config, Term, TermMode};
@@ -200,6 +201,84 @@ impl Emulator {
         convert_modes(*self.term.mode())
     }
 
+    /// What the terminal holds, its history and then its screen, as bytes
+    /// that write it again: an emulator that is given them shows the same
+    /// lines, with their colors, and has its cursor below them.
+    ///
+    /// It is what a program could have printed, and nothing else: text and
+    /// the sequences that set colors and styles. So it can be kept in a
+    /// file, read by another version, and looked at with `cat`.
+    ///
+    /// The lines are those of the main screen. A program that draws on the
+    /// alternate one, as an editor does, is taken off it first: what it
+    /// showed there is not kept, and it draws again when it is started.
+    pub fn contents(&mut self) -> Vec<u8> {
+        if self.term.mode().contains(TermMode::ALT_SCREEN) {
+            self.advance(b"\x1b[?1049l");
+        }
+        let grid = self.term.grid();
+        let columns = grid.columns();
+        let top = -i32::try_from(grid.history_size()).unwrap_or(i32::MAX);
+        let bottom = i32::try_from(grid.screen_lines()).unwrap_or(i32::MAX);
+        // Where a line ends: after its last cell that shows something, or
+        // at the edge of the screen when it goes on in the next row.
+        let end_of = |line: i32| {
+            let row = &grid[Line(line)];
+            if columns > 0 && row[Column(columns - 1)].flags.contains(Flags::WRAPLINE) {
+                return (columns, true);
+            }
+            let used = (0..columns)
+                .rev()
+                .find(|column| !is_blank(&row[Column(*column)]))
+                .map_or(0, |last| last + 1);
+            (used, false)
+        };
+        // The rows below the last one that shows something are not lines.
+        let Some(last) = (top..bottom).rev().find(|line| end_of(*line).0 > 0) else {
+            return Vec::new();
+        };
+
+        let mut out = String::new();
+        let mut look = Look::PLAIN;
+        for line in top..=last {
+            let row = &grid[Line(line)];
+            let (end, wrapped) = end_of(line);
+            for column in 0..end {
+                let cell = &row[Column(column)];
+                if cell
+                    .flags
+                    .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+                {
+                    continue;
+                }
+                let wanted = Look::of(cell);
+                if wanted != look {
+                    wanted.write(&mut out);
+                    look = wanted;
+                }
+                // Where a tab was written the emulator keeps a tab, for
+                // copying text out; what shows there is a blank.
+                out.push(if cell.c == '\t' { ' ' } else { cell.c });
+                out.extend(cell.zerowidth().into_iter().flatten());
+            }
+            // A line that goes on is not ended: the emulator that reads
+            // this cuts it again, where its own screen ends.
+            if !wrapped {
+                // The background of the last cell would be that of the
+                // rest of the row.
+                if look != Look::PLAIN {
+                    Look::PLAIN.write(&mut out);
+                    look = Look::PLAIN;
+                }
+                out.push_str("\r\n");
+            }
+        }
+        if look != Look::PLAIN {
+            Look::PLAIN.write(&mut out);
+        }
+        out.into_bytes()
+    }
+
     /// Fills `out` with the visible screen, reusing its allocations.
     pub fn snapshot(&self, out: &mut Snapshot) {
         let content = self.term.renderable_content();
@@ -382,6 +461,96 @@ impl Emulator {
                 | Event::ChildExit(_) => {}
             }
         }
+    }
+}
+
+/// Whether a cell shows nothing: what is past the last cell of a line that
+/// does is not part of the line.
+fn is_blank(cell: &TermCell) -> bool {
+    (cell.c == ' ' || cell.c == '\t')
+        && cell.bg == Color::Named(NamedColor::Background)
+        && !cell
+            .flags
+            .intersects(Flags::INVERSE | Flags::ALL_UNDERLINES | Flags::STRIKEOUT)
+        && cell.zerowidth().is_none()
+}
+
+/// How a cell is drawn, as a program sets it: its colors as they were
+/// named, not as a palette resolves them.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Look {
+    fg: Color,
+    bg: Color,
+    flags: Flags,
+}
+
+impl Look {
+    /// What a terminal draws with before a program said anything.
+    const PLAIN: Look = Look {
+        fg: Color::Named(NamedColor::Foreground),
+        bg: Color::Named(NamedColor::Background),
+        flags: Flags::empty(),
+    };
+
+    /// The flags that say how a cell is drawn; the others say what a cell
+    /// is, such as half of a wide character.
+    const DRAWN: Flags = Flags::BOLD
+        .union(Flags::DIM)
+        .union(Flags::ITALIC)
+        .union(Flags::ALL_UNDERLINES)
+        .union(Flags::INVERSE)
+        .union(Flags::HIDDEN)
+        .union(Flags::STRIKEOUT);
+
+    fn of(cell: &TermCell) -> Self {
+        Self {
+            fg: cell.fg,
+            bg: cell.bg,
+            flags: cell.flags.intersection(Self::DRAWN),
+        }
+    }
+
+    /// Writes the sequence that sets this look, whatever the one before
+    /// was.
+    fn write(self, out: &mut String) {
+        use std::fmt::Write as _;
+
+        out.push_str("\x1b[0");
+        let styles = [
+            (Flags::BOLD, ";1"),
+            (Flags::DIM, ";2"),
+            (Flags::ITALIC, ";3"),
+            (Flags::UNDERLINE, ";4"),
+            (Flags::DOUBLE_UNDERLINE, ";4:2"),
+            (Flags::UNDERCURL, ";4:3"),
+            (Flags::DOTTED_UNDERLINE, ";4:4"),
+            (Flags::DASHED_UNDERLINE, ";4:5"),
+            (Flags::INVERSE, ";7"),
+            (Flags::HIDDEN, ";8"),
+            (Flags::STRIKEOUT, ";9"),
+        ];
+        for (flag, code) in styles {
+            if self.flags.contains(flag) {
+                out.push_str(code);
+            }
+        }
+        // The codes of the foreground; those of the background are ten
+        // above. Writing to a string does not fail.
+        for (color, shift) in [(self.fg, 0), (self.bg, 10)] {
+            let _ = match color {
+                Color::Named(name) => match name as usize {
+                    index @ 0..=7 => write!(out, ";{}", 30 + shift + index),
+                    index @ 8..=15 => write!(out, ";{}", 82 + shift + index),
+                    // The color a terminal has without being told.
+                    _ => Ok(()),
+                },
+                Color::Indexed(index) => write!(out, ";{};5;{index}", 38 + shift),
+                Color::Spec(rgb) => {
+                    write!(out, ";{};2;{};{};{}", 38 + shift, rgb.r, rgb.g, rgb.b)
+                }
+            };
+        }
+        out.push('m');
     }
 }
 
@@ -718,5 +887,80 @@ mod tests {
 
         assert!(emulator.end_expired_sync(deadline));
         assert_eq!(snapshot(&emulator).text(), "stalled");
+    }
+
+    /// Every line an emulator holds, from the start of its history to the
+    /// last row that shows something.
+    fn lines(emulator: &mut Emulator) -> Vec<Vec<Cell>> {
+        let history = emulator.history_size();
+        let rows = usize::from(emulator.size().rows);
+        let mut lines = Vec::new();
+        for line in 0..history + rows {
+            emulator.scroll_to(history.saturating_sub(line));
+            let row = line.saturating_sub(history);
+            lines.push(snapshot(emulator).row(row as u16).to_vec());
+        }
+        emulator.scroll_to(0);
+        let shows = |row: &Vec<Cell>| {
+            row.iter()
+                .any(|cell| cell.ch != ' ' || cell.bg != row[0].bg || !cell.flags.is_empty())
+        };
+        let used = lines.iter().rposition(shows).map_or(0, |last| last + 1);
+        lines.truncate(used);
+        lines
+    }
+
+    #[test]
+    fn what_a_terminal_holds_is_written_again_from_its_contents() {
+        let mut first = emulator(20, 5);
+        first.advance("\x1b[31mred\x1b[0m plain \x1b[1;4;38;5;208mbold\x1b[0m\r\n".as_bytes());
+        first.advance("\x1b[3;9;48;2;10;20;30m on a background    \x1b[0m\r\n".as_bytes());
+        first.advance("a line that is longer than the screen is wide, and goes on\r\n".as_bytes());
+        first.advance("wide: 日本語, e\u{301}, \x1b[7minverse\x1b[0m\r\n".as_bytes());
+        first.advance("\x1b[4:3;92mcurly\x1b[0m \x1b[2;100mdim\x1b[0m\ttab\r\n\r\n".as_bytes());
+        for line in 0..12 {
+            first.advance(format!("line {line}\r\n").as_bytes());
+        }
+        first.advance(b"the last line, which is not ended");
+        assert!(first.history_size() > 10, "the history is part of it");
+
+        let contents = first.contents();
+        let mut second = emulator(20, 5);
+        second.advance(&contents);
+        assert_eq!(lines(&mut second), lines(&mut first));
+        // Nothing in it asks anything of a terminal.
+        assert_eq!(second.take_events(), Vec::new());
+        // The program that is started next writes below.
+        second.advance(b"$ ");
+        let all = lines(&mut second);
+        let text = |row: &Vec<Cell>| row.iter().map(|cell| cell.ch).collect::<String>();
+        assert_eq!(text(&all[all.len() - 1]).trim_end(), "$");
+        assert_eq!(text(&all[all.len() - 2]).trim_end(), " is not ended");
+
+        // On a screen of another width, a long line is cut elsewhere.
+        let mut wider = emulator(40, 5);
+        wider.advance(&contents);
+        let all = lines(&mut wider);
+        assert_eq!(text(&all[2]), "a line that is longer than the screen is");
+        assert_eq!(text(&all[3]).trim_end(), " wide, and goes on");
+    }
+
+    #[test]
+    fn the_contents_are_those_of_the_main_screen() {
+        let mut emulator_with_an_editor = emulator(20, 4);
+        emulator_with_an_editor.advance(b"kept\r\n\x1b[?1049h\x1b[2J\x1b[Hthe editor");
+        let contents = String::from_utf8(emulator_with_an_editor.contents()).expect("text");
+        assert_eq!(contents, "kept\r\n");
+
+        // A terminal nothing was written to holds nothing.
+        assert_eq!(emulator(20, 4).contents(), Vec::new());
+        // Blank rows between two lines are lines; those below the last one
+        // are not.
+        let mut spaced = emulator(20, 6);
+        spaced.advance(b"one\r\n\r\ntwo\r\n\r\n\r\n");
+        assert_eq!(
+            String::from_utf8(spaced.contents()).expect("text"),
+            "one\r\n\r\ntwo\r\n"
+        );
     }
 }

@@ -24,8 +24,18 @@ pub(crate) struct Badge {
     pub(crate) text: String,
 }
 
+/// What a row of the list says of a session that is stopped.
+pub(crate) const STOPPED: &str = "stopped";
+
 /// The badge of a session; `None` for a plain program that runs.
 pub(crate) fn badge(session: &SessionInfo) -> Option<Badge> {
+    // Nothing runs in it: whatever else is said of it is from before.
+    if session.stopped {
+        return Some(Badge {
+            tone: Tone::Quiet,
+            text: STOPPED.to_owned(),
+        });
+    }
     if let Some(exit) = session.exit {
         return Some(Badge {
             tone: Tone::Quiet,
@@ -63,16 +73,32 @@ pub(crate) fn has_another_host(session: &SessionInfo) -> bool {
     session.exit.is_none() && session.host_is_another_build
 }
 
-/// What is said of a session when it is asked whether to close it.
+/// What is said of a session when it is asked whether to close it: the
+/// state it is in, then what closing it does.
 pub(crate) fn before_closing(session: &SessionInfo) -> &'static str {
+    if session.stopped {
+        // Nothing is ended: what goes is what was kept to start it again.
+        return "It is stopped. Closing it forgets it, with what its terminal showed.";
+    }
     if session.exit.is_some() {
-        return "Its program has ended.";
+        return "Its program has ended. Closing the session ends it.";
     }
     match session.status {
-        Status::Working => "It is still working.",
-        Status::Waiting => "It is waiting for you.",
-        Status::None | Status::Idle | Status::Done => "Its program still runs.",
+        Status::Working => "It is still working. Closing the session ends it.",
+        Status::Waiting => "It is waiting for you. Closing the session ends it.",
+        Status::None | Status::Idle | Status::Done => {
+            "Its program still runs. Closing the session ends it."
+        }
     }
+}
+
+/// What is shown in the place of the terminal of a stopped session, until
+/// the session is started again.
+pub(crate) fn when_stopped(session: &SessionInfo) -> String {
+    format!(
+        "{} is stopped. Enter, or a click on it, starts it again.",
+        name(session)
+    )
 }
 
 /// Something worth telling a user who is not looking at the session.
@@ -163,6 +189,7 @@ mod tests {
             repository: String::new(),
             worktree: String::new(),
             host_is_another_build: false,
+            stopped: false,
         }
     }
 
@@ -268,6 +295,53 @@ mod tests {
             ..session(Status::Done, "")
         };
         assert_eq!(notice(Some(&session(Status::Working, "")), &exited), None);
+    }
+
+    #[test]
+    fn a_stopped_session_says_so_and_nothing_else() {
+        // Whatever it was doing when it stopped, and however it was told.
+        let stopped = SessionInfo {
+            stopped: true,
+            host_is_another_build: true,
+            ..session(Status::None, "")
+        };
+        assert_eq!(
+            badge(&stopped),
+            Some(Badge {
+                tone: Tone::Quiet,
+                text: "stopped".to_owned(),
+            })
+        );
+        // That an agent stops with everything else is not news of it.
+        assert_eq!(notice(Some(&session(Status::Working, "")), &stopped), None);
+        assert_eq!(notice(Some(&session(Status::Waiting, "x")), &stopped), None);
+
+        assert_eq!(
+            when_stopped(&stopped),
+            "claude (session 3) is stopped. Enter, or a click on it, starts it again."
+        );
+        let named = SessionInfo {
+            name: "api".to_owned(),
+            ..stopped.clone()
+        };
+        assert_eq!(
+            when_stopped(&named),
+            "api is stopped. Enter, or a click on it, starts it again."
+        );
+
+        // Closing it ends nothing, and forgets it.
+        assert_eq!(
+            before_closing(&stopped),
+            "It is stopped. Closing it forgets it, with what its terminal showed."
+        );
+        assert_eq!(
+            before_closing(&session(Status::Working, "")),
+            "It is still working. Closing the session ends it."
+        );
+        assert_eq!(
+            before_closing(&session(Status::None, "")),
+            "Its program still runs. Closing the session ends it."
+        );
     }
 
     #[test]

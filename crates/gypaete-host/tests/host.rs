@@ -9,7 +9,7 @@ use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use gypaete_host::{Asked, HostConfig, HostError, serve};
+use gypaete_host::{Asked, Ender, HostConfig, HostError, serve};
 use gypaete_proto::handshake::{self, Protocol};
 use gypaete_proto::{
     AgentEvent, AgentEventKind, Exit, HostMessage, HostRequest, Input, ProtocolError, Receiver,
@@ -47,6 +47,8 @@ impl Drop for TempDir {
 struct TestHost {
     _directory: TempDir,
     socket: PathBuf,
+    /// What ends the host as a signal to its process does.
+    ender: Ender,
     thread: Option<JoinHandle<Result<(), HostError>>>,
 }
 
@@ -76,26 +78,38 @@ impl TestHost {
             cell_pixels: (8, 16),
             emulator: EmulatorConfig::default(),
             build: String::new(),
+            terminal_file: None,
         };
         edit(&mut config);
         let (ready, is_ready) = mpsc::channel();
         let thread = thread::spawn(move || {
-            serve(config, move || {
-                let _ = ready.send(());
+            serve(config, move |ender| {
+                let _ = ready.send(ender);
             })
         });
         // The sender is dropped without a message when the host fails first.
-        if is_ready.recv_timeout(PATIENCE).is_err() {
+        let Ok(ender) = is_ready.recv_timeout(PATIENCE) else {
             return Err(thread
                 .join()
                 .expect("the host thread does not panic")
                 .expect_err("a host that is not ready has failed"));
-        }
+        };
         Ok(Self {
             _directory: directory,
             socket,
+            ender,
             thread: Some(thread),
         })
+    }
+
+    /// Starts a host that keeps what its terminal shows in `file`, and
+    /// starts from what is there.
+    fn start_keeping(script: &str, file: &Path) -> Self {
+        let file = file.to_owned();
+        Self::start_with(Command::new("sh").args(["-c", script]), move |config| {
+            config.terminal_file = Some(file);
+        })
+        .expect("the host starts")
     }
 
     fn socket(&self) -> &Path {
@@ -788,6 +802,92 @@ fn closing_hangs_up_on_a_running_program() {
         waited += Duration::from_millis(10);
     }
     assert!(marker.exists(), "the program received a hang-up");
+}
+
+#[test]
+fn what_the_terminal_shows_is_kept_for_the_next_host_of_the_session() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let kept = TempDir::new();
+    // In a directory that is not there yet, as that of a first session.
+    let file = kept.0.join("sessions").join("s1.terminal");
+    let mut host = TestHost::start_keeping(
+        r"printf '\033[32mgreen\033[0m\r\nsecond line\r\n'; read -r _",
+        &file,
+    );
+    let mut daemon = TestDaemon::connect(host.socket());
+    let mut screen = Snapshot::default();
+    daemon.frames_until(1, &mut screen, |screen| screen.row_text(1) == "second line");
+    let green = screen.row(0)[0].fg;
+    assert_ne!(green, screen.row(1)[0].fg, "the first line has a color");
+    assert!(!file.exists(), "nothing is kept of a session that runs");
+
+    daemon.send(HostRequest::Close);
+    host.join();
+    let contents = std::fs::read_to_string(&file).expect("the terminal was kept");
+    assert!(contents.contains("green"), "{contents:?}");
+    assert!(contents.ends_with("second line\r\n"), "{contents:?}");
+    let mode = std::fs::metadata(&file)
+        .expect("the file")
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600, "what a terminal shows is private");
+    let beside: Vec<_> = std::fs::read_dir(file.parent().expect("a directory"))
+        .expect("the directory")
+        .map(|entry| entry.expect("an entry").file_name())
+        .collect();
+    assert_eq!(beside, ["s1.terminal"], "nothing is left beside the file");
+
+    // The next host shows it before what its own program writes.
+    let host = TestHost::start_keeping(r"printf 'again\r\n'; read -r _", &file);
+    let mut daemon = TestDaemon::connect(host.socket());
+    let mut screen = Snapshot::default();
+    daemon.frames_until(1, &mut screen, |screen| screen.row_text(2) == "again");
+    assert_eq!(screen.row_text(0), "green");
+    assert_eq!(screen.row(0)[0].fg, green);
+    assert_eq!(screen.row_text(1), "second line");
+}
+
+#[test]
+fn a_host_that_is_told_to_end_keeps_its_terminal() {
+    let kept = TempDir::new();
+    let file = kept.0.join("s1.terminal");
+    let mut host = TestHost::start_keeping(r"printf 'before the end\r\n'; read -r _", &file);
+    let mut daemon = TestDaemon::connect(host.socket());
+    let mut screen = Snapshot::default();
+    daemon.frames_until(1, &mut screen, |screen| {
+        screen.row_text(0) == "before the end"
+    });
+
+    // As the process of a host does when it is told to terminate.
+    host.ender.end();
+    host.join();
+    assert_eq!(
+        std::fs::read_to_string(&file).expect("the terminal was kept"),
+        "before the end\r\n"
+    );
+    // Ending a host that has ended is nothing.
+    host.ender.end();
+}
+
+#[test]
+fn a_host_without_a_file_keeps_nothing_and_one_starts_whatever_the_file_is() {
+    let mut host = TestHost::start(r"printf 'shown\r\n'; read -r _");
+    let mut daemon = TestDaemon::connect(host.socket());
+    let mut screen = Snapshot::default();
+    daemon.frames_until(1, &mut screen, |screen| screen.row_text(0) == "shown");
+    host.ender.end();
+    host.join();
+
+    // A file that cannot be read, here a directory, starts a session with
+    // nothing; that it cannot be written either does not keep it running.
+    let kept = TempDir::new();
+    let mut host = TestHost::start_keeping(r"printf 'shown\r\n'; read -r _", &kept.0);
+    let mut daemon = TestDaemon::connect(host.socket());
+    let mut screen = Snapshot::default();
+    daemon.frames_until(1, &mut screen, |screen| screen.row_text(0) == "shown");
+    daemon.send(HostRequest::Close);
+    host.join();
 }
 
 #[test]

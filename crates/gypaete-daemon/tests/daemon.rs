@@ -5,8 +5,8 @@
 use std::io::BufReader;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -18,7 +18,7 @@ use gypaete_proto::local::{REPOSITORY_VARIABLE, RuntimeDir, WORKTREE_VARIABLE, b
 use gypaete_proto::{
     AgentEvent, AgentEventKind, ClientMessage, ClientRequest, CreateSession, ErrorCode, ErrorReply,
     Exit, InWorktree, Input, Receiver, RepositoryInfo, Resize, Sender, ServerEvent, ServerMessage,
-    ServerReply, SessionId, SessionInfo, Status, WorktreeInfo,
+    ServerReply, SessionId, SessionInfo, StartSession, Status, WorktreeInfo,
 };
 use gypaete_term::{GridSize, Modes, Snapshot};
 
@@ -30,15 +30,28 @@ const PATIENCE: Duration = Duration::from_secs(20);
 const HOOK_PROGRAM: &str = "/opt/gypaete/bin/gypaete";
 
 /// What stands in for `gypaete` where a test needs a worktree to be set
-/// up: it shows how it was started, then does what `gypaete after-setup`
-/// does.
+/// up, or a program to be run again: it shows how it was started, then
+/// does what `gypaete after-setup` does, or what `gypaete run-again` does
+/// once the user has said so.
 const FAKE_GYPAETE: &str = r#"#!/bin/sh
 printf '%s\r\n' "gypaete: $*"
-[ "$1" = after-setup ] || exit 64
-script=$2
-shift 3
-"$script" || exit
+case $1 in
+after-setup)
+    script=$2
+    shift 3
+    "$script" || exit
+    ;;
+run-again) shift 2 ;;
+*) exit 64 ;;
+esac
 exec "$@"
+"#;
+
+/// What stands in for the shell of the user: it shows how it was started,
+/// then repeats what it is sent.
+const FAKE_SHELL: &str = r#"#!/bin/sh
+printf '%s\r\n' "a shell in $PWD"
+exec cat
 "#;
 
 /// A program named like an agent, which shows what it was started with and
@@ -119,6 +132,33 @@ impl TestDir {
 
     fn client(&self) -> TestClient {
         TestClient::connect(&self.0.daemon_socket())
+    }
+
+    /// Stops every session and the daemon, as a client that is asked to
+    /// stop everything does. Returns once nothing runs.
+    fn stop_everything(&self, daemon: Daemon) {
+        let serving = thread::spawn(move || daemon.wait());
+        self.client().expect_ok(ClientRequest::Quit);
+        serving.join().expect("the daemon stopped");
+    }
+
+    /// Where the daemon keeps what outlasts the sessions of this directory:
+    /// under the data directory, in a directory named after this one, with
+    /// what a name cannot hold written as `%` and its code.
+    fn kept(&self) -> PathBuf {
+        let name: String = text(self.0.path())
+            .chars()
+            .map(|ch| match ch {
+                '/' => "%2F".to_owned(),
+                plain => plain.to_string(),
+            })
+            .collect();
+        self.data_dir().join("sessions").join(name)
+    }
+
+    /// What the terminal of a session showed when it was stopped.
+    fn terminal_file(&self, session: &SessionId) -> PathBuf {
+        self.kept().join(format!("{session}.terminal"))
     }
 
     /// Writes a program named like an agent, which shows what it was started
@@ -411,6 +451,21 @@ impl TestClient {
         }
     }
 
+    /// Waits until the program of a session that was just created has
+    /// given it `title`, as a client that subscribed hears it. A program
+    /// can be that quick that the session was created with it.
+    fn titled(&mut self, session: &SessionInfo, title: &str) {
+        if session.title == title {
+            return;
+        }
+        self.event(|event| {
+            matches!(
+                event,
+                ServerEvent::SessionChanged(info) if info.id == session.id && info.title == title
+            )
+        });
+    }
+
     /// Reports an event of the agent of a session.
     fn report(&mut self, session: &SessionId, event: AgentEvent) {
         self.expect_ok(ClientRequest::AgentEvent {
@@ -435,6 +490,33 @@ impl TestClient {
 
     fn try_create(&mut self, create: CreateSession) -> Result<SessionInfo, ErrorReply> {
         match self.request(ClientRequest::CreateSession(create)) {
+            ServerReply::Session(session) => Ok(session),
+            ServerReply::Error(error) => Err(error),
+            other => panic!("expected the session, got {other:?}"),
+        }
+    }
+
+    /// Starts a stopped session again, in a terminal wide enough to show
+    /// a command on one line and tall enough for two runs of a program.
+    fn start_again(&mut self, session: &SessionId) -> Result<SessionInfo, ErrorReply> {
+        self.start_again_with(session, Vec::new())
+    }
+
+    fn start_again_with(
+        &mut self,
+        session: &SessionId,
+        env: Vec<(String, String)>,
+    ) -> Result<SessionInfo, ErrorReply> {
+        let start = StartSession {
+            env,
+            size: GridSize::new(200, 16),
+            cell_pixels: (8, 16),
+        };
+        let request = ClientRequest::StartSession {
+            session: session.clone(),
+            start,
+        };
+        match self.request(request) {
             ServerReply::Session(session) => Ok(session),
             ServerReply::Error(error) => Err(error),
             other => panic!("expected the session, got {other:?}"),
@@ -611,6 +693,102 @@ impl HostLauncher for HostsOfBuild {
         launch.config.build.clone_from(&self.0);
         ThreadLauncher.launch(launch)
     }
+}
+
+/// Starts hosts as [`ThreadLauncher`] does, and says so only when it is
+/// told to: the program of the session runs by then, and the daemon has not
+/// heard of its host.
+#[derive(Debug)]
+struct HeldBack {
+    /// Told when a host was started.
+    launched: Mutex<mpsc::Sender<()>>,
+    /// Receives when the daemon may hear of it.
+    go_on: Mutex<mpsc::Receiver<()>>,
+}
+
+impl HostLauncher for HeldBack {
+    fn launch(&self, launch: Launch) -> Result<(), String> {
+        ThreadLauncher.launch(launch)?;
+        let launched = self.launched.lock().expect("no test panicked with it");
+        launched.send(()).map_err(|error| error.to_string())?;
+        let go_on = self.go_on.lock().expect("no test panicked with it");
+        go_on
+            .recv_timeout(PATIENCE)
+            .map_err(|error| error.to_string())
+    }
+}
+
+#[test]
+fn what_an_agent_reports_while_its_session_starts_is_taken_in() {
+    let directory = TestDir::new();
+    let (launched, was_launched) = mpsc::channel();
+    let (go_on, may_go_on) = mpsc::channel();
+    let daemon = Daemon::start(DaemonConfig {
+        launcher: Arc::new(HeldBack {
+            launched: Mutex::new(launched),
+            go_on: Mutex::new(may_go_on),
+        }),
+        ..directory.config()
+    })
+    .expect("the daemon starts");
+    let agent = directory.fake_agent();
+
+    // The session is asked for: its host is started, its program runs,
+    // and the daemon has not heard of the host yet.
+    let mut client = directory.client();
+    client.expect_ok(ClientRequest::Subscribe);
+    let asked = client.ask(ClientRequest::CreateSession(CreateSession {
+        program: agent,
+        cwd: "/".to_owned(),
+        size: GridSize::new(200, 6),
+        agent: "claude".to_owned(),
+        ..CreateSession::default()
+    }));
+    was_launched
+        .recv_timeout(PATIENCE)
+        .expect("the host is started");
+
+    // Its agent reports already, as the first hook of one does. The
+    // report is not refused as one of no session: it waits.
+    let session = SessionId::new("1");
+    let mut hook = directory.client();
+    let reported = hook.ask(ClientRequest::AgentEvent {
+        session: session.clone(),
+        event: AgentEvent::new(AgentEventKind::Started).conversation("early"),
+    });
+    // One of a session nobody asked for is refused, and at once.
+    let nobody = SessionId::new("7");
+    let refused = hook.ask(ClientRequest::AgentEvent {
+        session: nobody,
+        event: AgentEvent::new(AgentEventKind::Started),
+    });
+    match hook.reply_to(refused) {
+        ServerReply::Error(error) => assert_eq!(error.to_string(), "there is no session 7"),
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+
+    // The daemon hears of the host: the session is there, then what its
+    // agent said of it.
+    go_on.send(()).expect("the launcher waits");
+    match client.reply_to(asked) {
+        ServerReply::Session(created) => {
+            assert_eq!(created.id, session);
+            assert_eq!(created.status, Status::None);
+        }
+        other => panic!("expected the session, got {other:?}"),
+    }
+    assert_eq!(hook.reply_to(reported), ServerReply::Ok);
+    client.status(&session, Status::Idle);
+
+    // The conversation it told then is the one it goes on with.
+    drop((client, hook, daemon));
+    let daemon = directory.start();
+    directory.stop_everything(daemon);
+    let _daemon = directory.start();
+    let mut client = directory.client();
+    client.start_again(&session).expect("start again");
+    client.attach(&session);
+    client.screen(&session, |screen| screen.text().contains("--resume early"));
 }
 
 #[test]
@@ -845,7 +1023,7 @@ fn a_daemon_says_which_sessions_have_a_host_of_another_build() {
 }
 
 #[test]
-fn everything_ends_when_a_client_asks_for_it() {
+fn everything_stops_when_a_client_asks_for_it() {
     let directory = TestDir::new();
     let daemon = directory.start();
     let serving = thread::spawn(move || daemon.wait());
@@ -871,6 +1049,11 @@ fn everything_ends_when_a_client_asks_for_it() {
         size: GridSize::new(40, 6),
         ..CreateSession::default()
     }));
+    // Nor is one started again.
+    let again = client.ask(ClientRequest::StartSession {
+        session: first.id.clone(),
+        start: StartSession::default(),
+    });
 
     // Whoever watches is told before anything of it shows: a client that
     // starts a daemon when it is hung up on knows not to.
@@ -882,29 +1065,49 @@ fn everything_ends_when_a_client_asks_for_it() {
         }
     }
     assert_eq!(heard[0], ServerEvent::Quitting);
-    let mut removed = heard.split_off(1);
-    removed.sort_by_key(|event| format!("{event:?}"));
+    // The sessions are not removed: they are stopped, and still there.
+    let mut stopped: Vec<(SessionId, bool)> = heard
+        .split_off(1)
+        .into_iter()
+        .map(|event| match event {
+            ServerEvent::SessionChanged(info) => (info.id, info.stopped),
+            other => panic!("expected a session to change, got {other:?}"),
+        })
+        .collect();
+    stopped.sort();
     assert_eq!(
-        removed,
-        [
-            ServerEvent::SessionRemoved(first.id.clone()),
-            ServerEvent::SessionRemoved(second.id.clone()),
-        ]
+        stopped,
+        [(first.id.clone(), true), (second.id.clone(), true)]
     );
 
-    // Answered once the sessions have ended, and then the daemon stops.
+    // Answered once the hosts have ended, and then the daemon stops.
     let ServerReply::Error(error) = client.reply_to(refused) else {
-        panic!("a session was started while everything was ending");
+        panic!("a session was started while everything was stopping");
+    };
+    assert_eq!(error.code, ErrorCode::Failed);
+    let ServerReply::Error(error) = client.reply_to(again) else {
+        panic!("a session was started again while everything was stopping");
     };
     assert_eq!(error.code, ErrorCode::Failed);
     assert_eq!(client.reply_to(quit), ServerReply::Ok);
     serving.join().expect("the daemon stopped");
     assert!(watcher.messages.receive().is_err());
 
-    // Nothing is left for the next daemon to find.
+    // No host is left for the next daemon to find, and it lists the
+    // sessions all the same: stopped, and otherwise as they were.
     assert!(!host_of(&first).exists() && !host_of(&second).exists());
     let _daemon = directory.start();
-    assert_eq!(directory.client().list(), []);
+    let listed = directory.client().list();
+    assert_eq!(listed.len(), 2);
+    for (listed, session) in listed.iter().zip([&first, &second]) {
+        assert!(listed.stopped);
+        assert_eq!(listed.id, session.id);
+        assert_eq!(listed.program, "sh");
+        assert_eq!(listed.args, ["-c", "cat"]);
+        assert_eq!(listed.cwd, "/");
+        assert_eq!(listed.created_unix_ms, session.created_unix_ms);
+        assert_eq!((listed.pid, listed.exit), (0, None));
+    }
 
     // With no session, there is only the daemon to stop.
     let directory = TestDir::new();
@@ -912,6 +1115,359 @@ fn everything_ends_when_a_client_asks_for_it() {
     let serving = thread::spawn(move || daemon.wait());
     directory.client().expect_ok(ClientRequest::Quit);
     serving.join().expect("the daemon stopped");
+}
+
+#[test]
+fn a_stopped_session_is_started_again_from_what_its_terminal_showed() {
+    let directory = TestDir::new();
+    write_program(&directory.fake_gypaete(), FAKE_GYPAETE);
+    let daemon = directory.start();
+    let mut client = directory.client();
+    let session = client.create_at(Path::new("/"), r"printf 'first run\r\n'; exec cat");
+    client.screen(&session.id, |screen| screen.row_text(0) == "first run");
+    assert!(
+        !directory.terminal_file(&session.id).exists(),
+        "nothing is kept of a terminal while its session runs"
+    );
+    directory.stop_everything(daemon);
+    assert!(directory.terminal_file(&session.id).exists());
+
+    let daemon = directory.start();
+    let mut client = directory.client();
+    client.expect_ok(ClientRequest::Subscribe);
+    let listed = client.list();
+    assert_eq!(listed.len(), 1);
+    assert!(listed[0].stopped);
+
+    // Nothing can be asked of its terminal: it has none.
+    let error = client.expect_error(ClientRequest::Attach(session.id.clone()));
+    assert_eq!(error.code, ErrorCode::Failed);
+    assert!(error.message.contains("stopped"), "{}", error.message);
+    let error = client.expect_error(ClientRequest::NextFrame(session.id.clone()));
+    assert_eq!(error.code, ErrorCode::Failed);
+
+    let started = client.start_again(&session.id).expect("it starts again");
+    assert!(!started.stopped);
+    assert_eq!(started.id, session.id);
+    assert_eq!(started.program, "sh");
+    assert_eq!(started.args, session.args);
+    assert_eq!(started.created_unix_ms, session.created_unix_ms);
+    assert_eq!(started.size, GridSize::new(200, 16));
+    assert_ne!(started.pid, 0);
+    // It is the same session, which has changed: not another one.
+    let event = client.event(|event| {
+        matches!(
+            event,
+            ServerEvent::SessionChanged(_) | ServerEvent::SessionAdded(_)
+        )
+    });
+    assert_eq!(event, ServerEvent::SessionChanged(started.clone()));
+
+    // What the terminal showed is there, and below it a program that is
+    // neither a shell nor an agent is only run again when the user says
+    // so: `gypaete run-again` is what asks.
+    let screen = client.screen(&session.id, |screen| screen.row_text(2) == "first run");
+    assert_eq!(screen.row_text(0), "first run");
+    assert!(
+        screen
+            .row_text(1)
+            .starts_with("gypaete: run-again -- sh -c printf"),
+        "{}",
+        screen.row_text(1)
+    );
+
+    // Asked of a session that runs, it is the session that is answered.
+    let again = client.start_again(&session.id).expect("it runs");
+    assert_eq!(again.pid, started.pid);
+    assert_eq!(client.list(), [again]);
+
+    // Closed, nothing is kept of it: neither when it runs,
+    client.expect_ok(ClientRequest::CloseSession(session.id.clone()));
+    assert_eq!(client.list(), []);
+    assert!(!directory.terminal_file(&session.id).exists());
+
+    // nor when it is stopped.
+    let other = client.create("cat");
+    drop(client);
+    directory.stop_everything(daemon);
+    let _daemon = directory.start();
+    let mut client = directory.client();
+    client.expect_ok(ClientRequest::Subscribe);
+    assert_eq!(client.list().len(), 1);
+    assert!(directory.terminal_file(&other.id).exists());
+    client.expect_ok(ClientRequest::CloseSession(other.id.clone()));
+    assert_eq!(
+        client.event(|_| true),
+        ServerEvent::SessionRemoved(other.id.clone())
+    );
+    assert_eq!(client.list(), []);
+    assert!(!directory.terminal_file(&other.id).exists());
+    let error = client.expect_error(ClientRequest::CloseSession(other.id.clone()));
+    assert_eq!(error.code, ErrorCode::NotFound);
+    let error = client.start_again(&other.id).expect_err("it is gone");
+    assert_eq!(error.code, ErrorCode::NotFound);
+}
+
+#[test]
+fn an_agent_goes_on_with_its_conversation_and_a_shell_is_a_new_shell() {
+    let directory = TestDir::new();
+    // No stand-in for `gypaete` here: what starts at once starts without.
+    let daemon = directory.start();
+    let agent = directory.fake_agent();
+    let shell = text(&write_program(
+        &directory.0.path().join("bin").join("shell"),
+        FAKE_SHELL,
+    ));
+    let mut client = directory.client();
+
+    let talking = client
+        .create_agent(&agent, &["--model", "opus", "Fix the parser."], "")
+        .expect("the agent starts");
+    let silent = client
+        .create_agent(&agent, &["Fix the parser."], "")
+        .expect("the agent starts");
+    let bare = client
+        .create_agent(&agent, &[], "")
+        .expect("the agent starts");
+    let in_shell = client
+        .try_create(CreateSession {
+            cwd: "/".to_owned(),
+            size: GridSize::new(200, 6),
+            env: vec![("SHELL".to_owned(), shell.clone())],
+            ..CreateSession::default()
+        })
+        .expect("the shell starts");
+    for session in [&talking, &silent, &bare] {
+        client.screen(&session.id, |screen| {
+            screen.row_text(2).starts_with("directory: ")
+        });
+    }
+    client.screen(&in_shell.id, |screen| screen.row_text(0) == "a shell in /");
+    // One agent says which conversation it is in, then that it is in
+    // another: the last one is the one it is in.
+    for conversation in ["bd1928a8", "0b47fdcb"] {
+        let event = AgentEvent::new(AgentEventKind::Started).conversation(conversation);
+        client.report(&talking.id, event);
+    }
+    client.status(&talking.id, Status::Idle);
+    drop(client);
+    directory.stop_everything(daemon);
+
+    let _daemon = directory.start();
+    let mut client = directory.client();
+    let settings = |session: &SessionInfo| directory.agent_settings(&session.id);
+
+    // The agent is started as it was, without its first request, and with
+    // its conversation.
+    let started = client.start_again(&talking.id).expect("it starts again");
+    assert_eq!(started.agent, "claude");
+    assert_eq!(started.args, ["--model", "opus", "Fix the parser."]);
+    let screen = client.screen(&talking.id, |screen| {
+        screen.row_text(5).starts_with("directory: ")
+    });
+    assert_eq!(
+        screen.row_text(0),
+        format!(
+            "args: --settings {} --model opus Fix the parser.",
+            settings(&talking).display()
+        )
+    );
+    assert_eq!(
+        screen.row_text(3),
+        format!(
+            "args: --settings {} --model opus --resume 0b47fdcb",
+            settings(&talking).display()
+        )
+    );
+    assert_eq!(screen.row_text(4), format!("session: {}", talking.id));
+
+    // One that never said which conversation it is in is started as it
+    // was asked: at once when that makes no request again,
+    client.start_again(&bare.id).expect("it starts again");
+    let screen = client.screen(&bare.id, |screen| {
+        screen.row_text(5).starts_with("directory: ")
+    });
+    assert_eq!(
+        screen.row_text(3),
+        format!("args: --settings {}", settings(&bare).display())
+    );
+    // and otherwise when the user says so, which takes `gypaete`: the
+    // session is still stopped when that cannot be run, and says why.
+    let error = client.start_again(&silent.id).expect_err("nothing asks");
+    assert_eq!(error.code, ErrorCode::Failed);
+    assert!(error.message.contains(HOOK_PROGRAM), "{}", error.message);
+    let listed = client.list();
+    let listed = listed
+        .iter()
+        .find(|listed| listed.id == silent.id)
+        .expect("it is listed");
+    assert!(listed.stopped);
+
+    // The shell is the shell of whoever starts the session now.
+    let started = client
+        .start_again_with(&in_shell.id, vec![("SHELL".to_owned(), shell)])
+        .expect("it starts again");
+    assert!(!started.stopped);
+    let screen = client.screen(&in_shell.id, |screen| screen.row_text(1) == "a shell in /");
+    assert_eq!(screen.row_text(0), "a shell in /");
+}
+
+#[test]
+fn a_session_that_cannot_be_started_again_stays_stopped() {
+    let directory = TestDir::new();
+    let daemon = directory.start();
+    let place = directory.0.path().join("a place");
+    std::fs::create_dir_all(&place).expect("create a directory");
+    let mut client = directory.client();
+    let session = client.create_at(&place, "exec cat");
+    drop(client);
+    directory.stop_everything(daemon);
+    std::fs::remove_dir(&place).expect("remove the directory");
+
+    let _daemon = directory.start();
+    let mut client = directory.client();
+    // Twice: the first failure leaves nothing that would hold the second.
+    for _ in 0..2 {
+        let error = client.start_again(&session.id).expect_err("nowhere to run");
+        assert_eq!(error.code, ErrorCode::Invalid);
+        assert!(
+            error.message.contains("is not a directory"),
+            "{}",
+            error.message
+        );
+    }
+    assert!(client.list()[0].stopped);
+}
+
+#[test]
+fn a_session_is_kept_from_the_moment_a_daemon_knows_it() {
+    let directory = TestDir::new();
+    let daemon = directory.start();
+    let mut client = directory.client();
+    let session = client.create(r"printf 'shown\r\n'; exec cat");
+    client.screen(&session.id, |screen| screen.row_text(0) == "shown");
+    drop(client);
+
+    // As a daemon from before sessions were kept leaves things: a host
+    // that runs, and nothing kept.
+    drop(daemon);
+    std::fs::remove_dir_all(directory.data_dir().join("sessions")).expect("remove what is kept");
+    let daemon = directory.start();
+    let listed = directory.client().list();
+    assert_eq!(listed.len(), 1);
+    assert!(!listed[0].stopped);
+    assert_eq!(listed[0].created_unix_ms, session.created_unix_ms);
+    directory.stop_everything(daemon);
+
+    let _daemon = directory.start();
+    let listed = directory.client().list();
+    assert_eq!(listed.len(), 1);
+    assert!(listed[0].stopped);
+    assert_eq!(listed[0].id, session.id);
+    assert_eq!(listed[0].args, session.args);
+    assert_eq!(listed[0].created_unix_ms, session.created_unix_ms);
+}
+
+#[test]
+fn a_stopped_session_keeps_the_title_its_program_gave_it() {
+    let directory = TestDir::new();
+    let daemon = directory.start();
+    let mut client = directory.client();
+    client.expect_ok(ClientRequest::Subscribe);
+    let session = client.create(r"printf '\033]2;reviewing the parser\007'; exec cat");
+    client.titled(&session, "reviewing the parser");
+    drop(client);
+    directory.stop_everything(daemon);
+
+    // It is how the session is told from another that ran the same thing.
+    let _daemon = directory.start();
+    let listed = directory.client().list();
+    assert_eq!(listed.len(), 1);
+    assert!(listed[0].stopped);
+    assert_eq!(listed[0].id, session.id);
+    assert_eq!(listed[0].title, "reviewing the parser");
+    assert_eq!(listed[0].label(), "reviewing the parser");
+}
+
+#[test]
+fn a_host_that_was_lost_is_found_again_rather_than_doubled() {
+    let directory = TestDir::new();
+    let daemon = directory.start();
+    let mut client = directory.client();
+    client.expect_ok(ClientRequest::Subscribe);
+    let session = client.create(r"printf '\033]2;a title\007'; exec cat");
+    client.titled(&session, "a title");
+    client.attach(&session.id);
+    client.type_text(&session.id, "typed before");
+    let mut screen = Snapshot::default();
+    client.frames_until(&session.id, &mut screen, |screen| {
+        screen.row_text(0) == "typed before"
+    });
+    drop(client);
+    drop(daemon);
+
+    // A daemon that does not find the host of a session it has kept takes
+    // the session for stopped. Here the host runs, out of its sight.
+    let socket = directory.0.host_socket(&session.id).expect("a socket");
+    let hidden = socket.with_extension("hidden");
+    std::fs::rename(&socket, &hidden).expect("hide the socket");
+    let _daemon = directory.start();
+    let mut client = directory.client();
+    let listed = client.list();
+    assert!(listed[0].stopped);
+    // A daemon that stops writes what it knew of its sessions: the hosts
+    // may be told to end at the same moment, as when the machine shuts
+    // down.
+    assert_eq!(listed[0].title, "a title");
+    std::fs::rename(&hidden, &socket).expect("show the socket");
+
+    // Started again, it is that host that is found, with what it shows.
+    let started = client.start_again(&session.id).expect("it is found");
+    assert_eq!(started.pid, session.pid);
+    assert_eq!(started.size, session.size);
+    let screen = client.screen(&session.id, |screen| !screen.text().is_empty());
+    assert_eq!(screen.row_text(0), "typed before");
+}
+
+#[test]
+fn identifiers_stay_above_the_sessions_that_are_kept() {
+    let directory = TestDir::new();
+    let daemon = directory.start();
+    let mut client = directory.client();
+    assert_eq!(client.create("cat").id, SessionId::new("1"));
+    assert_eq!(client.create("cat").id, SessionId::new("2"));
+    drop(client);
+    directory.stop_everything(daemon);
+    // As after a restart of the machine: the runtime directory is new, and
+    // with it the number of the next session.
+    std::fs::remove_file(directory.0.session_counter()).expect("remove the counter");
+
+    let _daemon = directory.start();
+    let mut client = directory.client();
+    let third = client.create(r"printf 'third\r\n'; exec cat");
+    assert_eq!(third.id, SessionId::new("3"));
+    let listed: Vec<(String, bool)> = client
+        .list()
+        .into_iter()
+        .map(|listed| (listed.id.to_string(), listed.stopped))
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            ("1".to_owned(), true),
+            ("2".to_owned(), true),
+            ("3".to_owned(), false)
+        ]
+    );
+
+    // A new session starts with nothing, whatever a session that had its
+    // identifier left: here a file put where its terminal would be kept.
+    std::fs::create_dir_all(directory.kept()).expect("create the directory");
+    std::fs::write(directory.terminal_file(&SessionId::new("4")), "left\r\n").expect("write");
+    let fourth = client.create(r"printf 'fourth\r\n'; exec cat");
+    assert_eq!(fourth.id, SessionId::new("4"));
+    let screen = client.screen(&fourth.id, |screen| !screen.text().is_empty());
+    assert_eq!(screen.row_text(0), "fourth");
 }
 
 #[test]
@@ -2048,6 +2604,39 @@ fn a_worktree_is_removed_unless_it_is_in_use_or_holds_work() {
     let error = refused(client.remove_worktree("nothing", "fix", false));
     assert_eq!(error.code, ErrorCode::NotFound);
     assert!(app.join("README").exists());
+}
+
+#[test]
+fn a_worktree_is_not_removed_under_a_stopped_session() {
+    let directory = TestDir::new();
+    let daemon = directory.start();
+    let mut client = directory.client();
+    let app = directory.repository("app");
+    client.add_repository(&app, "").expect("added");
+    let session = client
+        .create_in_worktree(branch("app", "fix"), "exec cat")
+        .expect("the session starts");
+    drop(client);
+    directory.stop_everything(daemon);
+
+    // Nothing runs in the worktree, and the session would start there.
+    let _daemon = directory.start();
+    let mut client = directory.client();
+    let ServerReply::Error(error) = client.remove_worktree("app", "fix", true) else {
+        panic!("the worktree of a stopped session was removed");
+    };
+    assert_eq!(
+        error.message,
+        format!(
+            "session {} is stopped in fix, and would start there again: close it first",
+            session.id
+        )
+    );
+    assert!(directory.worktree("app", "fix").is_dir());
+
+    client.expect_ok(ClientRequest::CloseSession(session.id));
+    assert_eq!(client.remove_worktree("app", "fix", false), ServerReply::Ok);
+    assert!(!directory.worktree("app", "fix").exists());
 }
 
 #[test]

@@ -234,14 +234,43 @@ impl Sandbox {
     /// Kills the daemon as a crash would, and returns once it is dead.
     fn kill_daemon(&self) {
         let pid = self.daemon_pid();
-        let killed = Command::new("sh")
-            .args(["-c", &format!("kill -KILL {pid}")])
-            .status()
-            .expect("sh runs");
-        assert!(killed.success(), "the daemon could not be killed");
-        // Its lock goes with it: waiting for the lock is waiting for it.
+        signal("KILL", &[pid]);
+        self.wait_for_no_daemon();
+    }
+
+    /// Returns once the daemon is gone. Its lock goes with it: waiting for
+    /// the lock is waiting for it.
+    fn wait_for_no_daemon(&self) {
         let lock = File::open(self.0.daemon_lock()).expect("the lock file");
         lock.lock().expect("lock");
+    }
+
+    /// Stops every session and the daemon, as the icon of the notification
+    /// area does when it is asked to stop everything.
+    fn stop_everything(&self) {
+        let (client, _events) = self.client();
+        client.quit().expect("everything stops");
+        self.wait_for_no_daemon();
+    }
+
+    /// Waits until the daemon says that a session is stopped, woken by
+    /// what it reports.
+    fn wait_for_stopped(&self, session: &str) {
+        let (client, events) = self.client();
+        client.subscribe().expect("subscribe");
+        loop {
+            let sessions = client.list_sessions().expect("list");
+            let info = sessions
+                .into_iter()
+                .find(|info| info.id.as_str() == session)
+                .expect("the session exists");
+            if info.stopped {
+                return;
+            }
+            events
+                .recv_timeout(PATIENCE)
+                .unwrap_or_else(|_| panic!("session {session} was never stopped; it is {info:?}"));
+        }
     }
 }
 
@@ -263,6 +292,16 @@ impl Drop for Sandbox {
         let _ = std::fs::remove_dir_all(self.programs());
         let _ = std::fs::remove_dir_all(self.data());
     }
+}
+
+/// Sends a signal to processes, as `kill` does.
+fn signal(name: &str, pids: &[u32]) {
+    let pids: Vec<String> = pids.iter().map(u32::to_string).collect();
+    let sent = Command::new("sh")
+        .args(["-c", &format!("kill -{name} {}", pids.join(" "))])
+        .status()
+        .expect("sh runs");
+    assert!(sent.success(), "{pids:?} could not be sent {name}");
 }
 
 /// Writes a script and makes it a program. Returns where it is.
@@ -334,7 +373,7 @@ shift 2
 say() {
     printf '%s' "$1" | sh -c "$hook" || echo "the hook failed: $?"
 }
-say '{"hook_event_name":"SessionStart","source":"startup"}'
+say '{"hook_event_name":"SessionStart","source":"startup","session_id":"conversation-7"}'
 echo "started with: $*"
 while read -r word; do
     case $word in
@@ -639,7 +678,16 @@ fn sessions_survive_a_daemon_that_is_killed() {
     // The daemon dies without a chance to do anything about it.
     let first_daemon = sandbox.daemon_pid();
     sandbox.kill_daemon();
-    assert_eq!(events.recv_timeout(PATIENCE), Ok(ClientEvent::Disconnected));
+    // After whatever the session it follows still had to say.
+    loop {
+        match events.recv_timeout(PATIENCE) {
+            Ok(ClientEvent::SessionChanged(_)) => {}
+            other => {
+                assert_eq!(other, Ok(ClientEvent::Disconnected));
+                break;
+            }
+        }
+    }
 
     // The next command starts another, which finds both sessions.
     assert_eq!(sandbox.run(&["list"]), listed);
@@ -1197,6 +1245,190 @@ fn an_agent_reports_its_status_through_its_hooks() {
         let text = screen.text();
         text.contains("started with: --resume") && !text.contains("the hook failed")
     });
+}
+
+#[test]
+fn a_stopped_session_is_listed_and_attach_starts_it_again() {
+    let sandbox = Sandbox::new();
+    let script = r"printf 'one\r\n'; cat";
+    let created = sandbox.run(&[
+        "new", "-d", "--name", "demo", "-C", "/", "--", "sh", "-c", script,
+    ]);
+    assert_eq!(created, Run::ok("1\n", ""));
+    {
+        let (client, _events) = sandbox.client();
+        let mut watched = Watched::attach(&client, "1");
+        watched.screen_until(|screen| screen.row_text(0) == "one");
+    }
+
+    // Everything stops. The next command starts a daemon, which lists the
+    // session: nothing runs in it.
+    sandbox.stop_everything();
+    let listed = sandbox.run(&["list"]);
+    let lines: Vec<&str> = listed.stdout.lines().collect();
+    assert_eq!(lines.len(), 2, "{listed:?}");
+    assert!(
+        lines[1].starts_with("1   stopped  demo  sh -c ") && lines[1].ends_with("  /"),
+        "{listed:?}"
+    );
+    // Without a terminal nothing attaches, and nothing is started either.
+    assert_eq!(
+        sandbox.run(&["attach", "1"]),
+        Run::failed("gypaete: attaching needs a terminal on standard input and output\n")
+    );
+    assert!(sandbox.run(&["list"]).stdout.contains("1   stopped"));
+
+    // Attaching starts it. Its terminal shows what it showed, and its
+    // program, which is neither a shell nor an agent, waits to be asked
+    // for: it would do again whatever it did.
+    let ones = |screen: &Snapshot| screen.text().lines().filter(|line| *line == "one").count();
+    let outer = sandbox.in_a_terminal(&["attach", "1"]);
+    let screen = outer.wait_for_text("Press Enter to run again: sh -c ");
+    assert_eq!(screen.row_text(0), "one");
+    assert_eq!(ones(&screen), 1);
+    assert!(sandbox.run(&["list"]).stdout.contains("1   running  demo"));
+    outer.type_bytes(b"\r");
+    outer.wait_for("the program, run again", |screen| ones(screen) == 2);
+    outer.type_bytes(b"typed\r");
+    outer.wait_for("the echo", |screen| {
+        screen
+            .text()
+            .lines()
+            .filter(|line| *line == "typed")
+            .count()
+            == 2
+    });
+    outer.type_bytes(b"\x1c");
+    outer.wait_for_text("[detached from session 1]");
+    assert_eq!(outer.wait_for_exit(), Some(0));
+
+    // Stopped under a terminal that shows it, a session says so there.
+    let outer = sandbox.in_a_terminal(&["attach", "1"]);
+    outer.wait_for("the session again", |screen| ones(screen) == 2);
+    sandbox.stop_everything();
+    outer.wait_for_text("[session 1 was stopped; `gypaete attach 1` starts it again]");
+    assert_eq!(outer.wait_for_exit(), Some(0));
+
+    // A program that is not asked for is not run: the session is then one
+    // whose program ended.
+    let outer = sandbox.in_a_terminal(&["attach", "1"]);
+    outer.wait_for_text("Press Enter to run again: sh -c ");
+    outer.type_bytes(b"\x04");
+    let screen = outer.wait_for_all(&[
+        "[gypaete: nothing was run.]",
+        "[the program exited with status 0; press a key to leave]",
+    ]);
+    assert_eq!(ones(&screen), 2);
+    outer.type_bytes(b" ");
+    assert_eq!(outer.wait_for_exit(), Some(0));
+
+    // Closing a session that is stopped forgets it.
+    sandbox.stop_everything();
+    assert!(sandbox.run(&["list"]).stdout.contains("1   stopped"));
+    assert_eq!(sandbox.run(&["close", "1"]), Run::ok("", ""));
+    assert_eq!(sandbox.run(&["list"]), Run::ok("", "No session.\n"));
+    // And the next session is not given its place.
+    let created = sandbox.run(&["new", "-d", "-C", "/", "--", "sh", "-c", "cat"]);
+    assert_eq!(created, Run::ok("2\n", ""));
+}
+
+#[test]
+fn an_agent_that_was_stopped_goes_on_with_its_conversation() {
+    let sandbox = Sandbox::new();
+    let agent = sandbox.fake_agent();
+    let created = sandbox.run(&[
+        "new",
+        "-d",
+        "-C",
+        "/",
+        "--",
+        &agent,
+        "--model",
+        "opus",
+        "Fix the parser",
+    ]);
+    assert_eq!(created, Run::ok("1\n", ""));
+    {
+        // Its first hook tells which conversation it is in.
+        let (client, events) = sandbox.client();
+        client.subscribe().expect("subscribe");
+        wait_for_status(&client, &events, "1", Status::Idle);
+        let mut watched = Watched::attach(&client, "1");
+        watched.screen_until(|screen| {
+            screen
+                .text()
+                .contains("started with: --model opus Fix the parser")
+        });
+    }
+
+    sandbox.stop_everything();
+    let listed = sandbox.run(&["list"]);
+    assert!(listed.stdout.contains("1   stopped"), "{listed:?}");
+
+    // Attaching starts the agent at once, on that conversation and without
+    // what was first asked of it, below what its terminal showed.
+    let outer = sandbox.in_a_terminal(&["attach", "1"]);
+    let screen = outer.wait_for_text("started with: --model opus --resume conversation-7");
+    let text = screen.text();
+    assert!(
+        text.contains("started with: --model opus Fix the parser"),
+        "{text}"
+    );
+    assert!(!text.contains("Press Enter"), "{text}");
+    assert!(!text.contains("the hook failed"), "{text}");
+
+    // It reports as before, and is listed as what was asked for.
+    let (client, events) = sandbox.client();
+    client.subscribe().expect("subscribe");
+    let idle = wait_for_status(&client, &events, "1", Status::Idle);
+    assert_eq!(idle.agent, "claude");
+    assert_eq!(idle.args, ["--model", "opus", "Fix the parser"]);
+    outer.type_bytes(b"prompt\r");
+    wait_for_status(&client, &events, "1", Status::Working);
+    outer.type_bytes(b"\x1c");
+    assert_eq!(outer.wait_for_exit(), Some(0));
+}
+
+#[test]
+fn what_is_told_to_end_ends_as_when_it_is_asked_to() {
+    let sandbox = Sandbox::new();
+    // The program tells which process hosts its session: its parent.
+    let script = r#"printf 'host %s\r\n' "$PPID"; cat"#;
+    let created = sandbox.run(&["new", "-d", "-C", "/", "--", "sh", "-c", script]);
+    assert_eq!(created, Run::ok("1\n", ""));
+    let host: u32 = {
+        let (client, _events) = sandbox.client();
+        let mut watched = Watched::attach(&client, "1");
+        watched.screen_until(|screen| {
+            screen.row_text(1).is_empty() && screen.cursor.is_some_and(|cursor| cursor.row == 1)
+        });
+        let said = watched.screen.row_text(0);
+        said.strip_prefix("host ")
+            .and_then(|pid| pid.parse().ok())
+            .unwrap_or_else(|| panic!("expected the host, got {said:?}"))
+    };
+
+    // A daemon that is told to end stops as when it is asked to: its
+    // sessions go on, and the next daemon finds them.
+    signal("TERM", &[sandbox.daemon_pid()]);
+    sandbox.wait_for_no_daemon();
+    assert!(!sandbox.0.daemon_socket().exists());
+    assert!(sandbox.run(&["list"]).stdout.contains("1   running"));
+
+    // A machine that shuts down tells every process to end. The host
+    // keeps what its terminal shows, and the session is then stopped, for
+    // the next daemon as for this one.
+    signal("TERM", &[host]);
+    sandbox.wait_for_stopped("1");
+    signal("TERM", &[sandbox.daemon_pid()]);
+    sandbox.wait_for_no_daemon();
+    assert!(sandbox.run(&["list"]).stdout.contains("1   stopped"));
+
+    let outer = sandbox.in_a_terminal(&["attach", "1"]);
+    let screen = outer.wait_for_text("Press Enter to run again: sh -c ");
+    assert_eq!(screen.row_text(0), format!("host {host}"));
+    outer.type_bytes(b"\x1c");
+    assert_eq!(outer.wait_for_exit(), Some(0));
 }
 
 #[test]

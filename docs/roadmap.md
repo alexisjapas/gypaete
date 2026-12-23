@@ -132,11 +132,11 @@ Makes Gypaete usable as the daily driver. See
   as `gypaete-tray`, which the window starts.
 - Sessions that come back when Gypaete is opened again after everything was
   stopped, or after the machine was restarted: the list of the sessions,
-  and each agent started again with its own resume, where it has one. Not
-  in the first plan of this milestone: the owner asked for it on
-  2026-12-23, as what is started next. **Planned.** What comes back beyond
-  that, and what "Stop everything" then means for a session, are to be
-  decided with an ADR.
+  what their terminals showed, and each agent started again with its own
+  resume, where it has one. Not in the first plan of this milestone: the
+  owner asked for it on 2026-12-23. **Exists** since that day: a session
+  that has no host is listed as stopped, and is started again when it is
+  asked for.
 - Then Codex as the second agent. Adding it is what validates the agent adapter
   abstraction; one agent proves nothing about it.
 
@@ -219,6 +219,32 @@ What came out of it so far:
   eye looked smaller than the icons next to it, and a click opened one more
   window each time. The eye was drawn larger and a click opens the menu
   since then, which was not seen in a panel yet.
+- Stopping everything, logging out or restarting the machine left nothing:
+  the list of the sessions was the list of the hosts that ran. The daemon
+  now keeps what it takes to start each session again, and a session
+  without a host is listed as stopped
+  ([ADR-0023](adr/0023-sessions-are-kept-and-started-again-on-request.md),
+  which is proposed and not accepted yet). The owner chose that nothing
+  starts by itself: a click on a stopped session starts it, and so does
+  `gypaete attach`. An agent goes on with its conversation, a shell is a
+  new shell in the same directory, and any other program waits for Enter in
+  its terminal, so that a click runs no build a second time. A host that
+  ends on request writes what its terminal holds, and the next host of the
+  session starts from it: the terminal shows what it showed. "Stop
+  everything" in the icon now stops the sessions and no longer forgets
+  them; closing a session is what forgets it.
+- It is covered by tests at each level, the window included, and was tried
+  by hand with a real shell and a real program: the daemon and the hosts
+  told to terminate, the runtime directory taken away as a restart of the
+  machine empties it, and the sessions listed and started again. A real
+  restart of the machine was not tried, nor a conversation of the real
+  Claude Code taken up again.
+- Building it showed two faults that were there before. What an agent
+  reported while its session was being started was refused as a report of
+  no session, so that an agent that started fast stayed without a status:
+  such a report now waits for the session. And a daemon that stopped could
+  end before it had written what it had to say to its clients: it now
+  waits for that, one second at most.
 - What these leave out is listed in
   [architecture.md](architecture.md#known-gaps).
 

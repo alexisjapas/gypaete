@@ -38,5 +38,5 @@ pub use framing::{MAX_MESSAGE_BYTES, ProtocolError, Receiver, Sender, WireMessag
 pub use message::{
     AgentEvent, AgentEventKind, ClientMessage, ClientRequest, CreateSession, ErrorCode, ErrorReply,
     Exit, HostMessage, HostRequest, InWorktree, Input, RepositoryInfo, Resize, ServerEvent,
-    ServerMessage, ServerReply, SessionId, SessionInfo, Status, WorktreeInfo,
+    ServerMessage, ServerReply, SessionId, SessionInfo, StartSession, Status, WorktreeInfo,
 };

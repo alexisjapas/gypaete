@@ -61,11 +61,13 @@ pub(crate) fn arrange(sessions: &mut [SessionInfo], worktrees: &[WorktreeInfo]) 
     });
 }
 
-/// The session that was started last, wherever the list shows it.
+/// The session to show when none was asked for: the one that was started
+/// last, wherever the list shows it, among those that run if any does. A
+/// stopped session shows nothing until it is started again.
 pub(crate) fn latest(sessions: &[SessionInfo]) -> Option<&SessionInfo> {
     sessions
         .iter()
-        .max_by_key(|session| session.created_unix_ms)
+        .max_by_key(|session| (!session.stopped, session.created_unix_ms))
 }
 
 /// The lines of the list, for sessions in the order [`arrange`] gave them
@@ -155,6 +157,7 @@ mod tests {
             repository: repository.to_owned(),
             worktree: worktree.to_owned(),
             host_is_another_build: false,
+            stopped: false,
         }
     }
 
@@ -220,6 +223,21 @@ mod tests {
             Some("3")
         );
         assert!(latest(&[]).is_none());
+
+        // A session that runs is shown rather than one that is stopped,
+        // whichever was started last: a stopped one shows no terminal.
+        sessions[3].stopped = true;
+        assert_eq!(
+            latest(&sessions).map(|session| session.id.as_str()),
+            Some("4")
+        );
+        for session in &mut sessions {
+            session.stopped = true;
+        }
+        assert_eq!(
+            latest(&sessions).map(|session| session.id.as_str()),
+            Some("3")
+        );
     }
 
     #[test]

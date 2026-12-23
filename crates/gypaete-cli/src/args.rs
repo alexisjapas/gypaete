@@ -30,8 +30,10 @@ Sessions:
       -b, --base <commit>       With --worktree: where a branch that is
                                 created starts, instead of what the
                                 repository has checked out
-  attach <session>          Show a session in this terminal; Ctrl+\\ detaches
-  close <session>...        End sessions: their programs are hung up on
+  attach <session>          Show a session in this terminal; Ctrl+\\ detaches.
+                            A session that is stopped is started again first
+  close <session>...        End sessions: their programs are hung up on, and
+                            nothing is kept of them
 
 Repositories and worktrees:
   repo add [-n <name>] [<directory>]
@@ -124,6 +126,11 @@ pub(crate) enum Command {
     /// arguments are the script, `--`, then the program and its arguments,
     /// or nothing for the shell of the user.
     AfterSetup(Vec<OsString>),
+    /// Waits for the user to say so, then becomes a program. Started by
+    /// the daemon in a session that was stopped and is started again, not
+    /// by hand: the arguments are `--`, then the program and its
+    /// arguments.
+    RunAgain(Vec<OsString>),
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -152,12 +159,15 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command,
     };
     // The arguments of a host are paths and a command line: they are passed
     // on as they are, valid Unicode or not. So are those of a program that
-    // waits for its worktree to be set up.
+    // waits for its worktree to be set up, or for the user.
     if command == "host" {
         return Ok(Command::Host(args.collect()));
     }
     if command == "after-setup" {
         return Ok(Command::AfterSetup(args.collect()));
+    }
+    if command == "run-again" {
+        return Ok(Command::RunAgain(args.collect()));
     }
     // A hook is never refused for its arguments: the agent that runs it
     // would take the refusal for an answer.
@@ -464,6 +474,15 @@ mod tests {
                 ["--socket", "/run/x.sock", "--", "sh", "--help"]
                     .map(OsString::from)
                     .to_vec()
+            ))
+        );
+        assert_eq!(
+            parse_words(&["run-again", "--", "make", "-h"]),
+            Ok(Command::RunAgain(
+                ["--", "make", "-h"]
+                    .into_iter()
+                    .map(OsString::from)
+                    .collect()
             ))
         );
         assert_eq!(

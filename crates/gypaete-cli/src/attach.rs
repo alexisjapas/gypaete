@@ -21,6 +21,9 @@ pub(crate) enum Ending {
     Detached,
     /// The program of the session exited; the session is still listed.
     Exited(Exit),
+    /// The session was stopped, with everything else or on its own: it is
+    /// still listed, and can be started again.
+    Stopped,
     /// The session was closed, from here or from another client.
     Closed,
     /// The connection to the daemon was lost; the session may go on.
@@ -144,6 +147,7 @@ pub(crate) fn attach(client: &Client, session: &SessionId) -> Result<Ending, Str
                 terminal.snapshot(&mut screen);
                 outer.draw(&screen)?;
             }
+            Event::Remote(RemoteEvent::Stopped) => return Ok(Ending::Stopped),
             Event::Remote(RemoteEvent::Closed) => return Ok(Ending::Closed),
             Event::Remote(RemoteEvent::Disconnected) => return Ok(Ending::Disconnected),
             Event::Typed(bytes) => {
