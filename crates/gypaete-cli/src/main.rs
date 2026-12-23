@@ -1,6 +1,7 @@
-//! The `gypaete` command: the daemon, the host of a session, and a client
-//! for the terminal. One program for the three, so that a daemon always
-//! finds the host that goes with it, and a client the daemon.
+//! The `gypaete` command: the daemon, the host of a session, a client for the
+//! terminal, and what the hooks of agents run. One program for all of them,
+//! so that a daemon always finds the host that goes with it, a client the
+//! daemon, and an agent the program that reports for it.
 
 mod args;
 mod attach;
@@ -9,20 +10,33 @@ mod tty;
 
 use std::ffi::OsString;
 use std::fmt::Write as _;
-use std::io::{self, Write as _};
+use std::io::{self, Read as _, Write as _};
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::Duration;
 
-use gypaete_client::{Client, CreateSession, SessionId, SessionInfo, daemon_program};
-use gypaete_daemon::{Daemon, DaemonConfig, DaemonError, ProcessLauncher, Report};
+use gypaete_agents::Agent;
+use gypaete_client::{
+    Client, CreateSession, InWorktree, SessionId, SessionInfo, Status, WorktreeInfo, daemon_program,
+};
+use gypaete_daemon::{Daemon, DaemonConfig, DaemonError, GitCli, ProcessLauncher, Report};
 use gypaete_host::HostConfig;
-use gypaete_proto::local::{READY_LINE, RuntimeDir};
+use gypaete_proto::local::{READY_LINE, RuntimeDir, SESSION_VARIABLE};
 
 use crate::args::{Command, New};
 use crate::attach::Ending;
 
 /// How this program names itself to a daemon.
 const SOFTWARE: &str = concat!("gypaete ", env!("CARGO_PKG_VERSION"));
+
+/// How long a hook waits for each thing it expects from the daemon. The
+/// agent waits for its hook meanwhile: a report that is lost costs less than
+/// an agent that is held up.
+const HOOK_PATIENCE: Duration = Duration::from_secs(2);
+
+/// The most a hook reads of what its agent says. A request for a permission
+/// carries what the tool was given, which can be a whole file.
+const HOOK_INPUT_BYTES: u64 = 16 * 1024 * 1024;
 
 fn main() -> ExitCode {
     logger::init();
@@ -48,6 +62,8 @@ fn run(command: Command) -> Result<ExitCode, String> {
         Command::Version => print(SOFTWARE),
         Command::Daemon => return daemon(),
         Command::Host(args) => return host(args),
+        Command::Hook(args) => return Ok(hook(&args)),
+        Command::AfterSetup(args) => return Ok(after_setup(args)),
         Command::List => {
             let sessions = connect()?.list_sessions().map_err(explain)?;
             if sessions.is_empty() {
@@ -61,17 +77,93 @@ fn run(command: Command) -> Result<ExitCode, String> {
         Command::Attach(session) => return attach_to(&connect()?, &session),
         Command::Close(sessions) => {
             let client = connect()?;
-            let mut code = ExitCode::SUCCESS;
-            for session in sessions {
-                if let Err(error) = client.close_session(&session) {
-                    say(&format!("gypaete: {}", explain(error)));
-                    code = ExitCode::FAILURE;
-                }
+            return Ok(each(sessions, |session| client.close_session(&session)));
+        }
+        Command::RepoAdd { directory, name } => {
+            let directory = absolute(directory.as_deref())?;
+            let added = connect()?
+                .add_repository(&directory, &name)
+                .map_err(explain)?;
+            print(&format!("{}  {}", added.name, added.path));
+        }
+        Command::RepoList => {
+            let repositories = connect()?.list_repositories().map_err(explain)?;
+            if repositories.is_empty() {
+                say("No repository.");
+            } else {
+                let home = std::env::var("HOME").unwrap_or_default();
+                let mut rows = vec![["NAME", "DIRECTORY"].map(str::to_owned)];
+                rows.extend(
+                    repositories.iter().map(|repository| {
+                        [repository.name.clone(), tilde(&repository.path, &home)]
+                    }),
+                );
+                print(columns(&rows).trim_end());
             }
-            return Ok(code);
+        }
+        Command::RepoRemove(names) => {
+            let client = connect()?;
+            return Ok(each(names, |name| client.remove_repository(&name)));
+        }
+        Command::WorktreeList { repository } => {
+            let client = connect()?;
+            let worktrees = client.list_worktrees(&repository).map_err(explain)?;
+            if worktrees.is_empty() {
+                say("No repository.");
+            } else {
+                let sessions = client.list_sessions().map_err(explain)?;
+                let home = std::env::var("HOME").unwrap_or_default();
+                print(worktree_table(&worktrees, &sessions, &home).trim_end());
+            }
+        }
+        Command::WorktreeRemove {
+            repository,
+            force,
+            worktrees,
+        } => {
+            // Without a repository, the one this command is typed in.
+            let repository = if repository.is_empty() {
+                absolute(None)?
+            } else {
+                repository
+            };
+            let client = connect()?;
+            return Ok(each(worktrees, |worktree| {
+                client.remove_worktree(&repository, &worktree, force)
+            }));
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Does the same thing to each of the things named on a command line. One
+/// that fails is said, and does not stop the others.
+fn each<T, E: std::error::Error>(
+    things: Vec<T>,
+    mut action: impl FnMut(T) -> Result<(), E>,
+) -> ExitCode {
+    let mut code = ExitCode::SUCCESS;
+    for thing in things {
+        if let Err(error) = action(thing) {
+            say(&format!("gypaete: {}", explain(error)));
+            code = ExitCode::FAILURE;
+        }
+    }
+    code
+}
+
+/// A directory given on the command line, or the current one, as the
+/// absolute path the daemon needs: it does not run where this command does.
+fn absolute(directory: Option<&std::path::Path>) -> Result<String, String> {
+    let directory = match directory {
+        Some(directory) => std::path::absolute(directory),
+        None => std::env::current_dir(),
+    }
+    .map_err(|error| format!("cannot tell which directory is meant: {error}"))?;
+    directory
+        .into_os_string()
+        .into_string()
+        .map_err(|directory| format!("{} is not valid Unicode", directory.display()))
 }
 
 /// Writes a line for the user. A closed standard output, as when the
@@ -105,7 +197,12 @@ fn daemon() -> Result<ExitCode, String> {
         .map_err(|error| format!("cannot tell where this program is: {error}"))?;
     let started = Daemon::start(DaemonConfig {
         runtime_dir: RuntimeDir::from_env(),
-        launcher: Arc::new(ProcessLauncher { program }),
+        launcher: Arc::new(ProcessLauncher {
+            program: program.clone(),
+        }),
+        program,
+        git: Arc::new(GitCli::default()),
+        data_dir: gypaete_daemon::data_dir_from_env(),
     });
     match started {
         Ok(daemon) => {
@@ -136,21 +233,71 @@ fn host(args: Vec<OsString>) -> Result<ExitCode, String> {
     }
 }
 
+/// Reports what an agent says to one of its hooks.
+///
+/// The agent waits for the hook, and takes what it prints and how it ends
+/// for an answer: nothing is printed on the standard output, and the hook
+/// always succeeds. Why a report could not be made is only logged, and at a
+/// level that is silent unless asked for.
+fn hook(args: &[OsString]) -> ExitCode {
+    match report(args) {
+        Ok(()) => {}
+        Err(Unreported::Misused(reason)) => log::warn!("hook: {reason}"),
+        Err(Unreported::Failed(reason)) => log::debug!("hook: {reason}"),
+    }
+    ExitCode::SUCCESS
+}
+
+/// Why a hook reported nothing.
+enum Unreported {
+    /// The hook was not run the way an agent started by Gypaete runs it.
+    Misused(String),
+    Failed(String),
+}
+
+fn report(args: &[OsString]) -> Result<(), Unreported> {
+    let [agent] = args else {
+        return Err(Unreported::Misused(
+            "the name of an agent is expected".to_owned(),
+        ));
+    };
+    let agent = agent.to_str().and_then(Agent::from_name).ok_or_else(|| {
+        Unreported::Misused(format!(
+            "{} is not an agent this program knows",
+            agent.display()
+        ))
+    })?;
+    // Outside a session there is nobody to report to.
+    let session = std::env::var(SESSION_VARIABLE)
+        .map_err(|_| Unreported::Failed(format!("{SESSION_VARIABLE} is not set")))?;
+
+    let mut said = Vec::new();
+    io::stdin()
+        .lock()
+        .take(HOOK_INPUT_BYTES)
+        .read_to_end(&mut said)
+        .map_err(|error| Unreported::Failed(format!("cannot read the standard input: {error}")))?;
+    // Most of what an agent says is not about its status.
+    let Some(event) = agent.event(&said) else {
+        return Ok(());
+    };
+    gypaete_client::report(
+        &RuntimeDir::from_env().daemon_socket(),
+        SOFTWARE,
+        &SessionId::new(session),
+        event,
+        HOOK_PATIENCE,
+    )
+    .map_err(|error| Unreported::Failed(explain(error)))
+}
+
 fn create(client: &Client, new: New) -> Result<ExitCode, String> {
     if !new.detached && !tty::is_interactive() {
         return Err("attaching needs a terminal on standard input and output; \
              --detached starts the session without attaching"
             .to_owned());
     }
-    let cwd = match &new.cwd {
-        Some(cwd) => std::path::absolute(cwd),
-        None => std::env::current_dir(),
-    }
-    .map_err(|error| format!("cannot tell which directory to start in: {error}"))?;
-    let cwd = cwd
-        .into_os_string()
-        .into_string()
-        .map_err(|cwd| format!("{} is not valid Unicode", cwd.display()))?;
+    let cwd = absolute(new.cwd.as_deref())?;
     let (size, cell_pixels) = tty::size().unwrap_or_default();
 
     let mut program = new.program.into_iter();
@@ -169,6 +316,13 @@ fn create(client: &Client, new: New) -> Result<ExitCode, String> {
             size,
             cell_pixels,
             name: new.name,
+            agent: new.agent,
+            // The repository, when none is named, is the one of `cwd`.
+            worktree: new.worktree.map(|branch| InWorktree {
+                repository: new.repository,
+                branch,
+                base: new.base,
+            }),
         })
         .map_err(explain)?;
 
@@ -198,13 +352,16 @@ fn attach_to(client: &Client, session: &SessionId) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// The sessions, one per line, in columns.
+/// The sessions, one per line, in columns. The last column, what the agents
+/// say with their status, is only there when one of them says something.
 fn table(sessions: &[SessionInfo], home: &str) -> String {
-    let mut rows = vec![["ID", "STATE", "NAME", "COMMAND", "DIRECTORY"].map(str::to_owned)];
+    let mut rows = vec![["ID", "STATE", "NAME", "COMMAND", "WHERE", "STATUS"].map(str::to_owned)];
     rows.extend(sessions.iter().map(|session| {
-        let state = match session.exit {
-            None => "running".to_owned(),
-            Some(exit) => match exit.code {
+        let state = match (session.exit, session.status) {
+            (None, Status::None) => "running".to_owned(),
+            // What the agent says of itself tells more than that it runs.
+            (None, status) => status.as_str().to_owned(),
+            (Some(exit), _) => match exit.code {
                 Some(code) => format!("exited {code}"),
                 None => "exited".to_owned(),
             },
@@ -219,22 +376,80 @@ fn table(sessions: &[SessionInfo], home: &str) -> String {
             command.push(' ');
             command.push_str(arg);
         }
-        let directory = match session.cwd.strip_prefix(home) {
-            Some(rest) if !home.is_empty() && (rest.is_empty() || rest.starts_with('/')) => {
-                format!("~{rest}")
-            }
-            _ => session.cwd.clone(),
-        };
         [
             session.id.to_string(),
             state,
             shorten(name, 32),
             shorten(&command, 40),
-            directory,
+            place(session, home),
+            shorten(&session.status_detail, 60),
         ]
     }));
 
-    let widths: Vec<usize> = (0..4)
+    if rows[1..].iter().any(|row| !row[5].is_empty()) {
+        columns(&rows)
+    } else {
+        let rows: Vec<[String; 5]> = rows
+            .into_iter()
+            .map(|[id, state, name, command, directory, _]| [id, state, name, command, directory])
+            .collect();
+        columns(&rows)
+    }
+}
+
+/// Where a session was started: its worktree, for one that was started in
+/// a repository the daemon knows, and its directory otherwise.
+fn place(session: &SessionInfo, home: &str) -> String {
+    if session.repository.is_empty() {
+        tilde(&session.cwd, home)
+    } else if session.worktree.is_empty() {
+        session.repository.clone()
+    } else {
+        format!("{}/{}", session.repository, session.worktree)
+    }
+}
+
+/// The worktrees, one per line, with the sessions that were started in
+/// each.
+fn worktree_table(worktrees: &[WorktreeInfo], sessions: &[SessionInfo], home: &str) -> String {
+    let or_dash = |text: &str| {
+        if text.is_empty() {
+            "-".to_owned()
+        } else {
+            text.to_owned()
+        }
+    };
+    let mut rows =
+        vec![["REPOSITORY", "WORKTREE", "BRANCH", "SESSIONS", "DIRECTORY"].map(str::to_owned)];
+    rows.extend(worktrees.iter().map(|worktree| {
+        let there: Vec<&str> = sessions
+            .iter()
+            .filter(|session| {
+                session.repository == worktree.repository && session.worktree == worktree.name
+            })
+            .map(|session| session.id.as_str())
+            .collect();
+        let mut directory = tilde(&worktree.path, home);
+        // What makes a worktree unusual is said where its directory is.
+        if worktree.missing {
+            directory.push_str(" (missing)");
+        } else if worktree.locked {
+            directory.push_str(" (locked)");
+        }
+        [
+            worktree.repository.clone(),
+            or_dash(&worktree.name),
+            or_dash(&worktree.branch),
+            or_dash(&there.join(", ")),
+            directory,
+        ]
+    }));
+    columns(&rows)
+}
+
+/// Rows of cells as lines of text, each column as wide as its widest cell.
+fn columns<const N: usize>(rows: &[[String; N]]) -> String {
+    let widths: Vec<usize> = (0..N.saturating_sub(1))
         .map(|column| {
             rows.iter()
                 .map(|row| row[column].chars().count())
@@ -243,15 +458,118 @@ fn table(sessions: &[SessionInfo], home: &str) -> String {
         })
         .collect();
     let mut table = String::new();
-    for row in &rows {
+    for row in rows {
         for (cell, width) in row.iter().zip(&widths) {
             let _ = write!(table, "{cell:width$}  ");
         }
         // The last column is not padded.
-        table.push_str(&row[4]);
+        if let Some(last) = row.last() {
+            table.push_str(last);
+        }
+        table.truncate(table.trim_end_matches(' ').len());
         table.push('\n');
     }
     table
+}
+
+/// A path as a user writes it: with `~` for their home directory.
+fn tilde(path: &str, home: &str) -> String {
+    match path.strip_prefix(home) {
+        Some(rest) if !home.is_empty() && (rest.is_empty() || rest.starts_with('/')) => {
+            format!("~{rest}")
+        }
+        _ => path.to_owned(),
+    }
+}
+
+/// Runs the setup script of a repository in a worktree that was just
+/// created, then becomes the program of the session.
+///
+/// It runs in the terminal of the session, so that what the script says is
+/// seen as it happens and stays on the screen. A script that fails ends
+/// the session with its own exit code: the program does not start in a
+/// worktree that is not ready.
+fn after_setup(args: Vec<OsString>) -> ExitCode {
+    use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
+
+    let mut args = args.into_iter();
+    let (Some(script), Some(separator)) = (args.next(), args.next()) else {
+        say("gypaete: after-setup expects a script, --, then a program");
+        return ExitCode::from(2);
+    };
+    if separator != "--" {
+        say("gypaete: after-setup expects a script, --, then a program");
+        return ExitCode::from(2);
+    }
+    let script = std::path::PathBuf::from(script);
+
+    say(&format!(
+        "[gypaete: setting up this worktree with {}]",
+        script.display()
+    ));
+    // A Ctrl+C typed meanwhile is for the script, which runs in the same
+    // terminal: whether it ends on it or cleans up first, this program is
+    // still there to tell how it went. Should that fail, it ends with the
+    // script, as it would have.
+    let _ = tty::outlive_interrupts();
+    match std::process::Command::new(&script).status() {
+        Ok(status) if status.success() => {}
+        Ok(status) => {
+            // The way a shell tells a signal from an exit code.
+            let code = status
+                .code()
+                .or_else(|| status.signal().map(|signal| 128 + signal))
+                .unwrap_or(1);
+            say(&format!(
+                "[gypaete: the setup script failed ({status}): nothing else was started. The \
+                 worktree is there, as the script left it.]"
+            ));
+            return ExitCode::from(u8::try_from(code).unwrap_or(1));
+        }
+        Err(error) => {
+            let hint = match error.kind() {
+                io::ErrorKind::PermissionDenied => " (is it executable?)",
+                _ => "",
+            };
+            say(&format!(
+                "[gypaete: the setup script could not be run: {error}{hint}. Nothing else was \
+                 started.]"
+            ));
+            return ExitCode::from(126);
+        }
+    }
+
+    // From here on this process is the program of the session: `exec`
+    // only returns when it could not be.
+    let (name, error) = match args.next() {
+        Some(program) => {
+            let error = std::process::Command::new(&program).args(args).exec();
+            (program, error)
+        }
+        // No program: the shell of the user, started the way a terminal
+        // starts it, as a login shell.
+        None => {
+            let shell = std::env::var_os("SHELL")
+                .filter(|shell| !shell.is_empty())
+                .unwrap_or_else(|| "/bin/sh".into());
+            let mut login = OsString::from("-");
+            login.push(
+                std::path::Path::new(&shell)
+                    .file_name()
+                    .unwrap_or(shell.as_os_str()),
+            );
+            let error = std::process::Command::new(&shell).arg0(login).exec();
+            (shell, error)
+        }
+    };
+    say(&format!(
+        "gypaete: cannot start {}: {error}",
+        name.display()
+    ));
+    ExitCode::from(match error.kind() {
+        io::ErrorKind::NotFound => 127,
+        _ => 126,
+    })
 }
 
 /// Cuts a text to `length` characters, ending it with an ellipsis, and
@@ -330,7 +648,46 @@ mod tests {
             title: String::new(),
             exit: None,
             pid: 0,
+            agent: String::new(),
+            status: Status::None,
+            status_detail: String::new(),
+            status_unix_ms: 0,
+            repository: String::new(),
+            worktree: String::new(),
         }
+    }
+
+    #[test]
+    fn agents_are_listed_with_what_they_say() {
+        let agent = |id: &str, status, detail: &str| SessionInfo {
+            agent: "claude".to_owned(),
+            status,
+            status_detail: detail.to_owned(),
+            ..session(id, "claude", "/home/me/code/api")
+        };
+        let sessions = [
+            agent("1", Status::Idle, ""),
+            agent("2", Status::Working, ""),
+            agent("3", Status::Waiting, "Bash: Run the tests"),
+            agent("4", Status::Done, "All 12 tests pass."),
+            SessionInfo {
+                exit: Some(Exit { code: Some(0) }),
+                ..agent("5", Status::None, "")
+            },
+            session("6", "sh", "/home/me"),
+        ];
+        assert_eq!(
+            table(&sessions, "/home/me"),
+            "\
+ID  STATE     NAME  COMMAND  WHERE       STATUS
+1   idle      -     claude   ~/code/api
+2   working   -     claude   ~/code/api
+3   waiting   -     claude   ~/code/api  Bash: Run the tests
+4   done      -     claude   ~/code/api  All 12 tests pass.
+5   exited 0  -     claude   ~/code/api
+6   running   -     sh       ~
+"
+        );
     }
 
     #[test]
@@ -354,10 +711,89 @@ mod tests {
         assert_eq!(
             table(&sessions, "/home/me"),
             "\
-ID  STATE       NAME          COMMAND          DIRECTORY
+ID  STATE       NAME          COMMAND          WHERE
 1   running     api           claude --resume  ~/code/api
 12  exited 130  vim notes.md  sh               ~
 13  exited      -             true             /home/merlin
+"
+        );
+    }
+
+    #[test]
+    fn a_session_in_a_repository_is_listed_by_its_worktree() {
+        let sessions = [
+            SessionInfo {
+                repository: "gypaete".to_owned(),
+                worktree: "fix-scroll".to_owned(),
+                ..session(
+                    "1",
+                    "claude",
+                    "/home/me/.local/share/gypaete/worktrees/gypaete/fix-scroll",
+                )
+            },
+            SessionInfo {
+                repository: "gypaete".to_owned(),
+                ..session("2", "sh", "/home/me/Code/gypaete/docs")
+            },
+            session("3", "sh", "/home/me/Code/other"),
+        ];
+        assert_eq!(
+            table(&sessions, "/home/me"),
+            "\
+ID  STATE    NAME  COMMAND  WHERE
+1   running  -     claude   gypaete/fix-scroll
+2   running  -     sh       gypaete
+3   running  -     sh       ~/Code/other
+"
+        );
+    }
+
+    #[test]
+    fn worktrees_are_listed_with_their_sessions() {
+        let worktree = |repository: &str, name: &str, branch: &str, path: &str| WorktreeInfo {
+            repository: repository.to_owned(),
+            name: name.to_owned(),
+            path: path.to_owned(),
+            branch: branch.to_owned(),
+            ..WorktreeInfo::default()
+        };
+        let worktrees = [
+            worktree("gypaete", "", "main", "/home/me/Code/gypaete"),
+            worktree(
+                "gypaete",
+                "fix-scroll",
+                "fix/scroll",
+                "/data/gypaete/fix-scroll",
+            ),
+            WorktreeInfo {
+                locked: true,
+                ..worktree("gypaete", "kept", "", "/mnt/disk/kept")
+            },
+            WorktreeInfo {
+                missing: true,
+                ..worktree("gone", "", "", "/home/me/Code/gone")
+            },
+        ];
+        let in_worktree = |id: &str, repository: &str, worktree: &str| SessionInfo {
+            repository: repository.to_owned(),
+            worktree: worktree.to_owned(),
+            ..session(id, "claude", "/somewhere")
+        };
+        let sessions = [
+            in_worktree("1", "gypaete", "fix-scroll"),
+            in_worktree("2", "gypaete", ""),
+            in_worktree("4", "gypaete", "fix-scroll"),
+            in_worktree("5", "other", "fix-scroll"),
+            session("6", "sh", "/home/me/Code/gypaete"),
+        ];
+        assert_eq!(
+            worktree_table(&worktrees, &sessions, "/home/me"),
+            "\
+REPOSITORY  WORKTREE    BRANCH      SESSIONS  DIRECTORY
+gypaete     -           main        2         ~/Code/gypaete
+gypaete     fix-scroll  fix/scroll  1, 4      /data/gypaete/fix-scroll
+gypaete     kept        -           -         /mnt/disk/kept (locked)
+gone        -           -           -         ~/Code/gone (missing)
 "
         );
     }

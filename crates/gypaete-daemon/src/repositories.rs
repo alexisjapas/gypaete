@@ -1,0 +1,930 @@
+//! The repositories the daemon knows, and their worktrees (ADR 0018).
+//!
+//! Git is the record of which worktrees exist, and the host of each session
+//! keeps where its session was started. All that is stored here is the list
+//! of repositories: a name and a path each, in one file.
+//!
+//! Everything here runs git or touches the disk, which can take time: it is
+//! called from a thread of its own, never from the one that owns the state
+//! of the daemon.
+
+use std::fs::{DirBuilder, File};
+use std::io::{self, Write as _};
+use std::os::unix::fs::DirBuilderExt as _;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use gypaete_git::{Checkout, Git, GitError, Worktree};
+use gypaete_proto::{ErrorCode, ErrorReply, InWorktree, RepositoryInfo, SessionInfo, WorktreeInfo};
+use serde_json::{Value, json};
+
+use crate::launcher::Report;
+
+/// The version of the file this program writes. A file of a later version
+/// is left alone: a newer Gypaete wrote it, and may have put in it what
+/// this one would lose.
+const FILE_VERSION: u64 = 1;
+
+/// The longest name a repository can be given.
+const NAME_CHARACTERS: usize = 64;
+
+/// Where the setup script of a repository is, from its main working tree.
+const SETUP_SCRIPT: &str = ".gypaete/setup";
+
+/// Where a session works: a worktree of a repository the daemon knows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Place {
+    /// The name of the repository.
+    pub(crate) repository: String,
+    /// Its main working tree.
+    pub(crate) root: PathBuf,
+    /// The name of the worktree; empty for the main working tree.
+    pub(crate) worktree: String,
+    /// The worktree itself.
+    pub(crate) path: PathBuf,
+}
+
+/// The worktree a session was asked to start in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Entered {
+    pub(crate) place: Place,
+    /// The worktree was just created, and its repository has a script to
+    /// set it up, which has not run yet.
+    pub(crate) setup: Option<PathBuf>,
+}
+
+/// What the daemon runs at one moment, for a worktree not to be removed
+/// under a program.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Running {
+    /// The sessions that exist.
+    pub(crate) sessions: Vec<SessionInfo>,
+    /// The sessions that are being started.
+    pub(crate) starting: Vec<Pending>,
+}
+
+/// A session that is being started, by what was asked of it: where it will
+/// run is told by the session itself, once it is there.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Pending {
+    /// The directory it was asked for.
+    pub(crate) cwd: String,
+    /// The branch in whose worktree it was asked to run, if it was.
+    pub(crate) branch: Option<String>,
+}
+
+/// A repository as the file holds it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Known {
+    name: String,
+    /// Its main working tree.
+    path: PathBuf,
+}
+
+impl Known {
+    fn info(&self) -> RepositoryInfo {
+        RepositoryInfo {
+            name: self.name.clone(),
+            path: self.path.to_string_lossy().into_owned(),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct Repositories {
+    git: Arc<dyn Git>,
+    /// What the daemon keeps from one run to the next.
+    data_dir: PathBuf,
+    /// One change at a time: two requests for the same new worktree must
+    /// not both create it.
+    changing: Mutex<()>,
+}
+
+impl Repositories {
+    pub(crate) fn new(git: Arc<dyn Git>, data_dir: PathBuf) -> Self {
+        Self {
+            git,
+            // Git is given the paths of worktrees from their repository,
+            // and programs are started in them: whatever the directory was
+            // given as, it is one place.
+            data_dir: std::path::absolute(&data_dir).unwrap_or(data_dir),
+            changing: Mutex::new(()),
+        }
+    }
+
+    fn file(&self) -> PathBuf {
+        self.data_dir.join("repositories.json")
+    }
+
+    /// Where the worktrees this daemon creates go: a directory per
+    /// repository, and one per worktree in it.
+    fn worktrees_dir(&self) -> PathBuf {
+        self.data_dir.join("worktrees")
+    }
+
+    // ------------------------------------------------------- Repositories
+
+    /// Makes the repository `path` is in known.
+    pub(crate) fn add(&self, path: &str, name: &str) -> Result<RepositoryInfo, ErrorReply> {
+        if !Path::new(path).is_absolute() {
+            return Err(invalid(format!("{path:?} is not an absolute path")));
+        }
+        let listed = self.listed(Path::new(path))?;
+        let main = &listed[0];
+        if main.bare {
+            return Err(invalid(format!(
+                "{} is a bare repository: it has no main working tree, and Gypaete needs one",
+                main.path.display()
+            )));
+        }
+        if main.path.to_str().is_none() {
+            return Err(invalid(format!(
+                "{} is not valid Unicode",
+                main.path.display()
+            )));
+        }
+        let asked = !name.is_empty();
+        let name = if asked {
+            name.to_owned()
+        } else {
+            main.path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        };
+        if !is_name(&name) {
+            return Err(invalid(format!(
+                "{name:?} cannot be the name of a repository: a name is made of letters, \
+                 digits, '.', '_' and '-', starts with a letter or a digit and has at most \
+                 {NAME_CHARACTERS} characters{}",
+                if asked { "" } else { "; give it another name" }
+            )));
+        }
+
+        self.change(|known| {
+            if let Some(existing) = known.iter().find(|known| same(&known.path, &main.path)) {
+                if asked && existing.name != name {
+                    return Err(invalid(format!(
+                        "{} is already known, as {}",
+                        existing.path.display(),
+                        existing.name
+                    )));
+                }
+                return Ok(existing.info());
+            }
+            if known.iter().any(|known| known.name == name) {
+                return Err(invalid(format!(
+                    "another repository is already called {name}: this one needs another name"
+                )));
+            }
+            let added = Known {
+                name,
+                path: main.path.clone(),
+            };
+            let info = added.info();
+            known.push(added);
+            Ok(info)
+        })
+    }
+
+    /// Forgets a repository. Nothing is deleted.
+    pub(crate) fn remove(&self, name: &str) -> Result<(), ErrorReply> {
+        self.change(|known| {
+            let before = known.len();
+            known.retain(|known| known.name != name);
+            if known.len() == before {
+                return Err(no_repository(name));
+            }
+            Ok(())
+        })
+    }
+
+    pub(crate) fn list(&self) -> Result<Vec<RepositoryInfo>, ErrorReply> {
+        Ok(self.load()?.iter().map(Known::info).collect())
+    }
+
+    /// Finds a repository by its name, or by an absolute path inside it.
+    /// With neither, it is the one `directory` is in.
+    fn resolve(&self, reference: &str, directory: Option<&Path>) -> Result<Known, ErrorReply> {
+        let known = self.load()?;
+        let directory = match (reference, directory) {
+            ("", Some(directory)) => directory,
+            ("", None) => return Err(invalid("a repository is expected")),
+            (path, _) if path.starts_with('/') => Path::new(path),
+            (name, _) => {
+                return known
+                    .into_iter()
+                    .find(|known| known.name == name)
+                    .ok_or_else(|| no_repository(name));
+            }
+        };
+        let listed = self.listed(directory)?;
+        let main = &listed[0].path;
+        known
+            .into_iter()
+            .find(|known| same(&known.path, main))
+            .ok_or_else(|| {
+                ErrorReply::new(
+                    ErrorCode::NotFound,
+                    format!(
+                        "the repository at {} is not one Gypaete knows: it has to be added first",
+                        main.display()
+                    ),
+                )
+            })
+    }
+
+    // ---------------------------------------------------------- Worktrees
+
+    /// The worktrees of the repository `directory` is in, the main one
+    /// first: there is always that one.
+    fn listed(&self, directory: &Path) -> Result<Vec<Worktree>, ErrorReply> {
+        let listed = self.git.worktrees(directory).map_err(git_error)?;
+        if listed.is_empty() {
+            return Err(failed(format!(
+                "git lists no working tree for {}",
+                directory.display()
+            )));
+        }
+        Ok(listed)
+    }
+
+    /// The worktrees of one repository, or of all of them when `repository`
+    /// is empty.
+    pub(crate) fn worktrees(&self, repository: &str) -> Result<Vec<WorktreeInfo>, ErrorReply> {
+        let repositories = if repository.is_empty() {
+            self.load()?
+        } else {
+            vec![self.resolve(repository, None)?]
+        };
+        let mut worktrees = Vec::new();
+        for known in repositories {
+            match self.git.worktrees(&known.path) {
+                Ok(listed) => worktrees.extend(listed.iter().enumerate().map(|(index, listed)| {
+                    WorktreeInfo {
+                        repository: known.name.clone(),
+                        name: name_of(index, listed),
+                        path: listed.path.to_string_lossy().into_owned(),
+                        branch: listed.branch.clone().unwrap_or_default(),
+                        head: listed.head.clone(),
+                        locked: listed.locked,
+                        missing: listed.prunable,
+                    }
+                })),
+                // The repository is no longer where it was: that is said of
+                // it, and the others are still listed.
+                Err(GitError::NotARepository { .. }) => worktrees.push(WorktreeInfo {
+                    repository: known.name.clone(),
+                    path: known.path.to_string_lossy().into_owned(),
+                    missing: true,
+                    ..WorktreeInfo::default()
+                }),
+                Err(error) => return Err(git_error(error)),
+            }
+        }
+        Ok(worktrees)
+    }
+
+    /// Where `directory` is, if it is in a repository the daemon knows.
+    /// Whatever prevents telling is not an error: a session starts anyway.
+    pub(crate) fn locate(&self, directory: &Path) -> Option<Place> {
+        let known = self.load().ok()?;
+        // Most sessions are started by people who added no repository:
+        // they do not pay for a git that would find nothing.
+        if known.is_empty() {
+            return None;
+        }
+        let listed = self.git.worktrees(directory).ok()?;
+        let main = listed.first()?;
+        let known = known
+            .into_iter()
+            .find(|known| same(&known.path, &main.path))?;
+        let directory = real(directory);
+        // A worktree can be inside another: the innermost one is where the
+        // directory is.
+        let (index, worktree) = listed
+            .iter()
+            .enumerate()
+            .filter(|(_, worktree)| directory.starts_with(real(&worktree.path)))
+            .max_by_key(|(_, worktree)| worktree.path.components().count())?;
+        Some(Place {
+            repository: known.name,
+            root: known.path,
+            worktree: name_of(index, worktree),
+            path: worktree.path.clone(),
+        })
+    }
+
+    /// The worktree of a branch, created if the branch has none. The
+    /// repository is the one `wanted` names, or the one `directory` is in.
+    pub(crate) fn enter(
+        &self,
+        wanted: &InWorktree,
+        directory: &Path,
+    ) -> Result<Entered, ErrorReply> {
+        let _changing = self.changing.lock().unwrap_or_else(PoisonError::into_inner);
+        let known = self.resolve(&wanted.repository, Some(directory))?;
+        let branch = wanted.branch.as_str();
+        if !self.git.is_branch_name(branch).map_err(git_error)? {
+            return Err(invalid(format!(
+                "{branch:?} cannot be the name of a branch"
+            )));
+        }
+        let only_for_a_new_branch = || {
+            invalid(format!(
+                "the branch {branch} exists already: where a branch starts is only said of one \
+                 that is created"
+            ))
+        };
+
+        let listed = self.listed(&known.path)?;
+        // The branch has a worktree: that is where the session goes.
+        if let Some((index, worktree)) = listed
+            .iter()
+            .enumerate()
+            .find(|(_, worktree)| worktree.branch.as_deref() == Some(branch))
+        {
+            if !wanted.base.is_empty() {
+                return Err(only_for_a_new_branch());
+            }
+            if worktree.prunable {
+                return Err(failed(format!(
+                    "the worktree of {branch} is no longer at {}: `git worktree prune` makes \
+                     git forget it",
+                    worktree.path.display()
+                )));
+            }
+            return Ok(Entered {
+                place: Place {
+                    repository: known.name,
+                    root: known.path,
+                    worktree: name_of(index, worktree),
+                    path: worktree.path.clone(),
+                },
+                setup: None,
+            });
+        }
+
+        let name = directory_name(branch);
+        let path = self.worktrees_dir().join(&known.name).join(&name);
+        // Two branches can lead to the same directory, and a worktree can
+        // have been moved to another branch since it was created.
+        if let Some(other) = listed.iter().find(|worktree| same(&worktree.path, &path)) {
+            return Err(failed(format!(
+                "{} is already a worktree of {}, {}",
+                path.display(),
+                known.name,
+                match &other.branch {
+                    Some(branch) => format!("on the branch {branch}"),
+                    None => "on no branch".to_owned(),
+                }
+            )));
+        }
+        let checkout = if self
+            .git
+            .has_branch(&known.path, branch)
+            .map_err(git_error)?
+        {
+            if !wanted.base.is_empty() {
+                return Err(only_for_a_new_branch());
+            }
+            Checkout::Branch(branch)
+        } else {
+            Checkout::NewBranch {
+                name: branch,
+                base: (!wanted.base.is_empty()).then_some(wanted.base.as_str()),
+            }
+        };
+        if let Some(parent) = path.parent() {
+            self.create_dir(parent)?;
+        }
+        self.git
+            .add_worktree(&known.path, &path, checkout)
+            .map_err(git_error)?;
+
+        let setup = known.path.join(SETUP_SCRIPT);
+        Ok(Entered {
+            setup: setup.is_file().then_some(setup),
+            place: Place {
+                repository: known.name,
+                root: known.path,
+                worktree: name,
+                path,
+            },
+        })
+    }
+
+    /// Deletes a worktree, unless a program still runs in it.
+    ///
+    /// `running` tells what the daemon runs and what it is starting. It is
+    /// asked once no other worktree can be created or removed: a session
+    /// that is asked for the branch of this worktree meanwhile either waits
+    /// for this removal to be over, and then creates the worktree anew, or
+    /// is among those `running` tells of. It answers nothing when the
+    /// daemon can no longer tell.
+    pub(crate) fn remove_worktree(
+        &self,
+        repository: &str,
+        name: &str,
+        force: bool,
+        running: impl FnOnce() -> Option<Running>,
+    ) -> Result<(), ErrorReply> {
+        let _changing = self.changing.lock().unwrap_or_else(PoisonError::into_inner);
+        let known = self.resolve(repository, None)?;
+        if name.is_empty() {
+            return Err(invalid(
+                "the main working tree of a repository is not removed",
+            ));
+        }
+        let listed = self.listed(&known.path)?;
+        let called: Vec<&Worktree> = listed
+            .iter()
+            .enumerate()
+            .filter(|(index, worktree)| name_of(*index, worktree) == name)
+            .map(|(_, worktree)| worktree)
+            .collect();
+        let worktree = match called.as_slice() {
+            [worktree] => *worktree,
+            [] => {
+                return Err(ErrorReply::new(
+                    ErrorCode::NotFound,
+                    format!("{} has no worktree called {name}", known.name),
+                ));
+            }
+            several => {
+                let paths: Vec<String> = several
+                    .iter()
+                    .map(|worktree| worktree.path.display().to_string())
+                    .collect();
+                return Err(invalid(format!(
+                    "{} has several worktrees called {name}: {}",
+                    known.name,
+                    paths.join(", ")
+                )));
+            }
+        };
+
+        let Some(Running { sessions, starting }) = running() else {
+            return Err(failed(
+                "the daemon is stopping: it can no longer tell what runs in the worktree",
+            ));
+        };
+        let directory = real(&worktree.path);
+        // A session that is being started is not among those that run yet.
+        // It is on its way here if it was asked for the branch this
+        // worktree has, whatever the repository it meant, or for a
+        // directory of this worktree.
+        let awaited = starting.iter().any(|pending| {
+            (pending.branch.is_some() && pending.branch == worktree.branch)
+                || real(Path::new(&pending.cwd)).starts_with(&directory)
+        });
+        if awaited {
+            return Err(failed(format!(
+                "a session is being started in {name}: ask again in a moment"
+            )));
+        }
+        let running: Vec<&str> = sessions
+            .iter()
+            .filter(|session| {
+                session.exit.is_none()
+                    && ((session.repository == known.name && session.worktree == name)
+                        // One that was started there when the repository
+                        // was not known yet says nothing of a worktree.
+                        || real(Path::new(&session.cwd)).starts_with(&directory))
+            })
+            .map(|session| session.id.as_str())
+            .collect();
+        match running.as_slice() {
+            [] => {}
+            [session] => {
+                return Err(failed(format!(
+                    "session {session} still runs in {name}: close it first"
+                )));
+            }
+            sessions => {
+                return Err(failed(format!(
+                    "sessions {} still run in {name}: close them first",
+                    sessions.join(", ")
+                )));
+            }
+        }
+
+        self.git
+            .remove_worktree(&known.path, &worktree.path, force)
+            .map_err(git_error)?;
+        // The directory of the repository's worktrees goes with the last of
+        // them. It is only removed when empty, and only when it is ours.
+        if let Some(parent) = worktree.path.parent()
+            && parent.starts_with(self.worktrees_dir())
+        {
+            let _ = std::fs::remove_dir(parent);
+        }
+        Ok(())
+    }
+
+    // ----------------------------------------------------------- The file
+
+    /// Reads the list. A file that is not there is an empty list.
+    fn load(&self) -> Result<Vec<Known>, ErrorReply> {
+        let path = self.file();
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(failed(format!("cannot read {}: {error}", path.display()))),
+        };
+        parse(&text).map_err(|reason| {
+            failed(format!(
+                "the list of repositories, {}, cannot be used: {reason}",
+                path.display()
+            ))
+        })
+    }
+
+    /// Reads the list, changes it and writes it back, with nobody else
+    /// doing the same in between: another daemon can share the directory.
+    /// Nothing is written when `change` fails.
+    fn change<T>(
+        &self,
+        change: impl FnOnce(&mut Vec<Known>) -> Result<T, ErrorReply>,
+    ) -> Result<T, ErrorReply> {
+        self.create_dir(&self.data_dir)?;
+        let cannot = |what: &str, path: &Path, error: io::Error| {
+            failed(format!("cannot {what} {}: {error}", path.display()))
+        };
+        let lock_path = self.data_dir.join("repositories.lock");
+        let lock = File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&lock_path)
+            .map_err(|error| cannot("open", &lock_path, error))?;
+        lock.lock()
+            .map_err(|error| cannot("lock", &lock_path, error))?;
+
+        let mut known = self.load()?;
+        let before = known.clone();
+        let result = change(&mut known)?;
+        if known != before {
+            // Written beside the file, then put in its place: a reader
+            // never sees half a list, and a crash leaves the old one.
+            let path = self.file();
+            let beside = self.data_dir.join("repositories.json.new");
+            let written = File::create(&beside).and_then(|mut file| {
+                file.write_all(render(&known).as_bytes())?;
+                file.sync_all()
+            });
+            written.map_err(|error| cannot("write", &beside, error))?;
+            std::fs::rename(&beside, &path).map_err(|error| cannot("write", &path, error))?;
+        }
+        Ok(result)
+    }
+
+    /// Creates a directory and those above it, for the user alone.
+    fn create_dir(&self, path: &Path) -> Result<(), ErrorReply> {
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(path)
+            .map_err(|error| failed(format!("cannot create {}: {error}", path.display())))
+    }
+}
+
+fn parse(text: &str) -> Result<Vec<Known>, String> {
+    let value: Value = serde_json::from_str(text).map_err(|error| error.to_string())?;
+    let version = value
+        .get("version")
+        .and_then(Value::as_u64)
+        .ok_or("it does not say which version it is")?;
+    if version != FILE_VERSION {
+        return Err(format!(
+            "it is of version {version}, and this Gypaete reads version {FILE_VERSION}"
+        ));
+    }
+    let entries = value
+        .get("repositories")
+        .and_then(Value::as_array)
+        .ok_or("it holds no list of repositories")?;
+    entries
+        .iter()
+        .map(|entry| {
+            let text = |key: &str| {
+                entry
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .filter(|text| !text.is_empty())
+                    .ok_or_else(|| format!("a repository in it has no {key}"))
+            };
+            Ok(Known {
+                name: text("name")?.to_owned(),
+                path: PathBuf::from(text("path")?),
+            })
+        })
+        .collect()
+}
+
+fn render(known: &[Known]) -> String {
+    let repositories: Vec<Value> = known
+        .iter()
+        .map(|known| json!({ "name": known.name, "path": known.path.to_string_lossy() }))
+        .collect();
+    let mut text = format!(
+        "{:#}",
+        json!({ "version": FILE_VERSION, "repositories": repositories })
+    );
+    text.push('\n');
+    text
+}
+
+/// What a worktree is called: the name of its directory, and nothing for
+/// the main working tree, which git lists first.
+fn name_of(index: usize, worktree: &Worktree) -> String {
+    if index == 0 {
+        return String::new();
+    }
+    worktree
+        .path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// The directory of the worktree of a branch: the name of the branch, with
+/// what a directory could not or should not be called replaced.
+fn directory_name(branch: &str) -> String {
+    branch
+        .chars()
+        .map(|ch| {
+            if ch.is_alphanumeric() || matches!(ch, '.' | '_' | '-') {
+                ch
+            } else {
+                '-'
+            }
+        })
+        .collect()
+}
+
+/// Whether a repository can be called that: the name is typed on command
+/// lines and is the name of a directory.
+fn is_name(name: &str) -> bool {
+    name.chars().count() <= NAME_CHARACTERS
+        && name.chars().next().is_some_and(char::is_alphanumeric)
+        && name
+            .chars()
+            .all(|ch| ch.is_alphanumeric() || matches!(ch, '.' | '_' | '-'))
+}
+
+/// A path with its links followed, or as it is when it leads nowhere.
+fn real(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_owned())
+}
+
+/// Whether two paths lead to the same place.
+fn same(left: &Path, right: &Path) -> bool {
+    left == right || real(left) == real(right)
+}
+
+fn invalid(message: impl Into<String>) -> ErrorReply {
+    ErrorReply::new(ErrorCode::Invalid, message)
+}
+
+fn failed(message: impl Into<String>) -> ErrorReply {
+    ErrorReply::new(ErrorCode::Failed, message)
+}
+
+fn no_repository(name: &str) -> ErrorReply {
+    ErrorReply::new(
+        ErrorCode::NotFound,
+        format!("no repository is called {name}"),
+    )
+}
+
+fn git_error(error: GitError) -> ErrorReply {
+    let code = match error {
+        GitError::NotARepository { .. } => ErrorCode::Invalid,
+        _ => ErrorCode::Failed,
+    };
+    ErrorReply::new(code, Report(&error).to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn known(name: &str, path: &str) -> Known {
+        Known {
+            name: name.to_owned(),
+            path: PathBuf::from(path),
+        }
+    }
+
+    #[test]
+    fn the_list_survives_being_written_and_read() {
+        let list = vec![
+            known("gypaete", "/home/someone/Code/gypaete"),
+            known("site.v2", "/srv/the site/\"quoted\""),
+        ];
+        let text = render(&list);
+        assert!(text.ends_with("}\n"));
+        assert_eq!(parse(&text), Ok(list));
+        assert_eq!(parse(&render(&[])), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn a_file_this_version_cannot_read_is_refused_with_the_reason() {
+        let refused = |text: &str| parse(text).expect_err("refused");
+        assert_eq!(
+            refused(r#"{"version": 2, "repositories": []}"#),
+            "it is of version 2, and this Gypaete reads version 1"
+        );
+        assert_eq!(
+            refused(r#"{"repositories": []}"#),
+            "it does not say which version it is"
+        );
+        assert_eq!(
+            refused(r#"{"version": 1}"#),
+            "it holds no list of repositories"
+        );
+        assert_eq!(
+            refused(r#"{"version": 1, "repositories": [{"name": "a"}]}"#),
+            "a repository in it has no path"
+        );
+        assert_eq!(
+            refused(r#"{"version": 1, "repositories": [{"name": "", "path": "/a"}]}"#),
+            "a repository in it has no name"
+        );
+        assert!(refused("not json").contains("expected"));
+    }
+
+    #[test]
+    fn a_branch_gives_its_name_to_a_directory() {
+        assert_eq!(directory_name("fix-scroll"), "fix-scroll");
+        assert_eq!(directory_name("feat/scroll"), "feat-scroll");
+        assert_eq!(directory_name("v1.2_rc"), "v1.2_rc");
+        assert_eq!(directory_name("été/d'avant"), "été-d-avant");
+        assert_eq!(directory_name("a b@{c}"), "a-b--c-");
+    }
+
+    #[test]
+    fn the_names_a_repository_can_have() {
+        for name in ["gypaete", "site.v2", "my_repo-2", "été", "9lives"] {
+            assert!(is_name(name), "{name:?}");
+        }
+        let long = "x".repeat(NAME_CHARACTERS + 1);
+        for name in ["", ".git", "-x", "_x", "a b", "a/b", "/abs", "..", &long] {
+            assert!(!is_name(name), "{name:?}");
+        }
+        assert!(is_name(&"x".repeat(NAME_CHARACTERS)));
+    }
+
+    /// A git that knows one repository, `/code/app`, with one more worktree
+    /// on the branch `fix`, and that notes what it is asked to remove.
+    #[derive(Debug, Default)]
+    struct FakeGit {
+        removed: Mutex<Vec<PathBuf>>,
+    }
+
+    impl Git for FakeGit {
+        fn worktrees(&self, _: &Path) -> Result<Vec<Worktree>, GitError> {
+            let worktree = |path: &str, branch: &str| Worktree {
+                path: PathBuf::from(path),
+                head: String::new(),
+                branch: Some(branch.to_owned()),
+                bare: false,
+                locked: false,
+                prunable: false,
+            };
+            Ok(vec![
+                worktree("/code/app", "main"),
+                worktree("/data/worktrees/app/fix", "fix"),
+            ])
+        }
+
+        fn is_branch_name(&self, _: &str) -> Result<bool, GitError> {
+            Ok(true)
+        }
+
+        fn has_branch(&self, _: &Path, _: &str) -> Result<bool, GitError> {
+            Ok(true)
+        }
+
+        fn add_worktree(&self, _: &Path, _: &Path, _: Checkout<'_>) -> Result<(), GitError> {
+            Ok(())
+        }
+
+        fn remove_worktree(&self, _: &Path, path: &Path, _: bool) -> Result<(), GitError> {
+            self.removed
+                .lock()
+                .expect("not poisoned")
+                .push(path.to_owned());
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_worktree_is_not_removed_under_a_session_that_runs_or_may_be_starting() {
+        let directory = std::env::temp_dir().join(format!("gyp-r-{}", std::process::id()));
+        let git = Arc::new(FakeGit::default());
+        let repositories = Repositories::new(Arc::clone(&git) as Arc<dyn Git>, directory.clone());
+        repositories
+            .add("/code/app", "")
+            .expect("the repository is added");
+        let refused = |running: Option<Running>| {
+            repositories
+                .remove_worktree("app", "fix", true, || running)
+                .expect_err("the removal is refused")
+                .message
+        };
+
+        // The daemon can no longer tell what runs.
+        assert_eq!(
+            refused(None),
+            "the daemon is stopping: it can no longer tell what runs in the worktree"
+        );
+        // A session is being started for the branch of the worktree, or in
+        // a directory of it: it is not there yet to say where it runs.
+        let pending = |cwd: &str, branch: Option<&str>| Pending {
+            cwd: cwd.to_owned(),
+            branch: branch.map(str::to_owned),
+        };
+        for on_its_way in [
+            pending("/code/app", Some("fix")),
+            pending("/data/worktrees/app/fix/src", None),
+        ] {
+            assert_eq!(
+                refused(Some(Running {
+                    sessions: Vec::new(),
+                    starting: vec![on_its_way],
+                })),
+                "a session is being started in fix: ask again in a moment"
+            );
+        }
+        // A session runs there, though it was told of no worktree.
+        let session = SessionInfo {
+            id: gypaete_proto::SessionId::new("7"),
+            name: String::new(),
+            program: "sh".to_owned(),
+            args: Vec::new(),
+            cwd: "/data/worktrees/app/fix/src".to_owned(),
+            created_unix_ms: 0,
+            size: gypaete_term::GridSize::default(),
+            title: String::new(),
+            exit: None,
+            pid: 0,
+            agent: String::new(),
+            status: gypaete_proto::Status::None,
+            status_detail: String::new(),
+            status_unix_ms: 0,
+            repository: String::new(),
+            worktree: String::new(),
+        };
+        assert_eq!(
+            refused(Some(Running {
+                sessions: vec![session],
+                starting: Vec::new(),
+            })),
+            "session 7 still runs in fix: close it first"
+        );
+        assert_eq!(
+            *git.removed.lock().expect("not poisoned"),
+            Vec::<PathBuf>::new()
+        );
+
+        // Nothing runs there, and what is being started goes elsewhere: git
+        // is asked to remove it.
+        let elsewhere = Running {
+            sessions: Vec::new(),
+            starting: vec![
+                pending("/code/app", Some("main")),
+                pending("/data/worktrees/app/fixes", None),
+                pending("/code/app", None),
+            ],
+        };
+        repositories
+            .remove_worktree("app", "fix", false, || Some(elsewhere))
+            .expect("the worktree is removed");
+        assert_eq!(
+            *git.removed.lock().expect("not poisoned"),
+            [PathBuf::from("/data/worktrees/app/fix")]
+        );
+        // What is not there is said before anybody is asked what runs.
+        let missing = repositories
+            .remove_worktree("app", "other", false, || panic!("nothing to ask"))
+            .expect_err("there is no such worktree");
+        assert_eq!(missing.message, "app has no worktree called other");
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn the_main_working_tree_has_no_name() {
+        let worktree = Worktree {
+            path: PathBuf::from("/data/worktrees/gypaete/fix-scroll"),
+            head: String::new(),
+            branch: None,
+            bare: false,
+            locked: false,
+            prunable: false,
+        };
+        assert_eq!(name_of(0, &worktree), "");
+        assert_eq!(name_of(1, &worktree), "fix-scroll");
+    }
+}

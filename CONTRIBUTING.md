@@ -95,6 +95,12 @@ mistakes. What that daemon and its session hosts log goes to `daemon.log` in
 that directory; `GYPAETE_LOG`, set when the daemon is started, chooses how
 much.
 
+That daemon still shares one thing with your real one: the data directory,
+`~/.local/share/gypaete` unless `XDG_DATA_HOME` says otherwise, which holds
+the list of repositories and the worktrees Gypaete creates. Set
+`GYPAETE_DATA_DIR` to another empty directory as well, so that an experiment
+neither lists your repositories nor creates worktrees among yours.
+
 There is no command to stop a daemon yet. Close its sessions with
 `gypaete close`, then end the process whose identifier is in `daemon.lock`:
 
@@ -203,9 +209,9 @@ it superseded.
   Android client.
 - No polling. React to events (PTY readiness, hooks, filesystem notifications).
   A timer that wakes up to check something is a bug to design away.
-- Wrap third-party types that are hard to replace (terminal emulation, PTY, UI
-  toolkit, later git and transport) behind our own types, so a dependency can
-  be swapped without touching its users.
+- Wrap what is hard to replace (terminal emulation, PTY, UI toolkit, git,
+  later the transport) behind our own types, so a dependency can be swapped
+  without touching its users.
 - Never copy code from Zed's application crates. They are GPL-licensed; only
   GPUI itself is Apache-2.0. See
   [ADR-0012](docs/adr/0012-dual-license-mit-or-apache-2.0.md).

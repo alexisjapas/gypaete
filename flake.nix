@@ -56,6 +56,14 @@
             protobuf
           ];
 
+          # Programs the tests run. The daemon reads and changes worktrees
+          # with the `git` it finds on the PATH (ADR 0009), and its tests do
+          # so with a real one. The package does not bring a git of its own:
+          # it uses the one of the user, with their configuration.
+          testInputs = with pkgs; [
+            git
+          ];
+
           # Libraries linked at build time.
           buildInputs = with pkgs; [
             fontconfig
@@ -143,6 +151,7 @@
             devCommands
             nativeBuildInputs
             buildInputs
+            testInputs
             runtimeLibraryPath
             src
             ;
@@ -212,6 +221,7 @@
             // {
               inherit cargoArtifacts;
               cargoTestExtraArgs = "--workspace";
+              nativeBuildInputs = commonArgs.nativeBuildInputs ++ project.testInputs;
             }
           );
 
@@ -237,6 +247,7 @@
             ++ project.devCommands
             ++ project.nativeBuildInputs
             ++ project.buildInputs
+            ++ project.testInputs
             ++ (with pkgs; [
               cargo-deny
               nixfmt

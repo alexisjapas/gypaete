@@ -9,11 +9,11 @@ use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use gypaete_host::{HostConfig, HostError, serve};
+use gypaete_host::{Asked, HostConfig, HostError, serve};
 use gypaete_proto::handshake::{self, Protocol};
 use gypaete_proto::{
-    Exit, HostMessage, HostRequest, Input, ProtocolError, Receiver, Resize, Sender, SessionId,
-    SessionInfo,
+    AgentEvent, AgentEventKind, Exit, HostMessage, HostRequest, Input, ProtocolError, Receiver,
+    Resize, Sender, SessionId, SessionInfo, Status,
 };
 use gypaete_term::pty::Command;
 use gypaete_term::{EmulatorConfig, GridSize, Modes, Snapshot};
@@ -56,17 +56,27 @@ impl TestHost {
     }
 
     fn start_command(command: Command) -> Result<Self, HostError> {
+        Self::start_with(command, |_| {})
+    }
+
+    /// Starts a host on a configuration that `edit` has changed.
+    fn start_with(command: Command, edit: impl FnOnce(&mut HostConfig)) -> Result<Self, HostError> {
         let directory = TempDir::new();
         let socket = directory.0.join("s1.sock");
-        let config = HostConfig {
+        let mut config = HostConfig {
             socket: socket.clone(),
             id: SessionId::new("s1"),
             name: "test".to_owned(),
+            agent: "claude".to_owned(),
             command,
+            asked: None,
+            repository: String::new(),
+            worktree: String::new(),
             size: GridSize::new(40, 6),
             cell_pixels: (8, 16),
             emulator: EmulatorConfig::default(),
         };
+        edit(&mut config);
         let (ready, is_ready) = mpsc::channel();
         let thread = thread::spawn(move || {
             serve(config, move || {
@@ -149,6 +159,12 @@ impl TestDaemon {
         self.info.as_ref().expect("the host described the session")
     }
 
+    /// Passes on an event of the agent and waits for the status it leads to.
+    fn report(&mut self, event: AgentEvent, status: Status) {
+        self.send(HostRequest::AgentEvent(event));
+        self.messages_until(|daemon| daemon.info().status == status);
+    }
+
     /// Reads one message. A frame is applied to `screen` and returned as
     /// `Some(is_full)`.
     fn read(&mut self, subscription: u64, screen: &mut Snapshot) -> Option<bool> {
@@ -225,11 +241,42 @@ fn a_daemon_gets_the_session_then_its_screen() {
     assert_eq!(info.size, GridSize::new(40, 6));
     assert_eq!(info.exit, None);
     assert_ne!(info.pid, 0);
+    assert_eq!((info.repository.as_str(), info.worktree.as_str()), ("", ""));
 
     let mut screen = Snapshot::default();
     assert!(daemon.frame(1, &mut screen), "the first frame is full");
     daemon.frames_until(1, &mut screen, |screen| screen.row_text(0) == "hello");
     assert_eq!(screen.size, GridSize::new(40, 6));
+}
+
+#[test]
+fn a_session_is_described_by_what_was_asked_and_where() {
+    // What runs is not what was asked: something else starts it.
+    let command = Command::new("sh").args(["-c", "exec cat"]);
+    let host = TestHost::start_with(command.clone(), |config| {
+        config.asked = Some(Asked {
+            program: Some("claude".into()),
+            args: vec!["--continue".into()],
+        });
+        config.repository = "gypaete".to_owned();
+        config.worktree = "fix-scroll".to_owned();
+    })
+    .expect("the host starts");
+    let daemon = TestDaemon::connect(host.socket());
+    let info = daemon.info();
+    assert_eq!(info.program, "claude");
+    assert_eq!(info.args, ["--continue"]);
+    assert_eq!(info.repository, "gypaete");
+    assert_eq!(info.worktree, "fix-scroll");
+
+    // The shell of the user can be what was asked.
+    let host = TestHost::start_with(command, |config| config.asked = Some(Asked::default()))
+        .expect("the host starts");
+    let daemon = TestDaemon::connect(host.socket());
+    let info = daemon.info();
+    assert_ne!(info.program, "sh");
+    assert!(!info.program.is_empty());
+    assert!(info.args.is_empty());
 }
 
 #[test]
@@ -404,6 +451,80 @@ fn an_exit_is_reported_and_the_last_screen_stays() {
     daemon.send(HostRequest::Close);
     host.join();
     assert!(!host.socket().exists(), "the socket is removed");
+}
+
+#[test]
+fn the_status_follows_what_the_agent_reports() {
+    let host = TestHost::start("cat");
+    let mut daemon = TestDaemon::connect(host.socket());
+    assert_eq!(daemon.info().agent, "claude");
+    assert_eq!(daemon.info().status, Status::None);
+    assert_eq!(daemon.info().status_unix_ms, 0);
+
+    daemon.report(AgentEvent::new(AgentEventKind::Started), Status::Idle);
+    let since = daemon.info().status_unix_ms;
+    assert!(since >= daemon.info().created_unix_ms);
+
+    daemon.report(
+        AgentEvent::new(AgentEventKind::TurnStarted),
+        Status::Working,
+    );
+    daemon.report(
+        AgentEvent::new(AgentEventKind::Blocked).detail("Bash:\n  run the tests"),
+        Status::Waiting,
+    );
+    assert_eq!(daemon.info().status_detail, "Bash: run the tests");
+    daemon.report(AgentEvent::new(AgentEventKind::Unblocked), Status::Working);
+    assert_eq!(daemon.info().status_detail, "");
+    daemon.report(
+        AgentEvent::new(AgentEventKind::TurnEnded).detail("All tests pass."),
+        Status::Done,
+    );
+    assert_eq!(daemon.info().status_detail, "All tests pass.");
+    assert!(daemon.info().status_unix_ms >= since);
+}
+
+#[test]
+fn the_status_survives_the_daemon() {
+    let host = TestHost::start("cat");
+    {
+        let mut daemon = TestDaemon::connect(host.socket());
+        daemon.report(
+            AgentEvent::new(AgentEventKind::TurnStarted),
+            Status::Working,
+        );
+        daemon.report(
+            AgentEvent::new(AgentEventKind::Blocked).detail("Which color do you prefer?"),
+            Status::Waiting,
+        );
+        // The daemon goes away here.
+    }
+
+    let daemon = TestDaemon::connect(host.socket());
+    assert_eq!(daemon.info().status, Status::Waiting);
+    assert_eq!(daemon.info().status_detail, "Which color do you prefer?");
+}
+
+#[test]
+fn the_status_ends_with_the_program() {
+    let host = TestHost::start("read -r _");
+    let mut daemon = TestDaemon::connect(host.socket());
+    daemon.report(
+        AgentEvent::new(AgentEventKind::TurnStarted),
+        Status::Working,
+    );
+
+    // The program ends without a word, as a killed agent would.
+    daemon.type_text("\r");
+    daemon.messages_until(|daemon| daemon.info().exit.is_some());
+    assert_eq!(daemon.info().status, Status::None);
+
+    // What arrives late changes nothing.
+    daemon.send(HostRequest::AgentEvent(AgentEvent::new(
+        AgentEventKind::TurnStarted,
+    )));
+    let late = TestDaemon::connect(host.socket());
+    assert_eq!(late.info().status, Status::None);
 }
 
 #[test]

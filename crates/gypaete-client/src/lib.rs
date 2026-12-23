@@ -7,6 +7,7 @@
 //! one is attached to: it keeps a copy of the screen up to date, frame by
 //! frame (ADR 0015), and offers what an in-process terminal offers.
 
+mod report;
 mod start;
 mod terminal;
 
@@ -31,8 +32,12 @@ use parking_lot::Mutex;
 use crate::terminal::Shared;
 
 pub use gypaete_proto::local::RuntimeDir;
-pub use gypaete_proto::{CreateSession, ErrorCode, Exit, SessionId, SessionInfo};
+pub use gypaete_proto::{
+    AgentEvent, AgentEventKind, CreateSession, ErrorCode, Exit, InWorktree, RepositoryInfo,
+    SessionId, SessionInfo, Status, WorktreeInfo,
+};
 
+pub use crate::report::report;
 pub use crate::start::{PROGRAM_VARIABLE, daemon_program, start_daemon};
 pub use crate::terminal::{RemoteEvent, RemoteTerminal};
 
@@ -76,7 +81,7 @@ impl ClientError {
 pub enum ClientEvent {
     /// Only after [`Client::subscribe`].
     SessionAdded(SessionInfo),
-    /// The title, the size or the exit of a session changed. After
+    /// The title, the size, the exit or the status of a session changed. After
     /// [`Client::subscribe`] for every session, before it for the sessions
     /// this client is attached to.
     SessionChanged(SessionInfo),
@@ -105,12 +110,12 @@ impl fmt::Debug for Client {
     }
 }
 
-/// Who waits for the reply to a request.
 /// Something to do with a reply on the thread that reads the connection,
 /// before the caller that waits for it is woken: it is done before anything
 /// the daemon sent after the reply is looked at.
 type ReplyHook = Box<dyn FnOnce(&Arc<Inner>, &ServerReply) + Send>;
 
+/// Who waits for the reply to a request.
 enum Waiter {
     /// A caller blocked in a request.
     Caller(
@@ -228,6 +233,62 @@ impl Client {
     pub fn close_session(&self, session: &SessionId) -> Result<(), ClientError> {
         self.inner
             .request_ok(ClientRequest::CloseSession(session.clone()))
+    }
+
+    /// Makes the repository `path` is in known to the daemon, under `name`
+    /// or, when it is empty, under the name of its directory. `path` is
+    /// absolute, and can be anywhere inside the repository.
+    pub fn add_repository(&self, path: &str, name: &str) -> Result<RepositoryInfo, ClientError> {
+        let request = ClientRequest::AddRepository {
+            path: path.to_owned(),
+            name: name.to_owned(),
+        };
+        match self.inner.request(request)? {
+            ServerReply::Repository(repository) => Ok(repository),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// Makes the daemon forget a repository. Nothing is deleted.
+    pub fn remove_repository(&self, name: &str) -> Result<(), ClientError> {
+        self.inner.request_ok(ClientRequest::RemoveRepository {
+            name: name.to_owned(),
+        })
+    }
+
+    pub fn list_repositories(&self) -> Result<Vec<RepositoryInfo>, ClientError> {
+        match self.inner.request(ClientRequest::ListRepositories)? {
+            ServerReply::Repositories(repositories) => Ok(repositories),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// The worktrees of a repository, given by its name or by an absolute
+    /// path inside it, or of every repository when `repository` is empty.
+    pub fn list_worktrees(&self, repository: &str) -> Result<Vec<WorktreeInfo>, ClientError> {
+        let request = ClientRequest::ListWorktrees {
+            repository: repository.to_owned(),
+        };
+        match self.inner.request(request)? {
+            ServerReply::Worktrees(worktrees) => Ok(worktrees),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// Deletes a worktree of a repository, given by its name or by an
+    /// absolute path inside it. Its branch stays. With `force`, what it
+    /// holds that is not committed is lost.
+    pub fn remove_worktree(
+        &self,
+        repository: &str,
+        name: &str,
+        force: bool,
+    ) -> Result<(), ClientError> {
+        self.inner.request_ok(ClientRequest::RemoveWorktree {
+            repository: repository.to_owned(),
+            name: name.to_owned(),
+            force,
+        })
     }
 
     /// Starts following the terminal of a session. `on_event` is called on a

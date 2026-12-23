@@ -55,3 +55,5 @@ changed in an afternoon does not need one.
 | [0014](0014-protocol-buffers-in-length-prefixed-frames.md) | Protocol Buffers messages in length-prefixed frames | Accepted |
 | [0015](0015-clients-pull-grid-updates.md) | Clients pull grid updates, one frame at a time | Accepted |
 | [0016](0016-the-session-host-owns-the-terminal-state.md) | The session host owns the terminal state (supersedes 0006) | Accepted |
+| [0017](0017-agent-status-from-hooks-given-at-launch.md) | Agent status from hooks given at launch, kept by the session host (refines 0003) | Proposed |
+| [0018](0018-git-is-the-record-of-worktrees.md) | Git is the record of worktrees, the daemon keeps a list of repositories (refines 0009 and 0010) | Proposed |

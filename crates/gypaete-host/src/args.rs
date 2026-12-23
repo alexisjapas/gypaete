@@ -12,7 +12,7 @@ use gypaete_proto::SessionId;
 use gypaete_term::pty::Command;
 use gypaete_term::{EmulatorConfig, GridSize};
 
-use crate::HostConfig;
+use crate::{Asked, HostConfig};
 
 impl HostConfig {
     /// The arguments that make a host run this session, to be parsed by
@@ -26,6 +26,15 @@ impl HostConfig {
         option("--socket", self.socket.clone().into());
         option("--id", self.id.as_str().into());
         option("--name", self.name.clone().into());
+        if !self.agent.is_empty() {
+            option("--agent", self.agent.clone().into());
+        }
+        if !self.repository.is_empty() {
+            option("--repository", self.repository.clone().into());
+        }
+        if !self.worktree.is_empty() {
+            option("--worktree", self.worktree.clone().into());
+        }
         option("--cols", self.size.cols.to_string().into());
         option("--rows", self.size.rows.to_string().into());
         option("--cell-width", self.cell_pixels.0.to_string().into());
@@ -34,6 +43,14 @@ impl HostConfig {
             "--scrollback",
             self.emulator.scrollback_lines.to_string().into(),
         );
+        if let Some(asked) = &self.asked {
+            if let Some(program) = &asked.program {
+                option("--asked-program", program.clone());
+            }
+            // A list of any words: their number first, then the words.
+            option("--asked-args", asked.args.len().to_string().into());
+            args.extend(asked.args.iter().cloned());
+        }
         // Everything after `--` is the program, whatever it looks like.
         if let Some(program) = &self.command.program {
             args.push("--".into());
@@ -49,10 +66,15 @@ impl HostConfig {
         let mut socket = None;
         let mut id = None;
         let mut name = String::new();
+        let mut agent = String::new();
+        let mut repository = String::new();
+        let mut worktree = String::new();
         let mut size = GridSize::default();
         let mut cell_pixels = (0, 0);
         let mut emulator = EmulatorConfig::default();
         let mut command = Command::default();
+        let mut asked_program = None;
+        let mut asked_args = None;
 
         let mut args = args.into_iter();
         while let Some(arg) = args.next() {
@@ -71,11 +93,23 @@ impl HostConfig {
                 "--socket" => socket = Some(PathBuf::from(value)),
                 "--id" => id = Some(SessionId::new(text(option, value)?)),
                 "--name" => name = text(option, value)?,
+                "--agent" => agent = text(option, value)?,
+                "--repository" => repository = text(option, value)?,
+                "--worktree" => worktree = text(option, value)?,
+                "--asked-program" => asked_program = Some(value),
                 "--cols" => size.cols = number(option, value)?,
                 "--rows" => size.rows = number(option, value)?,
                 "--cell-width" => cell_pixels.0 = number(option, value)?,
                 "--cell-height" => cell_pixels.1 = number(option, value)?,
                 "--scrollback" => emulator.scrollback_lines = number(option, value)?,
+                "--asked-args" => {
+                    let count: usize = number(option, value)?;
+                    let asked: Vec<OsString> = args.by_ref().take(count).collect();
+                    if asked.len() != count {
+                        return Err(format!("{option} announces {count} words"));
+                    }
+                    asked_args = Some(asked);
+                }
                 _ => return Err(format!("unknown option {option}")),
             }
         }
@@ -84,7 +118,15 @@ impl HostConfig {
             socket: socket.ok_or("--socket is required")?,
             id: id.ok_or("--id is required")?,
             name,
+            agent,
             command,
+            // The arguments are always there when something was asked.
+            asked: asked_args.map(|args| Asked {
+                program: asked_program,
+                args,
+            }),
+            repository,
+            worktree,
             size,
             cell_pixels,
             emulator,
@@ -114,7 +156,14 @@ mod tests {
             socket: PathBuf::from("/run/user/1000/gypaete/hosts/7.sock"),
             id: SessionId::new("7"),
             name: "review the parser".to_owned(),
-            command: Command::new("claude").args(["--continue", "--", "-x"]),
+            agent: "claude".to_owned(),
+            command: Command::new("claude").args(["--settings", "/run/s.json", "--", "-x"]),
+            asked: Some(Asked {
+                program: Some("claude".into()),
+                args: vec!["--".into(), "-x".into(), "--socket".into()],
+            }),
+            repository: "gypaete".to_owned(),
+            worktree: "fix-scroll".to_owned(),
             size: GridSize::new(112, 34),
             cell_pixels: (9, 18),
             emulator: EmulatorConfig {
@@ -128,8 +177,12 @@ mod tests {
         assert_eq!(left.socket, right.socket);
         assert_eq!(left.id, right.id);
         assert_eq!(left.name, right.name);
+        assert_eq!(left.agent, right.agent);
         assert_eq!(left.command.program, right.command.program);
         assert_eq!(left.command.args, right.command.args);
+        assert_eq!(left.asked, right.asked);
+        assert_eq!(left.repository, right.repository);
+        assert_eq!(left.worktree, right.worktree);
         assert_eq!(left.size, right.size);
         assert_eq!(left.cell_pixels, right.cell_pixels);
         assert_eq!(
@@ -148,11 +201,25 @@ mod tests {
         let shell = HostConfig {
             command: Command::default(),
             name: String::new(),
-            ..config
+            agent: String::new(),
+            asked: None,
+            repository: String::new(),
+            worktree: String::new(),
+            ..config.clone()
         };
         let parsed = HostConfig::from_args(shell.to_args()).expect("parses");
         assert_same(&parsed, &shell);
         assert_eq!(parsed.command.program, None);
+
+        // The shell of the user can be what was asked, and the main working
+        // tree of a repository has no name.
+        let asked_a_shell = HostConfig {
+            asked: Some(Asked::default()),
+            worktree: String::new(),
+            ..config
+        };
+        let parsed = HostConfig::from_args(asked_a_shell.to_args()).expect("parses");
+        assert_same(&parsed, &asked_a_shell);
     }
 
     #[test]
@@ -164,6 +231,10 @@ mod tests {
         assert_eq!(parse(&["--socket", "/s"]), "--id is required");
         assert_eq!(parse(&["--socket"]), "--socket needs a value");
         assert_eq!(parse(&["--colour", "1"]), "unknown option --colour");
+        assert_eq!(
+            parse(&["--asked-args", "2", "one"]),
+            "--asked-args announces 2 words"
+        );
         assert_eq!(
             parse(&["--cols", "many"]),
             "--cols: \"many\" is not a number in range"

@@ -1,0 +1,133 @@
+//! Git, as the rest of Gypaete sees it (ADR 0009).
+//!
+//! [`Git`] is what callers depend on. [`GitCli`] is the one implementation:
+//! it runs the user's own `git` program, so that configuration, hooks,
+//! signing and whatever their version of git does with worktrees behave as
+//! they do in their terminal. It reads git's machine-readable output and
+//! never the sentences git writes for people, which change with the locale
+//! and the version: those are only passed on, as git's own words.
+//!
+//! Every call runs a process and waits for it. Callers that must not wait,
+//! such as the thread that owns the state of the daemon, call from another
+//! thread.
+
+mod cli;
+mod porcelain;
+
+use std::fmt;
+use std::io;
+use std::path::{Path, PathBuf};
+
+pub use crate::cli::GitCli;
+
+/// The oldest git this crate works with: the first one whose
+/// `worktree list` can end its lines with a zero byte, which is what makes
+/// any path readable without guessing.
+pub const MINIMUM_VERSION: Version = Version {
+    major: 2,
+    minor: 36,
+};
+
+/// A version of git, as far as this crate looks at it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Version {
+    pub major: u32,
+    pub minor: u32,
+}
+
+impl fmt::Display for Version {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}.{}", self.major, self.minor)
+    }
+}
+
+/// One working tree of a repository: the main one, which a clone or an
+/// `init` made, or one that `git worktree add` attached to it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Worktree {
+    /// Where it is, as git records it.
+    pub path: PathBuf,
+    /// The commit it has checked out; empty when it has none.
+    pub head: String,
+    /// The branch it has checked out, by its short name. `None` when it is
+    /// on no branch.
+    pub branch: Option<String>,
+    /// The repository has no working tree at `path`: it is a bare one.
+    pub bare: bool,
+    /// Protected against removal, by `git worktree lock`.
+    pub locked: bool,
+    /// Git no longer finds its directory, and would forget it on `prune`.
+    pub prunable: bool,
+}
+
+/// What a new worktree checks out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Checkout<'a> {
+    /// A branch that exists.
+    Branch(&'a str),
+    /// A branch to create. It starts at `base`, any commit git can name, or
+    /// at what the repository has checked out when there is none.
+    NewBranch {
+        name: &'a str,
+        base: Option<&'a str>,
+    },
+}
+
+impl Checkout<'_> {
+    pub fn branch(&self) -> &str {
+        match self {
+            Checkout::Branch(name) | Checkout::NewBranch { name, .. } => name,
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum GitError {
+    /// The `git` program was not found.
+    #[error(
+        "git is needed and was not found: it must be installed, and on the PATH of the Gypaete daemon"
+    )]
+    Missing,
+    #[error("failed to run git")]
+    Run(#[source] io::Error),
+    #[error("git {MINIMUM_VERSION} or later is needed, and the one installed is {found}")]
+    TooOld { found: Version },
+    /// Git has no repository to work on in that directory. `said` holds its
+    /// own words, which tell why: not a repository at all, or one it
+    /// refuses to use.
+    #[error("{} is not in a git repository: git says: {said}", directory.display())]
+    NotARepository { directory: PathBuf, said: String },
+    /// Git ran and refused. The message is what it said.
+    #[error("git refused: {0}")]
+    Refused(String),
+    /// Git answered something this crate cannot read.
+    #[error("git answered something unexpected to `git {command}`: {answer}")]
+    Unexpected { command: String, answer: String },
+}
+
+/// What Gypaete asks of git.
+pub trait Git: Send + Sync + fmt::Debug + 'static {
+    /// The worktrees of the repository `directory` is in, the main one
+    /// first. `directory` can be anywhere in any of them.
+    fn worktrees(&self, directory: &Path) -> Result<Vec<Worktree>, GitError>;
+
+    /// Whether `name` could be the name of a branch.
+    fn is_branch_name(&self, name: &str) -> Result<bool, GitError>;
+
+    /// Whether the repository `directory` is in has a local branch `name`.
+    fn has_branch(&self, directory: &Path, name: &str) -> Result<bool, GitError>;
+
+    /// Attaches a worktree at `path` to the repository `directory` is in.
+    /// The directory must not exist, or be empty.
+    fn add_worktree(
+        &self,
+        directory: &Path,
+        path: &Path,
+        checkout: Checkout<'_>,
+    ) -> Result<(), GitError>;
+
+    /// Deletes the worktree at `path` and makes its repository forget it.
+    /// Git refuses when it holds changes that are not committed or files it
+    /// does not track, unless `force` is set. Its branch stays.
+    fn remove_worktree(&self, directory: &Path, path: &Path, force: bool) -> Result<(), GitError>;
+}

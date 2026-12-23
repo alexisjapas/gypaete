@@ -11,8 +11,10 @@ repository = "https://github.com/alexisjapas/gypaete"
 publish = false
 
 [workspace.dependencies]
+gypaete-agents = { path = "crates/gypaete-agents" }
 gypaete-client = { path = "crates/gypaete-client" }
 gypaete-daemon = { path = "crates/gypaete-daemon" }
+gypaete-git = { path = "crates/gypaete-git" }
 gypaete-host = { path = "crates/gypaete-host" }
 gypaete-proto = { path = "crates/gypaete-proto" }
 gypaete-term = { path = "crates/gypaete-term" }
@@ -34,6 +36,7 @@ async-channel = "2"
 bitflags = "2"
 log = "0.4"
 parking_lot = "0.12"
+serde_json = "1"
 thiserror = "2"
 
 [workspace.lints.rust]

@@ -4,12 +4,15 @@ A native, open-source cockpit for running and supervising a handful of coding
 agents in parallel, each in its own git worktree, from the desktop or from a
 phone. Written in Rust, with NixOS as a first-class platform.
 
-> **Status: pre-alpha, milestone 1.** Today Gypaete runs programs, for example
-> coding agents, in terminal sessions that belong to a background daemon: a
-> desktop window and a command-line client show them, and closing either one
-> stops nothing. It knows nothing about agents, worktrees or git yet.
-> Everything else on this page is planned, not implemented. The
-> [roadmap](docs/roadmap.md) says what comes when.
+> **Status: pre-alpha, milestone 2 in progress.** Today Gypaete runs
+> programs, for example coding agents, in terminal sessions that belong to a
+> background daemon: a desktop window and a command-line client show them,
+> and closing either one stops nothing. For Claude Code it also shows
+> whether the agent is working, waiting for you or done. It starts a task in
+> a git worktree of its own, on its own branch.
+> It shows nothing of git beyond that: no status, no diff. Everything else
+> on this page is planned, not implemented. The [roadmap](docs/roadmap.md)
+> says what comes when.
 
 The name comes from *gypaète barbu*, the French name of the bearded vulture.
 
@@ -50,7 +53,9 @@ including the closest existing project, OxiMux.
 |---|---|---|
 | Cargo workspace, Nix flake, CI, GPUI terminal prototype | 0 | Done |
 | Daemon, session host processes, attach and detach, CLI | 1 | Implemented, not proven in daily work yet |
-| Worktrees, setup scripts, agent status, dashboard, notifications | 2 | Planned |
+| Agent status for Claude Code, shown in the list of sessions, with desktop notifications | 2 | Implemented, tried in one short session |
+| Repositories, a worktree and a branch per task, setup scripts; tasks started from the window | 2 | Implemented, tried on a throwaway repository |
+| Managing repositories and worktrees from the window, Codex | 2 | Planned |
 | Diff review, line comments sent back to the agent, commit and push | 3 | Planned |
 | Remote access over iroh, QR pairing, Android client | 4 | Planned |
 | Rooms: mediated conversations between agents | 5 | Planned |
@@ -110,6 +115,29 @@ What it does and does not do:
   stays, with its last screen, until it is closed.
 - `gypaete` does the same from a terminal: `list`, `new`, `attach` and
   `close`. Two clients can show the same session at once.
+- A session whose program is `claude` shows what the agent is doing: idle,
+  working, waiting or done, with what it waits for or the first line of its
+  last answer. The window sends a desktop notification when an agent starts
+  waiting or finishes, unless you are looking at it. Claude Code is given
+  its hooks on its command line for that; none of your files is modified.
+  A `claude` you type yourself in a shell session is not followed.
+  [docs/architecture.md](docs/architecture.md#status-from-hooks) says how it
+  works and what it gets wrong.
+- A task can have a worktree of its own. `gypaete repo add`, typed in a
+  repository, makes it known. `gypaete new --worktree fix/scroll -- claude`
+  then starts the program in the worktree of that branch: both are created
+  if need be, under `~/.local/share/gypaete/worktrees`, and the same command
+  typed again opens another terminal in the same worktree. A repository can
+  have an executable `.gypaete/setup`: it runs in each new worktree, in the
+  terminal of the session and before its program, to copy a `.env` or
+  install dependencies. `gypaete worktree list` shows the worktrees with
+  their sessions, and `gypaete worktree remove` deletes one, unless a
+  session still runs in it or, without `--force`, it holds work that is not
+  committed. Git 2.36 or later is needed. In the window, Ctrl+Shift+N asks
+  for a branch and a command and starts the same task, and the sessions of
+  a worktree are listed together under its name; repositories are added and
+  worktrees removed from the command line.
+  [docs/architecture.md](docs/architecture.md#worktrees) has the details.
 - Covered by automated tests: the daemon killed under running sessions, with
   real processes; and, driving a real window off screen: colors and
   text styles, wide and combining characters, box drawing, typing, control
@@ -132,8 +160,9 @@ What it does and does not do:
 
 It has been exercised on NixOS under Wayland only, by tests and benchmarks.
 The milestone 0 prototype ran one working session of Claude Code; nobody has
-worked in the daemon-based version yet. The X11 backend is compiled in but
-has not been tried.
+worked in the daemon-based version yet. The status of agents was tried with
+Claude Code 2.1.347 in one short session, and worktrees on a throwaway
+repository. The X11 backend is compiled in but has not been tried.
 
 ## Repository layout
 
@@ -142,7 +171,9 @@ crates/
   gypaete-term/      terminal core: PTY + emulation, no UI dependency
   gypaete-proto/     protocol between clients, daemon and session hosts
   gypaete-host/      session host: one process per session, holds its terminal
-  gypaete-daemon/    daemon: the registry of sessions
+  gypaete-daemon/    daemon: the registry of sessions, repositories and worktrees
+  gypaete-agents/    what is specific to each agent: starting it, reading its hooks
+  gypaete-git/       the git program behind a trait, for worktrees so far
   gypaete-client/    client library shared by every client
   gypaete-cli/       command-line client, daemon and host (binary: gypaete)
   gypaete-desktop/   GPUI application (binary: gypaete-desktop)

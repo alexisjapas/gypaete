@@ -12,9 +12,12 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+gypaete-agents.workspace = true
+gypaete-git.workspace = true
 gypaete-host.workspace = true
 gypaete-proto.workspace = true
 gypaete-term.workspace = true
 
 log.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true

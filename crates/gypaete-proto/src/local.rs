@@ -16,6 +16,20 @@ pub const READY_LINE: &str = "ready";
 /// wants a second, separate set of sessions.
 pub const RUNTIME_DIR_VARIABLE: &str = "GYPAETE_RUNTIME_DIR";
 
+/// Set for the program of every session to the identifier of that session:
+/// it is how what runs inside one, such as the hook of an agent, says which
+/// session it speaks of.
+pub const SESSION_VARIABLE: &str = "GYPAETE_SESSION";
+
+/// Set for the program of a session that was started in a repository the
+/// daemon knows: the main working tree of that repository. The setup script
+/// of a repository finds there what a new worktree lacks.
+pub const REPOSITORY_VARIABLE: &str = "GYPAETE_REPOSITORY";
+
+/// Set with [`REPOSITORY_VARIABLE`]: the worktree the session was started
+/// in, which is the main working tree itself when it was started there.
+pub const WORKTREE_VARIABLE: &str = "GYPAETE_WORKTREE";
+
 /// The directory shared by the daemon, its hosts and the local clients.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RuntimeDir(PathBuf);
@@ -66,12 +80,20 @@ impl RuntimeDir {
     /// The socket of one session's host, or `None` for an identifier that
     /// could name a file elsewhere.
     pub fn host_socket(&self, id: &SessionId) -> Option<PathBuf> {
-        let name = id.as_str();
-        let is_plain = !name.is_empty()
-            && name
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_');
-        is_plain.then(|| self.hosts().join(format!("{name}.sock")))
+        is_plain(id).then(|| self.hosts().join(format!("{id}.sock")))
+    }
+
+    /// The directory of what the daemon writes to start agents: one
+    /// directory per session that runs one.
+    pub fn agents(&self) -> PathBuf {
+        self.0.join("agents")
+    }
+
+    /// Where the daemon writes what the agent of one session is started
+    /// with, such as the settings that make it report its status. `None` for
+    /// an identifier that could name a file elsewhere.
+    pub fn agent_dir(&self, id: &SessionId) -> Option<PathBuf> {
+        is_plain(id).then(|| self.agents().join(id.as_str()))
     }
 
     /// The session whose host listens on `socket`, going by the file's name.
@@ -89,6 +111,15 @@ impl RuntimeDir {
             .mode(0o700)
             .create(self.hosts())
     }
+}
+
+/// An identifier that names one file in a directory and nothing else.
+fn is_plain(id: &SessionId) -> bool {
+    let name = id.as_str();
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
 }
 
 fn resolve(variable: impl Fn(&str) -> Option<PathBuf>) -> PathBuf {
@@ -171,6 +202,7 @@ mod tests {
         let directory = RuntimeDir::new("/run/gypaete");
         for id in ["", "../daemon", "a/b", "a.b", "é"] {
             assert_eq!(directory.host_socket(&SessionId::new(id)), None, "{id:?}");
+            assert_eq!(directory.agent_dir(&SessionId::new(id)), None, "{id:?}");
         }
     }
 

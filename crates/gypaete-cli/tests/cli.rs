@@ -2,14 +2,20 @@
 //! processes of their own, started by the commands a user types.
 
 use std::cell::Cell;
+use std::ffi::OsString;
 use std::fs::File;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
-use gypaete_client::{Client, ClientEvent, RemoteEvent, RemoteTerminal, SessionId};
-use gypaete_proto::local::{RUNTIME_DIR_VARIABLE, RuntimeDir};
+use gypaete_client::{
+    Client, ClientEvent, RemoteEvent, RemoteTerminal, SessionId, SessionInfo, Status,
+};
+use gypaete_daemon::DATA_DIR_VARIABLE;
+use gypaete_proto::local::{RUNTIME_DIR_VARIABLE, RuntimeDir, SESSION_VARIABLE};
 use gypaete_term::pty;
 use gypaete_term::{GridSize, Modes, Snapshot, Terminal, TerminalConfig, TerminalEvent};
 
@@ -35,14 +41,69 @@ impl Sandbox {
         Self(RuntimeDir::new(path))
     }
 
+    /// What every `gypaete` of the test is started with, the daemon among
+    /// them: directories of its own, and a git that neither reads the
+    /// configuration of whoever runs the tests nor looks for a repository
+    /// above the directories of the test.
+    fn env(&self) -> Vec<(OsString, OsString)> {
+        let above = self.0.path().parent().unwrap_or(Path::new("/"));
+        vec![
+            (RUNTIME_DIR_VARIABLE.into(), self.0.path().into()),
+            (DATA_DIR_VARIABLE.into(), self.data().into()),
+            // Not a directory the tests put anything in: no path they list
+            // is shortened to `~`.
+            ("HOME".into(), self.programs().join("home").into()),
+            ("GIT_CONFIG_GLOBAL".into(), "/dev/null".into()),
+            ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
+            ("GIT_CEILING_DIRECTORIES".into(), above.into()),
+        ]
+    }
+
     fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new(GYPAETE);
         command
             .args(args)
-            .env(RUNTIME_DIR_VARIABLE, self.0.path())
+            .envs(self.env())
             .env_remove("GYPAETE_BIN")
             .env_remove("GYPAETE_LOG");
         command
+    }
+
+    /// Runs `gypaete` in `directory`, with no terminal.
+    fn run_in(&self, directory: &Path, args: &[&str]) -> Run {
+        let output = self
+            .command(args)
+            .current_dir(directory)
+            .stdin(Stdio::null())
+            .output()
+            .expect("gypaete runs");
+        Run::from(output)
+    }
+
+    /// Where the daemon of the test keeps what outlasts it.
+    fn data(&self) -> PathBuf {
+        let mut name = self.0.path().as_os_str().to_owned();
+        name.push("-data");
+        PathBuf::from(name)
+    }
+
+    /// Makes a repository with one commit on `main`, and returns where it
+    /// is, as git names it.
+    fn repository(&self, name: &str) -> PathBuf {
+        let path = self.programs().join(name);
+        std::fs::create_dir_all(&path).expect("create the repository");
+        let path = path.canonicalize().expect("a real path");
+        git(&path, &["init", "--quiet", "--initial-branch", "main"]);
+        std::fs::write(path.join("README"), "one\n").expect("write a file");
+        git(&path, &["add", "README"]);
+        git(&path, &["commit", "--quiet", "--message", "first"]);
+        path
+    }
+
+    /// Where the daemon puts the worktree `name` of a repository.
+    fn worktree(&self, repository: &str, name: &str) -> PathBuf {
+        let data = self.data().canonicalize().expect("a data directory");
+        data.join("worktrees").join(repository).join(name)
     }
 
     /// Runs `gypaete` with no terminal and returns what it printed.
@@ -57,10 +118,16 @@ impl Sandbox {
 
     /// Runs `gypaete` in a terminal of 80 by 24, as a user would.
     fn in_a_terminal(&self, args: &[&str]) -> Outer {
+        self.in_a_terminal_at(None, args)
+    }
+
+    /// The same, typed in `directory`.
+    fn in_a_terminal_at(&self, directory: Option<&Path>, args: &[&str]) -> Outer {
         let (sender, events) = mpsc::channel();
         let config = TerminalConfig {
             command: pty::Command {
-                env: vec![(RUNTIME_DIR_VARIABLE.into(), self.0.path().into())],
+                env: self.env(),
+                cwd: directory.map(Path::to_owned),
                 ..pty::Command::new(GYPAETE).args(args)
             },
             size: GridSize::new(80, 24),
@@ -75,6 +142,48 @@ impl Sandbox {
             events,
             exit: Cell::new(None),
         }
+    }
+
+    /// A directory next to the runtime directory, for the programs a test
+    /// writes.
+    fn programs(&self) -> PathBuf {
+        let mut name = self.0.path().as_os_str().to_owned();
+        name.push("-bin");
+        PathBuf::from(name)
+    }
+
+    /// Writes a stand-in for Claude Code and returns its path. It runs the
+    /// hooks it finds in the settings it is started with, the way Claude
+    /// Code does: one command, given a JSON object on its standard input.
+    /// What it reports is decided by the words typed into it.
+    fn fake_agent(&self) -> String {
+        write_program(&self.programs().join("claude"), FAKE_AGENT)
+            .into_os_string()
+            .into_string()
+            .expect("a path that is text")
+    }
+
+    /// Runs `gypaete hook` as an agent would, with what the agent says on
+    /// its standard input.
+    fn hook(&self, args: &[&str], session: Option<&str>, said: &str) -> Run {
+        let mut command = self.command(args);
+        match session {
+            Some(session) => command.env(SESSION_VARIABLE, session),
+            None => command.env_remove(SESSION_VARIABLE),
+        };
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("gypaete runs");
+        child
+            .stdin
+            .take()
+            .expect("a pipe")
+            .write_all(said.as_bytes())
+            .expect("write to the hook");
+        Run::from(child.wait_with_output().expect("the hook ends"))
     }
 
     fn client(&self) -> (Client, Receiver<ClientEvent>) {
@@ -123,8 +232,97 @@ impl Drop for Sandbox {
                 .status();
         }
         let _ = std::fs::remove_dir_all(self.0.path());
+        let _ = std::fs::remove_dir_all(self.programs());
+        let _ = std::fs::remove_dir_all(self.data());
     }
 }
+
+/// Writes a script and makes it a program. Returns where it is.
+fn write_program(path: &Path, script: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let directory = path.parent().expect("a file in a directory");
+    std::fs::create_dir_all(directory).expect("create the directory of the program");
+    std::fs::write(path, script).expect("write the program");
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
+        .expect("make it a program");
+    path.to_owned()
+}
+
+/// Runs git in `directory` without the configuration of whoever runs the
+/// tests, and returns what it printed.
+fn git(directory: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(directory)
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_AUTHOR_NAME", "Test")
+        .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
+        .env("GIT_COMMITTER_NAME", "Test")
+        .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
+        .output()
+        .expect("run git");
+    assert!(
+        output.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).trim().to_owned()
+}
+
+/// The setup script of the repositories of these tests: it says where it
+/// runs, gives the new worktree a file that git does not track, the way a
+/// real one copies a `.env`, and fails in a worktree called `broken`. In a
+/// worktree called `slow` it waits for a line, and in one called `careful`
+/// it waits too, but finishes what it does when it is interrupted.
+const SETUP: &str = r#"#!/bin/sh
+echo "setting up $(basename "$PWD") from $(basename "$GYPAETE_REPOSITORY")"
+[ "$(basename "$PWD")" = broken ] && exit 3
+case $(basename "$PWD") in
+slow)
+    echo WAITING-FOR-A-LINE
+    read -r line
+    echo WENT-ON
+    ;;
+careful)
+    trap 'echo CLEANED-UP; exit 0' INT
+    echo WAITING-FOR-A-LINE
+    read -r line
+    ;;
+esac
+cp "$GYPAETE_REPOSITORY/.env" .env
+"#;
+
+/// See [`Sandbox::fake_agent`].
+const FAKE_AGENT: &str = r#"#!/bin/sh
+if [ "$1" != --settings ]; then
+    echo "started without settings: $*"
+    exit 64
+fi
+hook=$(sed -n 's/^ *"command": "\(.*\)",\{0,1\}$/\1/p' "$2" | head -n 1)
+shift 2
+say() {
+    printf '%s' "$1" | sh -c "$hook" || echo "the hook failed: $?"
+}
+say '{"hook_event_name":"SessionStart","source":"startup"}'
+echo "started with: $*"
+while read -r word; do
+    case $word in
+    prompt) say '{"hook_event_name":"UserPromptSubmit","prompt":"Run the tests."}' ;;
+    tool) say '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"cargo test"}}' ;;
+    ask) say '{"hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"cargo test","description":"Run the tests"}}' ;;
+    batch) say '{"hook_event_name":"PostToolBatch","tool_calls":[]}' ;;
+    stop) say '{"hook_event_name":"Stop","last_assistant_message":"All tests pass."}' ;;
+    end)
+        say '{"hook_event_name":"SessionEnd","reason":"prompt_input_exit"}'
+        exit 0
+        ;;
+    esac
+    echo "did $word"
+done
+"#;
 
 /// What one run of `gypaete` printed, and how it ended.
 #[derive(Debug, PartialEq, Eq)]
@@ -197,6 +395,16 @@ impl Outer {
 
     fn wait_for_text(&self, text: &str) -> Snapshot {
         self.wait_for(text, |screen| screen.text().contains(text))
+    }
+
+    /// Waits until the screen shows all of `texts`. The end of a program
+    /// and its last words reach a client by two ways, in either order: what
+    /// a test expects of both is waited for together.
+    fn wait_for_all(&self, texts: &[&str]) -> Snapshot {
+        self.wait_for(&texts.join(" and "), |screen| {
+            let shown = screen.text();
+            texts.iter().all(|text| shown.contains(text))
+        })
     }
 
     fn type_bytes(&self, bytes: &[u8]) {
@@ -295,7 +503,7 @@ fn sessions_are_created_listed_and_closed() {
         sandbox.run(&["list"]),
         Run::ok(
             "\
-ID  STATE     NAME  COMMAND       DIRECTORY
+ID  STATE     NAME  COMMAND       WHERE
 1   running   demo  sh -c cat     /
 2   exited 7  -     sh -c exit 7  /
 ",
@@ -557,4 +765,563 @@ fn attach_ends_when_the_session_is_closed_elsewhere() {
     let outer = sandbox.in_a_terminal(&["attach", "1"]);
     outer.wait_for_text("gypaete: there is no session 1");
     assert_eq!(outer.wait_for_exit(), Some(1));
+}
+
+/// Waits until a session has this status, woken by what the daemon reports.
+fn wait_for_status(
+    client: &Client,
+    events: &Receiver<ClientEvent>,
+    session: &str,
+    status: Status,
+) -> SessionInfo {
+    loop {
+        let sessions = client.list_sessions().expect("list");
+        let info = sessions
+            .into_iter()
+            .find(|info| info.id.as_str() == session)
+            .expect("the session exists");
+        if info.status == status && (status != Status::None || info.exit.is_some()) {
+            return info;
+        }
+        events.recv_timeout(PATIENCE).unwrap_or_else(|_| {
+            panic!("session {session} never became {status:?}; it is {info:?}")
+        });
+    }
+}
+
+#[test]
+fn an_agent_reports_its_status_through_its_hooks() {
+    let sandbox = Sandbox::new();
+    let agent = sandbox.fake_agent();
+    let created = sandbox.run(&["new", "-d", "-C", "/", "--", &agent, "--resume"]);
+    assert_eq!(created, Run::ok("1\n", ""));
+
+    let (client, events) = sandbox.client();
+    client.subscribe().expect("subscribe");
+    let mut watched = Watched::attach(&client, "1");
+    let say = |word: &str| {
+        watched
+            .terminal
+            .send_input(format!("{word}\r").into_bytes())
+    };
+
+    // Its first hook says that it is there, before anything is asked of it.
+    let idle = wait_for_status(&client, &events, "1", Status::Idle);
+    assert_eq!(idle.agent, "claude");
+    assert_eq!(idle.args, ["--resume"]);
+
+    say("prompt");
+    wait_for_status(&client, &events, "1", Status::Working);
+    say("tool");
+    say("ask");
+    let waiting = wait_for_status(&client, &events, "1", Status::Waiting);
+    assert_eq!(waiting.status_detail, "Bash: Run the tests");
+    let listed = sandbox.run(&["list"]);
+    let lines: Vec<&str> = listed.stdout.lines().collect();
+    assert!(
+        lines[0].starts_with("ID  STATE    NAME") && lines[0].ends_with("  STATUS"),
+        "{listed:?}"
+    );
+    assert!(
+        lines[1].starts_with("1   waiting  -") && lines[1].ends_with("  Bash: Run the tests"),
+        "{listed:?}"
+    );
+
+    say("batch");
+    wait_for_status(&client, &events, "1", Status::Working);
+    say("stop");
+    let done = wait_for_status(&client, &events, "1", Status::Done);
+    assert_eq!(done.status_detail, "All tests pass.");
+
+    // An agent that leaves says so, and the session is then one whose
+    // program ended.
+    say("end");
+    let ended = wait_for_status(&client, &events, "1", Status::None);
+    assert_eq!(ended.exit.map(|exit| exit.code), Some(Some(0)));
+    watched.screen_until(|screen| {
+        let text = screen.text();
+        text.contains("started with: --resume") && !text.contains("the hook failed")
+    });
+}
+
+#[test]
+fn an_agent_can_be_named_and_found_on_the_path() {
+    let sandbox = Sandbox::new();
+    sandbox.fake_agent();
+    let path = std::env::join_paths(std::iter::once(sandbox.programs()).chain(
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
+    ))
+    .expect("a path");
+    let created = sandbox
+        .command(&["new", "-d", "-C", "/", "--agent", "claude"])
+        .env("PATH", path)
+        .stdin(Stdio::null())
+        .output()
+        .expect("gypaete runs");
+    assert_eq!(Run::from(created), Run::ok("1\n", ""));
+
+    let (client, events) = sandbox.client();
+    client.subscribe().expect("subscribe");
+    let idle = wait_for_status(&client, &events, "1", Status::Idle);
+    assert_eq!(idle.agent, "claude");
+    assert_eq!(idle.program, "claude");
+
+    assert_eq!(
+        sandbox.run(&["new", "-d", "--agent", "clod", "--", "cat"]),
+        Run::failed("gypaete: \"clod\" is not an agent this daemon knows: it knows claude\n")
+    );
+}
+
+#[test]
+fn a_hook_never_answers_its_agent() {
+    let sandbox = Sandbox::new();
+    assert_eq!(sandbox.run(&["new", "-d", "--", "cat"]), Run::ok("1\n", ""));
+    let (client, events) = sandbox.client();
+    client.subscribe().expect("subscribe");
+    let stop = r#"{"hook_event_name":"Stop","last_assistant_message":"Done."}"#;
+
+    // Whatever it is run with, and whether or not there is someone to report
+    // to, a hook prints nothing and succeeds: its agent would take anything
+    // else for an answer.
+    for (args, session, said) in [
+        (&["hook"][..], Some("1"), stop),
+        (&["hook", "clod"], Some("1"), stop),
+        (&["hook", "claude", "more"], Some("1"), stop),
+        (&["hook", "claude"], None, stop),
+        (&["hook", "claude"], Some("99"), stop),
+        (&["hook", "claude"], Some("1"), "not json"),
+        (&["hook", "claude"], Some("1"), ""),
+    ] {
+        let run = sandbox.hook(args, session, said);
+        assert_eq!((run.code, run.stdout.as_str()), (Some(0), ""), "{args:?}");
+    }
+    assert_eq!(
+        client.list_sessions().expect("list")[0].status,
+        Status::None
+    );
+
+    // Any program in a session can report for it this way.
+    assert_eq!(
+        sandbox.hook(&["hook", "claude"], Some("1"), stop),
+        Run::ok("", "")
+    );
+    let done = wait_for_status(&client, &events, "1", Status::Done);
+    assert_eq!(done.status_detail, "Done.");
+
+    // Without a daemon, it gives up at once and starts none.
+    sandbox.kill_daemon();
+    assert_eq!(
+        sandbox.hook(&["hook", "claude"], Some("1"), stop),
+        Run::ok("", "")
+    );
+    assert!(
+        Client::connect(&sandbox.0.daemon_socket(), "test client", |_| {}).is_err(),
+        "a hook started a daemon"
+    );
+}
+
+/// A repository with a setup script and a file git does not track, known
+/// to the daemon of the sandbox as `app`.
+fn known_repository(sandbox: &Sandbox) -> PathBuf {
+    let app = sandbox.repository("app");
+    write_program(&app.join(".gypaete/setup"), SETUP);
+    std::fs::write(app.join(".env"), "SECRET=1\n").expect("write a file");
+    assert_eq!(
+        sandbox.run_in(&app, &["repo", "add"]),
+        Run::ok(&format!("app  {}\n", app.display()), "")
+    );
+    app
+}
+
+#[test]
+fn a_task_gets_a_branch_a_worktree_and_what_its_repository_sets_up() {
+    let sandbox = Sandbox::new();
+    assert_eq!(
+        sandbox.run(&["repo", "list"]),
+        Run::ok("", "No repository.\n")
+    );
+    assert_eq!(
+        sandbox.run(&["worktree", "list"]),
+        Run::ok("", "No repository.\n")
+    );
+    let app = known_repository(&sandbox);
+    assert_eq!(
+        sandbox.run(&["repo", "list"]),
+        Run::ok(&format!("NAME  DIRECTORY\napp   {}\n", app.display()), "")
+    );
+
+    // Typed in the repository: the branch is created with its worktree, the
+    // script of the repository sets the worktree up in the terminal of the
+    // session, and only then does the program start, in the worktree.
+    let outer = sandbox.in_a_terminal_at(
+        Some(&app),
+        &[
+            "new",
+            "-w",
+            "feat/scroll",
+            "--",
+            "sh",
+            "-c",
+            r#"echo "now in $(basename "$PWD") with $(cat .env)"; exec cat"#,
+        ],
+    );
+    let screen = outer.wait_for_text("now in feat-scroll with SECRET=1");
+    let shown = screen.text();
+    assert!(
+        shown.contains("[gypaete: setting up this worktree with"),
+        "{shown}"
+    );
+    assert!(shown.contains("setting up feat-scroll from app"), "{shown}");
+    let worktree = sandbox.worktree("app", "feat-scroll");
+    assert_eq!(git(&worktree, &["branch", "--show-current"]), "feat/scroll");
+
+    // The session is listed by its worktree, and described by the program
+    // that was asked for, not by what set the worktree up.
+    let listed = sandbox.run(&["list"]).stdout;
+    let row: Vec<&str> = listed
+        .lines()
+        .nth(1)
+        .expect("a session")
+        .split_whitespace()
+        .collect();
+    assert_eq!(row[..5], ["1", "running", "-", "sh", "-c"], "{listed}");
+    assert_eq!(row.last(), Some(&"app/feat-scroll"), "{listed}");
+
+    let listed = sandbox.run(&["worktree", "list"]).stdout;
+    let rows: Vec<Vec<&str>> = listed
+        .lines()
+        .map(|line| line.split_whitespace().collect())
+        .collect();
+    let (app_path, worktree_path) = (app.to_string_lossy(), worktree.to_string_lossy());
+    assert_eq!(
+        rows,
+        [
+            vec!["REPOSITORY", "WORKTREE", "BRANCH", "SESSIONS", "DIRECTORY"],
+            vec!["app", "-", "main", "-", &app_path],
+            vec!["app", "feat-scroll", "feat/scroll", "1", &worktree_path],
+        ],
+        "{listed}"
+    );
+    assert_eq!(sandbox.run(&["worktree", "ls", "app"]).stdout, listed);
+
+    // A worktree is not removed under a program that runs in it. Without a
+    // repository, the one the command is typed in is meant.
+    assert_eq!(
+        sandbox.run_in(&app, &["worktree", "remove", "feat-scroll"]),
+        Run::failed("gypaete: session 1 still runs in feat-scroll: close it first\n")
+    );
+    assert_eq!(sandbox.run(&["close", "1"]), Run::ok("", ""));
+    assert_eq!(outer.wait_for_exit(), Some(0));
+    // Nor when it holds what git does not have, here the file the script
+    // left: git refuses, and only `--force` gets past that.
+    let refused = sandbox.run(&["worktree", "remove", "-r", "app", "feat-scroll"]);
+    assert_eq!(refused.code, Some(1));
+    assert!(
+        refused.stderr.starts_with("gypaete: git refused: "),
+        "{refused:?}"
+    );
+    assert!(worktree.join(".env").exists());
+    assert_eq!(
+        sandbox.run(&["worktree", "rm", "--force", "-r", "app", "feat-scroll"]),
+        Run::ok("", "")
+    );
+    assert!(!worktree.exists());
+    // The branch outlives its worktree.
+    assert_eq!(
+        git(&app, &["branch", "--list", "feat/scroll"]),
+        "feat/scroll"
+    );
+    assert_eq!(
+        sandbox.run(&["worktree", "remove", "-r", "app", "feat-scroll", "other"]),
+        Run::failed(
+            "gypaete: app has no worktree called feat-scroll\n\
+             gypaete: app has no worktree called other\n"
+        )
+    );
+
+    assert_eq!(sandbox.run(&["repo", "remove", "app"]), Run::ok("", ""));
+    assert_eq!(
+        sandbox.run(&["repo", "list"]),
+        Run::ok("", "No repository.\n")
+    );
+    assert_eq!(
+        sandbox.run(&["repo", "remove", "app"]),
+        Run::failed("gypaete: no repository is called app\n")
+    );
+    assert!(app.join("README").exists());
+}
+
+#[test]
+fn a_setup_that_fails_keeps_the_program_from_starting() {
+    let sandbox = Sandbox::new();
+    let app = known_repository(&sandbox);
+
+    let outer = sandbox.in_a_terminal(&[
+        "new",
+        "--repository",
+        "app",
+        "--worktree",
+        "broken",
+        "--",
+        "sh",
+        "-c",
+        "echo THE-PROGRAM-RAN; exec cat",
+    ]);
+    let screen = outer.wait_for_all(&[
+        "setting up broken from app",
+        "the setup script failed (exit status: 3)",
+        "[the program exited with status 3; press a key to leave]",
+    ]);
+    let shown = screen.text();
+    assert!(!shown.contains("THE-PROGRAM-RAN"), "{shown}");
+    outer.type_bytes(b"q");
+    assert_eq!(outer.wait_for_exit(), Some(0));
+
+    // The worktree is there, as the script left it, and can be removed.
+    let worktree = sandbox.worktree("app", "broken");
+    assert!(worktree.join("README").exists());
+    assert!(!worktree.join(".env").exists());
+    assert_eq!(
+        sandbox.run_in(&app, &["worktree", "remove", "broken"]),
+        Run::ok("", "")
+    );
+    assert!(!worktree.exists());
+}
+
+#[test]
+fn a_setup_that_is_interrupted_is_the_one_that_decides() {
+    let sandbox = Sandbox::new();
+    known_repository(&sandbox);
+    let task = |worktree: &'static str| {
+        sandbox.in_a_terminal(&[
+            "new",
+            "--repository",
+            "app",
+            "--worktree",
+            worktree,
+            "--",
+            "sh",
+            "-c",
+            "echo THE-PROGRAM-RAN; exec cat",
+        ])
+    };
+
+    // Ctrl+C: the terminal of the session turns it into a signal for the
+    // script and for what waits for it. The script ends on it, and that is
+    // said, with the code a shell gives to such an end.
+    let outer = task("slow");
+    outer.wait_for_text("WAITING-FOR-A-LINE");
+    outer.type_bytes(b"\x03");
+    let screen = outer.wait_for_all(&[
+        "the setup script failed (signal: 2 (SIGINT))",
+        "[the program exited with status 130; press a key to leave]",
+    ]);
+    let shown = screen.text();
+    assert!(!shown.contains("WENT-ON"), "{shown}");
+    assert!(!shown.contains("THE-PROGRAM-RAN"), "{shown}");
+    outer.type_bytes(b"q");
+    assert_eq!(outer.wait_for_exit(), Some(0));
+
+    // A script that takes the signal to finish its work, and says that all
+    // went well, is followed by the program.
+    let outer = task("careful");
+    outer.wait_for_text("WAITING-FOR-A-LINE");
+    outer.type_bytes(b"\x03");
+    let screen = outer.wait_for_all(&["CLEANED-UP", "THE-PROGRAM-RAN"]);
+    let shown = screen.text();
+    assert!(!shown.contains("the setup script failed"), "{shown}");
+    // And the program is back to ending on that key.
+    outer.type_bytes(b"\x03");
+    outer.wait_for_text("; press a key to leave]");
+    outer.type_bytes(b"q");
+    assert_eq!(outer.wait_for_exit(), Some(0));
+}
+
+#[test]
+fn what_cannot_be_done_with_a_repository_is_said() {
+    let sandbox = Sandbox::new();
+    let app = sandbox.repository("app");
+    let outside = sandbox.programs().join("outside");
+    std::fs::create_dir_all(&outside).expect("create a directory");
+
+    let run = sandbox.run_in(&outside, &["repo", "add"]);
+    assert_eq!(run.code, Some(1));
+    assert!(
+        run.stderr.starts_with(&format!(
+            "gypaete: {} is not in a git repository: git says: ",
+            outside.canonicalize().expect("a real path").display()
+        )),
+        "{run:?}"
+    );
+    // A worktree is only created in a repository that was added.
+    assert_eq!(
+        sandbox.run_in(&app, &["new", "-d", "-w", "fix", "--", "cat"]),
+        Run::failed(&format!(
+            "gypaete: the repository at {} is not one Gypaete knows: it has to be added first\n",
+            app.display()
+        ))
+    );
+    assert_eq!(
+        sandbox.run_in(&app, &["worktree", "remove", "fix"]).code,
+        Some(1)
+    );
+
+    // Under a name that is given, and from another directory.
+    assert_eq!(
+        sandbox.run(&["repo", "add", "--name", "site", &app.to_string_lossy()]),
+        Run::ok(&format!("site  {}\n", app.display()), "")
+    );
+    assert_eq!(
+        sandbox.run(&["new", "-d", "-r", "site", "-w", "a b", "--", "cat"]),
+        Run::failed("gypaete: \"a b\" cannot be the name of a branch\n")
+    );
+    assert_eq!(
+        sandbox
+            .run(&[
+                "new", "-d", "-r", "site", "-w", "fix", "-b", "nowhere", "--", "cat"
+            ])
+            .code,
+        Some(1)
+    );
+    assert_eq!(sandbox.run(&["list"]), Run::ok("", "No session.\n"));
+    assert_eq!(git(&app, &["branch", "--list"]), "* main");
+
+    // Where a new branch starts can be said.
+    let first = git(&app, &["rev-parse", "HEAD"]);
+    git(
+        &app,
+        &["commit", "--quiet", "--allow-empty", "--message", "second"],
+    );
+    let created = sandbox.run(&[
+        "new", "-d", "-r", "site", "-w", "earlier", "--base", &first, "--", "cat",
+    ]);
+    // Which number it got is not the point: the sessions that could not be
+    // started each took one.
+    assert_eq!(
+        (created.code, created.stderr.as_str()),
+        (Some(0), ""),
+        "{created:?}"
+    );
+    assert_eq!(
+        git(&sandbox.worktree("site", "earlier"), &["rev-parse", "HEAD"]),
+        first
+    );
+}
+
+#[test]
+fn what_sets_a_worktree_up_then_becomes_the_program() {
+    let sandbox = Sandbox::new();
+    let script = write_program(
+        &sandbox.programs().join("setup"),
+        "#!/bin/sh\necho set up\nexit \"${SETUP_CODE:-0}\"\n",
+    );
+    let script = script.to_str().expect("a path that is text");
+    let run = |args: &[&str], code: &str, typed: &str| {
+        let mut child = sandbox
+            .command(args)
+            .env("SETUP_CODE", code)
+            .env("SHELL", "sh")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("gypaete runs");
+        child
+            .stdin
+            .take()
+            .expect("a pipe")
+            .write_all(typed.as_bytes())
+            .expect("write to the program");
+        Run::from(child.wait_with_output().expect("the program ends"))
+    };
+
+    // The script, then the program, which ends the way it ends.
+    let ran = run(
+        &[
+            "after-setup",
+            script,
+            "--",
+            "sh",
+            "-c",
+            "echo then $0 $1; exit 9",
+            "a",
+            "b",
+        ],
+        "0",
+        "",
+    );
+    assert_eq!(ran.stdout, "set up\nthen a b\n");
+    assert_eq!(ran.code, Some(9));
+    assert_eq!(
+        ran.stderr,
+        format!("[gypaete: setting up this worktree with {script}]\n")
+    );
+
+    // A script that fails: its exit code, and no program.
+    let ran = run(
+        &["after-setup", script, "--", "sh", "-c", "echo then"],
+        "3",
+        "",
+    );
+    assert_eq!(ran.stdout, "set up\n");
+    assert_eq!(ran.code, Some(3));
+    assert!(
+        ran.stderr
+            .contains("the setup script failed (exit status: 3): nothing else was started"),
+        "{ran:?}"
+    );
+
+    // Without a program, the shell of the user.
+    let ran = run(&["after-setup", script, "--"], "0", "echo from the shell\n");
+    assert!(ran.stdout.ends_with("from the shell\n"), "{ran:?}");
+    assert_eq!(ran.code, Some(0));
+
+    // What cannot be run is said, with the codes a shell would give.
+    let missing = sandbox.programs().join("no-such-script");
+    let ran = run(
+        &[
+            "after-setup",
+            &missing.to_string_lossy(),
+            "--",
+            "echo",
+            "then",
+        ],
+        "0",
+        "",
+    );
+    assert_eq!((ran.stdout.as_str(), ran.code), ("", Some(126)));
+    assert!(
+        ran.stderr.contains("the setup script could not be run"),
+        "{ran:?}"
+    );
+    let plain = sandbox.programs().join("not-a-program");
+    std::fs::write(&plain, "#!/bin/sh\n").expect("write a file");
+    let ran = run(
+        &[
+            "after-setup",
+            &plain.to_string_lossy(),
+            "--",
+            "echo",
+            "then",
+        ],
+        "0",
+        "",
+    );
+    assert_eq!((ran.stdout.as_str(), ran.code), ("", Some(126)));
+    assert!(ran.stderr.contains("(is it executable?)"), "{ran:?}");
+    let ran = run(
+        &["after-setup", script, "--", "gypaete-no-such-program"],
+        "0",
+        "",
+    );
+    assert_eq!((ran.stdout.as_str(), ran.code), ("set up\n", Some(127)));
+    assert!(
+        ran.stderr
+            .contains("gypaete: cannot start gypaete-no-such-program: "),
+        "{ran:?}"
+    );
+    for args in [&["after-setup"][..], &["after-setup", script, "sh"]] {
+        let ran = run(args, "0", "");
+        assert_eq!((ran.stdout.as_str(), ran.code), ("", Some(2)), "{args:?}");
+    }
 }

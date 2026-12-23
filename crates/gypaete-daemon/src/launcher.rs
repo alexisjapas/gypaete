@@ -10,12 +10,14 @@ use std::sync::mpsc;
 use std::thread;
 
 use gypaete_host::HostConfig;
-use gypaete_proto::local::READY_LINE;
+use gypaete_proto::local::{READY_LINE, REPOSITORY_VARIABLE, WORKTREE_VARIABLE};
 
 /// A session to start.
 #[derive(Clone, Debug)]
 pub struct Launch {
-    /// `config.command.cwd` is where the program starts.
+    /// `config.command.cwd` is where the program starts, and
+    /// `config.command.env` holds the variables of the session, which are
+    /// added to `env` and win over it.
     pub config: HostConfig,
     /// The complete environment of the program; `None` for the daemon's own.
     pub env: Option<Vec<(OsString, OsString)>>,
@@ -59,6 +61,23 @@ impl HostLauncher for ProcessLauncher {
         if let Some(env) = launch.env {
             command.env_clear().envs(env);
         }
+        // A daemon that was started from a session was told where that
+        // session is. The sessions it starts are not there: where each one
+        // is comes with its own variables, just below, or not at all.
+        command
+            .env_remove(REPOSITORY_VARIABLE)
+            .env_remove(WORKTREE_VARIABLE);
+        // The environment is not an argument of the host: the variables of
+        // the session are given to the host process, and the program
+        // inherits them.
+        command.envs(
+            launch
+                .config
+                .command
+                .env
+                .iter()
+                .map(|(name, value)| (name, value)),
+        );
 
         let mut child = command.spawn().map_err(|error| {
             format!(
@@ -101,7 +120,15 @@ impl HostLauncher for ThreadLauncher {
         let mut config = launch.config;
         // A thread shares the environment of the process: the variables of
         // the session are added to it rather than replacing it.
-        config.command.env.extend(launch.env.unwrap_or_default());
+        let mut env = launch.env.unwrap_or_default();
+        // For the same reason a variable cannot be taken away. Those that
+        // say where a session is are set to nothing for one that is not
+        // told: the process may itself run in a session.
+        for name in [REPOSITORY_VARIABLE, WORKTREE_VARIABLE] {
+            env.push((name.into(), OsString::new()));
+        }
+        env.append(&mut config.command.env);
+        config.command.env = env;
 
         let (ready, is_ready) = mpsc::channel();
         let (failed, failure) = mpsc::channel();

@@ -43,6 +43,92 @@ pub struct Exit {
     pub code: Option<u32>,
 }
 
+/// What the agent in a session is doing, as the agent itself reported it.
+/// Nothing is guessed from the screen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Status {
+    /// Nothing was reported: a plain program, or an agent that says nothing.
+    #[default]
+    None,
+    /// It is there, and nothing was asked of it yet.
+    Idle,
+    Working,
+    /// It cannot go on without its user: a permission to give, a question to
+    /// answer.
+    Waiting,
+    /// It finished what it was asked, and waits for the next request.
+    Done,
+}
+
+impl Status {
+    /// The word for the status in a list; empty for [`Status::None`].
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Status::None => "",
+            Status::Idle => "idle",
+            Status::Working => "working",
+            Status::Waiting => "waiting",
+            Status::Done => "done",
+        }
+    }
+}
+
+/// What an [`AgentEvent`] says happened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AgentEventKind {
+    /// The agent is there and nothing was asked of it yet. Every wait is
+    /// over.
+    Started,
+    /// It was given a request and works on it. Every wait is over.
+    TurnStarted,
+    /// It is at work, whatever started it. Waits are left as they are.
+    Active,
+    /// `key` cannot go on without the user.
+    Blocked,
+    /// What `key` waited for was given or refused.
+    Unblocked,
+    /// It finished its turn and waits for the next request. The waits of
+    /// `key` are over.
+    TurnEnded,
+    /// The agent is gone: there is no status any more.
+    Ended,
+    /// A kind this version does not know.
+    Unknown,
+}
+
+/// Something an agent reports about itself, through the hooks it runs. The
+/// status of its session follows from the events received so far.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentEvent {
+    pub kind: AgentEventKind,
+    /// A few words to show with the status this leads to; may be empty.
+    pub detail: String,
+    /// For a wait and for what ends it: who waits. Empty for the agent
+    /// itself, something else for each of its sub-agents.
+    pub key: String,
+}
+
+impl AgentEvent {
+    /// An event of the agent itself, with nothing to show.
+    pub fn new(kind: AgentEventKind) -> Self {
+        Self {
+            kind,
+            detail: String::new(),
+            key: String::new(),
+        }
+    }
+
+    pub fn detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = detail.into();
+        self
+    }
+
+    pub fn key(mut self, key: impl Into<String>) -> Self {
+        self.key = key.into();
+        self
+    }
+}
+
 /// A session: one program running in a pseudo-terminal.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionInfo {
@@ -62,6 +148,66 @@ pub struct SessionInfo {
     pub exit: Option<Exit>,
     /// Process identifier of the program; 0 if unknown.
     pub pid: u32,
+    /// The agent the program is, such as `claude`; empty for a plain
+    /// program.
+    pub agent: String,
+    pub status: Status,
+    /// A few words that came with the status, such as the permission the
+    /// agent waits for; may be empty.
+    pub status_detail: String,
+    /// When the status or its detail last changed, in milliseconds since the
+    /// Unix epoch; 0 when nothing was ever reported.
+    pub status_unix_ms: u64,
+    /// The repository the session was started in, by its name; empty
+    /// outside the repositories the daemon knows.
+    pub repository: String,
+    /// The worktree of that repository it was started in, by its name;
+    /// empty in the main working tree.
+    pub worktree: String,
+}
+
+/// A git repository the daemon was told about: it can create worktrees of
+/// it, and tells which sessions work in it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RepositoryInfo {
+    /// What it is called on this daemon, where no two have the same name.
+    pub name: String,
+    /// Where its main working tree is.
+    pub path: String,
+}
+
+/// One working tree of a repository, as git describes it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WorktreeInfo {
+    /// The name of its repository.
+    pub repository: String,
+    /// What it is called: the name of its directory. Empty for the main
+    /// working tree.
+    pub name: String,
+    pub path: String,
+    /// The branch it has checked out; empty when it is on none.
+    pub branch: String,
+    /// The commit it has checked out; empty when unknown.
+    pub head: String,
+    /// Protected against removal, with `git worktree lock`.
+    pub locked: bool,
+    /// Git does not find it any more: its directory is gone. For the main
+    /// working tree, the repository itself can no longer be read.
+    pub missing: bool,
+}
+
+/// The worktree a new session starts in: the one a branch has, created if
+/// the branch has none.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct InWorktree {
+    /// The repository: its name, or an absolute path anywhere inside it.
+    /// Empty: the repository [`CreateSession::cwd`] is in.
+    pub repository: String,
+    /// The branch. It is created if it does not exist.
+    pub branch: String,
+    /// Where a branch that is created starts: any commit git can name.
+    /// Empty: what the main working tree of the repository has checked out.
+    pub base: String,
 }
 
 impl SessionInfo {
@@ -89,6 +235,14 @@ pub struct CreateSession {
     /// Size of one cell in pixels, `(0, 0)` when unknown.
     pub cell_pixels: (u16, u16),
     pub name: String,
+    /// Which agent the program is, such as `claude`: the daemon then starts
+    /// it the way that makes it report its status. Empty: told from the name
+    /// of the program. `none`: a plain program, whatever its name.
+    pub agent: String,
+    /// Start the program in a worktree instead of `cwd`. A worktree that is
+    /// created is set up first: the setup script of its repository, if it
+    /// has one, runs in the terminal of the session before the program.
+    pub worktree: Option<InWorktree>,
 }
 
 /// Bytes for the program.
@@ -167,6 +321,34 @@ pub enum ClientRequest {
     /// Hangs up on the program if it still runs, and forgets the session.
     /// Answered with [`ServerReply::Ok`].
     CloseSession(SessionId),
+    /// What the agent of a session reports about itself. Answered with
+    /// [`ServerReply::Ok`].
+    AgentEvent {
+        session: SessionId,
+        event: AgentEvent,
+    },
+    /// Makes the repository `path` is in known, under `name` or, when it
+    /// is empty, under the name of its directory. `path` is absolute.
+    /// Answered with [`ServerReply::Repository`].
+    AddRepository { path: String, name: String },
+    /// Forgets a repository, and deletes nothing. Answered with
+    /// [`ServerReply::Ok`].
+    RemoveRepository { name: String },
+    /// Answered with [`ServerReply::Repositories`].
+    ListRepositories,
+    /// The worktrees of one repository, named or given by an absolute path
+    /// inside it, or of all of them when `repository` is empty. Answered
+    /// with [`ServerReply::Worktrees`].
+    ListWorktrees { repository: String },
+    /// Deletes a worktree; its branch stays. Refused for the main working
+    /// tree, while a program runs in a session started there and, unless
+    /// `force` is set, when it holds work that is not committed. Answered
+    /// with [`ServerReply::Ok`].
+    RemoveWorktree {
+        repository: String,
+        name: String,
+        force: bool,
+    },
     /// A request this version does not know.
     Unknown,
 }
@@ -186,13 +368,18 @@ pub enum ServerReply {
     Sessions(Vec<SessionInfo>),
     Session(SessionInfo),
     Frame(Frame),
+    Repository(RepositoryInfo),
+    Repositories(Vec<RepositoryInfo>),
+    /// Those of one repository follow each other, its main working tree
+    /// first.
+    Worktrees(Vec<WorktreeInfo>),
 }
 
 /// Something the daemon tells a client without being asked.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ServerEvent {
     SessionAdded(SessionInfo),
-    /// Title, size or exit.
+    /// Title, size, exit or status.
     SessionChanged(SessionInfo),
     SessionRemoved(SessionId),
     Bell(SessionId),
@@ -238,6 +425,8 @@ pub enum HostRequest {
     },
     /// Hangs up on the program if it still runs, then exits.
     Close,
+    /// What the agent of the session reports about itself.
+    AgentEvent(AgentEvent),
     /// A request this version does not know.
     Unknown,
 }
@@ -245,8 +434,8 @@ pub enum HostRequest {
 /// Host to daemon.
 #[derive(Clone, Debug, PartialEq)]
 pub enum HostMessage {
-    /// Sent first, then again whenever the title, the size or the exit status
-    /// changes.
+    /// Sent first, then again whenever the title, the size, the exit status
+    /// or the status of the agent changes.
     Info(SessionInfo),
     Frame {
         subscription: u64,
@@ -286,6 +475,12 @@ impl WireMessage for ClientMessage {
                     cell_width: u32::from(create.cell_pixels.0),
                     cell_height: u32::from(create.cell_pixels.1),
                     name: create.name.clone(),
+                    agent: create.agent.clone(),
+                    worktree: create.worktree.as_ref().map(|worktree| wire::InWorktree {
+                        repository: worktree.repository.clone(),
+                        branch: worktree.branch.clone(),
+                        base: worktree.base.clone(),
+                    }),
                 }),
             ),
             ClientRequest::Attach(session) => (Some(session), Body::Attach(wire::Attach {})),
@@ -305,6 +500,41 @@ impl WireMessage for ClientMessage {
             ClientRequest::CloseSession(session) => {
                 (Some(session), Body::CloseSession(wire::CloseSession {}))
             }
+            ClientRequest::AgentEvent { session, event } => {
+                (Some(session), Body::AgentEvent(agent_event_to_wire(event)))
+            }
+            ClientRequest::AddRepository { path, name } => (
+                None,
+                Body::AddRepository(wire::AddRepository {
+                    path: path.clone(),
+                    name: name.clone(),
+                }),
+            ),
+            ClientRequest::RemoveRepository { name } => (
+                None,
+                Body::RemoveRepository(wire::RemoveRepository { name: name.clone() }),
+            ),
+            ClientRequest::ListRepositories => {
+                (None, Body::ListRepositories(wire::ListRepositories {}))
+            }
+            ClientRequest::ListWorktrees { repository } => (
+                None,
+                Body::ListWorktrees(wire::ListWorktrees {
+                    repository: repository.clone(),
+                }),
+            ),
+            ClientRequest::RemoveWorktree {
+                repository,
+                name,
+                force,
+            } => (
+                None,
+                Body::RemoveWorktree(wire::RemoveWorktree {
+                    repository: repository.clone(),
+                    name: name.clone(),
+                    force: *force,
+                }),
+            ),
             ClientRequest::Unknown => {
                 return wire::ClientMessage {
                     id: self.id,
@@ -347,6 +577,12 @@ impl WireMessage for ClientMessage {
                 },
                 cell_pixels: cell_pixels_from_wire(create.cell_width, create.cell_height),
                 name: create.name,
+                agent: create.agent,
+                worktree: create.worktree.map(|worktree| InWorktree {
+                    repository: worktree.repository,
+                    branch: worktree.branch,
+                    base: worktree.base,
+                }),
             }),
             Some(Body::Attach(_)) => ClientRequest::Attach(session()?),
             Some(Body::Detach(_)) => ClientRequest::Detach(session()?),
@@ -364,6 +600,26 @@ impl WireMessage for ClientMessage {
                 lines: scroll.lines,
             },
             Some(Body::CloseSession(_)) => ClientRequest::CloseSession(session()?),
+            Some(Body::AgentEvent(event)) => ClientRequest::AgentEvent {
+                session: session()?,
+                event: agent_event_from_wire(event),
+            },
+            Some(Body::AddRepository(add)) => ClientRequest::AddRepository {
+                path: add.path,
+                name: add.name,
+            },
+            Some(Body::RemoveRepository(remove)) => {
+                ClientRequest::RemoveRepository { name: remove.name }
+            }
+            Some(Body::ListRepositories(_)) => ClientRequest::ListRepositories,
+            Some(Body::ListWorktrees(list)) => ClientRequest::ListWorktrees {
+                repository: list.repository,
+            },
+            Some(Body::RemoveWorktree(remove)) => ClientRequest::RemoveWorktree {
+                repository: remove.repository,
+                name: remove.name,
+                force: remove.force,
+            },
             None => ClientRequest::Unknown,
         };
         Ok(ClientMessage {
@@ -399,6 +655,28 @@ impl WireMessage for ServerMessage {
                     }),
                     ServerReply::Session(session) => Body::Session(session_to_wire(session)),
                     ServerReply::Frame(frame) => Body::Frame(frame.0.clone()),
+                    ServerReply::Repository(repository) => {
+                        Body::Repository(repository_to_wire(repository))
+                    }
+                    ServerReply::Repositories(repositories) => {
+                        Body::Repositories(wire::RepositoryList {
+                            repositories: repositories.iter().map(repository_to_wire).collect(),
+                        })
+                    }
+                    ServerReply::Worktrees(worktrees) => Body::Worktrees(wire::WorktreeList {
+                        worktrees: worktrees
+                            .iter()
+                            .map(|worktree| wire::Worktree {
+                                repository: worktree.repository.clone(),
+                                name: worktree.name.clone(),
+                                path: worktree.path.clone(),
+                                branch: worktree.branch.clone(),
+                                head: worktree.head.clone(),
+                                locked: worktree.locked,
+                                missing: worktree.missing,
+                            })
+                            .collect(),
+                    }),
                 },
             ),
             ServerMessage::Event(event) => (
@@ -466,6 +744,29 @@ impl WireMessage for ServerMessage {
                 reply(ServerReply::Session(session_from_wire(session)?))
             }
             Some(Body::Frame(frame)) => reply(ServerReply::Frame(Frame(frame))),
+            Some(Body::Repository(repository)) => {
+                reply(ServerReply::Repository(repository_from_wire(repository)))
+            }
+            Some(Body::Repositories(list)) => reply(ServerReply::Repositories(
+                list.repositories
+                    .into_iter()
+                    .map(repository_from_wire)
+                    .collect(),
+            )),
+            Some(Body::Worktrees(list)) => reply(ServerReply::Worktrees(
+                list.worktrees
+                    .into_iter()
+                    .map(|worktree| WorktreeInfo {
+                        repository: worktree.repository,
+                        name: worktree.name,
+                        path: worktree.path,
+                        branch: worktree.branch,
+                        head: worktree.head,
+                        locked: worktree.locked,
+                        missing: worktree.missing,
+                    })
+                    .collect(),
+            )),
             Some(Body::SessionEvent(event)) => match event.event {
                 Some(session_event::Event::Added(session)) => {
                     ServerMessage::Event(ServerEvent::SessionAdded(session_from_wire(session)?))
@@ -511,6 +812,7 @@ impl WireMessage for HostRequest {
             HostRequest::Resize(resize) => (0, Body::Resize(resize_to_wire(*resize))),
             HostRequest::Scroll { lines } => (0, Body::Scroll(wire::Scroll { lines: *lines })),
             HostRequest::Close => (0, Body::Close(wire::Close {})),
+            HostRequest::AgentEvent(event) => (0, Body::AgentEvent(agent_event_to_wire(event))),
             HostRequest::Unknown => return wire::ToHost::default(),
         };
         wire::ToHost {
@@ -531,6 +833,7 @@ impl WireMessage for HostRequest {
                 lines: scroll.lines,
             },
             Some(Body::Close(_)) => HostRequest::Close,
+            Some(Body::AgentEvent(event)) => HostRequest::AgentEvent(agent_event_from_wire(event)),
             None => HostRequest::Unknown,
         })
     }
@@ -585,6 +888,32 @@ fn session_to_wire(session: &SessionInfo) -> wire::Session {
         exited: session.exit.is_some(),
         exit_code: session.exit.and_then(|exit| exit.code),
         pid: session.pid,
+        status: match session.status {
+            Status::None => wire::Status::Unspecified,
+            Status::Idle => wire::Status::Idle,
+            Status::Working => wire::Status::Working,
+            Status::Waiting => wire::Status::Waiting,
+            Status::Done => wire::Status::Done,
+        } as i32,
+        status_detail: session.status_detail.clone(),
+        status_unix_ms: session.status_unix_ms,
+        agent: session.agent.clone(),
+        repository: session.repository.clone(),
+        worktree: session.worktree.clone(),
+    }
+}
+
+fn repository_to_wire(repository: &RepositoryInfo) -> wire::Repository {
+    wire::Repository {
+        name: repository.name.clone(),
+        path: repository.path.clone(),
+    }
+}
+
+fn repository_from_wire(repository: wire::Repository) -> RepositoryInfo {
+    RepositoryInfo {
+        name: repository.name,
+        path: repository.path,
     }
 }
 
@@ -602,7 +931,56 @@ fn session_from_wire(session: wire::Session) -> Result<SessionInfo, ProtocolErro
             code: session.exit_code,
         }),
         pid: session.pid,
+        agent: session.agent,
+        // A status this version does not know says nothing it can show.
+        status: match wire::Status::try_from(session.status) {
+            Ok(wire::Status::Idle) => Status::Idle,
+            Ok(wire::Status::Working) => Status::Working,
+            Ok(wire::Status::Waiting) => Status::Waiting,
+            Ok(wire::Status::Done) => Status::Done,
+            Ok(wire::Status::Unspecified) | Err(_) => Status::None,
+        },
+        status_detail: session.status_detail,
+        status_unix_ms: session.status_unix_ms,
+        repository: session.repository,
+        worktree: session.worktree,
     })
+}
+
+fn agent_event_to_wire(event: &AgentEvent) -> wire::AgentEvent {
+    use wire::AgentEventKind as Kind;
+    wire::AgentEvent {
+        kind: match event.kind {
+            AgentEventKind::Started => Kind::Started,
+            AgentEventKind::TurnStarted => Kind::TurnStarted,
+            AgentEventKind::Active => Kind::Active,
+            AgentEventKind::Blocked => Kind::Blocked,
+            AgentEventKind::Unblocked => Kind::Unblocked,
+            AgentEventKind::TurnEnded => Kind::TurnEnded,
+            AgentEventKind::Ended => Kind::Ended,
+            AgentEventKind::Unknown => Kind::Unspecified,
+        } as i32,
+        detail: event.detail.clone(),
+        key: event.key.clone(),
+    }
+}
+
+fn agent_event_from_wire(event: wire::AgentEvent) -> AgentEvent {
+    use wire::AgentEventKind as Kind;
+    AgentEvent {
+        kind: match Kind::try_from(event.kind) {
+            Ok(Kind::Started) => AgentEventKind::Started,
+            Ok(Kind::TurnStarted) => AgentEventKind::TurnStarted,
+            Ok(Kind::Active) => AgentEventKind::Active,
+            Ok(Kind::Blocked) => AgentEventKind::Blocked,
+            Ok(Kind::Unblocked) => AgentEventKind::Unblocked,
+            Ok(Kind::TurnEnded) => AgentEventKind::TurnEnded,
+            Ok(Kind::Ended) => AgentEventKind::Ended,
+            Ok(Kind::Unspecified) | Err(_) => AgentEventKind::Unknown,
+        },
+        detail: event.detail,
+        key: event.key,
+    }
 }
 
 fn session_id_from_wire(id: String) -> Result<SessionId, ProtocolError> {
@@ -687,7 +1065,44 @@ mod tests {
             title: "✳ Review the parser".to_owned(),
             exit: None,
             pid: 4242,
+            agent: String::new(),
+            status: Status::None,
+            status_detail: String::new(),
+            status_unix_ms: 0,
+            repository: String::new(),
+            worktree: String::new(),
         }
+    }
+
+    fn in_a_worktree(id: &str) -> SessionInfo {
+        SessionInfo {
+            repository: "gypaete".to_owned(),
+            worktree: "fix-scroll".to_owned(),
+            ..session(id)
+        }
+    }
+
+    fn repository() -> RepositoryInfo {
+        RepositoryInfo {
+            name: "gypaete".to_owned(),
+            path: "/home/someone/Code/gypaete".to_owned(),
+        }
+    }
+
+    fn with_status(id: &str, status: Status, detail: &str) -> SessionInfo {
+        SessionInfo {
+            agent: "claude".to_owned(),
+            status,
+            status_detail: detail.to_owned(),
+            status_unix_ms: 1_798_000_060_000,
+            ..session(id)
+        }
+    }
+
+    fn blocked() -> AgentEvent {
+        AgentEvent::new(AgentEventKind::Blocked)
+            .detail("Bash: run the tests")
+            .key("a96863dc")
     }
 
     fn exited(id: &str, code: Option<u32>) -> SessionInfo {
@@ -747,6 +1162,21 @@ mod tests {
                 size: GridSize::new(112, 34),
                 cell_pixels: (9, 18),
                 name: "review".to_owned(),
+                agent: "claude".to_owned(),
+                worktree: None,
+            }),
+            ClientRequest::CreateSession(CreateSession {
+                worktree: Some(InWorktree {
+                    repository: "gypaete".to_owned(),
+                    branch: "feat/scroll".to_owned(),
+                    base: "origin/main".to_owned(),
+                }),
+                ..CreateSession::default()
+            }),
+            // A worktree that says nothing more is still one.
+            ClientRequest::CreateSession(CreateSession {
+                worktree: Some(InWorktree::default()),
+                ..CreateSession::default()
             }),
             ClientRequest::Attach(id.clone()),
             ClientRequest::Detach(id.clone()),
@@ -763,7 +1193,43 @@ mod tests {
                 session: id.clone(),
                 lines: -3,
             },
-            ClientRequest::CloseSession(id),
+            ClientRequest::CloseSession(id.clone()),
+            ClientRequest::AgentEvent {
+                session: id.clone(),
+                event: blocked(),
+            },
+            ClientRequest::AgentEvent {
+                session: id,
+                event: AgentEvent::new(AgentEventKind::Unknown),
+            },
+            ClientRequest::AddRepository {
+                path: "/home/someone/Code/gypaete/docs".to_owned(),
+                name: String::new(),
+            },
+            ClientRequest::AddRepository {
+                path: "/srv/checkout".to_owned(),
+                name: "site".to_owned(),
+            },
+            ClientRequest::RemoveRepository {
+                name: "site".to_owned(),
+            },
+            ClientRequest::ListRepositories,
+            ClientRequest::ListWorktrees {
+                repository: String::new(),
+            },
+            ClientRequest::ListWorktrees {
+                repository: "gypaete".to_owned(),
+            },
+            ClientRequest::RemoveWorktree {
+                repository: "/home/someone/Code/gypaete".to_owned(),
+                name: "fix-scroll".to_owned(),
+                force: true,
+            },
+            ClientRequest::RemoveWorktree {
+                repository: "gypaete".to_owned(),
+                name: "fix-scroll".to_owned(),
+                force: false,
+            },
             ClientRequest::Unknown,
         ];
         round_trip(
@@ -789,10 +1255,39 @@ mod tests {
                 session("s1"),
                 exited("s2", Some(1)),
                 exited("s3", None),
+                with_status("s4", Status::Idle, ""),
+                with_status("s5", Status::Working, ""),
+                with_status("s6", Status::Waiting, "Which color do you prefer?"),
+                with_status("s7", Status::Done, "ok"),
+                in_a_worktree("s8"),
             ]),
             ServerReply::Sessions(Vec::new()),
             ServerReply::Session(session("s1")),
             ServerReply::Frame(frame()),
+            ServerReply::Repository(repository()),
+            ServerReply::Repositories(vec![repository()]),
+            ServerReply::Repositories(Vec::new()),
+            ServerReply::Worktrees(vec![
+                WorktreeInfo {
+                    repository: "gypaete".to_owned(),
+                    name: String::new(),
+                    path: "/home/someone/Code/gypaete".to_owned(),
+                    branch: "main".to_owned(),
+                    head: "1090fda".to_owned(),
+                    locked: false,
+                    missing: false,
+                },
+                WorktreeInfo {
+                    repository: "gypaete".to_owned(),
+                    name: "fix-scroll".to_owned(),
+                    path: "/data/worktrees/gypaete/fix-scroll".to_owned(),
+                    branch: String::new(),
+                    head: "16e6af1".to_owned(),
+                    locked: true,
+                    missing: true,
+                },
+            ]),
+            ServerReply::Worktrees(Vec::new()),
         ];
         let mut messages: Vec<ServerMessage> = replies
             .into_iter()
@@ -829,6 +1324,13 @@ mod tests {
             HostRequest::Resize(resize()),
             HostRequest::Scroll { lines: 5 },
             HostRequest::Close,
+            HostRequest::AgentEvent(blocked()),
+            HostRequest::AgentEvent(AgentEvent::new(AgentEventKind::Started)),
+            HostRequest::AgentEvent(AgentEvent::new(AgentEventKind::TurnStarted)),
+            HostRequest::AgentEvent(AgentEvent::new(AgentEventKind::Active)),
+            HostRequest::AgentEvent(AgentEvent::new(AgentEventKind::Unblocked).key("a96863dc")),
+            HostRequest::AgentEvent(AgentEvent::new(AgentEventKind::TurnEnded).detail("ok")),
+            HostRequest::AgentEvent(AgentEvent::new(AgentEventKind::Ended)),
             HostRequest::Unknown,
         ]);
         round_trip(vec![

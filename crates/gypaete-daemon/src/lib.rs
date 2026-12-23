@@ -14,6 +14,7 @@
 mod connection;
 mod launcher;
 mod registry;
+mod repositories;
 
 use std::fs::{File, TryLockError};
 use std::io::{self, Write as _};
@@ -29,8 +30,11 @@ use gypaete_proto::local::RuntimeDir;
 
 use crate::connection::{accept_clients, connect_host};
 use crate::registry::{Event, Registry};
+use crate::repositories::Repositories;
 
 pub use crate::launcher::{HostLauncher, Launch, ProcessLauncher, Report, ThreadLauncher};
+// What a `DaemonConfig` is made of, for those who start a daemon.
+pub use gypaete_git::{Git, GitCli};
 
 /// How this program names itself in a handshake.
 pub const SOFTWARE: &str = concat!("gypaete ", env!("CARGO_PKG_VERSION"));
@@ -39,10 +43,52 @@ pub const SOFTWARE: &str = concat!("gypaete ", env!("CARGO_PKG_VERSION"));
 /// faster than they are handled is slowed down.
 const INBOX_EVENTS: usize = 1024;
 
+/// Overrides where the daemon keeps what must outlast it; used by tests and
+/// by anyone who wants a second, separate daemon.
+pub const DATA_DIR_VARIABLE: &str = "GYPAETE_DATA_DIR";
+
 #[derive(Debug)]
 pub struct DaemonConfig {
     pub runtime_dir: RuntimeDir,
     pub launcher: Arc<dyn HostLauncher>,
+    /// The `gypaete` program: the hooks of agents run it to report what
+    /// their agent does, and a new worktree is set up by it.
+    pub program: PathBuf,
+    pub git: Arc<dyn Git>,
+    /// Where the daemon keeps what must outlast it and the session of its
+    /// user: the list of repositories, and the worktrees it creates. Unlike
+    /// the runtime directory, it survives a reboot.
+    pub data_dir: PathBuf,
+}
+
+/// The data directory for the current user: `$GYPAETE_DATA_DIR` if set,
+/// else `gypaete` under the directory for the data of applications.
+///
+/// It is an absolute path. Git is given the paths of worktrees from the
+/// repository they belong to, and programs are started in them: a path that
+/// depends on where it is read from would name several places.
+pub fn data_dir_from_env() -> PathBuf {
+    let directory = resolve_data_dir(|name| std::env::var_os(name).map(PathBuf::from));
+    // Against the directory the daemon is started in. This reads no file,
+    // and fails only when that directory cannot be told.
+    std::path::absolute(&directory).unwrap_or(directory)
+}
+
+fn resolve_data_dir(variable: impl Fn(&str) -> Option<PathBuf>) -> PathBuf {
+    let set = |name: &str| variable(name).filter(|path| !path.as_os_str().is_empty());
+    if let Some(path) = set(DATA_DIR_VARIABLE) {
+        return path;
+    }
+    // The base directories are absolute paths, and one that is not is to be
+    // taken as not set: that is what their specification says.
+    let base = |name: &str| set(name).filter(|path| path.is_absolute());
+    if let Some(data) = base("XDG_DATA_HOME") {
+        return data.join("gypaete");
+    }
+    match base("HOME") {
+        Some(home) => home.join(".local/share/gypaete"),
+        None => PathBuf::from("gypaete-data"),
+    }
 }
 
 impl std::fmt::Debug for dyn HostLauncher {
@@ -129,7 +175,13 @@ impl Daemon {
         let listener = UnixListener::bind(&socket).map_err(io_error(socket.clone()))?;
 
         let (events, inbox) = mpsc::sync_channel(INBOX_EVENTS);
-        let mut registry = Registry::new(directory.clone(), config.launcher, events.clone());
+        let mut registry = Registry::new(
+            directory.clone(),
+            config.launcher,
+            config.program,
+            Repositories::new(config.git, config.data_dir),
+            events.clone(),
+        );
         // Before the first client is served, so that it sees every session.
         for (id, socket) in host_sockets(&directory) {
             match connect_host(&socket, registry.next_link()) {
@@ -155,6 +207,7 @@ impl Daemon {
                 ),
             }
         }
+        remove_stale_agent_dirs(&directory);
 
         let registry = spawn_thread("gypaete-registry", move || registry.run(&inbox))?;
         let closing = Arc::new(AtomicBool::new(false));
@@ -214,6 +267,28 @@ fn open_lock(path: PathBuf) -> Result<File, DaemonError> {
         .map_err(|source| DaemonError::Io { path, source })
 }
 
+/// Removes what the agents of sessions that no longer exist were started
+/// with. A session exists as long as its host has a socket: by now the
+/// sockets nobody listens on are gone.
+fn remove_stale_agent_dirs(directory: &RuntimeDir) {
+    let Ok(entries) = std::fs::read_dir(directory.agents()) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let session = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .map(gypaete_proto::SessionId::new);
+        let has_host = session
+            .and_then(|session| directory.host_socket(&session))
+            .is_some_and(|socket| socket.exists());
+        if !has_host {
+            let _ = std::fs::remove_dir_all(path);
+        }
+    }
+}
+
 /// The sockets found in the hosts' directory, with the session each is named
 /// after.
 fn host_sockets(directory: &RuntimeDir) -> Vec<(gypaete_proto::SessionId, PathBuf)> {
@@ -238,4 +313,51 @@ fn spawn_thread(
         .name(name.to_owned())
         .spawn(body)
         .map_err(DaemonError::Thread)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_data_directory_comes_from_the_environment() {
+        let resolve = |variables: &[(&str, &str)]| {
+            resolve_data_dir(|name| {
+                variables
+                    .iter()
+                    .find(|(key, _)| *key == name)
+                    .map(|(_, value)| PathBuf::from(value))
+            })
+        };
+        let all = [
+            (DATA_DIR_VARIABLE, "/custom"),
+            ("XDG_DATA_HOME", "/data"),
+            ("HOME", "/home/someone"),
+        ];
+        assert_eq!(resolve(&all), PathBuf::from("/custom"));
+        assert_eq!(resolve(&all[1..]), PathBuf::from("/data/gypaete"));
+        assert_eq!(
+            resolve(&all[2..]),
+            PathBuf::from("/home/someone/.local/share/gypaete")
+        );
+        // A variable set to nothing counts as unset, and so does a base
+        // directory that is not an absolute path.
+        for unusable in ["", "data", "./data"] {
+            assert_eq!(
+                resolve(&[("XDG_DATA_HOME", unusable), ("HOME", "/home/someone")]),
+                PathBuf::from("/home/someone/.local/share/gypaete")
+            );
+        }
+        assert_eq!(
+            resolve(&[("HOME", "somewhere")]),
+            PathBuf::from("gypaete-data")
+        );
+        // What the user names is taken as it is; it is made absolute where
+        // it is read.
+        assert_eq!(
+            resolve(&[(DATA_DIR_VARIABLE, "data")]),
+            PathBuf::from("data")
+        );
+        assert!(data_dir_from_env().is_absolute());
+    }
 }

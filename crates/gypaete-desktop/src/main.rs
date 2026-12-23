@@ -6,6 +6,9 @@
 
 mod cli;
 mod metrics;
+mod places;
+mod status;
+mod task_prompt;
 mod terminal_element;
 mod terminal_view;
 #[cfg(test)]
@@ -28,6 +31,9 @@ use crate::workspace::{Connector, WINDOW_TITLE, Workspace};
 
 /// Application identifier: the Wayland app id and the X11 window class.
 const APP_ID: &str = "gypaete";
+
+/// What the system calls the application, in its notifications for one.
+const APP_NAME: &str = "Gypaete";
 
 /// Where the window leaves the reason it gave up, for whoever runs the
 /// event loop to report once the application has quit.
@@ -93,6 +99,8 @@ fn run(options: Options) -> anyhow::Result<()> {
     let failure = Failure::default();
     let window_failure = failure.clone();
     gpui_platform::application().run(move |cx: &mut App| {
+        // Before any window or notification: it is who they come from.
+        cx.set_app_identity(APP_ID, APP_NAME);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();
@@ -103,7 +111,7 @@ fn run(options: Options) -> anyhow::Result<()> {
         let window_options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                 None,
-                size(px(1180.), px(660.)),
+                size(px(1240.), px(660.)),
                 cx,
             ))),
             titlebar: Some(TitlebarOptions {
@@ -128,8 +136,16 @@ fn run(options: Options) -> anyhow::Result<()> {
                 )
             })
         });
-        cx.spawn(async move |cx| {
-            if let Err(error) = window.await {
+        cx.spawn(async move |cx| match window.await {
+            // A click on a notification leads to the session it was about.
+            Ok(window) => cx.update(|cx| {
+                cx.on_system_notification_response(move |response, cx| {
+                    let _ = window.update(cx, |workspace, window, cx| {
+                        workspace.notification_clicked(&response.tag, window, cx);
+                    });
+                });
+            }),
+            Err(error) => {
                 eprintln!("gypaete-desktop: failed to open a window: {error:#}");
                 cx.update(|cx| cx.quit());
             }

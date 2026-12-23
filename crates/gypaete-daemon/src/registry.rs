@@ -5,20 +5,24 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver as Inbox, SyncSender};
+use std::sync::mpsc::{self, Receiver as Inbox, SyncSender};
 use std::thread;
 
-use gypaete_host::HostConfig;
-use gypaete_proto::local::RuntimeDir;
+use gypaete_agents::{Agent, Start};
+use gypaete_host::{Asked, HostConfig};
+use gypaete_proto::local::{
+    REPOSITORY_VARIABLE, RUNTIME_DIR_VARIABLE, RuntimeDir, SESSION_VARIABLE, WORKTREE_VARIABLE,
+};
 use gypaete_proto::{
     ClientMessage, ClientRequest, CreateSession, ErrorCode, ErrorReply, HostMessage, HostRequest,
-    ServerEvent, ServerMessage, ServerReply, SessionId, SessionInfo,
+    InWorktree, ServerEvent, ServerMessage, ServerReply, SessionId, SessionInfo,
 };
 use gypaete_term::EmulatorConfig;
 use gypaete_term::pty::Command;
 
-use crate::connection::{ClientLink, HostLink, connect_host};
+use crate::connection::{ClientLink, HostLink, HostReader, connect_host};
 use crate::launcher::{HostLauncher, Launch, Report};
+use crate::repositories::{Pending, Repositories, Running};
 
 /// What reaches the thread that owns the state.
 pub(crate) enum Event {
@@ -37,7 +41,16 @@ pub(crate) enum Event {
     },
     LaunchFailed {
         creator: Request,
-        message: String,
+        error: ErrorReply,
+    },
+    /// What a thread found for a request it was given to work on.
+    Answer {
+        request: Request,
+        reply: ServerReply,
+    },
+    /// A thread asks what runs, before it removes a worktree.
+    Running {
+        reply: mpsc::SyncSender<Running>,
     },
     HostMessage {
         link: u64,
@@ -98,9 +111,17 @@ struct Subscription {
 pub(crate) struct Registry {
     directory: RuntimeDir,
     launcher: Arc<dyn HostLauncher>,
+    /// The `gypaete` program: what the hooks of agents run, and what sets a
+    /// new worktree up before the program of its session.
+    program: PathBuf,
+    repositories: Arc<Repositories>,
     events: SyncSender<Event>,
     clients: HashMap<u64, Client>,
     sessions: BTreeMap<SessionId, Session>,
+    /// The sessions that are being started: asked for, and not yet among
+    /// `sessions` or known to have failed. Each with the request it
+    /// answers.
+    starting: Vec<(Request, Pending)>,
     /// Shared with the threads that start hosts: each connection to a host
     /// has a number, so that what a replaced connection still sends can be
     /// told apart.
@@ -116,14 +137,19 @@ impl Registry {
     pub(crate) fn new(
         directory: RuntimeDir,
         launcher: Arc<dyn HostLauncher>,
+        program: PathBuf,
+        repositories: Repositories,
         events: SyncSender<Event>,
     ) -> Self {
         Self {
             directory,
             launcher,
+            program,
+            repositories: Arc::new(repositories),
             events,
             clients: HashMap::new(),
             sessions: BTreeMap::new(),
+            starting: Vec::new(),
             next_link: Arc::new(AtomicU64::new(1)),
             next_subscription: 1,
             lost_clients: Vec::new(),
@@ -175,12 +201,32 @@ impl Registry {
                 }
                 Event::ClientGone { client } => self.lost_clients.push(client),
                 Event::HostReady { host, creator } => {
+                    // In this order: whoever asks what runs sees the
+                    // session either as being started or as there.
                     let info = self.insert(host);
+                    self.started(creator);
                     self.reply(creator, ServerReply::Session(info.clone()));
                     self.announce(&ServerEvent::SessionAdded(info), Vec::new());
                 }
-                Event::LaunchFailed { creator, message } => {
-                    self.fail(creator, ErrorCode::Failed, message);
+                Event::LaunchFailed { creator, error } => {
+                    self.started(creator);
+                    self.reply(creator, ServerReply::Error(error));
+                }
+                Event::Answer { request, reply } => self.reply(request, reply),
+                Event::Running { reply } => {
+                    // Whoever asked may have given up: nothing to do then.
+                    let _ = reply.try_send(Running {
+                        sessions: self
+                            .sessions
+                            .values()
+                            .map(|session| session.info.clone())
+                            .collect(),
+                        starting: self
+                            .starting
+                            .iter()
+                            .map(|(_, pending)| pending.clone())
+                            .collect(),
+                    });
                 }
                 Event::HostMessage {
                     link,
@@ -261,6 +307,49 @@ impl Registry {
                 }
                 None => self.no_such_session(request, &id),
             },
+            ClientRequest::AgentEvent { session, event } => {
+                if self.sessions.contains_key(&session) {
+                    // The host keeps the status: it is told, and it says
+                    // what the session has become. Answered at once, so
+                    // that the hook that reports does not hold its agent up.
+                    self.send_to_host(&session, HostRequest::AgentEvent(event));
+                    self.reply(request, ServerReply::Ok);
+                } else {
+                    self.no_such_session(request, &session);
+                }
+            }
+            ClientRequest::AddRepository { path, name } => self.work(request, move |all| {
+                all.add(&path, &name).map(ServerReply::Repository)
+            }),
+            ClientRequest::RemoveRepository { name } => self.work(request, move |all| {
+                all.remove(&name).map(|()| ServerReply::Ok)
+            }),
+            ClientRequest::ListRepositories => {
+                self.work(request, |all| all.list().map(ServerReply::Repositories));
+            }
+            ClientRequest::ListWorktrees { repository } => self.work(request, move |all| {
+                all.worktrees(&repository).map(ServerReply::Worktrees)
+            }),
+            ClientRequest::RemoveWorktree {
+                repository,
+                name,
+                force,
+            } => {
+                // A worktree in which a program runs is not removed. What
+                // runs is asked for by the thread that removes, at the
+                // moment it is about to: what runs now may be out of date
+                // by then.
+                let events = self.events.clone();
+                self.work(request, move |all| {
+                    let running = || {
+                        let (reply, answer) = mpsc::sync_channel(1);
+                        events.send(Event::Running { reply }).ok()?;
+                        answer.recv().ok()
+                    };
+                    all.remove_worktree(&repository, &name, force, running)
+                        .map(|()| ServerReply::Ok)
+                });
+            }
             ClientRequest::Unknown => self.fail(
                 request,
                 ErrorCode::Unsupported,
@@ -283,6 +372,27 @@ impl Registry {
             );
             return;
         }
+        let agent = match Agent::resolve(&create.agent, &create.program) {
+            Ok(agent) => agent,
+            Err(name) => {
+                let known: Vec<&str> = Agent::ALL.iter().map(|agent| agent.name()).collect();
+                self.fail(
+                    request,
+                    ErrorCode::Invalid,
+                    format!(
+                        "{name:?} is not an agent this daemon knows: it knows {}",
+                        known.join(", ")
+                    ),
+                );
+                return;
+            }
+        };
+        // An agent that is named without a program is started under its own
+        // name.
+        let program = match agent {
+            Some(agent) if create.program.is_empty() => agent.name().to_owned(),
+            _ => create.program,
+        };
 
         let id = match self.allocate_id() {
             Ok(id) => id,
@@ -291,69 +401,131 @@ impl Registry {
                 return;
             }
         };
-        let Some(socket) = self.directory.host_socket(&id) else {
+        // What a worktree is not to be removed under, until the session is
+        // there to tell where it runs.
+        let pending = Pending {
+            cwd: cwd.to_string_lossy().into_owned(),
+            branch: create.worktree.as_ref().map(|asked| asked.branch.clone()),
+        };
+        let (Some(socket), Some(agent_dir)) = (
+            self.directory.host_socket(&id),
+            self.directory.agent_dir(&id),
+        ) else {
             return;
         };
-        let launch = Launch {
-            config: HostConfig {
-                socket: socket.clone(),
-                id,
-                name: create.name,
-                command: Command {
-                    program: (!create.program.is_empty()).then(|| create.program.into()),
-                    args: create.args.into_iter().map(OsString::from).collect(),
-                    cwd: Some(cwd),
-                    env: Vec::new(),
+        // What runs in the session finds its way back with these: the hooks
+        // of an agent first of all.
+        let session_env = vec![
+            (SESSION_VARIABLE.into(), id.as_str().into()),
+            (
+                RUNTIME_DIR_VARIABLE.into(),
+                self.directory.path().as_os_str().to_owned(),
+            ),
+        ];
+        let starting = Starting {
+            launch: Launch {
+                config: HostConfig {
+                    socket,
+                    id,
+                    name: create.name,
+                    agent: String::new(),
+                    asked: None,
+                    repository: String::new(),
+                    worktree: String::new(),
+                    command: Command {
+                        program: (!program.is_empty()).then(|| program.into()),
+                        args: create.args.into_iter().map(OsString::from).collect(),
+                        cwd: Some(cwd),
+                        env: session_env,
+                    },
+                    size: create.size,
+                    cell_pixels: create.cell_pixels,
+                    emulator: EmulatorConfig::default(),
                 },
-                size: create.size,
-                cell_pixels: create.cell_pixels,
-                emulator: EmulatorConfig::default(),
+                env: (!create.env.is_empty()).then(|| {
+                    create
+                        .env
+                        .into_iter()
+                        .map(|(name, value)| (name.into(), value.into()))
+                        .collect()
+                }),
             },
-            env: (!create.env.is_empty()).then(|| {
-                create
-                    .env
-                    .into_iter()
-                    .map(|(name, value)| (name.into(), value.into()))
-                    .collect()
-            }),
+            agent,
+            agent_dir,
+            worktree: create.worktree,
+            link: self.next_link(),
+            launcher: Arc::clone(&self.launcher),
+            repositories: Arc::clone(&self.repositories),
+            program: self.program.clone(),
         };
 
         // Starting a program takes time the other sessions must not wait
-        // for: it happens on a thread, which reports back with an event.
-        let launcher = Arc::clone(&self.launcher);
+        // for, and creating a worktree for it even more: it happens on a
+        // thread, which reports back with an event.
         let events = self.events.clone();
-        let link = self.next_link();
         let spawned = thread::Builder::new()
             .name("gypaete-launch".to_owned())
-            .spawn(move || {
-                let failed = |message| Event::LaunchFailed {
-                    creator: request,
-                    message,
-                };
-                let connected = launcher
-                    .launch(launch)
-                    .and_then(|()| connect_host(&socket, link).map_err(|e| Report(&e).to_string()));
-                match connected {
-                    Ok((host, reader)) => {
-                        // The session first, then what its host says of it.
-                        let ready = Event::HostReady {
-                            host,
-                            creator: request,
-                        };
-                        if events.send(ready).is_ok() {
-                            reader.start(&events);
-                        }
-                    }
-                    Err(message) => {
-                        let _ = events.send(failed(message));
+            .spawn(move || match starting.start() {
+                Ok((host, reader)) => {
+                    // The session first, then what its host says of it.
+                    let ready = Event::HostReady {
+                        host,
+                        creator: request,
+                    };
+                    if events.send(ready).is_ok() {
+                        reader.start(&events);
                     }
                 }
+                Err(error) => {
+                    let _ = events.send(Event::LaunchFailed {
+                        creator: request,
+                        error,
+                    });
+                }
+            });
+        match spawned {
+            // Until that thread says how it went.
+            Ok(_) => self.starting.push((request, pending)),
+            Err(error) => self.fail(
+                request,
+                ErrorCode::Failed,
+                format!("failed to start a thread for the session: {error}"),
+            ),
+        }
+    }
+
+    /// Notes that the session a request asked for is no longer being
+    /// started: it runs, or it never will.
+    fn started(&mut self, creator: Request) {
+        if let Some(index) = self
+            .starting
+            .iter()
+            .position(|(request, _)| *request == creator)
+        {
+            self.starting.remove(index);
+        }
+    }
+
+    /// Does what takes time for a request about repositories on a thread of
+    /// its own, which answers with an event.
+    fn work(
+        &mut self,
+        request: Request,
+        job: impl FnOnce(&Repositories) -> Result<ServerReply, ErrorReply> + Send + 'static,
+    ) {
+        let repositories = Arc::clone(&self.repositories);
+        let events = self.events.clone();
+        let spawned = thread::Builder::new()
+            .name("gypaete-git".to_owned())
+            .spawn(move || {
+                let reply = job(&repositories).unwrap_or_else(ServerReply::Error);
+                let _ = events.send(Event::Answer { request, reply });
             });
         if let Err(error) = spawned {
             self.fail(
                 request,
                 ErrorCode::Failed,
-                format!("failed to start a thread for the session: {error}"),
+                format!("failed to start a thread for the request: {error}"),
             );
         }
     }
@@ -646,9 +818,137 @@ impl Registry {
                 );
             }
         }
+        // What its agent was started with is only removed when the session
+        // was asked to close: behind a connection that broke, the agent may
+        // still be running. The rest is removed when a daemon starts.
+        if !session.closing.is_empty()
+            && let Some(agent_dir) = self.directory.agent_dir(id)
+        {
+            let _ = std::fs::remove_dir_all(agent_dir);
+        }
         for request in session.closing {
             self.reply(request, ServerReply::Ok);
         }
         self.announce(&ServerEvent::SessionRemoved(id.clone()), attached);
+    }
+}
+
+/// A session about to start, with what it takes to start it away from the
+/// thread that owns the state.
+struct Starting {
+    /// `config.command` holds what was asked for: the program, its
+    /// arguments, and the directory the request came with.
+    launch: Launch,
+    agent: Option<Agent>,
+    /// Where what the agent is started with is written.
+    agent_dir: PathBuf,
+    worktree: Option<InWorktree>,
+    /// The number of the connection to the host.
+    link: u64,
+    launcher: Arc<dyn HostLauncher>,
+    repositories: Arc<Repositories>,
+    /// The `gypaete` program.
+    program: PathBuf,
+}
+
+impl Starting {
+    /// Starts the host of the session and connects to it.
+    fn start(self) -> Result<(HostLink, HostReader), ErrorReply> {
+        let Self {
+            mut launch,
+            agent,
+            agent_dir,
+            worktree,
+            link,
+            launcher,
+            repositories,
+            program,
+        } = self;
+        let failed = |message: String| ErrorReply::new(ErrorCode::Failed, message);
+        let command = &mut launch.config.command;
+        let asked = Asked {
+            program: command.program.clone(),
+            args: command.args.clone(),
+        };
+        let directory = command.cwd.clone().unwrap_or_default();
+
+        // Where the session works: the worktree that was asked for, which
+        // is created if need be, or wherever its directory happens to be.
+        let mut setup = None;
+        let place = match &worktree {
+            Some(wanted) => {
+                let entered = repositories.enter(wanted, &directory)?;
+                setup = entered.setup;
+                command.cwd = Some(entered.place.path.clone());
+                Some(entered.place)
+            }
+            None => repositories.locate(&directory),
+        };
+        // Said here: of a directory that is not there, the system only says
+        // that something is missing, and that would be told of the host.
+        if let Some(cwd) = &command.cwd
+            && !cwd.is_dir()
+        {
+            return Err(ErrorReply::new(
+                ErrorCode::Invalid,
+                format!("{} is not a directory", cwd.display()),
+            ));
+        }
+        // Whoever asked for the session may itself run in a session, and
+        // have been told where that one is: this is said anew for each
+        // session, or not at all.
+        if let Some(env) = &mut launch.env {
+            env.retain(|(name, _)| name != REPOSITORY_VARIABLE && name != WORKTREE_VARIABLE);
+        }
+        let command = &mut launch.config.command;
+        if let Some(place) = place {
+            command.env.extend([
+                (REPOSITORY_VARIABLE.into(), place.root.into_os_string()),
+                (WORKTREE_VARIABLE.into(), place.path.into_os_string()),
+            ]);
+            launch.config.repository = place.repository;
+            launch.config.worktree = place.worktree;
+        }
+        let command = &mut launch.config.command;
+
+        // An agent is started with what makes it report its status.
+        if let Some(agent) = agent {
+            let args: Vec<String> = command
+                .args
+                .iter()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect();
+            let prepared = agent
+                .prepare(Start {
+                    args: &args,
+                    cwd: command.cwd.as_deref().unwrap_or(&directory),
+                    dir: &agent_dir,
+                    hook_program: &program,
+                })
+                .map_err(|error| failed(Report(&error).to_string()))?;
+            command.args = prepared.into_iter().map(OsString::from).collect();
+            launch.config.agent = agent.name().to_owned();
+        }
+        let command = &mut launch.config.command;
+
+        // A worktree that was just created is set up before anything runs
+        // in it: `gypaete after-setup` runs the script of its repository in
+        // the terminal of the session, then becomes the program.
+        if let Some(setup) = setup {
+            let mut args: Vec<OsString> =
+                vec!["after-setup".into(), setup.into_os_string(), "--".into()];
+            args.extend(command.program.take());
+            args.append(&mut command.args);
+            command.program = Some(program.into_os_string());
+            command.args = args;
+        }
+        // The session is described by what was asked for.
+        if command.program != asked.program || command.args != asked.args {
+            launch.config.asked = Some(asked);
+        }
+
+        let socket = launch.config.socket.clone();
+        launcher.launch(launch).map_err(failed)?;
+        connect_host(&socket, link).map_err(|error| failed(Report(&error).to_string()))
     }
 }

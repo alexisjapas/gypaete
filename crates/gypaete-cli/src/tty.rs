@@ -3,11 +3,13 @@
 //! `rustix` and `signal-hook`, which nothing else in the program names.
 
 use std::io::{self, IsTerminal as _};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::thread;
 
 use gypaete_term::GridSize;
 use rustix::termios::{self, OptionalActions, Termios};
-use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM, SIGWINCH};
+use signal_hook::consts::{SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGWINCH};
 use signal_hook::iterator::Signals;
 
 /// Whether both ends of the conversation with the user are a terminal.
@@ -46,6 +48,21 @@ impl Drop for RawMode {
     fn drop(&mut self) {
         let _ = termios::tcsetattr(io::stdin(), OptionalActions::Drain, &self.original);
     }
+}
+
+/// Makes this program outlive the keys that a terminal turns into a signal
+/// for all that runs in its foreground, Ctrl+C and Ctrl+\: they are meant
+/// for the program this one waits for, whose end it has to report.
+///
+/// It holds until this program becomes another one: what is caught is back
+/// to what it was across `exec`, unlike what is ignored, so the program
+/// that follows ends on these keys as any other does.
+pub(crate) fn outlive_interrupts() -> io::Result<()> {
+    for signal in [SIGINT, SIGQUIT] {
+        // Nobody reads the flag: catching the signal is the point.
+        signal_hook::flag::register(signal, Arc::new(AtomicBool::new(false)))?;
+    }
+    Ok(())
 }
 
 /// What the system tells a program about its terminal.

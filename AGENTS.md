@@ -1,7 +1,8 @@
 # Instructions for coding agents
 
 Gypaete is a native cockpit, written in Rust, for supervising coding agents
-that run in parallel in git worktrees. Status: pre-alpha, milestone 1.
+that run in parallel in git worktrees. Status: pre-alpha, milestone 2 in
+progress.
 
 ## Read first
 
@@ -32,7 +33,12 @@ read (see CONTRIBUTING.md).
   something, set `GYPAETE_RUNTIME_DIR` to a directory of your own, so that
   you get a daemon of your own, and stop that daemon when you are done: its
   process identifier is in `daemon.lock` in that directory. Never stop the
-  daemon of the user's own sessions.
+  daemon of the user's own sessions. Set `GYPAETE_DATA_DIR` to another
+  directory of your own too: it is where the list of repositories is kept and
+  where worktrees are created, and without it your experiments share those of
+  the user.
+- The tests of worktrees run the real `git`, which the development shell
+  provides.
 - `cargo test --workspace` runs the tests that need no display.
   `cargo test -p gypaete-desktop -- --ignored` runs the window tests, which
   need a graphics adapter and fonts: run them when you touch the desktop crate.

@@ -2398,9 +2398,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "gypaete-agents"
+version = "0.0.0"
+dependencies = [
+ "gypaete-proto",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "gypaete-cli"
 version = "0.0.0"
 dependencies = [
+ "gypaete-agents",
  "gypaete-client",
  "gypaete-daemon",
  "gypaete-host",
@@ -2427,10 +2437,13 @@ dependencies = [
 name = "gypaete-daemon"
 version = "0.0.0"
 dependencies = [
+ "gypaete-agents",
+ "gypaete-git",
  "gypaete-host",
  "gypaete-proto",
  "gypaete-term",
  "log",
+ "serde_json",
  "thiserror 2.0.21",
 ]
 
@@ -2448,6 +2461,13 @@ dependencies = [
  "gypaete-term",
  "image",
  "log",
+]
+
+[[package]]
+name = "gypaete-git"
+version = "0.0.0"
+dependencies = [
+ "thiserror 2.0.21",
 ]
 
 [[package]]

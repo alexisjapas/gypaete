@@ -1,0 +1,615 @@
+//! Claude Code.
+//!
+//! Claude Code runs hooks given in its settings, and takes more settings on
+//! its command line: `--settings <file-or-json>`. Hooks given that way are
+//! added to those of the user, of the project and of the plugins, so nothing
+//! is written to a file of theirs. Each hook receives one JSON object on its
+//! standard input, and inherits the environment of the agent.
+//!
+//! What is relied on here was observed with Claude Code 2.1.347; the tests
+//! hold what it sent.
+
+use std::fs;
+use std::os::unix::fs::DirBuilderExt;
+use std::path::Path;
+
+use gypaete_proto::{AgentEvent, AgentEventKind};
+use serde_json::{Map, Value, json};
+
+use crate::{Agent, PrepareError, Start, shell_word};
+
+/// The file of the session's directory the settings are written to.
+const SETTINGS_FILE: &str = "claude-settings.json";
+
+/// The option that gives Claude Code more settings. When it is given twice,
+/// the last one is the only one read.
+const SETTINGS_OPTION: &str = "--settings";
+
+/// How long Claude Code waits for one hook, in seconds. A hook answers in a
+/// few milliseconds; this is for a daemon that does not answer at all.
+const HOOK_TIMEOUT_SECONDS: u64 = 5;
+
+/// The events a hook is installed for. `PreToolUse` and `PostToolBatch` are
+/// the frequent ones: once per tool call and once per group of tool calls.
+const EVENTS: &[&str] = &[
+    "SessionStart",
+    "UserPromptSubmit",
+    "PreToolUse",
+    "PermissionRequest",
+    "PostToolBatch",
+    "Notification",
+    "Stop",
+    "StopFailure",
+    "Interrupt",
+    "SessionEnd",
+];
+
+/// How much of what the agent said is passed on, in characters.
+const MAX_DETAIL_CHARS: usize = 300;
+
+pub(crate) fn prepare(start: Start<'_>) -> Result<Vec<String>, PrepareError> {
+    let (given, mut args) = take_settings(start.args);
+    let base = match given {
+        Some(given) => read_settings(&given, start.cwd)?,
+        None => Map::new(),
+    };
+    let program = start
+        .hook_program
+        .to_str()
+        .ok_or_else(|| PrepareError::Path(start.hook_program.to_owned()))?;
+    let command = format!("{} hook {}", shell_word(program), Agent::Claude.name());
+    let settings = with_hooks(base, &command)?;
+
+    let path = start.dir.join(SETTINGS_FILE);
+    let Some(path_text) = path.to_str() else {
+        return Err(PrepareError::Path(path));
+    };
+    let write = |source| PrepareError::Write {
+        path: path.clone(),
+        source,
+    };
+    // Settings can hold what the user put in theirs: for their eyes only.
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(start.dir)
+        .map_err(write)?;
+    let mut text = format!("{:#}", Value::Object(settings));
+    text.push('\n');
+    fs::write(&path, text).map_err(write)?;
+
+    args.splice(0..0, [SETTINGS_OPTION.to_owned(), path_text.to_owned()]);
+    Ok(args)
+}
+
+/// Removes the settings option from the arguments, and returns the value
+/// Claude Code would have read: the last one.
+fn take_settings(args: &[String]) -> (Option<String>, Vec<String>) {
+    let mut given = None;
+    let mut rest = Vec::with_capacity(args.len());
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        if arg == "--" {
+            // What follows is no longer options.
+            rest.push(arg.clone());
+            rest.extend(args.cloned());
+            break;
+        }
+        if arg == SETTINGS_OPTION {
+            match args.next() {
+                Some(value) => given = Some(value.clone()),
+                // Left for Claude Code to complain about.
+                None => rest.push(arg.clone()),
+            }
+        } else if let Some(value) = arg
+            .strip_prefix(SETTINGS_OPTION)
+            .and_then(|value| value.strip_prefix('='))
+        {
+            given = Some(value.to_owned());
+        } else {
+            rest.push(arg.clone());
+        }
+    }
+    (given, rest)
+}
+
+/// Reads what the user gave to the settings option: JSON, or the path of a
+/// file that holds some.
+fn read_settings(given: &str, cwd: &Path) -> Result<Map<String, Value>, PrepareError> {
+    let text = if given.trim_start().starts_with('{') {
+        given.to_owned()
+    } else {
+        let path = cwd.join(given);
+        fs::read_to_string(&path)
+            .map_err(|error| PrepareError::Settings(format!("{}: {error}", path.display())))?
+    };
+    match serde_json::from_str(&text) {
+        Ok(Value::Object(settings)) => Ok(settings),
+        Ok(_) => Err(PrepareError::Settings(
+            "they are not a JSON object".to_owned(),
+        )),
+        Err(error) => Err(PrepareError::Settings(error.to_string())),
+    }
+}
+
+/// Adds the hooks to settings, after the hooks that are already there.
+fn with_hooks(
+    mut settings: Map<String, Value>,
+    command: &str,
+) -> Result<Map<String, Value>, PrepareError> {
+    let hooks = settings
+        .entry("hooks")
+        .or_insert_with(|| Value::Object(Map::new()));
+    let Value::Object(hooks) = hooks else {
+        return Err(PrepareError::Settings(
+            "their hooks are not a JSON object".to_owned(),
+        ));
+    };
+    for event in EVENTS {
+        let groups = hooks
+            .entry(*event)
+            .or_insert_with(|| Value::Array(Vec::new()));
+        let Value::Array(groups) = groups else {
+            return Err(PrepareError::Settings(format!(
+                "their hooks for {event} are not a JSON array"
+            )));
+        };
+        groups.push(json!({
+            "hooks": [{
+                "type": "command",
+                "command": command,
+                "timeout": HOOK_TIMEOUT_SECONDS,
+            }],
+        }));
+    }
+    Ok(settings)
+}
+
+pub(crate) fn event(payload: &[u8]) -> Option<AgentEvent> {
+    let payload: Value = serde_json::from_slice(payload).ok()?;
+    let text = |name: &str| payload.get(name).and_then(Value::as_str).unwrap_or("");
+    // Empty for Claude Code itself, and the identifier of the sub-agent for
+    // what one of its sub-agents does.
+    let agent = text("agent_id");
+    let own = agent.is_empty();
+    let event = |kind| AgentEvent::new(kind).key(agent);
+
+    Some(match text("hook_event_name") {
+        // After a compaction the session is where it was.
+        "SessionStart" if own && text("source") != "compact" => event(AgentEventKind::Started),
+        "UserPromptSubmit" if own => event(AgentEventKind::TurnStarted),
+        "PreToolUse" if own => event(AgentEventKind::Active),
+        // A permission to give, a question to answer, a plan to approve:
+        // sent as soon as the dialog is shown.
+        "PermissionRequest" => event(AgentEventKind::Blocked).detail(asked(&payload)),
+        // Sent a few seconds into a wait, and for the waits that have no
+        // other event; it says nothing of what is waited for.
+        "Notification" if text("notification_type") == "permission_prompt" => {
+            event(AgentEventKind::Blocked)
+        }
+        // Every tool call of the group was run or refused: nothing it asked
+        // for is waited for any more.
+        "PostToolBatch" => event(AgentEventKind::Unblocked),
+        "Stop" if own => {
+            event(AgentEventKind::TurnEnded).detail(first_line(text("last_assistant_message")))
+        }
+        "StopFailure" if own => {
+            event(AgentEventKind::TurnEnded).detail("The turn ended on an error.")
+        }
+        // The user stopped the turn, or refused a permission.
+        "Interrupt" if own => event(AgentEventKind::TurnEnded).detail("Interrupted."),
+        "SessionEnd" if own => event(AgentEventKind::Ended),
+        _ => return None,
+    })
+}
+
+/// What a permission request asks for, in a few words.
+fn asked(payload: &Value) -> String {
+    let tool = payload
+        .get("tool_name")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let input = payload.get("tool_input");
+    // The input of a tool is whatever the tool takes: nothing is assumed of
+    // its fields beyond their names.
+    let field = |name: &str| {
+        input
+            .and_then(|input| input.get(name))
+            .and_then(Value::as_str)
+            .map_or("", str::trim)
+    };
+    match tool {
+        "AskUserQuestion" => input
+            .and_then(|input| input.get("questions")?.get(0)?.get("question")?.as_str())
+            .map_or_else(|| "A question.".to_owned(), first_line),
+        "ExitPlanMode" => "A plan to approve.".to_owned(),
+        _ => {
+            let file = Path::new(field("file_path"))
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("");
+            let what = [field("description"), field("command"), file, field("url")]
+                .into_iter()
+                .find(|what| !what.is_empty());
+            match what {
+                Some(what) => format!("{tool}: {}", first_line(what)),
+                None => tool.to_owned(),
+            }
+        }
+    }
+}
+
+/// The first line of `text` that says something, cut to a length fit for a
+/// status.
+fn first_line(text: &str) -> String {
+    let line = text
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("");
+    let mut cut: String = line.chars().take(MAX_DETAIL_CHARS).collect();
+    if cut.len() < line.len() {
+        cut.push('…');
+    }
+    cut
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    use super::*;
+
+    /// A directory that goes away with the test.
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new() -> Self {
+            static NEXT: AtomicU32 = AtomicU32::new(0);
+            let path = std::env::temp_dir().join(format!(
+                "gypaete-agents-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir_all(&path).expect("create a directory for the test");
+            Self(path)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn words(words: &[&str]) -> Vec<String> {
+        words.iter().map(|word| (*word).to_owned()).collect()
+    }
+
+    /// Prepares a start with these arguments, and returns the new ones with
+    /// the settings they point to.
+    fn prepared(directory: &TempDir, args: &[&str]) -> (Vec<String>, Value) {
+        let args = words(args);
+        let dir = directory.0.join("agents").join("7");
+        let args = prepare(Start {
+            args: &args,
+            cwd: &directory.0,
+            dir: &dir,
+            hook_program: Path::new("/opt/gypaete/bin/gypaete"),
+        })
+        .expect("the start is prepared");
+        assert_eq!(args[0], "--settings");
+        assert_eq!(Path::new(&args[1]), dir.join("claude-settings.json"));
+        let settings = fs::read_to_string(&args[1]).expect("the settings were written");
+        (
+            args,
+            serde_json::from_str(&settings).expect("the settings are JSON"),
+        )
+    }
+
+    fn own_hook() -> Value {
+        json!({
+            "hooks": [{
+                "type": "command",
+                "command": "/opt/gypaete/bin/gypaete hook claude",
+                "timeout": 5,
+            }],
+        })
+    }
+
+    #[test]
+    fn the_agent_is_started_with_settings_that_hold_the_hooks() {
+        let directory = TempDir::new();
+        let (args, settings) = prepared(&directory, &["--continue", "--", "--settings", "x"]);
+        // What the user asked for follows, untouched.
+        assert_eq!(args[2..], words(&["--continue", "--", "--settings", "x"]));
+
+        let hooks = settings["hooks"].as_object().expect("hooks");
+        assert_eq!(hooks.len(), EVENTS.len());
+        for event in EVENTS {
+            assert_eq!(hooks[*event], json!([own_hook()]), "{event}");
+        }
+        assert_eq!(settings.as_object().map(Map::len), Some(1));
+    }
+
+    #[test]
+    fn a_program_with_an_awkward_path_is_quoted() {
+        let directory = TempDir::new();
+        let args = prepare(Start {
+            args: &[],
+            cwd: &directory.0,
+            dir: &directory.0,
+            hook_program: Path::new("/home/some one/it's/gypaete"),
+        })
+        .expect("the start is prepared");
+        let settings = fs::read_to_string(&args[1]).expect("the settings were written");
+        let settings: Value = serde_json::from_str(&settings).expect("JSON");
+        assert_eq!(
+            settings["hooks"]["Stop"][0]["hooks"][0]["command"],
+            r"'/home/some one/it'\''s/gypaete' hook claude"
+        );
+    }
+
+    #[test]
+    fn settings_of_the_user_are_kept_and_their_hooks_come_first() {
+        let directory = TempDir::new();
+        let theirs = json!({
+            "model": "opus",
+            "hooks": {
+                "Stop": [{"hooks": [{"type": "command", "command": "notify-send done"}]}],
+                "PreCompact": [{"hooks": [{"type": "command", "command": "true"}]}],
+            },
+        });
+
+        // As JSON on the command line: the last value is the one that counts.
+        let inline = theirs.to_string();
+        let (args, settings) = prepared(
+            &directory,
+            &[
+                "--settings",
+                "{}",
+                "--model",
+                "haiku",
+                "--settings",
+                &inline,
+            ],
+        );
+        assert_eq!(args[2..], words(&["--model", "haiku"]));
+        assert_eq!(settings["model"], "opus");
+        assert_eq!(
+            settings["hooks"]["PreCompact"],
+            theirs["hooks"]["PreCompact"]
+        );
+        assert_eq!(
+            settings["hooks"]["Stop"],
+            json!([theirs["hooks"]["Stop"][0], own_hook()])
+        );
+        assert_eq!(settings["hooks"]["SessionStart"], json!([own_hook()]));
+
+        // As a file, named from where the agent starts.
+        fs::write(directory.0.join("mine.json"), theirs.to_string()).expect("write");
+        let (args, from_file) = prepared(&directory, &["--settings=mine.json", "-c"]);
+        assert_eq!(args[2..], words(&["-c"]));
+        assert_eq!(from_file, settings);
+    }
+
+    #[test]
+    fn settings_that_cannot_be_used_are_an_error() {
+        let directory = TempDir::new();
+        for given in [
+            "missing.json",
+            "{not json",
+            r#"{"hooks": []}"#,
+            r#"{"hooks": {"Stop": {}}}"#,
+        ] {
+            let args = words(&["--settings", given]);
+            let prepared = prepare(Start {
+                args: &args,
+                cwd: &directory.0,
+                dir: &directory.0.join("agents"),
+                hook_program: Path::new("/opt/gypaete/bin/gypaete"),
+            });
+            assert!(
+                matches!(prepared, Err(PrepareError::Settings(_))),
+                "{given}: {prepared:?}"
+            );
+        }
+        assert!(!directory.0.join("agents").exists(), "nothing was written");
+
+        // An option without its value is Claude Code's to refuse.
+        let (args, _) = prepared(&directory, &["--settings"]);
+        assert_eq!(args[2..], words(&["--settings"]));
+    }
+
+    /// What Claude Code 2.1.347 gave its hooks, with the fields every event
+    /// carries left out of most of them.
+    fn said(payload: &str) -> Option<AgentEvent> {
+        event(payload.as_bytes())
+    }
+
+    fn plain(kind: AgentEventKind) -> Option<AgentEvent> {
+        Some(AgentEvent::new(kind))
+    }
+
+    #[test]
+    fn a_turn_is_followed_from_its_start_to_its_end() {
+        assert_eq!(
+            said(
+                r#"{"session_id":"bd1928a8-ced5-4400-81de-0b47fdcbde8e","transcript_path":"/home/someone/.claude/projects/-work/bd1928a8.jsonl","cwd":"/work","hook_event_name":"SessionStart","source":"startup","model":"claude-haiku-5-5"}"#
+            ),
+            plain(AgentEventKind::Started)
+        );
+        assert_eq!(
+            said(r#"{"hook_event_name":"SessionStart","source":"compact"}"#),
+            None
+        );
+        assert_eq!(
+            said(
+                r#"{"prompt_id":"280dde08","permission_mode":"auto","hook_event_name":"UserPromptSubmit","prompt":"Run the tests."}"#
+            ),
+            plain(AgentEventKind::TurnStarted)
+        );
+        assert_eq!(
+            said(
+                r#"{"permission_mode":"default","effort":{"level":"medium"},"model":"claude-haiku-5-5","context_window":{"context_window_size":1000000},"hook_event_name":"PreToolUse","tool_name":"Write","tool_input":{"file_path":"/work/a.txt","content":"hi"},"tool_use_id":"toolu_011K"}"#
+            ),
+            plain(AgentEventKind::Active)
+        );
+        assert_eq!(
+            said(
+                r#"{"hook_event_name":"PostToolBatch","tool_calls":[{"tool_name":"Write","tool_input":{"file_path":"/work/a.txt","content":"hi"},"tool_use_id":"toolu_011K","tool_response":"File created successfully"}]}"#
+            ),
+            plain(AgentEventKind::Unblocked)
+        );
+        assert_eq!(
+            said(
+                r#"{"hook_event_name":"Stop","stop_hook_active":false,"last_assistant_message":"\n\nAll 12 tests pass.\n\nNothing else to do.","background_tasks":[],"session_crons":[]}"#
+            ),
+            Some(AgentEvent::new(AgentEventKind::TurnEnded).detail("All 12 tests pass."))
+        );
+        assert_eq!(
+            said(
+                r#"{"prompt_id":"1fef3eea","hook_event_name":"SessionEnd","reason":"prompt_input_exit"}"#
+            ),
+            plain(AgentEventKind::Ended)
+        );
+    }
+
+    #[test]
+    fn a_wait_says_what_is_waited_for() {
+        let asks = |tool: &str, input: &str| {
+            let payload = format!(
+                r#"{{"permission_mode":"default","hook_event_name":"PermissionRequest","tool_name":"{tool}","tool_input":{input},"permission_suggestions":[]}}"#
+            );
+            let event = said(&payload).expect("an event");
+            assert_eq!(event.kind, AgentEventKind::Blocked);
+            assert_eq!(event.key, "");
+            event.detail
+        };
+        assert_eq!(
+            asks("Write", r#"{"file_path":"/work/src/a.txt","content":"hi"}"#),
+            "Write: a.txt"
+        );
+        assert_eq!(
+            asks(
+                "Bash",
+                r#"{"command":"cargo test --workspace","description":"Run the tests"}"#
+            ),
+            "Bash: Run the tests"
+        );
+        assert_eq!(
+            asks("Bash", r#"{"command":"rm -r build\nls"}"#),
+            "Bash: rm -r build"
+        );
+        assert_eq!(
+            asks(
+                "AskUserQuestion",
+                r#"{"questions":[{"question":"Which color do you prefer?","header":"Color","options":[{"label":"red","description":"Reply with the word red"},{"label":"blue","description":"Reply with the word blue"}],"multiSelect":false}]}"#
+            ),
+            "Which color do you prefer?"
+        );
+        assert_eq!(asks("AskUserQuestion", "{}"), "A question.");
+        assert_eq!(
+            asks("ExitPlanMode", r#"{"plan":"1. …"}"#),
+            "A plan to approve."
+        );
+        // A tool of a server Gypaete knows nothing of, with fields of any
+        // type.
+        assert_eq!(
+            asks(
+                "mcp__tracker__create",
+                r#"{"description":{"text":"x"},"command":7}"#
+            ),
+            "mcp__tracker__create"
+        );
+        assert_eq!(
+            asks("WebFetch", r#"{"url":"https://example.org/a"}"#),
+            "WebFetch: https://example.org/a"
+        );
+
+        // The notification that follows a few seconds later adds nothing.
+        assert_eq!(
+            said(
+                r#"{"prompt_id":"2ed1a460","hook_event_name":"Notification","message":"Claude needs your permission","notification_type":"permission_prompt"}"#
+            ),
+            plain(AgentEventKind::Blocked)
+        );
+        assert_eq!(
+            said(
+                r#"{"hook_event_name":"Notification","message":"Claude is waiting for your input","notification_type":"idle_prompt"}"#
+            ),
+            None
+        );
+        // Refusing ends the turn.
+        assert_eq!(
+            said(
+                r#"{"permission_mode":"default","hook_event_name":"Interrupt","source":"user","reason":"permission_denied","via":"terminal"}"#
+            ),
+            Some(AgentEvent::new(AgentEventKind::TurnEnded).detail("Interrupted."))
+        );
+        assert_eq!(
+            said(r#"{"hook_event_name":"StopFailure"}"#),
+            Some(AgentEvent::new(AgentEventKind::TurnEnded).detail("The turn ended on an error."))
+        );
+    }
+
+    #[test]
+    fn a_sub_agent_waits_under_its_own_key() {
+        let within = |event: &str| {
+            said(&format!(
+                r#"{{"agent_id":"a96863dc4d3825ccb","agent_type":"Explore","hook_event_name":"{event}","tool_name":"Bash","tool_input":{{"command":"ls"}}}}"#
+            ))
+        };
+        assert_eq!(
+            within("PermissionRequest"),
+            Some(
+                AgentEvent::new(AgentEventKind::Blocked)
+                    .key("a96863dc4d3825ccb")
+                    .detail("Bash: ls")
+            )
+        );
+        assert_eq!(
+            within("PostToolBatch"),
+            Some(AgentEvent::new(AgentEventKind::Unblocked).key("a96863dc4d3825ccb"))
+        );
+        // What a sub-agent does otherwise says nothing of the session: the
+        // one that ends a second after each turn least of all.
+        for event in [
+            "PreToolUse",
+            "Stop",
+            "SubagentStop",
+            "SessionStart",
+            "SessionEnd",
+        ] {
+            assert_eq!(within(event), None, "{event}");
+        }
+    }
+
+    #[test]
+    fn what_says_nothing_of_the_status_is_ignored() {
+        for payload in [
+            "",
+            "not json",
+            "[]",
+            "{}",
+            r#"{"hook_event_name":7}"#,
+            r#"{"hook_event_name":"MessageDisplay","turn_id":"80cf9bb8","index":0,"final":true,"delta":"ok"}"#,
+            r#"{"hook_event_name":"SubagentStop","agent_id":"a96863dc4d3825ccb","agent_type":""}"#,
+            r#"{"hook_event_name":"PostToolUse","tool_name":"Write"}"#,
+            r#"{"hook_event_name":"SomethingNew"}"#,
+        ] {
+            assert_eq!(said(payload), None, "{payload}");
+        }
+    }
+
+    #[test]
+    fn long_words_are_cut() {
+        let long = "é".repeat(MAX_DETAIL_CHARS + 50);
+        let cut = first_line(&long);
+        assert_eq!(cut.chars().count(), MAX_DETAIL_CHARS + 1);
+        assert!(cut.ends_with('…'));
+        assert_eq!(first_line("short"), "short");
+        assert_eq!(first_line("  \n\n"), "");
+    }
+}

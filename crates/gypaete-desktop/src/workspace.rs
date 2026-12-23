@@ -10,8 +10,9 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, FocusHandle, Focusable, KeyDownEvent, Pixels,
-    SharedString, Subscription, Task, Window, div, prelude::*, px,
+    AnyElement, App, ClickEvent, Context, Entity, FocusHandle, Focusable, KeyDownEvent,
+    MouseDownEvent, Pixels, SharedString, Subscription, SystemNotification, Task, Window, div,
+    prelude::*, px,
 };
 use gypaete_client::{
     Client, ClientError, ClientEvent, CreateSession, RuntimeDir, SessionId, SessionInfo,
@@ -19,6 +20,9 @@ use gypaete_client::{
 use gypaete_term::Palette;
 
 use crate::cli::Options;
+use crate::places::{self, Row};
+use crate::status::{self, Notice, Tone};
+use crate::task_prompt::{Outcome, Task as AskedTask, TaskPrompt, tail};
 use crate::terminal_element::to_hsla;
 use crate::terminal_view::{Open, PADDING, SharedMetrics, TerminalView, ViewEvent, pick_font};
 use crate::{Failure, describe};
@@ -28,8 +32,15 @@ pub(crate) const WINDOW_TITLE: &str = "Gypaete";
 /// How this program names itself to a daemon.
 const SOFTWARE: &str = concat!("gypaete-desktop ", env!("CARGO_PKG_VERSION"));
 
-const SIDEBAR_WIDTH: Pixels = px(200.);
+/// Wide enough for what an agent waits for to be read without opening its
+/// session.
+const SIDEBAR_WIDTH: Pixels = px(260.);
 const TEXT_SIZE: Pixels = px(13.);
+/// What a session says of itself, under its name.
+const BADGE_TEXT_SIZE: Pixels = px(11.);
+const MARKER_SIZE: Pixels = px(8.);
+/// How many characters of what is typed for a task fit in the list.
+const PROMPT_CHARACTERS: usize = 28;
 
 /// How to reach the daemon.
 #[derive(Clone, Debug)]
@@ -98,8 +109,13 @@ pub(crate) struct Workspace {
     /// Why the connection could not be made again, once that was tried.
     disconnected: Option<String>,
     reconnecting: bool,
-    /// The sessions of the daemon, oldest first.
+    /// The sessions of the daemon, in the order the list shows them: those
+    /// of one worktree together, oldest first.
     pub(crate) sessions: Vec<SessionInfo>,
+    /// The prompt for a task, while it is open.
+    pub(crate) prompt: Option<TaskPrompt>,
+    /// The repositories are being asked for, to open that prompt.
+    asking: bool,
     /// The sessions looked at since the window opened. A session that is
     /// not shown asks the daemon for nothing.
     views: HashMap<SessionId, Shown>,
@@ -114,6 +130,9 @@ pub(crate) struct Workspace {
     failure: Failure,
     events_task: Option<Task<()>>,
     _quit: Subscription,
+    /// What the user was told through the system, for the tests to see.
+    #[cfg(test)]
+    pub(crate) notices: Vec<Notice>,
 }
 
 impl Workspace {
@@ -136,6 +155,8 @@ impl Workspace {
             disconnected: None,
             reconnecting: false,
             sessions: Vec::new(),
+            prompt: None,
+            asking: false,
             views: HashMap::new(),
             selection: Selection::Nothing,
             focus_handle: cx.focus_handle(),
@@ -146,6 +167,8 @@ impl Workspace {
             failure,
             events_task: None,
             _quit: quit,
+            #[cfg(test)]
+            notices: Vec::new(),
         };
         workspace.adopt(connection, window, cx);
 
@@ -197,7 +220,7 @@ impl Workspace {
             sessions,
         } = connection;
         self.sessions = sessions;
-        self.sessions.sort_by_key(|session| session.created_unix_ms);
+        places::arrange(&mut self.sessions);
         self.disconnected = None;
 
         // Sessions that ended while we were away are gone; the others are
@@ -237,20 +260,25 @@ impl Workspace {
         match event {
             ClientEvent::SessionAdded(info) | ClientEvent::SessionChanged(info) => {
                 let selected = self.selected() == Some(&info.id);
+                let before = self.sessions.iter().find(|known| known.id == info.id);
+                let notice = status::notice(before, &info);
                 self.remember(info);
                 if selected {
                     self.show_title(window);
                 }
+                // Whoever is looking at the session sees what it does.
+                if let Some(notice) = notice
+                    && !(selected && window.is_window_active())
+                {
+                    self.tell(notice, cx);
+                }
                 cx.notify();
             }
             ClientEvent::SessionRemoved(session) => {
-                let index = self.forget(&session);
+                let neighbour = self.forget(&session);
                 if self.selected() == Some(&session) {
-                    // The session that took its place in the list, or the
-                    // last one.
-                    let next = index.min(self.sessions.len().saturating_sub(1));
-                    self.selection = match self.sessions.get(next) {
-                        Some(next) => Selection::Session(next.id.clone()),
+                    self.selection = match neighbour {
+                        Some(next) => Selection::Session(next),
                         None => Selection::Nothing,
                     };
                     self.show_selection(window, cx);
@@ -259,6 +287,7 @@ impl Workspace {
             }
             ClientEvent::Disconnected => {
                 self.client = None;
+                self.prompt = None;
                 self.reconnect(window, cx);
                 cx.notify();
             }
@@ -290,28 +319,64 @@ impl Workspace {
         .detach();
     }
 
+    /// Tells the user through the system, for when the window is not what
+    /// they are looking at.
+    fn tell(&mut self, notice: Notice, cx: &mut Context<Self>) {
+        #[cfg(test)]
+        self.notices.push(notice.clone());
+        cx.show_system_notification(SystemNotification {
+            tag: notice.tag().into(),
+            title: notice.title.into(),
+            body: notice.body.into(),
+            actions: Vec::new(),
+        });
+    }
+
+    /// The user answered a notification: they want to see that session.
+    pub(crate) fn notification_clicked(
+        &mut self,
+        tag: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(session) = status::session_of_tag(tag) else {
+            return;
+        };
+        if self.sessions.iter().any(|known| known.id == session) {
+            self.select(session, window, cx);
+            window.activate_window();
+        }
+    }
+
     // ------------------------------------------------------------ Sessions
 
     /// Records what the daemon says of a session, new or known.
     fn remember(&mut self, info: SessionInfo) {
         match self.sessions.iter_mut().find(|known| known.id == info.id) {
             Some(known) => *known = info,
-            None => {
-                self.sessions.push(info);
-                self.sessions.sort_by_key(|session| session.created_unix_ms);
-            }
+            None => self.sessions.push(info),
         }
+        // Where a session is can be learnt after the session itself.
+        places::arrange(&mut self.sessions);
     }
 
-    /// Drops a session that no longer exists, and returns where it was in
-    /// the list.
-    fn forget(&mut self, session: &SessionId) -> usize {
+    /// Drops a session that no longer exists, and returns the one to look
+    /// at in its place: the one that followed it in the list, or else the
+    /// last one.
+    fn forget(&mut self, session: &SessionId) -> Option<SessionId> {
         self.views.remove(session);
         let index = self.sessions.iter().position(|known| known.id == *session);
         if let Some(index) = index {
             self.sessions.remove(index);
         }
-        index.unwrap_or(self.sessions.len())
+        let neighbour = index
+            .and_then(|index| self.sessions.get(index))
+            .or(self.sessions.last())
+            .map(|next| next.id.clone());
+        // A worktree is listed where its oldest session puts it, and that
+        // session may be the one that is gone.
+        places::arrange(&mut self.sessions);
+        neighbour
     }
 
     /// Starts a program in a new session and shows it.
@@ -344,6 +409,61 @@ impl Workspace {
         self.show_selection(window, cx);
     }
 
+    /// Opens the prompt for a task: a branch, in whose worktree a program
+    /// is started. The repositories are asked for first, away from the UI
+    /// thread.
+    pub(crate) fn ask_for_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        if self.asking || self.prompt.is_some() {
+            return;
+        }
+        self.asking = true;
+        let listing = cx.background_spawn(async move { client.list_repositories() });
+        cx.spawn_in(window, async move |this, cx| {
+            let listed = listing.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.asking = false;
+                match listed {
+                    Ok(repositories) => {
+                        // The repository of what is being looked at.
+                        let preferred = this
+                            .selected()
+                            .and_then(|selected| {
+                                this.sessions.iter().find(|known| known.id == *selected)
+                            })
+                            .map(|session| session.repository.clone())
+                            .unwrap_or_default();
+                        this.prompt = Some(TaskPrompt::new(repositories, &preferred));
+                        // What is typed is for the prompt, not for the
+                        // terminal, however it is typed.
+                        window.focus(&this.focus_handle, cx);
+                    }
+                    // A daemon older than this window, for one: said where
+                    // the prompt would be, rather than nothing happening.
+                    Err(error) => {
+                        this.prompt = Some(TaskPrompt::refused(describe(&error)));
+                        window.focus(&this.focus_handle, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Starts what the prompt asked for. A task that cannot be started
+    /// says why where its terminal would be.
+    fn start_task(&mut self, task: AskedTask, window: &mut Window, cx: &mut Context<Self>) {
+        let create = CreateSession {
+            cwd: task.directory,
+            worktree: Some(task.worktree),
+            ..session_to_create(&task.program)
+        };
+        self.start(create, None, window, cx);
+    }
+
     pub(crate) fn select(
         &mut self,
         session: SessionId,
@@ -359,7 +479,7 @@ impl Workspace {
 
     /// What to show when what was shown is gone: the most recent session.
     fn latest(&self) -> Selection {
-        match self.sessions.last() {
+        match places::latest(&self.sessions) {
             Some(latest) => Selection::Session(latest.id.clone()),
             None => Selection::Nothing,
         }
@@ -432,9 +552,11 @@ impl Workspace {
                 },
             );
         }
+        // What is typed goes to what is shown, unless a task is being
+        // asked for: the prompt keeps the keys until it is closed.
         let focus = match self.shown_view() {
-            Some(view) => view.read(cx).focus_handle.clone(),
-            None => self.focus_handle.clone(),
+            Some(view) if self.prompt.is_none() => view.read(cx).focus_handle.clone(),
+            _ => self.focus_handle.clone(),
         };
         window.focus(&focus, cx);
         self.show_title(window);
@@ -466,7 +588,7 @@ impl Workspace {
                 // it has said since is more recent than this description,
                 // which dates from when the session was created.
                 if !self.sessions.iter().any(|known| known.id == info.id) {
-                    self.remember(info.clone());
+                    self.remember(SessionInfo::clone(info));
                 }
                 // Unless the user has moved on to something else meanwhile.
                 let starting = std::mem::replace(&mut self.selection, Selection::Nothing);
@@ -519,12 +641,30 @@ impl Workspace {
             cx.stop_propagation();
             return;
         }
+        // While a task is asked for, every key is for its prompt.
+        if let Some(prompt) = &mut self.prompt {
+            match prompt.key(&event.keystroke) {
+                Outcome::Open => {}
+                Outcome::Cancelled => {
+                    self.prompt = None;
+                    self.show_selection(window, cx);
+                }
+                Outcome::Asked(task) => {
+                    self.prompt = None;
+                    self.start_task(task, window, cx);
+                }
+            }
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         let held = event.keystroke.modifiers;
         if !held.control || held.alt || held.platform {
             return;
         }
         match (event.keystroke.key.as_str(), held.shift) {
             ("t", true) => self.start(session_to_create(&[]), None, window, cx),
+            ("n", true) => self.ask_for_task(window, cx),
             ("w", true) => self.close_selected(window, cx),
             ("tab", false) => self.select_neighbour(1, window, cx),
             ("tab", true) => self.select_neighbour(-1, window, cx),
@@ -578,14 +718,61 @@ impl Render for Workspace {
             .overflow_y_scroll()
             .flex()
             .flex_col();
-        for (index, session) in self.sessions.iter().enumerate() {
-            let state = session.exit.map(|exit| match exit.code {
-                Some(code) => format!("exited {code}"),
-                None => "exited".to_owned(),
+        for row in places::rows(&self.sessions) {
+            let index = match row {
+                Row::Session(index) => index,
+                // Where the sessions below are.
+                Row::Heading(place) => {
+                    list = list.child(
+                        div()
+                            // The list scrolls when it is too long: its
+                            // lines are not squeezed.
+                            .flex_shrink_0()
+                            .px_2()
+                            .pt_2()
+                            .truncate()
+                            .text_size(BADGE_TEXT_SIZE)
+                            .text_color(dim)
+                            .child(SharedString::from(place)),
+                    );
+                    continue;
+                }
+            };
+            let session = &self.sessions[index];
+            let badge = status::badge(session);
+            // A mark that can be told at a glance, in a place that is the
+            // same for every row.
+            let mark = badge.as_ref().and_then(|badge| match badge.tone {
+                Tone::Quiet => None,
+                Tone::Busy => Some(palette.ansi[4]),
+                Tone::Attention => Some(palette.ansi[3]),
+                Tone::Finished => Some(palette.ansi[2]),
             });
+            let mut marker = div().flex_shrink_0().size(MARKER_SIZE).rounded_full();
+            if let Some(mark) = mark {
+                marker = marker.bg(to_hsla(mark));
+            }
+            let mut name = div().flex_1().min_w_0().flex().flex_col().child(
+                div()
+                    .truncate()
+                    .child(SharedString::from(session.label().to_owned())),
+            );
+            if let Some(badge) = badge {
+                name = name.child(
+                    div()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .line_clamp(2)
+                        .text_size(BADGE_TEXT_SIZE)
+                        .text_color(dim)
+                        .child(SharedString::from(badge.text)),
+                );
+            }
+
             let (to_select, to_close) = (session.id.clone(), session.id.clone());
             let mut row = div()
                 .id(("session", index))
+                .flex_shrink_0()
                 .flex()
                 .items_center()
                 .gap_2()
@@ -596,23 +783,10 @@ impl Render for Workspace {
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     this.select(to_select.clone(), window, cx);
                 }))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .child(SharedString::from(session.label().to_owned())),
-                );
+                .child(marker)
+                .child(name);
             if selected.as_ref() == Some(&session.id) {
                 row = row.bg(chosen);
-            }
-            if let Some(state) = state {
-                row = row.child(
-                    div()
-                        .flex_shrink_0()
-                        .text_color(dim)
-                        .child(SharedString::from(state)),
-                );
             }
             row = row.child(
                 div()
@@ -640,22 +814,89 @@ impl Render for Workspace {
             .bg(panel)
             .border_r_1()
             .border_color(border)
-            .child(list)
-            .child(
-                div()
-                    .id("new-session")
-                    .px_2()
-                    .py_1()
-                    .border_t_1()
-                    .border_color(border)
-                    .text_color(dim)
-                    .cursor_pointer()
-                    .hover(move |style| style.text_color(text))
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.start(session_to_create(&[]), None, window, cx);
-                    }))
-                    .child("+ New session"),
-            );
+            .child(list);
+        let footer = div()
+            .flex()
+            .flex_col()
+            .px_2()
+            .py_1()
+            .border_t_1()
+            .border_color(border)
+            .text_color(dim);
+        let sidebar =
+            sidebar.child(match &self.prompt {
+                // A task is being asked for: what is typed, and for which
+                // repository.
+                Some(prompt) => match prompt.repository() {
+                    Some(repository) => {
+                        let mut title = format!("New task in {}", repository.name);
+                        if prompt.has_a_choice() {
+                            title.push_str(" (Tab: another)");
+                        }
+                        let typed = prompt.text();
+                        let line = if typed.is_empty() {
+                            div().child("branch, then a command")
+                        } else {
+                            div()
+                                .text_color(text)
+                                .child(SharedString::from(tail(typed, PROMPT_CHARACTERS)))
+                        };
+                        footer
+                            .child(div().truncate().child(SharedString::from(title)))
+                            .child(
+                                div()
+                                    .flex()
+                                    .px_1()
+                                    .bg(to_hsla(background))
+                                    .border_1()
+                                    .border_color(border)
+                                    .child(line)
+                                    // Where what is typed goes.
+                                    .child(div().w(px(2.)).ml(px(1.)).bg(text)),
+                            )
+                            .child(
+                                div()
+                                    .text_size(BADGE_TEXT_SIZE)
+                                    .child("Enter starts it, Esc cancels"),
+                            )
+                    }
+                    None => match prompt.refusal() {
+                        Some(reason) => {
+                            footer.child("The repositories cannot be listed.").child(
+                                div().text_size(BADGE_TEXT_SIZE).child(SharedString::from(
+                                    format!("{reason}. Any key closes this."),
+                                )),
+                            )
+                        }
+                        None => footer
+                            .child("No repository is known.")
+                            .child(div().text_size(BADGE_TEXT_SIZE).child(
+                            "Run `gypaete repo add` in one, then ask again. Any key closes this.",
+                        )),
+                    },
+                },
+                None => footer
+                    .child(
+                        div()
+                            .id("new-session")
+                            .cursor_pointer()
+                            .hover(move |style| style.text_color(text))
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.start(session_to_create(&[]), None, window, cx);
+                            }))
+                            .child("+ New session"),
+                    )
+                    .child(
+                        div()
+                            .id("new-task")
+                            .cursor_pointer()
+                            .hover(move |style| style.text_color(text))
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.ask_for_task(window, cx);
+                            }))
+                            .child("+ New task in a worktree"),
+                    ),
+            });
 
         let shown: AnyElement = match self.shown_view() {
             Some(view) => view.clone().into_any_element(),
@@ -688,7 +929,22 @@ impl Render for Workspace {
                     .child(SharedString::from(notice)),
             );
         }
-        main = main.child(div().flex_1().min_h_0().child(shown));
+        main = main.child(
+            div()
+                .flex_1()
+                .min_h_0()
+                // A terminal that is clicked takes the focus. Were a prompt
+                // left open, it would still take the keys while what an
+                // input method writes went to the terminal: a click here
+                // closes the prompt, before the terminal hears of it, and
+                // what is shown has the keys again wherever the click was.
+                .capture_any_mouse_down(cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                    if this.prompt.take().is_some() {
+                        this.show_selection(window, cx);
+                    }
+                }))
+                .child(shown),
+        );
 
         div()
             .size_full()

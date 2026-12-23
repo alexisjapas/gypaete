@@ -19,13 +19,14 @@ use gpui::{
     ScrollEvent, WindowHandle, point, px, size,
 };
 use gpui_renderer_wgpu::CosmicTextSystem;
-use gypaete_client::{Client, Exit, RuntimeDir};
-use gypaete_daemon::{Daemon, DaemonConfig, ThreadLauncher};
+use gypaete_client::{AgentEvent, AgentEventKind, Client, Exit, RuntimeDir, SessionId, Status};
+use gypaete_daemon::{Daemon, DaemonConfig, GitCli, ThreadLauncher};
 use gypaete_term::{Modes, Palette, Rgb, Snapshot};
 
 use crate::Failure;
 use crate::cli::Options;
 use crate::metrics::Metrics;
+use crate::places::{self, Row};
 use crate::terminal_element::{CellSize, measure_cell};
 use crate::terminal_view::TerminalView;
 use crate::workspace::{Connector, Workspace, session_to_create};
@@ -107,6 +108,14 @@ impl Harness {
 
     fn start_daemon(&mut self) {
         self.daemon = Some(start_daemon(&self.connector));
+    }
+
+    /// Reports an event of the agent of a session, as one of its hooks
+    /// would.
+    fn report(&mut self, session: &SessionId, event: AgentEvent) {
+        let socket = self.connector.runtime_dir.daemon_socket();
+        gypaete_client::report(&socket, "test hook", session, event, TIMEOUT)
+            .expect("the daemon takes the report in");
     }
 
     /// Starts `script` in one more session, which the window then shows.
@@ -350,6 +359,14 @@ fn start_daemon(connector: &Connector) -> Daemon {
     Daemon::start(DaemonConfig {
         runtime_dir: connector.runtime_dir.clone(),
         launcher: Arc::new(ThreadLauncher),
+        program: "gypaete".into(),
+        // Without the configuration of whoever runs the tests.
+        git: Arc::new(
+            GitCli::default()
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1"),
+        ),
+        data_dir: connector.runtime_dir.path().join("data"),
     })
     .expect("the daemon starts")
 }
@@ -361,7 +378,7 @@ fn open_window(
 ) -> WindowHandle<Workspace> {
     let connection = connector.connect().expect("connect to the daemon");
     let connector = connector.clone();
-    cx.open_window(size(px(840.), px(160.)), |window, cx| {
+    cx.open_window(size(px(900.), px(160.)), |window, cx| {
         let metrics = Rc::new(RefCell::new(Metrics::new(Instant::now())));
         cx.new(|cx| {
             Workspace::new(
@@ -750,7 +767,7 @@ fn several_sessions_run_side_by_side() {
     // The list is drawn beside the terminal, which starts further right.
     let rendering = harness.render("several_sessions_run_side_by_side");
     let background = Palette::default().background;
-    assert!(rendering.origin.x > px(200.));
+    assert!(rendering.origin.x > px(260.));
     assert!(rendering.ink(0, 0, 2, background) > 20, "the terminal");
     let list = (0..rendering.at(0., 0.).0)
         .flat_map(|x| (0..40).map(move |y| (x, y)))
@@ -919,4 +936,249 @@ fn what_is_typed_while_a_session_opens_is_not_lost() {
     harness.wait_until("the program got the whole line", |snapshot| {
         snapshot.text().contains("got ok")
     });
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn the_list_follows_what_agents_report() {
+    let mut harness = Harness::start("printf one; cat");
+    harness.wait_until("the first session", |snapshot| {
+        snapshot.row_text(0) == "one"
+    });
+    harness.start_session("printf two; cat");
+    harness.wait_until("the second session", |snapshot| {
+        snapshot.row_text(0) == "two"
+    });
+    harness.wait_for_window("both sessions are listed", |window| {
+        window.sessions.len() == 2 && window.selected() == Some(&window.sessions[1].id)
+    });
+    let first = harness
+        .window
+        .update(&mut harness.cx, |window, _, _| {
+            window.sessions[0].id.clone()
+        })
+        .expect("window is open");
+
+    // The agent of the session that is not shown starts to work: the list
+    // says so, and nobody is interrupted for it.
+    let palette = Palette::default();
+    let marks = |harness: &mut Harness, name: &str, color: Rgb| {
+        let rendering = harness.render(name);
+        let left = rendering.at(0., 0.).0;
+        (0..left.min(40))
+            .flat_map(|x| (0..60).map(move |y| (x, y)))
+            .filter(|&(x, y)| close(rendering.image.get_pixel(x, y).0, color))
+            .count()
+    };
+    assert_eq!(marks(&mut harness, "status_none", palette.ansi[3]), 0);
+    harness.report(&first, AgentEvent::new(AgentEventKind::TurnStarted));
+    harness.wait_for_window("the agent is at work", |window| {
+        window.sessions[0].status == Status::Working
+    });
+    assert!(marks(&mut harness, "status_working", palette.ansi[4]) > 10);
+
+    // It asks for something: the user is told, wherever they look.
+    harness.report(
+        &first,
+        AgentEvent::new(AgentEventKind::Blocked)
+            .detail("Bash: Run the tests of the whole workspace, then the linter"),
+    );
+    harness.wait_for_window("the user is told that it waits", |window| {
+        window.notices.len() == 1
+    });
+    assert!(marks(&mut harness, "status_waiting", palette.ansi[3]) > 10);
+    assert_eq!(marks(&mut harness, "status_waiting", palette.ansi[4]), 0);
+
+    harness.report(&first, AgentEvent::new(AgentEventKind::Unblocked));
+    harness.report(
+        &first,
+        AgentEvent::new(AgentEventKind::TurnEnded).detail("All tests pass."),
+    );
+    harness.wait_for_window("the user is told that it is done", |window| {
+        window.notices.len() == 2
+    });
+    assert!(marks(&mut harness, "status_done", palette.ansi[2]) > 10);
+    let notices = harness
+        .window
+        .update(&mut harness.cx, |window, _, _| window.notices.clone())
+        .expect("window is open");
+    let told: Vec<(&str, &str)> = notices
+        .iter()
+        .map(|notice| (notice.title.as_str(), notice.body.as_str()))
+        .collect();
+    assert_eq!(
+        told,
+        [
+            (
+                "Session 1 is waiting for you",
+                "Bash: Run the tests of the whole workspace, then the linter",
+            ),
+            ("Session 1 is done", "All tests pass."),
+        ]
+    );
+
+    // Answering a notification leads to the session it was about.
+    harness
+        .window
+        .update(&mut harness.cx, |window, gpui_window, cx| {
+            window.notification_clicked(&notices[1].tag(), gpui_window, cx);
+        })
+        .expect("window is open");
+    harness.wait_until("the session of the notification", |snapshot| {
+        snapshot.row_text(0) == "one"
+    });
+    harness.wait_for_window("it is selected", |window| {
+        window.selected() == Some(&window.sessions[0].id)
+    });
+}
+
+/// Runs git in `directory` without the configuration of whoever runs the
+/// tests.
+fn git(directory: &std::path::Path, args: &[&str]) {
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(directory)
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_AUTHOR_NAME", "Test")
+        .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
+        .env("GIT_COMMITTER_NAME", "Test")
+        .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
+        .output()
+        .expect("run git");
+    assert!(
+        output.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_task_is_asked_for_in_the_window_and_listed_under_its_worktree() {
+    let mut harness = Harness::start("printf one; cat");
+    harness.wait_until("the first session", |snapshot| {
+        snapshot.row_text(0) == "one"
+    });
+
+    // The daemon knows no repository: the prompt can only say so, and the
+    // next key closes it without reaching the program.
+    harness.press("ctrl-shift-n");
+    harness.wait_for_window("the prompt says there is no repository", |window| {
+        window
+            .prompt
+            .as_ref()
+            .is_some_and(|prompt| prompt.repository().is_none())
+    });
+    harness.render("task_no_repository");
+    harness.press("x");
+    harness.wait_for_window("the prompt is closed", |window| window.prompt.is_none());
+
+    // A repository with one commit, which the daemon is told about.
+    let app = harness.connector.runtime_dir.path().join("app");
+    std::fs::create_dir_all(&app).expect("create the repository");
+    git(&app, &["init", "--quiet", "--initial-branch", "main"]);
+    std::fs::write(app.join("README"), "one\n").expect("write a file");
+    git(&app, &["add", "README"]);
+    git(&app, &["commit", "--quiet", "--message", "first"]);
+    let socket = harness.connector.runtime_dir.daemon_socket();
+    let client = Client::connect(&socket, "test", |_| {}).expect("connect to the daemon");
+    client
+        .add_repository(&app.to_string_lossy(), "")
+        .expect("the repository is added");
+
+    // A branch and a command are typed, and the task starts in a worktree
+    // of its own.
+    harness.press("ctrl-shift-n");
+    harness.wait_for_window("the prompt is for the repository", |window| {
+        window
+            .prompt
+            .as_ref()
+            .and_then(|prompt| prompt.repository())
+            .is_some_and(|repository| repository.name == "app")
+    });
+    harness.press("f i x z backspace space p w d");
+    harness.wait_for_window("what was typed is in the prompt", |window| {
+        window
+            .prompt
+            .as_ref()
+            .is_some_and(|prompt| prompt.text() == "fix pwd")
+    });
+    harness.render("task_typed");
+    harness.press("enter");
+    harness.wait_for_window("the task is listed in its worktree", |window| {
+        window.prompt.is_none()
+            && window
+                .sessions
+                .iter()
+                .any(|session| session.repository == "app" && session.worktree == "fix")
+    });
+    harness.wait_until("the program of the task, in its worktree", |snapshot| {
+        snapshot.row_text(0).ends_with("/data/worktrees/app/fix")
+    });
+    harness.wait_for_window("the task is what is shown", |window| {
+        window.selected() == Some(&window.sessions[1].id)
+    });
+    let rows = harness
+        .window
+        .update(&mut harness.cx, |window, _, _| {
+            places::rows(&window.sessions)
+        })
+        .expect("window is open");
+    assert_eq!(
+        rows,
+        [
+            Row::Heading("No repository".to_owned()),
+            Row::Session(0),
+            Row::Heading("app / fix".to_owned()),
+            Row::Session(1),
+        ]
+    );
+    harness.render("task_listed");
+
+    // Nothing of what was typed for the prompt went to the program that
+    // was shown meanwhile.
+    harness.press("ctrl-shift-tab");
+    harness.wait_until("the first session again", |snapshot| {
+        snapshot.row_text(0) == "one"
+    });
+    assert_eq!(harness.screen().row_text(1), "");
+
+    // A click in the terminal while a task is asked for closes the prompt:
+    // the keys and what an input method writes go to one place, and what
+    // was typed for the prompt is not for the program.
+    harness.press("ctrl-shift-n");
+    harness.wait_for_window("the prompt is open once more", |window| {
+        window.prompt.is_some()
+    });
+    harness.press("a b");
+    harness.click(4, 3);
+    harness.wait_for_window("a click in the terminal closes the prompt", |window| {
+        window.prompt.is_none()
+    });
+    harness.press("z");
+    harness.wait_until("what is typed is for the program again", |snapshot| {
+        snapshot.row_text(0) == "onez"
+    });
+
+    // A branch that cannot be one: the reason is shown where the terminal
+    // would be, and no session is left.
+    harness.press("ctrl-shift-n");
+    harness.wait_for_window("the prompt is open again", |window| window.prompt.is_some());
+    harness.press(". . enter");
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        harness.draw();
+        let view = harness.view();
+        let failure = harness
+            .cx
+            .update(|cx| view.read(cx).failure().map(str::to_owned));
+        if let Some(reason) = failure {
+            assert_eq!(reason, "\"..\" cannot be the name of a branch");
+            break;
+        }
+        assert!(Instant::now() < deadline, "the refusal was never shown");
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }

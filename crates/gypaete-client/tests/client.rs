@@ -11,7 +11,7 @@ use gypaete_client::{
     Client, ClientError, ClientEvent, CreateSession, ErrorCode, Exit, RemoteEvent, RemoteTerminal,
     RuntimeDir, SessionId,
 };
-use gypaete_daemon::{Daemon, DaemonConfig, ThreadLauncher};
+use gypaete_daemon::{Daemon, DaemonConfig, GitCli, ThreadLauncher};
 use gypaete_term::{GridSize, Modes, Snapshot};
 
 /// How long a test waits for something before it is declared missing.
@@ -37,6 +37,9 @@ impl TestDir {
         Daemon::start(DaemonConfig {
             runtime_dir: self.0.clone(),
             launcher: Arc::new(ThreadLauncher),
+            program: "gypaete".into(),
+            git: Arc::new(GitCli::default()),
+            data_dir: self.0.path().join("data"),
         })
         .expect("the daemon starts")
     }

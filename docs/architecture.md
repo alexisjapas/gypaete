@@ -5,14 +5,15 @@ choice has an [architecture decision record](adr/README.md) with the
 alternatives that were rejected; this document links to them rather than
 repeating them.
 
-**Read this first:** Gypaete is at milestone 1. What exists today is the
-skeleton of the target architecture, for plain terminal sessions on one Linux
-machine: a daemon, one host process per session, a protocol over a local
-socket, a command-line client and a desktop client. There is no agent
-integration, no worktree management, no database, no remote access yet.
-Everything below describes the target architecture unless it is explicitly
-marked **exists today**. Names of commands and environment variables that do
-not exist yet are provisional.
+**Read this first:** Gypaete is in milestone 2. What exists today is the
+skeleton of the target architecture on one Linux machine: a daemon, one host
+process per session, a protocol over a local socket, a command-line client
+and a desktop client; the status of Claude Code sessions; repositories and
+worktrees, with a task started from either client. There is no view of git,
+no room, no database and no remote access yet. Everything below describes
+the target architecture unless it is explicitly marked **exists today**.
+Names of commands and environment variables that do not exist yet are
+provisional.
 
 Milestone 1 rests on three decisions accepted on 2026-12-23:
 [ADR-0014](adr/0014-protocol-buffers-in-length-prefixed-frames.md),
@@ -21,6 +22,10 @@ Milestone 1 rests on three decisions accepted on 2026-12-23:
 supersedes [ADR-0006](adr/0006-session-host-process.md). ADR-0015 was accepted
 on one condition: the scroll position that the clients of a session share
 today must be able to become each client's own.
+
+What milestone 2 added rests on two decisions that are proposed and wait for
+the owner: [ADR-0017](adr/0017-agent-status-from-hooks-given-at-launch.md)
+and [ADR-0018](adr/0018-git-is-the-record-of-worktrees.md).
 
 ## Overview
 
@@ -73,11 +78,13 @@ One per machine and per user. In the target architecture it owns the session
 registry, the worktrees it created, the room router, the endpoint that agent
 hooks report to, and the SQLite database. It has no UI.
 
-**Exists today:** the session registry. The daemon starts a host for each new
-session, relays requests and events between clients and hosts, and tells
-clients which sessions exist. It keeps nothing on disk except the number of
-the next session: when it starts, it finds the sessions that are running by
-connecting to the host sockets in its runtime directory.
+**Exists today:** the session registry, and the repositories. The daemon
+starts a host for each new session, relays requests and events between
+clients and hosts, and tells clients which sessions exist. It keeps two
+things on disk: the number of the next session, and the list of the
+repositories it was told about. When it starts, it finds the sessions that
+are running by connecting to the host sockets in its runtime directory. It
+creates and removes worktrees by running git (see [Worktrees](#worktrees)).
 
 A client that finds no daemon starts one, which then outlives it. Running it
 as a systemd user service, installed by a home-manager module shipped in the
@@ -113,16 +120,20 @@ old daemon must keep working with a newer one.
 
 - **Desktop** (`gypaete-desktop`, **exists today**): a GPUI application
   ([ADR-0004](adr/0004-gpui-for-the-desktop-ui.md)) showing the list of
-  sessions and the terminal of the selected one. It holds no state of its own
-  beyond view state: closing the window ends no session, and the next window
-  finds them all.
+  sessions and the terminal of the selected one. The sessions of one
+  worktree are listed together, under its name, and a task can be asked for:
+  a branch and a command, typed in the window, start the command in the
+  worktree of that branch. It holds no state of its own beyond view state:
+  closing the window ends no session, and the next window finds them all.
 - **Android**, planned: a Kotlin and Jetpack Compose application on top of the
   shared Rust client core
   ([ADR-0008](adr/0008-android-client-on-shared-rust-core.md)).
-- **CLI** (`gypaete`, **exists today** for humans): `list`, `new`, `attach`
-  and `close`. `gypaete attach` shows a session in the terminal it is run
-  from and leaves it running when detached. Commands for agents (hooks
-  reporting status, replies in rooms) are planned.
+- **CLI** (`gypaete`, **exists today**): `list`, `new`, `attach` and `close`
+  for sessions, `repo` and `worktree` for repositories and their worktrees.
+  `gypaete attach` shows a session in the terminal it is run from and leaves
+  it running when detached. For agents, `gypaete hook` is what their hooks
+  run to report what they do (see [Status from hooks](#status-from-hooks));
+  replies in rooms are planned.
 
 All three use `gypaete-client`, a Rust library that implements the connection,
 the protocol and the synchronization of state (**exists today**). Writing that
@@ -144,6 +155,30 @@ creates it readable by its owner only.
 | `daemon.log` | What a daemon started by a client logs, and its hosts with it. Nothing trims it yet. |
 | `next-session` | The number of the next session. Sessions are numbered from 1 and a number is never used twice. |
 | `hosts/<session>.sock` | The socket of a session's host. The host removes it when it ends; a daemon that finds nobody listening on one at startup removes it too. |
+| `agents/<session>/` | What the agent of a session was started with: for Claude Code, `claude-settings.json`, the settings that hold its hooks. Removed when the session is closed, and by the next daemon for a session that ended without one. |
+
+The program of every session is given two variables: `GYPAETE_SESSION`, the
+identifier of its session, and `GYPAETE_RUNTIME_DIR`, the directory of the
+daemon that started it. They are how what runs inside a session, the hooks of
+an agent first of all, finds its way back. A session started in a repository
+the daemon knows is given two more: `GYPAETE_REPOSITORY`, the main working
+tree of that repository, and `GYPAETE_WORKTREE`, the worktree it was started
+in. A session that is not in such a repository does not have them, even when
+whoever asked for it does.
+
+### Files that outlast a daemon
+
+**Exists today.** What must survive a logout is in a data directory, which is
+not the runtime directory: `$GYPAETE_DATA_DIR` if set, else
+`$XDG_DATA_HOME/gypaete`, else `~/.local/share/gypaete`. A relative
+`GYPAETE_DATA_DIR` is read from the directory the daemon is started in.
+([ADR-0018](adr/0018-git-is-the-record-of-worktrees.md), proposed)
+
+| File | What it is |
+|---|---|
+| `repositories.json` | The repositories the daemon was told about: a name and the path of the main working tree, for each. Written beside itself and renamed, so that it is never read half written. |
+| `repositories.lock` | Locked while that list is changed, so that two daemons sharing the directory do not lose each other's change. |
+| `worktrees/<repository>/<worktree>/` | The worktrees Gypaete created. They hold work that may not be committed, which is why they are not in the runtime directory. |
 
 ### Threads
 
@@ -198,7 +233,12 @@ rots.
 Besides requests with replies, a client can subscribe to the list of
 sessions, and is then told when one appears, changes or goes away. A client
 attached to a session is also told when the program rings the bell or copies
-to the clipboard.
+to the clipboard. One request does not come from a user: an event that the
+agent of a session reports about itself, which the daemon hands to the host
+of that session. Repositories are added, listed and forgotten, and worktrees
+listed and removed, by requests with replies; a worktree is created by the
+request that starts a session in it. Nothing tells a client that a worktree
+appeared or went: it asks again.
 
 The protocol between the daemon and a host has the same framing and
 handshake, and its own version number.
@@ -207,7 +247,9 @@ handshake, and its own version number.
 
 A session is one agent (or plain shell) running in a pseudo-terminal, with a
 status, attached to a worktree. **Today** a session is a program in a
-pseudo-terminal and nothing more: statuses and worktrees come with milestone 2.
+pseudo-terminal, with a status when the program is an agent Gypaete knows,
+and with the repository and the worktree it was started in when the daemon
+knows that repository. Its host keeps both, so they survive the daemon.
 
 | Event | Effect on a running agent | |
 |---|---|---|
@@ -255,34 +297,81 @@ replacement.
 
 ### Status from hooks
 
-Following progress needs at least three states per session: **working**,
-**waiting** (for input or for a permission), **done** (turn finished, idle),
-plus **exited**. Parsing the screen to guess them is fragile. Instead, Gypaete
-uses the hook systems the agents already provide: commands the agent runs at
-defined points of its life cycle.
+Following progress needs to know, for each session, whether its agent is
+**idle** (there, and nothing was asked of it yet), **working**, **waiting**
+(for a permission or an answer) or **done** (turn finished, waiting for the
+next request), besides **exited**. Parsing the screen to guess them is
+fragile. Instead, Gypaete uses the hook systems the agents already provide:
+commands the agent runs at defined points of its life cycle.
 
-The daemon passes a session identifier to the agent through its environment.
-Each hook runs a small CLI command that forwards the event, tagged with that
-identifier, to the daemon over the local socket. Planned, per agent:
+**Exists today, for Claude Code**
+([ADR-0017](adr/0017-agent-status-from-hooks-given-at-launch.md), proposed):
+
+```mermaid
+sequenceDiagram
+    participant A as Agent (claude)
+    participant K as gypaete hook
+    participant D as Daemon
+    participant H as Session host
+    participant C as Clients
+    A->>K: runs its hook, with a JSON object
+    K->>D: an event, for session $GYPAETE_SESSION
+    D->>H: the event
+    D-->>K: ok
+    K-->>A: ends, having printed nothing
+    H->>D: the session, with its new status
+    D->>C: the session changed
+```
+
+- **Starting the agent.** A session whose program is named like an agent
+  Gypaete knows is started as that agent; `gypaete new --agent` names the
+  agent of a program called something else, or `none` to start a plain
+  program. For Claude Code, the daemon writes settings that hold the hooks
+  in the directory of the session and adds `--settings <that file>` to the
+  command. Claude Code adds such hooks to the user's own, so no file of the
+  user is touched. A `--settings` the user gave is merged into the file. The
+  session is described by the command that was asked for.
+- **Reporting.** Each hook runs `gypaete hook claude`, which turns what
+  Claude Code says into one of seven events (started, turn started, active,
+  blocked, unblocked, turn ended, ended) and sends it to the daemon. It
+  prints nothing and always succeeds, so that it can never change what the
+  agent does; without a daemon it gives up at once.
+- **Keeping the status.** The host of the session keeps it, with the terminal
+  state: it survives the daemon. The session is waiting as long as one wait
+  is not over, whatever else happens, and otherwise it is what the last turn
+  event said. Sub-agents wait under a key of their own, so that what one of
+  them does never hides that another waits.
+- **Showing it.** `gypaete list` and the list of the desktop application show
+  the status and a few words that came with it: what is waited for, or the
+  first line of what the agent last said. The desktop application sends a
+  system notification when a session starts waiting or finishes a turn,
+  unless that session is the one being looked at; a click on the
+  notification selects the session.
+
+What it relies on was observed with Claude Code 2.1.347, and is listed in the
+ADR with its limits: the main one is that a session still shows *waiting*
+between the moment a permission is accepted and the end of the tool that
+needed it, because Claude Code reports nothing in between.
+
+Planned, for the other agents:
 
 | Agent | Mechanism | Notes |
 |---|---|---|
-| Claude Code | Hooks: `Notification` fires when it waits for input or permission, `Stop` when a turn ends, `UserPromptSubmit` when work starts | First adapter, milestone 2 |
-| Codex | `notify` setting and hooks in its configuration | New or changed hooks must be reviewed and trusted by the user in Codex before they run |
+| Codex | `notify` setting and hooks in its configuration | New or changed hooks must be reviewed and trusted by the user in Codex before they run. Second adapter, milestone 2 |
 | OpenCode | A JavaScript/TypeScript plugin module | Not a shell hook; needs its own small adapter |
 | Gemini CLI | To be verified | No official documentation was checked yet |
 
-Installing hooks means writing into an agent's configuration. That must be
-visible, scoped and reversible: Gypaete shows what it writes, limits it to the
-sessions it launches where the agent allows, and can remove it.
+Where an agent can only be given hooks through its configuration files, that
+must be visible, scoped and reversible: Gypaete shows what it writes, limits
+it to the sessions it launches where the agent allows, and can remove it.
 
-Signals that do not depend on any agent serve as a fallback and for plain
-shells: the terminal bell, desktop-notification escape sequences, title
+Signals that do not depend on any agent are planned as a fallback and for
+plain shells: the terminal bell, desktop-notification escape sequences, title
 changes, and the exit of the child process.
 
-Each agent is described by an adapter in `gypaete-agents`: how to launch it,
-how to resume a session, which hooks to install, how to map its events to the
-four states. The adapter boundary is validated in milestone 2 by adding Codex
+Each agent is described by an adapter in `gypaete-agents`: how to start it so
+that it reports, and what its reports mean; how to resume a session is
+planned. The adapter boundary is validated in milestone 2 by adding Codex
 after Claude Code.
 
 ## Terminal
@@ -364,19 +453,73 @@ without installing anything globally.
 
 There is no container or VM isolation in v1.
 
+**Exists today**
+([ADR-0018](adr/0018-git-is-the-record-of-worktrees.md), proposed), from the
+command line, and from the window for what is said at the end:
+
+- **Repositories.** `gypaete repo add` makes the repository of a directory
+  known to the daemon, under a name. Nothing is scanned for, and
+  `gypaete repo remove` forgets one without deleting anything. That list is
+  all the daemon stores.
+- **Git is the record of the worktrees.** The daemon asks git each time, so a
+  worktree made by hand with `git worktree add` is one like the others, and
+  one removed by hand is gone. A worktree is called by the name of its
+  directory.
+- **A task.** `gypaete new --worktree <branch> -- <program>` starts the
+  program in the worktree of that branch. A branch that is checked out
+  somewhere is joined there, which is how more terminals are opened on a
+  task. Otherwise the worktree is created in
+  `<data directory>/worktrees/<repository>/<branch>`, with `/` and whatever
+  else a directory should not be called replaced by `-`, and the branch with
+  it if it does not exist, from `--base` or from what the main working tree
+  has checked out.
+- **The setup script** is the executable file `.gypaete/setup` of the main
+  working tree. It runs once, in a worktree that was just created, in the
+  terminal of the session that asked for it and before its program:
+  the daemon starts `gypaete after-setup`, which runs the script and then
+  becomes the program. What it prints is on the screen. When it fails, the
+  program is not started, and the session ends with the script's exit code.
+  Ctrl+C interrupts the script, not what waits for it: a script that ends on
+  it has failed, and one that cleans up and succeeds is followed by the
+  program.
+- **Where a session is.** `gypaete list` shows the repository and the
+  worktree of each session, and `gypaete worktree list` the sessions of each
+  worktree. A session that was started with a plain directory is placed by
+  asking git once.
+- **Removal.** `gypaete worktree remove` refuses the main working tree, a
+  worktree in which a session still runs, and one for which a session is
+  being started. Git refuses one that holds modified or untracked files,
+  unless `--force` is given. The branch stays. Ignored files do not count as
+  work for git: they go with the worktree.
+
+The desktop application lists the sessions of each worktree together, under
+`repository / worktree`, and starts a task: Ctrl+Shift+N asks for a branch
+and a command, for one of the repositories the daemon knows. It does not add
+a repository, list the worktrees that have no session or remove one: the
+command line does.
+
 ## Git and GitHub
 
-`gypaete-git`, planned, wraps the `git` command-line program behind an internal
-trait, and GitHub operations go through the `gh` program behind a second trait.
+`gypaete-git` wraps the `git` command-line program behind an internal trait,
+and GitHub operations go through the `gh` program behind a second trait.
 ([ADR-0009](adr/0009-git-and-github-through-clis-behind-traits.md))
+
+**Exists today:** the trait and its implementation for what worktrees need:
+listing them, telling whether a name can be a branch and whether a branch
+exists, adding and removing a worktree. Git 2.36 or later is required, and
+checked the first time git is needed: a machine without git still gets
+sessions, and whoever asks for a repository is told what is missing. Git is
+run without a terminal to ask anything on, and what it says when it refuses
+is passed on to the user. Status, diffs, commits and everything GitHub are
+planned.
 
 Using the user's own `git` is the most reliable way to get worktrees right and
 to respect the user's configuration, hooks, credential helpers and commit
 signing. It also works with whatever repository format the user's git
 supports: this very repository uses SHA-256 object names, which libgit2 cannot
 read. Output is read from git's stable machine-readable formats. Changes in
-a worktree are detected through filesystem notifications, not by running
-`git status` on a timer.
+a worktree are to be detected through filesystem notifications, not by running
+`git status` on a timer; nothing watches a worktree yet.
 
 The traits are there so that a faster read path (for example a pure-Rust git
 library) or another forge can be added later without touching callers.
@@ -447,11 +590,17 @@ permission system stays in force.
 
 ## Storage
 
-Planned: the daemon keeps durable state in one SQLite database: repositories,
-worktrees, sessions (agent kind, working directory, the agent's own session
-identifier for resume, status history), rooms and their messages, paired
-devices. One file, no server, transactional, easy to back up and to inspect.
-Today there is no database: the running hosts are the list of sessions.
+Planned: the daemon keeps durable state in one SQLite database: sessions
+(agent kind, working directory, the agent's own session identifier for
+resume, status history), rooms and their messages, paired devices. One file,
+no server, transactional, easy to back up and to inspect.
+
+**Today** there is no database. The running hosts are the list of sessions,
+git is the list of worktrees, and the list of repositories is a small JSON
+file in the data directory (see
+[Files that outlast a daemon](#files-that-outlast-a-daemon)). That file moves
+into the database when there is one.
+([ADR-0018](adr/0018-git-is-the-record-of-worktrees.md), proposed)
 
 User configuration lives in text files, so it can be versioned and managed
 declaratively, which matters on NixOS.
@@ -493,12 +642,12 @@ scrollback limit, and do not survive a reboot.
 | `gypaete-term` | Terminal core: pseudo-terminal (`portable-pty`) and emulation (`alacritty_terminal`). No UI dependency. | Exists today |
 | `gypaete-proto` | Wire protocol: messages, framing, handshake, frames of a screen, and where a daemon keeps its files. | Exists today |
 | `gypaete-host` | The session host, as a library. | Exists today |
-| `gypaete-daemon` | The daemon, as a library. | Exists today (session registry) |
+| `gypaete-daemon` | The daemon, as a library. | Exists today (session registry, repositories and worktrees) |
 | `gypaete-client` | Shared client core: connection, protocol, state sync. Also exported to Kotlin through UniFFI. | Exists today; UniFFI in milestone 4 |
-| `gypaete-cli` | Binary `gypaete`: the command-line client, `gypaete daemon` and `gypaete host`. | Exists today |
+| `gypaete-cli` | Binary `gypaete`: the command-line client, `gypaete daemon`, `gypaete host`, `gypaete hook` and `gypaete after-setup`. | Exists today |
 | `gypaete-desktop` | GPUI application, binary `gypaete-desktop`. | Exists today |
-| `gypaete-agents` | Agent adapters and hook installers. | Planned, milestone 2 |
-| `gypaete-git` | Git and GitHub layer. | Planned, milestones 2, 3 and 6 |
+| `gypaete-agents` | Agent adapters: how to start an agent so that it reports its status, and what its reports mean. | Exists today, for Claude Code |
+| `gypaete-git` | Git and GitHub layer: the `git` program behind a trait. | Exists today, for worktrees; the rest in milestones 3 and 6 |
 
 Dependency direction: UI crates depend on `gypaete-client`; `gypaete-client`
 and `gypaete-daemon` depend on `gypaete-proto`; nothing below the UI depends on
@@ -546,9 +695,17 @@ is meant to be achieved. The measurements and the budgets are in
   rendered image. They need a graphics adapter and fonts, which the build
   sandbox does not have, so `nix flake check` and CI skip them; they are run
   by hand.
-- **Agents, planned:** integration tests against a fake agent, a small
-  scripted program that draws a known interface and fires hooks, so tests
-  need neither a real agent, nor a subscription, nor the network.
+- **Agents, exists today:** the adapter of an agent is tested on what the
+  real agent was seen to send. End to end, a fake agent stands in for it: a
+  small script named `claude` that runs the hooks it is given the way Claude
+  Code does, so the tests need neither a real agent, nor a subscription, nor
+  the network. Whether the real agent still behaves as recorded is checked by
+  hand, with the real agent.
+- **Git and worktrees, exist today:** the tests run the real `git` on
+  repositories they create in a temporary directory, with the configuration
+  of whoever runs them left out. The end-to-end tests of the command line
+  create a worktree, run a real setup script in the terminal of a session
+  and read its screen.
 - **UI:** kept thin so that little logic is only testable through a window.
 
 Tests wait for what they expect to appear, with a deadline, rather than for a
@@ -575,6 +732,44 @@ What milestone 1 leaves out, short of what a terminal user would expect:
 - Nothing stops the daemon when its last session is closed: it stays, idle.
   There is no command to stop it either; ending its process does, and leaves
   the sessions running.
+
+What the status of agents leaves out so far:
+
+- An agent typed by hand in a shell session reports nothing: only a session
+  started as an agent has hooks.
+- A session shows *waiting* from a request for a permission until the tool
+  that needed it has finished, not until the permission is given.
+- From its window, the desktop application only starts an agent as a task
+  in a worktree. Outside a worktree, it has to be given the agent on its
+  command line; `gypaete new` can do both.
+- A notification that was answered or is out of date is not withdrawn.
+- Only Claude Code is known.
+
+What repositories and worktrees leave out so far:
+
+- The desktop application starts a task and shows where sessions are, and
+  nothing else: adding a repository, listing worktrees that have no session
+  and removing one are for the command line.
+- In the prompt for a task, the line is only changed at its end, nothing can
+  be pasted, the command cannot hold an argument with a space, and text
+  composed by an input method is not taken.
+- Clients are not told when a worktree appears or goes, and nothing watches
+  what changes inside one.
+- A setup script that failed is not run again: the worktree has to be removed
+  and asked for again.
+- A session that could not be started leaves behind the worktree that was
+  created for it.
+- A session is placed where it was started. A shell that moves to another
+  worktree is not followed.
+- A removal waits for no session that is asked for after it looked at what
+  runs. One that is asked for the branch of the worktree creates the
+  worktree again. One that is only given a directory of the worktree, in the
+  moment git removes it, is refused if the directory is gone, or else runs
+  in a directory that is.
+- Where worktrees are created is not a setting, beyond the data directory.
+- Two daemons can share a data directory and its list of repositories, but
+  each only knows its own sessions: one does not see that a session of the
+  other runs in a worktree it is asked to remove.
 
 ## Platforms
 

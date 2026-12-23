@@ -68,7 +68,7 @@ pub(crate) enum Open {
 #[derive(Clone, Debug)]
 pub(crate) enum ViewEvent {
     /// The session the view was asked to create exists.
-    Created(SessionInfo),
+    Created(Box<SessionInfo>),
     /// The view cannot show its session; it shows why instead.
     Failed(String),
     /// `--bench-typing` has typed its last character.
@@ -283,7 +283,7 @@ impl TerminalView {
         terminal.send_input(typed_ahead);
         self.state = State::Attached(terminal);
         if let Some(info) = created {
-            cx.emit(ViewEvent::Created(info));
+            cx.emit(ViewEvent::Created(Box::new(info)));
         }
         if let Some(keystrokes) = self.bench_typing.take() {
             self.bench_task = Some(Self::bench(keystrokes, window, cx));

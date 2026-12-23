@@ -8,7 +8,7 @@ use gypaete_client::SessionId;
 pub(crate) const USAGE: &str = "\
 Usage: gypaete <command>
 
-Commands:
+Sessions:
   list                      List the sessions
   new [options] [-- <program> [<argument>...]]
                             Start a program in a new session, and attach to
@@ -17,8 +17,38 @@ Commands:
       -C, --cwd <directory>     Start the program there, not in the current
                                 directory
       -d, --detached            Do not attach: print the session and return
+      -a, --agent <agent>       Start the program as this agent (claude), so
+                                that it reports its status, or as a plain
+                                program (none); by default, the name of the
+                                program tells
+      -w, --worktree <branch>   Start the program in the worktree of this
+                                branch. A branch without one gets one, the
+                                branch is created if need be, and the setup
+                                script of the repository runs first
+      -r, --repository <name>   With --worktree: the repository, instead of
+                                the one the directory is in
+      -b, --base <commit>       With --worktree: where a branch that is
+                                created starts, instead of what the
+                                repository has checked out
   attach <session>          Show a session in this terminal; Ctrl+\\ detaches
   close <session>...        End sessions: their programs are hung up on
+
+Repositories and worktrees:
+  repo add [-n <name>] [<directory>]
+                            Make the git repository of a directory known,
+                            the current one by default: worktrees of it can
+                            then be created, and its sessions are told apart
+  repo list                 List the repositories
+  repo remove <name>...     Forget repositories; nothing is deleted
+  worktree list [<repository>]
+                            List the worktrees of one repository, or of all
+  worktree remove [options] <worktree>...
+                            Delete worktrees; their branches stay
+      -r, --repository <name>   The repository, instead of the one the
+                                current directory is in
+      -f, --force               Also when they hold work that is not
+                                committed, which is then lost
+
   daemon                    Run the daemon in the foreground; the other
                             commands start one when none is running
 
@@ -29,8 +59,15 @@ Options:
 Environment:
   GYPAETE_RUNTIME_DIR       Where the sockets are, instead of a directory
                             under $XDG_RUNTIME_DIR
+  GYPAETE_DATA_DIR          Where the daemon keeps the list of repositories
+                            and creates worktrees, instead of a directory
+                            under $XDG_DATA_HOME
   GYPAETE_LOG               What is logged: off, error, warn (the default),
                             info, debug or trace
+
+The setup script of a repository is the program .gypaete/setup in its main
+working tree. It runs in each new worktree, in the terminal of the session
+that asked for it, with GYPAETE_REPOSITORY set to the main working tree.
 ";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -41,10 +78,37 @@ pub(crate) enum Command {
     New(New),
     Attach(SessionId),
     Close(Vec<SessionId>),
+    RepoAdd {
+        /// `None` for the current directory.
+        directory: Option<PathBuf>,
+        /// Empty for the name of the repository's directory.
+        name: String,
+    },
+    RepoList,
+    RepoRemove(Vec<String>),
+    WorktreeList {
+        /// Empty for every repository.
+        repository: String,
+    },
+    WorktreeRemove {
+        /// Empty for the repository the current directory is in.
+        repository: String,
+        force: bool,
+        worktrees: Vec<String>,
+    },
     Daemon,
     /// Runs the host of one session. Started by the daemon, not by hand:
     /// the arguments are those of `HostConfig::from_args`.
     Host(Vec<OsString>),
+    /// Reports what an agent says to one of its hooks. Run by the agent,
+    /// not by hand: the argument is the name of the agent, and what it says
+    /// comes on the standard input.
+    Hook(Vec<OsString>),
+    /// Runs a setup script, then becomes a program. Started by the daemon
+    /// in a session whose worktree was just created, not by hand: the
+    /// arguments are the script, `--`, then the program and its arguments,
+    /// or nothing for the shell of the user.
+    AfterSetup(Vec<OsString>),
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -52,6 +116,15 @@ pub(crate) struct New {
     pub(crate) name: String,
     pub(crate) cwd: Option<PathBuf>,
     pub(crate) detached: bool,
+    /// The agent the program is; empty to tell from its name.
+    pub(crate) agent: String,
+    /// The branch in whose worktree the program starts.
+    pub(crate) worktree: Option<String>,
+    /// With `worktree`: its repository; empty for the one of the directory.
+    pub(crate) repository: String,
+    /// With `worktree`: where a branch that is created starts; empty for
+    /// what the repository has checked out.
+    pub(crate) base: String,
     pub(crate) program: Vec<String>,
 }
 
@@ -63,9 +136,18 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command,
         return Err("a command is expected".to_owned());
     };
     // The arguments of a host are paths and a command line: they are passed
-    // on as they are, valid Unicode or not.
+    // on as they are, valid Unicode or not. So are those of a program that
+    // waits for its worktree to be set up.
     if command == "host" {
         return Ok(Command::Host(args.collect()));
+    }
+    if command == "after-setup" {
+        return Ok(Command::AfterSetup(args.collect()));
+    }
+    // A hook is never refused for its arguments: the agent that runs it
+    // would take the refusal for an answer.
+    if command == "hook" {
+        return Ok(Command::Hook(args.collect()));
     }
 
     let mut rest = Vec::new();
@@ -96,6 +178,8 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command,
                 rest.into_iter().map(SessionId::new).collect(),
             ))
         }
+        "repo" => parse_repo(rest),
+        "worktree" => parse_worktree(rest),
         _ => Err(format!("{command:?} is not a command")),
     }
 }
@@ -107,41 +191,194 @@ fn no_arguments(command: &str, rest: &[String]) -> Result<(), String> {
     }
 }
 
+/// The arguments of a command, one at a time.
+struct Arguments {
+    command: &'static str,
+    rest: std::vec::IntoIter<String>,
+}
+
+/// One argument of a command.
+enum Argument {
+    /// An option, as it was written, and the value written with it as
+    /// `--option=value`, if any.
+    Option(String, Option<String>),
+    /// `--`: what follows is not for the command to interpret.
+    End,
+    Word(String),
+}
+
+impl Arguments {
+    fn new(command: &'static str, args: Vec<String>) -> Self {
+        Self {
+            command,
+            rest: args.into_iter(),
+        }
+    }
+
+    fn next(&mut self) -> Option<Argument> {
+        let arg = self.rest.next()?;
+        Some(if arg == "--" {
+            Argument::End
+        } else if let Some((option, value)) = arg.split_once('=')
+            && option.starts_with("--")
+        {
+            Argument::Option(option.to_owned(), Some(value.to_owned()))
+        } else if arg.starts_with('-') && arg.len() > 1 {
+            Argument::Option(arg, None)
+        } else {
+            Argument::Word(arg)
+        })
+    }
+
+    /// The value of an option: the one written with it, or the next
+    /// argument.
+    fn value(&mut self, option: &str, inline: Option<String>) -> Result<String, String> {
+        inline
+            .or_else(|| self.rest.next())
+            .ok_or_else(|| format!("{option} expects a value"))
+    }
+
+    fn unknown(&self, option: &str) -> String {
+        format!("{} has no option {option}", self.command)
+    }
+}
+
+/// Checks that an option that takes no value was given none.
+fn flag(option: &str, inline: Option<String>) -> Result<(), String> {
+    match inline {
+        Some(_) => Err(format!("{option} takes no value")),
+        None => Ok(()),
+    }
+}
+
 fn parse_new(args: Vec<String>) -> Result<New, String> {
     let mut new = New::default();
-    let mut args = args.into_iter();
-    while let Some(arg) = args.next() {
-        // Options may be written `--name=value` as well as `--name value`.
-        let (option, inline) = match arg.split_once('=') {
-            Some((option, value)) if option.starts_with("--") => (option, Some(value.to_owned())),
-            _ => (arg.as_str(), None),
-        };
-        let mut value = || {
-            inline
-                .clone()
-                .or_else(|| args.next())
-                .ok_or_else(|| format!("{option} expects a value"))
-        };
-        match option {
-            "--" => {
-                new.program = args.collect();
+    let mut args = Arguments::new("new", args);
+    while let Some(argument) = args.next() {
+        match argument {
+            Argument::End => {
+                new.program = args.rest.by_ref().collect();
                 if new.program.is_empty() {
                     return Err("a program is expected after --".to_owned());
                 }
-                break;
             }
-            "-n" | "--name" => new.name = value()?,
-            "-C" | "--cwd" => new.cwd = Some(PathBuf::from(value()?)),
-            "-d" | "--detached" => new.detached = true,
-            _ if option.starts_with('-') => return Err(format!("new has no option {option}")),
-            _ => {
+            Argument::Option(option, inline) => match option.as_str() {
+                "-n" | "--name" => new.name = args.value(&option, inline)?,
+                "-C" | "--cwd" => new.cwd = Some(PathBuf::from(args.value(&option, inline)?)),
+                "-d" | "--detached" => {
+                    flag(&option, inline)?;
+                    new.detached = true;
+                }
+                "-a" | "--agent" => new.agent = args.value(&option, inline)?,
+                "-w" | "--worktree" => new.worktree = Some(args.value(&option, inline)?),
+                "-r" | "--repository" => new.repository = args.value(&option, inline)?,
+                "-b" | "--base" => new.base = args.value(&option, inline)?,
+                _ => return Err(args.unknown(&option)),
+            },
+            Argument::Word(word) => {
                 return Err(format!(
-                    "unexpected argument {arg:?}; a program is given after --"
+                    "unexpected argument {word:?}; a program is given after --"
                 ));
             }
         }
     }
+    if new.worktree.is_none() {
+        for (option, value) in [("--repository", &new.repository), ("--base", &new.base)] {
+            if !value.is_empty() {
+                return Err(format!("{option} only goes with --worktree"));
+            }
+        }
+    }
     Ok(new)
+}
+
+fn parse_repo(args: Vec<String>) -> Result<Command, String> {
+    let mut args = args.into_iter();
+    let action = args.next();
+    let rest: Vec<String> = args.collect();
+    match action.as_deref() {
+        Some("add") => {
+            let mut directory = None;
+            let mut name = String::new();
+            let mut args = Arguments::new("repo add", rest);
+            while let Some(argument) = args.next() {
+                match argument {
+                    Argument::Option(option, inline) => match option.as_str() {
+                        "-n" | "--name" => name = args.value(&option, inline)?,
+                        _ => return Err(args.unknown(&option)),
+                    },
+                    Argument::Word(word) if directory.is_none() => {
+                        directory = Some(PathBuf::from(word));
+                    }
+                    Argument::Word(_) | Argument::End => {
+                        return Err("repo add expects one directory at most".to_owned());
+                    }
+                }
+            }
+            Ok(Command::RepoAdd { directory, name })
+        }
+        Some("list" | "ls") => no_arguments("repo list", &rest).map(|()| Command::RepoList),
+        Some("remove" | "rm") => {
+            if rest.is_empty() || rest.iter().any(|name| name.starts_with('-')) {
+                return Err("repo remove expects one repository or more".to_owned());
+            }
+            Ok(Command::RepoRemove(rest))
+        }
+        Some(other) => Err(format!(
+            "repo has no command {other:?}: it has add, list and remove"
+        )),
+        None => Err("repo expects a command: add, list or remove".to_owned()),
+    }
+}
+
+fn parse_worktree(args: Vec<String>) -> Result<Command, String> {
+    let mut args = args.into_iter();
+    let action = args.next();
+    let rest: Vec<String> = args.collect();
+    match action.as_deref() {
+        Some("list" | "ls") => match rest.as_slice() {
+            [] => Ok(Command::WorktreeList {
+                repository: String::new(),
+            }),
+            [repository] if !repository.starts_with('-') => Ok(Command::WorktreeList {
+                repository: repository.clone(),
+            }),
+            _ => Err("worktree list expects one repository at most".to_owned()),
+        },
+        Some("remove" | "rm") => {
+            let mut repository = String::new();
+            let mut force = false;
+            let mut worktrees = Vec::new();
+            let mut args = Arguments::new("worktree remove", rest);
+            while let Some(argument) = args.next() {
+                match argument {
+                    Argument::Option(option, inline) => match option.as_str() {
+                        "-r" | "--repository" => repository = args.value(&option, inline)?,
+                        "-f" | "--force" => {
+                            flag(&option, inline)?;
+                            force = true;
+                        }
+                        _ => return Err(args.unknown(&option)),
+                    },
+                    Argument::Word(word) => worktrees.push(word),
+                    // What follows is a worktree, whatever it looks like.
+                    Argument::End => worktrees.extend(args.rest.by_ref()),
+                }
+            }
+            if worktrees.is_empty() {
+                return Err("worktree remove expects one worktree or more".to_owned());
+            }
+            Ok(Command::WorktreeRemove {
+                repository,
+                force,
+                worktrees,
+            })
+        }
+        Some(other) => Err(format!(
+            "worktree has no command {other:?}: it has list and remove"
+        )),
+        None => Err("worktree expects a command: list or remove".to_owned()),
+    }
 }
 
 #[cfg(test)]
@@ -170,11 +407,28 @@ mod tests {
                 SessionId::new("2")
             ]))
         );
-        // A host receives its arguments untouched.
+        // A hook takes whatever it is given: it must not fail on it.
+        assert_eq!(
+            parse_words(&["hook", "claude", "--help"]),
+            Ok(Command::Hook(
+                ["claude", "--help"].map(OsString::from).to_vec()
+            ))
+        );
+        assert_eq!(parse_words(&["hook"]), Ok(Command::Hook(Vec::new())));
+        // A host receives its arguments untouched, and so does what sets a
+        // worktree up.
         assert_eq!(
             parse_words(&["host", "--socket", "/run/x.sock", "--", "sh", "--help"]),
             Ok(Command::Host(
                 ["--socket", "/run/x.sock", "--", "sh", "--help"]
+                    .map(OsString::from)
+                    .to_vec()
+            ))
+        );
+        assert_eq!(
+            parse_words(&["after-setup", "/repo/.gypaete/setup", "--", "claude", "-h"]),
+            Ok(Command::AfterSetup(
+                ["/repo/.gypaete/setup", "--", "claude", "-h"]
                     .map(OsString::from)
                     .to_vec()
             ))
@@ -193,6 +447,7 @@ mod tests {
                 cwd: Some(PathBuf::from("/srv")),
                 detached: true,
                 program: vec!["claude".to_owned(), "--name".to_owned(), "-d".to_owned()],
+                ..New::default()
             }))
         );
         assert_eq!(
@@ -202,6 +457,112 @@ mod tests {
                 cwd: Some(PathBuf::from("/tmp")),
                 ..New::default()
             }))
+        );
+        for words in [
+            &["new", "-a", "claude", "--", "my-claude"][..],
+            &["new", "--agent=claude", "--", "my-claude"],
+        ] {
+            assert_eq!(
+                parse_words(words),
+                Ok(Command::New(New {
+                    agent: "claude".to_owned(),
+                    program: vec!["my-claude".to_owned()],
+                    ..New::default()
+                }))
+            );
+        }
+    }
+
+    #[test]
+    fn new_can_start_in_the_worktree_of_a_branch() {
+        assert_eq!(
+            parse_words(&["new", "-w", "feat/scroll", "--", "claude"]),
+            Ok(Command::New(New {
+                worktree: Some("feat/scroll".to_owned()),
+                program: vec!["claude".to_owned()],
+                ..New::default()
+            }))
+        );
+        assert_eq!(
+            parse_words(&[
+                "new",
+                "--worktree=fix",
+                "--repository",
+                "gypaete",
+                "-b",
+                "origin/main",
+                "-d"
+            ]),
+            Ok(Command::New(New {
+                worktree: Some("fix".to_owned()),
+                repository: "gypaete".to_owned(),
+                base: "origin/main".to_owned(),
+                detached: true,
+                ..New::default()
+            }))
+        );
+    }
+
+    #[test]
+    fn repositories_and_worktrees_have_their_commands() {
+        assert_eq!(
+            parse_words(&["repo", "add"]),
+            Ok(Command::RepoAdd {
+                directory: None,
+                name: String::new()
+            })
+        );
+        for words in [
+            &["repo", "add", "--name", "site", "/srv/checkout"][..],
+            &["repo", "add", "/srv/checkout", "-n", "site"],
+            &["repo", "add", "--name=site", "/srv/checkout"],
+        ] {
+            assert_eq!(
+                parse_words(words),
+                Ok(Command::RepoAdd {
+                    directory: Some(PathBuf::from("/srv/checkout")),
+                    name: "site".to_owned()
+                }),
+                "{words:?}"
+            );
+        }
+        assert_eq!(parse_words(&["repo", "list"]), Ok(Command::RepoList));
+        assert_eq!(parse_words(&["repo", "ls"]), Ok(Command::RepoList));
+        assert_eq!(
+            parse_words(&["repo", "rm", "site", "gypaete"]),
+            Ok(Command::RepoRemove(vec![
+                "site".to_owned(),
+                "gypaete".to_owned()
+            ]))
+        );
+
+        assert_eq!(
+            parse_words(&["worktree", "list"]),
+            Ok(Command::WorktreeList {
+                repository: String::new()
+            })
+        );
+        assert_eq!(
+            parse_words(&["worktree", "ls", "gypaete"]),
+            Ok(Command::WorktreeList {
+                repository: "gypaete".to_owned()
+            })
+        );
+        assert_eq!(
+            parse_words(&["worktree", "remove", "fix", "feat-scroll"]),
+            Ok(Command::WorktreeRemove {
+                repository: String::new(),
+                force: false,
+                worktrees: vec!["fix".to_owned(), "feat-scroll".to_owned()],
+            })
+        );
+        assert_eq!(
+            parse_words(&["worktree", "rm", "-f", "fix", "-r", "gypaete", "--", "-odd"]),
+            Ok(Command::WorktreeRemove {
+                repository: "gypaete".to_owned(),
+                force: true,
+                worktrees: vec!["fix".to_owned(), "-odd".to_owned()],
+            })
         );
     }
 
@@ -220,6 +581,58 @@ mod tests {
             (
                 &["new", "claude"],
                 "unexpected argument \"claude\"; a program is given after --",
+            ),
+            (&["new", "--detached=yes"], "--detached takes no value"),
+            (
+                &["new", "-r", "app"],
+                "--repository only goes with --worktree",
+            ),
+            (
+                &["new", "--base", "main"],
+                "--base only goes with --worktree",
+            ),
+            (&["new", "-w"], "-w expects a value"),
+            (&["repo"], "repo expects a command: add, list or remove"),
+            (
+                &["repo", "forget"],
+                "repo has no command \"forget\": it has add, list and remove",
+            ),
+            (
+                &["repo", "add", "a", "b"],
+                "repo add expects one directory at most",
+            ),
+            (
+                &["repo", "add", "--force"],
+                "repo add has no option --force",
+            ),
+            (
+                &["repo", "list", "all"],
+                "repo list takes no argument, got \"all\"",
+            ),
+            (
+                &["repo", "remove"],
+                "repo remove expects one repository or more",
+            ),
+            (&["worktree"], "worktree expects a command: list or remove"),
+            (
+                &["worktree", "add"],
+                "worktree has no command \"add\": it has list and remove",
+            ),
+            (
+                &["worktree", "list", "a", "b"],
+                "worktree list expects one repository at most",
+            ),
+            (
+                &["worktree", "remove", "-f"],
+                "worktree remove expects one worktree or more",
+            ),
+            (
+                &["worktree", "remove", "--all", "x"],
+                "worktree remove has no option --all",
+            ),
+            (
+                &["worktree", "remove", "--force=1", "x"],
+                "--force takes no value",
             ),
         ] {
             assert_eq!(parse_words(words), Err(message.to_owned()), "{words:?}");

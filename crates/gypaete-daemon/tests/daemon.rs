@@ -9,17 +9,69 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use gypaete_daemon::{Daemon, DaemonConfig, DaemonError, ThreadLauncher};
+use gypaete_daemon::{Daemon, DaemonConfig, DaemonError, GitCli, ThreadLauncher};
 use gypaete_proto::handshake::{self, Protocol};
-use gypaete_proto::local::RuntimeDir;
+use gypaete_proto::local::{REPOSITORY_VARIABLE, RuntimeDir, WORKTREE_VARIABLE};
 use gypaete_proto::{
-    ClientMessage, ClientRequest, CreateSession, ErrorCode, ErrorReply, Exit, Input, Receiver,
-    Resize, Sender, ServerEvent, ServerMessage, ServerReply, SessionId, SessionInfo,
+    AgentEvent, AgentEventKind, ClientMessage, ClientRequest, CreateSession, ErrorCode, ErrorReply,
+    Exit, InWorktree, Input, Receiver, RepositoryInfo, Resize, Sender, ServerEvent, ServerMessage,
+    ServerReply, SessionId, SessionInfo, Status, WorktreeInfo,
 };
 use gypaete_term::{GridSize, Modes, Snapshot};
 
 /// How long a test waits for something before it is declared missing.
 const PATIENCE: Duration = Duration::from_secs(20);
+
+/// What the daemon is told the `gypaete` program is, unless a test wrote a
+/// stand-in for it. Nothing runs it.
+const HOOK_PROGRAM: &str = "/opt/gypaete/bin/gypaete";
+
+/// What stands in for `gypaete` where a test needs a worktree to be set
+/// up: it shows how it was started, then does what `gypaete after-setup`
+/// does.
+const FAKE_GYPAETE: &str = r#"#!/bin/sh
+printf '%s\r\n' "gypaete: $*"
+[ "$1" = after-setup ] || exit 64
+script=$2
+shift 3
+"$script" || exit
+exec "$@"
+"#;
+
+/// A program named like an agent, which shows what it was started with and
+/// then repeats what it is sent.
+const FAKE_AGENT: &str = r#"#!/bin/sh
+printf '%s\r\n' "args: $*" "session: $GYPAETE_SESSION" "directory: $GYPAETE_RUNTIME_DIR"
+exec cat
+"#;
+
+/// Runs git in `directory` the way the tests need it: without the
+/// configuration of whoever runs them, which could sign commits, run hooks
+/// or rename the first branch. Returns what it printed.
+fn git(directory: &Path, args: &[&str]) -> String {
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(directory)
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_AUTHOR_NAME", "Test")
+        .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
+        .env("GIT_COMMITTER_NAME", "Test")
+        .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
+        .output()
+        .expect("run git");
+    assert!(
+        output.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).trim().to_owned()
+}
+
+fn text(path: &Path) -> String {
+    path.to_str().expect("a path that is text").to_owned()
+}
 
 /// A runtime directory that goes away with the test.
 struct TestDir(RuntimeDir);
@@ -45,11 +97,82 @@ impl TestDir {
         Daemon::start(DaemonConfig {
             runtime_dir: self.0.clone(),
             launcher: Arc::new(ThreadLauncher),
+            program: self.program(),
+            git: Arc::new(self.git()),
+            data_dir: self.data_dir(),
         })
     }
 
     fn client(&self) -> TestClient {
         TestClient::connect(&self.0.daemon_socket())
+    }
+
+    /// Writes a program named like an agent, which shows what it was started
+    /// with and then repeats what it is sent. Returns its path.
+    fn fake_agent(&self) -> String {
+        self.fake_agent_named("claude")
+    }
+
+    fn fake_agent_named(&self, name: &str) -> String {
+        text(&write_program(
+            &self.0.path().join("bin").join(name),
+            FAKE_AGENT,
+        ))
+    }
+
+    /// Git without the configuration of whoever runs the tests, and that
+    /// does not look for a repository above the directory of the test.
+    fn git(&self) -> GitCli {
+        GitCli::default()
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CEILING_DIRECTORIES", self.0.path())
+    }
+
+    fn data_dir(&self) -> PathBuf {
+        self.0.path().join("data")
+    }
+
+    /// Where a stand-in for the `gypaete` program is, once written.
+    fn fake_gypaete(&self) -> PathBuf {
+        self.0.path().join("bin").join("gypaete")
+    }
+
+    /// What the daemon is told the `gypaete` program is.
+    fn program(&self) -> PathBuf {
+        let fake = self.fake_gypaete();
+        if fake.exists() {
+            fake
+        } else {
+            PathBuf::from(HOOK_PROGRAM)
+        }
+    }
+
+    /// Makes a repository with one commit on `main`, and returns where it
+    /// is, as git names it.
+    fn repository(&self, name: &str) -> PathBuf {
+        let path = self.0.path().join(name);
+        std::fs::create_dir_all(&path).expect("create the repository");
+        let path = path.canonicalize().expect("a real path");
+        git(&path, &["init", "--quiet", "--initial-branch", "main"]);
+        std::fs::write(path.join("README"), "one\n").expect("write a file");
+        git(&path, &["add", "README"]);
+        git(&path, &["commit", "--quiet", "--message", "first"]);
+        path
+    }
+
+    /// Where the daemon puts the worktree `name` of a repository.
+    fn worktree(&self, repository: &str, name: &str) -> PathBuf {
+        let data = self.data_dir().canonicalize().expect("a data directory");
+        data.join("worktrees").join(repository).join(name)
+    }
+
+    /// Where the settings of the agent of a session are written.
+    fn agent_settings(&self, session: &SessionId) -> PathBuf {
+        self.0
+            .agent_dir(session)
+            .expect("a plain identifier")
+            .join("claude-settings.json")
     }
 }
 
@@ -57,6 +180,18 @@ impl Drop for TestDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(self.0.path());
     }
+}
+
+/// Writes a script and makes it a program. Returns where it is.
+fn write_program(path: &Path, script: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let directory = path.parent().expect("a file in a directory");
+    std::fs::create_dir_all(directory).expect("create the directory of the program");
+    std::fs::write(path, script).expect("write the program");
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
+        .expect("make it a program");
+    path.to_owned()
 }
 
 /// A client that speaks the protocol by hand.
@@ -150,6 +285,138 @@ impl TestClient {
             ..CreateSession::default()
         })
         .expect("the session starts")
+    }
+
+    /// Starts `program`, which shows its arguments, in a terminal wide
+    /// enough to show them on one line.
+    fn create_agent(
+        &mut self,
+        program: &str,
+        args: &[&str],
+        agent: &str,
+    ) -> Result<SessionInfo, ErrorReply> {
+        self.try_create(CreateSession {
+            program: program.to_owned(),
+            args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+            cwd: "/".to_owned(),
+            size: GridSize::new(200, 6),
+            agent: agent.to_owned(),
+            ..CreateSession::default()
+        })
+    }
+
+    /// Starts `script` with `sh` in `directory`, in a terminal wide enough
+    /// to show a path on one line.
+    fn create_at(&mut self, directory: &Path, script: &str) -> SessionInfo {
+        self.try_create(CreateSession {
+            program: "sh".to_owned(),
+            args: vec!["-c".to_owned(), script.to_owned()],
+            cwd: text(directory),
+            size: GridSize::new(200, 8),
+            ..CreateSession::default()
+        })
+        .expect("the session starts")
+    }
+
+    /// Starts `script` with `sh` in the worktree of a branch.
+    fn create_in_worktree(
+        &mut self,
+        worktree: InWorktree,
+        script: &str,
+    ) -> Result<SessionInfo, ErrorReply> {
+        self.try_create(CreateSession {
+            program: "sh".to_owned(),
+            args: vec!["-c".to_owned(), script.to_owned()],
+            cwd: "/".to_owned(),
+            size: GridSize::new(200, 8),
+            worktree: Some(worktree),
+            ..CreateSession::default()
+        })
+    }
+
+    fn add_repository(&mut self, path: &Path, name: &str) -> Result<RepositoryInfo, ErrorReply> {
+        let request = ClientRequest::AddRepository {
+            path: text(path),
+            name: name.to_owned(),
+        };
+        match self.request(request) {
+            ServerReply::Repository(repository) => Ok(repository),
+            ServerReply::Error(error) => Err(error),
+            other => panic!("expected the repository, got {other:?}"),
+        }
+    }
+
+    fn repositories(&mut self) -> Vec<RepositoryInfo> {
+        match self.request(ClientRequest::ListRepositories) {
+            ServerReply::Repositories(repositories) => repositories,
+            other => panic!("expected the repositories, got {other:?}"),
+        }
+    }
+
+    fn worktrees(&mut self, repository: &str) -> Vec<WorktreeInfo> {
+        let request = ClientRequest::ListWorktrees {
+            repository: repository.to_owned(),
+        };
+        match self.request(request) {
+            ServerReply::Worktrees(worktrees) => worktrees,
+            other => panic!("expected the worktrees, got {other:?}"),
+        }
+    }
+
+    fn remove_worktree(&mut self, repository: &str, name: &str, force: bool) -> ServerReply {
+        self.request(ClientRequest::RemoveWorktree {
+            repository: repository.to_owned(),
+            name: name.to_owned(),
+            force,
+        })
+    }
+
+    /// Attaches to a session and reads its screen until `done`.
+    fn screen(&mut self, session: &SessionId, done: impl Fn(&Snapshot) -> bool) -> Snapshot {
+        self.attach(session);
+        let mut screen = Snapshot::default();
+        self.frames_until(session, &mut screen, done);
+        screen
+    }
+
+    /// Waits for the program of a session to end, and returns how.
+    fn exit(&mut self, session: &SessionId) -> Exit {
+        self.attach(session);
+        loop {
+            let listed = self.list();
+            let listed = listed
+                .iter()
+                .find(|listed| listed.id == *session)
+                .expect("the session is listed");
+            if let Some(exit) = listed.exit {
+                return exit;
+            }
+            self.event(
+                |event| matches!(event, ServerEvent::SessionChanged(info) if info.id == *session),
+            );
+        }
+    }
+
+    /// Reports an event of the agent of a session.
+    fn report(&mut self, session: &SessionId, event: AgentEvent) {
+        self.expect_ok(ClientRequest::AgentEvent {
+            session: session.clone(),
+            event,
+        });
+    }
+
+    /// Waits for a session to be announced with this status.
+    fn status(&mut self, session: &SessionId, status: Status) -> SessionInfo {
+        let event = self.event(|event| {
+            matches!(
+                event,
+                ServerEvent::SessionChanged(info) if info.id == *session && info.status == status
+            )
+        });
+        match event {
+            ServerEvent::SessionChanged(info) => info,
+            other => unreachable!("{other:?}"),
+        }
     }
 
     fn try_create(&mut self, create: CreateSession) -> Result<SessionInfo, ErrorReply> {
@@ -515,6 +782,20 @@ fn requests_that_cannot_be_served_say_why() {
         .expect_err("the directory is relative");
     assert_eq!(error.code, ErrorCode::Invalid);
 
+    let missing = directory.0.path().join("no-such-directory");
+    let error = client
+        .try_create(CreateSession {
+            program: "cat".to_owned(),
+            cwd: text(&missing),
+            ..CreateSession::default()
+        })
+        .expect_err("the directory does not exist");
+    assert_eq!(error.code, ErrorCode::Invalid);
+    assert_eq!(
+        error.message,
+        format!("{} is not a directory", missing.display())
+    );
+
     // None of this disturbed the daemon.
     assert_eq!(client.list().len(), 1);
 }
@@ -623,4 +904,771 @@ fn a_program_that_ends_at_once_is_known_to_have_exited() {
         }
         client.expect_ok(ClientRequest::CloseSession(session.id));
     }
+}
+
+#[test]
+fn an_agent_is_started_with_what_makes_it_report() {
+    let directory = TestDir::new();
+    let _daemon = directory.start();
+    let agent = directory.fake_agent();
+    let mut client = directory.client();
+
+    // Told from the name of its program, and described by what was asked.
+    let session = client
+        .create_agent(&agent, &["--continue"], "")
+        .expect("the agent starts");
+    assert_eq!(session.agent, "claude");
+    assert_eq!(session.program, agent);
+    assert_eq!(session.args, ["--continue"]);
+    assert_eq!(session.status, Status::None);
+
+    // It is given settings that hold the hooks, and the hooks know which
+    // session and which daemon they report to.
+    let settings = directory.agent_settings(&session.id);
+    let written = std::fs::read_to_string(&settings).expect("the settings were written");
+    assert!(
+        written.contains(&format!("\"command\": \"{HOOK_PROGRAM} hook claude\"")),
+        "{written}"
+    );
+    client.attach(&session.id);
+    let mut screen = Snapshot::default();
+    client.frames_until(&session.id, &mut screen, |screen| {
+        screen.row_text(2).starts_with("directory: ")
+    });
+    assert_eq!(
+        screen.row_text(0),
+        format!("args: --settings {} --continue", settings.display())
+    );
+    assert_eq!(screen.row_text(1), format!("session: {}", session.id));
+    assert_eq!(
+        screen.row_text(2),
+        format!("directory: {}", directory.0.path().display())
+    );
+
+    // A plain program is told where it runs too, and nothing else changes.
+    let plain =
+        client.create(r#"printf '%s in %s' "$GYPAETE_SESSION" "$GYPAETE_RUNTIME_DIR"; cat"#);
+    assert_eq!(plain.agent, "");
+    client.attach(&plain.id);
+    let mut screen = Snapshot::default();
+    let expected = format!("{} in {}", plain.id, directory.0.path().display());
+    client.frames_until(&plain.id, &mut screen, |screen| {
+        screen.text().replace('\n', "").starts_with(&expected)
+    });
+    assert!(!directory.agent_settings(&plain.id).exists());
+}
+
+#[test]
+fn a_client_chooses_whether_a_program_is_an_agent() {
+    let directory = TestDir::new();
+    let _daemon = directory.start();
+    let agent = directory.fake_agent();
+    let mut client = directory.client();
+
+    // Not an agent, whatever its name.
+    let plain = client
+        .create_agent(&agent, &["--continue"], "none")
+        .expect("the program starts");
+    assert_eq!(plain.agent, "");
+    client.attach(&plain.id);
+    let mut screen = Snapshot::default();
+    client.frames_until(&plain.id, &mut screen, |screen| {
+        screen.row_text(0) == "args: --continue"
+    });
+    assert!(!directory.agent_settings(&plain.id).exists());
+
+    // An agent, whatever its name.
+    let wrapper = directory.fake_agent_named("my-agent");
+    let named = client
+        .create_agent(&wrapper, &["--continue"], "claude")
+        .expect("the agent starts");
+    assert_eq!(named.agent, "claude");
+    assert_eq!(named.args, ["--continue"]);
+    client.attach(&named.id);
+    let mut screen = Snapshot::default();
+    let settings = directory.agent_settings(&named.id);
+    client.frames_until(&named.id, &mut screen, |screen| {
+        screen.row_text(0) == format!("args: --settings {} --continue", settings.display())
+    });
+
+    let error = client
+        .create_agent(&agent, &[], "clod")
+        .expect_err("not an agent");
+    assert_eq!(error.code, ErrorCode::Invalid);
+    assert_eq!(
+        error.message,
+        "\"clod\" is not an agent this daemon knows: it knows claude"
+    );
+
+    // Settings of the user's own that the hooks cannot be added to: the
+    // agent is not started without what was asked for.
+    let error = client
+        .create_agent(&agent, &["--settings", "{broken"], "")
+        .expect_err("unusable settings");
+    assert_eq!(error.code, ErrorCode::Failed);
+    assert!(
+        error
+            .message
+            .starts_with("the settings given to the agent cannot be read: "),
+        "{}",
+        error.message
+    );
+
+    let sessions: Vec<SessionId> = client.list().into_iter().map(|info| info.id).collect();
+    assert_eq!(sessions, [plain.id, named.id]);
+}
+
+#[test]
+fn what_an_agent_reports_reaches_the_clients_and_survives_the_daemon() {
+    let directory = TestDir::new();
+    let daemon = directory.start();
+    let mut client = directory.client();
+    let mut watcher = directory.client();
+    watcher.expect_ok(ClientRequest::Subscribe);
+    let session = client.create("cat").id;
+    client.attach(&session);
+
+    client.report(&session, AgentEvent::new(AgentEventKind::Started));
+    assert_eq!(watcher.status(&session, Status::Idle).status_detail, "");
+    client.report(&session, AgentEvent::new(AgentEventKind::TurnStarted));
+    watcher.status(&session, Status::Working);
+    client.report(
+        &session,
+        AgentEvent::new(AgentEventKind::Blocked).detail("Bash: Run the tests"),
+    );
+    let waiting = watcher.status(&session, Status::Waiting);
+    assert_eq!(waiting.status_detail, "Bash: Run the tests");
+    assert!(waiting.status_unix_ms >= waiting.created_unix_ms);
+    // Whoever is attached hears it too, subscribed or not.
+    assert_eq!(client.status(&session, Status::Waiting), waiting);
+    assert_eq!(client.list(), std::slice::from_ref(&waiting));
+
+    let error = client.expect_error(ClientRequest::AgentEvent {
+        session: SessionId::new("99"),
+        event: AgentEvent::new(AgentEventKind::Started),
+    });
+    assert_eq!(error.code, ErrorCode::NotFound);
+    assert_eq!(error.message, "there is no session 99");
+
+    // The status is kept with the session, not with the daemon.
+    drop(daemon);
+    let _daemon = directory.start();
+    let mut client = directory.client();
+    assert_eq!(client.list(), [waiting]);
+    client.attach(&session);
+    client.report(&session, AgentEvent::new(AgentEventKind::Unblocked));
+    client.status(&session, Status::Working);
+    client.report(
+        &session,
+        AgentEvent::new(AgentEventKind::TurnEnded).detail("All tests pass."),
+    );
+    assert_eq!(
+        client.status(&session, Status::Done).status_detail,
+        "All tests pass."
+    );
+}
+
+#[test]
+fn what_an_agent_was_started_with_goes_away_with_its_session() {
+    let directory = TestDir::new();
+    let daemon = directory.start();
+    let agent = directory.fake_agent();
+    let mut client = directory.client();
+    let kept = client.create_agent(&agent, &[], "").expect("starts").id;
+    let closed = client.create_agent(&agent, &[], "").expect("starts").id;
+    assert!(directory.agent_settings(&kept).exists());
+    assert!(directory.agent_settings(&closed).exists());
+
+    client.expect_ok(ClientRequest::CloseSession(closed.clone()));
+    assert!(!directory.0.agent_dir(&closed).expect("plain").exists());
+    assert!(directory.agent_settings(&kept).exists());
+
+    // What a session that ended without a daemon left behind is removed by
+    // the next daemon; what a running session needs is not.
+    drop(daemon);
+    let stale = directory.0.agent_dir(&SessionId::new("77")).expect("plain");
+    std::fs::create_dir_all(&stale).expect("create");
+    std::fs::write(stale.join("claude-settings.json"), "{}").expect("write");
+    let _daemon = directory.start();
+    assert!(!stale.exists());
+    assert!(directory.agent_settings(&kept).exists());
+}
+
+fn branch(repository: &str, branch: &str) -> InWorktree {
+    InWorktree {
+        repository: repository.to_owned(),
+        branch: branch.to_owned(),
+        base: String::new(),
+    }
+}
+
+/// What a session shows of where it runs.
+const WHERE: &str =
+    r#"printf '%s\r\n' "in $PWD" "of $GYPAETE_REPOSITORY" "at $GYPAETE_WORKTREE" end; exec cat"#;
+
+#[test]
+fn repositories_are_added_listed_and_forgotten() {
+    let directory = TestDir::new();
+    let daemon = directory.start();
+    let mut client = directory.client();
+    let app = directory.repository("app");
+    let site = directory.repository("site");
+    assert_eq!(client.repositories(), []);
+
+    // From anywhere inside it, and under the name of its directory.
+    std::fs::create_dir_all(app.join("src/deep")).expect("create a directory");
+    let added = client
+        .add_repository(&app.join("src/deep"), "")
+        .expect("the repository is added");
+    let expected = RepositoryInfo {
+        name: "app".to_owned(),
+        path: text(&app),
+    };
+    assert_eq!(added, expected);
+    // Adding it again changes nothing, and it keeps its name.
+    assert_eq!(client.add_repository(&app, ""), Ok(expected.clone()));
+    let error = client
+        .add_repository(&app, "other")
+        .expect_err("it has a name already");
+    assert_eq!(error.code, ErrorCode::Invalid);
+    assert_eq!(
+        error.message,
+        format!("{} is already known, as app", app.display())
+    );
+
+    // A name is given, and no two repositories share one.
+    let error = client
+        .add_repository(&site, "app")
+        .expect_err("the name is taken");
+    assert_eq!(
+        error.message,
+        "another repository is already called app: this one needs another name"
+    );
+    let error = client
+        .add_repository(&site, "my site")
+        .expect_err("not a name");
+    assert_eq!(error.code, ErrorCode::Invalid);
+    let site = client
+        .add_repository(&site, "site.v2")
+        .expect("the repository is added");
+    assert_eq!(site.name, "site.v2");
+    assert_eq!(client.repositories(), [expected.clone(), site.clone()]);
+
+    // What is not a repository is refused, with git's own words.
+    let outside = directory.0.path().join("outside");
+    std::fs::create_dir_all(&outside).expect("create a directory");
+    let error = client
+        .add_repository(&outside, "")
+        .expect_err("not a repository");
+    assert_eq!(error.code, ErrorCode::Invalid);
+    assert!(
+        error
+            .message
+            .starts_with(&format!("{} is not in a git repository", outside.display())),
+        "{}",
+        error.message
+    );
+    let error = client
+        .add_repository(Path::new("relative"), "")
+        .expect_err("not an absolute path");
+    assert_eq!(error.code, ErrorCode::Invalid);
+
+    // The list outlasts the daemon.
+    drop(client);
+    drop(daemon);
+    let _daemon = directory.start();
+    let mut client = directory.client();
+    assert_eq!(client.repositories(), [expected.clone(), site]);
+
+    // Forgetting one deletes nothing.
+    client.expect_ok(ClientRequest::RemoveRepository {
+        name: "site.v2".to_owned(),
+    });
+    assert_eq!(client.repositories(), [expected]);
+    assert!(directory.0.path().join("site/README").exists());
+    let error = client.expect_error(ClientRequest::RemoveRepository {
+        name: "site.v2".to_owned(),
+    });
+    assert_eq!(error.code, ErrorCode::NotFound);
+    assert_eq!(error.message, "no repository is called site.v2");
+}
+
+#[test]
+fn a_session_is_started_in_the_worktree_of_a_branch() {
+    let directory = TestDir::new();
+    let _daemon = directory.start();
+    let mut client = directory.client();
+    let app = directory.repository("app");
+    client.add_repository(&app, "").expect("added");
+
+    // The branch does not exist: it is created, with a worktree, and the
+    // session starts there.
+    let session = client
+        .create_in_worktree(branch("app", "feat/scroll"), WHERE)
+        .expect("the session starts");
+    let worktree = directory.worktree("app", "feat-scroll");
+    assert_eq!(session.repository, "app");
+    assert_eq!(session.worktree, "feat-scroll");
+    assert_eq!(session.cwd, text(&worktree));
+    assert_eq!(
+        (session.program.as_str(), session.args[0].as_str()),
+        ("sh", "-c")
+    );
+    let screen = client.screen(&session.id, |screen| screen.row_text(3) == "end");
+    assert_eq!(screen.row_text(0), format!("in {}", worktree.display()));
+    assert_eq!(screen.row_text(1), format!("of {}", app.display()));
+    assert_eq!(screen.row_text(2), format!("at {}", worktree.display()));
+    assert_eq!(git(&worktree, &["branch", "--show-current"]), "feat/scroll");
+    assert_eq!(
+        git(&worktree, &["rev-parse", "HEAD"]),
+        git(&app, &["rev-parse", "HEAD"])
+    );
+
+    let listed = client.worktrees("app");
+    let summary: Vec<_> = listed
+        .iter()
+        .map(|worktree| {
+            (
+                worktree.repository.as_str(),
+                worktree.name.as_str(),
+                worktree.path.as_str(),
+                worktree.branch.as_str(),
+                worktree.missing,
+            )
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            ("app", "", text(&app).as_str(), "main", false),
+            (
+                "app",
+                "feat-scroll",
+                text(&worktree).as_str(),
+                "feat/scroll",
+                false
+            ),
+        ]
+    );
+    assert_eq!(listed[0].head, listed[1].head);
+    assert!(!listed[0].head.is_empty());
+    // Asked by a path inside it, or for every repository: the same.
+    assert_eq!(client.worktrees(&text(&worktree)), listed);
+    assert_eq!(client.worktrees(""), listed);
+
+    // The branch has a worktree now: a second session joins the first, and
+    // the repository can be told from the directory the request comes with.
+    let second = client
+        .try_create(CreateSession {
+            program: "cat".to_owned(),
+            cwd: text(&app),
+            worktree: Some(branch("", "feat/scroll")),
+            ..CreateSession::default()
+        })
+        .expect("the session starts");
+    assert_eq!(second.cwd, session.cwd);
+    assert_eq!(second.worktree, "feat-scroll");
+    assert_eq!(client.worktrees("app").len(), 2);
+    // So does one that asks for the branch of the main working tree.
+    let main = client
+        .create_in_worktree(branch("app", "main"), "exec cat")
+        .expect("the session starts");
+    assert_eq!(
+        (main.repository.as_str(), main.worktree.as_str()),
+        ("app", "")
+    );
+    assert_eq!(main.cwd, text(&app));
+
+    // A session that is only given a directory is told where that is.
+    std::fs::create_dir_all(worktree.join("src")).expect("create a directory");
+    let inside = client.create_at(&worktree.join("src"), WHERE);
+    assert_eq!(
+        (inside.repository.as_str(), inside.worktree.as_str()),
+        ("app", "feat-scroll")
+    );
+    let screen = client.screen(&inside.id, |screen| screen.row_text(3) == "end");
+    assert_eq!(screen.row_text(1), format!("of {}", app.display()));
+    assert_eq!(screen.row_text(2), format!("at {}", worktree.display()));
+    let in_main = client.create_at(&app, "exec cat");
+    assert_eq!(
+        (in_main.repository.as_str(), in_main.worktree.as_str()),
+        ("app", "")
+    );
+    let elsewhere = client.create_at(Path::new("/"), WHERE);
+    assert_eq!(
+        (elsewhere.repository.as_str(), elsewhere.worktree.as_str()),
+        ("", "")
+    );
+    let screen = client.screen(&elsewhere.id, |screen| screen.row_text(3) == "end");
+    // Outside a repository, the variables are not set.
+    assert_eq!(screen.row_text(1), "of");
+    assert_eq!(screen.row_text(2), "at");
+
+    // Whoever asks for a session may run in one, and have these variables
+    // for itself: they say nothing of the session it asks for.
+    let from_a_session = |cwd: &Path| CreateSession {
+        program: "sh".to_owned(),
+        args: vec!["-c".to_owned(), WHERE.to_owned()],
+        cwd: text(cwd),
+        env: vec![
+            ("PATH".to_owned(), std::env::var("PATH").unwrap_or_default()),
+            (REPOSITORY_VARIABLE.to_owned(), "/stale".to_owned()),
+            (WORKTREE_VARIABLE.to_owned(), "/stale/tree".to_owned()),
+        ],
+        size: GridSize::new(200, 8),
+        ..CreateSession::default()
+    };
+    let outside = client
+        .try_create(from_a_session(Path::new("/")))
+        .expect("the session starts");
+    let screen = client.screen(&outside.id, |screen| screen.row_text(3) == "end");
+    assert_eq!(screen.row_text(1), "of");
+    assert_eq!(screen.row_text(2), "at");
+    let inside = client
+        .try_create(from_a_session(&worktree))
+        .expect("the session starts");
+    let screen = client.screen(&inside.id, |screen| screen.row_text(3) == "end");
+    assert_eq!(screen.row_text(1), format!("of {}", app.display()));
+    assert_eq!(screen.row_text(2), format!("at {}", worktree.display()));
+}
+
+#[test]
+fn a_new_branch_starts_where_it_is_told() {
+    let directory = TestDir::new();
+    let _daemon = directory.start();
+    let mut client = directory.client();
+    let app = directory.repository("app");
+    client.add_repository(&app, "").expect("added");
+    let first = git(&app, &["rev-parse", "HEAD"]);
+    git(
+        &app,
+        &["commit", "--quiet", "--allow-empty", "--message", "second"],
+    );
+    git(&app, &["branch", "old", &first]);
+
+    let from = |name: &str, base: &str| InWorktree {
+        base: base.to_owned(),
+        ..branch("app", name)
+    };
+    client
+        .create_in_worktree(from("earlier", &first), "exec cat")
+        .expect("the session starts");
+    assert_eq!(
+        git(
+            &directory.worktree("app", "earlier"),
+            &["rev-parse", "HEAD"]
+        ),
+        first
+    );
+
+    // A branch that exists is checked out as it is, and is not moved.
+    client
+        .create_in_worktree(branch("app", "old"), "exec cat")
+        .expect("the session starts");
+    assert_eq!(
+        git(&directory.worktree("app", "old"), &["rev-parse", "HEAD"]),
+        first
+    );
+    for existing in ["old", "main", "earlier"] {
+        let error = client
+            .create_in_worktree(from(existing, "main"), "exec cat")
+            .expect_err("the branch exists");
+        assert_eq!(error.code, ErrorCode::Invalid, "{existing}");
+        assert_eq!(
+            error.message,
+            format!(
+                "the branch {existing} exists already: where a branch starts is only said of \
+                 one that is created"
+            )
+        );
+    }
+}
+
+#[test]
+fn a_new_worktree_is_set_up_before_its_program_starts() {
+    let directory = TestDir::new();
+    write_program(&directory.fake_gypaete(), FAKE_GYPAETE);
+    let _daemon = directory.start();
+    let agent = directory.fake_agent();
+    let mut client = directory.client();
+    let app = directory.repository("app");
+    client.add_repository(&app, "").expect("added");
+    // Not committed: the script of the main working tree is the one that
+    // runs, and a worktree does not have it.
+    let setup = write_program(
+        &app.join(".gypaete/setup"),
+        concat!(
+            "#!/bin/sh\n",
+            r#"printf '%s\r\n' "setting up $PWD from $GYPAETE_REPOSITORY for $GYPAETE_SESSION""#,
+            "\n",
+            r#"[ "$(basename "$PWD")" = broken ] && exit 3"#,
+            "\n",
+            "touch set-up\n",
+        ),
+    );
+
+    let in_branch = |name: &str| CreateSession {
+        program: agent.clone(),
+        args: vec!["--continue".to_owned()],
+        cwd: "/".to_owned(),
+        size: GridSize::new(250, 8),
+        worktree: Some(branch("app", name)),
+        ..CreateSession::default()
+    };
+    let session = client
+        .try_create(in_branch("fix"))
+        .expect("the session starts");
+    let worktree = directory.worktree("app", "fix");
+    // The session is described by what was asked, not by what set it up.
+    assert_eq!(session.program, agent);
+    assert_eq!(session.args, ["--continue"]);
+    assert_eq!(session.agent, "claude");
+    assert_eq!(session.cwd, text(&worktree));
+
+    let settings = directory.agent_settings(&session.id);
+    let screen = client.screen(&session.id, |screen| {
+        screen.row_text(4).starts_with("directory: ")
+    });
+    assert_eq!(
+        screen.row_text(0),
+        format!(
+            "gypaete: after-setup {} -- {agent} --settings {} --continue",
+            setup.display(),
+            settings.display()
+        )
+    );
+    assert_eq!(
+        screen.row_text(1),
+        format!(
+            "setting up {} from {} for {}",
+            worktree.display(),
+            app.display(),
+            session.id
+        )
+    );
+    assert_eq!(
+        screen.row_text(2),
+        format!("args: --settings {} --continue", settings.display())
+    );
+    assert!(worktree.join("set-up").exists());
+
+    // A worktree is set up once: the next session there starts at once.
+    std::fs::remove_file(worktree.join("set-up")).expect("remove what the script left");
+    let second = client
+        .try_create(in_branch("fix"))
+        .expect("the session starts");
+    let screen = client.screen(&second.id, |screen| {
+        screen.row_text(2).starts_with("directory: ")
+    });
+    assert!(screen.row_text(0).starts_with("args: --settings "));
+    assert!(!worktree.join("set-up").exists());
+
+    // A script that fails is the end of the session: its program does not
+    // start in a worktree that is not ready, and what the script said stays.
+    let broken = client
+        .try_create(in_branch("broken"))
+        .expect("the session starts");
+    assert_eq!(client.exit(&broken.id), Exit { code: Some(3) });
+    let screen = client.screen(&broken.id, |screen| {
+        screen.row_text(1).starts_with("setting up ")
+    });
+    assert_eq!(screen.row_text(2), "");
+    assert!(directory.worktree("app", "broken").exists());
+}
+
+#[test]
+fn a_worktree_is_removed_unless_it_is_in_use_or_holds_work() {
+    let directory = TestDir::new();
+    let _daemon = directory.start();
+    let mut client = directory.client();
+    client.expect_ok(ClientRequest::Subscribe);
+    let app = directory.repository("app");
+    client.add_repository(&app, "").expect("added");
+    let first = client
+        .create_in_worktree(branch("app", "fix"), "exec cat")
+        .expect("the session starts");
+    let second = client
+        .create_in_worktree(branch("app", "fix"), "exec cat")
+        .expect("the session starts");
+    let worktree = directory.worktree("app", "fix");
+
+    let refused = |reply: ServerReply| match reply {
+        ServerReply::Error(error) => error,
+        other => panic!("expected a refusal, got {other:?}"),
+    };
+    // Not while programs run in it, forced or not.
+    for force in [false, true] {
+        let error = refused(client.remove_worktree("app", "fix", force));
+        assert_eq!(error.code, ErrorCode::Failed);
+        assert_eq!(
+            error.message,
+            format!(
+                "sessions {}, {} still run in fix: close them first",
+                first.id, second.id
+            )
+        );
+    }
+    client.expect_ok(ClientRequest::CloseSession(first.id));
+    let error = refused(client.remove_worktree("app", "fix", false));
+    assert_eq!(
+        error.message,
+        format!("session {} still runs in fix: close it first", second.id)
+    );
+    client.expect_ok(ClientRequest::CloseSession(second.id));
+    // A session whose program ended does not hold the worktree.
+    let ended = client
+        .create_in_worktree(branch("app", "fix"), "exit 0")
+        .expect("the session starts");
+    assert_eq!(client.exit(&ended.id), Exit { code: Some(0) });
+
+    // Nor does one that was started there while the repository was not
+    // known, and that was therefore never told of a worktree.
+    client.expect_ok(ClientRequest::RemoveRepository {
+        name: "app".to_owned(),
+    });
+    let unaware = client.create_at(&worktree, "exec cat");
+    assert_eq!(unaware.worktree, "");
+    client.add_repository(&app, "").expect("added again");
+    let error = refused(client.remove_worktree("app", "fix", true));
+    assert_eq!(
+        error.message,
+        format!("session {} still runs in fix: close it first", unaware.id)
+    );
+    client.expect_ok(ClientRequest::CloseSession(unaware.id));
+
+    // Not while it holds work that is not committed, unless forced: git
+    // refuses, and its words are passed on.
+    std::fs::write(worktree.join("notes"), "not committed\n").expect("write a file");
+    let error = refused(client.remove_worktree("app", "fix", false));
+    assert_eq!(error.code, ErrorCode::Failed);
+    assert!(
+        error.message.starts_with("git refused: "),
+        "{}",
+        error.message
+    );
+    assert!(worktree.join("notes").exists());
+    assert_eq!(client.worktrees("app").len(), 2);
+
+    assert_eq!(client.remove_worktree("app", "fix", true), ServerReply::Ok);
+    assert!(!worktree.exists());
+    // The directory of the repository's worktrees went with the last one.
+    assert!(!worktree.parent().expect("a parent").exists());
+    assert_eq!(client.worktrees("app").len(), 1);
+    // The branch stays.
+    assert_eq!(git(&app, &["branch", "--list", "fix"]), "fix");
+
+    // Neither the main working tree nor what does not exist is removed.
+    let error = refused(client.remove_worktree("app", "", true));
+    assert_eq!(error.code, ErrorCode::Invalid);
+    assert_eq!(
+        error.message,
+        "the main working tree of a repository is not removed"
+    );
+    let error = refused(client.remove_worktree("app", "fix", false));
+    assert_eq!(error.code, ErrorCode::NotFound);
+    assert_eq!(error.message, "app has no worktree called fix");
+    let error = refused(client.remove_worktree("nothing", "fix", false));
+    assert_eq!(error.code, ErrorCode::NotFound);
+    assert!(app.join("README").exists());
+}
+
+#[test]
+fn what_cannot_be_done_with_a_worktree_is_said() {
+    let directory = TestDir::new();
+    let _daemon = directory.start();
+    let mut client = directory.client();
+    let app = directory.repository("app");
+    let unknown = directory.repository("unknown");
+    client.add_repository(&app, "").expect("added");
+
+    let refused = |client: &mut TestClient, worktree: InWorktree, cwd: &Path| {
+        client
+            .try_create(CreateSession {
+                program: "cat".to_owned(),
+                cwd: text(cwd),
+                worktree: Some(worktree),
+                ..CreateSession::default()
+            })
+            .expect_err("refused")
+    };
+    let root = Path::new("/");
+
+    let error = refused(&mut client, branch("nothing", "fix"), root);
+    assert_eq!(error.code, ErrorCode::NotFound);
+    assert_eq!(error.message, "no repository is called nothing");
+    // A repository git knows and the daemon does not.
+    let error = refused(&mut client, branch("", "fix"), &unknown);
+    assert_eq!(error.code, ErrorCode::NotFound);
+    assert_eq!(
+        error.message,
+        format!(
+            "the repository at {} is not one Gypaete knows: it has to be added first",
+            unknown.display()
+        )
+    );
+    // No repository at all.
+    let outside = directory.0.path().join("outside");
+    std::fs::create_dir_all(&outside).expect("create a directory");
+    let error = refused(&mut client, branch("", "fix"), &outside);
+    assert_eq!(error.code, ErrorCode::Invalid);
+
+    for name in ["", "a b", "-x", "a..b"] {
+        let error = refused(&mut client, branch("app", name), root);
+        assert_eq!(error.code, ErrorCode::Invalid, "{name:?}");
+        assert_eq!(
+            error.message,
+            format!("{name:?} cannot be the name of a branch")
+        );
+    }
+    let error = refused(
+        &mut client,
+        InWorktree {
+            base: "nowhere".to_owned(),
+            ..branch("app", "fix")
+        },
+        root,
+    );
+    assert_eq!(error.code, ErrorCode::Failed);
+    assert!(
+        error.message.starts_with("git refused: "),
+        "{}",
+        error.message
+    );
+
+    // None of it created anything, or started a session.
+    assert_eq!(client.worktrees("app").len(), 1);
+    assert_eq!(client.list(), []);
+    assert_eq!(git(&app, &["branch", "--list"]), "* main");
+
+    // Two branches that would share a directory: the second is told.
+    client
+        .create_in_worktree(branch("app", "feat/x"), "exec cat")
+        .expect("the session starts");
+    let error = refused(&mut client, branch("app", "feat-x"), root);
+    assert_eq!(error.code, ErrorCode::Failed);
+    assert_eq!(
+        error.message,
+        format!(
+            "{} is already a worktree of app, on the branch feat/x",
+            directory.worktree("app", "feat-x").display()
+        )
+    );
+
+    let error = client.expect_error(ClientRequest::ListWorktrees {
+        repository: "nothing".to_owned(),
+    });
+    assert_eq!(error.code, ErrorCode::NotFound);
+
+    // A repository that is no longer where it was is said to be missing,
+    // and the others are still listed.
+    client.add_repository(&unknown, "gone").expect("added");
+    std::fs::remove_dir_all(&unknown).expect("remove the repository");
+    let listed = client.worktrees("");
+    assert_eq!(listed.len(), 3);
+    assert_eq!(
+        (listed[2].repository.as_str(), listed[2].missing),
+        ("gone", true)
+    );
+    assert_eq!(listed[2].path, text(&unknown));
+    assert!(listed[..2].iter().all(|worktree| !worktree.missing));
 }

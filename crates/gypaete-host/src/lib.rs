@@ -8,12 +8,18 @@
 //! direction goes to the program. When the daemon goes away the host keeps
 //! running, and the next daemon that connects finds the terminal as it is.
 //!
+//! The host also keeps the status of the agent the program is, from the
+//! events the agent reports through the daemon: like the terminal, it is
+//! still there when a daemon comes back.
+//!
 //! [`serve`] is the whole host. The `gypaete` binary calls it in its `host`
 //! mode; tests call it on a thread.
 
 mod args;
+mod status;
 
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::io::{self, BufReader};
 use std::net::Shutdown;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -26,7 +32,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use gypaete_proto::handshake::{self, Protocol};
 use gypaete_proto::{
-    Exit, Frame, HostMessage, HostRequest, Receiver, Sender, SessionId, SessionInfo,
+    Exit, Frame, HostMessage, HostRequest, Receiver, Sender, SessionId, SessionInfo, Status,
 };
 use gypaete_term::pty::Command;
 use gypaete_term::{
@@ -58,11 +64,33 @@ pub struct HostConfig {
     pub id: SessionId,
     /// Label of the session; may be empty.
     pub name: String,
+    /// The agent the program is, such as `claude`; empty for a plain
+    /// program.
+    pub agent: String,
     pub command: Command,
+    /// What the session was asked to run, when it is not what `command`
+    /// runs: an agent is started with more than what the user typed, and a
+    /// program that waits for a worktree to be set up is started by
+    /// another. The session is described by what was asked.
+    pub asked: Option<Asked>,
+    /// The repository the session is started in, by the name the daemon
+    /// knows it under; empty outside those.
+    pub repository: String,
+    /// The worktree of that repository, by its name; empty in the main
+    /// working tree.
+    pub worktree: String,
     pub size: GridSize,
     /// Size of one cell in pixels, `(0, 0)` when unknown.
     pub cell_pixels: (u16, u16),
     pub emulator: EmulatorConfig,
+}
+
+/// What a session was asked to run.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Asked {
+    /// `None` for the shell of the user.
+    pub program: Option<OsString>,
+    pub args: Vec<OsString>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -127,6 +155,7 @@ pub fn serve(config: HostConfig, ready: impl FnOnce()) -> Result<(), HostError> 
         news,
         connection: None,
         subscriptions: HashMap::new(),
+        agent: status::Tracker::default(),
         screen: Snapshot::default(),
         generation: 1,
         scrolled: false,
@@ -150,7 +179,11 @@ pub fn serve(config: HostConfig, ready: impl FnOnce()) -> Result<(), HostError> 
 }
 
 fn session_info(config: &HostConfig, terminal: &Terminal) -> SessionInfo {
-    let program = match &config.command.program {
+    let (program, args) = match &config.asked {
+        Some(asked) => (&asked.program, &asked.args),
+        None => (&config.command.program, &config.command.args),
+    };
+    let program = match program {
         Some(program) => program.to_string_lossy().into_owned(),
         // What `portable-pty` runs when no program is given.
         None => std::env::var("SHELL").unwrap_or_else(|_| "sh".to_owned()),
@@ -163,21 +196,29 @@ fn session_info(config: &HostConfig, terminal: &Terminal) -> SessionInfo {
         id: config.id.clone(),
         name: config.name.clone(),
         program,
-        args: config
-            .command
-            .args
+        args: args
             .iter()
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect(),
         cwd: cwd.to_string_lossy().into_owned(),
-        created_unix_ms: SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |since| since.as_millis() as u64),
+        created_unix_ms: now_unix_ms(),
         size: terminal.size(),
         title: String::new(),
         exit: None,
         pid: terminal.process_id().unwrap_or(0),
+        agent: config.agent.clone(),
+        status: Status::None,
+        status_detail: String::new(),
+        status_unix_ms: 0,
+        repository: config.repository.clone(),
+        worktree: config.worktree.clone(),
     }
+}
+
+fn now_unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis() as u64)
 }
 
 /// What reaches the host's main loop.
@@ -257,6 +298,8 @@ struct Host {
     news: Arc<Mutex<News>>,
     connection: Option<Connection>,
     subscriptions: HashMap<u64, Subscription>,
+    /// What the agent reported of itself so far.
+    agent: status::Tracker,
     /// Scratch space for the current screen.
     screen: Snapshot,
     /// Incremented whenever the screen may have changed, so that a request
@@ -364,6 +407,15 @@ impl Host {
                 self.screen_changed();
             }
             HostRequest::Close => return false,
+            HostRequest::AgentEvent(event) => {
+                // A program that has ended reports nothing any more.
+                if self.info.exit.is_none() {
+                    self.agent.apply(event);
+                    if self.status_changed() {
+                        self.send(HostMessage::Info(self.info.clone()));
+                    }
+                }
+            }
             // From a newer daemon: nothing this version can do with it.
             HostRequest::Unknown => {}
         }
@@ -381,6 +433,9 @@ impl Host {
         }
         if let Some(exit) = news.exit {
             self.info.exit = Some(exit);
+            // Whatever the agent last said of itself, it is no longer true.
+            self.agent = status::Tracker::default();
+            self.status_changed();
             info_changed = true;
         }
         if info_changed {
@@ -395,6 +450,19 @@ impl Host {
         if news.screen {
             self.screen_changed();
         }
+    }
+
+    /// Brings the session's details in line with what the agent reported.
+    /// Returns `false` when nothing changed.
+    fn status_changed(&mut self) -> bool {
+        let (status, detail) = self.agent.status();
+        if status == self.info.status && detail == self.info.status_detail {
+            return false;
+        }
+        self.info.status = status;
+        self.info.status_detail = detail.to_owned();
+        self.info.status_unix_ms = now_unix_ms();
+        true
     }
 
     fn screen_changed(&mut self) {

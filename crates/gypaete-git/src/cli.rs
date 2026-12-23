@@ -1,0 +1,276 @@
+//! [`Git`] by running the `git` program.
+
+use std::ffi::{OsStr, OsString};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use crate::{Checkout, Git, GitError, MINIMUM_VERSION, Worktree, porcelain};
+
+/// Variables that point git at a repository. Whoever started the daemon may
+/// have had them set, as a git hook does: git must look at the directory it
+/// is given, not at theirs.
+const REPOSITORY_VARIABLES: [&str; 8] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_NAMESPACE",
+    "GIT_PREFIX",
+];
+
+/// The most of git's own words that an error carries.
+const SAID_CHARACTERS: usize = 600;
+
+/// The user's `git` program.
+#[derive(Debug)]
+pub struct GitCli {
+    program: PathBuf,
+    env: Vec<(OsString, OsString)>,
+    /// Whether the version was found recent enough. Only a success is
+    /// remembered: a git that is installed or upgraded later is found
+    /// without restarting anything.
+    checked: AtomicBool,
+}
+
+impl Default for GitCli {
+    fn default() -> Self {
+        Self::new("git")
+    }
+}
+
+impl GitCli {
+    /// `program` is looked for on the `PATH` unless it is a path.
+    pub fn new(program: impl Into<PathBuf>) -> Self {
+        Self {
+            program: program.into(),
+            env: Vec::new(),
+            checked: AtomicBool::new(false),
+        }
+    }
+
+    /// Sets a variable for every git this runs. Tests use it to keep the
+    /// configuration of whoever runs them out of the way.
+    #[must_use]
+    pub fn env(mut self, name: impl Into<OsString>, value: impl Into<OsString>) -> Self {
+        self.env.push((name.into(), value.into()));
+        self
+    }
+
+    fn command(&self, directory: Option<&Path>) -> Command {
+        let mut command = Command::new(&self.program);
+        for variable in REPOSITORY_VARIABLES {
+            command.env_remove(variable);
+        }
+        command
+            // Nobody is there to answer a question.
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .envs(self.env.iter().map(|(name, value)| (name, value)))
+            .stdin(Stdio::null());
+        match directory {
+            Some(directory) => command.arg("-C").arg(directory),
+            // What is asked of git itself, and of no repository, must not
+            // depend on where this process happens to be: that directory
+            // may be a repository, or may no longer exist.
+            None => command.current_dir("/"),
+        };
+        command
+    }
+
+    fn run(&self, mut command: Command) -> Result<Output, GitError> {
+        command.output().map_err(|error| match error.kind() {
+            io::ErrorKind::NotFound => GitError::Missing,
+            _ => GitError::Run(error),
+        })
+    }
+
+    /// Runs git in `directory`, once its version is known to be one this
+    /// crate can read.
+    fn git<I, S>(&self, directory: Option<&Path>, args: I) -> Result<Output, GitError>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        if !self.checked.load(Ordering::Relaxed) {
+            let mut command = self.command(None);
+            command.arg("--version");
+            let output = self.run(command)?;
+            let found = porcelain::version(&output.stdout)
+                .ok_or_else(|| unexpected("--version", &output))?;
+            if found < MINIMUM_VERSION {
+                return Err(GitError::TooOld { found });
+            }
+            self.checked.store(true, Ordering::Relaxed);
+        }
+        let mut command = self.command(directory);
+        command.args(args);
+        self.run(command)
+    }
+}
+
+impl Git for GitCli {
+    fn worktrees(&self, directory: &Path) -> Result<Vec<Worktree>, GitError> {
+        let output = self.git(Some(directory), ["worktree", "list", "--porcelain", "-z"])?;
+        if !output.status.success() {
+            // Whatever the reason, there is no repository to work on there.
+            // Git's own words say which it is.
+            return Err(GitError::NotARepository {
+                directory: directory.to_owned(),
+                said: said(&output.stderr),
+            });
+        }
+        porcelain::worktrees(&output.stdout)
+            .ok_or_else(|| unexpected("worktree list --porcelain -z", &output))
+    }
+
+    fn is_branch_name(&self, name: &str) -> Result<bool, GitError> {
+        // Git reads a name that starts with a dash as an option, and such a
+        // name is not valid anyway.
+        if name.is_empty() || name.starts_with('-') {
+            return Ok(false);
+        }
+        let output = self.git(None, ["check-ref-format", "--branch", name])?;
+        // Git answers with the name it understood. A shorthand such as
+        // `@{-1}`, which it would answer with the branch it stands for if
+        // it were run from a repository, is not a name.
+        Ok(output.status.success() && output.stdout.strip_suffix(b"\n") == Some(name.as_bytes()))
+    }
+
+    fn has_branch(&self, directory: &Path, name: &str) -> Result<bool, GitError> {
+        let reference = format!("refs/heads/{name}");
+        let output = self.git(
+            Some(directory),
+            ["show-ref", "--verify", "--quiet", &reference],
+        )?;
+        match output.status.code() {
+            Some(0) => Ok(true),
+            Some(1) => Ok(false),
+            _ => Err(GitError::Refused(said(&output.stderr))),
+        }
+    }
+
+    fn add_worktree(
+        &self,
+        directory: &Path,
+        path: &Path,
+        checkout: Checkout<'_>,
+    ) -> Result<(), GitError> {
+        let mut args: Vec<&OsStr> = vec!["worktree".as_ref(), "add".as_ref()];
+        let commit = match checkout {
+            Checkout::Branch(name) => Some(name),
+            Checkout::NewBranch { name, base } => {
+                args.extend(["-b".as_ref(), OsStr::new(name)]);
+                base
+            }
+        };
+        // What follows is a path and a commit, whatever they start with.
+        args.extend(["--".as_ref(), path.as_os_str()]);
+        args.extend(commit.map(OsStr::new));
+        let output = self.git(Some(directory), args)?;
+        refusal(&output)
+    }
+
+    fn remove_worktree(&self, directory: &Path, path: &Path, force: bool) -> Result<(), GitError> {
+        let mut args: Vec<&OsStr> = vec!["worktree".as_ref(), "remove".as_ref()];
+        if force {
+            args.push("--force".as_ref());
+        }
+        args.extend(["--".as_ref(), path.as_os_str()]);
+        let output = self.git(Some(directory), args)?;
+        refusal(&output)
+    }
+}
+
+fn refusal(output: &Output) -> Result<(), GitError> {
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(GitError::Refused(said(&output.stderr)))
+    }
+}
+
+fn unexpected(command: &str, output: &Output) -> GitError {
+    let answer = if output.stdout.is_empty() {
+        &output.stderr
+    } else {
+        &output.stdout
+    };
+    GitError::Unexpected {
+        command: command.to_owned(),
+        answer: said(answer),
+    }
+}
+
+/// What git wrote, on one line and of a bounded length: its lines joined,
+/// without the hints it adds for someone at a terminal, and without the
+/// prefix that says how serious it is.
+fn said(written: &[u8]) -> String {
+    let written = String::from_utf8_lossy(written);
+    let mut said = String::new();
+    for line in written.lines() {
+        let line = line.trim();
+        let line = ["fatal: ", "error: "]
+            .iter()
+            .find_map(|prefix| line.strip_prefix(prefix))
+            .unwrap_or(line);
+        if line.is_empty() || line.starts_with("hint:") {
+            continue;
+        }
+        if !said.is_empty() {
+            said.push_str("; ");
+        }
+        said.extend(line.chars().filter(|ch| !ch.is_control()));
+    }
+    if said.is_empty() {
+        return "nothing".to_owned();
+    }
+    if said.chars().count() > SAID_CHARACTERS {
+        said = said.chars().take(SAID_CHARACTERS - 1).collect();
+        said.push('…');
+    }
+    said
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_git_says_is_put_on_one_line() {
+        assert_eq!(
+            said(b"fatal: 'x' contains modified or untracked files, use --force to delete it\n"),
+            "'x' contains modified or untracked files, use --force to delete it"
+        );
+        assert_eq!(
+            said(
+                b"Preparing worktree (new branch 'a')\nfatal: invalid reference: nowhere\n\
+                  hint: try something else\n\n"
+            ),
+            "Preparing worktree (new branch 'a'); invalid reference: nowhere"
+        );
+        assert_eq!(
+            said(b"error: one\twith a tab\r\n"),
+            "one\twith a tab".replace('\t', "")
+        );
+        assert_eq!(said(b""), "nothing");
+        assert_eq!(said(b"hint: only a hint\n"), "nothing");
+
+        let long = "x".repeat(2 * SAID_CHARACTERS);
+        let cut = said(long.as_bytes());
+        assert_eq!(cut.chars().count(), SAID_CHARACTERS);
+        assert!(cut.ends_with('…'));
+    }
+
+    #[test]
+    fn a_git_that_is_not_there_is_said_to_be_missing() {
+        let git = GitCli::new("/nowhere/at/all/git");
+        assert!(matches!(
+            git.worktrees(Path::new("/")),
+            Err(GitError::Missing)
+        ));
+        assert!(matches!(git.is_branch_name("main"), Err(GitError::Missing)));
+    }
+}

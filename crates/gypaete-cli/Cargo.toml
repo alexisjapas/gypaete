@@ -16,6 +16,7 @@ name = "gypaete"
 path = "src/main.rs"
 
 [dependencies]
+gypaete-agents.workspace = true
 gypaete-client.workspace = true
 gypaete-daemon.workspace = true
 gypaete-host.workspace = true

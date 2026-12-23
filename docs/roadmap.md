@@ -5,8 +5,8 @@ and so that the riskiest technical assumptions are tested first. A milestone is
 finished when its exit criterion is met, not when its list is ticked.
 
 **Current status: milestone 0 done; milestone 1 implemented, its decisions
-accepted, not proven in daily work yet.** Nothing beyond milestone 1 is
-implemented.
+accepted, not proven in daily work yet; milestone 2 in progress.** Nothing
+beyond milestone 2 is implemented.
 
 | # | Milestone | Exit criterion |
 |---|---|---|
@@ -102,21 +102,61 @@ What came out of it:
 
 ## 2. Worktrees and status
 
+**Status: in progress. The status of Claude Code sessions, repositories and
+worktrees exist since 2026-12-23. The window starts a task and shows where
+sessions are; the rest of repositories and worktrees is on the command line
+only. Codex is not there.**
+
 Makes Gypaete usable as the daily driver. See
 [ADR-0003](adr/0003-pty-first-agent-integration-with-hook-based-status.md) and
 [ADR-0010](adr/0010-worktree-model.md).
 
-- Repository registry.
+- Repository registry. **Exists**, as `gypaete repo`.
 - Worktree creation and removal, with a per-repository setup script.
-- Launching an agent in a worktree.
-- Claude Code hooks reporting status: working, waiting, done.
+  **Exists**, as `gypaete new --worktree` and `gypaete worktree`.
+- Launching an agent in a worktree. **Exists**, from the command line and
+  from the window (Ctrl+Shift+N).
+- Claude Code hooks reporting status: working, waiting, done. **Exists.**
 - Dashboard of all sessions and their status; desktop notifications when an
-  agent starts waiting or finishes.
+  agent starts waiting or finishes. **Exists** as the list of sessions of
+  the window and of `gypaete list`, both arranged by worktree.
 - Then Codex as the second agent. Adding it is what validates the agent adapter
   abstraction; one agent proves nothing about it.
 
 **Exit criterion:** you use Gypaete instead of your current setup for real
 work.
+
+What came out of it so far:
+
+- How the status is obtained is recorded in
+  [ADR-0017](adr/0017-agent-status-from-hooks-given-at-launch.md), which is
+  proposed and not accepted yet. Claude Code is given its hooks on its
+  command line, so no file of the user is modified, and the session host
+  keeps the status, so it survives the daemon.
+- A fifth state, *idle*, was added to the four of ADR-0003: an agent that
+  was asked nothing yet is neither working nor done.
+- It was tried with the real Claude Code 2.1.347 in one short session with
+  one permission and one question, and each state showed when expected. It
+  has not been used for real work.
+- One hook costs 1.6 ms; see [performance.md](performance.md).
+- How repositories and worktrees are kept is recorded in
+  [ADR-0018](adr/0018-git-is-the-record-of-worktrees.md), which is proposed
+  and not accepted yet. Git is the record of the worktrees, the daemon only
+  stores a list of repositories, and that list is a JSON file: SQLite was
+  planned for it and is put off until something needs it.
+- Worktrees hold work that is not committed, so they go in a data directory
+  that survives a logout, `~/.local/share/gypaete` by default, and not in the
+  runtime directory.
+- The setup script runs in the terminal of the session that asked for the
+  worktree, before its program, so what it does is seen and a failure stays
+  on the screen.
+- It was tried by hand on a throwaway repository: a task with its branch,
+  its worktree and its setup, a second terminal joining it, the refusals to
+  remove it. The real Claude Code 2.1.347 was started once in a new worktree
+  of a repository whose folder it already trusted: it did not ask to trust
+  the worktree, and reported its status. No real task was done that way.
+- What both leave out is listed in
+  [architecture.md](architecture.md#known-gaps).
 
 ## 3. Review
 

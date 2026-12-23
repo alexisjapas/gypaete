@@ -65,6 +65,21 @@ message GridSize {
   uint32 rows = 2;
 }
 
+// What the agent in a session is doing, as the agent itself reported it
+// (see `AgentEvent`). Nothing is guessed from the screen.
+enum Status {
+  // Nothing was reported: a plain program, or an agent that says nothing.
+  STATUS_UNSPECIFIED = 0;
+  STATUS_WORKING = 1;
+  // It cannot go on without its user: a permission to give, a question to
+  // answer.
+  STATUS_WAITING = 2;
+  // It finished what it was asked, and waits for the next request.
+  STATUS_DONE = 3;
+  // It is there, and nothing was asked of it yet.
+  STATUS_IDLE = 4;
+}
+
 // A session: one program running in a pseudo-terminal.
 message Session {
   string id = 1;
@@ -86,6 +101,49 @@ message Session {
   optional uint32 exit_code = 10;
   // Process identifier of the program on the daemon's machine; 0 if unknown.
   uint32 pid = 11;
+  Status status = 12;
+  // A few words that came with the status, such as the permission the agent
+  // waits for; may be empty.
+  string status_detail = 13;
+  // When the status or its detail last changed, in milliseconds since the
+  // Unix epoch; 0 when nothing was ever reported.
+  uint64 status_unix_ms = 14;
+  // The agent the program is, such as "claude"; empty for a plain program.
+  string agent = 15;
+  // The repository the session was started in, by its name; empty outside
+  // the repositories the daemon knows.
+  string repository = 16;
+  // The worktree of that repository it was started in, by its name; empty
+  // in the main working tree.
+  string worktree = 17;
+}
+
+// A git repository the daemon was told about: it can create worktrees of
+// it, and tells which sessions work in it.
+message Repository {
+  // What it is called on this daemon, where no two have the same name.
+  string name = 1;
+  // Where its main working tree is.
+  string path = 2;
+}
+
+// One working tree of a repository, as git describes it.
+message Worktree {
+  // The name of its repository.
+  string repository = 1;
+  // What it is called: the name of its directory. Empty for the main
+  // working tree.
+  string name = 2;
+  string path = 3;
+  // The branch it has checked out; empty when it is on none.
+  string branch = 4;
+  // The commit it has checked out; empty when unknown.
+  string head = 5;
+  // Protected against removal, with `git worktree lock`.
+  bool locked = 6;
+  // Git does not find it any more: its directory is gone. For the main
+  // working tree, the repository itself can no longer be read.
+  bool missing = 7;
 }
 
 enum ErrorCode {
@@ -210,6 +268,40 @@ message Scroll {
   sint32 lines = 1;
 }
 
+// Something an agent reports about itself, through the hooks it runs. The
+// status of its session follows from the events received so far: it waits
+// as long as one wait is not over, and otherwise it is what the last turn
+// event says.
+message AgentEvent {
+  AgentEventKind kind = 1;
+  // A few words to show with the status this leads to; may be empty.
+  string detail = 2;
+  // For a wait and for what ends it: who waits. An agent that runs
+  // sub-agents gives each of them a key of its own, and the empty one to
+  // itself, so that what one of them does never hides that another waits.
+  string key = 3;
+}
+
+enum AgentEventKind {
+  AGENT_EVENT_KIND_UNSPECIFIED = 0;
+  // The agent is there and nothing was asked of it yet. Every wait is over.
+  AGENT_EVENT_KIND_STARTED = 1;
+  // It was given a request and works on it. Every wait is over.
+  AGENT_EVENT_KIND_TURN_STARTED = 2;
+  // It is at work, whatever started it. Waits are left as they are.
+  AGENT_EVENT_KIND_ACTIVE = 3;
+  // `key` cannot go on without the user. A second wait of the same key
+  // replaces the first, and keeps its detail if it brings none.
+  AGENT_EVENT_KIND_BLOCKED = 4;
+  // What `key` waited for was given or refused.
+  AGENT_EVENT_KIND_UNBLOCKED = 5;
+  // It finished its turn and waits for the next request. The waits of `key`
+  // are over.
+  AGENT_EVENT_KIND_TURN_ENDED = 6;
+  // The agent is gone: there is no status any more.
+  AGENT_EVENT_KIND_ENDED = 7;
+}
+
 message Bell {}
 
 // ------------------------------------------------------ The client protocol
@@ -245,6 +337,18 @@ message ClientMessage {
     // Hang up on the program if it still runs, and forget the session.
     // Reply: `Ok`.
     CloseSession close_session = 19;
+    // Reply: `Ok`.
+    AgentEvent agent_event = 20;
+    // Reply: `Repository`.
+    AddRepository add_repository = 21;
+    // Reply: `Ok`.
+    RemoveRepository remove_repository = 22;
+    // Reply: `RepositoryList`.
+    ListRepositories list_repositories = 23;
+    // Reply: `WorktreeList`.
+    ListWorktrees list_worktrees = 24;
+    // Reply: `Ok`.
+    RemoveWorktree remove_worktree = 25;
   }
 }
 
@@ -271,6 +375,64 @@ message CreateSession {
   uint32 cell_width = 6;
   uint32 cell_height = 7;
   string name = 8;
+  // Which agent the program is, such as "claude": the daemon then starts it
+  // the way that makes it report its status. Empty: told from the name of
+  // the program. "none": a plain program, whatever its name.
+  string agent = 9;
+  // Start the program in a worktree instead of `cwd`.
+  InWorktree worktree = 10;
+}
+
+// The worktree a new session starts in: the one a branch has, created if
+// the branch has none. A worktree that is created is set up before the
+// program starts: the setup script of its repository, if it has one, runs
+// first in the terminal of the session.
+message InWorktree {
+  // The repository: its name, or an absolute path anywhere inside it.
+  // Empty: the repository `CreateSession.cwd` is in.
+  string repository = 1;
+  // The branch. It is created if it does not exist.
+  string branch = 2;
+  // Where a branch that is created starts: any commit git can name. Empty:
+  // what the main working tree of the repository has checked out.
+  string base = 3;
+}
+
+// Makes a repository known. Asking again for one that is known changes
+// nothing.
+message AddRepository {
+  // An absolute path anywhere inside the repository.
+  string path = 1;
+  // What to call it. Empty: the name of the directory of its main working
+  // tree.
+  string name = 2;
+}
+
+// Forgets a repository. Nothing is deleted: its worktrees stay where they
+// are, and git still knows them.
+message RemoveRepository {
+  string name = 1;
+}
+
+message ListRepositories {}
+
+message ListWorktrees {
+  // A repository: its name, or an absolute path anywhere inside it. Empty:
+  // every repository.
+  string repository = 1;
+}
+
+// Deletes a worktree and makes git forget it. Its branch stays. Refused
+// while a program still runs in a session started there, and for the main
+// working tree.
+message RemoveWorktree {
+  // The repository: its name, or an absolute path anywhere inside it.
+  string repository = 1;
+  // The name of the worktree.
+  string name = 2;
+  // Also when it holds changes that are not committed, or files git does
+  // not track: they are lost.
+  bool force = 3;
 }
 
 // Daemon to client.
@@ -284,6 +446,9 @@ message ServerMessage {
     SessionList sessions = 12;
     Session session = 13;
     Frame frame = 14;
+    Repository repository = 15;
+    RepositoryList repositories = 16;
+    WorktreeList worktrees = 17;
 
     SessionEvent session_event = 20;
     TerminalEvent terminal_event = 21;
@@ -294,12 +459,21 @@ message SessionList {
   repeated Session sessions = 1;
 }
 
+message RepositoryList {
+  repeated Repository repositories = 1;
+}
+
+message WorktreeList {
+  // Those of one repository follow each other, its main working tree first.
+  repeated Worktree worktrees = 1;
+}
+
 // Sent to the clients that subscribed. `changed` and `removed` are also sent
 // to the clients attached to the session, subscribed or not.
 message SessionEvent {
   oneof event {
     Session added = 1;
-    // Title, size, exit.
+    // Title, size, exit, status.
     Session changed = 2;
     // The identifier of a session that was closed.
     string removed = 3;
@@ -334,6 +508,7 @@ message ToHost {
     Scroll scroll = 14;
     // Hang up on the program if it still runs, then exit.
     Close close = 15;
+    AgentEvent agent_event = 16;
   }
 }
 
@@ -346,8 +521,8 @@ message FromHost {
   uint64 subscription = 1;
 
   oneof body {
-    // Sent first, then again whenever the title, the size or the exit status
-    // changes.
+    // Sent first, then again whenever the title, the size, the exit status or
+    // the status of the agent changes.
     Session info = 10;
     Frame frame = 11;
     Bell bell = 12;

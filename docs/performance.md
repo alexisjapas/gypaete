@@ -129,10 +129,11 @@ not move because of that.
 ## Results of milestone 1
 
 Measured on 2026-12-23 on the same machine, with the same build profile. The
-window is 1180 × 660, the new default, of which the list of sessions takes
-200 pixels: a grid of 115 columns × 38 rows, slightly larger than the
+window is 1180 × 660, the default at the time, of which the list of sessions
+takes 200 pixels: a grid of 115 columns × 38 rows, slightly larger than the
 reference grid. The daemon and the session host are separate processes,
-started by the window.
+started by the window. The window and its list have each grown by 60 pixels
+since, which leaves the grid as it was; nothing was measured again.
 
 **Typing** (`--bench-typing`, as above; three runs).
 
@@ -183,6 +184,53 @@ under 40%. Frame build under continuous output, memory with a full
 scrollback and the terminal core were not measured again. There is no budget
 yet for the daemon or for a session host.
 
+## Results of milestone 2, so far
+
+**What a hook costs.** Measured on 2026-12-23 on the same machine, with the
+release build of `gypaete`. An agent runs `gypaete hook` each time it has
+something to report, and waits for it to end
+([ADR-0017](adr/0017-agent-status-from-hooks-given-at-launch.md)). The
+figure is the time a shell takes to start `gypaete hook claude`, give it the
+event and see it end, against a daemon with one session; 500 runs in a row,
+three times, except the last line.
+
+| What Claude Code says | Time per hook |
+|---|---|
+| A tool call starts (`PreToolUse`): reported to the daemon | 1.63 to 1.64 ms |
+| A group of tool calls ended (`PostToolBatch`): reported | 1.61 to 1.63 ms |
+| Something Gypaete does not report: read, then dropped | 1.51 to 1.53 ms |
+| A permission to write a file of 1 MB: reported (100 runs, once) | 3.6 ms |
+
+Reporting to the daemon and waiting for its answer is therefore about 0.1 ms
+of the total; the rest is a process that starts and reads its input. Claude
+Code runs two such hooks for a tool call that needs no permission. What
+Claude Code itself spends around a hook was not measured, and there is no
+budget for a hook yet.
+
+**What git costs.** Measured on 2026-12-23 on the same machine, with the
+release build of `gypaete` and git 2.56.1, on a repository of three files.
+The daemon runs git to place a session and to list or change worktrees
+([ADR-0018](adr/0018-git-is-the-record-of-worktrees.md)), on threads of
+their own: none of it is on the path of a keystroke. Each figure is the time
+of one `gypaete` command, from a shell, averaged over the runs of a loop;
+three loops each.
+
+| Command | Time per command |
+|---|---|
+| `gypaete new -d -- true`, no repository known: git is not run (40 runs) | 4.9 to 5.0 ms |
+| The same, one repository known, typed inside it: one `git worktree list` (40 runs) | 7.8 to 7.9 ms |
+| The same, typed outside any repository (40 runs) | 7.7 ms |
+| `gypaete worktree list`, one repository (100 runs) | 4.7 to 4.8 ms |
+| `gypaete list`, for comparison (100 runs) | 1.8 ms |
+| `git worktree list --porcelain -z` by itself (100 runs) | 2.4 ms |
+| `gypaete new -d -w <new branch> -- true`: a branch and a worktree created (20 runs) | 29 to 40 ms |
+
+Knowing one repository therefore adds about 3 ms to the start of every
+session, which is one run of git. Creating a worktree took longer as there
+were more of them: the three loops ran with up to 20, 40 and 60 worktrees. On
+a real repository the checkout of the files dominates, and was not measured.
+There is no budget for either yet.
+
 ## Reproducing
 
 Inside the development shell, from the repository root. The window must stay
@@ -211,6 +259,19 @@ memory from `VmRSS` in `/proc/<pid>/status`. The daemon's process identifier
 is in `daemon.lock` in its runtime directory, and the session hosts are its
 children.
 
+The cost of a hook, with the release build of `gypaete` on the `PATH`:
+
+```sh
+export GYPAETE_RUNTIME_DIR="$(mktemp -d)" GYPAETE_SESSION=1
+gypaete new -d -- cat     # session 1, and the daemon with it
+echo '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"true"}}' > event.json
+time sh -c 'i=0; while [ $i -lt 500 ]; do gypaete hook claude < event.json; i=$((i + 1)); done'
+gypaete close 1
+kill "$(cat "$GYPAETE_RUNTIME_DIR/daemon.lock")"
+```
+
+The time per hook is the real time divided by 500.
+
 Nothing checks the budgets automatically yet. CI has no display and no graphics
 adapter, so it cannot run the window measurements as they are.
 
@@ -227,3 +288,9 @@ adapter, so it cannot run the window measurements as they are.
   sessions one after the other.
 - Other graphics adapters, X11, other machines.
 - Running a real agent for hours: memory over time.
+- What an agent spends around each hook, beyond the hook itself, and what
+  the hooks add up to over a long session.
+- Creating a worktree of a repository of a real size, and what its setup
+  script adds.
+- Listing worktrees with many repositories: git is run once for each, one
+  after the other.
