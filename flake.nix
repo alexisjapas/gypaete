@@ -111,9 +111,14 @@
               cargoExtraArgs = "--locked -p gypaete-cli -p gypaete-desktop";
               # The tests run in `checks.test` below.
               doCheck = false;
+              # The window finds the libraries GPUI opens, and is told which
+              # directories were added for that: it takes them out of the
+              # environment of the sessions it starts, whose programs have
+              # libraries of their own to find.
               postFixup = ''
                 wrapProgram $out/bin/gypaete-desktop \
-                  --prefix LD_LIBRARY_PATH : ${runtimeLibraryPath}
+                  --prefix LD_LIBRARY_PATH : ${runtimeLibraryPath} \
+                  --set GYPAETE_DESKTOP_LIBRARY_PATH ${runtimeLibraryPath}
               '';
               meta = {
                 description = "Gypaete: a native cockpit for coding agents";

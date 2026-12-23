@@ -5,6 +5,7 @@
 //! them and passes on what is typed; closing it ends none of them.
 
 mod cli;
+mod environment;
 mod metrics;
 mod places;
 mod status;

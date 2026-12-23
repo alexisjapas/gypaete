@@ -735,8 +735,10 @@ What milestone 1 leaves out, short of what a terminal user would expect:
 - The log of the daemon is only put aside when a daemon is started: nothing
   trims it while one runs.
 - A session started from the desktop application gets that application's
-  environment. Packaged with Nix, it includes the `LD_LIBRARY_PATH` the
-  package sets for GPUI.
+  environment. The Nix package tells the window which directories it put
+  on `LD_LIBRARY_PATH` for GPUI, and the window takes them out of what it
+  gives to sessions. A window started with `cargo run` does not: its
+  sessions get what cargo and the development shell put there.
 - Nothing stops the daemon when its last session is closed: it stays, idle,
   until `gypaete daemon stop`.
 - When the daemon is replaced, a `gypaete attach` ends and has to be run

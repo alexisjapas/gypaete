@@ -1007,8 +1007,9 @@ impl Workspace {
 }
 
 /// What to ask the daemon for: `program` with its arguments, or a shell,
-/// started where this application was and with its environment. The size is
-/// set by the view that will show the session.
+/// started where this application was and with its environment, less what
+/// was put there for the application alone. The size is set by the view
+/// that will show the session.
 pub(crate) fn session_to_create(program: &[String]) -> CreateSession {
     let mut words = program.iter().cloned();
     CreateSession {
@@ -1018,9 +1019,7 @@ pub(crate) fn session_to_create(program: &[String]) -> CreateSession {
             .ok()
             .and_then(|cwd| cwd.into_os_string().into_string().ok())
             .unwrap_or_default(),
-        env: std::env::vars_os()
-            .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
-            .collect(),
+        env: crate::environment::for_a_session(),
         ..CreateSession::default()
     }
 }
