@@ -21,7 +21,7 @@ use super::{
 use crate::drawn::Named as _;
 use crate::marble::{LIST, PAGE, marble};
 use crate::marks::{self, Eye, LARGE_EYE, MARK, SMALL_EYE, WORDMARK};
-use crate::menu::{self, Runs};
+use crate::menu::{self, Action, Runs};
 use crate::places::{self, Line, Place, Row};
 use crate::settings::{self, Frame};
 use crate::spine;
@@ -256,7 +256,7 @@ fn tabs_in_words(count: usize, state: &str) -> String {
 /// A button. `main` is the one Enter stands for.
 pub(super) fn button(
     id: impl Into<ElementId>,
-    words: &'static str,
+    words: impl Into<SharedString>,
     main: bool,
     look: Look,
 ) -> Stateful<Div> {
@@ -269,7 +269,7 @@ pub(super) fn button(
         .rounded(px(6.))
         .border_1()
         .cursor_pointer()
-        .child(words);
+        .child(words.into());
     if main {
         button
             .bg(colors.accent)
@@ -2338,6 +2338,49 @@ impl Workspace {
         (nothing_to_see && self.is_missing(&self.place)).then_some(&self.place)
     }
 
+    /// What can be opened in a place that has no tab, one line under the
+    /// other. The agents share theirs, and go on under it when they are too
+    /// many for it.
+    fn to_open_first(&self, look: Look, cx: &mut Context<Self>) -> Div {
+        let lines = menu::of_empty_place(&self.place, &self.agents);
+        let mut index = 0_usize;
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .min_w(px(260.))
+            .max_w(px(560.))
+            .children(lines.into_iter().map(|line| {
+                let buttons: Vec<_> = line
+                    .into_iter()
+                    .map(|action| {
+                        let (words, name) = match &action {
+                            Action::NewTab {
+                                runs: Runs::Terminal,
+                                ..
+                            } => ("Open a terminal".to_owned(), "first-terminal".to_owned()),
+                            Action::NewWorktree { .. } => {
+                                ("New worktree…".to_owned(), "first-worktree".to_owned())
+                            }
+                            // An agent, by its name.
+                            _ => (action.label(), format!("first:{}", action.label())),
+                        };
+                        let main = index == 0;
+                        index += 1;
+                        button(("open-first", index), words, main, look)
+                            .flex_grow(1.)
+                            .flex_basis(px(120.))
+                            .text_center()
+                            .named(&self.drawn, || name)
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                this.choose(action.clone(), window, cx);
+                            }))
+                    })
+                    .collect();
+                div().flex().flex_wrap().gap(px(8.)).children(buttons)
+            }))
+    }
+
     fn shown_content(&self, look: Look, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let colors = look.colors;
         let gone = self.gone();
@@ -2434,22 +2477,17 @@ impl Workspace {
                     .into_any_element()
             }
             None => {
-                let terminal = button("first-tab", "New terminal", true, look).on_click(
-                    cx.listener(|this, _: &ClickEvent, window, cx| {
-                        let place = this.place.clone();
-                        this.open_tab(&place, &Runs::Terminal, window, cx);
-                    }),
-                );
-                let task = button("first-task", "New task…", false, look).on_click(cx.listener(
-                    |this, _: &ClickEvent, window, cx| this.ask_for_task(None, window, cx),
-                ));
-                let content = content(
-                    "No tab here".to_owned(),
-                    "Ctrl+Shift+T opens a terminal, Ctrl+Shift+N starts a task in a worktree of \
-                     its own."
-                        .to_owned(),
-                )
-                .child(div().flex().gap(px(8.)).child(terminal).child(task));
+                let place = &self.place;
+                let words = if place.is_loose() {
+                    "What you open here runs in your home directory."
+                } else if place.is_attached() {
+                    "What you open here runs in this worktree."
+                } else {
+                    "A terminal or an agent opened here works in the folder of the project. A new \
+                     worktree is a folder and a branch of its own, to work in parallel."
+                };
+                let content = content("No tab here".to_owned(), words.to_owned())
+                    .child(self.to_open_first(look, cx));
                 self.page(stone_of_place(&self.place), Eye::Awake, content, look)
                     .into_any_element()
             }

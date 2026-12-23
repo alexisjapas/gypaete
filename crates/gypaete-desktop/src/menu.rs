@@ -165,6 +165,23 @@ pub(crate) fn to_start(place: &Place, agents: &[AgentInfo]) -> Vec<Action> {
         .collect()
 }
 
+/// What a place without a tab offers in the middle of the window, line by
+/// line: a terminal, then the agents that are offered beside one another,
+/// then, in the main working tree of a repository, a new worktree. What is
+/// opened by the first two works in the place itself.
+pub(crate) fn of_empty_place(place: &Place, agents: &[AgentInfo]) -> Vec<Vec<Action>> {
+    let mut terminal = to_start(place, agents);
+    let agents_here = terminal.split_off(1);
+    let mut lines = vec![terminal];
+    if !agents_here.is_empty() {
+        lines.push(agents_here);
+    }
+    if !place.is_loose() && !place.is_attached() {
+        lines.push(vec![new_worktree(&place.repository, agents)]);
+    }
+    lines
+}
+
 /// What the `+` of a repository does: a new worktree, with the agent that
 /// is preferred, or a terminal when none is.
 pub(crate) fn new_worktree(repository: &str, agents: &[AgentInfo]) -> Action {
@@ -315,6 +332,37 @@ mod tests {
             panic!("a tab");
         };
         assert_eq!(runs.program(), ["vibe"]);
+    }
+
+    #[test]
+    fn a_place_without_a_tab_offers_to_work_there_or_in_a_worktree() {
+        let lines = |place: &Place, agents: &[AgentInfo]| -> Vec<Vec<String>> {
+            of_empty_place(place, agents)
+                .iter()
+                .map(|line| labels(line))
+                .collect()
+        };
+        let main = Place::new("app", "");
+        assert_eq!(
+            lines(&main, &agents()),
+            [
+                vec!["Terminal"],
+                vec!["Claude Code", "Mistral Vibe"],
+                vec!["New worktree with Mistral Vibe…"],
+            ]
+        );
+        // Without an agent, there is no line for them.
+        assert_eq!(
+            lines(&main, &[]),
+            [vec!["Terminal"], vec!["New worktree with a terminal…"]]
+        );
+        // A worktree is made from the main working tree of a repository.
+        for place in [Place::new("app", "fix"), Place::default()] {
+            assert_eq!(
+                lines(&place, &agents()),
+                [vec!["Terminal"], vec!["Claude Code", "Mistral Vibe"]]
+            );
+        }
     }
 
     #[test]

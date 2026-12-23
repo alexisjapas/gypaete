@@ -3321,6 +3321,64 @@ fn a_worktree_says_that_its_work_is_ready_to_be_merged() {
 
 #[test]
 #[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_repository_without_a_tab_offers_a_terminal_an_agent_or_a_worktree() {
+    let mut harness = Harness::start("printf one; cat");
+    harness.wait_until("the first session", |snapshot| {
+        snapshot.row_text(0) == "one"
+    });
+    let app = add_a_repository(&mut harness, "app");
+    let main = Place::new("app", "");
+    let show = |harness: &mut Harness| {
+        let place = Place::new("app", "");
+        harness.act(move |window, w, cx| window.select_place(place, w, cx));
+        harness.draw();
+    };
+    harness.resize(1100., 560.);
+    show(&mut harness);
+    harness.wait_for_marble();
+    harness.picture("empty_repository_without_agents");
+    harness.install_agent("claude");
+    harness.install_agent("codex");
+    show(&mut harness);
+    harness.wait_for_marble();
+    harness.picture("empty_repository");
+
+    // One under the other, and the agents beside one another.
+    let terminal = harness.part("first-terminal");
+    let claude = harness.part("first:Claude Code");
+    let codex = harness.part("first:Codex");
+    let worktree = harness.part("first-worktree");
+    assert!(terminal.bottom() < claude.top() && claude.bottom() < worktree.top());
+    assert!(claude.top() == codex.top() && claude.right() < codex.left());
+
+    // A worktree asks for its name first, with the agent that is preferred.
+    harness.click_on("first-worktree");
+    harness.wait_for_window("a name is proposed", |window| {
+        window.naming.as_ref().is_some_and(|prompt| {
+            prompt.is_untouched() && prompt.runs.program()[0].ends_with("/claude")
+        })
+    });
+    harness.press("escape");
+    harness.wait_for_window("nothing is asked any more", |window| {
+        window.naming.is_none()
+    });
+
+    // An agent starts in the repository itself: no worktree is made.
+    harness.click_on("first:Codex");
+    harness.wait_for_window("the agent has a tab", |window| {
+        window.sessions.len() == 2 && window.selected() == Some(&window.sessions[1].id)
+    });
+    let path = app.to_string_lossy().into_owned();
+    harness.act(move |window, _, _| {
+        assert_eq!(window.worktrees.len(), 1);
+        assert_eq!(window.place, main);
+        assert_eq!(window.sessions[1].cwd, path);
+        assert!(window.sessions[1].program.ends_with("codex"));
+    });
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
 fn a_worktree_is_made_from_the_line_of_its_repository_and_its_branch_is_renamed() {
     let mut harness = Harness::start("printf one; cat");
     harness.wait_until("the first session", |snapshot| {

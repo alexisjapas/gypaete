@@ -902,7 +902,10 @@ last there. From the list and the tabs:
 - **A tab is opened** with the `+` above the tabs: an agent that is offered,
   or a terminal. Ctrl+Shift+T opens a terminal in the place that is shown.
   Outside of the repositories a tab starts in the home directory, and the
-  `+` of the line "Terminals" opens a terminal there.
+  `+` of the line "Terminals" opens a terminal there. A place that has no
+  tab offers the same in the middle of the window: a terminal, then the
+  agents, which work in that place, and in the main working tree of a
+  repository "New worktree…", which does what the `+` of the repository does.
 - **A task is started** with Ctrl+Shift+N, or from the menu of the line of
   a repository. It asks for a branch and a command, for one of the
   repositories the daemon knows. A branch that has a worktree is joined,
