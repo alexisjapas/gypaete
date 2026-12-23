@@ -40,9 +40,9 @@ review their diffs and merge their work.
 ## Why another one
 
 [Orca](https://github.com/stablyai/orca) is the main inspiration for the
-workflow, and [Zed](https://zed.dev) for the feel. Gypaete differs on four
-points: native rendering, first-class Nix packaging, phone access without an
-account, and mediated conversations between existing agent sessions. [docs/product.md](docs/product.md) gives the full positioning,
+workflow, and [Zed](https://zed.dev) for the feel. Gypaete differs on three
+points: native rendering, first-class Nix packaging, and phone access without
+an account. [docs/product.md](docs/product.md) gives the full positioning,
 including the closest existing project, OxiMux.
 
 ## Planned features
@@ -136,9 +136,10 @@ What it does and does not do:
   their sessions, and `gypaete worktree remove` deletes one, unless a
   session still runs in it or, without `--force`, it holds work that is not
   committed. Git 2.36 or later is needed. In the window, Ctrl+Shift+N asks
-  for a branch and a command and starts the same task, and the sessions of
-  a worktree are listed together under its name; repositories are added and
-  worktrees removed from the command line.
+  for a branch and a command and starts the same task. Every worktree has
+  its line in the list of the window, with its sessions under it; from
+  there a repository is added, a terminal is opened in a worktree, and a
+  worktree is removed.
   [docs/architecture.md](docs/architecture.md#worktrees) has the details.
 - Covered by automated tests: the daemon killed under running sessions, with
   real processes; and, driving a real window off screen: colors and
