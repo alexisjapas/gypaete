@@ -147,17 +147,21 @@ mod tests {
         // the drawings.
         let largest = |eye: Eye| eye.pixels().pop().expect("the eye is drawn");
 
-        // Awake: a dark pupil in a pale iris, in a red ring.
+        // Awake: a dark pupil in a pale iris, in a red ring. The ring goes
+        // close to the sides: an eye with room around it looks smaller
+        // than the icons next to it.
         let awake = largest(Eye::Awake);
         assert!(is_dark(awake.at(32, 34)), "{:?}", awake.at(32, 34));
-        assert!(is_pale(awake.at(42, 32)), "{:?}", awake.at(42, 32));
-        assert!(is_red(awake.at(48, 32)), "{:?}", awake.at(48, 32));
+        assert!(is_pale(awake.at(46, 32)), "{:?}", awake.at(46, 32));
+        assert!(is_red(awake.at(52, 32)), "{:?}", awake.at(52, 32));
+        assert!(is_red(awake.at(56, 32)), "{:?}", awake.at(56, 32));
+        assert!(is_red(awake.at(32, 8)), "{:?}", awake.at(32, 8));
 
         // An agent waits: the ring takes over where the iris was.
         let attention = largest(Eye::Attention);
         assert!(is_dark(attention.at(32, 33)), "{:?}", attention.at(32, 33));
-        assert!(is_red(attention.at(43, 32)), "{:?}", attention.at(43, 32));
-        assert!(is_red(attention.at(48, 32)), "{:?}", attention.at(48, 32));
+        assert!(is_red(attention.at(46, 32)), "{:?}", attention.at(46, 32));
+        assert!(is_red(attention.at(56, 32)), "{:?}", attention.at(56, 32));
 
         // Asleep: no ring, a red line where the lids meet.
         let asleep = largest(Eye::Asleep);

@@ -208,7 +208,10 @@ What came out of it so far:
   which is proposed and not accepted yet). A window whose build was replaced
   opens the next one by itself when it can. It is covered by tests on a
   session bus of their own, and was tried by hand the same way with the
-  real daemon; it was not tried in the panel of a desktop.
+  real daemon. The owner saw it in the panel of COSMIC the same day: the
+  eye looked smaller than the icons next to it, and a click opened one more
+  window each time. The eye was drawn larger and a click opens the menu
+  since then, which was not seen in a panel yet.
 - What these leave out is listed in
   [architecture.md](architecture.md#known-gaps).
 

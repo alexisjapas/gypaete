@@ -343,7 +343,7 @@ impl Tray {
         Flow::Stay
     }
 
-    /// What the user asked for, in the menu or by a click on the icon.
+    /// What the user asked for in the menu.
     fn asked(&mut self, action: Action, token: Option<String>) -> Flow {
         self.failure = None;
         match action {

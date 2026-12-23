@@ -100,6 +100,11 @@ impl Item {
 }
 
 impl ksni::Tray for Item {
+    // A click on the icon opens its menu, whichever button it is. It opens
+    // no window: one more would open at each click, and the menu has a line
+    // for that.
+    const MENU_ON_ACTIVATE: bool = true;
+
     fn id(&self) -> String {
         "gypaete".to_owned()
     }
@@ -148,11 +153,6 @@ impl ksni::Tray for Item {
             description: self.shown.summary.clone(),
             ..ksni::ToolTip::default()
         }
-    }
-
-    // A click on the icon itself opens the window.
-    fn activate(&mut self, _x: i32, _y: i32) {
-        (self.asked)(Action::Open(None), ksni::current_xdg_activation_token());
     }
 
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {

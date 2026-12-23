@@ -481,11 +481,13 @@ impl Desktop {
         self.panel().send(&click).expect("click the line");
     }
 
-    /// Clicks the icon itself.
-    fn activate(&self, item: &str) {
+    /// Clicks the icon itself, as an area does that has not asked whether
+    /// the icon is a menu and nothing else. Tells whether the icon took the
+    /// click.
+    fn click_the_icon(&self, item: &str) -> bool {
         self.panel()
             .call_method(Some(item), ITEM_PATH, Some(ITEM), "Activate", &(0i32, 0i32))
-            .expect("click the icon");
+            .is_ok()
     }
 
     /// Waits for one of the scripts to say what it was run with.
@@ -722,17 +724,25 @@ fn the_eye_follows_the_daemon_and_its_agents() {
         ],
     );
 
-    // A click on that line opens the window on that session, and a click
-    // on the icon opens the window.
+    // A click on that line opens the window on that session, and "Open
+    // Gypaete" opens the window.
     desktop.click(&item, line);
     assert_eq!(
         desktop.ran(),
         desktop.says("window", &format!("--session {session}"))
     );
-    desktop.activate(&item);
-    assert_eq!(desktop.ran(), desktop.says("window", ""));
     desktop.click(&item, "Open Gypaete");
     assert_eq!(desktop.ran(), desktop.says("window", ""));
+
+    // A click on the icon itself opens that menu and no window: the icon
+    // says so to an area that asks, and takes no click from one that does
+    // not.
+    let is_a_menu = desktop
+        .property(&item, "ItemIsMenu")
+        .and_then(|value| bool::try_from(value).ok());
+    assert_eq!(is_a_menu, Some(true));
+    assert!(!desktop.click_the_icon(&item));
+    desktop.ran_nothing();
 
     // The agent goes on: nothing waits any more.
     gypaete_client::report(

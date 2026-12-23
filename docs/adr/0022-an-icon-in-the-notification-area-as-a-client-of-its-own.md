@@ -34,7 +34,10 @@ What an icon is, on the desktops this runs on:
   `a01d2a8`), takes the name of the icon, its directory, its pixels and its
   menu. The name comes first and the pixels are used without one. It reads
   neither the status of the item, nor its icon for attention, nor its title,
-  nor its tooltip.
+  nor its tooltip. In its release 1.12.0, which the owner runs, a right
+  click opens the menu of the item, and a left click asks the item to act,
+  unless the item says that it is a menu and nothing else: its menu opens
+  then.
 - [`ksni`](https://crates.io/crates/ksni) 0.3.9 implements the protocol and
   its menus in Rust, on `zbus` 5, which the dependencies of GPUI already
   bring. It has no `unsafe` code. Its licence is the Unlicense, which
@@ -64,11 +67,16 @@ pixels, at six sizes, for an area that takes those. The status of the item
 says that an agent waits as well, for the areas that read it.
 
 **Its menu holds what is used.** A line for each session whose agent waits,
-which opens the window on that session. "Open Gypaete", which a click on
-the icon also does. "Restart Gypaete". "Stop everything", whose one line is
-behind it: opening it is the confirmation. There is no line to stop the
-daemon alone: the sessions would go on with nothing to show them, and the
-command line does it.
+which opens the window on that session. "Open Gypaete". "Restart Gypaete".
+"Stop everything", whose one line is behind it: opening it is the
+confirmation. There is no line to stop the daemon alone: the sessions would
+go on with nothing to show them, and the command line does it.
+
+**A click on the icon opens that menu, whichever button it is.** The item
+says that it is a menu and nothing else, and has no action of its own. As
+first built, a left click opened the window. The owner saw that in their
+panel the same day: each click opened one more window, which they did not
+want.
 
 **"Restart Gypaete" goes on in the build that is installed.** The icon runs
 the program it was started as again, in its own place. That program first
@@ -94,7 +102,8 @@ daemon hangs up.
 
 ## Consequences
 
-- After an upgrade, one click replaces the daemon, the icon and the windows,
+- After an upgrade, one line of the menu replaces the daemon, the icon and
+  the windows,
   when Gypaete was started through a path that leads to the new build: a
   program built again in place, or a link moved to each build, which is what
   `scripts/gypaete-dev` keeps. Started from a path of the Nix store, which
@@ -129,8 +138,12 @@ daemon hangs up.
   directory.
 - It was tried in tests that run the real program on a session bus of their
   own, in front of a stand-in for the notification area, and by hand the
-  same way with the real `gypaete`. It was not tried in the panel of a
-  desktop: what COSMIC does with it is known from its sources only.
+  same way with the real `gypaete`. The owner saw it as first built in the
+  panel of COSMIC 1.12.0, on 2026-12-23: the eye had room around it and
+  looked smaller than the icons next to it, and a click opened a window. The
+  eye was drawn larger and a click opens the menu since then. Neither change
+  was seen in a panel yet: what COSMIC does with them is known from its
+  sources only.
 - When clients connect from other machines (milestone 4), who may ask for
   `Quit` has to be decided with who may stop the daemon. When the daemon
   runs as a service (planned), both have to agree with the service manager.
@@ -153,6 +166,9 @@ daemon hangs up.
   and keep; `ksni` is behind one module and can still be replaced by them.
 - **The library of GTK for application indicators.** A C library and the
   main loop of a toolkit the project does not use.
+- **A click that opens the window**, as Steam and Signal bring theirs to the
+  front. Nothing brings a window of Gypaete to the front yet, so each click
+  opened one more. It was built first, and the owner did not want it.
 - **One icon, and its status to say that an agent waits**, as the protocol
   means it. COSMIC does not read the status. It is set as well.
 - **Pixels only.** Nothing to write on disk. An area that scales pixels

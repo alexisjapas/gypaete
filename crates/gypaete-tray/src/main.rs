@@ -26,8 +26,8 @@ Usage: gypaete-tray [OPTIONS]
 
 Shows Gypaete in the notification area of the desktop: an eye that is open
 while the daemon runs, whose red ring widens when an agent waits for you,
-and that is closed when nothing runs. A click opens the window; the menu
-also restarts Gypaete and stops everything.
+and that is closed when nothing runs. A click opens its menu, which opens
+the window, restarts Gypaete and stops everything.
 
 The window starts it. One icon is enough: a second one for the same user
 ends at once, and the one that is there becomes the build of that second

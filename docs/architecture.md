@@ -188,9 +188,10 @@ old daemon must keep working with a newer one.
   widened while an agent waits for the user, and is closed when no daemon
   runs
   ([ADR-0022](adr/0022-an-icon-in-the-notification-area-as-a-client-of-its-own.md)).
-  A click opens the window. Its menu has a line for each session whose
-  agent waits, which opens the window on that session, then "Open Gypaete",
-  "Restart Gypaete" and "Stop everything". Restarting runs the program of
+  A click opens its menu, and no window. The menu has a line for each
+  session whose agent waits, which opens the window on that session, then
+  "Open Gypaete", "Restart Gypaete" and "Stop everything". Restarting runs
+  the program of
   the icon again, as the build that is installed where it was started from;
   that one replaces the daemon by the daemon of its build, and the windows
   of the build before open again by themselves when they can. Stopping ends
@@ -863,9 +864,12 @@ What milestone 1 leaves out, short of what a terminal user would expect:
 
 What the icon of the notification area leaves out so far:
 
-- It was not tried in the panel of a desktop. Its tests and a trial by hand
-  read it from a session bus of their own, as a panel does; what the panel
-  of COSMIC shows of it is known from the sources of that panel only.
+- The owner saw it once in the panel of COSMIC 1.12.0, on 2026-12-23, as it
+  was first built. The eye was drawn larger and a click opens the menu
+  since then, and neither change was seen in a panel yet. Its tests and a
+  trial by hand read it from a session bus of their own, as a panel does;
+  what the panel of COSMIC does with it is known from the sources of that
+  panel otherwise.
 - Nothing starts it with the desktop session: it appears with the first
   window. On a desktop without a notification area it shows nothing.
 - "Open Gypaete" opens one more window each time: nothing brings a window
