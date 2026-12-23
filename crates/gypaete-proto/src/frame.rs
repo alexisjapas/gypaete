@@ -28,6 +28,7 @@ const _: () = {
     assert!(CellFlags::STRIKEOUT.bits() == 8);
     assert!(CellFlags::WIDE.bits() == 16);
     assert!(CellFlags::WIDE_SPACER.bits() == 32);
+    assert!(CellFlags::WRAPPED.bits() == 64);
 
     assert!(Modes::APP_CURSOR.bits() == 1);
     assert!(Modes::BRACKETED_PASTE.bits() == 2);
@@ -371,6 +372,20 @@ mod tests {
         assert_eq!(frame.row_count(), 4);
         assert_eq!(client, screen);
         assert_eq!(client.row_text(1), "wide 日本 e\u{301}\u{302}");
+    }
+
+    #[test]
+    fn where_a_line_is_cut_travels_with_its_row() {
+        let mut emulator = emulator(4, 3);
+        emulator.advance(b"abcdefg");
+        let screen = snapshot_of(&emulator);
+
+        let mut client = Snapshot::default();
+        sync(&mut client, None, &screen);
+
+        assert!(client.row(0)[3].flags.contains(CellFlags::WRAPPED));
+        assert!(!client.row(1)[3].flags.contains(CellFlags::WRAPPED));
+        assert_eq!(client, screen);
     }
 
     #[test]

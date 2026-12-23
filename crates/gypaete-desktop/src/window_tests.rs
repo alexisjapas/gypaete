@@ -320,6 +320,92 @@ impl Harness {
         self.release_button_at(position);
     }
 
+    /// Window position of a point given in cells from the origin of the
+    /// grid: `(1.25, 0.5)` is in the left half of the second cell of the
+    /// first row.
+    fn in_cells(&mut self, (col, row): (f32, f32)) -> Point<Pixels> {
+        let view = self.view();
+        let layout = self
+            .cx
+            .update(|cx| view.read(cx).layout)
+            .expect("a frame was drawn");
+        point(
+            layout.origin.x + layout.cell.width * col,
+            layout.origin.y + layout.cell.height * row,
+        )
+    }
+
+    /// Presses `button` on a point given in cells, for the `clicks`-th time
+    /// in a row, with `modifiers` held.
+    fn press_on(
+        &mut self,
+        at: (f32, f32),
+        button: MouseButton,
+        clicks: usize,
+        modifiers: Modifiers,
+    ) {
+        let position = self.in_cells(at);
+        self.dispatch(PlatformInput::MouseDown(MouseDownEvent {
+            button,
+            position,
+            modifiers,
+            click_count: clicks,
+            first_mouse: false,
+        }));
+    }
+
+    /// Releases `button` on a point given in cells.
+    fn release_on(&mut self, at: (f32, f32), button: MouseButton, modifiers: Modifiers) {
+        let position = self.in_cells(at);
+        self.dispatch(PlatformInput::MouseUp(MouseUpEvent {
+            button,
+            position,
+            modifiers,
+            click_count: 1,
+        }));
+    }
+
+    /// Presses the left button on `from`, moves the pointer to `to` and
+    /// releases it there, with `modifiers` held all along. Both are given
+    /// in cells.
+    fn drag(&mut self, from: (f32, f32), to: (f32, f32), modifiers: Modifiers) {
+        self.press_on(from, MouseButton::Left, 1, modifiers);
+        let position = self.in_cells(to);
+        self.dispatch(PlatformInput::MouseMove(MouseMoveEvent {
+            position,
+            pressed_button: Some(MouseButton::Left),
+            modifiers,
+        }));
+        self.release_on(to, MouseButton::Left, modifiers);
+    }
+
+    /// Clicks `clicks` times in a row on a point given in cells.
+    fn click_times(&mut self, at: (f32, f32), clicks: usize) {
+        for count in 1..=clicks {
+            self.press_on(at, MouseButton::Left, count, Modifiers::default());
+            self.release_on(at, MouseButton::Left, Modifiers::default());
+        }
+    }
+
+    /// The text selected in the terminal shown.
+    fn selected(&mut self) -> Option<String> {
+        let view = self.view();
+        self.cx
+            .update(|cx| view.read(cx).selected_text().map(str::to_owned))
+    }
+
+    /// What the primary selection holds.
+    fn primary(&mut self) -> Option<String> {
+        self.cx
+            .update(|cx| cx.read_from_primary().and_then(|item| item.text()))
+    }
+
+    /// What the clipboard holds.
+    fn clipboard(&mut self) -> Option<String> {
+        self.cx
+            .update(|cx| cx.read_from_clipboard().and_then(|item| item.text()))
+    }
+
     /// Renders the current frame to an image.
     fn render(&mut self, name: &str) -> Rendering {
         let scale = self
@@ -728,6 +814,183 @@ fn a_drag_is_reported_cell_by_cell() {
     harness.wait_until("press, one movement, release", |snapshot| {
         snapshot.row_text(1) == "^[[<0;5;1M^[[<32;7;1M^[[<0;7;1m"
     });
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn text_is_selected_with_the_mouse_and_copied() {
+    let mut harness = Harness::start(r"printf 'hello world\r\nsecond line\r\n'; read -r _");
+    harness.wait_for_cursor(0, 2);
+    assert_eq!(harness.selected(), None);
+
+    // From the left half of the first cell to the right half of the sixth:
+    // the word and the blank after it.
+    harness.drag((0.25, 0.5), (5.75, 0.5), Modifiers::default());
+    assert_eq!(harness.selected().as_deref(), Some("hello "));
+    // Released, it is the primary selection, and not yet in the clipboard.
+    assert_eq!(harness.primary().as_deref(), Some("hello "));
+    assert_eq!(harness.clipboard(), None);
+
+    // It is drawn as one band in the colors of the terminal reversed, and
+    // nothing else is.
+    harness.draw();
+    let screen = harness.screen();
+    let rendering = harness.render("text_is_selected_with_the_mouse_and_copied");
+    assert!(rendering.cell_is(5, 0, screen.foreground));
+    assert_eq!(rendering.ink(0, 11, 40, screen.background), 0);
+    assert!(
+        rendering.ink(0, 0, 5, screen.foreground) > 20,
+        "the text shows on the band"
+    );
+    assert_eq!(rendering.ink(1, 11, 40, screen.background), 0);
+
+    harness.press("ctrl-shift-c");
+    assert_eq!(harness.clipboard().as_deref(), Some("hello "));
+
+    // Over two rows, backwards, to the end of the first one: what only
+    // fills the row is not copied.
+    harness.drag((2.75, 1.5), (6.25, 0.5), Modifiers::default());
+    assert_eq!(harness.selected().as_deref(), Some("world\nsec"));
+    assert_eq!(harness.primary().as_deref(), Some("world\nsec"));
+    // The clipboard only changes when it is asked to.
+    assert_eq!(harness.clipboard().as_deref(), Some("hello "));
+
+    // A click that selects nothing: nothing is selected any more, and the
+    // primary selection is left as it was.
+    harness.click_times((3.25, 1.5), 1);
+    assert_eq!(harness.selected(), None);
+    assert_eq!(harness.primary().as_deref(), Some("world\nsec"));
+    harness.draw();
+    let rendering = harness.render("text_is_selected_with_the_mouse_and_copied_after");
+    assert!(rendering.cell_is(5, 0, screen.background));
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_second_click_selects_a_word_and_a_third_its_line() {
+    let mut harness = Harness::start(r"printf 'see src/main.rs:42 for it\r\nnext\r\n'; read -r _");
+    harness.wait_for_cursor(0, 2);
+
+    harness.click_times((8.5, 0.5), 2);
+    assert_eq!(harness.selected().as_deref(), Some("src/main.rs:42"));
+    assert_eq!(harness.primary().as_deref(), Some("src/main.rs:42"));
+
+    harness.click_times((8.5, 0.5), 3);
+    assert_eq!(
+        harness.selected().as_deref(),
+        Some("see src/main.rs:42 for it")
+    );
+    assert_eq!(
+        harness.primary().as_deref(),
+        Some("see src/main.rs:42 for it")
+    );
+
+    // A word that is dragged from grows by whole words.
+    harness.press_on((1.5, 0.5), MouseButton::Left, 2, Modifiers::default());
+    let position = harness.in_cells((6.5, 0.5));
+    harness.dispatch(PlatformInput::MouseMove(MouseMoveEvent {
+        position,
+        pressed_button: Some(MouseButton::Left),
+        modifiers: Modifiers::default(),
+    }));
+    harness.release_on((6.5, 0.5), MouseButton::Left, Modifiers::default());
+    assert_eq!(harness.selected().as_deref(), Some("see src/main.rs:42"));
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_selection_goes_away_with_the_text_it_was_made_on() {
+    let mut harness = Harness::start(concat!(
+        r"printf 'hello world\r\n'; read -r _; printf 'more\r\n'; read -r _; ",
+        r"printf '\033[1;1HHELLO'; read -r _",
+    ));
+    harness.wait_for_cursor(0, 1);
+    harness.drag((0.25, 0.5), (4.75, 0.5), Modifiers::default());
+    assert_eq!(harness.selected().as_deref(), Some("hello"));
+
+    // The screen changes elsewhere: what is selected still is.
+    harness.press("enter");
+    harness.wait_until("the program printed more", |snapshot| {
+        snapshot.text().contains("more")
+    });
+    assert_eq!(harness.selected().as_deref(), Some("hello"));
+
+    // The program writes over the text that is selected.
+    harness.press("enter");
+    harness.wait_until("the program wrote over the first row", |snapshot| {
+        snapshot.row_text(0) == "HELLO world"
+    });
+    assert_eq!(harness.selected(), None);
+    // Nothing to copy any more: the clipboard is not written to.
+    harness.press("ctrl-shift-c");
+    assert_eq!(harness.clipboard(), None);
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn shift_keeps_the_mouse_from_a_program_that_asked_for_it() {
+    // The program asks for presses, releases and drags. What the terminal
+    // sends it is echoed on the second row.
+    let mut harness = Harness::start(r"printf '\033[?1002h\033[?1006hready\r\n'; read -r _");
+    harness.wait_for_cursor(0, 1);
+    let shift = Modifiers {
+        shift: true,
+        ..Modifiers::default()
+    };
+
+    // With Shift held, the mouse selects and the program hears nothing.
+    harness.drag((0.25, 0.5), (4.75, 0.5), shift);
+    assert_eq!(harness.selected().as_deref(), Some("ready"));
+    assert_eq!(harness.primary().as_deref(), Some("ready"));
+
+    // Without it, the mouse is the program's: nothing new is selected, and
+    // the program is told, which writes on the screen but not over what is
+    // selected.
+    harness.drag((0.25, 0.5), (2.75, 0.5), Modifiers::default());
+    harness.wait_until("only the second drag is reported", |snapshot| {
+        snapshot.row_text(1) == "^[[<0;1;1M^[[<32;3;1M^[[<0;3;1m"
+    });
+    assert_eq!(harness.selected().as_deref(), Some("ready"));
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_middle_click_pastes_the_primary_selection() {
+    let mut harness =
+        Harness::start(r#"printf '> '; read -r line; printf '[%s]\r\n' "$line"; read -r _"#);
+    harness.wait_for_cursor(2, 0);
+    harness.cx.update(|cx| {
+        cx.write_to_primary(ClipboardItem::new_string("from elsewhere".to_owned()));
+        cx.write_to_clipboard(ClipboardItem::new_string("not this".to_owned()));
+    });
+
+    harness.press_on((10.5, 3.5), MouseButton::Middle, 1, Modifiers::default());
+    harness.release_on((10.5, 3.5), MouseButton::Middle, Modifiers::default());
+    harness.press("enter");
+
+    harness.wait_until("the program echoes the pasted line", |snapshot| {
+        snapshot.row_text(1) == "[from elsewhere]"
+    });
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn the_key_that_copies_never_interrupts_the_program() {
+    let mut harness = Harness::start(concat!(
+        r#"trap 'printf "interrupted\r\n"' INT; printf '> '; read -r line; "#,
+        r#"printf '[%s]\r\n' "$line"; read -r _"#,
+    ));
+    harness.wait_for_cursor(2, 0);
+
+    // Nothing is selected: the key does nothing, and above all it is not
+    // the Control-C that it holds.
+    harness.press("ctrl-shift-c o k enter");
+
+    harness.wait_until("the program echoes the line", |snapshot| {
+        snapshot.row_text(1) == "[ok]"
+    });
+    assert!(!harness.screen().text().contains("interrupted"));
+    assert_eq!(harness.clipboard(), None);
 }
 
 #[test]

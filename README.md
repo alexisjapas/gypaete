@@ -148,13 +148,17 @@ What it does and does not do:
   paste with Ctrl+Shift+V, copies requested by the program (OSC 52), and the
   mouse events a program asks for: wheel, clicks and drags. Holding Shift
   keeps the wheel for the terminal's own scrollback.
-- Not there yet: selecting text with the mouse in the terminal itself,
-  telling a program when the window gains or loses focus, showing text while
-  an input method composes it, the kitty keyboard protocol, settings. The
-  font is the first installed one from a built-in list; `GYPAETE_FONT`
-  chooses another.
-- Not there yet either: scrolling back in `gypaete attach`, a command to stop
-  the daemon, and the rest of
+- Text is selected with the mouse in the terminal: a drag, a double click
+  for a word, a triple click for a line. Releasing the button makes it the
+  primary selection, which a middle click pastes, and Ctrl+Shift+C copies it
+  to the clipboard. Under a program that asked for the mouse, holding Shift
+  selects. A selection holds no more than the screen shows. Covered by the
+  same tests.
+- Not there yet: telling a program when the window gains or loses focus,
+  showing text while an input method composes it, the kitty keyboard
+  protocol, settings. The font is the first installed one from a built-in
+  list; `GYPAETE_FONT` chooses another.
+- Not there yet either: scrolling back in `gypaete attach`, and the rest of
   [the known gaps](docs/architecture.md#known-gaps).
 - `--metrics` prints timing and memory statistics at exit, and
   `--bench-typing` types by itself to measure input latency. The results and

@@ -20,7 +20,7 @@ use gypaete_client::{
     Client, ClientError, CreateSession, RemoteEvent, RemoteTerminal, SessionId, SessionInfo,
 };
 use gypaete_term::input::{self, Key, Modifiers, MouseAction, Wheel};
-use gypaete_term::{GridSize, Modes, Palette, Snapshot};
+use gypaete_term::{GridSize, Modes, Palette, Pointed, Selection, Snapshot, Unit};
 
 use crate::metrics::Metrics;
 use crate::terminal_element::{GridLayout, TerminalElement, to_hsla};
@@ -86,6 +86,13 @@ enum State {
     Failed(String),
 }
 
+/// What the user selected, and the text it was when they did. A selection
+/// is of that text: it does not outlive it on the screen.
+struct Selected {
+    selection: Selection,
+    text: String,
+}
+
 pub(crate) struct TerminalView {
     client: Client,
     state: State,
@@ -110,6 +117,11 @@ pub(crate) struct TerminalView {
     /// The cell the pointer was last seen on: programs are told about
     /// movement from cell to cell, not from pixel to pixel.
     pointer_cell: Option<(u16, u16)>,
+    /// What is selected on the screen shown. It belongs to this view: the
+    /// session knows nothing of it.
+    selected: Option<Selected>,
+    /// The left button went down to select and was not released yet.
+    selecting: bool,
     pub(crate) metrics: SharedMetrics,
     /// Wheel movement not yet turned into whole lines.
     scroll_remainder: Pixels,
@@ -147,6 +159,8 @@ impl TerminalView {
             cursor_bounds: None,
             layout: None,
             pointer_cell: None,
+            selected: None,
+            selecting: false,
             metrics,
             scroll_remainder: px(0.),
         };
@@ -220,6 +234,101 @@ impl TerminalView {
             terminal.snapshot(&mut snapshot);
         }
         snapshot
+    }
+
+    /// What is selected on `screen`, for whoever draws it. When the screen
+    /// no longer shows there the text that was selected, nothing is
+    /// selected any more: a highlight that stayed would be on other text
+    /// than the one that is copied.
+    pub(crate) fn selection_on(&mut self, screen: &Snapshot) -> Option<Selection> {
+        let selected = self.selected.as_ref()?;
+        if selected.selection.text(screen) != selected.text {
+            self.selected = None;
+            return None;
+        }
+        Some(selected.selection)
+    }
+
+    /// The text that is selected, if some is.
+    pub(crate) fn selected_text(&self) -> Option<&str> {
+        let selected = self.selected.as_ref()?;
+        (!selected.text.is_empty()).then_some(&selected.text)
+    }
+
+    /// Whether the mouse is for the terminal itself, to select and paste:
+    /// the program did not ask for it, or Shift is held, which by
+    /// convention keeps it from a program that did.
+    fn keeps_mouse(&self, held: gpui::Modifiers) -> bool {
+        let modes = self
+            .terminal()
+            .map_or_else(Modes::default, RemoteTerminal::modes);
+        held.shift || !modes.intersects(Modes::MOUSE)
+    }
+
+    /// Selects `selection` on the screen that is shown.
+    fn select(&mut self, selection: Selection, cx: &mut Context<Self>) {
+        let text = selection.text(&self.snapshot);
+        self.selected = Some(Selected { selection, text });
+        cx.notify();
+    }
+
+    /// The left button went down: a selection starts there. It is made of
+    /// cells, of words at a second click and of lines at a third.
+    fn start_selection(&mut self, at: Pointed, clicks: usize, cx: &mut Context<Self>) {
+        let unit = match clicks {
+            0 | 1 => Unit::Cell,
+            2 => Unit::Word,
+            _ => Unit::Line,
+        };
+        self.selecting = true;
+        self.select(Selection::new(at, unit), cx);
+    }
+
+    /// The pointer moved with the button held: the selection follows it.
+    fn extend_selection(&mut self, to: Pointed, cx: &mut Context<Self>) {
+        // None when the screen changed under the selection in the meantime.
+        let Some(selected) = &self.selected else {
+            return;
+        };
+        let mut selection = selected.selection;
+        selection.extend(to);
+        if selection != selected.selection {
+            self.select(selection, cx);
+        }
+    }
+
+    /// The button was released: what is selected becomes the primary
+    /// selection, where there is one, which a middle click pastes.
+    fn end_selection(&mut self, cx: &mut Context<Self>) {
+        self.selecting = false;
+        match self.selected_text() {
+            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            Some(text) => cx.write_to_primary(ClipboardItem::new_string(text.to_owned())),
+            #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+            Some(_) => {}
+            // A click that selected nothing: there is no selection.
+            None => {
+                self.selected = None;
+                cx.notify();
+            }
+        }
+    }
+
+    /// Copies what is selected to the clipboard.
+    fn copy(&self, cx: &mut Context<Self>) {
+        if let Some(text) = self.selected_text() {
+            cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
+        }
+    }
+
+    /// Pastes the primary selection, where there is one.
+    fn paste_primary(&mut self, cx: &mut Context<Self>) {
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        if let Some(text) = cx.read_from_primary().and_then(|item| item.text()) {
+            self.paste(&text);
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+        let _ = cx;
     }
 
     /// Asks the daemon for the session, away from the UI thread, and comes
@@ -385,6 +494,13 @@ impl TerminalView {
             cx.stop_propagation();
             return;
         }
+        if held.control && held.shift && keystroke.key == "c" {
+            // Never passed on as Control-C, selection or not: the key that
+            // copies must not be one that interrupts the program.
+            self.copy(cx);
+            cx.stop_propagation();
+            return;
+        }
 
         // While the session is being opened its modes are not known yet.
         // Keys typed then are kept like text is, encoded as for a program
@@ -485,12 +601,28 @@ impl TerminalView {
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus_handle, cx);
+        if self.keeps_mouse(event.modifiers) {
+            match (event.button, self.layout) {
+                (MouseButton::Left, Some(layout)) => {
+                    self.start_selection(layout.pointed(event.position), event.click_count, cx);
+                }
+                (MouseButton::Middle, _) => self.paste_primary(cx),
+                _ => {}
+            }
+            return;
+        }
         if let Some(button) = translate_button(event.button) {
             self.report_mouse(MouseAction::Press(button), event.position, event.modifiers);
         }
     }
 
-    fn on_mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
+    fn on_mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.selecting && event.button == MouseButton::Left {
+            // The press was not for the program: neither is the release,
+            // even if the program asked for the mouse in between.
+            self.end_selection(cx);
+            return;
+        }
         if let Some(button) = translate_button(event.button) {
             self.report_mouse(
                 MouseAction::Release(button),
@@ -500,10 +632,19 @@ impl TerminalView {
         }
     }
 
-    fn on_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, _: &mut Context<Self>) {
+    fn on_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
         let Some(layout) = self.layout else {
             return;
         };
+        if self.selecting {
+            if event.pressed_button == Some(MouseButton::Left) {
+                self.extend_selection(layout.pointed(event.position), cx);
+            } else {
+                // The button was released where the window is not told.
+                self.end_selection(cx);
+            }
+            return;
+        }
         let cell = layout.cell_at(event.position);
         if self.pointer_cell.replace(cell) == Some(cell) {
             return;

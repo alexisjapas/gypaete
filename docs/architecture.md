@@ -27,7 +27,9 @@ What milestone 2 added rests on three decisions that are proposed and wait
 for the owner:
 [ADR-0017](adr/0017-agent-status-from-hooks-given-at-launch.md),
 [ADR-0018](adr/0018-git-is-the-record-of-worktrees.md) and
-[ADR-0019](adr/0019-the-daemon-is-replaced-on-request.md).
+[ADR-0019](adr/0019-the-daemon-is-replaced-on-request.md). So does the
+selection of text, which milestone 1 had left out:
+[ADR-0020](adr/0020-text-is-selected-by-each-client.md).
 
 ## Overview
 
@@ -146,7 +148,10 @@ old daemon must keep working with a newer one.
   window, start the command in the worktree of that branch. A repository is
   added by choosing a folder, a terminal is opened in a worktree, and a
   worktree is removed. When the daemon is another build than the window, the
-  window says so and offers to restart it. It holds no state of its own
+  window says so and offers to restart it. Text is selected in the terminal
+  with the mouse and copied
+  ([ADR-0020](adr/0020-text-is-selected-by-each-client.md)): what is
+  selected is view state, of this window alone. It holds no state of its own
   beyond view state:
   closing the window ends no session, and the next window finds them all.
 - **Android**, planned: a Kotlin and Jetpack Compose application on top of the
@@ -247,12 +252,13 @@ rots.
 - **What a client receives of a terminal**
   ([ADR-0015](adr/0015-clients-pull-grid-updates.md)). Not the bytes the
   program wrote, but the screen: the rows that changed since the last frame
-  that client got, with the cursor and the input modes. A client asks for its
-  next frame and is answered when the screen differs from what it has. A
-  client that draws slowly therefore skips states instead of falling behind,
-  and one that connects late gets the exact current screen. Keys and mouse
-  events are turned into bytes by the client, with the input modes it was
-  sent.
+  that client got, with the cursor and the input modes. A row that ends
+  where the screen cut a line says so, which is what lets a client copy
+  that line as one. A client asks for its next frame and is answered when
+  the screen differs from what it has. A client that draws slowly therefore
+  skips states instead of falling behind, and one that connects late gets
+  the exact current screen. Keys and mouse events are turned into bytes by
+  the client, with the input modes it was sent.
 
 Besides requests with replies, a client can subscribe to the list of
 sessions, and is then told when one appears, changes or goes away. A client
@@ -423,6 +429,11 @@ How it is organized:
   given the input modes of the snapshot. The same functions decide where the
   wheel goes: to the program if it asked for the mouse, as cursor keys to a
   full-screen program that did not, to the terminal's own history otherwise.
+- What a user selected on a snapshot is a `Selection`: two positions and
+  what it is made of, cells, words or lines. Pure functions give the cells
+  it covers and the text to copy, with a line that the screen cut as one
+  line. Every client selects by these rules, and none needs the emulator
+  for it ([ADR-0020](adr/0020-text-is-selected-by-each-client.md)).
 
 **Exists today:** the session host is what runs a `Terminal`. When the screen
 changed and a client is waiting for a frame, the host takes a snapshot and
@@ -700,7 +711,12 @@ What milestone 1 leaves out, short of what a terminal user would expect:
   scrolls moves the others. Each client is to get its own. The protocol
   already allows it and the work is in the session host
   ([ADR-0015](adr/0015-clients-pull-grid-updates.md)).
-- No selection of text with the mouse, in either client.
+- A selection of text, in the desktop application, holds no more than the
+  screen shows: it does not reach into the history, and dragging past an
+  edge does not scroll. It is lost when the program writes over it. There
+  is no rectangular selection
+  ([ADR-0020](adr/0020-text-is-selected-by-each-client.md)). `gypaete
+  attach` has no selection of its own.
 - Programs are not told when the window gains or loses focus.
 - The daemon's log file is never trimmed.
 - A session started from the desktop application gets that application's

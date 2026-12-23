@@ -14,7 +14,7 @@ use gpui::{
     ShapedLine, SharedString, StrikethroughStyle, Style, TextAlign, TextRun, UnderlineStyle,
     Window, fill, outline, point, px, relative, size,
 };
-use gypaete_term::{Cell, CellFlags, CursorShape, GridSize, Rgb, Snapshot};
+use gypaete_term::{Cell, CellFlags, CursorShape, GridSize, Pointed, Rgb, Snapshot};
 
 use crate::terminal_view::TerminalView;
 
@@ -88,6 +88,20 @@ impl GridLayout {
             index(position.y - self.origin.y, self.cell.height, self.size.rows),
         )
     }
+
+    /// The cell under a position in the window, and which half of it: what
+    /// a selection starts and ends on. Outside the grid, it is the far half
+    /// of the nearest cell, so that a drag past the end of a row takes the
+    /// row to its end.
+    pub(crate) fn pointed(&self, position: Point<Pixels>) -> Pointed {
+        let (col, row) = self.cell_at(position);
+        let middle = self.origin.x + self.cell.width * (f32::from(col) + 0.5);
+        Pointed {
+            col,
+            row,
+            right_half: position.x >= middle,
+        }
+    }
 }
 
 impl Element for TerminalElement {
@@ -146,9 +160,11 @@ impl Element for TerminalElement {
 
         // The snapshot is borrowed from the view for the duration of this
         // function and given back at its end.
-        let snapshot = self.view.update(cx, |view, cx| {
+        let (snapshot, selection) = self.view.update(cx, |view, cx| {
             view.layout(grid, cell_pixels, window, cx);
-            view.take_snapshot()
+            let snapshot = view.take_snapshot();
+            let selection = view.selection_on(&snapshot);
+            (snapshot, selection)
         });
 
         let fonts = FontVariants::new(&font);
@@ -170,8 +186,22 @@ impl Element for TerminalElement {
 
         let cols = usize::from(snapshot.size.cols);
         let mut shaper = LineShaper::new(&snapshot, &fonts, font_size, cell.width);
+        let mut selected = selection
+            .into_iter()
+            .flat_map(|selection| selection.rows(&snapshot))
+            .peekable();
+        let mut highlighted = Vec::new();
         for row in 0..snapshot.size.rows {
-            let cells = snapshot.row(row);
+            let mut cells = snapshot.row(row);
+            if let Some((_, columns)) = selected.next_if(|(selected, _)| *selected == row) {
+                highlight(
+                    cells,
+                    usize::from(columns.start)..usize::from(columns.end),
+                    &snapshot,
+                    &mut highlighted,
+                );
+                cells = &highlighted;
+            }
             let row = usize::from(row);
 
             for (start, end, color) in background_spans(cells, snapshot.background) {
@@ -498,6 +528,24 @@ fn is_blank(cell: &Cell) -> bool {
             .intersects(CellFlags::UNDERLINE | CellFlags::STRIKEOUT)
 }
 
+/// Copies a row into `highlighted` with the cells of `columns` drawn as
+/// selected: in the colors of the terminal the other way round, whatever
+/// their own colors, so that what is selected is one band and its text
+/// stands out on it.
+fn highlight(
+    cells: &[Cell],
+    columns: std::ops::Range<usize>,
+    snapshot: &Snapshot,
+    highlighted: &mut Vec<Cell>,
+) {
+    highlighted.clear();
+    highlighted.extend_from_slice(cells);
+    for cell in highlighted.get_mut(columns).into_iter().flatten() {
+        cell.fg = snapshot.background;
+        cell.bg = snapshot.foreground;
+    }
+}
+
 /// Returns the stretches of a row whose background differs from `default`,
 /// as `(first column, end column, color)`, merging neighbors of one color.
 fn background_spans(cells: &[Cell], default: Rgb) -> impl Iterator<Item = (usize, usize, Rgb)> {
@@ -625,6 +673,62 @@ mod tests {
         assert_eq!(layout.cell_at(point(px(0.), px(0.))), (0, 0));
         assert_eq!(layout.cell_at(point(px(-50.), px(9000.))), (0, 23));
         assert_eq!(layout.cell_at(point(px(9000.), px(6.))), (79, 0));
+    }
+
+    #[test]
+    fn positions_map_to_halves_of_cells() {
+        let layout = GridLayout {
+            origin: point(px(6.), px(6.)),
+            cell: CellSize {
+                width: px(8.),
+                height: px(17.),
+            },
+            size: GridSize::new(80, 24),
+        };
+        let pointed = |x: f32, y: f32| {
+            let pointed = layout.pointed(point(px(x), px(y)));
+            (pointed.col, pointed.row, pointed.right_half)
+        };
+        assert_eq!(pointed(6., 6.), (0, 0, false));
+        assert_eq!(pointed(9.9, 6.), (0, 0, false));
+        assert_eq!(pointed(10., 6.), (0, 0, true));
+        assert_eq!(pointed(14., 23.), (1, 1, false));
+        // Outside the grid: the far half of the nearest cell.
+        assert_eq!(pointed(0., 0.), (0, 0, false));
+        assert_eq!(pointed(9000., 30.), (79, 1, true));
+        assert_eq!(pointed(-50., 9000.), (0, 23, false));
+    }
+
+    #[test]
+    fn what_is_selected_is_drawn_in_the_colors_of_the_terminal_reversed() {
+        let (dark, light, red) = (
+            Rgb::new(0, 0, 0),
+            Rgb::new(200, 200, 200),
+            Rgb::new(200, 0, 0),
+        );
+        let snapshot = Snapshot {
+            foreground: light,
+            background: dark,
+            ..Snapshot::default()
+        };
+        let row = [
+            cell('a', dark),
+            cell('b', red),
+            cell(' ', dark),
+            cell('d', dark),
+        ];
+        let mut highlighted = Vec::new();
+        highlight(&row, 1..3, &snapshot, &mut highlighted);
+
+        assert_eq!(highlighted.len(), 4);
+        assert_eq!((highlighted[0], highlighted[3]), (row[0], row[3]));
+        for cell in &highlighted[1..3] {
+            assert_eq!((cell.fg, cell.bg), (dark, light));
+        }
+        assert_eq!(highlighted[1].ch, 'b');
+        // One band, blanks included.
+        let spans: Vec<_> = background_spans(&highlighted, dark).collect();
+        assert_eq!(spans, [(1, 3, light)]);
     }
 
     #[test]

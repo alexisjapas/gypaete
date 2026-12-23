@@ -252,6 +252,7 @@ impl Emulator {
             cell.flags
                 .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER),
         );
+        flags.set(CellFlags::WRAPPED, cell.flags.contains(Flags::WRAPLINE));
 
         Cell {
             // The emulator remembers where a tab was written, for copying
@@ -464,6 +465,31 @@ mod tests {
     }
 
     #[test]
+    fn a_line_too_long_for_the_screen_is_marked_where_it_is_cut() {
+        let mut emulator = emulator(4, 6);
+        emulator.advance(b"abcdefghij\r\nkl\r\nmnop\r\nq");
+
+        let snapshot = snapshot(&emulator);
+        assert_eq!(snapshot.text(), "abcd\nefgh\nij\nkl\nmnop\nq");
+        let wrapped = |row: u16| {
+            let cells = snapshot.row(row);
+            // Only the last cell of a row says it.
+            assert!(
+                cells[..3]
+                    .iter()
+                    .all(|cell| !cell.flags.contains(CellFlags::WRAPPED))
+            );
+            cells[3].flags.contains(CellFlags::WRAPPED)
+        };
+        // The first line fills two rows and goes on in a third. A row that
+        // is exactly full and ends its line, the fifth, is not marked.
+        assert_eq!(
+            [0, 1, 2, 3, 4, 5].map(wrapped),
+            [true, true, false, false, false, false]
+        );
+    }
+
+    #[test]
     fn answers_queries_from_the_program() {
         let mut emulator = emulator(80, 24);
         // Primary device attributes, then cursor position report.
@@ -555,6 +581,22 @@ mod tests {
 
         emulator.scroll_to_bottom();
         assert_eq!(snapshot(&emulator).display_offset, 0);
+    }
+
+    #[test]
+    fn output_does_not_move_a_view_that_is_scrolled_back() {
+        let mut emulator = emulator(10, 3);
+        emulator.advance(b"line1\r\nline2\r\nline3\r\nline4\r\nline5");
+        emulator.scroll(2);
+        let before = snapshot(&emulator);
+        assert_eq!(before.text(), "line1\nline2\nline3");
+
+        // What is printed goes below, and the view stays on the same
+        // lines: a selection can be made there while a program writes.
+        emulator.advance(b"\r\nline6\r\nline7");
+        let after = snapshot(&emulator);
+        assert_eq!(after.text(), before.text());
+        assert_eq!(after.display_offset, 4);
     }
 
     #[test]

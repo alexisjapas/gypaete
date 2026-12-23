@@ -56,6 +56,10 @@ bitflags! {
         const WIDE = 1 << 4;
         /// Second half of a wide character: nothing to draw.
         const WIDE_SPACER = 1 << 5;
+        /// On the last cell of a row: the line was too long for the screen
+        /// and goes on in the next row. Nothing to draw; it is what tells a
+        /// line that was cut from two lines, when text is copied.
+        const WRAPPED = 1 << 6;
     }
 }
 

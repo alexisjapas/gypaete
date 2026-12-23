@@ -213,7 +213,9 @@ message Row {
   //   bytes 10-11 flags, little endian:
   //                 1 bold, 2 italic, 4 underline, 8 strikeout,
   //                 16 wide character (the next cell is its second half),
-  //                 32 second half of a wide character (nothing to draw)
+  //                 32 second half of a wide character (nothing to draw),
+  //                 64 on the last cell of a row: the line goes on in the
+  //                    next row (nothing to draw)
   // There is at least one cell. When there are fewer cells than columns,
   // the last one is repeated to the end of the row.
   bytes cells = 2;
