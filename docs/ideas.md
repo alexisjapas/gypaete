@@ -95,3 +95,115 @@ demand, not in place of it. The service managers differ from one system to
 the next: launchd on macOS, tasks run at logon on Windows.
 [ADR-0006](adr/0006-session-host-process.md) already turned down a design
 that held to one of them. Nothing of it was built.
+
+## Web pages in the window
+
+Put aside by the owner on 2026-12-23, until GPUI can show a native view on
+Linux.
+
+A click on a link in a terminal, to an artifact of Claude for example, would
+show the page in the window, in a tab. It is a view of one page, not a
+browser: no address bar, and nothing to wander with. Links are not
+clickable today: that would come with it.
+
+What it waits for: GPUI has a primitive for this, `NativeView`, where what
+another library draws shows through the window. In GPUI 0.3.0 only
+the renderer of macOS composites it, and the one used on Linux ignores it.
+Zed wrote on 2026-12-17 that it is "macOS-only for now, with Linux and
+Windows support coming soon"
+([This Month in GPUI](https://zed.dev/blog/this-month-in-gpui-2026-11)). On
+2026-12-23 its repository had open pull requests for
+[Windows](https://github.com/zed-industries/gpui/pull/407) and for
+[the web](https://github.com/zed-industries/gpui/pull/795), and none was
+found for Linux.
+
+What would be left to do once it is there:
+
+- Choosing a web engine that can draw into such a view under Wayland. WPE
+  WebKit is the first to look at; neither it nor its packaging with Nix was
+  tried. The child views of `wry` work under X11 only on Linux.
+- Handing the engine the mouse, the keyboard, the clipboard and the focus,
+  and text composed by an input method.
+- Signing in. A private artifact needs a session on claude.ai, and Google
+  [refuses its sign-in in embedded web views](https://developers.googleblog.com/en/upcoming-security-changes-to-googles-oauth-20-authorization-endpoint-in-embedded-webviews/).
+  This is to be tried before anything is built.
+- A tab that is not a session, which is all a tab can be today
+  ([ADR-0024](adr/0024-the-window-shows-worktrees-with-tabs.md)).
+- Links whose address is not in the text of the terminal (OSC 8): the
+  screen that clients receive does not carry it.
+
+It needs a decision record. The [product description](product.md) says that
+Gypaete has no web engine, and
+[ADR-0004](adr/0004-gpui-for-the-desktop-ui.md) turned one down for the
+interface itself. The engine would be started with the first page, in
+processes of its own, so that the window keeps its
+[memory budget](performance.md) and outlives a crash of the engine.
+
+What was turned down meanwhile: opening the page in a window of Chromium
+without its bars (`chromium --app=<address>`), a separate program with a web
+view, copying each frame of an engine through memory, and keeping a fork of
+GPUI. Nothing of it was built.
+
+## Bots
+
+Put aside by the owner on 2026-12-23, the day the idea came up. The
+[product description](product.md) has automations started by a schedule
+among its non-goals: that would have to change first, with a decision
+record.
+
+A bot is an agent that is given the same thing to do again and again, on a
+schedule. The example it came from: every Saturday, look whether GPUI can
+show a native view on Linux yet, and say so if it can.
+
+A bot would be a recipe and a schedule, not a new kind of agent: what to
+look for, in which project, with which agent and which model, how often and
+when. Each time it runs, it is a session like the others.
+
+- **In the window**, a line "Bots" in the list, next to "Terminals", shows
+  all of them: project, purpose, schedule, last and next run, last result.
+  The `+` above the tabs of a project offers a bot too, with that project
+  already filled in. It is the same bot in both places.
+- **A result is short**: nothing new, or a summary with links. Only the
+  second one sends a notification.
+- **A run that was missed** is made up for once, however many were missed,
+  and looks at everything since the last one that succeeded. A computer that
+  was off for three weeks causes one run, when Gypaete is opened: nothing
+  starts the daemon with the machine (see
+  [The daemon as a service](#the-daemon-as-a-service)).
+
+What has to be settled:
+
+- **Permissions.** Nobody is there to answer. The first bots would only
+  read, and be refused whatever was not allowed beforehand. A bot that reads
+  the web can also meet text written to mislead it, which is one more reason
+  not to let it change or push anything.
+- **Cost.** A limit for each run, and never two runs of a bot at once. A
+  command that is run first could tell that there is nothing to look at, and
+  spare the agent.
+- **Time.** The daemon would wait for the next run that is due, not wake up
+  to check. That wait has to hold when the machine was suspended and when
+  its clock changes.
+- **A daemon that starts something by itself**, which it never does today: a
+  session is given the environment of the client that asks for it, and here
+  there is none.
+- **Agents.** Claude Code first: it is the only one whose status is known.
+
+Each bot would be shown as a small creature, drawn in a minimal style. It
+says how the bot is: asleep between two runs, busy during one, bringing
+something back when it found something. Its looks and its rarity are drawn by
+chance when the bot is made, and it gains levels with the scheduled runs
+that succeeded. None of that changes what the bot does, and it costs no
+tokens: creatures are drawn by code and do not talk. They move only while
+they are on the screen. The owner chooses their style from drawings before
+any is put in the application.
+
+Others have the schedule already: read on 2026-12-23, the documentation of
+[Claude Code Desktop](https://code.claude.com/docs/en/desktop-scheduled-tasks)
+describes local tasks with a model, a folder, a history and one run to catch
+up, and that of [Orca](https://orca.dev/docs/cli/automations) automations
+for a repository, with a command that is run first. Having it next to the
+projects, and the creatures, is what Gypaete would add.
+
+A first version would hold bots of Claude Code that only read, daily or
+weekly, with the run that catches up and the notification. It was thought of
+as coming after milestone 3 at the earliest. Nothing of it was built.
