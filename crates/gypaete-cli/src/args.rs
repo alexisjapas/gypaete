@@ -37,7 +37,9 @@ Repositories and worktrees:
   repo add [-n <name>] [<directory>]
                             Make the git repository of a directory known,
                             the current one by default: worktrees of it can
-                            then be created, and its sessions are told apart
+                            then be created, and its sessions are told apart.
+                            Without a name it is called after its directory,
+                            and the name is printed
   repo list                 List the repositories
   repo remove <name>...     Forget repositories; nothing is deleted
   worktree list [<repository>]

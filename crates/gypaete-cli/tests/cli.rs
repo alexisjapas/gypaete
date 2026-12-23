@@ -649,6 +649,31 @@ fn sessions_survive_a_daemon_that_is_killed() {
 }
 
 #[test]
+fn a_repository_is_called_after_its_directory_as_near_as_a_name_can_be() {
+    let sandbox = Sandbox::new();
+    // A directory whose name is not one a repository can have: it is added
+    // all the same, and the command says under which name.
+    let hidden = sandbox.repository(".nixos-config");
+    assert_eq!(
+        sandbox.run_in(&hidden, &["repo", "add"]),
+        Run::ok(&format!("nixos-config  {}\n", hidden.display()), "")
+    );
+    let listed = sandbox.run(&["repo", "list"]);
+    assert!(listed.stdout.contains("nixos-config  "), "{listed:?}");
+
+    // A name that is typed is not changed into another: it is refused.
+    let other = sandbox.repository("other");
+    assert_eq!(
+        sandbox.run_in(&other, &["repo", "add", "--name", ".other"]),
+        Run::failed(
+            "gypaete: \".other\" cannot be the name of a repository: a name is made of \
+             letters, digits, '.', '_' and '-', starts with a letter or a digit and has at \
+             most 64 characters\n"
+        )
+    );
+}
+
+#[test]
 fn a_daemon_is_stopped_and_replaced_without_its_sessions() {
     let sandbox = Sandbox::new();
     assert_eq!(

@@ -1269,6 +1269,74 @@ fn repositories_are_added_listed_and_forgotten() {
 }
 
 #[test]
+fn a_repository_without_a_name_is_called_after_its_directory() {
+    let directory = TestDir::new();
+    let _daemon = directory.start();
+    let mut client = directory.client();
+
+    // What a name cannot start with is left out, and what it cannot hold is
+    // replaced: nobody has to find another name for these.
+    let hidden = directory.repository(".nixos-config");
+    let added = client
+        .add_repository(&hidden.join("."), "")
+        .expect("the repository is added");
+    assert_eq!(added.name, "nixos-config");
+    assert_eq!(added.path, text(&hidden));
+    let spaced = directory.repository("my site");
+    let added = client
+        .add_repository(&spaced, "")
+        .expect("the repository is added");
+    assert_eq!(added.name, "my-site");
+
+    // A directory of the same name elsewhere: its repository gets a number.
+    let other = directory.repository("elsewhere/.nixos-config");
+    let added = client
+        .add_repository(&other, "")
+        .expect("the repository is added");
+    assert_eq!(added.name, "nixos-config-2");
+    // Asked for again, each keeps the name it has.
+    for (path, name) in [(&hidden, "nixos-config"), (&other, "nixos-config-2")] {
+        let again = client.add_repository(path, "").expect("it is known");
+        assert_eq!(again.name, name);
+    }
+    let names: Vec<_> = client
+        .repositories()
+        .into_iter()
+        .map(|repository| repository.name)
+        .collect();
+    assert_eq!(names, ["nixos-config", "my-site", "nixos-config-2"]);
+
+    // A name that is given is taken as it is, or refused: it is not changed
+    // into another.
+    let third = directory.repository("third");
+    let error = client
+        .add_repository(&third, ".third")
+        .expect_err("not a name");
+    assert_eq!(error.code, ErrorCode::Invalid);
+    assert_eq!(
+        error.message,
+        "\".third\" cannot be the name of a repository: a name is made of letters, digits, \
+         '.', '_' and '-', starts with a letter or a digit and has at most 64 characters"
+    );
+    let error = client
+        .add_repository(&third, "my-site")
+        .expect_err("the name is taken");
+    assert_eq!(
+        error.message,
+        "another repository is already called my-site: this one needs another name"
+    );
+
+    // The name is what worktrees are filed under, and what a task names.
+    let session = client
+        .create_in_worktree(branch("nixos-config", "fix"), WHERE)
+        .expect("the session starts");
+    let worktree = directory.worktree("nixos-config", "fix");
+    assert_eq!(session.repository, "nixos-config");
+    assert_eq!(session.cwd, text(&worktree));
+    assert_eq!(git(&worktree, &["branch", "--show-current"]), "fix");
+}
+
+#[test]
 fn a_session_is_started_in_the_worktree_of_a_branch() {
     let directory = TestDir::new();
     let _daemon = directory.start();

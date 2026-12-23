@@ -276,8 +276,9 @@ impl Client {
     }
 
     /// Makes the repository `path` is in known to the daemon, under `name`
-    /// or, when it is empty, under the name of its directory. `path` is
-    /// absolute, and can be anywhere inside the repository.
+    /// or, when it is empty, under a name the daemon makes from that of its
+    /// directory: what is returned tells it. `path` is absolute, and can be
+    /// anywhere inside the repository.
     pub fn add_repository(&self, path: &str, name: &str) -> Result<RepositoryInfo, ClientError> {
         let request = ClientRequest::AddRepository {
             path: path.to_owned(),

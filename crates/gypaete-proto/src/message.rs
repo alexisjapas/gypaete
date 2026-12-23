@@ -328,8 +328,9 @@ pub enum ClientRequest {
         event: AgentEvent,
     },
     /// Makes the repository `path` is in known, under `name` or, when it
-    /// is empty, under the name of its directory. `path` is absolute.
-    /// Answered with [`ServerReply::Repository`].
+    /// is empty, under a name made from that of its directory. `path` is
+    /// absolute. Answered with [`ServerReply::Repository`], which tells the
+    /// name.
     AddRepository { path: String, name: String },
     /// Forgets a repository, and deletes nothing. Answered with
     /// [`ServerReply::Ok`].

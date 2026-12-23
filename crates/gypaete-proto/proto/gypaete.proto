@@ -411,8 +411,9 @@ message InWorktree {
 message AddRepository {
   // An absolute path anywhere inside the repository.
   string path = 1;
-  // What to call it. Empty: the name of the directory of its main working
-  // tree.
+  // What to call it. Empty: after the directory of its main working tree,
+  // as near as a name can be, with a number if another repository has that
+  // name. The reply tells the name.
   string name = 2;
 }
 

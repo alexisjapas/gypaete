@@ -483,9 +483,11 @@ There is no container or VM isolation in v1.
 command line, and from the window for what is said at the end:
 
 - **Repositories.** `gypaete repo add` makes the repository of a directory
-  known to the daemon, under a name. Nothing is scanned for, and
-  `gypaete repo remove` forgets one without deleting anything. That list is
-  all the daemon stores.
+  known to the daemon, under a name. Without a name it is called after its
+  directory, as near as a name can be: `.nixos-config` gives `nixos-config`,
+  and a second repository of that name `nixos-config-2`. Nothing is scanned
+  for, and `gypaete repo remove` forgets one without deleting anything. That
+  list is all the daemon stores.
 - **Git is the record of the worktrees.** The daemon asks git each time, so a
   worktree made by hand with `git worktree add` is one like the others, and
   one removed by hand is gone. A worktree is called by the name of its

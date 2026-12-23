@@ -1407,3 +1407,33 @@ fn a_daemon_of_another_build_is_said_and_restarted_from_the_window() {
     harness.reopen_window();
     harness.wait_for_window("the other build is said", |window| window.other_build);
 }
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_folder_with_a_name_no_repository_can_have_is_added_from_the_window() {
+    let mut harness = Harness::start("printf one; cat");
+    harness.wait_until("the first session", |snapshot| {
+        snapshot.row_text(0) == "one"
+    });
+
+    // The window cannot give a name: the daemon makes one from the folder.
+    let hidden = harness.connector.runtime_dir.path().join(".nixos-config");
+    std::fs::create_dir_all(&hidden).expect("create the repository");
+    git(&hidden, &["init", "--quiet", "--initial-branch", "main"]);
+    std::fs::write(hidden.join("README"), "one\n").expect("write a file");
+    git(&hidden, &["add", "README"]);
+    git(&hidden, &["commit", "--quiet", "--message", "first"]);
+    harness.act(|window, w, cx| window.add_repository(hidden, w, cx));
+    harness.wait_for_window("the repository is listed", |window| {
+        window.worktrees.len() == 1
+    });
+    harness.wait_for_window("nothing is refused", |window| window.said.is_none());
+    assert_eq!(
+        harness.rows(),
+        [
+            place("No repository", None),
+            Row::Session(0),
+            place("nixos-config", Some(0)),
+        ]
+    );
+}

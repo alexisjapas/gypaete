@@ -49,9 +49,15 @@ made by hand is one like the others and one removed by hand is gone.
 
 **The daemon keeps one list: the repositories it was told about**, each a
 name and the path of its main working tree. A repository is added on request
-and never found by scanning. Its name is the name of its directory unless
-another is given; it is made of letters, digits, `.`, `_` and `-`, and is
-unique. Forgetting a repository deletes nothing.
+and never found by scanning. Its name is made of letters, digits, `.`, `_`
+and `-`, starts with a letter or a digit, and is unique. A name that is given
+is taken as it is or refused. Without one, the repository is called after
+its directory, as near as a name can be: what a name cannot start with is
+left out, what it cannot hold becomes `-`, and a number is added when
+another repository has that name (`.nixos-config` gives `nixos-config`, and
+a second one `nixos-config-2`). A client that only lets a folder be chosen,
+as the window does, can then add any repository. Forgetting a repository
+deletes nothing.
 
 **The list is one JSON file, `repositories.json`, in a data directory.** It
 carries a version number. It is written beside itself and then renamed, under

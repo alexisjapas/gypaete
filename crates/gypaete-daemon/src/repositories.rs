@@ -28,6 +28,10 @@ const FILE_VERSION: u64 = 1;
 /// The longest name a repository can be given.
 const NAME_CHARACTERS: usize = 64;
 
+/// What a repository is called when its directory has nothing a name can
+/// be made of.
+const UNNAMED: &str = "repository";
+
 /// Where the setup script of a repository is, from its main working tree.
 const SETUP_SCRIPT: &str = ".gypaete/setup";
 
@@ -145,27 +149,29 @@ impl Repositories {
                 main.path.display()
             )));
         }
+        // A name that is given is taken as it is, or refused. Without one,
+        // the repository is called after its directory, as near as a name
+        // can be: whoever cannot give a name, such as a window where a
+        // folder is only chosen, must not be left with a repository that
+        // cannot be added.
         let asked = !name.is_empty();
-        let name = if asked {
-            name.to_owned()
-        } else {
-            main.path
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_default()
-        };
-        if !is_name(&name) {
+        if asked && !is_name(name) {
             return Err(invalid(format!(
                 "{name:?} cannot be the name of a repository: a name is made of letters, \
                  digits, '.', '_' and '-', starts with a letter or a digit and has at most \
-                 {NAME_CHARACTERS} characters{}",
-                if asked { "" } else { "; give it another name" }
+                 {NAME_CHARACTERS} characters"
             )));
         }
+        let wanted = if asked {
+            name.to_owned()
+        } else {
+            let directory = main.path.file_name().map(|name| name.to_string_lossy());
+            name_from(directory.as_deref().unwrap_or_default())
+        };
 
         self.change(|known| {
             if let Some(existing) = known.iter().find(|known| same(&known.path, &main.path)) {
-                if asked && existing.name != name {
+                if asked && existing.name != wanted {
                     return Err(invalid(format!(
                         "{} is already known, as {}",
                         existing.path.display(),
@@ -174,11 +180,16 @@ impl Repositories {
                 }
                 return Ok(existing.info());
             }
-            if known.iter().any(|known| known.name == name) {
+            let taken = |name: &str| known.iter().any(|known| known.name == name);
+            let name = if !asked {
+                unused(&wanted, taken)
+            } else if taken(&wanted) {
                 return Err(invalid(format!(
-                    "another repository is already called {name}: this one needs another name"
+                    "another repository is already called {wanted}: this one needs another name"
                 )));
-            }
+            } else {
+                wanted
+            };
             let added = Known {
                 name,
                 path: main.path.clone(),
@@ -667,6 +678,36 @@ fn directory_name(branch: &str) -> String {
         .collect()
 }
 
+/// What a repository is called when no name is given: what a name can hold
+/// of the name of its directory. `.nixos-config` gives `nixos-config`, and
+/// `my site` gives `my-site`.
+fn name_from(directory: &str) -> String {
+    let name: String = directory_name(directory)
+        .chars()
+        .skip_while(|ch| !ch.is_alphanumeric())
+        .take(NAME_CHARACTERS)
+        .collect();
+    if name.is_empty() {
+        UNNAMED.to_owned()
+    } else {
+        name
+    }
+}
+
+/// `wanted` if no repository is called that, else `wanted` with the first
+/// number that makes a name none has: `app`, then `app-2`, `app-3`.
+fn unused(wanted: &str, taken: impl Fn(&str) -> bool) -> String {
+    let mut name = wanted.to_owned();
+    let mut number = 1_u32;
+    while taken(&name) {
+        number += 1;
+        let suffix = format!("-{number}");
+        let kept = NAME_CHARACTERS.saturating_sub(suffix.len());
+        name = wanted.chars().take(kept).chain(suffix.chars()).collect();
+    }
+    name
+}
+
 /// Whether a repository can be called that: the name is typed on command
 /// lines and is the name of a directory.
 fn is_name(name: &str) -> bool {
@@ -778,6 +819,46 @@ mod tests {
             assert!(!is_name(name), "{name:?}");
         }
         assert!(is_name(&"x".repeat(NAME_CHARACTERS)));
+    }
+
+    #[test]
+    fn a_directory_gives_its_name_to_a_repository() {
+        for (directory, name) in [
+            ("gypaete", "gypaete"),
+            ("site.v2", "site.v2"),
+            // What a name cannot start with is left out.
+            (".nixos-config", "nixos-config"),
+            ("..dot", "dot"),
+            ("_private", "private"),
+            ("-x", "x"),
+            // What it cannot hold is replaced.
+            ("my site", "my-site"),
+            ("c++ (old)", "c----old-"),
+            ("été", "été"),
+            // Nothing is left of these.
+            ("", UNNAMED),
+            ("...", UNNAMED),
+            ("@", UNNAMED),
+        ] {
+            assert_eq!(name_from(directory), name, "{directory:?}");
+            assert!(is_name(&name_from(directory)), "{directory:?}");
+        }
+        let long = "é".repeat(NAME_CHARACTERS + 10);
+        assert_eq!(name_from(&long), "é".repeat(NAME_CHARACTERS));
+    }
+
+    #[test]
+    fn a_name_that_is_taken_gets_a_number() {
+        let taken = |names: &'static [&'static str]| move |name: &str| names.contains(&name);
+        assert_eq!(unused("app", taken(&[])), "app");
+        assert_eq!(unused("app", taken(&["site"])), "app");
+        assert_eq!(unused("app", taken(&["app"])), "app-2");
+        assert_eq!(unused("app", taken(&["app", "app-2", "app-3"])), "app-4");
+        // Still a name when the number does not fit after it.
+        let long = "x".repeat(NAME_CHARACTERS);
+        let numbered = unused(&long, |name| name == long);
+        assert_eq!(numbered, format!("{}-2", "x".repeat(NAME_CHARACTERS - 2)));
+        assert!(is_name(&numbered));
     }
 
     /// A git that knows one repository, `/code/app`, with one more worktree
