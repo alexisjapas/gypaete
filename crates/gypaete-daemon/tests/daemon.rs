@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gypaete_daemon::{Daemon, DaemonConfig, DaemonError, GitCli, ThreadLauncher};
 use gypaete_proto::handshake::{self, Protocol};
@@ -918,6 +918,15 @@ fn what_dead_hosts_left_behind_is_cleaned_up() {
     // A socket nobody listens on any more, and files that are not ours.
     let stale = hosts.join("7.sock");
     drop(UnixListener::bind(&stale).expect("bind"));
+    // Another test can be starting a program at this very moment. Until
+    // that program has replaced the copy of this process it starts as, the
+    // copy holds the listener too, and the socket still answers: it is
+    // only dead once nothing does.
+    let deadline = Instant::now() + PATIENCE;
+    while UnixStream::connect(&stale).is_ok() {
+        assert!(Instant::now() < deadline, "the socket still answers");
+        thread::yield_now();
+    }
     let foreign: [PathBuf; 2] = [hosts.join("notes.txt"), hosts.join("not a session.sock")];
     for path in &foreign {
         std::fs::write(path, "").expect("write");
