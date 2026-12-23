@@ -21,11 +21,13 @@ direnv). `cargo` is not on the PATH outside it. Every Nix command takes
 `path:.`: the repository uses git's SHA-256 object format, which Nix cannot
 read (see CONTRIBUTING.md).
 
-- `cargo run -p gypaete-desktop` opens the window on the sessions that exist,
-  or on a shell in a first one; `cargo run -p gypaete-desktop -- <command>`
-  starts that command in a new session. The window needs the `gypaete`
-  program, which is the command-line client, the daemon and the session
-  hosts: `cargo build --workspace` first.
+- `run-desktop` builds the checkout and opens the window on the sessions that
+  exist, or on a shell in a first one; `run-desktop <command>` starts that
+  command in a new session. `run-gypaete <arguments>` builds and runs the
+  `gypaete` program, which is the command-line client, the daemon and the
+  session hosts. Both are commands of the development shell. With plain
+  cargo, `cargo build --workspace` comes first: the window needs `gypaete`
+  next to it.
 - Sessions and the daemon outlive the program that started them. To try
   something, set `GYPAETE_RUNTIME_DIR` to a directory of your own, so that
   you get a daemon of your own, and stop that daemon when you are done: its

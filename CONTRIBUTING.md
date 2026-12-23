@@ -60,10 +60,10 @@ Run these inside the development shell.
 
 | Command | What it does |
 |---|---|
-| `cargo build --workspace` | Builds both programs; the window needs `gypaete` next to it |
-| `cargo run -p gypaete-desktop` | Opens the window on your sessions, or on your shell in a first one |
-| `cargo run -p gypaete-desktop -- claude` | Same, with the given command in a new session |
-| `cargo run -p gypaete-cli -- list` | Runs the command-line client; `--help` lists its commands |
+| `run-desktop` | Builds the checkout and opens the window on your sessions, or on your shell in a first one |
+| `run-desktop claude` | Same, with the given command in a new session |
+| `run-gypaete list` | Builds and runs the command-line client; `--help` lists its commands |
+| `cargo build --workspace` | Builds both programs. `cargo run -p gypaete-desktop` alone does not build `gypaete`, which the window needs next to it; `run-desktop` does |
 | `cargo test --workspace` | Runs the tests that need neither a display nor a graphics adapter |
 | `cargo test -p gypaete-desktop -- --ignored` | Runs the window tests (see below) |
 | `cargo fmt --all` | Formats the code |
@@ -72,6 +72,7 @@ Run these inside the development shell.
 | `nixfmt flake.nix` | Formats the flake |
 | `nix flake check path:.` | Formatting, clippy, tests, licenses and the package build |
 | `nix build path:.` / `nix run path:.` | Builds / runs the desktop app as a Nix package |
+| `nix run path:.#gypaete -- list` | Runs the command-line client of that package |
 
 Run `nix flake check path:.` before you push, and before opening a pull
 request. CI runs the same command, plus `cargo deny check advisories`, which
@@ -103,6 +104,36 @@ kill "$(cat "$GYPAETE_RUNTIME_DIR/daemon.lock")"
 
 Ending the daemon alone ends no session: the hosts keep running, and the next
 daemon for that directory finds them.
+
+### The development version, without a terminal
+
+`scripts/gypaete-dev` opens the window built from your checkout, from the
+applications of your desktop or from a keyboard shortcut:
+
+```sh
+scripts/install-gypaete-dev    # once: adds "Gypaete (dev)" to your applications
+```
+
+At each launch it has Nix build the package from the checkout as it is. When
+nothing changed, that takes well under two seconds. When the sources changed,
+it takes a minute or two and a desktop notification says so. When the build
+fails, the last build that worked is started instead; the reason is in
+`~/.local/state/gypaete-dev/build.log`.
+
+What to know:
+
+- What it runs is the directory as it is at that moment, uncommitted changes
+  included.
+- It uses the same daemon as every other client of yours: a daemon that is
+  already running stays the version it was started as.
+- The entry holds the path of the checkout: run the installer again if the
+  checkout moves. Deleting `~/.local/share/applications/gypaete-dev.desktop`
+  removes the entry.
+- For a keyboard shortcut, give your desktop the path of
+  `scripts/gypaete-dev` as the command to run.
+
+It is called "dev" to keep it apart from an installed version, which does
+not exist yet.
 
 ## Conventions
 

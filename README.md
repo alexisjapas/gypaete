@@ -66,20 +66,23 @@ documented yet.
 ```sh
 nix develop path:.                       # or: direnv allow
 
-cargo build --workspace                  # both programs: the window needs `gypaete`
-cargo run -p gypaete-desktop             # the window on your sessions, or on your shell in a first one
-cargo run -p gypaete-desktop -- claude   # the window, with the given command in a new session
+run-desktop              # the window on your sessions, or on your shell in a first one
+run-desktop claude       # the window, with the given command in a new session
 
-cargo run -p gypaete-cli -- list         # the sessions, from any terminal
-cargo run -p gypaete-cli -- attach 1     # session 1 in this terminal; Ctrl+\ detaches
-cargo run -p gypaete-cli -- --help       # the other commands
+run-gypaete list         # the sessions, from any terminal
+run-gypaete attach 1     # session 1 in this terminal; Ctrl+\ detaches
+run-gypaete --help       # the other commands
 ```
 
-Without entering the shell:
+`run-desktop` and `run-gypaete` are commands of the development shell: they
+build the code of the checkout with cargo, then run it.
+
+Without entering the shell, built as a Nix package:
 
 ```sh
-nix run path:.            # build and run the desktop app
-nix flake check path:.    # formatting, clippy, tests, licenses, package build
+nix run path:.                     # the window
+nix run path:.#gypaete -- list     # the command-line client
+nix flake check path:.             # formatting, clippy, tests, licenses, package build
 ```
 
 Without cloning the repository:

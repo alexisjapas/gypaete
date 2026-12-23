@@ -119,6 +119,19 @@
               };
             }
           );
+
+          # Commands of the development shell that run the code of the
+          # checkout, built by cargo: quicker after a change than `nix run`,
+          # which builds the whole package again.
+          devCommands = [
+            (pkgs.writeShellScriptBin "run-desktop" ''
+              # The window starts the daemon with the `gypaete` next to it.
+              cargo build -p gypaete-cli && exec cargo run -p gypaete-desktop -- "$@"
+            '')
+            (pkgs.writeShellScriptBin "run-gypaete" ''
+              exec cargo run --quiet -p gypaete-cli -- "$@"
+            '')
+          ];
         in
         {
           inherit
@@ -127,6 +140,7 @@
             commonArgs
             cargoArtifacts
             gypaete
+            devCommands
             nativeBuildInputs
             buildInputs
             runtimeLibraryPath
@@ -143,6 +157,29 @@
         {
           default = project.gypaete;
           gypaete = project.gypaete;
+        }
+      );
+
+      # `nix run path:.` opens the window; `nix run path:.#gypaete -- list` runs
+      # the command-line client. Both build the package first if needed.
+      apps = forAllSystems (
+        pkgs:
+        let
+          project = mkProject pkgs;
+          desktop = {
+            type = "app";
+            program = "${project.gypaete}/bin/gypaete-desktop";
+            meta.description = "The Gypaete window";
+          };
+        in
+        {
+          default = desktop;
+          inherit desktop;
+          gypaete = {
+            type = "app";
+            program = "${project.gypaete}/bin/gypaete";
+            meta.description = "The Gypaete command-line client";
+          };
         }
       );
 
@@ -197,6 +234,7 @@
             packages = [
               project.toolchain
             ]
+            ++ project.devCommands
             ++ project.nativeBuildInputs
             ++ project.buildInputs
             ++ (with pkgs; [

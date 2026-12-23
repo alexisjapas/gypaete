@@ -1,0 +1,54 @@
+#!/bin/sh
+# Opens the Gypaete window built from this checkout: the development version,
+# as opposed to a version that would be installed. Meant for an entry in the
+# applications of the desktop, or for a keyboard shortcut: it needs no
+# terminal, and has none to report to.
+#
+# The package is built with Nix first when the sources changed since the last
+# launch. That takes a minute or two, and a desktop notification says so. If
+# the build fails, the last build that worked is started instead, and the
+# reason is in the log this script names.
+#
+# Arguments are passed on to `gypaete-desktop`.
+
+set -u
+
+root=$(cd "$(dirname "$0")/.." && pwd) || exit 1
+# Of this launcher, apart from what Gypaete itself keeps.
+state=${XDG_STATE_HOME:-$HOME/.local/state}/gypaete-dev
+# A link to the package last built. Nix does not collect what it points to.
+build=$state/build
+log=$state/build.log
+mkdir -p "$state" || exit 1
+
+# Tells the user something through the notification service of the desktop,
+# when there is one to tell.
+notify() {
+    command -v busctl >/dev/null 2>&1 || return 0
+    # The last argument, -1, lets the desktop decide how long it stays. `--`
+    # keeps busctl from reading it as an option.
+    busctl --user -- call org.freedesktop.Notifications \
+        /org/freedesktop/Notifications org.freedesktop.Notifications Notify \
+        'susssasa{sv}i' 'Gypaete (dev)' 0 '' "$1" "$2" 0 0 -1 >/dev/null 2>&1 || true
+}
+
+flake="path:$root"
+
+# Nothing is built here: this only asks whether something would be.
+if nix build "$flake" --dry-run 2>&1 | grep -q 'will be built'; then
+    notify 'Gypaete (dev) is being built' \
+        'Its sources changed. The window opens when the build is done.'
+fi
+
+if nix build "$flake" --out-link "$build.new" >"$log" 2>&1; then
+    # Replaces the link itself, not what it points to.
+    mv -f -T "$build.new" "$build" || exit 1
+elif [ -x "$build/bin/gypaete-desktop" ]; then
+    notify 'Gypaete (dev) could not be built' \
+        "Starting the previous build instead. The reason is in $log"
+else
+    notify 'Gypaete (dev) could not be built' "The reason is in $log"
+    exit 1
+fi
+
+exec "$build/bin/gypaete-desktop" "$@"
