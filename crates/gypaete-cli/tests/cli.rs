@@ -4,7 +4,7 @@
 use std::cell::Cell;
 use std::ffi::OsString;
 use std::fs::File;
-use std::io::{BufReader, Write as _};
+use std::io::{BufReader, ErrorKind, Write as _};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -181,12 +181,19 @@ impl Sandbox {
             .stderr(Stdio::piped())
             .spawn()
             .expect("gypaete runs");
-        child
+        let written = child
             .stdin
             .take()
             .expect("a pipe")
-            .write_all(said.as_bytes())
-            .expect("write to the hook");
+            .write_all(said.as_bytes());
+        // A hook that is run the wrong way ends without reading what it is
+        // told, and can have ended before it is written to.
+        assert!(
+            written
+                .as_ref()
+                .map_or_else(|error| error.kind() == ErrorKind::BrokenPipe, |()| true),
+            "write to the hook: {written:?}"
+        );
         Run::from(child.wait_with_output().expect("the hook ends"))
     }
 
