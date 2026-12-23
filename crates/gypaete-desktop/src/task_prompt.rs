@@ -1,16 +1,109 @@
-//! Asking for a task from the window: a branch, in whose worktree a program
-//! is started.
+//! What the window asks to be typed: a task, which is a branch in whose
+//! worktree a program is started, or another name for a branch.
 //!
-//! This is the state of the prompt and what keys do to it, with nothing of
-//! the window in it. One line is typed: the branch, then the command if it
-//! is not the shell. The command is split into words as a shell would for
-//! the simple cases, so that an argument can hold blanks: what an agent is
-//! asked to do is one.
+//! This is the state of each prompt and what keys do to it, with nothing
+//! of the window in it. For a task one line is typed: the branch, then the
+//! command if it is not the shell. The command is split into words as a
+//! shell would for the simple cases, so that an argument can hold blanks:
+//! what an agent is asked to do is one.
 
 use gpui::Keystroke;
 use gypaete_client::{InWorktree, RepositoryInfo};
 
-/// A prompt that is open.
+/// One line that is being typed, and where typing goes in it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Line {
+    text: String,
+    /// Where what is typed goes: an index into `text`, between two
+    /// characters.
+    cursor: usize,
+}
+
+impl Line {
+    /// A line that holds `text` already, with typing going after it.
+    fn holding(text: &str) -> Self {
+        Self {
+            text: text.to_owned(),
+            cursor: text.len(),
+        }
+    }
+
+    /// What is typed, as the part before where typing goes and the part
+    /// after it.
+    fn around_cursor(&self) -> (&str, &str) {
+        self.text.split_at(self.cursor)
+    }
+
+    /// Puts characters where typing goes.
+    fn insert(&mut self, characters: impl Iterator<Item = char>) {
+        let after = self.text.split_off(self.cursor);
+        self.text.extend(characters);
+        self.cursor = self.text.len();
+        self.text.push_str(&after);
+    }
+
+    /// Where the character before the cursor starts.
+    fn previous(&self) -> usize {
+        self.text[..self.cursor]
+            .char_indices()
+            .next_back()
+            .map_or(0, |(at, _)| at)
+    }
+
+    /// Where the character after the cursor ends.
+    fn next(&self) -> usize {
+        self.text[self.cursor..]
+            .chars()
+            .next()
+            .map_or(self.cursor, |character| self.cursor + character.len_utf8())
+    }
+
+    /// Where the word before the cursor starts, past the blanks between
+    /// that word and the cursor.
+    fn word_start(&self) -> usize {
+        let before = &self.text[..self.cursor];
+        let word = before.trim_end_matches(char::is_whitespace);
+        word.rfind(char::is_whitespace).map_or(0, |blank| {
+            blank + word[blank..].chars().next().map_or(0, char::len_utf8)
+        })
+    }
+
+    /// Takes a key that moves in the line or takes something out of it.
+    /// Returns whether it was one.
+    fn edit(&mut self, keystroke: &Keystroke) -> bool {
+        let held = keystroke.modifiers;
+        match keystroke.key.as_str() {
+            "backspace" => {
+                let from = self.previous();
+                self.text.replace_range(from..self.cursor, "");
+                self.cursor = from;
+            }
+            "delete" => {
+                let to = self.next();
+                self.text.replace_range(self.cursor..to, "");
+            }
+            "left" => self.cursor = self.previous(),
+            "right" => self.cursor = self.next(),
+            "home" => self.cursor = 0,
+            "end" => self.cursor = self.text.len(),
+            "a" if held.control => self.cursor = 0,
+            "e" if held.control => self.cursor = self.text.len(),
+            "u" if held.control => {
+                self.text.clear();
+                self.cursor = 0;
+            }
+            "w" if held.control => {
+                let from = self.word_start();
+                self.text.replace_range(from..self.cursor, "");
+                self.cursor = from;
+            }
+            _ => return false,
+        }
+        true
+    }
+}
+
+/// A prompt for a task that is open.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct TaskPrompt {
     /// The repositories the daemon knows. With none, the prompt can only
@@ -18,10 +111,82 @@ pub(crate) struct TaskPrompt {
     repositories: Vec<RepositoryInfo>,
     /// Which of them the task is for.
     chosen: usize,
-    text: String,
-    /// Where what is typed goes: an index into `text`, between two
-    /// characters.
-    cursor: usize,
+    line: Line,
+}
+
+/// Asking what to call the branch of a worktree: one line, which starts as
+/// the name the branch has.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RenamePrompt {
+    pub(crate) repository: String,
+    /// The name of the worktree, which it keeps.
+    pub(crate) worktree: String,
+    /// What its branch is called now.
+    pub(crate) branch: String,
+    line: Line,
+}
+
+/// What a key did to the prompt for a name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Renamed {
+    /// It is still open.
+    Open,
+    Cancelled,
+    /// The name that was asked for.
+    Asked(String),
+}
+
+impl RenamePrompt {
+    pub(crate) fn new(repository: &str, worktree: &str, branch: &str) -> Self {
+        Self {
+            repository: repository.to_owned(),
+            worktree: worktree.to_owned(),
+            branch: branch.to_owned(),
+            line: Line::holding(branch),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn text(&self) -> &str {
+        &self.line.text
+    }
+
+    /// What is typed, as the part before where typing goes and the part
+    /// after it.
+    pub(crate) fn around_cursor(&self) -> (&str, &str) {
+        self.line.around_cursor()
+    }
+
+    /// Puts text where typing goes, as typed or pasted. The name of a
+    /// branch holds no blank: one that is typed becomes a dash, which is
+    /// what is meant. What else is not text is left out.
+    pub(crate) fn insert(&mut self, text: &str) {
+        self.line
+            .insert(text.chars().filter_map(|character| match character {
+                blank if blank.is_whitespace() => Some('-'),
+                other => (!other.is_control()).then_some(other),
+            }));
+    }
+
+    /// Takes a key press. Enter asks for the name that is typed, unless
+    /// there is none; the name the branch has already asks for nothing.
+    pub(crate) fn key(&mut self, keystroke: &Keystroke) -> Renamed {
+        let held = keystroke.modifiers;
+        match keystroke.key.as_str() {
+            "escape" => return Renamed::Cancelled,
+            "enter" if self.line.text.is_empty() => {}
+            "enter" if self.line.text == self.branch => return Renamed::Cancelled,
+            "enter" => return Renamed::Asked(self.line.text.clone()),
+            _ if self.line.edit(keystroke) => {}
+            _ if held.control || held.alt || held.platform => {}
+            _ => {
+                if let Some(typed) = &keystroke.key_char {
+                    self.insert(typed);
+                }
+            }
+        }
+        Renamed::Open
+    }
 }
 
 /// A task that was asked for.
@@ -64,8 +229,7 @@ impl TaskPrompt {
         Self {
             repositories,
             chosen,
-            text: String::new(),
-            cursor: 0,
+            line: Line::default(),
         }
     }
 
@@ -80,26 +244,26 @@ impl TaskPrompt {
     }
 
     pub(crate) fn text(&self) -> &str {
-        &self.text
+        &self.line.text
     }
 
     /// What is typed, as the part before where typing goes and the part
     /// after it.
     pub(crate) fn around_cursor(&self) -> (&str, &str) {
-        self.text.split_at(self.cursor)
+        self.line.around_cursor()
     }
 
     /// What keeps the line from being a task yet, if something in it is
     /// not finished.
     pub(crate) fn unfinished(&self) -> Option<Unfinished> {
-        words(&self.text).err()
+        words(&self.line.text).err()
     }
 
     /// The task as it is typed so far, if a branch is and the line is
     /// finished.
     fn task(&self) -> Option<Task> {
         let repository = self.repository()?;
-        let mut words = words(&self.text).ok()?.into_iter();
+        let mut words = words(&self.line.text).ok()?.into_iter();
         let branch = words.next()?;
         Some(Task {
             worktree: InWorktree {
@@ -119,40 +283,11 @@ impl TaskPrompt {
         if self.repositories.is_empty() {
             return;
         }
-        let characters = text.chars().filter_map(|character| match character {
-            '\n' | '\r' | '\t' => Some(' '),
-            other => (!other.is_control()).then_some(other),
-        });
-        let after = self.text.split_off(self.cursor);
-        self.text.extend(characters);
-        self.cursor = self.text.len();
-        self.text.push_str(&after);
-    }
-
-    /// Where the character before the cursor starts.
-    fn previous(&self) -> usize {
-        self.text[..self.cursor]
-            .char_indices()
-            .next_back()
-            .map_or(0, |(at, _)| at)
-    }
-
-    /// Where the character after the cursor ends.
-    fn next(&self) -> usize {
-        self.text[self.cursor..]
-            .chars()
-            .next()
-            .map_or(self.cursor, |character| self.cursor + character.len_utf8())
-    }
-
-    /// Where the word before the cursor starts, past the blanks between
-    /// that word and the cursor.
-    fn word_start(&self) -> usize {
-        let before = &self.text[..self.cursor];
-        let word = before.trim_end_matches(char::is_whitespace);
-        word.rfind(char::is_whitespace).map_or(0, |blank| {
-            blank + word[blank..].chars().next().map_or(0, char::len_utf8)
-        })
+        self.line
+            .insert(text.chars().filter_map(|character| match character {
+                '\n' | '\r' | '\t' => Some(' '),
+                other => (!other.is_control()).then_some(other),
+            }));
     }
 
     /// Takes a key press.
@@ -171,35 +306,12 @@ impl TaskPrompt {
                     None => Outcome::Open,
                 };
             }
-            "backspace" => {
-                let from = self.previous();
-                self.text.replace_range(from..self.cursor, "");
-                self.cursor = from;
-            }
-            "delete" => {
-                let to = self.next();
-                self.text.replace_range(self.cursor..to, "");
-            }
-            "left" => self.cursor = self.previous(),
-            "right" => self.cursor = self.next(),
-            "home" => self.cursor = 0,
-            "end" => self.cursor = self.text.len(),
             "tab" => {
                 let count = self.repositories.len();
                 let step = if held.shift { count - 1 } else { 1 };
                 self.chosen = (self.chosen + step) % count;
             }
-            "a" if held.control => self.cursor = 0,
-            "e" if held.control => self.cursor = self.text.len(),
-            "u" if held.control => {
-                self.text.clear();
-                self.cursor = 0;
-            }
-            "w" if held.control => {
-                let from = self.word_start();
-                self.text.replace_range(from..self.cursor, "");
-                self.cursor = from;
-            }
+            _ if self.line.edit(keystroke) => {}
             _ if held.control || held.alt || held.platform => {}
             _ => {
                 if let Some(typed) = &keystroke.key_char {
@@ -555,6 +667,54 @@ mod tests {
         // What follows gets what the start does not need.
         assert_eq!(shown("fix", "/scrolling claude", 12), "fix|/scrolli…");
         assert_eq!(shown("", "fix/scrolling", 6), "|fix/s…");
+    }
+
+    #[test]
+    fn a_branch_is_given_another_name_in_a_line_that_starts_as_its_own() {
+        let mut prompt = RenamePrompt::new("app", "marmot", "marmot");
+        assert_eq!(prompt.around_cursor(), ("marmot", ""));
+        // The name it has asks for nothing.
+        assert_eq!(prompt.clone().key(&key("enter")), Renamed::Cancelled);
+        assert_eq!(prompt.clone().key(&key("escape")), Renamed::Cancelled);
+
+        // The line is edited as that of a task is.
+        let held = |name: &str| Keystroke {
+            modifiers: Modifiers::control(),
+            ..key(name)
+        };
+        assert_eq!(prompt.key(&held("u")), Renamed::Open);
+        assert_eq!(prompt.text(), "");
+        // No name is not one: the prompt stays open.
+        assert_eq!(prompt.key(&key("enter")), Renamed::Open);
+        for character in ["f", "i", "x"] {
+            assert_eq!(prompt.key(&typed(character)), Renamed::Open);
+        }
+        // A blank is not part of the name of a branch: a dash is meant.
+        let space = Keystroke {
+            key_char: Some(" ".to_owned()),
+            ..key("space")
+        };
+        prompt.key(&space);
+        prompt.insert("the\tscroll\n");
+        assert_eq!(prompt.text(), "fix-the-scroll-");
+        prompt.key(&key("backspace"));
+        // What is held with a letter is not typed.
+        prompt.key(&Keystroke {
+            key_char: Some("x".to_owned()),
+            ..held("x")
+        });
+        prompt.key(&key("home"));
+        prompt.key(&typed("a"));
+        prompt.key(&typed("/"));
+        assert_eq!(prompt.around_cursor(), ("a/", "fix-the-scroll"));
+        assert_eq!(
+            prompt.key(&key("enter")),
+            Renamed::Asked("a/fix-the-scroll".to_owned())
+        );
+        assert_eq!(
+            (prompt.repository.as_str(), prompt.worktree.as_str()),
+            ("app", "marmot")
+        );
     }
 
     #[test]

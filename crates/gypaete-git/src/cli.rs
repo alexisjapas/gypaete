@@ -173,6 +173,12 @@ impl Git for GitCli {
         refusal(&output)
     }
 
+    fn rename_branch(&self, directory: &Path, from: &str, to: &str) -> Result<(), GitError> {
+        // What follows is two names, whatever they start with.
+        let output = self.git(Some(directory), ["branch", "--move", "--", from, to])?;
+        refusal(&output)
+    }
+
     fn remove_worktree(&self, directory: &Path, path: &Path, force: bool) -> Result<(), GitError> {
         let mut args: Vec<&OsStr> = vec!["worktree".as_ref(), "remove".as_ref()];
         if force {

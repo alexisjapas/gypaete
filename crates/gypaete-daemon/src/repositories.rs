@@ -19,6 +19,7 @@ use gypaete_proto::{ErrorCode, ErrorReply, InWorktree, RepositoryInfo, SessionIn
 use serde_json::{Value, json};
 
 use crate::launcher::Report;
+use crate::names;
 
 /// The version of the file this program writes. A file of a later version
 /// is left alone: a newer Gypaete wrote it, and may have put in it what
@@ -329,21 +330,44 @@ impl Repositories {
         })
     }
 
-    /// The worktree of a branch, created if the branch has none. The
-    /// repository is the one `wanted` names, or the one `directory` is in.
+    /// The worktree of a branch, created if the branch has none. Without a
+    /// branch, a new worktree on a new branch, which are given a name
+    /// that nothing has. The repository is the one `wanted` names, or the
+    /// one `directory` is in.
     pub(crate) fn enter(
         &self,
         wanted: &InWorktree,
         directory: &Path,
     ) -> Result<Entered, ErrorReply> {
+        self.enter_from(wanted, directory, names::somewhere())
+    }
+
+    /// [`Self::enter`], with where the names of a worktree nobody named
+    /// are taken from.
+    fn enter_from(
+        &self,
+        wanted: &InWorktree,
+        directory: &Path,
+        names_from: usize,
+    ) -> Result<Entered, ErrorReply> {
         let _changing = self.changing.lock().unwrap_or_else(PoisonError::into_inner);
         let known = self.resolve(&wanted.repository, Some(directory))?;
-        let branch = wanted.branch.as_str();
-        if !self.git.is_branch_name(branch).map_err(git_error)? {
+        if !wanted.branch.is_empty()
+            && !self.git.is_branch_name(&wanted.branch).map_err(git_error)?
+        {
             return Err(invalid(format!(
-                "{branch:?} cannot be the name of a branch"
+                "{:?} cannot be the name of a branch",
+                wanted.branch
             )));
         }
+        let listed = self.listed(&known.path)?;
+        let named;
+        let branch = if wanted.branch.is_empty() {
+            named = self.new_name(&known, &listed, names_from)?;
+            named.as_str()
+        } else {
+            wanted.branch.as_str()
+        };
         let only_for_a_new_branch = || {
             invalid(format!(
                 "the branch {branch} exists already: where a branch starts is only said of one \
@@ -351,7 +375,6 @@ impl Repositories {
             ))
         };
 
-        let listed = self.listed(&known.path)?;
         // The branch has a worktree: that is where the session goes.
         if let Some((index, worktree)) = listed
             .iter()
@@ -430,6 +453,70 @@ impl Repositories {
         })
     }
 
+    /// A name for a worktree nobody named: the first, from `start` in the
+    /// names there are, that no branch of the repository has and that
+    /// nothing is called where its worktrees go.
+    fn new_name(
+        &self,
+        known: &Known,
+        listed: &[Worktree],
+        start: usize,
+    ) -> Result<String, ErrorReply> {
+        let directory = self.worktrees_dir().join(&known.name);
+        for name in names::candidates(start) {
+            let path = directory.join(&name);
+            // What is left of a worktree that was not removed properly is
+            // in the way too.
+            if path.exists() || listed.iter().any(|worktree| same(&worktree.path, &path)) {
+                continue;
+            }
+            if !self.git.has_branch(&known.path, &name).map_err(git_error)? {
+                return Ok(name);
+            }
+        }
+        Err(failed(format!(
+            "no name is left for a new worktree of {}: ask for a branch by its name",
+            known.name
+        )))
+    }
+
+    /// Gives the branch of a worktree another name. The worktree stays
+    /// where it is, and what runs in it goes on: only the branch is
+    /// renamed. Not for the main working tree, whose branch is the one the
+    /// others start from.
+    pub(crate) fn rename_branch(
+        &self,
+        repository: &str,
+        name: &str,
+        branch: &str,
+    ) -> Result<(), ErrorReply> {
+        let _changing = self.changing.lock().unwrap_or_else(PoisonError::into_inner);
+        let known = self.resolve(repository, None)?;
+        if name.is_empty() {
+            return Err(invalid(
+                "the branch of the main working tree of a repository is not renamed from here",
+            ));
+        }
+        if !self.git.is_branch_name(branch).map_err(git_error)? {
+            return Err(invalid(format!(
+                "{branch:?} cannot be the name of a branch"
+            )));
+        }
+        let listed = self.listed(&known.path)?;
+        let worktree = called(&listed, &known.name, name)?;
+        let Some(current) = &worktree.branch else {
+            return Err(invalid(format!(
+                "{name} is on no branch: there is none to rename"
+            )));
+        };
+        if current == branch {
+            return Ok(());
+        }
+        self.git
+            .rename_branch(&known.path, current, branch)
+            .map_err(git_error)
+    }
+
     /// Deletes a worktree, unless a program still runs in it.
     ///
     /// `running` tells what the daemon runs and what it is starting. It is
@@ -453,32 +540,7 @@ impl Repositories {
             ));
         }
         let listed = self.listed(&known.path)?;
-        let called: Vec<&Worktree> = listed
-            .iter()
-            .enumerate()
-            .filter(|(index, worktree)| name_of(*index, worktree) == name)
-            .map(|(_, worktree)| worktree)
-            .collect();
-        let worktree = match called.as_slice() {
-            [worktree] => *worktree,
-            [] => {
-                return Err(ErrorReply::new(
-                    ErrorCode::NotFound,
-                    format!("{} has no worktree called {name}", known.name),
-                ));
-            }
-            several => {
-                let paths: Vec<String> = several
-                    .iter()
-                    .map(|worktree| worktree.path.display().to_string())
-                    .collect();
-                return Err(invalid(format!(
-                    "{} has several worktrees called {name}: {}",
-                    known.name,
-                    paths.join(", ")
-                )));
-            }
-        };
+        let worktree = called(&listed, &known.name, name)?;
 
         let Some(Running { sessions, starting }) = running() else {
             return Err(failed(
@@ -688,6 +750,38 @@ fn name_of(index: usize, worktree: &Worktree) -> String {
         .unwrap_or_default()
 }
 
+/// The worktree of `repository` that is called `name`, among those git
+/// listed: the only one, since nothing else tells two of them apart.
+fn called<'a>(
+    listed: &'a [Worktree],
+    repository: &str,
+    name: &str,
+) -> Result<&'a Worktree, ErrorReply> {
+    let called: Vec<&Worktree> = listed
+        .iter()
+        .enumerate()
+        .filter(|(index, worktree)| name_of(*index, worktree) == name)
+        .map(|(_, worktree)| worktree)
+        .collect();
+    match called.as_slice() {
+        [worktree] => Ok(*worktree),
+        [] => Err(ErrorReply::new(
+            ErrorCode::NotFound,
+            format!("{repository} has no worktree called {name}"),
+        )),
+        several => {
+            let paths: Vec<String> = several
+                .iter()
+                .map(|worktree| worktree.path.display().to_string())
+                .collect();
+            Err(invalid(format!(
+                "{repository} has several worktrees called {name}: {}",
+                paths.join(", ")
+            )))
+        }
+    }
+}
+
 /// The directory of the worktree of a branch: the name of the branch, with
 /// what a directory could not or should not be called replaced.
 fn directory_name(branch: &str) -> String {
@@ -891,6 +985,10 @@ mod tests {
     #[derive(Debug, Default)]
     struct FakeGit {
         removed: Mutex<Vec<PathBuf>>,
+        /// The branch of each worktree that was added.
+        added: Mutex<Vec<String>>,
+        /// The branches there are. `None`: whatever is asked about is one.
+        branches: Option<Vec<String>>,
     }
 
     impl Git for FakeGit {
@@ -913,11 +1011,22 @@ mod tests {
             Ok(true)
         }
 
-        fn has_branch(&self, _: &Path, _: &str) -> Result<bool, GitError> {
-            Ok(true)
+        fn has_branch(&self, _: &Path, name: &str) -> Result<bool, GitError> {
+            Ok(self
+                .branches
+                .as_ref()
+                .is_none_or(|branches| branches.iter().any(|branch| branch == name)))
         }
 
-        fn add_worktree(&self, _: &Path, _: &Path, _: Checkout<'_>) -> Result<(), GitError> {
+        fn add_worktree(&self, _: &Path, _: &Path, checkout: Checkout<'_>) -> Result<(), GitError> {
+            self.added
+                .lock()
+                .expect("not poisoned")
+                .push(checkout.branch().to_owned());
+            Ok(())
+        }
+
+        fn rename_branch(&self, _: &Path, _: &str, _: &str) -> Result<(), GitError> {
             Ok(())
         }
 
@@ -928,6 +1037,53 @@ mod tests {
                 .push(path.to_owned());
             Ok(())
         }
+    }
+
+    #[test]
+    fn a_worktree_nobody_named_takes_the_first_name_that_is_free() {
+        let directory = std::env::temp_dir().join(format!("gyp-n-{}", std::process::id()));
+        let names: Vec<String> = names::candidates(7).take(3).collect();
+        // The first name is a branch already, and the second is what is
+        // left of a worktree, where the worktrees go.
+        let git = Arc::new(FakeGit {
+            branches: Some(vec![names[0].clone()]),
+            ..FakeGit::default()
+        });
+        let repositories = Repositories::new(Arc::clone(&git) as Arc<dyn Git>, directory.clone());
+        repositories
+            .add("/code/app", "")
+            .expect("the repository is added");
+        std::fs::create_dir_all(repositories.worktrees_dir().join("app").join(&names[1]))
+            .expect("create a directory");
+        let unnamed = InWorktree {
+            repository: "app".to_owned(),
+            ..InWorktree::default()
+        };
+
+        let entered = repositories
+            .enter_from(&unnamed, Path::new("/"), 7)
+            .expect("a worktree is made");
+        assert!(entered.created);
+        assert_eq!(entered.place.worktree, names[2]);
+        assert_eq!(
+            entered.place.path,
+            repositories.worktrees_dir().join("app").join(&names[2])
+        );
+        assert_eq!(*git.added.lock().expect("not poisoned"), [names[2].clone()]);
+
+        // Every name is taken: it is said, and nothing is made.
+        let all_taken = Arc::new(FakeGit::default());
+        let full = Repositories::new(Arc::clone(&all_taken) as Arc<dyn Git>, directory.clone());
+        let refused = full
+            .enter_from(&unnamed, Path::new("/"), 7)
+            .expect_err("no name is left");
+        assert_eq!(
+            refused.message,
+            "no name is left for a new worktree of app: ask for a branch by its name"
+        );
+        assert!(all_taken.added.lock().expect("not poisoned").is_empty());
+
+        let _ = std::fs::remove_dir_all(&directory);
     }
 
     #[test]

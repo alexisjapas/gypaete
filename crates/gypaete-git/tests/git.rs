@@ -324,3 +324,42 @@ fn the_names_a_branch_can_have_are_those_git_accepts() {
         assert!(!fixture.git.is_branch_name(name).expect("ask"), "{name:?}");
     }
 }
+
+#[test]
+fn a_branch_is_renamed_under_the_worktree_that_has_it() {
+    let fixture = Fixture::new();
+    let path = fixture.root.join("topic");
+    fixture
+        .git
+        .add_worktree(
+            &fixture.repo(),
+            &path,
+            Checkout::NewBranch {
+                name: "topic",
+                base: None,
+            },
+        )
+        .expect("add a worktree");
+
+    fixture
+        .git
+        .rename_branch(&fixture.repo(), "topic", "fix/scroll")
+        .expect("rename the branch");
+    let listed = fixture.worktrees();
+    assert_eq!(listed[1].path, path);
+    assert_eq!(listed[1].branch.as_deref(), Some("fix/scroll"));
+    assert!(
+        !fixture
+            .git
+            .has_branch(&fixture.repo(), "topic")
+            .expect("ask for the branch")
+    );
+
+    // A name that is taken is refused, and nothing changes.
+    let refused = fixture
+        .git
+        .rename_branch(&fixture.repo(), "fix/scroll", "main")
+        .expect_err("the name is taken");
+    assert!(matches!(refused, GitError::Refused(_)), "{refused:?}");
+    assert_eq!(fixture.worktrees()[1].branch.as_deref(), Some("fix/scroll"));
+}

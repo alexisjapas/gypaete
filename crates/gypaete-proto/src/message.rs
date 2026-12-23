@@ -190,6 +190,30 @@ pub struct SessionInfo {
     pub stopped: bool,
 }
 
+/// A coding agent that can be started by its name: one of the programs
+/// Gypaete knows of.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AgentInfo {
+    /// What it is called in a request, such as `claude`.
+    pub name: String,
+    /// What it is called for a person to read, such as `Claude Code`.
+    pub label: String,
+    /// The program that starts it: where it was found, when it is
+    /// installed, and else its name.
+    pub program: String,
+    /// The program was found where [`ClientRequest::ListAgents`] said to
+    /// look.
+    pub installed: bool,
+    /// It is offered where something is started. Until the user chooses,
+    /// every agent that is installed is.
+    pub offered: bool,
+    /// It is the one started where no choice is given. At most one is.
+    pub preferred: bool,
+    /// Gypaete is told what it does: its status is shown, and it takes its
+    /// conversation up again in a session that was stopped.
+    pub reports_status: bool,
+}
+
 /// A git repository the daemon was told about: it can create worktrees of
 /// it, and tells which sessions work in it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -227,7 +251,10 @@ pub struct InWorktree {
     /// The repository: its name, or an absolute path anywhere inside it.
     /// Empty: the repository [`CreateSession::cwd`] is in.
     pub repository: String,
-    /// The branch. It is created if it does not exist.
+    /// The branch. It is created if it does not exist. Empty: a new branch
+    /// and a new worktree, which the daemon gives a name that nothing has
+    /// in the repository. The session tells which
+    /// ([`SessionInfo::worktree`]).
     pub branch: String,
     /// Where a branch that is created starts: any commit git can name.
     /// Empty: what the main working tree of the repository has checked out.
@@ -396,6 +423,28 @@ pub enum ClientRequest {
         name: String,
         force: bool,
     },
+    /// Gives the branch a worktree has checked out another name. The
+    /// worktree stays where it is and keeps its own name. Refused for the
+    /// main working tree, for a worktree that is on no branch, and when a
+    /// branch already has the name. Answered with [`ServerReply::Ok`].
+    RenameBranch {
+        repository: String,
+        /// The name of the worktree.
+        worktree: String,
+        branch: String,
+    },
+    /// The agents that can be started by their name. `path` is where
+    /// their programs are looked for: what `PATH` holds for the programs
+    /// the client starts, or nothing for the `PATH` of the daemon.
+    /// Answered with [`ServerReply::Agents`].
+    ListAgents { path: String },
+    /// Chooses the agents that are offered, by their names, and the one
+    /// that is started where no choice is given: one of those, or nothing
+    /// for none. Answered with [`ServerReply::Ok`].
+    SetAgents {
+        offered: Vec<String>,
+        preferred: String,
+    },
     /// Stops the daemon, which hangs up on its clients; the sessions go on.
     /// Answered with [`ServerReply::Ok`] before it stops.
     StopDaemon,
@@ -429,6 +478,9 @@ pub enum ServerReply {
     /// Those of one repository follow each other, its main working tree
     /// first.
     Worktrees(Vec<WorktreeInfo>),
+    /// Every agent the daemon knows of, installed or not, always in the
+    /// same order.
+    Agents(Vec<AgentInfo>),
 }
 
 /// Something the daemon tells a client without being asked.
@@ -447,6 +499,9 @@ pub enum ServerEvent {
     /// The repositories the daemon knows, or the worktrees it made or
     /// removed, changed: a list that was asked for is out of date.
     WorktreesChanged,
+    /// The agents that are offered, or the one that is preferred, changed:
+    /// a list that was asked for is out of date.
+    AgentsChanged,
     /// The daemon was asked to stop every session and to stop, and does it
     /// next. A client that starts a daemon when it finds none must not do
     /// it when this one hangs up.
@@ -600,6 +655,29 @@ impl WireMessage for ClientMessage {
                     force: *force,
                 }),
             ),
+            ClientRequest::RenameBranch {
+                repository,
+                worktree,
+                branch,
+            } => (
+                None,
+                Body::RenameBranch(wire::RenameBranch {
+                    repository: repository.clone(),
+                    worktree: worktree.clone(),
+                    branch: branch.clone(),
+                }),
+            ),
+            ClientRequest::ListAgents { path } => (
+                None,
+                Body::ListAgents(wire::ListAgents { path: path.clone() }),
+            ),
+            ClientRequest::SetAgents { offered, preferred } => (
+                None,
+                Body::SetAgents(wire::SetAgents {
+                    offered: offered.clone(),
+                    preferred: preferred.clone(),
+                }),
+            ),
             ClientRequest::StopDaemon => (None, Body::StopDaemon(wire::StopDaemon {})),
             ClientRequest::Quit => (None, Body::Quit(wire::Quit {})),
             ClientRequest::StartSession { session, start } => (
@@ -692,6 +770,16 @@ impl WireMessage for ClientMessage {
                 name: remove.name,
                 force: remove.force,
             },
+            Some(Body::RenameBranch(rename)) => ClientRequest::RenameBranch {
+                repository: rename.repository,
+                worktree: rename.worktree,
+                branch: rename.branch,
+            },
+            Some(Body::ListAgents(list)) => ClientRequest::ListAgents { path: list.path },
+            Some(Body::SetAgents(set)) => ClientRequest::SetAgents {
+                offered: set.offered,
+                preferred: set.preferred,
+            },
             Some(Body::StopDaemon(wire::StopDaemon {})) => ClientRequest::StopDaemon,
             Some(Body::Quit(wire::Quit {})) => ClientRequest::Quit,
             Some(Body::StartSession(start)) => ClientRequest::StartSession {
@@ -764,6 +852,20 @@ impl WireMessage for ServerMessage {
                             })
                             .collect(),
                     }),
+                    ServerReply::Agents(agents) => Body::Agents(wire::AgentList {
+                        agents: agents
+                            .iter()
+                            .map(|agent| wire::Agent {
+                                name: agent.name.clone(),
+                                label: agent.label.clone(),
+                                program: agent.program.clone(),
+                                installed: agent.installed,
+                                offered: agent.offered,
+                                preferred: agent.preferred,
+                                reports_status: agent.reports_status,
+                            })
+                            .collect(),
+                    }),
                 },
             ),
             ServerMessage::Event(event) => (
@@ -795,6 +897,7 @@ impl WireMessage for ServerMessage {
                     ServerEvent::WorktreesChanged => {
                         Body::WorktreesChanged(wire::WorktreesChanged {})
                     }
+                    ServerEvent::AgentsChanged => Body::AgentsChanged(wire::AgentsChanged {}),
                     ServerEvent::Quitting => Body::Quitting(wire::Quitting {}),
                 },
             ),
@@ -858,6 +961,20 @@ impl WireMessage for ServerMessage {
                     })
                     .collect(),
             )),
+            Some(Body::Agents(list)) => reply(ServerReply::Agents(
+                list.agents
+                    .into_iter()
+                    .map(|agent| AgentInfo {
+                        name: agent.name,
+                        label: agent.label,
+                        program: agent.program,
+                        installed: agent.installed,
+                        offered: agent.offered,
+                        preferred: agent.preferred,
+                        reports_status: agent.reports_status,
+                    })
+                    .collect(),
+            )),
             Some(Body::SessionEvent(event)) => match event.event {
                 Some(session_event::Event::Added(session)) => {
                     ServerMessage::Event(ServerEvent::SessionAdded(session_from_wire(session)?))
@@ -883,6 +1000,7 @@ impl WireMessage for ServerMessage {
                 }
             }
             Some(Body::WorktreesChanged(_)) => ServerMessage::Event(ServerEvent::WorktreesChanged),
+            Some(Body::AgentsChanged(_)) => ServerMessage::Event(ServerEvent::AgentsChanged),
             Some(Body::Quitting(_)) => ServerMessage::Event(ServerEvent::Quitting),
             None => ServerMessage::Unknown,
         })
@@ -1368,6 +1486,25 @@ mod tests {
                 name: "fix-scroll".to_owned(),
                 force: false,
             },
+            ClientRequest::RenameBranch {
+                repository: "gypaete".to_owned(),
+                worktree: "marmot".to_owned(),
+                branch: "fix/scroll".to_owned(),
+            },
+            ClientRequest::ListAgents {
+                path: String::new(),
+            },
+            ClientRequest::ListAgents {
+                path: "/usr/local/bin:/usr/bin".to_owned(),
+            },
+            ClientRequest::SetAgents {
+                offered: vec!["claude".to_owned(), "codex".to_owned()],
+                preferred: "claude".to_owned(),
+            },
+            ClientRequest::SetAgents {
+                offered: Vec::new(),
+                preferred: String::new(),
+            },
             ClientRequest::StopDaemon,
             ClientRequest::Quit,
             ClientRequest::StartSession {
@@ -1441,6 +1578,24 @@ mod tests {
                 },
             ]),
             ServerReply::Worktrees(Vec::new()),
+            ServerReply::Agents(vec![
+                AgentInfo {
+                    name: "claude".to_owned(),
+                    label: "Claude Code".to_owned(),
+                    program: "claude".to_owned(),
+                    installed: true,
+                    offered: true,
+                    preferred: true,
+                    reports_status: true,
+                },
+                AgentInfo {
+                    name: "codex".to_owned(),
+                    label: "Codex".to_owned(),
+                    program: "codex".to_owned(),
+                    ..AgentInfo::default()
+                },
+            ]),
+            ServerReply::Agents(Vec::new()),
         ];
         let mut messages: Vec<ServerMessage> = replies
             .into_iter()
@@ -1459,6 +1614,7 @@ mod tests {
                     text: "copied".to_owned(),
                 },
                 ServerEvent::WorktreesChanged,
+                ServerEvent::AgentsChanged,
                 ServerEvent::Quitting,
             ]
             .map(ServerMessage::Event),

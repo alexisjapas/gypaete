@@ -168,6 +168,28 @@ message Worktree {
   bool missing = 7;
 }
 
+// A coding agent that can be started by its name: one of the programs
+// Gypaete knows of.
+message Agent {
+  // What it is called in a request, such as `claude`.
+  string name = 1;
+  // What it is called for a person to read, such as `Claude Code`.
+  string label = 2;
+  // The program that starts it: where it was found, when it is installed,
+  // and else its name.
+  string program = 3;
+  // The program was found where `ListAgents.path` said to look.
+  bool installed = 4;
+  // It is offered where something is started. Until the user chooses,
+  // every agent that is installed is.
+  bool offered = 5;
+  // It is the one started where no choice is given. At most one is.
+  bool preferred = 6;
+  // Gypaete is told what it does: its status is shown, and it takes its
+  // conversation up again in a session that was stopped.
+  bool reports_status = 7;
+}
+
 enum ErrorCode {
   ERROR_CODE_UNSPECIFIED = 0;
   // The receiver does not know this request.
@@ -389,6 +411,12 @@ message ClientMessage {
     // its conversation up again. Reply: `Session`, also for a session that
     // already runs.
     StartSession start_session = 28;
+    // Reply: `Ok`.
+    RenameBranch rename_branch = 29;
+    // Reply: `AgentList`.
+    ListAgents list_agents = 30;
+    // Reply: `Ok`.
+    SetAgents set_agents = 31;
   }
 }
 
@@ -441,7 +469,9 @@ message InWorktree {
   // The repository: its name, or an absolute path anywhere inside it.
   // Empty: the repository `CreateSession.cwd` is in.
   string repository = 1;
-  // The branch. It is created if it does not exist.
+  // The branch. It is created if it does not exist. Empty: a new branch
+  // and a new worktree, which the daemon gives a name that nothing has in
+  // the repository. The session tells which (`Session.worktree`).
   string branch = 2;
   // Where a branch that is created starts: any commit git can name. Empty:
   // what the main working tree of the repository has checked out.
@@ -486,6 +516,38 @@ message RemoveWorktree {
   bool force = 3;
 }
 
+// Gives the branch a worktree has checked out another name. The worktree
+// stays where it is and keeps its own name, and what runs in it goes on.
+// Refused for the main working tree, for a worktree that is on no branch,
+// and when a branch already has the name.
+message RenameBranch {
+  // The repository: its name, or an absolute path anywhere inside it.
+  string repository = 1;
+  // The name of the worktree.
+  string worktree = 2;
+  // What its branch is called from now on.
+  string branch = 3;
+}
+
+// The agents that can be started by their name, each with whether it is
+// installed and whether the user wants it offered.
+message ListAgents {
+  // Where the programs are looked for: what `PATH` holds for the programs
+  // the client starts. Empty: the `PATH` of the daemon.
+  string path = 1;
+}
+
+// Chooses the agents that are offered, and the one that is started where
+// no choice is given. The daemon keeps the choice from one run to the next.
+message SetAgents {
+  // The names of those that are offered. A name the daemon does not know
+  // is refused.
+  repeated string offered = 1;
+  // The name of the one that is preferred, which must be offered. Empty:
+  // none, and a shell is started where no choice is given.
+  string preferred = 2;
+}
+
 // Stops the daemon. Its clients are hung up on. The sessions and their
 // programs go on: the daemon that is started next finds them.
 message StopDaemon {}
@@ -511,12 +573,20 @@ message ServerMessage {
     Repository repository = 15;
     RepositoryList repositories = 16;
     WorktreeList worktrees = 17;
+    AgentList agents = 18;
 
     SessionEvent session_event = 20;
     TerminalEvent terminal_event = 21;
     WorktreesChanged worktrees_changed = 22;
     Quitting quitting = 23;
+    AgentsChanged agents_changed = 24;
   }
+}
+
+message AgentList {
+  // Every agent the daemon knows of, installed or not, always in the same
+  // order.
+  repeated Agent agents = 1;
 }
 
 message SessionList {
@@ -550,6 +620,11 @@ message SessionEvent {
 // `list_worktrees`). What is done to a repository with git itself, behind the
 // daemon, is not told.
 message WorktreesChanged {}
+
+// Sent to the clients that subscribed: the agents that are offered, or the
+// one that is preferred, changed. Whoever shows them asks again
+// (`list_agents`). A program that is installed or removed is not told.
+message AgentsChanged {}
 
 // Sent to the clients that subscribed when the daemon was asked to end
 // every session and to stop (`quit`), before it does. A client that starts

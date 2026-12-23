@@ -33,8 +33,8 @@ use crate::terminal::Shared;
 
 pub use gypaete_proto::local::{RUNTIME_DIR_VARIABLE, RuntimeDir, build_of};
 pub use gypaete_proto::{
-    AgentEvent, AgentEventKind, CreateSession, ErrorCode, Exit, InWorktree, RepositoryInfo,
-    SessionId, SessionInfo, StartSession, Status, WorktreeInfo,
+    AgentEvent, AgentEventKind, AgentInfo, CreateSession, ErrorCode, Exit, InWorktree,
+    RepositoryInfo, SessionId, SessionInfo, StartSession, Status, WorktreeInfo,
 };
 
 pub use crate::report::report;
@@ -112,6 +112,10 @@ pub enum ClientEvent {
     /// [`Client::subscribe`], and not for what git itself was asked behind
     /// the daemon.
     WorktreesChanged,
+    /// The agents that are offered, or the one that is preferred, are no
+    /// longer what [`Client::list_agents`] answered. Only after
+    /// [`Client::subscribe`].
+    AgentsChanged,
     /// The daemon was asked to stop every session and to stop, and does it
     /// next: [`ClientEvent::Disconnected`] follows. Whoever starts a daemon
     /// when it finds none must not do it then. Only after
@@ -398,6 +402,46 @@ impl Client {
         })
     }
 
+    /// Gives the branch a worktree has checked out another name. The
+    /// worktree is given by the name of its repository, or an absolute path
+    /// inside it, and by its own name, which it keeps.
+    pub fn rename_branch(
+        &self,
+        repository: &str,
+        worktree: &str,
+        branch: &str,
+    ) -> Result<(), ClientError> {
+        self.inner.request_ok(ClientRequest::RenameBranch {
+            repository: repository.to_owned(),
+            worktree: worktree.to_owned(),
+            branch: branch.to_owned(),
+        })
+    }
+
+    /// The agents that can be started by their name, each with whether its
+    /// program is in one of the directories `path` lists, as `PATH` does,
+    /// and whether the user wants it offered. Without `path`, the `PATH`
+    /// of the daemon.
+    pub fn list_agents(&self, path: &str) -> Result<Vec<AgentInfo>, ClientError> {
+        let request = ClientRequest::ListAgents {
+            path: path.to_owned(),
+        };
+        match self.inner.request(request)? {
+            ServerReply::Agents(agents) => Ok(agents),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// Chooses the agents that are offered, by their names, and the one
+    /// that is started where no choice is given: one of those, or nothing
+    /// for none.
+    pub fn set_agents(&self, offered: &[String], preferred: &str) -> Result<(), ClientError> {
+        self.inner.request_ok(ClientRequest::SetAgents {
+            offered: offered.to_vec(),
+            preferred: preferred.to_owned(),
+        })
+    }
+
     /// Starts following the terminal of a session. `on_event` is called on a
     /// background thread: it must return quickly.
     ///
@@ -596,6 +640,7 @@ impl Inner {
                 }
             }
             ServerEvent::WorktreesChanged => (self.on_event)(ClientEvent::WorktreesChanged),
+            ServerEvent::AgentsChanged => (self.on_event)(ClientEvent::AgentsChanged),
             ServerEvent::Quitting => (self.on_event)(ClientEvent::Quitting),
         }
     }

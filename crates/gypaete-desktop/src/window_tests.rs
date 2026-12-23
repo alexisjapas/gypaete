@@ -25,18 +25,18 @@ use gypaete_term::{Modes, Palette, Rgb, Snapshot};
 
 use crate::Failure;
 use crate::cli::Options;
-use crate::menu::Action;
+use crate::menu::{self, Action, Runs};
 use crate::metrics::Metrics;
-use crate::places::{self, Heading, Row};
+use crate::places::{self, Line, Place, Row};
 use crate::terminal_element::{CellSize, measure_cell};
 use crate::terminal_view::TerminalView;
 use crate::workspace::{Connector, DaemonBuild, Reopen, Said, Workspace, session_to_create};
 
-/// Where the line of the first session is, under that of the terminals.
-const FIRST_SESSION: Point<Pixels> = point(px(40.), px(40.));
+/// The line of what is in no repository, in the list.
+const TERMINALS: &str = "place:/";
 
-/// The `+` of the line of the terminals.
-const NEW_TERMINAL: Point<Pixels> = point(px(245.), px(17.));
+/// Somewhere in the list where there is no line.
+const NOTHING: Point<Pixels> = point(px(40.), px(120.));
 
 const TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -69,6 +69,9 @@ impl Harness {
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         let connector = Connector {
+            // No agent of the machine the tests run on is found, and none
+            // is started: only those a test puts there.
+            agents_path: Some(directory.join("agents").to_string_lossy().into_owned()),
             runtime_dir: RuntimeDir::new(directory),
             // The daemon of a test is started by the test.
             daemon_program: None,
@@ -169,6 +172,66 @@ impl Harness {
                 workspace.start(create, None, window, cx);
             })
             .expect("window is open");
+    }
+
+    /// Where a part of the window is drawn, by the name the window gives
+    /// it: its middle.
+    fn middle_of_part(&mut self, name: &str) -> Point<Pixels> {
+        self.draw();
+        let drawn = self
+            .window
+            .update(&mut self.cx, |window, _, _| window.drawn.at(name))
+            .expect("window is open");
+        drawn
+            .unwrap_or_else(|| panic!("{name} is not drawn"))
+            .center()
+    }
+
+    /// Clicks on a part of the window.
+    fn click_on(&mut self, name: &str) {
+        let position = self.middle_of_part(name);
+        self.click_at(position);
+    }
+
+    /// Presses the right button on a part of the window, and returns
+    /// where: its menu opens there.
+    fn right_click_on(&mut self, name: &str) -> Point<Pixels> {
+        let position = self.middle_of_part(name);
+        self.right_click_at(position);
+        position
+    }
+
+    /// The name the window gives the tab of the session at `index` among
+    /// its sessions.
+    fn tab(&mut self, index: usize) -> String {
+        self.window
+            .update(&mut self.cx, |window, _, _| {
+                format!("tab:{}", window.sessions[index].id)
+            })
+            .expect("window is open")
+    }
+
+    /// Puts a program that stands for an agent where the window looks for
+    /// agents, and has the window look again. It prints how it was
+    /// started, then reads.
+    fn install_agent(&mut self, name: &str) {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let directory = self.connector.runtime_dir.path().join("agents");
+        std::fs::create_dir_all(&directory).expect("create a directory");
+        let program = directory.join(name);
+        let script = "#!/bin/sh\nprintf 'agent %s in %s\\r\\n' \"${0##*/}\" \"$PWD\"\nexec cat\n";
+        std::fs::write(&program, script).expect("write the program");
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
+            .expect("make it a program");
+        self.act(|window, w, cx| window.list_agents(w, cx));
+        let name = name.to_owned();
+        self.wait_for_window("the agent is found", move |window| {
+            window
+                .agents
+                .iter()
+                .any(|agent| agent.name == name && agent.installed)
+        });
     }
 
     /// The lines of the list of the window.
@@ -552,7 +615,7 @@ fn open_window(
     let connection = connector.connect().expect("connect to the daemon");
     let connector = connector.clone();
     let window = cx
-        .open_window(size(px(900.), px(160.)), |window, cx| {
+        .open_window(size(px(900.), px(190.)), |window, cx| {
             let metrics = Rc::new(RefCell::new(Metrics::new(Instant::now())));
             cx.new(|cx| {
                 Workspace::new(
@@ -1251,8 +1314,11 @@ fn several_sessions_run_side_by_side() {
     harness.press("ctrl-shift-tab");
     harness.wait_until("then the second", |snapshot| snapshot.row_text(0) == "twox");
 
-    // A click on its line in the list shows the first session.
-    harness.click_at(FIRST_SESSION);
+    // Both are tabs of the one place there is, which is what the list
+    // shows: a click on its tab shows the first session.
+    assert_eq!(harness.rows(), [Row::Terminals]);
+    let first = harness.tab(0);
+    harness.click_on(&first);
     harness.wait_until("the session that was clicked", |snapshot| {
         snapshot.row_text(0) == "one"
     });
@@ -1260,16 +1326,18 @@ fn several_sessions_run_side_by_side() {
         window.selected() == Some(&window.sessions[0].id)
     });
 
-    // The list is drawn beside the terminal, which starts further right.
+    // The list is drawn beside the terminal, which starts further right,
+    // and the tabs above it.
     let rendering = harness.render("several_sessions_run_side_by_side");
     let background = Palette::default().background;
     assert!(rendering.origin.x > px(260.));
+    assert!(rendering.origin.y >= px(30.));
     assert!(rendering.ink(0, 0, 2, background) > 20, "the terminal");
     let list = (0..rendering.at(0., 0.).0)
         .flat_map(|x| (0..40).map(move |y| (x, y)))
         .filter(|&(x, y)| !close(rendering.image.get_pixel(x, y).0, background))
         .count();
-    assert!(list > 100, "the list of sessions");
+    assert!(list > 100, "the list of places");
 }
 
 #[test]
@@ -1375,9 +1443,10 @@ fn a_session_is_closed_from_its_menu_and_asked_about_while_its_program_runs() {
         .expect("window is open");
     let question = Said::Closing(first.clone());
 
-    // A right click opens a menu, and a key closes it without reaching the
-    // program.
-    harness.right_click_at(FIRST_SESSION);
+    // A right click on its tab opens a menu, and a key closes it without
+    // reaching the program.
+    let tab = harness.tab(0);
+    harness.right_click_on(&tab);
     harness.wait_for_window("the menu of the session is open", |window| {
         window
             .menu
@@ -1390,9 +1459,9 @@ fn a_session_is_closed_from_its_menu_and_asked_about_while_its_program_runs() {
 
     // So does a click elsewhere, and what is typed next is for the program,
     // even when there was nothing under that click.
-    harness.right_click_at(FIRST_SESSION);
+    harness.right_click_on(&tab);
     harness.wait_for_window("the menu is open again", |window| window.menu.is_some());
-    harness.click_at(point(px(40.), px(100.)));
+    harness.click_at(NOTHING);
     harness.wait_for_window("a click closes the menu", |window| window.menu.is_none());
     harness.press("y");
     harness.wait_until("only the second key reached the program", |snapshot| {
@@ -1401,9 +1470,9 @@ fn a_session_is_closed_from_its_menu_and_asked_about_while_its_program_runs() {
 
     // The program runs: closing its session is asked first, from the menu
     // as with the keys, and a key that is not Enter keeps it.
-    harness.right_click_at(FIRST_SESSION);
+    let clicked = harness.right_click_on(&tab);
     harness.wait_for_window("the menu is open once more", |window| window.menu.is_some());
-    harness.click_at(FIRST_SESSION + point(px(20.), px(18.)));
+    harness.click_at(clicked + point(px(20.), px(18.)));
     harness.wait_for_window("the menu asks", |window| {
         window.menu.is_none() && window.said.as_ref() == Some(&question)
     });
@@ -1421,10 +1490,22 @@ fn a_session_is_closed_from_its_menu_and_asked_about_while_its_program_runs() {
 
     // Enter closes it. The line of the terminals stays, and starts another.
     harness.press("ctrl-shift-w enter");
-    harness.wait_for_window("the session is closed", |window| window.sessions.is_empty());
+    harness.wait_for_window("the session is closed", |window| {
+        window.sessions.is_empty() && window.selected().is_none()
+    });
     assert_eq!(harness.rows(), [Row::Terminals]);
-    harness.click_at(NEW_TERMINAL);
+    harness.click_on("new-terminal");
     harness.wait_for_window("another session is started", |window| {
+        window.sessions.len() == 1 && window.selected() == Some(&window.sessions[0].id)
+    });
+    // And so does the `+` of the tabs, which has one thing to start where
+    // no agent is offered.
+    harness.click_on("new-tab");
+    harness.wait_for_window("a second one is started beside it", |window| {
+        window.sessions.len() == 2 && window.selected() == Some(&window.sessions[1].id)
+    });
+    harness.press("ctrl-shift-w enter");
+    harness.wait_for_window("it is closed, and the one beside it is shown", |window| {
         window.sessions.len() == 1 && window.selected() == Some(&window.sessions[0].id)
     });
 
@@ -1542,20 +1623,32 @@ fn the_list_follows_what_agents_report() {
     // The agent of the session that is not shown starts to work: the list
     // says so, and nobody is interrupted for it.
     let palette = Palette::default();
+    // What is of a colour in the list, then above the terminal: the mark
+    // of the place, then that of the tab.
     let marks = |harness: &mut Harness, name: &str, color: Rgb| {
         let rendering = harness.render(name);
-        let left = rendering.at(0., 0.).0;
-        (0..left.min(40))
+        let (left, top) = rendering.at(0., 0.);
+        let of_that_color = |x, y| close(rendering.image.get_pixel(x, y).0, color);
+        let list = (0..left)
             .flat_map(|x| (0..120).map(move |y| (x, y)))
-            .filter(|&(x, y)| close(rendering.image.get_pixel(x, y).0, color))
-            .count()
+            .filter(|&(x, y)| of_that_color(x, y))
+            .count();
+        let tabs = (left..rendering.image.width())
+            .flat_map(|x| (0..top).map(move |y| (x, y)))
+            .filter(|&(x, y)| of_that_color(x, y))
+            .count();
+        (list, tabs)
     };
-    assert_eq!(marks(&mut harness, "status_none", palette.ansi[3]), 0);
+    assert_eq!(marks(&mut harness, "status_none", palette.ansi[3]), (0, 0));
     harness.report(&first, AgentEvent::new(AgentEventKind::TurnStarted));
     harness.wait_for_window("the agent is at work", |window| {
         window.sessions[0].status == Status::Working
     });
-    assert!(marks(&mut harness, "status_working", palette.ansi[4]) > 10);
+    let (list, tabs) = marks(&mut harness, "status_working", palette.ansi[4]);
+    assert!(
+        list > 10 && tabs > 10,
+        "{list} in the list, {tabs} on the tab"
+    );
 
     // It asks for something: the user is told, wherever they look.
     harness.report(
@@ -1566,8 +1659,15 @@ fn the_list_follows_what_agents_report() {
     harness.wait_for_window("the user is told that it waits", |window| {
         window.notices.len() == 1
     });
-    assert!(marks(&mut harness, "status_waiting", palette.ansi[3]) > 10);
-    assert_eq!(marks(&mut harness, "status_waiting", palette.ansi[4]), 0);
+    let (list, tabs) = marks(&mut harness, "status_waiting", palette.ansi[3]);
+    assert!(
+        list > 10 && tabs > 10,
+        "{list} in the list, {tabs} on the tab"
+    );
+    assert_eq!(
+        marks(&mut harness, "status_waiting", palette.ansi[4]),
+        (0, 0)
+    );
 
     harness.report(&first, AgentEvent::new(AgentEventKind::Unblocked));
     harness.report(
@@ -1577,7 +1677,11 @@ fn the_list_follows_what_agents_report() {
     harness.wait_for_window("the user is told that it is done", |window| {
         window.notices.len() == 2
     });
-    assert!(marks(&mut harness, "status_done", palette.ansi[2]) > 10);
+    let (list, tabs) = marks(&mut harness, "status_done", palette.ansi[2]);
+    assert!(
+        list > 10 && tabs > 10,
+        "{list} in the list, {tabs} on the tab"
+    );
     let notices = harness
         .window
         .update(&mut harness.cx, |window, _, _| window.notices.clone())
@@ -1590,10 +1694,10 @@ fn the_list_follows_what_agents_report() {
         told,
         [
             (
-                "Session 1 is waiting for you",
+                "sh is waiting for you",
                 "Bash: Run the tests of the whole workspace, then the linter",
             ),
-            ("Session 1 is done", "All tests pass."),
+            ("sh is done", "All tests pass."),
         ]
     );
 
@@ -1634,12 +1738,27 @@ fn git(directory: &std::path::Path, args: &[&str]) {
     );
 }
 
-/// The line of a place in the list of the window.
-fn place(text: &str, worktree: Option<usize>) -> Row {
-    Row::Heading(Heading {
-        text: text.to_owned(),
-        worktree,
+/// The line of a repository the daemon listed, in the list of the window.
+fn repository(name: &str) -> Row {
+    Row::Repository {
+        name: name.to_owned(),
+        listed: true,
+    }
+}
+
+/// The line of a working tree in the list of the window: the one the
+/// daemon listed at `listed`, and the last of its repository or not.
+fn line(repository: &str, worktree: &str, listed: Option<usize>, last: bool) -> Row {
+    Row::Worktree(Line {
+        place: Place::new(repository, worktree),
+        listed,
+        last,
     })
+}
+
+/// The name the window gives the line of a working tree.
+fn place(repository: &str, worktree: &str) -> String {
+    format!("place:{repository}/{worktree}")
 }
 
 #[test]
@@ -1717,24 +1836,42 @@ fn a_task_is_asked_for_in_the_window_and_listed_under_its_worktree() {
         harness.rows(),
         [
             Row::Terminals,
-            Row::Session(0),
             Row::Separator,
+            repository("app"),
             // The main working tree has no session, and its line all the
             // same.
-            place("app", Some(0)),
-            place("app / fix", Some(1)),
-            Row::Session(1),
+            line("app", "", Some(0), false),
+            line("app", "fix", Some(1), true),
         ]
     );
+    // The task is the one tab of its worktree, which is what is shown.
+    harness.wait_for_window("the worktree of the task is shown", |window| {
+        window.place == Place::new("app", "fix") && window.tabs().count() == 1
+    });
     harness.render("task_listed");
 
     // Nothing of what was typed for the prompt went to the program that
-    // was shown meanwhile.
-    harness.press("ctrl-shift-tab");
+    // was shown meanwhile. Going up the list passes the main working tree,
+    // which has no tab to show.
+    harness.press("ctrl-shift-pageup");
+    harness.wait_for_window("the main working tree, which has no tab", |window| {
+        window.place == Place::new("app", "") && window.selected().is_none()
+    });
+    harness.press("ctrl-shift-pageup");
     harness.wait_until("the first session again", |snapshot| {
         snapshot.row_text(0) == "one"
     });
     assert_eq!(harness.screen().row_text(1), "");
+    // Around the end of the list, the worktree again, and back.
+    harness.press("ctrl-shift-pageup");
+    harness.wait_for_window("the worktree of the task again", |window| {
+        window.place == Place::new("app", "fix")
+            && window.selected() == Some(&window.sessions[1].id)
+    });
+    harness.press("ctrl-shift-pagedown");
+    harness.wait_until("the first session once more", |snapshot| {
+        snapshot.row_text(0) == "one"
+    });
 
     // A click in the terminal while a task is asked for closes the prompt:
     // the keys and what an input method writes go to one place, and what
@@ -1906,7 +2043,7 @@ fn repositories_and_worktrees_are_managed_from_the_window() {
     harness.press("x");
     harness.wait_for_window("the refusal is closed", |window| window.said.is_none());
     assert_eq!(harness.screen().row_text(0), "one");
-    assert_eq!(harness.rows(), [Row::Terminals, Row::Session(0)]);
+    assert_eq!(harness.rows(), [Row::Terminals]);
 
     // A repository with a worktree that was made behind the daemon. From
     // anywhere inside it: the folder that is chosen need not be its top.
@@ -1928,32 +2065,47 @@ fn repositories_and_worktrees_are_managed_from_the_window() {
         harness.rows(),
         [
             Row::Terminals,
-            Row::Session(0),
             Row::Separator,
-            place("app", Some(0)),
-            place("app / old", Some(1)),
+            repository("app"),
+            line("app", "", Some(0), false),
+            line("app", "old", Some(1), true),
         ]
     );
     harness.render("worktrees_listed");
 
-    // The `+` of the repository offers a session or a task, and the task is
-    // asked for in that repository. Its line is under that of the first
-    // session and what sets the terminals apart.
-    let plus = harness
+    // The menu of the repository offers a worktree, a task on a branch
+    // that is asked for, and to forget it. The task is asked for in that
+    // repository.
+    let offered = harness
         .window
         .update(&mut harness.cx, |window, _, _| {
-            crate::menu::to_start(&window.worktrees[0])
+            menu::of_repository("app", &window.agents)
         })
         .expect("window is open");
-    harness.click_at(point(px(245.), px(89.)));
+    let task = Action::NewTask {
+        repository: "app".to_owned(),
+    };
+    assert_eq!(
+        offered,
+        [
+            Action::NewWorktree {
+                repository: "app".to_owned(),
+                runs: Runs::Terminal,
+            },
+            task.clone(),
+            Action::ForgetRepository {
+                repository: "app".to_owned(),
+            },
+        ]
+    );
+    harness.right_click_on("repository:app");
     harness.wait_for_window("the menu of the repository is open", |window| {
         window
             .menu
             .as_ref()
-            .is_some_and(|menu| menu.actions == plus)
+            .is_some_and(|menu| menu.actions == offered)
     });
     harness.render("repository_menu");
-    let task = plus[1].clone();
     harness.act(|window, w, cx| window.choose(task, w, cx));
     harness.wait_for_window("a task is asked for", |window| {
         window
@@ -1965,10 +2117,23 @@ fn repositories_and_worktrees_are_managed_from_the_window() {
     harness.press("escape");
     harness.wait_for_window("the prompt is closed", |window| window.prompt.is_none());
 
-    // A terminal is opened in the worktree that had no session.
-    harness.act(|window, w, cx| window.open_worktree(1, w, cx));
+    // A click on the line of the worktree shows it. Nothing runs there:
+    // it has no tab, and what is typed goes nowhere.
+    harness.click_on(&place("app", "old"));
+    harness.wait_for_window("the worktree is shown, without a tab", |window| {
+        window.place == Place::new("app", "old")
+            && window.selected().is_none()
+            && window.shown_view().is_none()
+    });
+    harness.picture("worktree_without_tab");
+    harness.press("x");
+    // The `+` of its tabs opens a terminal there.
+    harness.click_on("new-tab");
     harness.wait_for_window("the session is listed in its worktree", |window| {
         window.sessions.len() == 2 && window.selected() == Some(&window.sessions[1].id)
+    });
+    harness.wait_for_window("it is the one tab of its worktree", |window| {
+        window.place == Place::new("app", "old") && window.tabs().count() == 1
     });
     let opened = harness
         .window
@@ -1979,17 +2144,19 @@ fn repositories_and_worktrees_are_managed_from_the_window() {
         ("app", "old")
     );
     assert_eq!(opened.cwd, path);
-    assert_eq!(
-        harness.rows(),
-        [
-            Row::Terminals,
-            Row::Session(0),
-            Row::Separator,
-            place("app", Some(0)),
-            place("app / old", Some(1)),
-            Row::Session(1),
-        ]
-    );
+    // The list is of places: it has no line more.
+    assert_eq!(harness.rows().len(), 5);
+    // The first session, which is in no repository, got none of it.
+    harness.click_on(TERMINALS);
+    harness.wait_until("the first session again", |snapshot| {
+        snapshot.row_text(0) == "one"
+    });
+    assert_eq!(harness.screen().row_text(1), "");
+    harness.click_on(&place("app", "old"));
+    harness.wait_for_window("the worktree again, and its tab", |window| {
+        window.place == Place::new("app", "old")
+            && window.selected() == Some(&window.sessions[1].id)
+    });
 
     // A removal is asked first, and a key that is not Enter keeps the
     // worktree.
@@ -2024,23 +2191,29 @@ fn repositories_and_worktrees_are_managed_from_the_window() {
     harness.wait_for_window("the refusal is closed", |window| window.said.is_none());
     assert!(old.is_dir());
 
-    // Once its session is closed, the worktree is removed and leaves the
-    // list. Its branch stays.
+    // Once its session is closed, the worktree is still what is shown,
+    // with no tab.
     harness.press("ctrl-shift-w enter");
-    harness.wait_for_window("the session is closed", |window| window.sessions.len() == 1);
+    harness.wait_for_window("the session is closed", |window| {
+        window.sessions.len() == 1
+            && window.place == Place::new("app", "old")
+            && window.selected().is_none()
+    });
+    // It is removed and leaves the list: the main working tree of its
+    // repository is shown instead. Its branch stays.
     harness.act(|window, w, cx| window.choose(remove.clone(), w, cx));
     harness.press("enter");
     harness.wait_for_window("the worktree left the list", |window| {
-        window.worktrees.len() == 1
+        window.worktrees.len() == 1 && window.place == Place::new("app", "")
     });
     assert!(!old.exists());
     assert_eq!(
         harness.rows(),
         [
             Row::Terminals,
-            Row::Session(0),
             Row::Separator,
-            place("app", Some(0)),
+            repository("app"),
+            line("app", "", Some(0), true),
         ]
     );
     git(
@@ -2051,7 +2224,19 @@ fn repositories_and_worktrees_are_managed_from_the_window() {
     // The main working tree of a repository is not one that is removed:
     // what is asked there is whether to forget the repository. A session
     // runs in it meanwhile.
-    harness.act(|window, w, cx| window.open_worktree(0, w, cx));
+    assert_eq!(
+        harness
+            .window
+            .update(&mut harness.cx, |window, _, _| {
+                menu::of_worktree(&window.worktrees[0], &window.agents)
+            })
+            .expect("window is open"),
+        [Action::NewTab {
+            place: Place::new("app", ""),
+            runs: Runs::Terminal,
+        }]
+    );
+    harness.act(|window, w, cx| window.open_tab(&Place::new("app", ""), &Runs::Terminal, w, cx));
     harness.wait_for_window("a session runs in the repository", |window| {
         window.sessions.len() == 2
     });
@@ -2083,7 +2268,19 @@ fn repositories_and_worktrees_are_managed_from_the_window() {
         window.worktrees.is_empty()
     });
     assert!(app.join("README").is_file());
-    assert_eq!(harness.rows().len(), 2 + 1 + 2, "{:?}", harness.rows());
+    // What runs there is all that tells of the place.
+    assert_eq!(
+        harness.rows(),
+        [
+            Row::Terminals,
+            Row::Separator,
+            Row::Repository {
+                name: "app".to_owned(),
+                listed: false,
+            },
+            line("app", "", None, true),
+        ]
+    );
     harness.press("y");
     harness.wait_until("the session in the repository still answers", |snapshot| {
         snapshot.text().contains('y')
@@ -2251,17 +2448,20 @@ fn a_stopped_session_is_started_again_by_a_click_or_by_enter() {
         assert_eq!(window.stopped_shown(cx), Some(session.clone()));
     });
     harness.picture("stopped_session");
-    // Going through the list with the keyboard starts nothing.
-    harness.press("ctrl-tab");
+    // Going through the tabs or the places with the keyboard starts
+    // nothing, and neither does a click on the line of its place.
+    harness.press("ctrl-tab ctrl-shift-pagedown");
+    harness.click_on(TERMINALS);
     harness.draw();
     harness.act(|window, _, _| {
         assert!(window.sessions[0].stopped);
         assert!(window.shown_view().is_none());
     });
 
-    // A click on its line starts it: the terminal shows what it showed,
+    // A click on its tab starts it: the terminal shows what it showed,
     // and the program runs below.
-    harness.click_at(FIRST_SESSION);
+    let tab = harness.tab(0);
+    harness.click_on(&tab);
     harness.wait_until("what the terminal showed, then the program", |snapshot| {
         snapshot.row_text(3) == "started"
     });
@@ -2277,7 +2477,7 @@ fn a_stopped_session_is_started_again_by_a_click_or_by_enter() {
         snapshot.row_text(5) == "ok"
     });
     // A second click on a session that runs starts nothing more.
-    harness.click_at(FIRST_SESSION);
+    harness.click_on(&tab);
     harness.draw();
     assert_eq!(harness.screen().row_text(6), "");
 
@@ -2316,7 +2516,8 @@ fn a_stopped_session_that_cannot_be_started_says_why_and_is_closed_from_its_menu
         window.sessions.len() == 1 && window.sessions[0].stopped
     });
 
-    harness.click_at(FIRST_SESSION);
+    let tab = harness.tab(0);
+    harness.click_on(&tab);
     let deadline = Instant::now() + TIMEOUT;
     loop {
         harness.draw();
@@ -2342,7 +2543,7 @@ fn a_stopped_session_that_cannot_be_started_says_why_and_is_closed_from_its_menu
         window.sessions[0].id.clone()
     });
     let session = session.expect("window is open");
-    harness.right_click_at(FIRST_SESSION);
+    harness.right_click_on(&tab);
     harness.act(|window, window_handle, cx| {
         window.choose(Action::CloseSession(session.clone()), window_handle, cx);
     });
@@ -2492,9 +2693,581 @@ fn a_folder_with_a_name_no_repository_can_have_is_added_from_the_window() {
         harness.rows(),
         [
             Row::Terminals,
-            Row::Session(0),
             Row::Separator,
-            place("nixos-config", Some(0)),
+            repository("nixos-config"),
+            line("nixos-config", "", Some(0), true),
         ]
     );
+}
+
+/// Makes a repository with one commit in the directory of a test, and has
+/// the window add it.
+fn add_a_repository(harness: &mut Harness, name: &str) -> std::path::PathBuf {
+    let directory = harness.connector.runtime_dir.path().join(name);
+    std::fs::create_dir_all(&directory).expect("create the repository");
+    git(&directory, &["init", "--quiet", "--initial-branch", "main"]);
+    std::fs::write(directory.join("README"), "one\n").expect("write a file");
+    git(&directory, &["add", "README"]);
+    git(&directory, &["commit", "--quiet", "--message", "first"]);
+    let added = directory.clone();
+    harness.act(|window, w, cx| window.add_repository(added, w, cx));
+    harness.wait_for_window("the repository is listed", |window| {
+        window
+            .worktrees
+            .iter()
+            .any(|worktree| worktree.repository == name)
+    });
+    directory
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_worktree_is_made_from_the_line_of_its_repository_and_its_branch_is_renamed() {
+    let mut harness = Harness::start("printf one; cat");
+    harness.wait_until("the first session", |snapshot| {
+        snapshot.row_text(0) == "one"
+    });
+    let app = add_a_repository(&mut harness, "app");
+
+    // No agent is installed: the `+` of the repository makes a worktree
+    // with a terminal in it. The daemon names the worktree and its branch.
+    harness.click_on("new-worktree:app");
+    harness.wait_for_window("the worktree is listed, and shown", |window| {
+        window.worktrees.len() == 2
+            && window.sessions.len() == 2
+            && window.place == Place::of_worktree(&window.worktrees[1])
+            && window.selected() == Some(&window.sessions[1].id)
+    });
+    let (made, tab) = harness
+        .window
+        .update(&mut harness.cx, |window, _, _| {
+            (window.worktrees[1].clone(), window.sessions[1].clone())
+        })
+        .expect("window is open");
+    assert!(!made.name.is_empty());
+    assert_eq!(made.branch, made.name);
+    assert!(std::path::Path::new(&made.path).is_dir());
+    assert_eq!(
+        (tab.repository.as_str(), &tab.worktree, &tab.cwd),
+        ("app", &made.name, &made.path)
+    );
+    assert_eq!(
+        harness.rows(),
+        [
+            Row::Terminals,
+            Row::Separator,
+            repository("app"),
+            line("app", "", Some(0), false),
+            line("app", &made.name, Some(1), true),
+        ]
+    );
+    harness.picture("worktree_made");
+
+    // The menu of its line: a tab there, another name for its branch, and
+    // its removal.
+    let rename = |branch: &str| Action::RenameBranch {
+        repository: "app".to_owned(),
+        worktree: made.name.clone(),
+        branch: branch.to_owned(),
+    };
+    let offered = [
+        Action::NewTab {
+            place: Place::new("app", &made.name),
+            runs: Runs::Terminal,
+        },
+        rename(&made.branch),
+        Action::RemoveWorktree {
+            repository: "app".to_owned(),
+            worktree: made.name.clone(),
+        },
+    ];
+    harness.right_click_on(&place("app", &made.name));
+    harness.wait_for_window("the menu of the worktree is open", |window| {
+        window
+            .menu
+            .as_ref()
+            .is_some_and(|menu| menu.actions == offered)
+    });
+
+    // The name is asked in a line that starts as the one the branch has.
+    let asked = rename(&made.branch);
+    harness.act(|window, w, cx| window.choose(asked, w, cx));
+    harness.wait_for_window("the name is asked", |window| {
+        window
+            .renaming
+            .as_ref()
+            .is_some_and(|prompt| prompt.text() == made.branch)
+    });
+    harness.picture("branch_rename_asked");
+    harness.press("ctrl-u s c r o l l enter");
+    harness.wait_for_window("the branch has its name", |window| {
+        window.renaming.is_none() && window.worktrees[1].branch == "scroll"
+    });
+    // The worktree is where it was, and so is what runs in it.
+    harness.act(|window, _, _| {
+        assert_eq!(window.worktrees[1].name, made.name);
+        assert_eq!(window.worktrees[1].path, made.path);
+        assert_eq!(window.sessions[1].worktree, made.name);
+        assert_eq!(window.place, Place::new("app", &made.name));
+        assert_eq!(window.selected(), Some(&tab.id));
+    });
+    git(
+        &app,
+        &["rev-parse", "--verify", "--quiet", "refs/heads/scroll"],
+    );
+    harness.picture("branch_renamed");
+
+    // A name that cannot be one is refused, and the reason is said.
+    let asked = rename("scroll");
+    harness.act(|window, w, cx| window.choose(asked, w, cx));
+    harness.press("ctrl-u . . enter");
+    harness.wait_for_window("the refusal is said", |window| {
+        matches!(
+            &window.said,
+            Some(Said::Refusal { what, why })
+                if what == "The branch scroll was not renamed."
+                    && why.contains("cannot be the name of a branch")
+        )
+    });
+    harness.press("enter");
+    harness.wait_for_window("the refusal is closed", |window| window.said.is_none());
+
+    // Escape leaves the branch as it is.
+    let asked = rename("scroll");
+    harness.act(|window, w, cx| window.choose(asked, w, cx));
+    harness.press("x escape");
+    harness.wait_for_window("nothing is asked any more", |window| {
+        window.renaming.is_none()
+    });
+    harness.act(|window, w, cx| {
+        window.worktrees.clear();
+        window.list_worktrees(w, cx);
+    });
+    harness.wait_for_window("the branch kept its name", |window| {
+        window.worktrees.len() == 2 && window.worktrees[1].branch == "scroll"
+    });
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn agents_are_chosen_in_the_window_and_started_in_tabs() {
+    let mut harness = Harness::start("printf one; cat");
+    harness.wait_until("the first session", |snapshot| {
+        snapshot.row_text(0) == "one"
+    });
+    let terminal = |place: Place| Action::NewTab {
+        place,
+        runs: Runs::Terminal,
+    };
+
+    // The window asked which agents there are. None is installed where the
+    // tests look: a terminal is all there is to open.
+    harness.wait_for_window("the agents are known", |window| window.agents.len() == 4);
+    harness.act(|window, _, _| {
+        assert!(
+            window
+                .agents
+                .iter()
+                .all(|agent| !agent.installed && !agent.offered && !agent.preferred)
+        );
+        assert_eq!(
+            menu::to_start(&Place::default(), &window.agents),
+            [terminal(Place::default())]
+        );
+    });
+
+    // A choice that a later Gypaete kept is not one this one reads: the
+    // window knows why the agents are not listed, and a terminal is still
+    // there to open.
+    let data = harness.connector.runtime_dir.path().join("data");
+    std::fs::create_dir_all(&data).expect("create the data directory");
+    let kept = data.join("agents.json");
+    std::fs::write(&kept, r#"{"version":2}"#).expect("write a choice");
+    harness.act(|window, w, cx| window.list_agents(w, cx));
+    harness.wait_for_window("why the agents are not listed", |window| {
+        window
+            .agents_unknown
+            .as_deref()
+            .is_some_and(|reason| reason.contains("version 2"))
+    });
+    harness.act(|window, _, _| {
+        assert_eq!(
+            menu::to_start(&Place::default(), &window.agents),
+            [terminal(Place::default())]
+        );
+    });
+    std::fs::remove_file(&kept).expect("remove the choice");
+    harness.act(|window, w, cx| window.list_agents(w, cx));
+    harness.wait_for_window("the agents are listed again", |window| {
+        window.agents.len() == 4 && window.agents_unknown.is_none()
+    });
+
+    // Two are installed: both are offered, and the first is preferred.
+    harness.install_agent("claude");
+    harness.install_agent("codex");
+    // Of each agent that is installed: its name, whether it is offered,
+    // and whether it is preferred.
+    let chosen = |window: &Workspace| -> Vec<(String, bool, bool)> {
+        window
+            .agents
+            .iter()
+            .filter(|agent| agent.installed)
+            .map(|agent| (agent.name.clone(), agent.offered, agent.preferred))
+            .collect()
+    };
+    let is = |window: &Workspace, expected: [(&str, bool, bool); 2]| {
+        chosen(window)
+            == expected.map(|(name, offered, preferred)| (name.to_owned(), offered, preferred))
+    };
+    harness.wait_for_window("what is installed is offered", |window| {
+        is(window, [("claude", true, true), ("codex", true, false)])
+    });
+
+    // They are chosen where the terminal is, which what is typed does not
+    // reach meanwhile.
+    harness.click_on("choose-agents");
+    harness.wait_for_window("the agents are shown", |window| window.choosing_agents);
+    harness.picture("agents");
+    harness.press("x");
+    // One is no longer offered, and so no longer preferred.
+    harness.click_on("offer:claude");
+    harness.wait_for_window("the first is no longer offered", |window| {
+        is(window, [("claude", false, false), ("codex", true, false)])
+    });
+    // Preferring one offers it.
+    harness.click_on("prefer:claude");
+    harness.wait_for_window("the first is preferred, and offered", |window| {
+        is(window, [("claude", true, true), ("codex", true, false)])
+    });
+    harness.click_on("offer:codex");
+    harness.wait_for_window("the second is no longer offered", |window| {
+        is(window, [("claude", true, true), ("codex", false, false)])
+    });
+    harness.picture("agents_chosen");
+    harness.press("escape");
+    harness.wait_for_window("the terminal is shown again", |window| {
+        !window.choosing_agents
+    });
+    assert_eq!(harness.screen().row_text(0), "one");
+
+    // The `+` of the tabs offers the agent, then a terminal.
+    let offered = harness
+        .window
+        .update(&mut harness.cx, |window, _, _| {
+            menu::to_start(&Place::default(), &window.agents)
+        })
+        .expect("window is open");
+    assert_eq!(offered.len(), 2);
+    assert_eq!(offered[0].label(), "Claude Code");
+    assert_eq!(offered[1], terminal(Place::default()));
+    let clicked = harness.middle_of_part("new-tab");
+    harness.click_at(clicked);
+    harness.wait_for_window("what a tab can run is offered", |window| {
+        window
+            .menu
+            .as_ref()
+            .is_some_and(|menu| menu.actions == offered)
+    });
+    harness.picture("new_tab_menu");
+    harness.click_at(clicked + point(px(20.), px(18.)));
+    harness.wait_for_window("the agent has a tab", |window| {
+        window.sessions.len() == 2 && window.selected() == Some(&window.sessions[1].id)
+    });
+    harness.wait_until("the agent runs", |snapshot| {
+        snapshot.row_text(0).starts_with("agent claude in /")
+    });
+    let loose = harness
+        .window
+        .update(&mut harness.cx, |window, _, _| {
+            window.sessions[1].id.clone()
+        })
+        .expect("window is open");
+
+    // The `+` of a repository makes a worktree with the agent that is
+    // preferred in it.
+    add_a_repository(&mut harness, "app");
+    harness.click_on("new-worktree:app");
+    harness.wait_for_window("the worktree is listed, and shown", |window| {
+        window.worktrees.len() == 2
+            && window.sessions.len() == 3
+            && window.place == Place::of_worktree(&window.worktrees[1])
+    });
+    let made = harness
+        .window
+        .update(&mut harness.cx, |window, _, _| window.worktrees[1].clone())
+        .expect("window is open");
+    harness.wait_until("the agent runs in the worktree", |snapshot| {
+        snapshot.row_text(0) == format!("agent claude in {}", made.path)
+    });
+    let agent = harness
+        .window
+        .update(&mut harness.cx, |window, _, _| window.selected().cloned())
+        .expect("window is open")
+        .expect("a tab is shown");
+
+    // Ctrl+Shift+T opens a terminal beside it, in the same worktree.
+    harness.press("ctrl-shift-t");
+    harness.wait_for_window("the worktree has two tabs", |window| {
+        window.place == Place::new("app", &made.name)
+            && window.tabs().count() == 2
+            && window.selected().is_some_and(|shown| *shown != agent)
+    });
+    let beside = harness
+        .window
+        .update(&mut harness.cx, |window, _, _| window.selected().cloned())
+        .expect("window is open")
+        .expect("a tab is shown");
+    harness.act(|window, _, _| {
+        let tab = window
+            .sessions
+            .iter()
+            .find(|session| session.id == beside)
+            .expect("the terminal is listed");
+        assert_eq!(tab.cwd, made.path);
+        assert_eq!(tab.worktree, made.name);
+    });
+    harness.picture("tabs_of_a_worktree");
+
+    // Ctrl+Tab goes from one tab to the other, and stays in the worktree.
+    harness.press("ctrl-tab");
+    harness.wait_for_window("the agent again", |window| {
+        window.selected() == Some(&agent)
+    });
+    harness.press("ctrl-tab");
+    harness.wait_for_window("the terminal again", |window| {
+        window.selected() == Some(&beside)
+    });
+    harness.press("ctrl-shift-tab");
+    harness.wait_for_window("the agent once more", |window| {
+        window.selected() == Some(&agent)
+    });
+
+    // Each place shows the tab that was last looked at there.
+    harness.click_on(TERMINALS);
+    harness.wait_for_window("what is in no repository", |window| {
+        window.place == Place::default() && window.selected() == Some(&loose)
+    });
+    harness.click_on(&place("app", &made.name));
+    harness.wait_for_window("the worktree, and its agent", |window| {
+        window.place == Place::new("app", &made.name) && window.selected() == Some(&agent)
+    });
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn tabs_of_a_place_are_shown_side_by_side() {
+    let mut harness = Harness::start("printf one; cat");
+    harness.wait_until("the first session", |snapshot| {
+        snapshot.row_text(0) == "one"
+    });
+    harness.start_session("printf two; cat");
+    harness.wait_until("the second session", |snapshot| {
+        snapshot.row_text(0) == "two"
+    });
+    harness.start_session("printf three; cat");
+    harness.wait_until("the third session", |snapshot| {
+        snapshot.row_text(0) == "three"
+    });
+    harness.wait_for_window("the three are tabs, and the last is shown", |window| {
+        window.sessions.len() == 3 && window.selected() == Some(&window.sessions[2].id)
+    });
+    let ids: Vec<SessionId> = harness
+        .window
+        .update(&mut harness.cx, |window, _, _| {
+            window.sessions.iter().map(|tab| tab.id.clone()).collect()
+        })
+        .expect("window is open");
+    // The tabs that are side by side, from left to right.
+    let panes = |window: &Workspace| -> Vec<SessionId> {
+        window.panes().iter().map(|pane| pane.id.clone()).collect()
+    };
+    let pane = |id: &SessionId| format!("pane:{id}");
+
+    // One tab at a time. The menu of a tab that is not shown offers to
+    // show it beside the one that is.
+    harness.act(|window, _, _| assert!(window.panes().is_empty()));
+    let first_tab = harness.tab(0);
+    let clicked = harness.right_click_on(&first_tab);
+    let offered = [
+        Action::ShowBeside(ids[0].clone()),
+        Action::CloseSession(ids[0].clone()),
+    ];
+    harness.wait_for_window("the menu of the tab is open", |window| {
+        window
+            .menu
+            .as_ref()
+            .is_some_and(|menu| menu.actions == offered)
+    });
+    harness.picture("tab_menu");
+    harness.click_at(clicked + point(px(20.), px(18.)));
+    harness.wait_for_window("two tabs are side by side", |window| {
+        panes(window) == [ids[0].clone(), ids[2].clone()] && window.selected() == Some(&ids[0])
+    });
+
+    // Each has a column of its own, of the same width, in the order of
+    // the tabs.
+    let left = harness.middle_of_part(&pane(&ids[0]));
+    let right = harness.middle_of_part(&pane(&ids[2]));
+    assert!(left.x < right.x, "{left:?} is left of {right:?}");
+    harness.act(|window, _, _| {
+        let width = |id: &SessionId| {
+            let drawn = window.drawn.at(&pane(id)).expect("the column is drawn");
+            f32::from(drawn.size.width)
+        };
+        let (left, right) = (width(&ids[2]), width(&ids[0]));
+        assert!((left - right).abs() <= 1.0, "{left} and {right}");
+        assert!(left > 200.0, "{left}");
+    });
+    harness.picture("side_by_side");
+
+    // The one that was asked for has the keys.
+    harness.press("x");
+    harness.wait_until("the keys go to the first", |snapshot| {
+        snapshot.row_text(0) == "onex"
+    });
+    // A click in the other column gives it the keys.
+    harness.click_on(&pane(&ids[2]));
+    harness.wait_for_window("the third has the keys", |window| {
+        window.selected() == Some(&ids[2])
+    });
+    harness.press("y");
+    harness.wait_until("the keys go to the third", |snapshot| {
+        snapshot.row_text(0) == "threey"
+    });
+    // Ctrl+Tab goes between those that are on the screen, and what is
+    // there stays there.
+    harness.press("ctrl-tab");
+    harness.wait_for_window("the first has the keys", |window| {
+        window.selected() == Some(&ids[0])
+    });
+    harness.press("ctrl-tab");
+    harness.wait_for_window("the third again", |window| {
+        window.selected() == Some(&ids[2])
+    });
+    harness.act(|window, _, _| assert_eq!(panes(window), [ids[0].clone(), ids[2].clone()]));
+
+    // A click on the tab that is not on the screen shows it where the one
+    // that had the keys was.
+    let second_tab = harness.tab(1);
+    harness.click_on(&second_tab);
+    harness.wait_for_window("the second took the place of the third", |window| {
+        panes(window) == [ids[0].clone(), ids[1].clone()] && window.selected() == Some(&ids[1])
+    });
+    harness.wait_until("the second is shown", |snapshot| {
+        snapshot.row_text(0) == "two"
+    });
+
+    // And so does a tab that is opened.
+    harness.press("ctrl-shift-t");
+    harness.wait_for_window("a fourth tab is beside the first", |window| {
+        window.sessions.len() == 4
+            && window
+                .selected()
+                .is_some_and(|shown| panes(window) == [ids[0].clone(), shown.clone()])
+    });
+    // It is closed: one tab is beside nothing, and is shown alone.
+    harness.press("ctrl-shift-w enter");
+    harness.wait_for_window("the first is alone", |window| {
+        window.sessions.len() == 3
+            && window.panes().is_empty()
+            && window.selected() == Some(&ids[0])
+    });
+
+    // The button above the terminal shows all the tabs of the place.
+    harness.click_on("side-by-side");
+    harness.wait_for_window("the three are side by side", |window| {
+        panes(window) == ids && window.selected() == Some(&ids[0])
+    });
+    harness.picture("all_side_by_side");
+    // One of them is shown alone from its menu.
+    assert_eq!(
+        menu::of_tab(&ids[2], true, true),
+        [
+            Action::ShowAlone(ids[2].clone()),
+            Action::CloseSession(ids[2].clone()),
+        ]
+    );
+    let alone = Action::ShowAlone(ids[2].clone());
+    harness.act(|window, w, cx| window.choose(alone, w, cx));
+    harness.wait_for_window("the third is alone", |window| {
+        window.panes().is_empty() && window.selected() == Some(&ids[2])
+    });
+
+    // Closing one of several leaves the others where they are, and the
+    // keys to the one that was beside it.
+    harness.click_on("side-by-side");
+    harness.wait_for_window("the three are side by side again", |window| {
+        panes(window) == ids && window.selected() == Some(&ids[2])
+    });
+    harness.press("ctrl-shift-w enter");
+    harness.wait_for_window("two are left side by side", |window| {
+        window.sessions.len() == 2
+            && panes(window) == [ids[0].clone(), ids[1].clone()]
+            && window.selected() == Some(&ids[1])
+    });
+    // The same button shows one at a time again: the one that has the
+    // keys.
+    harness.click_on("side-by-side");
+    harness.wait_for_window("one at a time", |window| {
+        window.panes().is_empty() && window.selected() == Some(&ids[1])
+    });
+    harness.wait_until("the second is what is shown", |snapshot| {
+        snapshot.row_text(0) == "two"
+    });
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_stopped_tab_is_started_from_its_column() {
+    let mut harness = Harness::start(r"printf 'one\r\n'; cat");
+    harness.wait_until("the first session", |snapshot| {
+        snapshot.row_text(0) == "one"
+    });
+    harness.start_session(r"printf 'two\r\n'; cat");
+    harness.wait_until("the second session", |snapshot| {
+        snapshot.row_text(0) == "two"
+    });
+    harness.wait_for_window("both are tabs", |window| window.sessions.len() == 2);
+    harness.run_programs_again_without_asking();
+
+    // Everything is stopped, and Gypaete opened again: both tabs are
+    // there, stopped, one at a time as in any new window.
+    harness.stop_everything();
+    harness.start_daemon();
+    harness.reopen_window();
+    harness.wait_for_window("both are listed, stopped", |window| {
+        window.sessions.len() == 2 && window.sessions.iter().all(|tab| tab.stopped)
+    });
+    let ids: Vec<SessionId> = harness
+        .window
+        .update(&mut harness.cx, |window, _, _| {
+            assert!(window.panes().is_empty());
+            window.sessions.iter().map(|tab| tab.id.clone()).collect()
+        })
+        .expect("window is open");
+
+    // Side by side, each says that it is stopped, and nothing is started.
+    harness.click_on("side-by-side");
+    harness.wait_for_window("both are side by side", |window| window.panes().len() == 2);
+    harness.picture("stopped_side_by_side");
+    harness.act(|window, _, _| {
+        assert!(window.sessions.iter().all(|tab| tab.stopped));
+        assert_eq!(window.selected(), Some(&ids[1]));
+    });
+
+    // A click in the column of one starts it, and gives it the keys. The
+    // other stays as it is.
+    harness.click_on(&format!("pane:{}", ids[0]));
+    harness.wait_for_window("the first runs, and has the keys", |window| {
+        window.selected() == Some(&ids[0]) && !window.sessions[0].stopped
+    });
+    harness.wait_until("what it showed, then its program", |snapshot| {
+        snapshot.row_text(0) == "one" && snapshot.row_text(1) == "one"
+    });
+    harness.act(|window, _, _| assert!(window.sessions[1].stopped));
+    harness.press("x enter");
+    harness.wait_until("the program answers", |snapshot| {
+        snapshot.row_text(3) == "x"
+    });
+    harness.picture("one_started_side_by_side");
 }

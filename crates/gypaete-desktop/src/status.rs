@@ -1,5 +1,5 @@
-//! What the window says of the status of a session: in the list, and to a
-//! user who is looking elsewhere.
+//! What the window says of the status of a session: on its tab, on the
+//! line of its place in the list, and to a user who is looking elsewhere.
 
 use gypaete_client::{SessionId, SessionInfo, Status};
 
@@ -16,7 +16,8 @@ pub(crate) enum Tone {
     Finished,
 }
 
-/// What a row of the list says of a session besides its name.
+/// What is said of a session besides its name, or of a place besides its
+/// own.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Badge {
     pub(crate) tone: Tone,
@@ -24,8 +25,50 @@ pub(crate) struct Badge {
     pub(crate) text: String,
 }
 
-/// What a row of the list says of a session that is stopped.
+/// What is said of a session that is stopped.
 pub(crate) const STOPPED: &str = "stopped";
+
+/// What the line of a place says of its tabs together: the state that asks
+/// the most of the user, and among those that ask as much the one that
+/// came last. An agent that waits is told before one that is done, and
+/// that one before one that works. A program that ended is not told
+/// there: its tab says so. A place whose tabs are all stopped is stopped.
+pub(crate) fn of_place<'a>(tabs: impl IntoIterator<Item = &'a SessionInfo>) -> Option<Badge> {
+    let mut stopped = None;
+    let mut told: Option<((u8, u64), Badge)> = None;
+    for tab in tabs {
+        let Some(badge) = badge(tab) else {
+            stopped = Some(false);
+            continue;
+        };
+        if tab.stopped {
+            stopped.get_or_insert(true);
+            continue;
+        }
+        stopped = Some(false);
+        if tab.exit.is_some() {
+            continue;
+        }
+        let asks = match badge.tone {
+            Tone::Quiet => 0,
+            Tone::Busy => 1,
+            Tone::Finished => 2,
+            Tone::Attention => 3,
+        };
+        let rank = (asks, tab.status_unix_ms);
+        if told.as_ref().is_none_or(|(best, _)| *best < rank) {
+            told = Some((rank, badge));
+        }
+    }
+    match (told, stopped) {
+        (Some((_, badge)), _) => Some(badge),
+        (None, Some(true)) => Some(Badge {
+            tone: Tone::Quiet,
+            text: STOPPED.to_owned(),
+        }),
+        (None, _) => None,
+    }
+}
 
 /// The badge of a session; `None` for a plain program that runs.
 pub(crate) fn badge(session: &SessionInfo) -> Option<Badge> {
@@ -60,11 +103,11 @@ pub(crate) fn badge(session: &SessionInfo) -> Option<Badge> {
     Some(Badge { tone, text })
 }
 
-/// What a row of the list says of a session whose host is another build of
-/// Gypaete than the daemon.
+/// What a tab says of a session whose host is another build of Gypaete
+/// than the daemon.
 pub(crate) const ANOTHER_HOST: &str = "host of another build";
 
-/// Whether a row of the list says that the session is kept by a host of
+/// Whether a tab says that the session is kept by a host of
 /// another build than the daemon: what was changed in the host since the
 /// session was started is not in it, and only a new session has it. Not
 /// said of a session whose program has ended, which has nothing left to
@@ -81,25 +124,25 @@ pub(crate) fn before_closing(session: &SessionInfo) -> &'static str {
         return "It is stopped. Closing it forgets it, with what its terminal showed.";
     }
     if session.exit.is_some() {
-        return "Its program has ended. Closing the session ends it.";
+        return "Its program has ended. Closing the tab ends it.";
     }
     match session.status {
-        Status::Working => "It is still working. Closing the session ends it.",
-        Status::Waiting => "It is waiting for you. Closing the session ends it.",
+        Status::Working => "It is still working. Closing the tab ends it.",
+        Status::Waiting => "It is waiting for you. Closing the tab ends it.",
         Status::None | Status::Idle | Status::Done => {
-            "Its program still runs. Closing the session ends it."
+            "Its program still runs. Closing the tab ends it."
         }
     }
 }
 
 /// What is shown in the place of the terminal of a stopped session, until
 /// the session is started again.
-pub(crate) fn when_stopped(session: &SessionInfo) -> String {
-    format!(
-        "{} is stopped. Enter, or a click on it, starts it again.",
-        name(session)
-    )
-}
+pub(crate) const WHEN_STOPPED: &str =
+    "This tab is stopped. Enter, or a click here, starts it again.";
+
+/// The same, for a stopped session beside the one that has the keys:
+/// Enter is for that one.
+pub(crate) const WHEN_STOPPED_BESIDE: &str = "This tab is stopped. A click here starts it again.";
 
 /// Something worth telling a user who is not looking at the session.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -131,8 +174,14 @@ pub(crate) fn session_of_tag(tag: &str) -> Option<SessionId> {
 
 /// What to tell the user when a session goes from `before` to `after`:
 /// that an agent started waiting for them, or finished its turn. Nothing for
-/// a session seen for the first time: only what changes is news.
-pub(crate) fn notice(before: Option<&SessionInfo>, after: &SessionInfo) -> Option<Notice> {
+/// a session seen for the first time: only what changes is news. `place`
+/// is where the session is, as the list calls it, or nothing for a session
+/// that is in no repository.
+pub(crate) fn notice(
+    before: Option<&SessionInfo>,
+    after: &SessionInfo,
+    place: &str,
+) -> Option<Notice> {
     let before = before?;
     if after.exit.is_some() || before.status == after.status {
         return None;
@@ -146,20 +195,45 @@ pub(crate) fn notice(before: Option<&SessionInfo>, after: &SessionInfo) -> Optio
     };
     Some(Notice {
         session: after.id.clone(),
-        title: format!("{} {what}", name(after)),
+        title: format!("{} {what}", name(after, place)),
         body: after.status_detail.clone(),
     })
 }
 
-/// What to call a session in a sentence. The title a program sets changes
-/// with what it does: the name the user chose comes first, then the agent.
-fn name(session: &SessionInfo) -> String {
-    if !session.name.is_empty() {
-        session.name.clone()
-    } else if !session.agent.is_empty() {
-        format!("{} (session {})", session.agent, session.id)
+/// What a tab calls its session: the name the user chose, else the title
+/// its program set, else the program.
+pub(crate) fn label(session: &SessionInfo) -> &str {
+    [&session.name, &session.title]
+        .into_iter()
+        .find(|label| !label.is_empty())
+        .map_or_else(|| program(session), String::as_str)
+}
+
+/// The program of a session, by the name of its file: an agent is started
+/// from where it was found, which says nothing to who reads a tab.
+fn program(session: &SessionInfo) -> &str {
+    std::path::Path::new(&session.program)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(&session.program)
+}
+
+/// What to call a session in a sentence: who it is, then where. The title
+/// a program sets changes with what it does: the name the user chose comes
+/// first, then the agent, then the program.
+fn name(session: &SessionInfo, place: &str) -> String {
+    let who = [
+        session.name.as_str(),
+        session.agent.as_str(),
+        program(session),
+    ]
+    .into_iter()
+    .find(|who| !who.is_empty())
+    .unwrap_or("A program");
+    if place.is_empty() {
+        who.to_owned()
     } else {
-        format!("Session {}", session.id)
+        format!("{who} in {place}")
     }
 }
 
@@ -248,22 +322,19 @@ mod tests {
     #[test]
     fn the_user_is_told_when_an_agent_waits_or_finishes() {
         let told = |before: Status, after: Status, detail: &str| {
-            notice(Some(&session(before, "")), &session(after, detail))
+            notice(Some(&session(before, "")), &session(after, detail), "")
                 .map(|notice| (notice.title, notice.body))
         };
         assert_eq!(
             told(Status::Working, Status::Waiting, "Bash: Run the tests"),
             Some((
-                "claude (session 3) is waiting for you".to_owned(),
+                "claude is waiting for you".to_owned(),
                 "Bash: Run the tests".to_owned()
             ))
         );
         assert_eq!(
             told(Status::Working, Status::Done, "All tests pass."),
-            Some((
-                "claude (session 3) is done".to_owned(),
-                "All tests pass.".to_owned()
-            ))
+            Some(("claude is done".to_owned(), "All tests pass.".to_owned()))
         );
         assert!(told(Status::Waiting, Status::Done, "").is_some());
         // Even one that was done and wakes up to ask something.
@@ -288,13 +359,82 @@ mod tests {
 
     #[test]
     fn a_session_seen_for_the_first_time_is_not_news() {
-        assert_eq!(notice(None, &session(Status::Waiting, "x")), None);
+        assert_eq!(notice(None, &session(Status::Waiting, "x"), ""), None);
         // Nor one whose program ended.
         let exited = SessionInfo {
             exit: Some(Exit { code: Some(0) }),
             ..session(Status::Done, "")
         };
-        assert_eq!(notice(Some(&session(Status::Working, "")), &exited), None);
+        assert_eq!(
+            notice(Some(&session(Status::Working, "")), &exited, ""),
+            None
+        );
+    }
+
+    #[test]
+    fn the_line_of_a_place_says_what_asks_the_most_of_the_user() {
+        let at = |status, detail: &str, when| SessionInfo {
+            status_unix_ms: when,
+            ..session(status, detail)
+        };
+        let said = |tabs: &[SessionInfo]| of_place(tabs).map(|badge| (badge.tone, badge.text));
+        // No tab, or only programs that say nothing of themselves.
+        assert_eq!(said(&[]), None);
+        assert_eq!(said(&[session(Status::None, "")]), None);
+
+        let working = at(Status::Working, "", 50);
+        let done = at(Status::Done, "ok", 40);
+        let waiting = at(Status::Waiting, "Bash: rm", 10);
+        let idle = at(Status::Idle, "", 60);
+        assert_eq!(
+            said(&[idle.clone(), session(Status::None, "")]),
+            Some((Tone::Quiet, "idle".to_owned()))
+        );
+        assert_eq!(
+            said(&[idle.clone(), working.clone()]),
+            Some((Tone::Busy, "working".to_owned()))
+        );
+        assert_eq!(
+            said(&[working.clone(), done.clone(), idle.clone()]),
+            Some((Tone::Finished, "done · ok".to_owned()))
+        );
+        // Whatever came since, the one that waits is waited for.
+        assert_eq!(
+            said(&[working.clone(), waiting.clone(), done.clone()]),
+            Some((Tone::Attention, "waiting · Bash: rm".to_owned()))
+        );
+        // Of two that ask as much, the one that came last.
+        let later = at(Status::Waiting, "Edit: main.rs", 20);
+        assert_eq!(
+            said(&[later, waiting.clone()]),
+            Some((Tone::Attention, "waiting · Edit: main.rs".to_owned()))
+        );
+
+        // A program that ended says so on its tab, not for its place.
+        let exited = SessionInfo {
+            exit: Some(Exit { code: Some(1) }),
+            ..session(Status::Waiting, "x")
+        };
+        assert_eq!(said(std::slice::from_ref(&exited)), None);
+        assert_eq!(
+            said(&[exited.clone(), working.clone()]),
+            Some((Tone::Busy, "working".to_owned()))
+        );
+        // A place is stopped when all of its tabs are.
+        let stopped = SessionInfo {
+            stopped: true,
+            ..session(Status::None, "")
+        };
+        assert_eq!(
+            said(&[stopped.clone(), stopped.clone()]),
+            Some((Tone::Quiet, STOPPED.to_owned()))
+        );
+        assert_eq!(said(&[stopped.clone(), session(Status::None, "")]), None);
+        assert_eq!(said(&[stopped.clone(), exited]), None);
+        assert_eq!(
+            said(&[stopped, working]),
+            Some((Tone::Busy, "working".to_owned()))
+        );
     }
 
     #[test]
@@ -313,20 +453,13 @@ mod tests {
             })
         );
         // That an agent stops with everything else is not news of it.
-        assert_eq!(notice(Some(&session(Status::Working, "")), &stopped), None);
-        assert_eq!(notice(Some(&session(Status::Waiting, "x")), &stopped), None);
-
         assert_eq!(
-            when_stopped(&stopped),
-            "claude (session 3) is stopped. Enter, or a click on it, starts it again."
+            notice(Some(&session(Status::Working, "")), &stopped, ""),
+            None
         );
-        let named = SessionInfo {
-            name: "api".to_owned(),
-            ..stopped.clone()
-        };
         assert_eq!(
-            when_stopped(&named),
-            "api is stopped. Enter, or a click on it, starts it again."
+            notice(Some(&session(Status::Waiting, "x")), &stopped, ""),
+            None
         );
 
         // Closing it ends nothing, and forgets it.
@@ -336,11 +469,11 @@ mod tests {
         );
         assert_eq!(
             before_closing(&session(Status::Working, "")),
-            "It is still working. Closing the session ends it."
+            "It is still working. Closing the tab ends it."
         );
         assert_eq!(
             before_closing(&session(Status::None, "")),
-            "Its program still runs. Closing the session ends it."
+            "Its program still runs. Closing the tab ends it."
         );
     }
 
@@ -350,17 +483,64 @@ mod tests {
             name: "api".to_owned(),
             ..session(Status::Waiting, "")
         };
-        let notice = notice(Some(&session(Status::Working, "")), &named).expect("news");
+        let notice = notice(Some(&session(Status::Working, "")), &named, "").expect("news");
         assert_eq!(notice.title, "api is waiting for you");
         assert_eq!(notice.tag(), "session-3");
         assert_eq!(session_of_tag(&notice.tag()), Some(SessionId::new("3")));
         assert_eq!(session_of_tag("something else"), None);
 
+        // Where it is tells it from the others that have the same name.
+        let working = session(Status::Working, "");
+        let waiting = session(Status::Waiting, "");
+        let placed = super::notice(Some(&working), &waiting, "app › fix/scroll").expect("news");
+        assert_eq!(
+            placed.title,
+            "claude in app › fix/scroll is waiting for you"
+        );
         let plain = SessionInfo {
             agent: String::new(),
             ..session(Status::Waiting, "")
         };
-        let notice = super::notice(Some(&session(Status::Working, "")), &plain).expect("news");
-        assert_eq!(notice.title, "Session 3 is waiting for you");
+        let notice = super::notice(Some(&working), &plain, "").expect("news");
+        assert_eq!(notice.title, "claude is waiting for you");
+        let nameless = SessionInfo {
+            program: String::new(),
+            ..plain
+        };
+        let notice = super::notice(Some(&working), &nameless, "app › main").expect("news");
+        assert_eq!(notice.title, "A program in app › main is waiting for you");
+    }
+
+    #[test]
+    fn a_tab_is_called_by_what_its_session_is_called() {
+        // The title the program set, which says what it is doing.
+        let titled = session(Status::None, "");
+        assert_eq!(label(&titled), "✳ Review the parser");
+        // The name the user chose, before anything else.
+        let named = SessionInfo {
+            name: "api".to_owned(),
+            ..titled.clone()
+        };
+        assert_eq!(label(&named), "api");
+        // The program, by the name of its file, until it sets a title.
+        let started = SessionInfo {
+            title: String::new(),
+            program: "/etc/profiles/per-user/someone/bin/claude".to_owned(),
+            agent: String::new(),
+            ..titled
+        };
+        assert_eq!(label(&started), "claude");
+        let working = session(Status::Working, "");
+        let waiting = SessionInfo {
+            status: Status::Waiting,
+            ..started.clone()
+        };
+        let notice = notice(Some(&working), &waiting, "").expect("news");
+        assert_eq!(notice.title, "claude is waiting for you");
+        let nameless = SessionInfo {
+            program: String::new(),
+            ..started
+        };
+        assert_eq!(label(&nameless), "");
     }
 }

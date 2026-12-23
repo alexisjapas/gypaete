@@ -11,8 +11,10 @@
 //! which turn bytes into events and messages into bytes. Nothing waits on a
 //! timer.
 
+mod agents;
 mod connection;
 mod launcher;
+mod names;
 mod records;
 mod registry;
 mod repositories;
@@ -35,6 +37,7 @@ use gypaete_proto::{
     ServerMessage, ServerReply,
 };
 
+use crate::agents::Agents;
 use crate::connection::{Identity, accept_clients, connect_host};
 use crate::records::Records;
 use crate::registry::{Event, Parts, Registry};
@@ -277,6 +280,7 @@ impl Daemon {
             program: config.program,
             build: identity.build.clone(),
             records: Records::open(&config.data_dir, directory.path()),
+            agents: Agents::new(config.data_dir.clone()),
             repositories: Repositories::new(config.git, config.data_dir),
             events: events.clone(),
             stop_asked: ask_to_stop.clone(),

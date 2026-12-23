@@ -51,9 +51,10 @@ including the closest existing project, OxiMux.
 |---|---|---|
 | Cargo workspace, Nix flake, CI, GPUI terminal prototype | 0 | Done |
 | Daemon, session host processes, attach and detach, CLI | 1 | Implemented, not proven in daily work yet |
-| Agent status for Claude Code, shown in the list of sessions, with desktop notifications | 2 | Implemented, tried in one short session |
+| Agent status for Claude Code, shown in the window and in the list of sessions, with desktop notifications | 2 | Implemented, tried in one short session |
 | Repositories, a worktree and a branch per task, setup scripts; tasks started from the window | 2 | Implemented, tried on a throwaway repository |
 | Adding a repository, opening and removing a worktree from the window | 2 | Implemented, tried in tests only |
+| The window arranged by working tree, with tabs in each (agents and terminals), several of them side by side; a worktree made in one click and named for you; agents found on the machine and chosen in the window | 2 | Implemented, tried in tests only, with stand-ins for the agents |
 | Replacing the daemon without ending a session; a client says when the daemon is another build, when its own build was replaced, and which sessions run in a host of another build | 2 | Implemented, tried from the command line |
 | Sessions that come back after everything was stopped, or after a restart of the machine: listed as stopped, and started again by a click, with what their terminals showed | 2 | Implemented, tried without a real restart of the machine and with a stand-in for the agent |
 | Codex as a second agent | 2 | Planned |
@@ -124,11 +125,27 @@ What it does and does not do:
   window without it. It needs a desktop with a notification area that
   speaks StatusNotifierItem; it is tested on a session bus of its own, and
   was seen in one panel only, that of COSMIC, before its last changes.
-- The window lists the sessions beside the terminal of the selected one.
-  Ctrl+Shift+T starts a session, Ctrl+Shift+W closes the one shown, Ctrl+Tab
-  and Ctrl+Shift+Tab go from one to the next. A session whose program ended
-  stays, with its last screen, until it is closed. Closing one whose program
-  still runs is asked first.
+- The window lists working trees: "Terminals" for what is in no repository,
+  then each repository with its main working tree and, drawn under it as a
+  tree, its worktrees. The sessions of the one that is chosen are tabs
+  above the terminal, as many agents and shells as you open there.
+  Ctrl+Shift+T opens a terminal tab, Ctrl+Shift+W closes the one shown,
+  Ctrl+Tab and Ctrl+Shift+Tab go from one tab to the next, and
+  Ctrl+Shift+PageDown and Ctrl+Shift+PageUp from one working tree to the
+  next. A session whose program ended stays, with its last screen, until it
+  is closed. Closing one whose program still runs is asked first.
+- The `+` of a repository makes a worktree on a new branch and starts your
+  preferred agent in it. Nothing is asked: the branch gets a word for a
+  name, such as `tarn`, and "Rename branch…" in the menu of its line gives
+  it a better one. "Agents…" shows which of Claude Code, Codex, OpenCode
+  and Mistral Vibe are installed, and lets you choose those the `+` above
+  the tabs offers and the one you prefer. Only Claude Code shows its
+  status; the three others are started as plain programs, and were not
+  tried.
+- Several tabs of a working tree are shown side by side: "Show beside" in
+  the menu of a tab, or "Side by side" at the right of the tabs for all of
+  them. A click in a column gives it the keys. What is side by side is
+  forgotten when the window closes.
 - Sessions come back after everything was stopped, and after a restart of
   the machine: they are listed as stopped, and nothing runs in them. A
   click on one starts it again, as does `gypaete attach`, in a terminal
@@ -166,10 +183,8 @@ What it does and does not do:
   for a branch and a command and starts the same task; quotes keep an
   argument with blanks together, as in
   `fix/wheel claude "the wheel scrolls the wrong way"`. Every worktree has
-  its line in the list of the window, with its sessions under it. The `+`
-  of a line starts a session there and, on the line of a repository, a task
-  in a worktree. A right click opens a menu that also closes a session,
-  removes a worktree or forgets a repository.
+  its line in the list of the window. A right click opens a menu that
+  closes a tab, removes a worktree or forgets a repository.
   [docs/architecture.md](docs/architecture.md#worktrees) has the details.
 - Covered by automated tests: the daemon killed under running sessions, with
   real processes; and, driving a real window off screen: colors and

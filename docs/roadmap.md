@@ -121,11 +121,25 @@ Makes Gypaete usable as the daily driver. See
   **Exists**, as `gypaete new --worktree` and `gypaete worktree`, and in the
   window, which lists every worktree with or without a session.
 - Launching an agent in a worktree. **Exists**, from the command line and
-  from the window (Ctrl+Shift+N).
+  from the window (Ctrl+Shift+N, and the `+` of a repository).
 - Claude Code hooks reporting status: working, waiting, done. **Exists.**
 - Dashboard of all sessions and their status; desktop notifications when an
-  agent starts waiting or finishes. **Exists** as the list of sessions of
-  the window and of `gypaete list`, both arranged by worktree.
+  agent starts waiting or finishes. **Exists** as `gypaete list`, arranged
+  by worktree, and as the list of the window, where each working tree says
+  the most pressing of what its tabs say.
+- The window arranged by working tree, as Orca is: under each repository
+  its main working tree and its worktrees, drawn as a tree; in each, tabs
+  that are agents or terminals, and several of them side by side; a
+  worktree made with one click, named by the daemon, whose branch is
+  renamed afterwards; the agents that are installed found, and those that
+  are offered chosen in the window. Not in the first plan of this
+  milestone: the owner asked for it on 2026-12-23. **Exists** since that
+  day ([ADR-0024](adr/0024-the-window-shows-worktrees-with-tabs.md) and
+  [ADR-0025](adr/0025-the-daemon-knows-which-agents-are-offered.md), both
+  proposed and not accepted yet). It was tried in the tests of the window,
+  with programs that stand for the agents, and not yet by hand: only Claude
+  Code reports its status, and Codex, OpenCode and Mistral Vibe are started
+  as plain programs.
 - An icon in the notification area of the desktop, to see that Gypaete runs
   and whether an agent waits, and to restart or stop it. Not in the first
   plan of this milestone: the owner asked for it on 2026-12-23. **Exists**,

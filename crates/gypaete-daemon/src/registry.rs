@@ -22,6 +22,7 @@ use gypaete_proto::{
 use gypaete_term::EmulatorConfig;
 use gypaete_term::pty::Command;
 
+use crate::agents::Agents;
 use crate::connection::{ClientLink, HostLink, HostReader, connect_host};
 use crate::launcher::{HostLauncher, Launch, Report};
 use crate::records::{Record, Records};
@@ -61,6 +62,9 @@ pub(crate) enum Event {
     /// A thread added or forgot a repository, or made or removed a
     /// worktree: whoever lists them is to be told.
     WorktreesChanged,
+    /// A thread kept another choice of agents: whoever lists them is to be
+    /// told.
+    AgentsChanged,
     /// A thread asks what runs, before it removes a worktree.
     Running {
         reply: mpsc::SyncSender<Running>,
@@ -106,6 +110,9 @@ enum Work {
     /// It changes the repositories or their worktrees, when it succeeds:
     /// the clients that subscribed are told.
     Changes,
+    /// It changes which agents are offered, when it succeeds: the clients
+    /// that subscribed are told.
+    ChangesAgents,
 }
 
 /// A request waiting for its reply: who asked, and under which identifier.
@@ -163,6 +170,9 @@ pub(crate) struct Registry {
     /// is said to be another build.
     build: String,
     repositories: Arc<Repositories>,
+    /// The agents that can be started by their name, and which of them the
+    /// user wants offered.
+    agents: Arc<Agents>,
     /// What is kept of every session, for it to be started again once its
     /// host is gone. A session that is kept and has no host is stopped.
     records: Records,
@@ -209,6 +219,7 @@ pub(crate) struct Parts {
     pub(crate) build: String,
     pub(crate) records: Records,
     pub(crate) repositories: Repositories,
+    pub(crate) agents: Agents,
     pub(crate) events: SyncSender<Event>,
     pub(crate) stop_asked: SyncSender<()>,
 }
@@ -222,6 +233,7 @@ impl Registry {
             build,
             records,
             repositories,
+            agents,
             events,
             stop_asked,
         } = parts;
@@ -231,6 +243,7 @@ impl Registry {
             program,
             build,
             repositories: Arc::new(repositories),
+            agents: Arc::new(agents),
             records,
             events,
             stop_asked,
@@ -357,6 +370,9 @@ impl Registry {
                 Event::Answer { request, reply } => self.reply(request, reply),
                 Event::WorktreesChanged => {
                     self.announce(&ServerEvent::WorktreesChanged, Vec::new());
+                }
+                Event::AgentsChanged => {
+                    self.announce(&ServerEvent::AgentsChanged, Vec::new());
                 }
                 Event::Running { reply } => {
                     // Whoever asked may have given up: nothing to do then.
@@ -570,6 +586,28 @@ impl Registry {
                     };
                     all.remove_worktree(&repository, &name, force, running)
                         .map(|()| ServerReply::Ok)
+                });
+            }
+            ClientRequest::RenameBranch {
+                repository,
+                worktree,
+                branch,
+            } => {
+                self.work(request, Work::Changes, move |all| {
+                    all.rename_branch(&repository, &worktree, &branch)
+                        .map(|()| ServerReply::Ok)
+                });
+            }
+            ClientRequest::ListAgents { path } => {
+                let agents = Arc::clone(&self.agents);
+                self.away(request, Work::Reads, move || {
+                    agents.list(&path).map(ServerReply::Agents)
+                });
+            }
+            ClientRequest::SetAgents { offered, preferred } => {
+                let agents = Arc::clone(&self.agents);
+                self.away(request, Work::ChangesAgents, move || {
+                    agents.set(&offered, &preferred).map(|()| ServerReply::Ok)
                 });
             }
             ClientRequest::StopDaemon => {
@@ -937,16 +975,33 @@ impl Registry {
         job: impl FnOnce(&Repositories) -> Result<ServerReply, ErrorReply> + Send + 'static,
     ) {
         let repositories = Arc::clone(&self.repositories);
+        self.away(request, work, move || job(&repositories));
+    }
+
+    /// Does what takes time for a request on a thread of its own, which
+    /// answers with an event: what runs git, or touches the disk.
+    fn away(
+        &mut self,
+        request: Request,
+        work: Work,
+        job: impl FnOnce() -> Result<ServerReply, ErrorReply> + Send + 'static,
+    ) {
         let events = self.events.clone();
         let spawned = thread::Builder::new()
             .name("gypaete-git".to_owned())
             .spawn(move || {
-                let reply = job(&repositories).unwrap_or_else(ServerReply::Error);
-                let changed = work == Work::Changes && !matches!(reply, ServerReply::Error(_));
+                let reply = job().unwrap_or_else(ServerReply::Error);
+                let done = !matches!(reply, ServerReply::Error(_));
                 // Whoever asked has its answer before the news it made.
                 let _ = events.send(Event::Answer { request, reply });
-                if changed {
-                    let _ = events.send(Event::WorktreesChanged);
+                match work {
+                    Work::Changes if done => {
+                        let _ = events.send(Event::WorktreesChanged);
+                    }
+                    Work::ChangesAgents if done => {
+                        let _ = events.send(Event::AgentsChanged);
+                    }
+                    _ => {}
                 }
             });
         if let Err(error) = spawned {

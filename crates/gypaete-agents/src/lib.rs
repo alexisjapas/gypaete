@@ -12,7 +12,9 @@
 
 mod claude;
 
+use std::ffi::OsStr;
 use std::io;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
 use gypaete_proto::AgentEvent;
@@ -26,6 +28,72 @@ pub const NO_AGENT: &str = "none";
 pub enum Agent {
     /// Claude Code.
     Claude,
+}
+
+/// A coding agent that can be started by its name: its program is run as
+/// it is, in a terminal. Being known says nothing of what Gypaete hears
+/// from it: only those [`Agent`] lists report what they do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Known {
+    /// What it is called in a request.
+    pub name: &'static str,
+    /// What it is called for a person to read.
+    pub label: &'static str,
+    /// The program that starts it, as it is looked for on the `PATH`.
+    pub program: &'static str,
+}
+
+/// The agents that can be started by their name, in the order they are
+/// listed in.
+pub const KNOWN: &[Known] = &[
+    Known {
+        name: "claude",
+        label: "Claude Code",
+        program: "claude",
+    },
+    Known {
+        name: "codex",
+        label: "Codex",
+        program: "codex",
+    },
+    Known {
+        name: "opencode",
+        label: "OpenCode",
+        program: "opencode",
+    },
+    Known {
+        name: "vibe",
+        label: "Mistral Vibe",
+        program: "vibe",
+    },
+];
+
+impl Known {
+    pub fn from_name(name: &str) -> Option<&'static Known> {
+        KNOWN.iter().find(|known| known.name == name)
+    }
+
+    /// Whether Gypaete is told what the agent does: its status is shown,
+    /// and it takes its conversation up again in a session that was
+    /// stopped.
+    pub fn reports_status(&self) -> bool {
+        Agent::from_name(self.name).is_some()
+    }
+
+    /// Where its program is, if it is in one of the directories `path`
+    /// lists, as `PATH` lists them: the first one, as a shell would find
+    /// it, and as that directory names it. Only absolute directories are
+    /// looked in: what is relative depends on where a program is started.
+    pub fn find(&self, path: &OsStr) -> Option<PathBuf> {
+        std::env::split_paths(path)
+            .filter(|directory| directory.is_absolute())
+            .map(|directory| directory.join(self.program))
+            .find(|program| {
+                program
+                    .metadata()
+                    .is_ok_and(|file| file.is_file() && file.permissions().mode() & 0o111 != 0)
+            })
+    }
 }
 
 /// What an agent is started with.
@@ -153,6 +221,60 @@ mod tests {
             assert_eq!(Agent::from_name(agent.name()), Some(*agent));
             assert_ne!(agent.name(), NO_AGENT);
         }
+    }
+
+    #[test]
+    fn every_agent_that_reports_can_be_started_by_its_name() {
+        for agent in Agent::ALL {
+            let known = Known::from_name(agent.name()).expect("it is among those known");
+            assert!(known.reports_status());
+            // Started by its name, it is told from its program.
+            assert_eq!(Agent::of_program(known.program), Some(*agent));
+        }
+        let names: std::collections::HashSet<_> = KNOWN.iter().map(|known| known.name).collect();
+        assert_eq!(names.len(), KNOWN.len());
+        assert!(!names.contains(NO_AGENT));
+        assert!(Known::from_name("clod").is_none());
+        assert!(!Known::from_name("codex").expect("known").reports_status());
+    }
+
+    #[test]
+    fn an_agent_is_installed_when_its_program_is_on_the_path() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let root = std::env::temp_dir().join(format!("gypaete-agents-path-{}", std::process::id()));
+        let (empty, bin) = (root.join("empty"), root.join("bin"));
+        std::fs::create_dir_all(&empty).expect("create a directory");
+        std::fs::create_dir_all(&bin).expect("create a directory");
+        let program = |name: &str, mode: u32| {
+            let path = bin.join(name);
+            std::fs::write(&path, "#!/bin/sh\n").expect("write a program");
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode))
+                .expect("set its permissions");
+        };
+        program("claude", 0o755);
+        // A file that cannot be run is not a program.
+        program("codex", 0o644);
+        std::fs::create_dir_all(bin.join("opencode")).expect("create a directory");
+
+        let path = std::env::join_paths([&empty, &bin]).expect("a path");
+        let found = |name: &str| Known::from_name(name).expect("known").find(&path);
+        assert_eq!(found("claude"), Some(bin.join("claude")));
+        assert_eq!(found("codex"), None);
+        assert_eq!(found("opencode"), None);
+        assert_eq!(found("vibe"), None);
+        // Nowhere to look, or only where it depends on who looks.
+        let claude = Known::from_name("claude").expect("known");
+        assert_eq!(claude.find(OsStr::new("")), None);
+        assert_eq!(claude.find(OsStr::new("bin:.")), None);
+        assert_eq!(claude.find(empty.as_os_str()), None);
+        // What is found is told from its program as the agent it is.
+        assert_eq!(
+            Agent::of_program(&bin.join("claude").to_string_lossy()),
+            Some(Agent::Claude)
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

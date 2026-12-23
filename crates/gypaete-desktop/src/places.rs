@@ -1,52 +1,101 @@
-//! Where the sessions are: the list of the window, arranged by worktree.
+//! Where the sessions are: the list of the window, and the tabs of a place
+//! (ADR 0024).
 //!
-//! A task is a worktree, and its sessions are its agent and the terminals
-//! opened beside it: they are listed together, under the name of their
-//! worktree. A worktree the daemon knows is listed even when it has no
-//! session, so that it can be returned to or removed. The sessions of no
-//! repository have a line of their own, which is always there: it is where
-//! one is started.
+//! The list shows places, not sessions: what is in no repository first,
+//! then every repository with its working trees, the main one first and
+//! those attached to it under it. The sessions of a place are its tabs: its
+//! agents and its terminals. A worktree the daemon knows is listed even
+//! when it has no session, so that it can be returned to or removed, and
+//! the place of what is in no repository is always there: it is where a
+//! terminal is started.
 
 use gypaete_client::{SessionInfo, WorktreeInfo};
+
+/// Where sessions are: one working tree of a repository, or outside of
+/// every repository.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) struct Place {
+    /// The name of the repository; empty outside of every repository.
+    pub(crate) repository: String,
+    /// The name of the worktree; empty for the main working tree.
+    pub(crate) worktree: String,
+}
+
+impl Place {
+    pub(crate) fn new(repository: &str, worktree: &str) -> Self {
+        Self {
+            repository: repository.to_owned(),
+            worktree: worktree.to_owned(),
+        }
+    }
+
+    /// Where a session is.
+    pub(crate) fn of(session: &SessionInfo) -> Self {
+        Self::new(&session.repository, &session.worktree)
+    }
+
+    pub(crate) fn of_worktree(worktree: &WorktreeInfo) -> Self {
+        Self::new(&worktree.repository, &worktree.name)
+    }
+
+    /// Outside of every repository.
+    pub(crate) fn is_loose(&self) -> bool {
+        self.repository.is_empty()
+    }
+
+    /// A worktree attached to a repository, rather than its main working
+    /// tree.
+    pub(crate) fn is_attached(&self) -> bool {
+        !self.worktree.is_empty()
+    }
+
+    pub(crate) fn holds(&self, session: &SessionInfo) -> bool {
+        self.repository == session.repository && self.worktree == session.worktree
+    }
+}
 
 /// One line of the list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Row {
-    /// What is above the sessions of no repository. Always the first line.
+    /// The place of what is in no repository. Always the first line.
     Terminals,
-    /// What the sessions below it have in common: where they are.
-    Heading(Heading),
-    /// The session at this index.
-    Session(usize),
-    /// What parts the sessions of no repository from the repositories.
+    /// What parts it from the repositories.
     Separator,
+    /// The name of a repository, above its working trees.
+    Repository {
+        name: String,
+        /// The daemon listed it: a worktree can be made of it, and it can
+        /// be forgotten. Not so for one only a session told of.
+        listed: bool,
+    },
+    /// One working tree of the repository above: the main one first, then
+    /// those attached to it.
+    Worktree(Line),
 }
 
-/// The line of one place.
+/// The line of one working tree.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Heading {
-    pub(crate) text: String,
-    /// The index of the worktree this is, among those the daemon listed:
-    /// what a session can be started in, and what can be removed. `None`
-    /// for a place the daemon did not list.
-    pub(crate) worktree: Option<usize>,
-}
-
-/// Where a session is, for sessions to be told together or apart.
-fn place(session: &SessionInfo) -> (&str, &str) {
-    (&session.repository, &session.worktree)
+pub(crate) struct Line {
+    pub(crate) place: Place,
+    /// The index of the worktree among those the daemon listed: what can
+    /// be removed, and whose branch is known. `None` for a place only a
+    /// session told of.
+    pub(crate) listed: Option<usize>,
+    /// No other working tree of the repository follows: where what ties
+    /// the attached worktrees to the main one ends.
+    pub(crate) last: bool,
 }
 
 /// Whether a session is in a worktree.
 fn is_in(session: &SessionInfo, worktree: &WorktreeInfo) -> bool {
-    place(session) == (worktree.repository.as_str(), worktree.name.as_str())
+    Place::of_worktree(worktree).holds(session)
 }
 
-/// Puts the sessions in the order the list shows them: those of no
+/// Puts the sessions in the order their tabs are shown: those of no
 /// repository, then those of each worktree in the order the daemon lists the
 /// worktrees, then those of places it did not list. The sessions of one
-/// place are oldest first. A place does not move when a session is added to
-/// it or leaves it.
+/// place are oldest first: a tab does not move when another is added or
+/// leaves.
 pub(crate) fn arrange(sessions: &mut [SessionInfo], worktrees: &[WorktreeInfo]) {
     sessions.sort_by_cached_key(|session| {
         let listed = worktrees
@@ -61,59 +110,121 @@ pub(crate) fn arrange(sessions: &mut [SessionInfo], worktrees: &[WorktreeInfo]) 
     });
 }
 
+/// The tabs of a place: its sessions, in the order [`arrange`] gave them.
+pub(crate) fn tabs<'a>(
+    sessions: &'a [SessionInfo],
+    place: &'a Place,
+) -> impl Iterator<Item = &'a SessionInfo> {
+    sessions.iter().filter(move |session| place.holds(session))
+}
+
 /// The session to show when none was asked for: the one that was started
-/// last, wherever the list shows it, among those that run if any does. A
-/// stopped session shows nothing until it is started again.
+/// last, wherever it is, among those that run if any does. A stopped
+/// session shows nothing until it is started again.
 pub(crate) fn latest(sessions: &[SessionInfo]) -> Option<&SessionInfo> {
     sessions
         .iter()
         .max_by_key(|session| (!session.stopped, session.created_unix_ms))
 }
 
-/// The lines of the list, for sessions in the order [`arrange`] gave them
-/// with the same worktrees. The sessions of no repository are set apart from
-/// the repositories, when there are any.
-pub(crate) fn rows(sessions: &[SessionInfo], worktrees: &[WorktreeInfo]) -> Vec<Row> {
-    let mut rows = Vec::with_capacity(sessions.len() + worktrees.len() + 2);
-    let unplaced = sessions
+/// The tab to show in a place when none was looked at there: as
+/// [`latest`], among its own.
+pub(crate) fn latest_in<'a>(sessions: &'a [SessionInfo], place: &Place) -> Option<&'a SessionInfo> {
+    sessions
         .iter()
-        .take_while(|session| session.repository.is_empty())
-        .count();
-    rows.push(Row::Terminals);
-    rows.extend((0..unplaced).map(Row::Session));
-    if !worktrees.is_empty() || unplaced < sessions.len() {
+        .filter(|session| place.holds(session))
+        .max_by_key(|session| (!session.stopped, session.created_unix_ms))
+}
+
+/// The lines of the list. A place the daemon did not list, which only a
+/// session tells of, comes after the worktrees of its repository, and a
+/// repository the daemon did not list after the others.
+pub(crate) fn rows(sessions: &[SessionInfo], worktrees: &[WorktreeInfo]) -> Vec<Row> {
+    /// A repository with its places, and where the daemon listed each.
+    struct Repository<'a> {
+        name: &'a str,
+        listed: bool,
+        places: Vec<(Place, Option<usize>)>,
+    }
+
+    // In the order they are shown.
+    let mut repositories: Vec<Repository<'_>> = Vec::new();
+    for (index, worktree) in worktrees.iter().enumerate() {
+        let place = (Place::of_worktree(worktree), Some(index));
+        match repositories
+            .iter_mut()
+            .find(|known| known.name == worktree.repository)
+        {
+            Some(known) => known.places.push(place),
+            None => repositories.push(Repository {
+                name: &worktree.repository,
+                listed: true,
+                places: vec![place],
+            }),
+        }
+    }
+    for session in sessions {
+        if session.repository.is_empty() {
+            continue;
+        }
+        let place = Place::of(session);
+        let known = repositories
+            .iter()
+            .position(|known| known.name == session.repository);
+        let index = known.unwrap_or_else(|| {
+            repositories.push(Repository {
+                name: &session.repository,
+                listed: false,
+                places: Vec::new(),
+            });
+            repositories.len() - 1
+        });
+        let places = &mut repositories[index].places;
+        if !places.iter().any(|(known, _)| *known == place) {
+            places.push((place, None));
+        }
+    }
+
+    let mut rows = vec![Row::Terminals];
+    if !repositories.is_empty() {
         rows.push(Row::Separator);
     }
-
-    let mut next = unplaced;
-    for (index, worktree) in worktrees.iter().enumerate() {
-        rows.push(Row::Heading(Heading {
-            text: heading(&worktree.repository, &worktree.name),
-            worktree: Some(index),
-        }));
-        while sessions
-            .get(next)
-            .is_some_and(|session| is_in(session, worktree))
-        {
-            rows.push(Row::Session(next));
-            next += 1;
-        }
-    }
-
-    // What the daemon did not list: a worktree it has not told of yet, or
-    // the places of a daemon that lists none.
-    let mut previous = None;
-    for (index, session) in sessions.iter().enumerate().skip(next) {
-        if previous != Some(place(session)) {
-            rows.push(Row::Heading(Heading {
-                text: heading(&session.repository, &session.worktree),
-                worktree: None,
-            }));
-        }
-        previous = Some(place(session));
-        rows.push(Row::Session(index));
+    for Repository {
+        name,
+        listed,
+        places,
+    } in repositories
+    {
+        rows.push(Row::Repository {
+            name: name.to_owned(),
+            listed,
+        });
+        let count = places.len();
+        rows.extend(
+            places
+                .into_iter()
+                .enumerate()
+                .map(|(index, (place, listed))| {
+                    Row::Worktree(Line {
+                        place,
+                        listed,
+                        last: index + 1 == count,
+                    })
+                }),
+        );
     }
     rows
+}
+
+/// The places of the list, from its first line to its last.
+pub(crate) fn places(rows: &[Row]) -> Vec<Place> {
+    rows.iter()
+        .filter_map(|row| match row {
+            Row::Terminals => Some(Place::default()),
+            Row::Worktree(line) => Some(line.place.clone()),
+            Row::Separator | Row::Repository { .. } => None,
+        })
+        .collect()
 }
 
 /// Whether the daemon listed the place of a session, or the session is in
@@ -122,7 +233,20 @@ pub(crate) fn is_listed(session: &SessionInfo, worktrees: &[WorktreeInfo]) -> bo
     session.repository.is_empty() || worktrees.iter().any(|worktree| is_in(session, worktree))
 }
 
-/// What is written above the sessions of one place of a repository.
+/// What a working tree is called in the list: the branch it has checked
+/// out, which is what tells it from the others of its repository. On no
+/// branch, or when the daemon did not say, the name of the worktree.
+pub(crate) fn name(place: &Place, worktree: Option<&WorktreeInfo>) -> String {
+    match worktree {
+        Some(worktree) if !worktree.branch.is_empty() => worktree.branch.clone(),
+        Some(_) if !place.is_attached() => "(no branch)".to_owned(),
+        None if !place.is_attached() => "main working tree".to_owned(),
+        _ => place.worktree.clone(),
+    }
+}
+
+/// A place in a few words, for what is said or asked about it: its
+/// repository, then its worktree unless it is the main one.
 pub(crate) fn heading(repository: &str, worktree: &str) -> String {
     if worktree.is_empty() {
         repository.to_owned()
@@ -169,19 +293,30 @@ mod tests {
         }
     }
 
-    fn ids(sessions: &[SessionInfo]) -> Vec<&str> {
-        sessions.iter().map(|session| session.id.as_str()).collect()
+    fn ids<'a>(sessions: impl IntoIterator<Item = &'a SessionInfo>) -> Vec<&'a str> {
+        sessions
+            .into_iter()
+            .map(|session| session.id.as_str())
+            .collect()
     }
 
-    fn place_of(text: &str, worktree: Option<usize>) -> Row {
-        Row::Heading(Heading {
-            text: text.to_owned(),
-            worktree,
+    fn repository(name: &str, listed: bool) -> Row {
+        Row::Repository {
+            name: name.to_owned(),
+            listed,
+        }
+    }
+
+    fn line(repository: &str, worktree: &str, listed: Option<usize>, last: bool) -> Row {
+        Row::Worktree(Line {
+            place: Place::new(repository, worktree),
+            listed,
+            last,
         })
     }
 
     #[test]
-    fn without_a_repository_the_list_is_the_sessions_oldest_first() {
+    fn without_a_repository_the_list_is_one_place_and_its_tabs_are_oldest_first() {
         let mut sessions = vec![
             session("3", 30, "", ""),
             session("1", 10, "", ""),
@@ -189,21 +324,15 @@ mod tests {
         ];
         arrange(&mut sessions, &[]);
         assert_eq!(ids(&sessions), ["1", "2", "3"]);
-        assert_eq!(
-            rows(&sessions, &[]),
-            [
-                Row::Terminals,
-                Row::Session(0),
-                Row::Session(1),
-                Row::Session(2)
-            ]
-        );
+        assert_eq!(rows(&sessions, &[]), [Row::Terminals]);
+        assert_eq!(ids(tabs(&sessions, &Place::default())), ["1", "2", "3"]);
         // The line stays without a session: one is started from it.
         assert_eq!(rows(&[], &[]), [Row::Terminals]);
+        assert_eq!(places(&rows(&[], &[])), [Place::default()]);
     }
 
     #[test]
-    fn the_latest_session_is_the_one_started_last_wherever_it_is_listed() {
+    fn the_latest_session_is_the_one_started_last_wherever_it_is() {
         let mut sessions = vec![
             session("1", 10, "app", "fix"),
             session("2", 20, "", ""),
@@ -223,6 +352,15 @@ mod tests {
             Some("3")
         );
         assert!(latest(&[]).is_none());
+        // In a place, among its own.
+        let latest_of = |sessions: &[SessionInfo], place: &Place| {
+            latest_in(sessions, place).map(|session| session.id.clone())
+        };
+        assert_eq!(
+            latest_of(&sessions, &Place::default()),
+            Some(SessionId::new("4"))
+        );
+        assert_eq!(latest_of(&sessions, &Place::new("app", "")), None);
 
         // A session that runs is shown rather than one that is stopped,
         // whichever was started last: a stopped one shows no terminal.
@@ -230,6 +368,10 @@ mod tests {
         assert_eq!(
             latest(&sessions).map(|session| session.id.as_str()),
             Some("4")
+        );
+        assert_eq!(
+            latest_of(&sessions, &Place::new("app", "fix")),
+            Some(SessionId::new("1"))
         );
         for session in &mut sessions {
             session.stopped = true;
@@ -241,7 +383,7 @@ mod tests {
     }
 
     #[test]
-    fn every_worktree_the_daemon_lists_has_its_line_and_its_sessions() {
+    fn every_worktree_the_daemon_lists_has_its_line_under_its_repository() {
         let worktrees = [
             worktree("app", ""),
             worktree("app", "fix"),
@@ -258,21 +400,33 @@ mod tests {
         arrange(&mut sessions, &worktrees);
         // A terminal opened later in a worktree goes with it.
         assert_eq!(ids(&sessions), ["2", "5", "3", "1", "4"]);
+        let listed = rows(&sessions, &worktrees);
         assert_eq!(
-            rows(&sessions, &worktrees),
+            listed,
             [
                 Row::Terminals,
-                Row::Session(0),
-                Row::Session(1),
                 Row::Separator,
-                place_of("app", Some(0)),
-                Row::Session(2),
-                place_of("app / fix", Some(1)),
-                Row::Session(3),
-                Row::Session(4),
+                repository("app", true),
+                line("app", "", Some(0), false),
+                line("app", "fix", Some(1), false),
                 // No session: it is there to be returned to, or removed.
-                place_of("app / idle", Some(2)),
-                place_of("site", Some(3)),
+                line("app", "idle", Some(2), true),
+                repository("site", true),
+                line("site", "", Some(3), true),
+            ]
+        );
+        // The sessions are not lines: they are the tabs of their place.
+        assert_eq!(ids(tabs(&sessions, &Place::new("app", "fix"))), ["1", "4"]);
+        assert_eq!(ids(tabs(&sessions, &Place::new("app", ""))), ["3"]);
+        assert!(tabs(&sessions, &Place::new("app", "idle")).next().is_none());
+        assert_eq!(
+            places(&listed),
+            [
+                Place::default(),
+                Place::new("app", ""),
+                Place::new("app", "fix"),
+                Place::new("app", "idle"),
+                Place::new("site", ""),
             ]
         );
         assert!(
@@ -283,12 +437,17 @@ mod tests {
 
         assert_eq!(
             rows(&[], &worktrees[..1]),
-            [Row::Terminals, Row::Separator, place_of("app", Some(0))]
+            [
+                Row::Terminals,
+                Row::Separator,
+                repository("app", true),
+                line("app", "", Some(0), true),
+            ]
         );
     }
 
     #[test]
-    fn a_place_the_daemon_did_not_list_comes_last_under_its_name() {
+    fn a_place_the_daemon_did_not_list_is_under_its_repository_all_the_same() {
         let worktrees = [worktree("app", "")];
         let mut sessions = vec![
             session("1", 10, "site", "fix"),
@@ -303,15 +462,14 @@ mod tests {
             rows(&sessions, &worktrees),
             [
                 Row::Terminals,
-                Row::Session(0),
                 Row::Separator,
-                place_of("app", Some(0)),
-                Row::Session(1),
-                place_of("app / new", None),
-                Row::Session(2),
-                place_of("site / fix", None),
-                Row::Session(3),
-                Row::Session(4),
+                repository("app", true),
+                line("app", "", Some(0), false),
+                // A worktree the daemon has not told of yet.
+                line("app", "new", None, true),
+                // A repository it does not list.
+                repository("site", false),
+                line("site", "fix", None, true),
             ]
         );
         assert!(!is_listed(&sessions[2], &worktrees));
@@ -324,16 +482,42 @@ mod tests {
             rows(&sessions, &[]),
             [
                 Row::Terminals,
-                Row::Session(0),
                 Row::Separator,
-                place_of("app", None),
-                Row::Session(1),
-                place_of("app / new", None),
-                Row::Session(2),
-                place_of("site / fix", None),
-                Row::Session(3),
-                Row::Session(4),
+                repository("app", false),
+                line("app", "", None, false),
+                line("app", "new", None, true),
+                repository("site", false),
+                line("site", "fix", None, true),
             ]
         );
+    }
+
+    #[test]
+    fn a_working_tree_is_called_by_its_branch() {
+        let on = |name: &str, branch: &str| WorktreeInfo {
+            branch: branch.to_owned(),
+            ..worktree("app", name)
+        };
+        let main = Place::new("app", "");
+        let attached = Place::new("app", "marmot");
+        assert_eq!(name(&main, Some(&on("", "main"))), "main");
+        // Its branch was renamed: the worktree keeps its own name, and the
+        // list shows the branch.
+        assert_eq!(
+            name(&attached, Some(&on("marmot", "fix/scroll"))),
+            "fix/scroll"
+        );
+        // On no branch.
+        assert_eq!(name(&attached, Some(&on("marmot", ""))), "marmot");
+        assert_eq!(name(&main, Some(&on("", ""))), "(no branch)");
+        // The daemon did not say.
+        assert_eq!(name(&attached, None), "marmot");
+        assert_eq!(name(&main, None), "main working tree");
+
+        assert_eq!(heading("app", ""), "app");
+        assert_eq!(heading("app", "marmot"), "app / marmot");
+        assert!(Place::default().is_loose() && !Place::default().is_attached());
+        assert!(!main.is_loose() && !main.is_attached());
+        assert!(attached.is_attached());
     }
 }

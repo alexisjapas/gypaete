@@ -126,6 +126,11 @@ pub trait Git: Send + Sync + fmt::Debug + 'static {
         checkout: Checkout<'_>,
     ) -> Result<(), GitError>;
 
+    /// Gives the local branch `from` of the repository `directory` is in
+    /// the name `to`. A worktree that has it checked out follows. Git
+    /// refuses when a branch is already called `to`.
+    fn rename_branch(&self, directory: &Path, from: &str, to: &str) -> Result<(), GitError>;
+
     /// Deletes the worktree at `path` and makes its repository forget it.
     /// Git refuses when it holds changes that are not committed or files it
     /// does not track, unless `force` is set. Its branch stays.

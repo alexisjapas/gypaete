@@ -2679,7 +2679,9 @@ fn what_cannot_be_done_with_a_worktree_is_said() {
     let error = refused(&mut client, branch("", "fix"), &outside);
     assert_eq!(error.code, ErrorCode::Invalid);
 
-    for name in ["", "a b", "-x", "a..b"] {
+    // No name at all is not one of them: it asks for a new worktree, which
+    // the daemon names.
+    for name in ["a b", "-x", "a..b"] {
         let error = refused(&mut client, branch("app", name), root);
         assert_eq!(error.code, ErrorCode::Invalid, "{name:?}");
         assert_eq!(
@@ -2814,4 +2816,176 @@ fn subscribers_hear_when_repositories_or_worktrees_change() {
     assert_eq!(watcher.events, []);
     // Whoever did not subscribe heard none of it.
     assert_eq!(actor.events, []);
+}
+
+#[test]
+fn a_worktree_asked_for_without_a_branch_is_given_a_name() {
+    let directory = TestDir::new();
+    let _daemon = directory.start();
+    let mut client = directory.client();
+    let app = directory.repository("app");
+    client.add_repository(&app, "").expect("added");
+    // A branch that is there already is not what a new worktree is called.
+    let taken: Vec<String> = git(&app, &["branch", "--format=%(refname:short)"])
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(taken, ["main"]);
+
+    let first = client
+        .create_in_worktree(branch("app", ""), WHERE)
+        .expect("the session starts");
+    let second = client
+        .create_in_worktree(branch("app", ""), WHERE)
+        .expect("the session starts");
+    // Each has a worktree of its own, on a new branch of the same name.
+    assert_ne!(first.worktree, second.worktree);
+    for session in [&first, &second] {
+        let name = session.worktree.as_str();
+        assert!(
+            !name.is_empty()
+                && name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte == b'-'),
+            "{name:?}"
+        );
+        let worktree = directory.worktree("app", name);
+        assert_eq!(session.repository, "app");
+        assert_eq!(session.cwd, text(&worktree));
+        assert_eq!(git(&worktree, &["branch", "--show-current"]), name);
+        assert_eq!(
+            git(&worktree, &["rev-parse", "HEAD"]),
+            git(&app, &["rev-parse", "HEAD"])
+        );
+    }
+    let listed: Vec<String> = client
+        .worktrees("app")
+        .into_iter()
+        .map(|worktree| worktree.name)
+        .collect();
+    assert_eq!(listed.len(), 3);
+    assert!(listed.contains(&first.worktree) && listed.contains(&second.worktree));
+}
+
+#[test]
+fn the_branch_of_a_worktree_is_renamed_under_what_runs_in_it() {
+    let directory = TestDir::new();
+    let _daemon = directory.start();
+    let mut watcher = directory.client();
+    let mut client = directory.client();
+    let app = directory.repository("app");
+    client.add_repository(&app, "").expect("added");
+    let session = client
+        .create_in_worktree(branch("app", "marmot"), "exec cat")
+        .expect("the session starts");
+    let worktree = directory.worktree("app", "marmot");
+    watcher.expect_ok(ClientRequest::Subscribe);
+    let rename = |worktree: &str, branch: &str| ClientRequest::RenameBranch {
+        repository: "app".to_owned(),
+        worktree: worktree.to_owned(),
+        branch: branch.to_owned(),
+    };
+
+    client.expect_ok(rename("marmot", "fix/scroll"));
+    watcher.event(|event| *event == ServerEvent::WorktreesChanged);
+    // The worktree is where it was, under the name it had: only its branch
+    // is called something else.
+    assert_eq!(git(&worktree, &["branch", "--show-current"]), "fix/scroll");
+    let listed = client.worktrees("app");
+    assert_eq!(
+        (listed[1].name.as_str(), listed[1].branch.as_str()),
+        ("marmot", "fix/scroll")
+    );
+    assert_eq!(listed[1].path, text(&worktree));
+    let still = client.list();
+    assert_eq!(still.len(), 1);
+    assert_eq!(still[0].id, session.id);
+    assert_eq!(still[0].worktree, "marmot");
+    assert!(still[0].exit.is_none());
+    // The name it has already: nothing to do, and nothing to tell.
+    client.expect_ok(rename("marmot", "fix/scroll"));
+
+    // What cannot be done is said, and changes nothing.
+    let taken = client.expect_error(rename("marmot", "main"));
+    assert_eq!(taken.code, ErrorCode::Failed);
+    assert!(taken.message.contains("git refused"), "{}", taken.message);
+    let not_a_name = client.expect_error(rename("marmot", "a b"));
+    assert_eq!(not_a_name.code, ErrorCode::Invalid);
+    assert_eq!(not_a_name.message, "\"a b\" cannot be the name of a branch");
+    let main = client.expect_error(rename("", "trunk"));
+    assert_eq!(main.code, ErrorCode::Invalid);
+    let nowhere = client.expect_error(rename("ibex", "fix"));
+    assert_eq!(nowhere.code, ErrorCode::NotFound);
+    assert_eq!(git(&worktree, &["branch", "--show-current"]), "fix/scroll");
+    assert_eq!(git(&app, &["branch", "--show-current"]), "main");
+    assert_eq!(watcher.events, []);
+}
+
+#[test]
+fn the_agents_that_are_offered_are_chosen_and_subscribers_hear_of_it() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let directory = TestDir::new();
+    let _daemon = directory.start();
+    let mut watcher = directory.client();
+    let mut client = directory.client();
+    watcher.expect_ok(ClientRequest::Subscribe);
+    // Where two of the agents are installed, as far as this test goes.
+    let bin = directory.0.path().join("agents-bin");
+    std::fs::create_dir_all(&bin).expect("create a directory");
+    for program in ["claude", "vibe"] {
+        let path = bin.join(program);
+        std::fs::write(&path, "#!/bin/sh\n").expect("write a program");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+            .expect("set its permissions");
+    }
+    let agents = |client: &mut TestClient| -> Vec<(String, bool, bool, bool)> {
+        let request = ClientRequest::ListAgents { path: text(&bin) };
+        match client.request(request) {
+            ServerReply::Agents(agents) => agents
+                .into_iter()
+                .map(|agent| (agent.name, agent.installed, agent.offered, agent.preferred))
+                .collect(),
+            other => panic!("expected the agents, got {other:?}"),
+        }
+    };
+    let agent = |name: &str, installed: bool, offered: bool, preferred: bool| {
+        (name.to_owned(), installed, offered, preferred)
+    };
+
+    // Nothing was chosen: what is installed is offered.
+    assert_eq!(
+        agents(&mut client),
+        [
+            agent("claude", true, true, true),
+            agent("codex", false, false, false),
+            agent("opencode", false, false, false),
+            agent("vibe", true, true, false),
+        ]
+    );
+    assert_eq!(watcher.events, []);
+
+    client.expect_ok(ClientRequest::SetAgents {
+        offered: vec!["vibe".to_owned()],
+        preferred: "vibe".to_owned(),
+    });
+    watcher.event(|event| *event == ServerEvent::AgentsChanged);
+    assert_eq!(
+        agents(&mut watcher),
+        [
+            agent("claude", true, false, false),
+            agent("codex", false, false, false),
+            agent("opencode", false, false, false),
+            agent("vibe", true, true, true),
+        ]
+    );
+
+    // A choice that is refused changes nothing, and nobody is told.
+    let refused = client.expect_error(ClientRequest::SetAgents {
+        offered: vec!["clod".to_owned()],
+        preferred: String::new(),
+    });
+    assert_eq!(refused.code, ErrorCode::Invalid);
+    assert_eq!(agents(&mut client)[3], agent("vibe", true, true, true));
+    assert_eq!(watcher.events, []);
 }

@@ -5,6 +5,7 @@
 //! them and passes on what is typed; closing it ends none of them.
 
 mod cli;
+mod drawn;
 mod environment;
 mod menu;
 mod metrics;
@@ -131,6 +132,7 @@ fn run(options: Options) -> anyhow::Result<()> {
         daemon_program: Some(daemon_program()),
         starts_daemon: true,
         reopen: own.map(|own| reopener(own, options.no_tray)),
+        agents_path: None,
     };
     let connection = connector.connect().map_err(|error| {
         let hint = match &error {
