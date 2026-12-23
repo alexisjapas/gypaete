@@ -26,6 +26,8 @@ impl Eye {
         match self {
             Eye::Asleep => "gypaete-eye-asleep",
             Eye::Awake => "gypaete-eye",
+            Eye::Working => "gypaete-eye-working",
+            Eye::Busy => "gypaete-eye-busy",
             Eye::Attention => "gypaete-eye-attention",
         }
     }
@@ -34,6 +36,8 @@ impl Eye {
         match self {
             Eye::Asleep => include_str!("../icons/gypaete-eye-asleep.svg"),
             Eye::Awake => include_str!("../icons/gypaete-eye.svg"),
+            Eye::Working => include_str!("../icons/gypaete-eye-working.svg"),
+            Eye::Busy => include_str!("../icons/gypaete-eye-busy.svg"),
             Eye::Attention => include_str!("../icons/gypaete-eye-attention.svg"),
         }
     }
@@ -123,6 +127,10 @@ mod tests {
         alpha == 255 && red > 200 && green > 180 && blue > 100
     }
 
+    fn is_purple([alpha, red, green, blue]: [u8; 4]) -> bool {
+        alpha == 255 && (100..180).contains(&red) && green < 60 && (60..110).contains(&blue)
+    }
+
     fn is_dark([alpha, red, green, blue]: [u8; 4]) -> bool {
         alpha == 255 && red < 40 && green < 40 && blue < 40
     }
@@ -147,26 +155,33 @@ mod tests {
         // the drawings.
         let largest = |eye: Eye| eye.pixels().pop().expect("the eye is drawn");
 
-        // Awake: a dark pupil in a pale iris, in a red ring. The ring goes
-        // close to the sides: an eye with room around it looks smaller
-        // than the icons next to it.
-        let awake = largest(Eye::Awake);
-        assert!(is_dark(awake.at(32, 34)), "{:?}", awake.at(32, 34));
-        assert!(is_pale(awake.at(46, 32)), "{:?}", awake.at(46, 32));
-        assert!(is_red(awake.at(52, 32)), "{:?}", awake.at(52, 32));
-        assert!(is_red(awake.at(56, 32)), "{:?}", awake.at(56, 32));
-        assert!(is_red(awake.at(32, 8)), "{:?}", awake.at(32, 8));
+        // Open: a dark pupil in a pale iris, in a red globe, between lids
+        // that go close to the sides: an eye with room around it looks
+        // smaller than the icons next to it.
+        for eye in [Eye::Awake, Eye::Working, Eye::Busy] {
+            let open = largest(eye);
+            assert!(is_dark(open.at(32, 32)), "{eye:?}");
+            assert!(is_pale(open.at(41, 32)), "{eye:?}");
+            assert!(is_red(open.at(48, 32)), "{eye:?}");
+            assert!(is_purple(open.at(4, 40)), "{eye:?}");
+        }
 
-        // An agent waits: the ring takes over where the iris was.
+        // The globe grows with what there is to do, until nothing else is
+        // left.
+        let globe = |eye: Eye| {
+            let drawn = largest(eye);
+            (0..64).filter(|x| is_red(drawn.at(*x, 32))).count()
+        };
+        let sizes = [Eye::Awake, Eye::Working, Eye::Busy, Eye::Attention].map(globe);
+        assert!(sizes.is_sorted_by(|one, next| one < next), "{sizes:?}");
         let attention = largest(Eye::Attention);
-        assert!(is_dark(attention.at(32, 33)), "{:?}", attention.at(32, 33));
-        assert!(is_red(attention.at(46, 32)), "{:?}", attention.at(46, 32));
-        assert!(is_red(attention.at(56, 32)), "{:?}", attention.at(56, 32));
+        assert!(is_red(attention.at(32, 3)), "{:?}", attention.at(32, 3));
 
-        // Asleep: no ring, a red line where the lids meet.
+        // Asleep: the lids, and a pale line where they meet.
         let asleep = largest(Eye::Asleep);
-        assert!(is_red(asleep.at(34, 39)), "{:?}", asleep.at(34, 39));
-        assert!(is_dark(asleep.at(32, 26)), "{:?}", asleep.at(32, 26));
+        assert_eq!(globe(Eye::Asleep), 0);
+        assert!(is_purple(asleep.at(32, 32)), "{:?}", asleep.at(32, 32));
+        assert!((32..52).any(|y| is_pale(asleep.at(32, y))));
     }
 
     #[test]

@@ -1,20 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
-  <!-- The eye of a bearded vulture, awake: a pale iris in a red ring, in the black mask. The icon of the notification area while the daemon runs. -->
-  <defs>
-    <radialGradient id="ring" cx="32" cy="32" r="26" gradientUnits="userSpaceOnUse">
-      <stop offset=".6" stop-color="#F23A32"/>
-      <stop offset="1" stop-color="#B80E18"/>
-    </radialGradient>
-    <radialGradient id="iris" cx="32" cy="32" r="16.5" gradientUnits="userSpaceOnUse">
-      <stop offset=".5" stop-color="#FBF4D2"/>
-      <stop offset="1" stop-color="#E7D089"/>
-    </radialGradient>
-  </defs>
-  <g transform="translate(32 32) scale(.97) translate(-32 -32)">
-    <path d="M1 43A33.43 33.43 0 0 1 63 21A33.43 33.43 0 0 1 1 43Z" fill="#15110E" stroke="#EFE6CF" stroke-width="2" stroke-linejoin="round"/>
-    <circle cx="32" cy="32" r="26" fill="url(#ring)"/>
-    <circle cx="32" cy="32" r="16.5" fill="url(#iris)"/>
-    <circle cx="32" cy="32" r="8.9" fill="#0C0A09"/>
-    <circle cx="28.4" cy="28" r="2.5" fill="#FFF" fill-opacity=".92"/>
-  </g>
+  <path d="M3.5 42A32 32 0 0 1 60.5 22A32 32 0 0 1 3.5 42Z" fill="#8e2850" stroke="#8e2850" stroke-width="3" stroke-linejoin="round"/>
+  <circle cx="32" cy="32" r="18" fill="#e3182f"/>
+  <circle cx="32" cy="32" r="12" fill="#ffefcb"/>
+  <circle cx="32" cy="32" r="6" fill="#1a0d13"/>
 </svg>

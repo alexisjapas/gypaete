@@ -85,7 +85,7 @@ struct Item {
     drawings: String,
     /// The same drawings as pixels, for a notification area that wants
     /// those.
-    pixels: [(Eye, Vec<ksni::Icon>); 3],
+    pixels: [(Eye, Vec<ksni::Icon>); 5],
     asked: Asked,
 }
 
@@ -120,7 +120,7 @@ impl ksni::Tray for Item {
     fn status(&self) -> ksni::Status {
         match self.shown.eye {
             Eye::Attention => ksni::Status::NeedsAttention,
-            Eye::Asleep | Eye::Awake => ksni::Status::Active,
+            Eye::Asleep | Eye::Awake | Eye::Working | Eye::Busy => ksni::Status::Active,
         }
     }
 

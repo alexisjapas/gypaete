@@ -14,14 +14,38 @@ const LINE_CHARACTERS: usize = 72;
 pub(crate) enum Eye {
     /// Closed: no daemon runs.
     Asleep,
-    /// Open: a daemon runs, and nothing waits for the user.
+    /// Open: a daemon runs, and no agent works.
     Awake,
-    /// Its red ring widened: an agent waits for the user.
+    /// Its red globe larger: agents work.
+    Working,
+    /// Larger still: many do.
+    Busy,
+    /// Wide open, all red: an agent waits for the user.
     Attention,
 }
 
+/// How many agents that work are many.
+const MANY: usize = 3;
+
 impl Eye {
-    pub(crate) const ALL: [Eye; 3] = [Eye::Asleep, Eye::Awake, Eye::Attention];
+    pub(crate) const ALL: [Eye; 5] = [
+        Eye::Asleep,
+        Eye::Awake,
+        Eye::Working,
+        Eye::Busy,
+        Eye::Attention,
+    ];
+
+    /// The eye of a daemon that runs, with this many agents that wait for
+    /// the user and that work.
+    fn open(waiting: usize, working: usize) -> Self {
+        match (waiting, working) {
+            (0, 0) => Eye::Awake,
+            (0, working) if working < MANY => Eye::Working,
+            (0, _) => Eye::Busy,
+            _ => Eye::Attention,
+        }
+    }
 }
 
 /// Everything the icon shows at one time.
@@ -135,6 +159,10 @@ pub(crate) fn shown(daemon: Daemon<'_>, failure: Option<&str>) -> Shown {
         .copied()
         .filter(|session| session.status == Status::Waiting)
         .collect();
+    let working = running
+        .iter()
+        .filter(|session| session.status == Status::Working)
+        .count();
     menu.extend(waiting.iter().map(|session| Entry::Line {
         label: waits(session),
         action: Action::Open(Some(session.id.clone())),
@@ -173,11 +201,7 @@ pub(crate) fn shown(daemon: Daemon<'_>, failure: Option<&str>) -> Shown {
         count => summary.push_str(&format!(", {count} wait for you")),
     }
     Shown {
-        eye: if waiting.is_empty() {
-            Eye::Awake
-        } else {
-            Eye::Attention
-        },
+        eye: Eye::open(waiting.len(), working),
         summary,
         menu,
     }
@@ -305,7 +329,7 @@ mod tests {
             ..session("3", Status::Waiting, "")
         };
         let one = running(&[session("1", Status::Working, ""), ended.clone()]);
-        assert_eq!(one.eye, Eye::Awake);
+        assert_eq!(one.eye, Eye::Working);
         assert_eq!(one.summary, "1 session");
         assert_eq!(one.menu[2], stop("Stop the session and Gypaete"));
         let two = running(&[
@@ -313,6 +337,7 @@ mod tests {
             session("2", Status::Done, "All tests pass."),
             ended,
         ]);
+        assert_eq!(two.eye, Eye::Awake);
         assert_eq!(two.summary, "2 sessions");
 
         // Nor what is stopped, whatever it was doing when it stopped.
@@ -323,10 +348,25 @@ mod tests {
         let only = running(std::slice::from_ref(&stopped));
         assert_eq!(only, running(&[]));
         let with = running(&[session("1", Status::Working, ""), stopped]);
-        assert_eq!(with.eye, Eye::Awake);
+        assert_eq!(with.eye, Eye::Working);
         assert_eq!(with.summary, "1 session");
         assert_eq!(with.menu[2], stop("Stop the session and Gypaete"));
         assert_eq!(two.menu[2], stop("Stop the 2 sessions and Gypaete"));
+    }
+
+    #[test]
+    fn the_more_agents_work_the_larger_the_eye() {
+        let eye = |working: usize| {
+            let sessions: Vec<_> = (0..working)
+                .map(|id| session(&id.to_string(), Status::Working, ""))
+                .collect();
+            running(&sessions).eye
+        };
+        assert_eq!(eye(0), Eye::Awake);
+        assert_eq!(eye(1), Eye::Working);
+        assert_eq!(eye(2), Eye::Working);
+        assert_eq!(eye(3), Eye::Busy);
+        assert_eq!(eye(12), Eye::Busy);
     }
 
     #[test]

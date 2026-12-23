@@ -636,7 +636,13 @@ fn the_eye_follows_the_daemon_and_its_agents() {
         desktop.text(&item, "IconThemePath").as_deref(),
         drawings.to_str()
     );
-    for drawing in ["gypaete-eye", "gypaete-eye-attention", "gypaete-eye-asleep"] {
+    for drawing in [
+        "gypaete-eye",
+        "gypaete-eye-working",
+        "gypaete-eye-busy",
+        "gypaete-eye-attention",
+        "gypaete-eye-asleep",
+    ] {
         let drawing = drawings.join(format!("{drawing}.svg"));
         assert!(drawing.is_file(), "{} is missing", drawing.display());
     }
@@ -694,7 +700,7 @@ fn the_eye_follows_the_daemon_and_its_agents() {
         Some("gypaete-eye")
     );
 
-    // Its agent waits for the user: the ring of the eye widens, and the
+    // Its agent waits for the user: the eye opens wide, and the
     // session has its line.
     let waits = AgentEvent::new(AgentEventKind::Blocked).detail("Bash: run_the_tests");
     gypaete_client::report(
@@ -753,16 +759,17 @@ fn the_eye_follows_the_daemon_and_its_agents() {
         PATIENCE,
     )
     .expect("the daemon takes the report in");
-    desktop.wait_for_eye(&item, "gypaete-eye");
+    desktop.wait_for_eye(&item, "gypaete-eye-working");
 
     // The daemon stops, and the session goes on: the eye closes, and the
-    // icon starts no daemon. It opens again with the next one.
+    // icon starts no daemon. It opens again with the next one,
+    // whose agent still works.
     drop(client);
     drop(daemon);
     desktop.wait_for_eye(&item, "gypaete-eye-asleep");
     assert!(!desktop.runtime_dir.daemon_socket().exists());
     let daemon = desktop.start_daemon();
-    desktop.wait_for_eye(&item, "gypaete-eye");
+    desktop.wait_for_eye(&item, "gypaete-eye-working");
     desktop.wait_for_menu(
         &item,
         &[
