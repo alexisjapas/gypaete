@@ -243,6 +243,31 @@ pub struct WorktreeInfo {
     /// Git does not find it any more: its directory is gone. For the main
     /// working tree, the repository itself can no longer be read.
     pub missing: bool,
+    /// Its work was said to be ready to be merged. `None` when it was not,
+    /// when what it holds is no longer what was said to be ready, and when
+    /// it is merged.
+    pub readiness: Option<Readiness>,
+}
+
+/// Work that was said to be ready to be merged (ADR 0028).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Readiness {
+    /// What was done, in the words of whoever said so. Can be empty.
+    pub summary: String,
+    /// How many commits the worktree has that the main working tree does
+    /// not.
+    pub ahead: u64,
+    /// How many commits the main working tree has that the worktree does
+    /// not: it moved on since.
+    pub behind: u64,
+}
+
+impl Readiness {
+    /// Whether it can be merged as it is: the worktree has all that the
+    /// main working tree has.
+    pub fn is_ready(&self) -> bool {
+        self.behind == 0
+    }
 }
 
 /// A worktree next to the main working tree of its repository: whether what
@@ -468,6 +493,21 @@ pub enum ClientRequest {
         repository: String,
         /// The name of the worktree.
         name: String,
+    },
+    /// Says that the work of a worktree, as it is committed at this moment,
+    /// is ready to be merged into what the main working tree has checked
+    /// out. Refused when it cannot be. Answered with
+    /// [`ServerReply::Comparison`].
+    MarkReady {
+        /// An absolute path anywhere inside the worktree.
+        directory: String,
+        /// What was done, in a few words, or nothing.
+        summary: String,
+    },
+    /// Takes [`Self::MarkReady`] back. Answered with [`ServerReply::Ok`].
+    UnmarkReady {
+        /// An absolute path anywhere inside the worktree.
+        directory: String,
     },
     /// Gives the branch a worktree has checked out another name. The
     /// worktree stays where it is and keeps its own name. Refused for the
@@ -735,6 +775,19 @@ impl WireMessage for ClientMessage {
                     name: name.clone(),
                 }),
             ),
+            ClientRequest::MarkReady { directory, summary } => (
+                None,
+                Body::MarkReady(wire::MarkReady {
+                    directory: directory.clone(),
+                    summary: summary.clone(),
+                }),
+            ),
+            ClientRequest::UnmarkReady { directory } => (
+                None,
+                Body::UnmarkReady(wire::UnmarkReady {
+                    directory: directory.clone(),
+                }),
+            ),
             ClientRequest::RenameBranch {
                 repository,
                 worktree,
@@ -868,6 +921,13 @@ impl WireMessage for ClientMessage {
                 repository: compare.repository,
                 name: compare.name,
             },
+            Some(Body::MarkReady(mark)) => ClientRequest::MarkReady {
+                directory: mark.directory,
+                summary: mark.summary,
+            },
+            Some(Body::UnmarkReady(unmark)) => ClientRequest::UnmarkReady {
+                directory: unmark.directory,
+            },
             Some(Body::RenameBranch(rename)) => ClientRequest::RenameBranch {
                 repository: rename.repository,
                 worktree: rename.worktree,
@@ -956,6 +1016,13 @@ impl WireMessage for ServerMessage {
                                 head: worktree.head.clone(),
                                 locked: worktree.locked,
                                 missing: worktree.missing,
+                                readiness: worktree.readiness.as_ref().map(|readiness| {
+                                    wire::Readiness {
+                                        summary: readiness.summary.clone(),
+                                        ahead: readiness.ahead,
+                                        behind: readiness.behind,
+                                    }
+                                }),
                             })
                             .collect(),
                     }),
@@ -1071,6 +1138,11 @@ impl WireMessage for ServerMessage {
                         head: worktree.head,
                         locked: worktree.locked,
                         missing: worktree.missing,
+                        readiness: worktree.readiness.map(|readiness| Readiness {
+                            summary: readiness.summary,
+                            ahead: readiness.ahead,
+                            behind: readiness.behind,
+                        }),
                     })
                     .collect(),
             )),
@@ -1647,6 +1719,13 @@ mod tests {
                 repository: "gypaete".to_owned(),
                 name: "tarn".to_owned(),
             },
+            ClientRequest::MarkReady {
+                directory: "/data/worktrees/gypaete/tarn".to_owned(),
+                summary: "the wheel scrolls the right way".to_owned(),
+            },
+            ClientRequest::UnmarkReady {
+                directory: "/data/worktrees/gypaete/tarn".to_owned(),
+            },
             ClientRequest::RenameBranch {
                 repository: "gypaete".to_owned(),
                 worktree: "marmot".to_owned(),
@@ -1734,6 +1813,17 @@ mod tests {
                     head: "1090fda".to_owned(),
                     locked: false,
                     missing: false,
+                    readiness: None,
+                },
+                WorktreeInfo {
+                    repository: "gypaete".to_owned(),
+                    name: "tarn".to_owned(),
+                    readiness: Some(Readiness {
+                        summary: "the wheel scrolls the right way".to_owned(),
+                        ahead: 3,
+                        behind: 1,
+                    }),
+                    ..WorktreeInfo::default()
                 },
                 WorktreeInfo {
                     repository: "gypaete".to_owned(),
@@ -1743,6 +1833,7 @@ mod tests {
                     head: "16e6af1".to_owned(),
                     locked: true,
                     missing: true,
+                    readiness: None,
                 },
             ]),
             ServerReply::Worktrees(Vec::new()),

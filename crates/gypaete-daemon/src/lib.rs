@@ -13,8 +13,10 @@
 
 mod agents;
 mod connection;
+mod files;
 mod launcher;
 mod names;
+mod ready;
 mod records;
 mod registry;
 mod repositories;

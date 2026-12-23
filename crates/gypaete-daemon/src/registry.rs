@@ -15,9 +15,9 @@ use gypaete_proto::local::{
     REPOSITORY_VARIABLE, RUNTIME_DIR_VARIABLE, RuntimeDir, SESSION_VARIABLE, WORKTREE_VARIABLE,
 };
 use gypaete_proto::{
-    AgentEvent, ClientMessage, ClientRequest, CreateSession, ErrorCode, ErrorReply, HostMessage,
-    HostRequest, InWorktree, Input, ServerEvent, ServerMessage, ServerReply, SessionId,
-    SessionInfo, StartSession,
+    AgentEvent, AgentEventKind, ClientMessage, ClientRequest, CreateSession, ErrorCode, ErrorReply,
+    HostMessage, HostRequest, InWorktree, Input, ServerEvent, ServerMessage, ServerReply,
+    SessionId, SessionInfo, StartSession,
 };
 use gypaete_term::pty::Command;
 use gypaete_term::{EmulatorConfig, Palette};
@@ -662,6 +662,17 @@ impl Registry {
                     all.compare(&repository, &name).map(ServerReply::Comparison)
                 });
             }
+            ClientRequest::MarkReady { directory, summary } => {
+                self.work(request, Work::Changes, move |all| {
+                    all.mark_ready(&directory, &summary)
+                        .map(ServerReply::Comparison)
+                });
+            }
+            ClientRequest::UnmarkReady { directory } => {
+                self.work(request, Work::Changes, move |all| {
+                    all.unmark_ready(&directory).map(|()| ServerReply::Ok)
+                });
+            }
             ClientRequest::RenameBranch {
                 repository,
                 worktree,
@@ -1042,8 +1053,19 @@ impl Registry {
         // The host keeps the status: it is told, and it says what the
         // session has become. Answered at once, so that the hook that
         // reports does not hold its agent up.
+        let turn_ended = event.kind == AgentEventKind::TurnEnded;
         self.send_to_host(session, HostRequest::AgentEvent(event));
         self.reply(request, ServerReply::Ok);
+        // Nothing watches the repositories, and what an agent did there in
+        // its turn can change what is said of its worktree: another commit,
+        // another branch, work that is no longer ready to be merged.
+        let in_a_repository = self
+            .sessions
+            .get(session)
+            .is_some_and(|session| !session.info.repository.is_empty());
+        if turn_ended && in_a_repository {
+            self.announce(&ServerEvent::WorktreesChanged, Vec::new());
+        }
     }
 
     /// Does what takes time for a request about repositories on a thread of

@@ -193,7 +193,14 @@ impl Git for GitCli {
         // What `git worktree remove` looks at.
         let output = self.git(
             Some(path),
-            ["status", "--porcelain", "--ignore-submodules=none"],
+            // Status would otherwise write what it learned to the index,
+            // under a lock that a program working there may want.
+            [
+                "--no-optional-locks",
+                "status",
+                "--porcelain",
+                "--ignore-submodules=none",
+            ],
         )?;
         refusal(&output)?;
         Ok(!output.stdout.is_empty())

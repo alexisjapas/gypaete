@@ -18,8 +18,8 @@ use std::time::Duration;
 
 use gypaete_agents::Agent;
 use gypaete_client::{
-    Client, ClientEvent, CreateSession, InWorktree, SessionId, SessionInfo, StartSession, Status,
-    WorktreeInfo, build_of, daemon_program, replace_daemon,
+    Client, ClientEvent, Comparison, CreateSession, InWorktree, Readiness, SessionId, SessionInfo,
+    StartSession, Status, WorktreeInfo, build_of, daemon_program, replace_daemon,
 };
 use gypaete_daemon::{Daemon, DaemonConfig, DaemonError, GitCli, ProcessLauncher, Report};
 use gypaete_host::HostConfig;
@@ -200,8 +200,45 @@ fn run(command: Command) -> Result<ExitCode, String> {
                 client.remove_worktree(&repository, &worktree, force, &[])
             }));
         }
+        Command::Ready {
+            directory,
+            undo,
+            summary,
+        } => {
+            let directory = absolute(directory.as_deref())?;
+            let client = connect()?;
+            if undo {
+                client.unmark_ready(&directory).map_err(explain)?;
+                print("Not ready to be merged any more.");
+            } else {
+                let ready = client.mark_ready(&directory, &summary).map_err(explain)?;
+                print(&ready_in_words(&ready));
+            }
+        }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// What was just said to be ready, and what happens next: an agent reads
+/// it, and must not take it for a request to merge.
+fn ready_in_words(ready: &Comparison) -> String {
+    let base = if ready.base.is_empty() {
+        "the main working tree"
+    } else {
+        &ready.base
+    };
+    format!(
+        "{} is ready: {} to merge into {base}. The user merges.",
+        ready.branch,
+        commits(ready.ahead)
+    )
+}
+
+fn commits(count: u64) -> String {
+    match count {
+        1 => "1 commit".to_owned(),
+        _ => format!("{count} commits"),
+    }
 }
 
 /// Does the same thing to each of the things named on a command line. One
@@ -631,7 +668,8 @@ fn place(session: &SessionInfo, home: &str) -> String {
 }
 
 /// The worktrees, one per line, with the sessions that were started in
-/// each.
+/// each. The last column, what is ready to be merged, is only there when
+/// something is or was.
 fn worktree_table(worktrees: &[WorktreeInfo], sessions: &[SessionInfo], home: &str) -> String {
     let or_dash = |text: &str| {
         if text.is_empty() {
@@ -640,8 +678,17 @@ fn worktree_table(worktrees: &[WorktreeInfo], sessions: &[SessionInfo], home: &s
             text.to_owned()
         }
     };
-    let mut rows =
-        vec![["REPOSITORY", "WORKTREE", "BRANCH", "SESSIONS", "DIRECTORY"].map(str::to_owned)];
+    let mut rows = vec![
+        [
+            "REPOSITORY",
+            "WORKTREE",
+            "BRANCH",
+            "SESSIONS",
+            "DIRECTORY",
+            "READY",
+        ]
+        .map(str::to_owned),
+    ];
     rows.extend(worktrees.iter().map(|worktree| {
         let there: Vec<&str> = sessions
             .iter()
@@ -663,9 +710,38 @@ fn worktree_table(worktrees: &[WorktreeInfo], sessions: &[SessionInfo], home: &s
             or_dash(&worktree.branch),
             or_dash(&there.join(", ")),
             directory,
+            worktree
+                .readiness
+                .as_ref()
+                .map_or_else(String::new, readiness_in_words),
         ]
     }));
-    columns(&rows)
+    if worktrees
+        .iter()
+        .any(|worktree| worktree.readiness.is_some())
+    {
+        columns(&rows)
+    } else {
+        let rows: Vec<[String; 5]> = rows
+            .into_iter()
+            .map(|[repository, worktree, branch, sessions, directory, _]| {
+                [repository, worktree, branch, sessions, directory]
+            })
+            .collect();
+        columns(&rows)
+    }
+}
+
+fn readiness_in_words(readiness: &Readiness) -> String {
+    if !readiness.is_ready() {
+        return format!("no more: {} behind", commits(readiness.behind));
+    }
+    let mut words = commits(readiness.ahead);
+    if !readiness.summary.is_empty() {
+        words.push_str(": ");
+        words.push_str(&shorten(&readiness.summary, 60));
+    }
+    words
 }
 
 /// Rows of cells as lines of text, each column as wide as its widest cell.
@@ -1146,6 +1222,57 @@ gypaete     fix-scroll  fix/scroll  1, 4      /data/gypaete/fix-scroll
 gypaete     kept        -           -         /mnt/disk/kept (locked)
 gone        -           -           -         ~/Code/gone (missing)
 "
+        );
+    }
+
+    #[test]
+    fn what_is_ready_to_be_merged_is_listed_when_something_is() {
+        let worktree = |name: &str, readiness: Option<(u64, u64, &str)>| WorktreeInfo {
+            repository: "app".to_owned(),
+            name: name.to_owned(),
+            path: format!("/data/{name}"),
+            branch: name.to_owned(),
+            readiness: readiness.map(|(ahead, behind, summary)| Readiness {
+                summary: summary.to_owned(),
+                ahead,
+                behind,
+            }),
+            ..WorktreeInfo::default()
+        };
+        let worktrees = [
+            worktree("fix", Some((1, 0, "the wheel scrolls"))),
+            worktree("tarn", Some((3, 0, ""))),
+            worktree("ibex", Some((3, 2, "colors"))),
+            worktree("avens", None),
+        ];
+        assert_eq!(
+            worktree_table(&worktrees, &[], "/home/me"),
+            "\
+REPOSITORY  WORKTREE  BRANCH  SESSIONS  DIRECTORY    READY
+app         fix       fix     -         /data/fix    1 commit: the wheel scrolls
+app         tarn      tarn    -         /data/tarn   3 commits
+app         ibex      ibex    -         /data/ibex   no more: 2 commits behind
+app         avens     avens   -         /data/avens
+"
+        );
+    }
+
+    #[test]
+    fn being_ready_is_said_with_what_comes_next() {
+        let mut ready = Comparison {
+            branch: "fix".to_owned(),
+            base: "main".to_owned(),
+            ahead: 1,
+        };
+        assert_eq!(
+            ready_in_words(&ready),
+            "fix is ready: 1 commit to merge into main. The user merges."
+        );
+        ready.base.clear();
+        ready.ahead = 2;
+        assert_eq!(
+            ready_in_words(&ready),
+            "fix is ready: 2 commits to merge into the main working tree. The user merges."
         );
     }
 

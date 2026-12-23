@@ -35,7 +35,7 @@ use crate::terminal::Shared;
 pub use gypaete_proto::local::{RUNTIME_DIR_VARIABLE, RuntimeDir, build_of, data_dir_from_env};
 pub use gypaete_proto::{
     AgentEvent, AgentEventKind, AgentInfo, Comparison, CreateSession, ErrorCode, Exit, InWorktree,
-    RepositoryInfo, SessionId, SessionInfo, StartSession, Status, WorktreeInfo,
+    Readiness, RepositoryInfo, SessionId, SessionInfo, StartSession, Status, WorktreeInfo,
 };
 
 pub use crate::report::report;
@@ -479,6 +479,29 @@ impl Client {
             ServerReply::Comparison(comparison) => Ok(comparison),
             other => Err(unexpected(other)),
         }
+    }
+
+    /// Says that the work of the worktree `directory` is in, as it is
+    /// committed at this moment, is ready to be merged into what the main
+    /// working tree has checked out. `summary` says what was done, or
+    /// nothing. Refused when it cannot be merged as it is.
+    pub fn mark_ready(&self, directory: &str, summary: &str) -> Result<Comparison, ClientError> {
+        let request = ClientRequest::MarkReady {
+            directory: directory.to_owned(),
+            summary: summary.to_owned(),
+        };
+        match self.inner.request(request)? {
+            ServerReply::Comparison(comparison) => Ok(comparison),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// Takes back that the worktree `directory` is in is ready to be
+    /// merged.
+    pub fn unmark_ready(&self, directory: &str) -> Result<(), ClientError> {
+        self.inner.request_ok(ClientRequest::UnmarkReady {
+            directory: directory.to_owned(),
+        })
     }
 
     /// Gives the branch a worktree has checked out another name. The

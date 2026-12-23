@@ -5,8 +5,8 @@ and so that the riskiest technical assumptions are tested first. A milestone is
 finished when its exit criterion is met, not when its list is ticked.
 
 **Current status: milestone 0 done; milestone 1 implemented, its decisions
-accepted, not proven in daily work yet; milestone 2 in progress.** Nothing
-beyond milestone 2 is implemented.
+accepted, not proven in daily work yet; milestone 2 in progress.** Of what is
+beyond milestone 2, only `gypaete ready`, of milestone 3, is implemented.
 
 | # | Milestone | Exit criterion |
 |---|---|---|
@@ -290,6 +290,18 @@ What came out of it so far:
 
 ## 3. Review
 
+- Merging the work of a worktree, which the owner asked for on 2026-12-23
+  ([ADR-0028](adr/0028-the-agent-of-a-worktree-says-it-is-ready-to-merge.md),
+  proposed and not accepted yet). In this order:
+  - `gypaete ready`, with which the agent of a worktree says that it can be
+    merged, once Gypaete has checked it against git; shown in the window and
+    in the list. **Exists** since that day. It was tried by hand on a
+    throwaway repository, and in tests; no agent has used it yet.
+  - The merge itself, on this machine, from the menu of a worktree that is
+    ready, and then its removal. Planned.
+  - Several that are ready, merged one at a time: after each merge the agent
+    of the next one is asked to take it in and to run the tests again.
+    Planned.
 - Diff view per worktree, against the base branch.
 - Comments on specific lines, sent back to the agent as feedback.
 - Commit and push from the tool.
@@ -316,7 +328,8 @@ network.
 
 See [ADR-0009](adr/0009-git-and-github-through-clis-behind-traits.md).
 
-- Pull request creation and status.
+- Pull request creation and status, also as the way a repository has its
+  worktrees merged, in the place of a merge on this machine.
 - CI status and logs.
 - Sending a CI failure or a review comment back to the agent that owns the
   worktree.

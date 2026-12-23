@@ -1708,6 +1708,60 @@ fn a_task_gets_a_branch_a_worktree_and_what_its_repository_sets_up() {
 }
 
 #[test]
+fn an_agent_says_that_its_worktree_is_ready_to_be_merged() {
+    let sandbox = Sandbox::new();
+    let app = sandbox.repository("app");
+    let commit = ["commit", "--quiet", "--allow-empty", "--message", "work"];
+    sandbox.run_in(&app, &["repo", "add"]);
+    let started = sandbox.run_in(&app, &["new", "-d", "-w", "fix", "--", "cat"]);
+    assert_eq!(started.code, Some(0), "{started:?}");
+    let fix = sandbox.worktree("app", "fix");
+
+    assert_eq!(
+        sandbox.run_in(&fix, &["ready"]),
+        Run::failed(
+            "gypaete: fix has no commit that main does not have: there is nothing to merge\n"
+        )
+    );
+    git(&fix, &commit);
+    let said = "fix is ready: 1 commit to merge into main. The user merges.\n";
+    assert_eq!(
+        sandbox.run_in(&fix, &["ready", "the wheel scrolls"]),
+        Run::ok(said, "")
+    );
+    let listed = sandbox.run(&["worktree", "list"]).stdout;
+    assert!(
+        listed.trim_end().ends_with("1 commit: the wheel scrolls"),
+        "{listed}"
+    );
+    assert_eq!(
+        sandbox.run_in(&fix, &["ready", "--undo"]),
+        Run::ok("Not ready to be merged any more.\n", "")
+    );
+    assert!(!sandbox.run(&["worktree", "list"]).stdout.contains("READY"));
+    // From elsewhere, and what has moved on is said. In other words than the
+    // commit of the worktree: made in the same second, it would be the same.
+    git(
+        &app,
+        &[
+            "commit",
+            "--quiet",
+            "--allow-empty",
+            "--message",
+            "elsewhere",
+        ],
+    );
+    let refused = sandbox.run(&["ready", "-C", &fix.to_string_lossy()]);
+    assert_eq!(refused.code, Some(1));
+    assert!(
+        refused
+            .stderr
+            .starts_with("gypaete: main has 1 commit that fix does not have: merge main"),
+        "{refused:?}"
+    );
+}
+
+#[test]
 fn a_setup_that_fails_keeps_the_program_from_starting() {
     let sandbox = Sandbox::new();
     let app = known_repository(&sandbox);

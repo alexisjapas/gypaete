@@ -1,7 +1,7 @@
 //! What the window says of the status of a session: on its tab, on the
 //! line of its place in the list, and to a user who is looking elsewhere.
 
-use gypaete_client::{SessionId, SessionInfo, Status};
+use gypaete_client::{Readiness, SessionId, SessionInfo, Status};
 
 /// How much a state asks for the user's attention.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,6 +69,15 @@ pub(crate) fn mark_of_place(tabs: &[&SessionInfo]) -> Option<Mark> {
     })
 }
 
+/// The mark of the line of a place: that of its tabs, or that its work is
+/// ready to be merged, as [`of_line`] chooses.
+pub(crate) fn mark_of_line(tabs: &[&SessionInfo], readiness: Option<&Readiness>) -> Option<Mark> {
+    match readiness {
+        Some(readiness) if readiness.is_ready() && !is_going_on(tabs) => Some(Mark::Done),
+        _ => mark_of_place(tabs),
+    }
+}
+
 /// What is said of a session besides its name, or of a place besides its
 /// own.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -80,6 +89,44 @@ pub(crate) struct Badge {
 
 /// What is said of a session that is stopped.
 pub(crate) const STOPPED: &str = "stopped";
+
+/// What the line of a place says: what its tabs say, or whether its work is
+/// ready to be merged. An agent that works or that waits comes first: what
+/// was ready may not be for long. One that is done has said less than that
+/// its work is ready.
+pub(crate) fn of_line(tabs: &[&SessionInfo], readiness: Option<&Readiness>) -> Option<Badge> {
+    match readiness {
+        Some(readiness) if !is_going_on(tabs) => Some(ready_badge(readiness)),
+        _ => of_place(tabs.iter().copied()),
+    }
+}
+
+/// Whether any agent of a place works, or waits for the user.
+fn is_going_on(tabs: &[&SessionInfo]) -> bool {
+    tabs.iter()
+        .any(|tab| matches!(mark(tab), Mark::Working | Mark::Waiting))
+}
+
+fn ready_badge(readiness: &Readiness) -> Badge {
+    if !readiness.is_ready() {
+        let commits = match readiness.behind {
+            1 => "1 commit".to_owned(),
+            behind => format!("{behind} commits"),
+        };
+        return Badge {
+            tone: Tone::Quiet,
+            text: format!("no longer ready · {commits} behind"),
+        };
+    }
+    Badge {
+        tone: Tone::Finished,
+        text: if readiness.summary.is_empty() {
+            "ready to merge".to_owned()
+        } else {
+            format!("ready to merge · {}", readiness.summary)
+        },
+    }
+}
 
 /// What the line of a place says of its tabs together: the state that asks
 /// the most of the user, and among those that ask as much the one that
@@ -318,6 +365,59 @@ mod tests {
             host_is_another_build: false,
             stopped: false,
         }
+    }
+
+    #[test]
+    fn a_place_says_that_its_work_is_ready_unless_an_agent_goes_on() {
+        let ready = Readiness {
+            summary: "the wheel scrolls".to_owned(),
+            ahead: 2,
+            behind: 0,
+        };
+        let behind = Readiness {
+            behind: 1,
+            ..ready.clone()
+        };
+        let without_words = Readiness::default();
+        let done = session(Status::Done, "Committed.");
+        let working = session(Status::Working, "");
+        let waiting = session(Status::Waiting, "");
+        let said = |tabs: &[&SessionInfo], readiness| {
+            (
+                of_line(tabs, readiness).map(|badge| badge.text),
+                mark_of_line(tabs, readiness),
+            )
+        };
+        let words = "ready to merge · the wheel scrolls".to_owned();
+        // With an agent that is done, and with no tab at all.
+        assert_eq!(
+            said(&[&done], Some(&ready)),
+            (Some(words.clone()), Some(Mark::Done))
+        );
+        assert_eq!(said(&[], Some(&ready)), (Some(words), Some(Mark::Done)));
+        assert_eq!(
+            said(&[], Some(&without_words)).0.as_deref(),
+            Some("ready to merge")
+        );
+        // What goes on is told first.
+        assert_eq!(
+            said(&[&working], Some(&ready)),
+            (Some("working".to_owned()), Some(Mark::Working))
+        );
+        // Also when another agent there is done: it is told as if nothing
+        // had been said to be ready.
+        assert_eq!(
+            said(&[&done, &working], Some(&ready)),
+            said(&[&done, &working], None)
+        );
+        assert_eq!(said(&[&waiting], Some(&ready)).1, Some(Mark::Waiting));
+        // It is no longer ready: the mark is the one of its tabs.
+        assert_eq!(
+            said(&[], Some(&behind)),
+            (Some("no longer ready · 1 commit behind".to_owned()), None)
+        );
+        assert_eq!(said(&[&done], None).1, Some(Mark::Done));
+        assert_eq!(said(&[], None), (None, None));
     }
 
     #[test]

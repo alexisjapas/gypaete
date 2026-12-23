@@ -3102,6 +3102,108 @@ fn a_worktree_that_takes_a_while_is_said_to_be_made() {
 
 #[test]
 #[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_worktree_says_that_its_work_is_ready_to_be_merged() {
+    let mut harness = Harness::start("printf one; cat");
+    harness.wait_until("the first session", |snapshot| {
+        snapshot.row_text(0) == "one"
+    });
+    let app = add_a_repository(&mut harness, "app");
+    harness.click_on("new-worktree:app");
+    let name = harness.agree_to_the_name();
+    harness.wait_for_window("the worktree is listed", |window| {
+        window.worktrees.len() == 2 && window.sessions.len() == 2
+    });
+    let path = harness
+        .window
+        .update(&mut harness.cx, |window, _, _| {
+            window.worktrees[1].path.clone()
+        })
+        .expect("window is open");
+    let fix = std::path::PathBuf::from(&path);
+    let mark = |ready| Action::MarkReady {
+        name: name.clone(),
+        path: path.clone(),
+        ready,
+    };
+    let commit = ["commit", "--quiet", "--allow-empty", "--message", "work"];
+
+    // Nothing was committed there: the daemon refuses, and says why.
+    let asked = mark(true);
+    harness.act(|window, w, cx| window.choose(asked, w, cx));
+    harness.wait_for_window("the refusal is said", |window| {
+        matches!(
+            &window.said,
+            Some(Said::Refusal { what, why })
+                if *what == format!("{name} is not ready to merge.")
+                    && why.contains("there is nothing to merge")
+        )
+    });
+    harness.press("enter");
+
+    // By hand, and taken back: the menu offers the one or the other.
+    git(&fix, &commit);
+    let asked = mark(true);
+    harness.act(|window, w, cx| window.choose(asked, w, cx));
+    harness.wait_for_window("the worktree is ready", |window| {
+        window.worktrees[1]
+            .readiness
+            .as_ref()
+            .is_some_and(|readiness| readiness.is_ready() && readiness.summary.is_empty())
+    });
+    harness.right_click_on(&place("app", &name));
+    harness.wait_for_window("the menu offers to take it back", |window| {
+        window
+            .menu
+            .as_ref()
+            .is_some_and(|menu| menu.actions.contains(&mark(false)))
+    });
+    harness.press("escape");
+    let asked = mark(false);
+    harness.act(|window, w, cx| window.choose(asked, w, cx));
+    harness.wait_for_window("the worktree is not ready any more", |window| {
+        window.worktrees[1].readiness.is_none()
+    });
+
+    // By its agent, from the command line: the window hears of it, and
+    // shows what was done.
+    let socket = harness.connector.runtime_dir.daemon_socket();
+    let client = Client::connect(&socket, "test", |_| {}).expect("connect to the daemon");
+    client
+        .mark_ready(&path, "the wheel scrolls the right way")
+        .expect("it is ready");
+    harness.wait_for_window("what was done is told", |window| {
+        window.worktrees[1]
+            .readiness
+            .as_ref()
+            .is_some_and(|readiness| readiness.summary == "the wheel scrolls the right way")
+    });
+    harness.picture("worktree_ready");
+
+    // The main working tree moves on. Nothing tells the window but the next
+    // thing the daemon does. In other words than the commit of the worktree:
+    // made in the same second, it would be the same one.
+    git(
+        &app,
+        &[
+            "commit",
+            "--quiet",
+            "--allow-empty",
+            "--message",
+            "elsewhere",
+        ],
+    );
+    harness.act(|window, w, cx| window.list_worktrees(w, cx));
+    harness.wait_for_window("the worktree is behind", |window| {
+        window.worktrees[1]
+            .readiness
+            .as_ref()
+            .is_some_and(|readiness| readiness.behind == 1)
+    });
+    harness.picture("worktree_behind");
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
 fn a_worktree_is_made_from_the_line_of_its_repository_and_its_branch_is_renamed() {
     let mut harness = Harness::start("printf one; cat");
     harness.wait_until("the first session", |snapshot| {
@@ -3170,6 +3272,11 @@ fn a_worktree_is_made_from_the_line_of_its_repository_and_its_branch_is_renamed(
         Action::NewTab {
             place: Place::new("app", &made.name),
             runs: Runs::Terminal,
+        },
+        Action::MarkReady {
+            name: made.branch.clone(),
+            path: made.path.clone(),
+            ready: true,
         },
         rename(&made.branch),
         Action::RemoveWorktree {

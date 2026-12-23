@@ -691,10 +691,11 @@ impl Workspace {
         let worktree = line.listed.and_then(|listed| self.worktrees.get(listed));
         let name = name_of_line(place, worktree);
         let tabs: Vec<&SessionInfo> = places::tabs(&self.sessions, place).collect();
-        let mark = status::mark_of_place(&tabs);
+        let readiness = worktree.and_then(|worktree| worktree.readiness.as_ref());
+        let mark = status::mark_of_line(&tabs, readiness);
         let selected = self.place == *place;
         let on = Ground::of(selected, mark == Some(Mark::Waiting), &colors);
-        let tip = match status::of_place(tabs.iter().copied()) {
+        let tip = match status::of_line(&tabs, readiness) {
             Some(badge) => format!("{name}: {}", badge.text),
             None => name,
         };
@@ -811,7 +812,8 @@ impl Workspace {
             let worktree = listed.and_then(|listed| self.worktrees.get(listed));
             let tabs: Vec<&SessionInfo> = places::tabs(&self.sessions, &place).collect();
             let name = bold(&name_of_line(&place, worktree));
-            let badge = status::of_place(tabs.iter().copied()).map(|badge| small(&badge.text));
+            let readiness = worktree.and_then(|worktree| worktree.readiness.as_ref());
+            let badge = status::of_line(&tabs, readiness).map(|badge| small(&badge.text));
             // Lines are cut between words: half of it is not enough.
             let badge = badge.map_or(Pixels::ZERO, |wide| wide.min(wide / 2. + px(36.)));
             let count = match tabs.len() {
@@ -939,7 +941,8 @@ impl Workspace {
         let name = name_of_line(place, worktree);
         let missing = worktree.is_some_and(|worktree| worktree.missing);
         let tabs: Vec<&SessionInfo> = places::tabs(&self.sessions, place).collect();
-        let mark = status::mark_of_place(&tabs);
+        let readiness = worktree.and_then(|worktree| worktree.readiness.as_ref());
+        let mark = status::mark_of_line(&tabs, readiness);
         let selected = self.place == *place;
         let waiting = mark == Some(Mark::Waiting);
         let Ground {
@@ -953,7 +956,7 @@ impl Workspace {
             .flex_shrink_0()
             .pt(px(2.))
             .child(self.mark_of_line(mark, selected, dim, look));
-        let badge = status::of_place(tabs.iter().copied());
+        let badge = status::of_line(&tabs, readiness);
         let bold = selected || waiting;
         let mut words = div().flex_1().min_w_0().flex().flex_col().child(
             div()

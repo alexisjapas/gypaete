@@ -52,6 +52,15 @@ Repositories and worktrees:
                                 current directory is in
       -f, --force               Also when they hold work that is not
                                 committed, which is then lost
+  ready [options] [<summary>]
+                            Say that the work of the worktree the current
+                            directory is in is ready to be merged: for its
+                            agent to type, once it has taken in the branch of
+                            the main working tree, run the tests and
+                            committed. The summary says what was done.
+                            Refused when it could not be merged as it is
+      -C, --cwd <directory>     The worktree this directory is in instead
+      --undo                    It is not ready any more
 
   daemon                    Run the daemon in the foreground; the other
                             commands start one when none is running
@@ -106,6 +115,14 @@ pub(crate) enum Command {
         repository: String,
         force: bool,
         worktrees: Vec<String>,
+    },
+    Ready {
+        /// `None` for the current directory.
+        directory: Option<PathBuf>,
+        /// Take it back.
+        undo: bool,
+        /// Empty for none.
+        summary: String,
     },
     Daemon {
         /// In the place of the daemon that runs, instead of leaving it
@@ -211,6 +228,7 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command,
         }
         "repo" => parse_repo(rest),
         "worktree" => parse_worktree(rest),
+        "ready" => parse_ready(rest),
         _ => Err(format!("{command:?} is not a command")),
     }
 }
@@ -410,6 +428,36 @@ fn parse_worktree(args: Vec<String>) -> Result<Command, String> {
         )),
         None => Err("worktree expects a command: list or remove".to_owned()),
     }
+}
+
+fn parse_ready(args: Vec<String>) -> Result<Command, String> {
+    let mut directory = None;
+    let mut undo = false;
+    let mut words = Vec::new();
+    let mut args = Arguments::new("ready", args);
+    while let Some(argument) = args.next() {
+        match argument {
+            Argument::Option(option, inline) => match option.as_str() {
+                "-C" | "--cwd" => directory = Some(PathBuf::from(args.value(&option, inline)?)),
+                "--undo" => {
+                    flag(&option, inline)?;
+                    undo = true;
+                }
+                _ => return Err(args.unknown(&option)),
+            },
+            // A summary that was not quoted is one all the same.
+            Argument::Word(word) => words.push(word),
+            Argument::End => words.extend(args.rest.by_ref()),
+        }
+    }
+    if undo && !words.is_empty() {
+        return Err("ready takes no summary with --undo".to_owned());
+    }
+    Ok(Command::Ready {
+        directory,
+        undo,
+        summary: words.join(" "),
+    })
 }
 
 #[cfg(test)]
@@ -627,6 +675,27 @@ mod tests {
     }
 
     #[test]
+    fn a_worktree_is_said_to_be_ready() {
+        let ready = |directory: Option<&str>, undo, summary: &str| {
+            Ok(Command::Ready {
+                directory: directory.map(PathBuf::from),
+                undo,
+                summary: summary.to_owned(),
+            })
+        };
+        assert_eq!(parse_words(&["ready"]), ready(None, false, ""));
+        assert_eq!(
+            parse_words(&["ready", "the wheel scrolls"]),
+            ready(None, false, "the wheel scrolls")
+        );
+        assert_eq!(
+            parse_words(&["ready", "-C", "/srv/fix", "the", "wheel", "--", "--undo"]),
+            ready(Some("/srv/fix"), false, "the wheel --undo")
+        );
+        assert_eq!(parse_words(&["ready", "--undo"]), ready(None, true, ""));
+    }
+
+    #[test]
     fn mistakes_are_explained() {
         for (words, message) in [
             (&[][..], "a command is expected"),
@@ -689,6 +758,12 @@ mod tests {
             (
                 &["worktree", "remove", "--all", "x"],
                 "worktree remove has no option --all",
+            ),
+            (&["ready", "--force"], "ready has no option --force"),
+            (&["ready", "--cwd"], "--cwd expects a value"),
+            (
+                &["ready", "--undo", "the wheel"],
+                "ready takes no summary with --undo",
             ),
             (
                 &["worktree", "remove", "--force=1", "x"],

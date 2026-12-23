@@ -2,27 +2,29 @@
 //!
 //! Git is the record of which worktrees exist, and the host of each session
 //! keeps where its session was started. All that is stored here is the list
-//! of repositories: a name and a path each, in one file.
+//! of repositories: a name and a path each, in one file. What was said to be
+//! ready to be merged is kept beside it, by [`crate::ready`].
 //!
 //! Everything here runs git or touches the disk, which can take time: it is
 //! called from a thread of its own, never from the one that owns the state
 //! of the daemon.
 
-use std::fs::{DirBuilder, File};
-use std::io::{self, Write as _};
-use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use gypaete_git::{Checkout, Git, GitError, Worktree};
 use gypaete_proto::{
-    Comparison, ErrorCode, ErrorReply, InWorktree, RepositoryInfo, SessionId, SessionInfo,
-    WorktreeInfo,
+    Comparison, ErrorCode, ErrorReply, InWorktree, Readiness, RepositoryInfo, SessionId,
+    SessionInfo, WorktreeInfo,
 };
 use serde_json::{Value, json};
 
+use crate::files;
 use crate::launcher::Report;
 use crate::names;
+use crate::ready::{Mark, Marks};
+
+const FILE_NAME: &str = "repositories.json";
 
 /// The version of the file this program writes. A file of a later version
 /// is left alone: a newer Gypaete wrote it, and may have put in it what
@@ -140,6 +142,8 @@ pub(crate) struct Repositories {
     git: Arc<dyn Git>,
     /// What the daemon keeps from one run to the next.
     data_dir: PathBuf,
+    /// The worktrees that were said to be ready to be merged.
+    ready: Marks,
     /// One change at a time: two requests for the same new worktree must
     /// not both create it.
     changing: Mutex<()>,
@@ -147,18 +151,16 @@ pub(crate) struct Repositories {
 
 impl Repositories {
     pub(crate) fn new(git: Arc<dyn Git>, data_dir: PathBuf) -> Self {
+        // Git is given the paths of worktrees from their repository, and
+        // programs are started in them: whatever the directory was given
+        // as, it is one place.
+        let data_dir = std::path::absolute(&data_dir).unwrap_or(data_dir);
         Self {
             git,
-            // Git is given the paths of worktrees from their repository,
-            // and programs are started in them: whatever the directory was
-            // given as, it is one place.
-            data_dir: std::path::absolute(&data_dir).unwrap_or(data_dir),
+            ready: Marks::new(data_dir.clone()),
+            data_dir,
             changing: Mutex::new(()),
         }
-    }
-
-    fn file(&self) -> PathBuf {
-        self.data_dir.join("repositories.json")
     }
 
     /// Where the worktrees this daemon creates go: a directory per
@@ -349,20 +351,33 @@ impl Repositories {
         } else {
             vec![self.resolve(repository, None)?]
         };
+        // Worktrees are listed whether this can be read or not.
+        let marks = self.ready.load().unwrap_or_else(|error| {
+            log::warn!("{}", error.message);
+            Vec::new()
+        });
         let mut worktrees = Vec::new();
         for known in repositories {
             match self.git.worktrees(&known.path) {
-                Ok(listed) => worktrees.extend(listed.iter().enumerate().map(|(index, listed)| {
-                    WorktreeInfo {
-                        repository: known.name.clone(),
-                        name: name_of(index, listed),
-                        path: listed.path.to_string_lossy().into_owned(),
-                        branch: listed.branch.clone().unwrap_or_default(),
-                        head: listed.head.clone(),
-                        locked: listed.locked,
-                        missing: listed.prunable,
-                    }
-                })),
+                Ok(listed) => {
+                    let described = listed.iter().enumerate().map(|(index, worktree)| {
+                        // Nothing is merged into another than the main one.
+                        let readiness = (index > 0)
+                            .then(|| self.readiness(&listed[0], worktree, &marks))
+                            .flatten();
+                        WorktreeInfo {
+                            repository: known.name.clone(),
+                            name: name_of(index, worktree),
+                            path: worktree.path.to_string_lossy().into_owned(),
+                            branch: worktree.branch.clone().unwrap_or_default(),
+                            head: worktree.head.clone(),
+                            locked: worktree.locked,
+                            missing: worktree.prunable,
+                            readiness,
+                        }
+                    });
+                    worktrees.extend(described);
+                }
                 // The repository is no longer where it was: that is said of
                 // it, and the others are still listed.
                 Err(GitError::NotARepository { .. }) => worktrees.push(WorktreeInfo {
@@ -375,6 +390,47 @@ impl Repositories {
             }
         }
         Ok(worktrees)
+    }
+
+    /// What is to be said of a worktree that was said to be ready to be
+    /// merged. Nothing when it was not, when it no longer is what was said
+    /// to be ready, or when `main`, the main working tree, has all of it.
+    fn readiness(&self, main: &Worktree, worktree: &Worktree, marks: &[Mark]) -> Option<Readiness> {
+        let mark = marks
+            .iter()
+            .find(|mark| mark.path == worktree.path && mark.head == worktree.head)?;
+        if worktree.prunable || worktree.branch.is_none() || main.head.is_empty() {
+            return None;
+        }
+        let asked = || -> Result<Option<Readiness>, GitError> {
+            if self.git.has_changes(&worktree.path)? {
+                return Ok(None);
+            }
+            let (ahead, behind) = self.apart(main, worktree)?;
+            Ok((ahead > 0).then(|| Readiness {
+                summary: mark.summary.clone(),
+                ahead,
+                behind,
+            }))
+        };
+        asked().unwrap_or_else(|error| {
+            log::warn!(
+                "cannot tell whether {} is still ready: {}",
+                worktree.path.display(),
+                Report(&error)
+            );
+            None
+        })
+    }
+
+    /// How many commits a worktree has that `main` does not, and how many
+    /// `main` has that the worktree does not.
+    fn apart(&self, main: &Worktree, worktree: &Worktree) -> Result<(u64, u64), GitError> {
+        let missing = |from: &str, of: &str| self.git.commits_missing_from(&main.path, from, of);
+        Ok((
+            missing(&main.head, &worktree.head)?,
+            missing(&worktree.head, &main.head)?,
+        ))
     }
 
     /// Where `directory` is, if it is in a repository the daemon knows.
@@ -391,14 +447,7 @@ impl Repositories {
         let known = known
             .into_iter()
             .find(|known| same(&known.path, &main.path))?;
-        let directory = real(directory);
-        // A worktree can be inside another: the innermost one is where the
-        // directory is.
-        let (index, worktree) = listed
-            .iter()
-            .enumerate()
-            .filter(|(_, worktree)| directory.starts_with(real(&worktree.path)))
-            .max_by_key(|(_, worktree)| worktree.path.components().count())?;
+        let (index, worktree) = around(&listed, directory)?;
         Some(Place {
             repository: known.name,
             root: known.path,
@@ -511,7 +560,7 @@ impl Repositories {
             }
         };
         if let Some(parent) = path.parent() {
-            self.create_dir(parent)?;
+            files::create_dir(parent)?;
         }
         self.git
             .add_worktree(&known.path, &path, checkout)
@@ -590,6 +639,99 @@ impl Repositories {
             base: main.branch.clone().unwrap_or_default(),
             ahead,
         })
+    }
+
+    /// Takes note that the work of the worktree `directory` is in is ready
+    /// to be merged, as it is committed now, with a few words on what was
+    /// done. Refused when it could not be merged as it is: the reason says
+    /// what to do, since it is an agent that most often reads it.
+    pub(crate) fn mark_ready(
+        &self,
+        directory: &str,
+        summary: &str,
+    ) -> Result<Comparison, ErrorReply> {
+        let _changing = self.changing.lock().unwrap_or_else(PoisonError::into_inner);
+        let (known, listed, index) = self.place_of(directory)?;
+        let (main, worktree) = (usable(&listed[0])?, &listed[index]);
+        if index == 0 {
+            return Err(invalid(format!(
+                "{} is the main working tree of {}: it is the work of the other worktrees that \
+                 is merged, into this one",
+                worktree.path.display(),
+                known.name
+            )));
+        }
+        let name = name_of(index, worktree);
+        let Some(branch) = &worktree.branch else {
+            return Err(failed(format!(
+                "{name} is on no branch, as in the middle of a rebase: there is none to merge"
+            )));
+        };
+        if self.git.has_changes(&worktree.path).map_err(git_error)? {
+            return Err(failed(format!(
+                "{name} holds changes that are not committed, or files that git does not track: \
+                 commit what is part of the work, have git ignore the rest, and try again"
+            )));
+        }
+        if main.head.is_empty() || worktree.head.is_empty() {
+            return Err(failed(format!(
+                "there is nothing to merge yet: {name} or the main working tree of {} has no \
+                 commit",
+                known.name
+            )));
+        }
+        // What git can be given to merge, branch or not.
+        let base = main.branch.as_deref().unwrap_or(&main.head);
+        let (ahead, behind) = self.apart(main, worktree).map_err(git_error)?;
+        if ahead == 0 {
+            return Err(failed(format!(
+                "{branch} has no commit that {base} does not have: there is nothing to merge"
+            )));
+        }
+        if behind > 0 {
+            let commits = match behind {
+                1 => "1 commit".to_owned(),
+                _ => format!("{behind} commits"),
+            };
+            return Err(failed(format!(
+                "{base} has {commits} that {branch} does not have: merge {base} into {branch}, \
+                 or rebase {branch} onto it, run the tests and try again"
+            )));
+        }
+        self.ready.set(Mark {
+            path: worktree.path.clone(),
+            head: worktree.head.clone(),
+            summary: summary.to_owned(),
+        })?;
+        Ok(Comparison {
+            branch: branch.clone(),
+            base: main.branch.clone().unwrap_or_default(),
+            ahead,
+        })
+    }
+
+    /// Takes [`Self::mark_ready`] back.
+    pub(crate) fn unmark_ready(&self, directory: &str) -> Result<(), ErrorReply> {
+        let _changing = self.changing.lock().unwrap_or_else(PoisonError::into_inner);
+        let (_, listed, index) = self.place_of(directory)?;
+        self.ready.forget(&listed[index].path)
+    }
+
+    /// The repository an absolute path is in, its worktrees, and which of
+    /// them the path is in.
+    fn place_of(&self, directory: &str) -> Result<(Known, Vec<Worktree>, usize), ErrorReply> {
+        if !Path::new(directory).is_absolute() {
+            return Err(invalid(format!("{directory:?} is not an absolute path")));
+        }
+        let known = self.resolve(directory, None)?;
+        let listed = self.listed(&known.path)?;
+        let (index, _) = around(&listed, Path::new(directory)).ok_or_else(|| {
+            invalid(format!(
+                "{directory} is in no working tree of {}",
+                known.name
+            ))
+        })?;
+        Ok((known, listed, index))
     }
 
     /// Gives the branch of a worktree another name. The worktree stays
@@ -773,6 +915,11 @@ impl Repositories {
                 }
                 error
             })?;
+        // It is gone whether this is written or not, and another worktree
+        // in the same place would start from a commit of its own.
+        if let Err(error) = self.ready.forget(&worktree.path) {
+            log::warn!("{}", error.message);
+        }
         // The directory of the repository's worktrees goes with the last of
         // them. It is only removed when empty, and only when it is ours.
         if let Some(parent) = worktree.path.parent()
@@ -787,11 +934,9 @@ impl Repositories {
 
     /// Reads the list. A file that is not there is an empty list.
     fn load(&self) -> Result<Vec<Known>, ErrorReply> {
-        let path = self.file();
-        let text = match std::fs::read_to_string(&path) {
-            Ok(text) => text,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(error) => return Err(failed(format!("cannot read {}: {error}", path.display()))),
+        let path = self.data_dir.join(FILE_NAME);
+        let Some(text) = files::read(&path)? else {
+            return Ok(Vec::new());
         };
         parse(&text).map_err(|reason| {
             failed(format!(
@@ -808,45 +953,14 @@ impl Repositories {
         &self,
         change: impl FnOnce(&mut Vec<Known>) -> Result<T, ErrorReply>,
     ) -> Result<T, ErrorReply> {
-        self.create_dir(&self.data_dir)?;
-        let cannot = |what: &str, path: &Path, error: io::Error| {
-            failed(format!("cannot {what} {}: {error}", path.display()))
-        };
-        let lock_path = self.data_dir.join("repositories.lock");
-        let lock = File::options()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(&lock_path)
-            .map_err(|error| cannot("open", &lock_path, error))?;
-        lock.lock()
-            .map_err(|error| cannot("lock", &lock_path, error))?;
-
+        let _lock = files::lock(&self.data_dir, "repositories.lock")?;
         let mut known = self.load()?;
         let before = known.clone();
         let result = change(&mut known)?;
         if known != before {
-            // Written beside the file, then put in its place: a reader
-            // never sees half a list, and a crash leaves the old one.
-            let path = self.file();
-            let beside = self.data_dir.join("repositories.json.new");
-            let written = File::create(&beside).and_then(|mut file| {
-                file.write_all(render(&known).as_bytes())?;
-                file.sync_all()
-            });
-            written.map_err(|error| cannot("write", &beside, error))?;
-            std::fs::rename(&beside, &path).map_err(|error| cannot("write", &path, error))?;
+            files::replace(&self.data_dir, FILE_NAME, &render(&known))?;
         }
         Ok(result)
-    }
-
-    /// Creates a directory and those above it, for the user alone.
-    fn create_dir(&self, path: &Path) -> Result<(), ErrorReply> {
-        DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(path)
-            .map_err(|error| failed(format!("cannot create {}: {error}", path.display())))
     }
 }
 
@@ -924,6 +1038,17 @@ fn name_of(index: usize, worktree: &Worktree) -> String {
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default()
+}
+
+/// The worktree `directory` is in, with its place among those git listed. A
+/// worktree can be inside another: it is the innermost one.
+fn around<'a>(listed: &'a [Worktree], directory: &Path) -> Option<(usize, &'a Worktree)> {
+    let directory = real(directory);
+    listed
+        .iter()
+        .enumerate()
+        .filter(|(_, worktree)| directory.starts_with(real(&worktree.path)))
+        .max_by_key(|(_, worktree)| worktree.path.components().count())
 }
 
 /// The worktree of `repository` that is called `name`, among those git

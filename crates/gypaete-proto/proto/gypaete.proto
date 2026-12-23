@@ -167,6 +167,22 @@ message Worktree {
   // Git does not find it any more: its directory is gone. For the main
   // working tree, the repository itself can no longer be read.
   bool missing = 7;
+  // Its work was said to be ready to be merged (`MarkReady`). Absent when it
+  // was not, when what it holds is no longer what was said to be ready, and
+  // when it is merged.
+  Readiness readiness = 8;
+}
+
+// Work that was said to be ready to be merged.
+message Readiness {
+  // What was done, in the words of whoever said so. Can be empty.
+  string summary = 1;
+  // How many commits the worktree has that the main working tree does not.
+  uint64 ahead = 2;
+  // How many commits the main working tree has that the worktree does not.
+  // It is only ready when there is none: else the main working tree moved
+  // on since, and the worktree has to take that in first.
+  uint64 behind = 3;
 }
 
 // A coding agent that can be started by its name: one of the programs
@@ -440,6 +456,10 @@ message ClientMessage {
     ProposeWorktree propose_worktree = 34;
     // Reply: `Comparison`.
     CompareWorktree compare_worktree = 35;
+    // Reply: `Comparison`, of the worktree that is now ready.
+    MarkReady mark_ready = 36;
+    // Reply: `Ok`.
+    UnmarkReady unmark_ready = 37;
   }
 }
 
@@ -576,6 +596,25 @@ message CompareWorktree {
   string name = 2;
 }
 
+// Says that the work of a worktree is ready to be merged into what the main
+// working tree of its repository has checked out. It holds for the commit
+// that is checked out at this moment. Refused for the main working tree, for
+// a worktree that is on no branch, that holds what is not committed, that
+// has no commit the main working tree lacks, or that lacks one it has.
+message MarkReady {
+  // An absolute path anywhere inside the worktree.
+  string directory = 1;
+  // What was done, in a few words. Can be empty.
+  string summary = 2;
+}
+
+// Takes `MarkReady` back. Nothing to do for a worktree that was not said to
+// be ready.
+message UnmarkReady {
+  // An absolute path anywhere inside the worktree.
+  string directory = 1;
+}
+
 // Gives the branch a worktree has checked out another name. The worktree
 // stays where it is and keeps its own name, and what runs in it goes on.
 // Refused for the main working tree, for a worktree that is on no branch,
@@ -695,8 +734,9 @@ message SessionEvent {
 // Sent to the clients that subscribed: the repositories the daemon knows, or
 // the worktrees it made or removed, are no longer what they were. It does not
 // say what changed: whoever shows them asks again (`list_repositories`,
-// `list_worktrees`). What is done to a repository with git itself, behind the
-// daemon, is not told.
+// `list_worktrees`). Also sent when the agent of a session in a repository
+// ends its turn: it may have committed, or changed branch. What else is done
+// to a repository with git itself, behind the daemon, is not told.
 message WorktreesChanged {}
 
 // Sent to the clients that subscribed: the agents that are offered, or the

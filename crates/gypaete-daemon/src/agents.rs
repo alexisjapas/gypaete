@@ -10,15 +10,16 @@
 //! own, never from the one that owns the state of the daemon.
 
 use std::ffi::OsString;
-use std::fs::{DirBuilder, File};
-use std::io::{self, Write as _};
-use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
 use gypaete_agents::{KNOWN, Known};
 use gypaete_proto::{AgentInfo, ErrorCode, ErrorReply};
 use serde_json::{Value, json};
+
+use crate::files;
+
+const FILE_NAME: &str = "agents.json";
 
 /// The version of the file this program writes. A file of another version
 /// is left alone.
@@ -47,10 +48,6 @@ impl Agents {
             data_dir,
             changing: Mutex::new(()),
         }
-    }
-
-    fn file(&self) -> PathBuf {
-        self.data_dir.join("agents.json")
     }
 
     /// Every agent Gypaete knows by name, with whether its program is in
@@ -91,33 +88,14 @@ impl Agents {
                 .collect(),
             preferred: preferred.to_owned(),
         };
-
-        let cannot = |what: &str, path: &PathBuf, error: io::Error| {
-            failed(format!("cannot {what} {}: {error}", path.display()))
-        };
-        DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&self.data_dir)
-            .map_err(|error| cannot("create", &self.data_dir, error))?;
-        // Written beside the file, then put in its place: a reader never
-        // sees half of it, and a crash leaves the old one.
-        let (path, beside) = (self.file(), self.data_dir.join("agents.json.new"));
-        let written = File::create(&beside).and_then(|mut file| {
-            file.write_all(render(&choice).as_bytes())?;
-            file.sync_all()
-        });
-        written.map_err(|error| cannot("write", &beside, error))?;
-        std::fs::rename(&beside, &path).map_err(|error| cannot("write", &path, error))
+        files::replace(&self.data_dir, FILE_NAME, &render(&choice))
     }
 
     /// What the user chose; `None` until they do.
     fn load(&self) -> Result<Option<Choice>, ErrorReply> {
-        let path = self.file();
-        let text = match std::fs::read_to_string(&path) {
-            Ok(text) => text,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(failed(format!("cannot read {}: {error}", path.display()))),
+        let path = self.data_dir.join(FILE_NAME);
+        let Some(text) = files::read(&path)? else {
+            return Ok(None);
         };
         parse(&text).map(Some).map_err(|reason| {
             failed(format!(
@@ -351,7 +329,7 @@ mod tests {
         assert_eq!(offered(&agents), ["claude", "vibe"]);
         // In the order of the list, each once. The order of the keys is
         // that of the JSON library, which depends on how it was built.
-        let written = std::fs::read_to_string(agents.file()).expect("the file");
+        let written = std::fs::read_to_string(agents.data_dir.join(FILE_NAME)).expect("the file");
         assert!(written.ends_with("}\n"), "{written:?}");
         assert_eq!(
             serde_json::from_str::<Value>(&written).expect("JSON"),
@@ -384,7 +362,7 @@ mod tests {
         let kept = Kept::new();
         let agents = kept.agents();
         agents.set(&names(&["claude"]), "claude").expect("kept");
-        let before = std::fs::read_to_string(agents.file()).expect("the file");
+        let before = std::fs::read_to_string(agents.data_dir.join(FILE_NAME)).expect("the file");
 
         let unknown = agents
             .set(&names(&["claude", "clod"]), "claude")
@@ -397,7 +375,7 @@ mod tests {
         assert_eq!(not_offered.code, ErrorCode::Invalid);
         assert!(not_offered.message.starts_with("codex is not among"));
         assert_eq!(
-            std::fs::read_to_string(agents.file()).expect("the file"),
+            std::fs::read_to_string(agents.data_dir.join(FILE_NAME)).expect("the file"),
             before
         );
     }
@@ -408,7 +386,7 @@ mod tests {
         let agents = kept.agents();
         std::fs::create_dir_all(&agents.data_dir).expect("create the directory");
         let later = r#"{"version": 2, "offered": ["claude"], "more": true}"#;
-        std::fs::write(agents.file(), later).expect("write the file");
+        std::fs::write(agents.data_dir.join(FILE_NAME), later).expect("write the file");
 
         let refused = agents.list("").expect_err("refused");
         assert_eq!(refused.code, ErrorCode::Failed);
@@ -421,7 +399,7 @@ mod tests {
         );
         agents.set(&names(&["codex"]), "").expect_err("refused");
         assert_eq!(
-            std::fs::read_to_string(agents.file()).expect("the file"),
+            std::fs::read_to_string(agents.data_dir.join(FILE_NAME)).expect("the file"),
             later
         );
 

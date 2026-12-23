@@ -52,6 +52,15 @@ pub(crate) enum Action {
     /// Asks for a branch of a repository, and for what to start in its
     /// worktree.
     NewTask { repository: String },
+    /// Says that the work of a worktree is ready to be merged, or that it is
+    /// not any more. Nothing is merged.
+    MarkReady {
+        /// What the line of the worktree is called.
+        name: String,
+        /// The worktree itself.
+        path: String,
+        ready: bool,
+    },
     /// Asks what to call the branch of a worktree.
     RenameBranch {
         repository: String,
@@ -89,6 +98,8 @@ impl Action {
                 Runs::Agent { label, .. } => format!("New worktree with {label}…"),
             },
             Self::NewTask { .. } => "New task in a worktree…".to_owned(),
+            Self::MarkReady { ready: true, .. } => "Mark as ready to merge".to_owned(),
+            Self::MarkReady { ready: false, .. } => "Mark as not ready".to_owned(),
             Self::RenameBranch { .. } => "Rename branch…".to_owned(),
             Self::ShowAlone(_) => "Show alone".to_owned(),
             Self::CloseSession(_) => "Close tab".to_owned(),
@@ -122,6 +133,7 @@ impl Action {
             Self::NewTab { .. }
             | Self::NewWorktree { .. }
             | Self::NewTask { .. }
+            | Self::MarkReady { .. }
             | Self::RenameBranch { .. }
             | Self::ShowAlone(_)
             | Self::FindRepository { .. } => false,
@@ -206,8 +218,8 @@ pub(crate) fn of_tab(tab: &SessionId, shared: bool) -> Vec<Action> {
 }
 
 /// Everything that can be done from the line of a worktree: a tab there
-/// and, for one that is attached to its repository, another name for its
-/// branch and its removal. The main working tree is not one that is
+/// and, for one that is attached to its repository, whether its work is
+/// ready to be merged, another name for its branch and its removal. The main working tree is not one that is
 /// removed: there, it is the repository that is forgotten, from its own
 /// line. Nothing is started in one that is missing.
 pub(crate) fn of_worktree(worktree: &WorktreeInfo, agents: &[AgentInfo]) -> Vec<Action> {
@@ -220,8 +232,13 @@ pub(crate) fn of_worktree(worktree: &WorktreeInfo, agents: &[AgentInfo]) -> Vec<
         }],
     };
     if place.is_attached() {
-        // On no branch, there is none to rename.
+        // On no branch, there is none to merge or to rename.
         if !worktree.branch.is_empty() && !worktree.missing {
+            actions.push(Action::MarkReady {
+                name: worktree.branch.clone(),
+                path: worktree.path.clone(),
+                ready: worktree.readiness.is_none(),
+            });
             actions.push(Action::RenameBranch {
                 repository: worktree.repository.clone(),
                 worktree: worktree.name.clone(),
@@ -238,6 +255,8 @@ pub(crate) fn of_worktree(worktree: &WorktreeInfo, agents: &[AgentInfo]) -> Vec<
 
 #[cfg(test)]
 mod tests {
+    use gypaete_client::Readiness;
+
     use super::*;
 
     fn labels(actions: &[Action]) -> Vec<String> {
@@ -398,10 +417,32 @@ mod tests {
         );
         assert_eq!(
             labels(&of_worktree(&fix, &[])),
-            ["Terminal", "Rename branch…", "Remove worktree…"]
+            [
+                "Terminal",
+                "Mark as ready to merge",
+                "Rename branch…",
+                "Remove worktree…"
+            ]
+        );
+        // What was said to be ready is taken back, behind or not.
+        let ready = WorktreeInfo {
+            readiness: Some(Readiness {
+                behind: 1,
+                ..Readiness::default()
+            }),
+            ..fix.clone()
+        };
+        assert_eq!(
+            labels(&of_worktree(&ready, &[])),
+            [
+                "Terminal",
+                "Mark as not ready",
+                "Rename branch…",
+                "Remove worktree…"
+            ]
         );
         assert_eq!(
-            of_worktree(&fix, &[])[1],
+            of_worktree(&fix, &[])[2],
             Action::RenameBranch {
                 repository: "app".to_owned(),
                 worktree: "marmot".to_owned(),
@@ -417,7 +458,7 @@ mod tests {
             .iter()
             .map(Action::takes_away)
             .collect();
-        assert_eq!(taking, [false, false, true]);
+        assert_eq!(taking, [false, false, false, true]);
         assert!(Action::CloseSession(SessionId::new("1")).takes_away());
         assert_eq!(
             Action::CloseSession(SessionId::new("1")).label(),

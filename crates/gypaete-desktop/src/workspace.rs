@@ -1433,6 +1433,9 @@ impl Workspace {
                 self.ask_for_worktree(repository, runs, window, cx);
             }
             Action::NewTask { repository } => self.ask_for_task(Some(repository), window, cx),
+            Action::MarkReady { name, path, ready } => {
+                self.mark_ready(name, path, ready, window, cx);
+            }
             Action::RenameBranch {
                 repository,
                 worktree,
@@ -1627,6 +1630,48 @@ impl Workspace {
             ..session_to_create(&runs.program())
         };
         self.start_for(create, None, Some(repository), window, cx);
+    }
+
+    /// Says that the work of the worktree at `path` is ready to be merged,
+    /// or that it is not any more, away from the UI thread. The daemon
+    /// checks that it can be merged, and what it refuses it for is said.
+    fn mark_ready(
+        &mut self,
+        name: String,
+        path: String,
+        ready: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let marking = cx.background_spawn(async move {
+            if ready {
+                client.mark_ready(&path, "").map(|_| ())
+            } else {
+                client.unmark_ready(&path)
+            }
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let marked = marking.await;
+            let _ = this.update_in(cx, |this, window, cx| match marked {
+                // As for a worktree: asked without waiting to be told.
+                Ok(()) => this.list_worktrees(window, cx),
+                Err(error) => {
+                    let refusal = Said::Refusal {
+                        what: if ready {
+                            format!("{name} is not ready to merge.")
+                        } else {
+                            format!("{name} is still marked as ready.")
+                        },
+                        why: describe(&error),
+                    };
+                    this.say(refusal, window, cx);
+                }
+            });
+        })
+        .detach();
     }
 
     /// Gives the branch of a worktree another name, away from the UI
