@@ -127,8 +127,14 @@ What to know:
 - It uses the same daemon as every other client of yours: a daemon that is
   already running stays the version it was started as.
 - The entry holds the path of the checkout: run the installer again if the
-  checkout moves. Deleting `~/.local/share/applications/gypaete-dev.desktop`
-  removes the entry.
+  checkout moves. Or give it several places,
+  `scripts/install-gypaete-dev ~/Code/gypaete ~/Dev/gypaete`: the entry then
+  runs the first one that is there when it is used, so it works before a
+  move and after it, and the same entry suits machines that keep the
+  checkout in different places. An entry whose checkout is nowhere says so
+  in a notification of the desktop.
+- Deleting `~/.local/share/applications/gypaete-dev.desktop` removes the
+  entry.
 - For a keyboard shortcut, give your desktop the path of
   `scripts/gypaete-dev` as the command to run.
 
