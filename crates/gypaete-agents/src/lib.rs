@@ -101,6 +101,17 @@ impl Known {
     }
 }
 
+/// What an agent tells for the environment of its project to be kept as it is
+/// described ([`Agent::environment_event`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EnvironmentEvent {
+    /// It asks which files are to be watched, and what to run before its
+    /// commands.
+    Asked,
+    /// One of those files changed.
+    Changed(PathBuf),
+}
+
 /// What an agent is started with.
 #[derive(Clone, Copy, Debug)]
 pub struct Start<'a> {
@@ -249,6 +260,38 @@ impl Agent {
         Some(answer.to_string())
     }
 
+    /// What the agent says of the environment of its project with one hook
+    /// that is there for it. Only Claude Code has any.
+    pub fn environment_event(self, payload: &[u8]) -> Option<EnvironmentEvent> {
+        match self {
+            Agent::Claude => claude::environment_event(payload),
+            Agent::Codex => None,
+        }
+    }
+
+    /// What to answer to that hook, on its standard output: the files to
+    /// watch from then on, and what its user is told.
+    pub fn environment_answer(
+        self,
+        payload: &[u8],
+        watch: &[PathBuf],
+        said: Option<&str>,
+    ) -> Option<String> {
+        match self {
+            Agent::Claude => claude::environment_answer(payload, watch, said),
+            Agent::Codex => None,
+        }
+    }
+
+    /// The variable that tells that hook which file to write, for what is in
+    /// it to be run before each command of the agent.
+    pub fn preamble_variable(self) -> Option<&'static str> {
+        match self {
+            Agent::Claude => Some(claude::PREAMBLE_VARIABLE),
+            Agent::Codex => None,
+        }
+    }
+
     /// What the agent says with one hook: `payload` is what it gave the hook
     /// on its standard input. `None` for what says nothing of its status.
     pub fn event(self, payload: &[u8]) -> Option<AgentEvent> {
@@ -330,7 +373,7 @@ fn first_line(text: &str) -> String {
 }
 
 /// `text` as one word of a POSIX shell command.
-fn shell_word(text: &str) -> String {
+pub fn shell_word(text: &str) -> String {
     let plain = !text.is_empty()
         && text
             .bytes()

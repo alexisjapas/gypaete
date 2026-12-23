@@ -172,6 +172,10 @@ pub(crate) enum Command {
     /// hand: the arguments are `--`, then the program and its arguments, or
     /// nothing for the shell of the user.
     WithEnvironment(Vec<OsString>),
+    /// Loads the environment of the project again for an agent that runs.
+    /// Run by the hooks of the agent, not by hand: the arguments are the
+    /// name of the agent, where it was started, and the script to write.
+    KeepEnvironment(Vec<OsString>),
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -218,6 +222,9 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command,
     // would take the refusal for an answer.
     if command == "hook" {
         return Ok(Command::Hook(args.collect()));
+    }
+    if command == "keep-environment" {
+        return Ok(Command::KeepEnvironment(args.collect()));
     }
 
     let mut rest = Vec::new();

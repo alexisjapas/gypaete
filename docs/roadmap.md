@@ -361,6 +361,9 @@ platform modules from the start so that these ports stay cheap.
 
 Also expected, but not placed on the roadmap yet:
 
+- What was built for Claude Code first, brought to Codex and to the agents that
+  come after it. The owner chose that order on 2026-12-24: one agent done
+  well, then the others once Gypaete is more finished.
 - Gemini CLI and OpenCode adapters. They come after Codex; where exactly
   depends on how cheap the second adapter turns out to be in milestone 2.
 - An iOS client, reusing the shared client core built for Android.

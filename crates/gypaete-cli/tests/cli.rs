@@ -375,7 +375,7 @@ if [ "$1" != --settings ]; then
     echo "started without settings: $*"
     exit 64
 fi
-hook=$(sed -n 's/^ *"command": "\(.*\)",\{0,1\}$/\1/p' "$2" | head -n 1)
+hook=$(sed -n 's/^ *"command": "\(.* hook claude\)",\{0,1\}$/\1/p' "$2" | head -n 1)
 shift 2
 say() {
     printf '%s' "$1" | sh -c "$hook" || echo "the hook failed: $?"
@@ -2364,4 +2364,147 @@ fn a_program_is_given_the_environment_of_its_project() {
     );
     assert_eq!(ran.code, Some(127));
     assert_eq!(start(&root, &["with-environment", "sh"]).code, Some(2));
+}
+
+/// Stands for `direnv` in the project `$PROJECT`, whose environment is what
+/// its file `tools` says. A file is allowed when `$ALLOWED` holds what is in
+/// it. A project that is broken has the environment before, with an error, as
+/// nix-direnv does.
+const FAKE_WATCHING_DIRENV: &str = r#"#!/bin/sh
+allowed=1
+cmp -s "$PROJECT/.envrc" "$ALLOWED" && allowed=0
+case $1 in
+status) echo "{\"state\":{\"foundRC\":{\"allowed\":$allowed}}}" ;;
+show_dump)
+    [ "$2" = dump ] || exit 1
+    echo "[{\"path\":\"$PROJECT/.envrc\"},{\"path\":\"$PROJECT/tools\"},"
+    echo "{\"path\":\"$PROJECT/.direnv/made\"}]"
+    ;;
+export)
+    [ $allowed = 0 ] || { echo '{"DIRENV_WATCHES":"dump"}'; echo 'error: blocked' >&2; exit 1; }
+    fell_back=null
+    if [ "$(cat "$PROJECT/tools")" = broken ]; then
+        fell_back='"1"'
+        echo 'nix-direnv: looking' >&2
+        echo 'error: it is broken' >&2
+    else
+        cp "$PROJECT/tools" "$PROJECT/made"
+    fi
+    echo "{\"TOOL\":\"$(cat "$PROJECT/made")\",\"DIRENV_WATCHES\":\"dump\","
+    echo "\"NIX_DIRENV_DID_FALLBACK\":$fell_back}"
+    ;;
+esac
+"#;
+
+#[test]
+fn the_environment_of_an_agent_that_runs_follows_its_project() {
+    let sandbox = Sandbox::new();
+    write_program(&sandbox.programs().join("direnv"), FAKE_WATCHING_DIRENV);
+    let app = sandbox.programs().join("app");
+    std::fs::create_dir_all(&app).expect("create a directory");
+    let write = |name: &str, content: &str| {
+        std::fs::write(app.join(name), content).expect("write");
+    };
+    let path = std::env::join_paths(std::iter::once(sandbox.programs()).chain(
+        std::env::split_paths(&std::env::var_os("PATH").expect("a PATH")),
+    ))
+    .expect("a PATH");
+    let with_environment = |command: &mut Command| {
+        command
+            .current_dir("/")
+            .env("PATH", &path)
+            .env("PROJECT", &app)
+            .env("ALLOWED", app.join("allowed"))
+            .env("CLAUDE_ENV_FILE", app.join("preamble"))
+            .env_remove("DIRENV_DIFF")
+            .env_remove("DIRENV_WATCHES")
+            .env_remove("GYPAETE_REPOSITORY")
+            .env_remove("GYPAETE_WORKTREE")
+            .env("TOOL", "first");
+    };
+    // What the agent does when something happens, and what it is answered.
+    let tell = |event: &str| -> serde_json::Value {
+        let script = app.join("environment.sh");
+        let mut hook = sandbox.command(&["keep-environment", "claude"]);
+        hook.args([&app, &script]);
+        with_environment(&mut hook);
+        let mut hook = hook
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("the hook runs");
+        let payload = serde_json::json!({
+            "hook_event_name": event,
+            "file_path": app.join("tools"),
+        });
+        let mut stdin = hook.stdin.take().expect("its input");
+        std::io::Write::write_all(&mut stdin, payload.to_string().as_bytes()).expect("told");
+        drop(stdin);
+        let ran = hook.wait_with_output().expect("the hook ends");
+        assert!(ran.status.success());
+        serde_json::from_slice(&ran.stdout).expect("an answer")
+    };
+    // What a command of the agent has, and what it is told.
+    let command = || {
+        let mut shell = Command::new("sh");
+        shell.args(["-c", ". \"$CLAUDE_ENV_FILE\"; echo \"$TOOL\""]);
+        with_environment(&mut shell);
+        let ran = Run::from(shell.output().expect("sh runs"));
+        (ran.stdout.trim_end().to_owned(), ran.stderr)
+    };
+    let watched = |answer: &serde_json::Value| {
+        let files = answer["hookSpecificOutput"]["watchPaths"].as_array();
+        let files = files.expect("files to watch").iter();
+        files
+            .map(|file| {
+                let file = Path::new(file.as_str().expect("a path"));
+                let name = file.strip_prefix(&app).expect("a file of the project");
+                name.display().to_string()
+            })
+            .collect::<Vec<_>>()
+    };
+
+    // A project that describes nothing yet can come to.
+    let answer = tell("SessionStart");
+    assert_eq!(watched(&answer), [".envrc", "flake.nix", "flake.lock"]);
+    assert_eq!(command(), ("first".to_owned(), String::new()));
+
+    // What the user did not allow is not run, and they are told.
+    write(".envrc", "use tools");
+    write("tools", "second");
+    assert_eq!(watched(&tell("CwdChanged")), [".envrc", "tools"]);
+    let answer = tell("FileChanged");
+    let words = answer["systemMessage"].as_str().expect("it is said");
+    assert!(words.contains("direnv allow"), "{words}");
+    let (tool, said) = command();
+    assert_eq!(tool, "first");
+    assert!(said.contains("It is for the user to allow"), "{said}");
+
+    // Once it is, the next command has it, and says so once.
+    write("allowed", "use tools");
+    let answer = tell("FileChanged");
+    assert_eq!(watched(&answer), [".envrc", "tools"]);
+    assert_eq!(answer.get("systemMessage"), None);
+    let (tool, said) = command();
+    assert_eq!(tool, "second");
+    assert!(said.starts_with("[gypaete: ") && said.contains("the new one"));
+    assert_eq!(command(), ("second".to_owned(), String::new()));
+
+    // What makes no difference is not told.
+    tell("FileChanged");
+    assert_eq!(command(), ("second".to_owned(), String::new()));
+
+    // One that is broken keeps the one before, and the reason is told.
+    write("tools", "broken");
+    let answer = tell("FileChanged");
+    let words = answer["systemMessage"].as_str().expect("it is said");
+    assert!(words.ends_with("error: it is broken"), "{words}");
+    let (tool, said) = command();
+    assert_eq!(tool, "second");
+    assert!(said.contains("commands have the one before"), "{said}");
+
+    // Going elsewhere changes nothing: it is that of the project.
+    std::fs::remove_file(app.join("preamble")).expect("forgotten by the agent");
+    assert_eq!(watched(&tell("CwdChanged")), [".envrc", "tools"]);
+    assert_eq!(command(), ("second".to_owned(), String::new()));
 }

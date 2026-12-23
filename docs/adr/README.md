@@ -68,5 +68,5 @@ changed in an afternoon does not need one.
 | [0027](0027-codex-is-given-its-hooks-and-their-trust-at-launch.md) | Codex is given its hooks, and the trust in them, on its command line (refines 0003 and 0017) | Accepted |
 | [0028](0028-the-agent-of-a-worktree-says-it-is-ready-to-merge.md) | The agent of a worktree says it is ready to merge, the user merges (refines 0010 and 0018) | Accepted |
 | [0029](0029-the-window-merges-a-worktree-that-was-read.md) | The window merges a worktree that is ready, once its agent was read (refines 0017, 0024 and 0028) | Proposed |
-| [0030](0030-a-session-is-given-the-environment-of-its-project.md) | A session is given the environment of its project, by direnv (refines 0010 and 0018) | Proposed |
+| [0030](0030-a-session-is-given-the-environment-of-its-project.md) | A session is given the environment of its project, by direnv (refines 0010 and 0018) | Accepted |
 | [0031](0031-an-agent-proposes-a-session-for-what-is-off-topic.md) | An agent proposes a session of its own for what is off topic, the user starts it (refines 0010, 0024 and 0028) | Proposed |

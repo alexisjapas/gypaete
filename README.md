@@ -234,7 +234,8 @@ What it does and does not do:
 - An agent has the environment of its project, in the main working tree as in
   every worktree, when an `.envrc` makes it and `direnv` is installed. An
   `.envrc` you allowed in the main working tree is allowed in its worktrees
-  while it is the same.
+  while it is the same. When that file or the flake changes, the next command
+  of a Claude Code that runs has the new environment.
 - Covered by automated tests: the daemon killed under running sessions, with
   real processes; and, driving a real window off screen: colors and
   text styles, wide and combining characters, box drawing, typing, control

@@ -752,8 +752,12 @@ without installing anything globally.
 directory before it starts, where there is an `.envrc` and direnv is
 installed, and an `.envrc` that is allowed in the main working tree is
 allowed in its worktrees while it is the same
-([ADR-0030](adr/0030-a-session-is-given-the-environment-of-its-project.md),
-proposed). A shell loads it by itself, with the hook of its user.
+([ADR-0030](adr/0030-a-session-is-given-the-environment-of-its-project.md)).
+A shell loads it by itself, with the hook of its user. Claude Code follows it
+while it runs: when the `.envrc`, the flake or another file `direnv` looked at
+changes, `gypaete keep-environment`, run by a hook, loads it again, and the
+next command of the agent has it and is told. When it cannot be loaded, the
+one before is kept and the reason is told.
 
 There is no container or VM isolation in v1.
 
@@ -1435,6 +1439,8 @@ What repositories and worktrees leave out so far:
 - Clients are told when the daemon makes or removes a worktree, not when
   git itself is used to: nothing watches a repository, nor what changes
   inside a worktree.
+- The environment of a project is only followed by Claude Code: Codex has that
+  of when its tab was started.
 - The teardown script is only run for a worktree that Gypaete removes: what
   is kept elsewhere for one that was removed with git stays. Nothing shows
   what worktrees take on the disk.

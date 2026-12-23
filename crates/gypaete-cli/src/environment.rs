@@ -17,10 +17,10 @@ use serde_json::Value;
 
 use crate::say;
 
-const DIRENV: &str = "direnv";
+pub(crate) const DIRENV: &str = "direnv";
 
 /// Set by `direnv` where it changed something, with what it changed.
-const LOADED_VARIABLE: &str = "DIRENV_DIFF";
+pub(crate) const LOADED_VARIABLE: &str = "DIRENV_DIFF";
 
 /// What changes from the environment of this process: the variables that are
 /// set, and those that are taken away.
@@ -34,7 +34,7 @@ pub(crate) struct Environment {
 
 /// Whether the user lets `direnv` run a file, as it says itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Consent {
+pub(crate) enum Consent {
     Allowed,
     /// The user has not said, for this file at this place as it is now.
     NotAsked,
@@ -146,14 +146,16 @@ pub(crate) fn allow_as_in_the_repository() {
 }
 
 /// The file `direnv` would run in a directory: the nearest one above.
-fn file_of(directory: &Path) -> Option<PathBuf> {
+pub(crate) fn file_of(directory: &Path) -> Option<PathBuf> {
     directory
         .ancestors()
         .map(|directory| directory.join(ENVIRONMENT_FILE))
         .find(|file| file.is_file())
 }
 
-fn consent_with_that_of_the_repository(file: &Path) -> Result<Consent, Option<io::Error>> {
+pub(crate) fn consent_with_that_of_the_repository(
+    file: &Path,
+) -> Result<Consent, Option<io::Error>> {
     let consent = consent(file)?;
     if consent != Consent::NotAsked {
         return Ok(consent);
@@ -223,7 +225,7 @@ fn consent_from(status: &[u8]) -> Option<Consent> {
 /// The changes `direnv export json` tells: a value for each variable that is
 /// set, `null` for one that is taken away, and nothing at all when nothing
 /// changes.
-fn changes_from(output: &[u8]) -> Result<BTreeMap<String, Option<String>>, String> {
+pub(crate) fn changes_from(output: &[u8]) -> Result<BTreeMap<String, Option<String>>, String> {
     if output.trim_ascii().is_empty() {
         return Ok(BTreeMap::new());
     }

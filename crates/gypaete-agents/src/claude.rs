@@ -14,13 +14,13 @@
 
 use std::fs;
 use std::os::unix::fs::DirBuilderExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use gypaete_proto::{AgentEvent, AgentEventKind};
 use serde_json::{Map, Value, json};
 
 use crate::options::{Takes, kept};
-use crate::{Agent, PrepareError, Start, first_line, shell_word};
+use crate::{Agent, EnvironmentEvent, PrepareError, Start, first_line, shell_word};
 
 /// The file of the session's directory the settings are written to.
 const SETTINGS_FILE: &str = "claude-settings.json";
@@ -47,6 +47,29 @@ const EVENTS: &[&str] = &[
     "Interrupt",
     "SessionEnd",
 ];
+
+/// The events that keep the environment of the project as it is described.
+/// What Claude Code watches and what it runs before its commands are
+/// forgotten when it changes directory, and are given again then.
+const ENVIRONMENT_EVENTS: &[(&str, u64)] = &[
+    ("SessionStart", HOOK_TIMEOUT_SECONDS),
+    ("CwdChanged", HOOK_TIMEOUT_SECONDS),
+    ("FileChanged", LOADING_TIMEOUT_SECONDS),
+];
+
+/// How long an environment can take to be loaded, in seconds: it can have to
+/// be downloaded or built. Claude Code does not wait for it.
+const LOADING_TIMEOUT_SECONDS: u64 = 30 * 60;
+
+/// The file of the session's directory that holds what changed in the
+/// environment since the agent was started, and what the names of those that
+/// go with it start with.
+const ENVIRONMENT_SCRIPT: &str = "environment.sh";
+const ENVIRONMENT_FILES: &str = "environment.";
+
+/// Tells the hooks of [`ENVIRONMENT_EVENTS`] a file, whose content Claude
+/// Code runs before each command.
+pub(crate) const PREAMBLE_VARIABLE: &str = "CLAUDE_ENV_FILE";
 
 /// The option that makes Claude Code go on with a conversation.
 const RESUME_OPTION: &str = "--resume";
@@ -104,7 +127,29 @@ pub(crate) fn prepare(start: Start<'_>) -> Result<Vec<String>, PrepareError> {
         .to_str()
         .ok_or_else(|| PrepareError::Path(start.hook_program.to_owned()))?;
     let command = format!("{} hook {}", shell_word(program), Agent::Claude.name());
-    let settings = with_hooks(base, &command)?;
+    let mut hooks: Vec<_> = EVENTS
+        .iter()
+        .map(|event| (*event, command.clone(), HOOK_TIMEOUT_SECONDS))
+        .collect();
+    // A directory that is not text cannot be told: the agent goes without.
+    if let (Some(cwd), Some(script)) = (
+        start.cwd.to_str(),
+        start.dir.join(ENVIRONMENT_SCRIPT).to_str(),
+    ) {
+        let command = format!(
+            "{} keep-environment {} {} {}",
+            shell_word(program),
+            Agent::Claude.name(),
+            shell_word(cwd),
+            shell_word(script)
+        );
+        hooks.extend(
+            ENVIRONMENT_EVENTS
+                .iter()
+                .map(|(event, timeout)| (*event, command.clone(), *timeout)),
+        );
+    }
+    let settings = with_hooks(base, hooks)?;
 
     let path = start.dir.join(SETTINGS_FILE);
     let Some(path_text) = path.to_str() else {
@@ -120,6 +165,18 @@ pub(crate) fn prepare(start: Start<'_>) -> Result<Vec<String>, PrepareError> {
         .mode(0o700)
         .create(start.dir)
         .map_err(write)?;
+    // What changed since the agent was started the last time is in the
+    // environment it is started with now.
+    let left = fs::read_dir(start.dir).map_err(write)?;
+    for file in left.flatten() {
+        let name = file.file_name();
+        if name
+            .as_encoded_bytes()
+            .starts_with(ENVIRONMENT_FILES.as_bytes())
+        {
+            let _ = fs::remove_file(file.path());
+        }
+    }
     let mut text = format!("{:#}", Value::Object(settings));
     text.push('\n');
     fs::write(&path, text).map_err(write)?;
@@ -187,10 +244,11 @@ fn read_settings(given: &str, cwd: &Path) -> Result<Map<String, Value>, PrepareE
     }
 }
 
-/// Adds the hooks to settings, after the hooks that are already there.
+/// Adds hooks to settings, after the hooks that are already there. Each is
+/// an event, a command and how long it can take, in seconds.
 fn with_hooks(
     mut settings: Map<String, Value>,
-    command: &str,
+    added: Vec<(&str, String, u64)>,
 ) -> Result<Map<String, Value>, PrepareError> {
     let hooks = settings
         .entry("hooks")
@@ -200,9 +258,9 @@ fn with_hooks(
             "their hooks are not a JSON object".to_owned(),
         ));
     };
-    for event in EVENTS {
+    for (event, command, timeout) in added {
         let groups = hooks
-            .entry(*event)
+            .entry(event)
             .or_insert_with(|| Value::Array(Vec::new()));
         let Value::Array(groups) = groups else {
             return Err(PrepareError::Settings(format!(
@@ -213,7 +271,7 @@ fn with_hooks(
             "hooks": [{
                 "type": "command",
                 "command": command,
-                "timeout": HOOK_TIMEOUT_SECONDS,
+                "timeout": timeout,
             }],
         }));
     }
@@ -262,6 +320,34 @@ pub(crate) fn event(payload: &[u8]) -> Option<AgentEvent> {
         "SessionEnd" if own => event(AgentEventKind::Ended),
         _ => return None,
     })
+}
+
+pub(crate) fn environment_event(payload: &[u8]) -> Option<EnvironmentEvent> {
+    let payload: Value = serde_json::from_slice(payload).ok()?;
+    let text = |name: &str| payload.get(name).and_then(Value::as_str).unwrap_or("");
+    match text("hook_event_name") {
+        "SessionStart" | "CwdChanged" => Some(EnvironmentEvent::Asked),
+        "FileChanged" => Some(EnvironmentEvent::Changed(PathBuf::from(text("file_path")))),
+        _ => None,
+    }
+}
+
+pub(crate) fn environment_answer(
+    payload: &[u8],
+    watch: &[PathBuf],
+    said: Option<&str>,
+) -> Option<String> {
+    let payload: Value = serde_json::from_slice(payload).ok()?;
+    let mut answer = json!({
+        "hookSpecificOutput": {
+            "hookEventName": payload.get("hook_event_name")?,
+            "watchPaths": watch.iter().filter_map(|file| file.to_str()).collect::<Vec<_>>(),
+        },
+    });
+    if let Some(said) = said {
+        answer["systemMessage"] = said.into();
+    }
+    Some(answer.to_string())
 }
 
 /// What a permission request asks for, in a few words.
@@ -365,18 +451,46 @@ mod tests {
         })
     }
 
+    /// The one that keeps the environment of an agent started in `directory`.
+    fn environment_hook(directory: &TempDir, timeout: u64) -> Value {
+        let at = directory.0.display();
+        json!({
+            "hooks": [{
+                "type": "command",
+                "command": format!(
+                    "/opt/gypaete/bin/gypaete keep-environment claude {at} \
+                     {at}/agents/7/environment.sh"
+                ),
+                "timeout": timeout,
+            }],
+        })
+    }
+
     #[test]
     fn the_agent_is_started_with_settings_that_hold_the_hooks() {
         let directory = TempDir::new();
+        // What is left of when it was started before is not for this time.
+        let left = directory.0.join("agents/7/environment.sh");
+        fs::create_dir_all(left.parent().expect("a parent")).expect("create");
+        fs::write(&left, "export OLD=1").expect("write");
         let (args, settings) = prepared(&directory, &["--continue", "--", "--settings", "x"]);
         // What the user asked for follows, untouched.
         assert_eq!(args[2..], words(&["--continue", "--", "--settings", "x"]));
 
         let hooks = settings["hooks"].as_object().expect("hooks");
-        assert_eq!(hooks.len(), EVENTS.len());
+        assert!(!left.exists());
+        assert_eq!(hooks.len(), EVENTS.len() + 2);
         for event in EVENTS {
-            assert_eq!(hooks[*event], json!([own_hook()]), "{event}");
+            assert_eq!(hooks[*event][0], own_hook(), "{event}");
         }
+        let start = &hooks["SessionStart"][1];
+        assert_eq!(*start, environment_hook(&directory, 5));
+        assert_eq!(
+            hooks["CwdChanged"],
+            json!([environment_hook(&directory, 5)])
+        );
+        let reload = json!([environment_hook(&directory, 1800)]);
+        assert_eq!(hooks["FileChanged"], reload);
         assert_eq!(settings.as_object().map(Map::len), Some(1));
     }
 
@@ -433,7 +547,7 @@ mod tests {
             settings["hooks"]["Stop"],
             json!([theirs["hooks"]["Stop"][0], own_hook()])
         );
-        assert_eq!(settings["hooks"]["SessionStart"], json!([own_hook()]));
+        assert_eq!(settings["hooks"]["SessionStart"][0], own_hook());
 
         // As a file, named from where the agent starts.
         fs::write(directory.0.join("mine.json"), theirs.to_string()).expect("write");

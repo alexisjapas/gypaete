@@ -6,6 +6,7 @@
 mod args;
 mod attach;
 mod environment;
+mod reload;
 mod render;
 mod tty;
 
@@ -31,6 +32,7 @@ use gypaete_proto::local::{
 use crate::args::{Command, New};
 use crate::attach::Ending;
 use crate::environment::Environment;
+use crate::reload::Kept;
 
 /// How this program names itself to a daemon.
 const SOFTWARE: &str = concat!("gypaete ", env!("CARGO_PKG_VERSION"));
@@ -114,6 +116,7 @@ fn run(command: Command) -> Result<ExitCode, String> {
         }
         Command::Host(args) => return host(args),
         Command::Hook(args) => return Ok(hook(&args)),
+        Command::KeepEnvironment(args) => return Ok(keep_environment(args)),
         Command::AfterSetup(args) => return Ok(after_setup(args)),
         Command::RunAgain(args) => return Ok(run_again(args)),
         Command::WithEnvironment(args) => return Ok(with_environment(args)),
@@ -527,12 +530,7 @@ fn report(args: &[OsString]) -> Result<(), Unreported> {
     let session = std::env::var(SESSION_VARIABLE)
         .map_err(|_| Unreported::Failed(format!("{SESSION_VARIABLE} is not set")))?;
 
-    let mut said = Vec::new();
-    io::stdin()
-        .lock()
-        .take(HOOK_INPUT_BYTES)
-        .read_to_end(&mut said)
-        .map_err(|error| Unreported::Failed(format!("cannot read the standard input: {error}")))?;
+    let said = what_the_agent_says().map_err(Unreported::Failed)?;
     if let Some(in_a_worktree) = is_in_a_worktree()
         && let Ok(program) = std::env::current_exe()
         && let Some(told) = agent.told_at_start(&said, &program, in_a_worktree)
@@ -551,6 +549,45 @@ fn report(args: &[OsString]) -> Result<(), Unreported> {
         HOOK_PATIENCE,
     )
     .map_err(|error| Unreported::Failed(explain(error)))
+}
+
+/// What the agent that runs a hook gives it.
+fn what_the_agent_says() -> Result<Vec<u8>, String> {
+    let mut said = Vec::new();
+    io::stdin()
+        .lock()
+        .take(HOOK_INPUT_BYTES)
+        .read_to_end(&mut said)
+        .map_err(|error| format!("cannot read the standard input: {error}"))?;
+    Ok(said)
+}
+
+/// Keeps the environment of an agent like that of its project. As for the
+/// other hooks, whatever happens the agent goes on.
+fn keep_environment(args: Vec<OsString>) -> ExitCode {
+    let kept = || {
+        let [agent, directory, script] = <[OsString; 3]>::try_from(args)
+            .map_err(|_| "an agent, a directory and a file are expected".to_owned())?;
+        let agent = agent
+            .to_str()
+            .and_then(Agent::from_name)
+            .ok_or("the agent is not one this program knows")?;
+        let said = what_the_agent_says()?;
+        let Some(event) = agent.environment_event(&said) else {
+            return Ok(());
+        };
+        let preamble = agent.preamble_variable().and_then(std::env::var_os);
+        let kept = Kept::new(directory.into(), script.into());
+        let (watch, words) = kept.follow(&event, preamble.as_deref())?;
+        if let Some(answer) = agent.environment_answer(&said, &watch, words.as_deref()) {
+            print(&answer);
+        }
+        Ok::<(), String>(())
+    };
+    if let Err(reason) = kept() {
+        log::warn!("keep-environment: {reason}");
+    }
+    ExitCode::SUCCESS
 }
 
 fn create(client: &Client, new: New) -> Result<ExitCode, String> {
