@@ -145,8 +145,10 @@ daemon hangs up.
   was seen in a panel yet: what COSMIC does with them is known from its
   sources only.
 - When clients connect from other machines (milestone 4), who may ask for
-  `Quit` has to be decided with who may stop the daemon. When the daemon
-  runs as a service (planned), both have to agree with the service manager.
+  `Quit` has to be decided with who may stop the daemon. If the daemon runs
+  as a service one day (an
+  [idea for later](../ideas.md#the-daemon-as-a-service), not a plan), both
+  have to agree with the service manager.
 
 ## Alternatives considered
 

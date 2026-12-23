@@ -130,6 +130,13 @@ Makes Gypaete usable as the daily driver. See
   and whether an agent waits, and to restart or stop it. Not in the first
   plan of this milestone: the owner asked for it on 2026-12-23. **Exists**,
   as `gypaete-tray`, which the window starts.
+- Sessions that come back when Gypaete is opened again after everything was
+  stopped, or after the machine was restarted: the list of the sessions,
+  and each agent started again with its own resume, where it has one. Not
+  in the first plan of this milestone: the owner asked for it on
+  2026-12-23, as what is started next. **Planned.** What comes back beyond
+  that, and what "Stop everything" then means for a session, are to be
+  decided with an ADR.
 - Then Codex as the second agent. Adding it is what validates the agent adapter
   abstraction; one agent proves nothing about it.
 

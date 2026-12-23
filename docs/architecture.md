@@ -100,8 +100,9 @@ are running by connecting to the host sockets in its runtime directory. It
 creates and removes worktrees by running git (see [Worktrees](#worktrees)).
 
 A client that finds no daemon starts one, which then outlives it. Running it
-as a systemd user service, installed by a home-manager module shipped in the
-flake, is planned.
+as a service of the system was planned, and is now among the
+[ideas for later](ideas.md#the-daemon-as-a-service): the owner put it aside
+on 2026-12-23.
 
 **Exists today:** the daemon is replaced on request, and never by itself
 ([ADR-0019](adr/0019-the-daemon-is-replaced-on-request.md)). A daemon
@@ -352,7 +353,7 @@ knows that repository. Its host keeps both, so they survive the daemon.
 | A client loses its connection (phone goes offline) | None. On reconnection the client gets the current screen, then live updates. | Exists today, for local clients |
 | The daemon crashes or is upgraded | None. Hosts keep the agents alive; the new daemon finds the hosts and asks each one for its screen. | Exists today |
 | A host process crashes | That session's process is lost. Other sessions are unaffected. The conversation can be resumed as after a reboot. | Exists today, without the resume |
-| The machine reboots | Processes are gone. The daemon restores the list of sessions from the database and relaunches them using the agent's own session resume (for example `claude --resume`), where the agent has one. | Planned |
+| The machine reboots, or everything was stopped | Processes are gone. The daemon restores the list of sessions from the database and relaunches them using the agent's own session resume (for example `claude --resume`), where the agent has one. | Planned, next in milestone 2 |
 
 The last row is a deliberate limit. Gypaete does not try to checkpoint
 processes. It will record enough (agent kind, working directory, the agent's

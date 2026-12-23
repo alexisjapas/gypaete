@@ -55,6 +55,7 @@ including the closest existing project, OxiMux.
 | Repositories, a worktree and a branch per task, setup scripts; tasks started from the window | 2 | Implemented, tried on a throwaway repository |
 | Adding a repository, opening and removing a worktree from the window | 2 | Implemented, tried in tests only |
 | Replacing the daemon without ending a session; a client says when the daemon is another build, when its own build was replaced, and which sessions run in a host of another build | 2 | Implemented, tried from the command line |
+| Sessions that come back after everything was stopped, or after a restart of the machine | 2 | Planned, next |
 | Codex as a second agent | 2 | Planned |
 | Diff review, line comments sent back to the agent, commit and push | 3 | Planned |
 | Remote access over iroh, QR pairing, Android client | 4 | Planned |

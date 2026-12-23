@@ -62,3 +62,36 @@ sequenceDiagram
 
 What it would rest on exists since milestone 2: the status that tells when an
 agent is idle. Nothing of the rooms themselves was built.
+
+## The daemon as a service
+
+Put aside by the owner on 2026-12-23. It was planned as a systemd user
+service, installed by a home-manager module shipped in the flake.
+
+A client that finds no daemon starts one, which then outlives it: that is
+how Gypaete starts today, and it needs nothing of the system. What a service
+manager would add to it:
+
+- The daemon and its sessions would run with no desktop session open: after
+  a logout, or on a machine nobody is logged in to, which is where the
+  daemon of a VPS runs (milestone 4).
+- Each session could be in a group of processes of its own, with its own
+  limits, so that an agent that takes all the memory is ended alone.
+- The daemon would be started at login and again after a crash, and its log
+  would be kept by the system. Today the log is in the runtime directory,
+  which is emptied when the machine restarts.
+
+What it would not add: a session does not survive the machine being
+restarted, with or without it.
+
+What it would cost: a service manager ends every process of a service that
+it stops. Each session host would need a unit of its own, or restarting the
+service would end the sessions, which a daemon that is replaced never does
+([ADR-0019](adr/0019-the-daemon-is-replaced-on-request.md)). That is code
+that speaks to one service manager.
+
+If it comes back, it is as a way to install Gypaete on top of the start on
+demand, not in place of it. The service managers differ from one system to
+the next: launchd on macOS, tasks run at logon on Windows.
+[ADR-0006](adr/0006-session-host-process.md) already turned down a design
+that held to one of them. Nothing of it was built.

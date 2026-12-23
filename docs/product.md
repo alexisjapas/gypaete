@@ -82,8 +82,8 @@ Gypaete takes the core workflow and differs on four points:
 1. **Native rendering.** A GPU-rendered UI with no web engine, for low input
    latency and a small memory and CPU footprint.
 2. **NixOS first.** A flake with a development shell and a package is part of
-   the project today; a module to run the daemon as a service is planned. None
-   of it is a community afterthought.
+   the project today, and none of it is a community afterthought. A module to
+   run the daemon as a service is an [idea for later](ideas.md), not a plan.
 3. **Phone access without an account.** Pairing by QR code and a peer-to-peer,
    end-to-end encrypted link. Nothing to sign in to.
 4. **Concertation between existing sessions.** Agents can already spawn

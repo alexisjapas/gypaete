@@ -144,8 +144,10 @@ no session.
 - When clients connect from other machines (milestone 4), who may stop the
   daemon has to be decided with what a paired device is allowed: a remote
   client cannot start it again.
-- When the daemon runs as a service (planned), restarting it is the job of
-  the service manager. This request then has to agree with it.
+- If the daemon runs as a service one day (an
+  [idea for later](../ideas.md#the-daemon-as-a-service), not a plan),
+  restarting it is the job of the service manager. This request then has to
+  agree with it.
 
 ## Alternatives considered
 
