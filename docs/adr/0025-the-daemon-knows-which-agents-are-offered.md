@@ -51,8 +51,8 @@ them, in the order of the list, is preferred. An agent that is not offered
 is not preferred.
 
 **What the choice does is for each client to say.** In the window, the `+`
-above the tabs offers each agent that is offered and installed, then a
-terminal, and the `+` of a repository starts the one that is preferred in
+above the tabs offers a terminal, then each agent that is offered and
+installed, and the `+` of a repository starts the one that is preferred in
 a new worktree
 ([ADR-0024](0024-the-window-shows-worktrees-with-tabs.md)). The agents are
 chosen in the window, where the terminal is, from "Agents…" under the

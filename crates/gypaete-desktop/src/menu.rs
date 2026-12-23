@@ -98,6 +98,24 @@ impl Action {
         }
     }
 
+    /// Whether the menu draws a line between `previous`, just above, and
+    /// this: around the agents a tab can run, and above what takes
+    /// something away.
+    pub(crate) fn is_apart_from(&self, previous: &Self) -> bool {
+        self.takes_away() || self.opens_an_agent() != previous.opens_an_agent()
+    }
+
+    /// Whether it opens a tab that runs an agent.
+    fn opens_an_agent(&self) -> bool {
+        matches!(
+            self,
+            Self::NewTab {
+                runs: Runs::Agent { .. },
+                ..
+            }
+        )
+    }
+
     /// Whether it ends or removes something: set apart from the rest.
     pub(crate) fn takes_away(&self) -> bool {
         match self {
@@ -122,12 +140,12 @@ fn offered(agents: &[AgentInfo]) -> impl Iterator<Item = &AgentInfo> {
         .filter(|agent| agent.offered && agent.installed)
 }
 
-/// What a new tab can run in a place: each agent that is offered, then a
-/// terminal. It is what the `+` of the tabs opens.
+/// What a new tab can run in a place: a terminal, then each agent that is
+/// offered. It is what the `+` of the tabs opens.
 pub(crate) fn to_start(place: &Place, agents: &[AgentInfo]) -> Vec<Action> {
-    offered(agents)
-        .map(Runs::agent)
-        .chain([Runs::Terminal])
+    [Runs::Terminal]
+        .into_iter()
+        .chain(offered(agents).map(Runs::agent))
         .map(|runs| Action::NewTab {
             place: place.clone(),
             runs,
@@ -252,15 +270,15 @@ mod tests {
     }
 
     #[test]
-    fn a_tab_runs_an_agent_that_is_offered_or_a_terminal() {
+    fn a_tab_runs_a_terminal_or_an_agent_that_is_offered() {
         let place = Place::new("app", "fix");
         let offered = to_start(&place, &agents());
         assert_eq!(
             labels(&offered),
-            ["Claude Code", "Mistral Vibe", "Terminal"]
+            ["Terminal", "Claude Code", "Mistral Vibe"]
         );
         assert_eq!(
-            offered[0],
+            offered[1],
             Action::NewTab {
                 place: place.clone(),
                 runs: Runs::Agent {
@@ -274,10 +292,41 @@ mod tests {
         assert!(!offered.iter().any(Action::takes_away));
 
         assert_eq!(Runs::Terminal.program(), Vec::<String>::new());
-        let Action::NewTab { runs, .. } = &offered[1] else {
+        let Action::NewTab { runs, .. } = &offered[2] else {
             panic!("a tab");
         };
         assert_eq!(runs.program(), ["vibe"]);
+    }
+
+    #[test]
+    fn a_line_sets_the_agents_and_what_takes_away_apart() {
+        // Where a line is drawn: below which entries of the menu.
+        let lines = |actions: &[Action]| -> Vec<String> {
+            actions
+                .windows(2)
+                .filter(|pair| pair[1].is_apart_from(&pair[0]))
+                .map(|pair| pair[0].label())
+                .collect()
+        };
+        let fix = WorktreeInfo {
+            repository: "app".to_owned(),
+            name: "marmot".to_owned(),
+            branch: "fix".to_owned(),
+            ..WorktreeInfo::default()
+        };
+        assert_eq!(
+            lines(&to_start(&Place::new("app", "marmot"), &agents())),
+            ["Terminal"]
+        );
+        assert_eq!(
+            lines(&of_worktree(&fix, &agents())),
+            ["Terminal", "Mistral Vibe", "Rename branch…"]
+        );
+        assert_eq!(lines(&of_worktree(&fix, &[])), ["Rename branch…"]);
+        assert_eq!(
+            lines(&of_repository("app", false, &agents())),
+            ["New task in a worktree…"]
+        );
     }
 
     #[test]
@@ -345,7 +394,7 @@ mod tests {
         // The main working tree is neither renamed nor removed.
         assert_eq!(
             labels(&of_worktree(&main, &agents)),
-            ["Claude Code", "Mistral Vibe", "Terminal"]
+            ["Terminal", "Claude Code", "Mistral Vibe"]
         );
         assert_eq!(
             labels(&of_worktree(&fix, &[])),

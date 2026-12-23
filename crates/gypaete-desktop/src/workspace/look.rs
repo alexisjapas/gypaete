@@ -2076,7 +2076,7 @@ impl Workspace {
                 window.prevent_default();
             }));
         for (index, action) in menu.actions.iter().enumerate() {
-            if index > 0 && action.takes_away() {
+            if index > 0 && action.is_apart_from(&menu.actions[index - 1]) {
                 items = items.child(div().my(px(4.)).border_t_1().border_color(colors.line));
             }
             let to_do = action.clone();

@@ -3282,7 +3282,7 @@ fn agents_are_chosen_in_the_window_and_started_in_tabs() {
     });
     assert_eq!(harness.screen().row_text(0), "one");
 
-    // The `+` of the tabs offers the agent, then a terminal.
+    // The `+` of the tabs offers a terminal, then the agent.
     let offered = harness
         .window
         .update(&mut harness.cx, |window, _, _| {
@@ -3290,8 +3290,8 @@ fn agents_are_chosen_in_the_window_and_started_in_tabs() {
         })
         .expect("window is open");
     assert_eq!(offered.len(), 2);
-    assert_eq!(offered[0].label(), "Claude Code");
-    assert_eq!(offered[1], terminal(Place::default()));
+    assert_eq!(offered[0], terminal(Place::default()));
+    assert_eq!(offered[1].label(), "Claude Code");
     let clicked = harness.middle_of_part("new-tab");
     harness.click_at(clicked);
     harness.wait_for_window("what a tab can run is offered", |window| {
@@ -3301,7 +3301,7 @@ fn agents_are_chosen_in_the_window_and_started_in_tabs() {
             .is_some_and(|menu| menu.actions == offered)
     });
     harness.picture("new_tab_menu");
-    harness.click_at(clicked + point(px(20.), px(18.)));
+    harness.click_at(clicked + point(px(20.), px(54.)));
     harness.wait_for_window("the agent has a tab", |window| {
         window.sessions.len() == 2 && window.selected() == Some(&window.sessions[1].id)
     });
