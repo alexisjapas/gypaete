@@ -180,7 +180,7 @@ creates it readable by its owner only.
 | `daemon.sock` | The socket clients connect to. |
 | `daemon.lock` | Locked by the daemon for as long as it runs, which is what makes it one per directory. Holds its process identifier. |
 | `daemon.starting` | Locked by a daemon while it starts, so that a client waiting for one knows when it is ready. |
-| `daemon.log` | What a daemon started by a client logs, and its hosts with it. Nothing trims it yet. |
+| `daemon.log` | What a daemon started by a client logs, and its hosts with it. When a daemon is started and the log is larger than 1 MiB, it becomes `daemon.log.old`, in place of the one before. |
 | `next-session` | The number of the next session. Sessions are numbered from 1 and a number is never used twice. |
 | `hosts/<session>.sock` | The socket of a session's host. The host removes it when it ends; a daemon that finds nobody listening on one at startup removes it too. |
 | `agents/<session>/` | What the agent of a session was started with: for Claude Code, `claude-settings.json`, the settings that hold its hooks. Removed when the session is closed, and by the next daemon for a session that ended without one. |
@@ -730,7 +730,8 @@ What milestone 1 leaves out, short of what a terminal user would expect:
 - A program that listens for the focus is told by the desktop application
   only. Several clients on one session each tell it about their own, and it
   hears the last one.
-- The daemon's log file is never trimmed.
+- The log of the daemon is only put aside when a daemon is started: nothing
+  trims it while one runs.
 - A session started from the desktop application gets that application's
   environment. Packaged with Nix, it includes the `LD_LIBRARY_PATH` the
   package sets for GPUI.

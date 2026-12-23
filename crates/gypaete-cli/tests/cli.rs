@@ -730,6 +730,41 @@ fn a_daemon_is_stopped_and_replaced_without_its_sessions() {
 }
 
 #[test]
+fn the_log_of_the_daemon_is_put_aside_when_it_grew_too_large() {
+    let sandbox = Sandbox::new();
+    sandbox.0.create().expect("create the directory");
+    let log = sandbox.0.path().join("daemon.log");
+    let aside = sandbox.0.path().join("daemon.log.old");
+    let size = |path: &Path| std::fs::metadata(path).map(|file| file.len()).ok();
+
+    // A log within its limit is added to by the daemon that starts.
+    std::fs::write(&log, "what an earlier daemon logged\n").expect("write the log");
+    assert_eq!(
+        sandbox.run(&["new", "-d", "-C", "/", "--", "cat"]),
+        Run::ok("1\n", "")
+    );
+    assert_eq!(size(&aside), None);
+    assert!(
+        std::fs::read_to_string(&log)
+            .expect("read the log")
+            .starts_with("what an earlier daemon logged\n")
+    );
+
+    // It grows past a mebibyte, and the next daemon starts a new one. The
+    // session, whose host has the old one open, goes on.
+    let large = vec![b'x'; (1 << 20) + 1];
+    std::fs::write(&log, &large).expect("write the log");
+    assert_eq!(
+        sandbox.run(&["daemon", "restart"]),
+        Run::ok("", "The daemon was replaced. Its sessions keep running.\n")
+    );
+    assert_eq!(size(&aside), Some(large.len() as u64));
+    assert!(size(&log).is_some_and(|size| size < 1 << 20));
+    let listed = sandbox.run(&["list"]);
+    assert!(listed.stdout.contains("1   running"), "{listed:?}");
+}
+
+#[test]
 fn a_daemon_of_another_build_is_told_and_replaced() {
     let sandbox = Sandbox::new();
     // The same program installed elsewhere: another build of it.
