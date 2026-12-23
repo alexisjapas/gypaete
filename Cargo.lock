@@ -2428,6 +2428,7 @@ dependencies = [
  "gypaete-term",
  "log",
  "rustix",
+ "serde_json",
  "signal-hook",
 ]
 

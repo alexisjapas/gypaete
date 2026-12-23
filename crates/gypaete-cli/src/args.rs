@@ -148,6 +148,11 @@ pub(crate) enum Command {
     /// by hand: the arguments are `--`, then the program and its
     /// arguments.
     RunAgain(Vec<OsString>),
+    /// Loads the environment of the project, then becomes a program. Started
+    /// by the daemon in a session of a project that describes one, not by
+    /// hand: the arguments are `--`, then the program and its arguments, or
+    /// nothing for the shell of the user.
+    WithEnvironment(Vec<OsString>),
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -176,7 +181,8 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command,
     };
     // The arguments of a host are paths and a command line: they are passed
     // on as they are, valid Unicode or not. So are those of a program that
-    // waits for its worktree to be set up, or for the user.
+    // waits for its worktree to be set up, for its environment or for the
+    // user.
     if command == "host" {
         return Ok(Command::Host(args.collect()));
     }
@@ -185,6 +191,9 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command,
     }
     if command == "run-again" {
         return Ok(Command::RunAgain(args.collect()));
+    }
+    if command == "with-environment" {
+        return Ok(Command::WithEnvironment(args.collect()));
     }
     // A hook is never refused for its arguments: the agent that runs it
     // would take the refusal for an answer.
@@ -531,6 +540,12 @@ mod tests {
                     .into_iter()
                     .map(OsString::from)
                     .collect()
+            ))
+        );
+        assert_eq!(
+            parse_words(&["with-environment", "--", "claude", "-h"]),
+            Ok(Command::WithEnvironment(
+                ["--", "claude", "-h"].map(OsString::from).to_vec()
             ))
         );
         assert_eq!(

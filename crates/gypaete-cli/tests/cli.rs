@@ -72,7 +72,11 @@ impl Sandbox {
             .env_remove("GYPAETE_LOG")
             // The tests can be run in a session of Gypaete.
             .env_remove("GYPAETE_REPOSITORY")
-            .env_remove("GYPAETE_WORKTREE");
+            .env_remove("GYPAETE_WORKTREE")
+            // Not in the project the tests are of, which describes an
+            // environment.
+            .env_remove("DIRENV_DIFF")
+            .current_dir(std::env::temp_dir());
         command
     }
 
@@ -2107,4 +2111,162 @@ fn what_sets_a_worktree_up_then_becomes_the_program() {
         assert_eq!(status.success(), !failed);
         assert_eq!(noted.exists(), failed);
     }
+}
+
+/// A stand-in for `direnv`, which finds the file above it as the real one
+/// does, and keeps what is allowed in the directory `$ALLOWED`. What it loads
+/// is what the file holds, as JSON; a file that holds `broken` fails.
+const FAKE_DIRENV: &str = r#"#!/bin/sh
+key() { printf '%s' "$1" | tr / _; }
+find_file() {
+    at=$PWD
+    while [ ! -f "$at/.envrc" ]; do
+        [ "$at" = / ] && return 1
+        at=$(dirname "$at")
+    done
+    file=$at/.envrc
+}
+case $1 in
+status)
+    find_file || { echo '{"state":{"foundRC":null}}'; exit; }
+    allowed=1
+    [ -f "$ALLOWED/$(key "$file")" ] && allowed=0
+    echo "{\"state\":{\"foundRC\":{\"allowed\":$allowed,\"path\":\"$file\"}}}"
+    ;;
+allow) : > "$ALLOWED/$(key "$2")" ;;
+export)
+    find_file || { echo '{"TOOL":null,"DIRENV_DIFF":null}'; exit; }
+    [ "$(cat "$file")" = broken ] && { echo 'direnv: it is broken' >&2; exit 1; }
+    [ "$DIRENV_DIFF" = "$file" ] || cat "$file"
+    ;;
+esac
+"#;
+
+#[test]
+fn a_program_is_given_the_environment_of_its_project() {
+    let sandbox = Sandbox::new();
+    write_program(&sandbox.programs().join("direnv"), FAKE_DIRENV);
+    let root = sandbox.programs().join("projects");
+    let (app, fix) = (root.join("app"), root.join("fix"));
+    let allowed = root.join("allowed");
+    for directory in [&app.join("src"), &fix, &allowed, &root.join("plain")] {
+        std::fs::create_dir_all(directory).expect("create a directory");
+    }
+    let path = std::env::join_paths(std::iter::once(sandbox.programs()).chain(
+        std::env::split_paths(&std::env::var_os("PATH").expect("a PATH")),
+    ))
+    .expect("a PATH");
+    let describe = |directory: &Path, tool: &str| {
+        let file = directory.join(".envrc");
+        let content = format!(
+            r#"{{"TOOL":"{tool}","GONE":null,"DIRENV_DIFF":"{}"}}"#,
+            file.display()
+        );
+        std::fs::write(file, content).expect("write");
+    };
+    let allow = |file: &Path| {
+        let name = file.to_string_lossy().replace('/', "_");
+        std::fs::write(allowed.join(name), "").expect("write");
+    };
+    let start = |directory: &Path, args: &[&str]| {
+        sandbox
+            .command(args)
+            .current_dir(directory)
+            .env("PATH", &path)
+            .env("ALLOWED", &allowed)
+            .env("GONE", "still there")
+            .env_remove("DIRENV_DIFF")
+            .env("GYPAETE_REPOSITORY", &app)
+            .env(
+                "GYPAETE_WORKTREE",
+                if directory.starts_with(&fix) {
+                    &fix
+                } else {
+                    &app
+                },
+            )
+            .env("SHELL", "sh")
+            .stdin(Stdio::null())
+            .output()
+            .map(Run::from)
+            .expect("gypaete runs")
+    };
+    let shows = [
+        "with-environment",
+        "--",
+        "sh",
+        "-c",
+        "echo tool ${TOOL-none} ${GONE-gone}",
+    ];
+
+    // Not allowed yet: said, and the program runs all the same.
+    describe(&app, "one");
+    let ran = start(&app, &shows);
+    assert_eq!(
+        (ran.stdout.as_str(), ran.code),
+        ("tool none still there\n", Some(0))
+    );
+    assert!(ran.stderr.contains(".envrc is not allowed"), "{ran:?}");
+
+    // Allowed: in the directory of the file and below.
+    allow(&app.join(".envrc"));
+    for directory in [app.clone(), app.join("src")] {
+        let ran = start(&directory, &shows);
+        assert_eq!(ran.stdout, "tool one gone\n", "{ran:?}");
+        assert_eq!(
+            ran.stderr,
+            format!("[gypaete: loading the environment of {}]\n", app.display())
+        );
+    }
+
+    // A worktree with another file is asked about, and one with the same is
+    // not: a shell there finds it allowed too.
+    describe(&fix, "other");
+    let ran = start(&fix, &shows);
+    assert_eq!(ran.stdout, "tool none still there\n", "{ran:?}");
+    std::fs::copy(app.join(".envrc"), fix.join(".envrc")).expect("copy");
+    let ran = start(&fix, &["with-environment", "--"]);
+    assert_eq!((ran.stderr.as_str(), ran.code), ("", Some(0)));
+    assert!(
+        allowed
+            .join(fix.join(".envrc").to_string_lossy().replace('/', "_"))
+            .exists()
+    );
+    let ran = start(&fix, &shows);
+    assert_eq!(ran.stdout, "tool one gone\n", "{ran:?}");
+
+    // What sets a worktree up has the environment, and can change it.
+    let setup = write_program(
+        &sandbox.programs().join("setup"),
+        "#!/bin/sh\necho set up with ${TOOL-none}\n",
+    );
+    let script = setup.to_str().expect("a path that is text");
+    let mut after_setup = vec!["after-setup", script];
+    after_setup.extend(&shows[1..]);
+    let ran = start(&app, &after_setup);
+    assert_eq!(ran.stdout, "set up with one\ntool one gone\n", "{ran:?}");
+    assert_eq!(ran.stderr.matches("loading the environment").count(), 1);
+
+    // One that fails is said, and changes nothing.
+    std::fs::write(app.join(".envrc"), "broken").expect("write");
+    let ran = start(&app, &shows);
+    assert_eq!(
+        (ran.stdout.as_str(), ran.code),
+        ("tool none still there\n", Some(0))
+    );
+    assert!(ran.stderr.contains("direnv: it is broken"), "{ran:?}");
+    assert!(ran.stderr.contains("Going on without it."), "{ran:?}");
+
+    // Nothing to load, and what could not be started.
+    let ran = start(&root.join("plain"), &shows);
+    assert_eq!(
+        (ran.stdout.as_str(), ran.stderr.as_str()),
+        ("tool none still there\n", "")
+    );
+    let ran = start(
+        &root,
+        &["with-environment", "--", "gypaete-no-such-program"],
+    );
+    assert_eq!(ran.code, Some(127));
+    assert_eq!(start(&root, &["with-environment", "sh"]).code, Some(2));
 }

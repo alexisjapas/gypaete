@@ -24,6 +24,7 @@ use gypaete_term::{EmulatorConfig, Palette};
 
 use crate::agents::Agents;
 use crate::connection::{ClientLink, HostLink, HostReader, connect_host};
+use crate::environment::About;
 use crate::launcher::{HostLauncher, Launch, Report};
 use crate::records::{Record, Records};
 use crate::repositories::{Pending, Relocated, Removal, Repositories, Running, moved};
@@ -1723,6 +1724,7 @@ impl Starting {
         if let Some(env) = &mut launch.env {
             env.retain(|(name, _)| name != REPOSITORY_VARIABLE && name != WORKTREE_VARIABLE);
         }
+        let attached = place.as_ref().is_some_and(|place| place.root != place.path);
         let command = &mut launch.config.command;
         if let Some(place) = place {
             command.env.extend([
@@ -1759,6 +1761,19 @@ impl Starting {
         }
         let command = &mut launch.config.command;
 
+        // What it is started with when whoever asked says nothing of it.
+        let own_env: Vec<(OsString, OsString)> = match &launch.env {
+            Some(_) => Vec::new(),
+            None => std::env::vars_os().collect(),
+        };
+        let needs_environment = About {
+            directory: command.cwd.as_deref().unwrap_or(&directory),
+            env: launch.env.as_deref().unwrap_or(&own_env),
+            shell,
+            attached,
+        }
+        .has_an_environment_to_load();
+
         // A worktree that was just created is set up before anything runs
         // in it: `gypaete after-setup` runs the script of its repository in
         // the terminal of the session, then becomes the program.
@@ -1774,6 +1789,16 @@ impl Starting {
             // before the user says so. `gypaete run-again` asks in the
             // terminal of the session, then becomes the program.
             let mut args: Vec<OsString> = vec!["run-again".into(), "--".into()];
+            args.extend(command.program.take());
+            args.append(&mut command.args);
+            command.program = Some(program.into_os_string());
+            command.args = args;
+        } else if needs_environment {
+            // What the project is worked on with is not in the environment
+            // of whoever asked for the session: `gypaete with-environment`
+            // loads it in the terminal of the session, then becomes the
+            // program. The two above do it too, after what they are for.
+            let mut args: Vec<OsString> = vec!["with-environment".into(), "--".into()];
             args.extend(command.program.take());
             args.append(&mut command.args);
             command.program = Some(program.into_os_string());

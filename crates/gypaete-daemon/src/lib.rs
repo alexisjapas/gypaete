@@ -13,6 +13,7 @@
 
 mod agents;
 mod connection;
+mod environment;
 mod files;
 mod launcher;
 mod names;

@@ -735,6 +735,12 @@ for what it leaves shared or missing:
 On NixOS the environment question has a clean answer: a flake development shell
 loaded by direnv in each worktree gives every agent the same pinned toolchain
 without installing anything globally.
+**Exists today**: what a session runs is given the environment of its
+directory before it starts, where there is an `.envrc` and direnv is
+installed, and an `.envrc` that is allowed in the main working tree is
+allowed in its worktrees while it is the same
+([ADR-0030](adr/0030-a-session-is-given-the-environment-of-its-project.md),
+proposed). A shell loads it by itself, with the hook of its user.
 
 There is no container or VM isolation in v1.
 
@@ -1077,7 +1083,7 @@ power, leaves what the stop before wrote, or nothing.
 | `gypaete-host` | The session host, as a library. | Exists today |
 | `gypaete-daemon` | The daemon, as a library. | Exists today (session registry, repositories and worktrees) |
 | `gypaete-client` | Shared client core: connection, protocol, state sync. Also exported to Kotlin through UniFFI. | Exists today; UniFFI in milestone 4 |
-| `gypaete-cli` | Binary `gypaete`: the command-line client, `gypaete daemon`, `gypaete host`, `gypaete hook` and `gypaete after-setup`. | Exists today |
+| `gypaete-cli` | Binary `gypaete`: the command-line client, `gypaete daemon`, `gypaete host`, `gypaete hook`, `gypaete after-setup` and `gypaete with-environment`. | Exists today |
 | `gypaete-desktop` | GPUI application, binary `gypaete-desktop`. | Exists today |
 | `gypaete-marble` | The marble of the desktop application, as pixels. No UI dependency. | Exists today |
 | `gypaete-tray` | Binary `gypaete-tray`: the icon of the notification area, with its drawings. | Exists today, on Linux |
@@ -1170,9 +1176,10 @@ What milestone 1 leaves out, short of what a terminal user would expect:
   lines. A session whose host was started before 2026-12-23 keeps one
   place for all its clients until it ends
   ([ADR-0021](adr/0021-each-client-has-its-own-place-in-the-history.md)).
-- A program that asked its terminal for its colors is not told when the
-  theme changes: one that chose its own for a dark background keeps them on
-  a light one until it is started again. A session whose host was started
+- A program that asked its terminal for its colors is told when the theme
+  changes if it turned mode 2031 on, as Claude Code does. Another keeps
+  those it chose for a dark background on a light one until it is started
+  again. A session whose host was started
   before the themes existed stays dark in a light window until it is
   stopped and started again
   ([ADR-0026](adr/0026-each-client-says-the-colors-of-its-terminals.md)).

@@ -5,6 +5,7 @@
 
 mod args;
 mod attach;
+mod environment;
 mod render;
 mod tty;
 
@@ -29,6 +30,7 @@ use gypaete_proto::local::{
 
 use crate::args::{Command, New};
 use crate::attach::Ending;
+use crate::environment::Environment;
 
 /// How this program names itself to a daemon.
 const SOFTWARE: &str = concat!("gypaete ", env!("CARGO_PKG_VERSION"));
@@ -110,6 +112,7 @@ fn run(command: Command) -> Result<ExitCode, String> {
         Command::Hook(args) => return Ok(hook(&args)),
         Command::AfterSetup(args) => return Ok(after_setup(args)),
         Command::RunAgain(args) => return Ok(run_again(args)),
+        Command::WithEnvironment(args) => return Ok(with_environment(args)),
         Command::List => {
             let client = connect()?;
             let sessions = client.list_sessions().map_err(explain)?;
@@ -815,7 +818,7 @@ fn tilde(path: &str, home: &str) -> String {
 /// the session with its own exit code: the program does not start in a
 /// worktree that is not ready.
 fn after_setup(args: Vec<OsString>) -> ExitCode {
-    use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
+    use std::os::unix::process::ExitStatusExt as _;
 
     let mut args = args.into_iter();
     let (Some(script), Some(separator)) = (args.next(), args.next()) else {
@@ -837,7 +840,12 @@ fn after_setup(args: Vec<OsString>) -> ExitCode {
     // still there to tell how it went. Should that fail, it ends with the
     // script, as it would have.
     let _ = tty::outlive_interrupts();
-    match std::process::Command::new(&script).status() {
+    // It is given the tools of the project, where the project says which.
+    let mut environment = Environment::default();
+    environment.load();
+    let mut setup = std::process::Command::new(&script);
+    environment.apply(&mut setup);
+    match setup.status() {
         Ok(status) if status.success() => {}
         Ok(status) => {
             // The way a shell tells a signal from an exit code.
@@ -866,16 +874,50 @@ fn after_setup(args: Vec<OsString>) -> ExitCode {
         }
     }
 
-    // From here on this process is the program of the session: `exec`
-    // only returns when it could not be.
-    let (name, error) = match args.next() {
+    let code = become_program(args.next(), args, environment);
+    note_failed_setup();
+    code
+}
+
+/// Loads the environment of the project a session is in, then becomes its
+/// program.
+fn with_environment(args: Vec<OsString>) -> ExitCode {
+    let mut args = args.into_iter();
+    if args.next().is_none_or(|separator| separator != "--") {
+        say("gypaete: with-environment expects --, then a program");
+        return ExitCode::from(2);
+    }
+    // A Ctrl+C typed while it loads is for what loads it: the program is
+    // started all the same.
+    let _ = tty::outlive_interrupts();
+    become_program(args.next(), args, Environment::default())
+}
+
+/// Makes this process the program of the session, in the environment of the
+/// project. It only returns when it could not, with what a shell would end
+/// with.
+///
+/// `environment` is what was loaded of it already. A shell is not given it:
+/// it loads it by itself, and lets go of it when its user goes elsewhere.
+fn become_program(
+    program: Option<OsString>,
+    args: impl Iterator<Item = OsString>,
+    mut environment: Environment,
+) -> ExitCode {
+    use std::os::unix::process::CommandExt as _;
+
+    let (name, error) = match program {
         Some(program) => {
-            let error = std::process::Command::new(&program).args(args).exec();
-            (program, error)
+            environment.load();
+            let mut command = std::process::Command::new(&program);
+            command.args(args);
+            environment.apply(&mut command);
+            (program, command.exec())
         }
         // No program: the shell of the user, started the way a terminal
         // starts it, as a login shell.
         None => {
+            environment::allow_as_in_the_repository();
             let shell = std::env::var_os("SHELL")
                 .filter(|shell| !shell.is_empty())
                 .unwrap_or_else(|| "/bin/sh".into());
@@ -889,7 +931,6 @@ fn after_setup(args: Vec<OsString>) -> ExitCode {
             (shell, error)
         }
     };
-    note_failed_setup();
     say(&format!(
         "gypaete: cannot start {}: {error}",
         name.display()
@@ -936,8 +977,6 @@ fn note_failed_setup() {
 /// the user says so, below what the terminal showed when the session was
 /// stopped, which is what they came to see.
 fn run_again(args: Vec<OsString>) -> ExitCode {
-    use std::os::unix::process::CommandExt as _;
-
     let mut args = args.into_iter();
     let (Some(separator), Some(program)) = (args.next(), args.next()) else {
         say("gypaete: run-again expects --, then a program");
@@ -968,17 +1007,8 @@ fn run_again(args: Vec<OsString>) -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
-    // From here on this process is the program of the session: `exec`
-    // only returns when it could not be.
-    let error = std::process::Command::new(&program).args(args).exec();
-    say(&format!(
-        "gypaete: cannot start {}: {error}",
-        program.display()
-    ));
-    ExitCode::from(match error.kind() {
-        io::ErrorKind::NotFound => 127,
-        _ => 126,
-    })
+    let _ = tty::outlive_interrupts();
+    become_program(Some(program), args.into_iter(), Environment::default())
 }
 
 /// A word of a command line as it is shown to the user: quoted when it
