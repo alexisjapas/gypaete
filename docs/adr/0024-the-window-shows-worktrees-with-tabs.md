@@ -26,6 +26,11 @@ On 2026-12-23 the owner asked for the window to be arranged as Orca is:
   change, and which is kept once changed;
 - tabs first, then several of them side by side.
 
+The owner used it the same day, and changed two of these: a new worktree is
+to ask for its name, with one proposed, so that worktrees are not made one
+after the other without a thought; and tabs are to be dragged where they are
+wanted, beside or above one another, with no button for it.
+
 [ADR-0010](0010-worktree-model.md) says: one task, one worktree, one branch,
 one main agent, with additional terminals.
 
@@ -89,10 +94,16 @@ there are when there are several.
 
 **What is new is a worktree.** The `+` of a repository makes a worktree, on
 a new branch that starts from what the main working tree has checked out,
-and opens a tab in it: the agent that is preferred
+and opens a tab in it once its name is agreed to: the agent that is preferred
 ([ADR-0025](0025-the-daemon-knows-which-agents-are-offered.md)), or a
 terminal when none is. The main working tree is the one place of a
 repository that is not made: tabs are opened in it as in the others.
+
+**A name is proposed, and agreed to.** Before a worktree is made its name is
+asked, in a line that holds one already. Enter agrees to it, and what is
+typed takes its place. The daemon proposes it (`ProposeWorktree`), since it
+is the one that knows the branches. The name is that of the branch and of the
+directory.
 
 **The daemon names what nobody named.** A session asked for in a worktree
 with an empty branch gets a new branch and a new worktree, both called by a
@@ -107,20 +118,21 @@ made with, and so does the name the daemon and the command line call the
 worktree by. Nothing renames a branch afterwards. The branch of a main
 working tree is not renamed from the window.
 
-**Several tabs of a place are shown side by side**, each in a column, in the
-order of the tabs. One of them has the keys, and is marked. A tab that is
-selected while it is not on the screen takes the column of the one that
-had the keys. Which tabs are side by side is view state: the window keeps
-it, and no other client hears of it.
+**Several tabs of a place share the screen**, in rows and columns that hold
+one another. A tab is dragged onto a terminal to be put at its left, at its
+right, above it, below it, or in its place, and what is between two
+terminals is dragged to share the room otherwise. One of them has the keys,
+and is marked. A tab that is selected while it is not on the screen takes
+the place of the one that had the keys. All of it is view state: the window
+keeps it, and no other client hears of it.
 
 ## Consequences
 
-- An agent in a worktree of its own is one click away, and nothing is asked
-  before it runs.
-- A worktree made that way says nothing by its name until its branch is
-  given one. Its directory never says more: `gypaete worktree list` shows
-  the word beside the branch.
-- A click makes a worktree, with what one costs: its files on disk, a cold
+- An agent in a worktree of its own is a click and Enter away.
+- A worktree whose name was only agreed to says nothing by it until its
+  branch is given another. Its directory never says more: `gypaete worktree
+  list` shows the word beside the branch.
+- Making a worktree is quick, for what one costs: its files on disk, a cold
   build, and the setup script of the repository
   ([ADR-0010](0010-worktree-model.md)). Removing one is still asked for, and
   asked about.
@@ -129,10 +141,10 @@ it, and no other client hears of it.
   notifications, until that place is shown.
 - Several agents can now be started in one working tree from the window, as
   easily as one. Nothing keeps them from changing the same files.
-- A column is narrower than the window: the program of a tab is told of its
-  new size each time the tabs that are side by side change, as when the
-  window is resized.
-- What is side by side is forgotten when the window closes.
+- A terminal that shares the screen is smaller than the window: its program
+  is told of its new size each time that changes, and all along while what
+  is between two terminals is dragged, as when the window is resized.
+- How the screen is shared is forgotten when the window closes.
 - A daemon from before this decision refuses an empty branch and does not
   know the new requests. The window says that the daemon is another build
   and offers to restart it
@@ -156,9 +168,9 @@ it, and no other client hears of it.
   request.** Fewer worktrees to pay for. Two agents in one directory is what
   [ADR-0010](0010-worktree-model.md) is there to avoid, and the owner chose
   a worktree for anything new.
-- **Ask for a name when the worktree is made.** The prompt for a task still
-  does, with Ctrl+Shift+N: a branch and a command. For the `+` it is a
-  question before there is anything to name.
+- **Make the worktree at once, and name it afterwards.** It is what was
+  first built: nothing was asked, and the branch was renamed later. The
+  owner found that worktrees were made too easily, one after the other.
 - **A name of the window's own, kept beside the branch.** Renaming would
   touch nothing in git. There would be two names for one thing and a file
   to keep one of them, and the branch is what is pushed and reviewed: it is
@@ -169,10 +181,9 @@ it, and no other client hears of it.
 - **Name the branch after what the agent is asked to do.** It needs a model,
   or reading the conversation, and Gypaete does neither
   ([ADR-0003](0003-pty-first-agent-integration-with-hook-based-status.md)).
-- **Panes that split in both directions, one inside another**, as tmux has.
-  More layouts, more state and more keys. Columns of the tabs of one place
-  are enough to look at an agent and a terminal together; the rest can
-  follow if it is missed.
+- **Columns only, in the order of the tabs**, all shown by one button. It is
+  what was first built, and it has less state. The owner asked for the rest
+  as soon as it was used: a terminal under another, and room given to one.
 
 ## References
 

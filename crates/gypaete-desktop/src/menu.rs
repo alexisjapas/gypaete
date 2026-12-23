@@ -46,8 +46,8 @@ impl Runs {
 pub(crate) enum Action {
     /// Opens a tab in a place.
     NewTab { place: Place, runs: Runs },
-    /// Makes a worktree of a repository, on a new branch the daemon names,
-    /// and opens a tab there.
+    /// Asks what to call a new worktree of a repository, and opens a tab
+    /// there.
     NewWorktree { repository: String, runs: Runs },
     /// Asks for a branch of a repository, and for what to start in its
     /// worktree.
@@ -59,9 +59,7 @@ pub(crate) enum Action {
         /// What it is called now.
         branch: String,
     },
-    /// Shows a tab beside those that are on the screen.
-    ShowBeside(SessionId),
-    /// Shows a tab alone, where several were side by side.
+    /// Shows a tab alone, where several share the screen.
     ShowAlone(SessionId),
     /// Closes a tab, after a question if its program still runs.
     CloseSession(SessionId),
@@ -70,6 +68,9 @@ pub(crate) enum Action {
         repository: String,
         worktree: String,
     },
+    /// Asks for the folder a repository is in, now that it is no longer
+    /// where it was.
+    FindRepository { repository: String },
     /// Forgets a repository, after a question.
     ForgetRepository { repository: String },
 }
@@ -84,15 +85,15 @@ impl Action {
                 Runs::Agent { label, .. } => label.clone(),
             },
             Self::NewWorktree { runs, .. } => match runs {
-                Runs::Terminal => "New worktree with a terminal".to_owned(),
-                Runs::Agent { label, .. } => format!("New worktree with {label}"),
+                Runs::Terminal => "New worktree with a terminal…".to_owned(),
+                Runs::Agent { label, .. } => format!("New worktree with {label}…"),
             },
             Self::NewTask { .. } => "New task in a worktree…".to_owned(),
             Self::RenameBranch { .. } => "Rename branch…".to_owned(),
-            Self::ShowBeside(_) => "Show beside".to_owned(),
             Self::ShowAlone(_) => "Show alone".to_owned(),
             Self::CloseSession(_) => "Close tab".to_owned(),
             Self::RemoveWorktree { .. } => "Remove worktree…".to_owned(),
+            Self::FindRepository { .. } => "Find its new location…".to_owned(),
             Self::ForgetRepository { .. } => "Forget repository…".to_owned(),
         }
     }
@@ -104,8 +105,8 @@ impl Action {
             | Self::NewWorktree { .. }
             | Self::NewTask { .. }
             | Self::RenameBranch { .. }
-            | Self::ShowBeside(_)
-            | Self::ShowAlone(_) => false,
+            | Self::ShowAlone(_)
+            | Self::FindRepository { .. } => false,
             Self::CloseSession(_) | Self::RemoveWorktree { .. } | Self::ForgetRepository { .. } => {
                 true
             }
@@ -146,9 +147,19 @@ pub(crate) fn new_worktree(repository: &str, agents: &[AgentInfo]) -> Action {
 
 /// Everything that can be done from the line of a repository: a new
 /// worktree with each agent that is offered or with a terminal, a task on
-/// a branch that is asked for, and forgetting the repository.
-pub(crate) fn of_repository(repository: &str, agents: &[AgentInfo]) -> Vec<Action> {
+/// a branch that is asked for, and forgetting the repository. Nothing is
+/// started in one that is `missing` from where it was: it is found again,
+/// or forgotten.
+pub(crate) fn of_repository(repository: &str, missing: bool, agents: &[AgentInfo]) -> Vec<Action> {
     let repository = repository.to_owned();
+    if missing {
+        return vec![
+            Action::FindRepository {
+                repository: repository.clone(),
+            },
+            Action::ForgetRepository { repository },
+        ];
+    }
     let mut actions: Vec<Action> = offered(agents)
         .map(Runs::agent)
         .chain([Runs::Terminal])
@@ -164,15 +175,12 @@ pub(crate) fn of_repository(repository: &str, agents: &[AgentInfo]) -> Vec<Actio
     actions
 }
 
-/// Everything that can be done from a tab. One that is not on the screen
-/// is shown beside what is, and one among several that are side by side
-/// is shown alone; any is closed.
-pub(crate) fn of_tab(tab: &SessionId, on_screen: bool, side_by_side: bool) -> Vec<Action> {
+/// Everything that can be done from a tab: where several share the screen,
+/// it is shown alone; any is closed. It is dragged onto a terminal to share
+/// the screen with it.
+pub(crate) fn of_tab(tab: &SessionId, shared: bool) -> Vec<Action> {
     let mut actions = Vec::new();
-    if !on_screen {
-        actions.push(Action::ShowBeside(tab.clone()));
-    }
-    if side_by_side {
+    if shared {
         actions.push(Action::ShowAlone(tab.clone()));
     }
     actions.push(Action::CloseSession(tab.clone()));
@@ -183,13 +191,19 @@ pub(crate) fn of_tab(tab: &SessionId, on_screen: bool, side_by_side: bool) -> Ve
 /// and, for one that is attached to its repository, another name for its
 /// branch and its removal. The main working tree is not one that is
 /// removed: there, it is the repository that is forgotten, from its own
-/// line.
+/// line. Nothing is started in one that is missing.
 pub(crate) fn of_worktree(worktree: &WorktreeInfo, agents: &[AgentInfo]) -> Vec<Action> {
     let place = Place::of_worktree(worktree);
-    let mut actions = to_start(&place, agents);
+    let mut actions = match (worktree.missing, place.is_attached()) {
+        (false, _) => to_start(&place, agents),
+        (true, true) => Vec::new(),
+        (true, false) => vec![Action::FindRepository {
+            repository: worktree.repository.clone(),
+        }],
+    };
     if place.is_attached() {
         // On no branch, there is none to rename.
-        if !worktree.branch.is_empty() {
+        if !worktree.branch.is_empty() && !worktree.missing {
             actions.push(Action::RenameBranch {
                 repository: worktree.repository.clone(),
                 worktree: worktree.name.clone(),
@@ -287,7 +301,10 @@ mod tests {
             ..agent("claude", "Claude Code", false, true)
         }];
         assert_eq!(new_worktree("app", &gone), with(Runs::Terminal));
-        assert_eq!(with(Runs::Terminal).label(), "New worktree with a terminal");
+        assert_eq!(
+            with(Runs::Terminal).label(),
+            "New worktree with a terminal…"
+        );
     }
 
     #[test]
@@ -308,19 +325,19 @@ mod tests {
         };
         let agents = agents();
         assert_eq!(
-            labels(&of_repository("app", &agents)),
+            labels(&of_repository("app", false, &agents)),
             [
-                "New worktree with Claude Code",
-                "New worktree with Mistral Vibe",
-                "New worktree with a terminal",
+                "New worktree with Claude Code…",
+                "New worktree with Mistral Vibe…",
+                "New worktree with a terminal…",
                 "New task in a worktree…",
                 "Forget repository…"
             ]
         );
         assert_eq!(
-            labels(&of_repository("app", &[])),
+            labels(&of_repository("app", false, &[])),
             [
-                "New worktree with a terminal",
+                "New worktree with a terminal…",
                 "New task in a worktree…",
                 "Forget repository…"
             ]
@@ -360,31 +377,41 @@ mod tests {
     }
 
     #[test]
-    fn a_tab_is_shown_beside_the_others_or_alone_and_closed() {
+    fn nothing_is_started_where_nothing_is_any_more() {
+        let main = WorktreeInfo {
+            repository: "app".to_owned(),
+            missing: true,
+            ..WorktreeInfo::default()
+        };
+        let fix = WorktreeInfo {
+            name: "marmot".to_owned(),
+            branch: "fix".to_owned(),
+            ..main.clone()
+        };
+        assert_eq!(
+            labels(&of_repository("app", true, &agents())),
+            ["Find its new location…", "Forget repository…"]
+        );
+        assert_eq!(
+            of_worktree(&main, &agents()),
+            [Action::FindRepository {
+                repository: "app".to_owned()
+            }]
+        );
+        assert!(!of_worktree(&main, &[])[0].takes_away());
+        assert_eq!(labels(&of_worktree(&fix, &agents())), ["Remove worktree…"]);
+    }
+
+    #[test]
+    fn a_tab_is_shown_alone_and_closed() {
         let tab = SessionId::new("3");
-        // One tab at a time: the one that is shown can only be closed, and
-        // another is shown beside it.
-        assert_eq!(labels(&of_tab(&tab, true, false)), ["Close tab"]);
-        assert_eq!(
-            of_tab(&tab, false, false),
-            [
-                Action::ShowBeside(tab.clone()),
-                Action::CloseSession(tab.clone())
-            ]
-        );
-        // Several side by side: one of them is shown alone, and one that
-        // is not among them joins them or takes their place.
-        assert_eq!(
-            labels(&of_tab(&tab, true, true)),
-            ["Show alone", "Close tab"]
-        );
-        assert_eq!(
-            labels(&of_tab(&tab, false, true)),
-            ["Show beside", "Show alone", "Close tab"]
-        );
+        // One tab at a time: it can only be closed.
+        assert_eq!(labels(&of_tab(&tab, false)), ["Close tab"]);
+        // Several share the screen: any is shown alone, on it or not.
+        let actions = of_tab(&tab, true);
+        assert_eq!(labels(&actions), ["Show alone", "Close tab"]);
         // Only closing takes something away.
-        let actions = of_tab(&tab, false, true);
         let taking: Vec<bool> = actions.iter().map(Action::takes_away).collect();
-        assert_eq!(taking, [false, false, true]);
+        assert_eq!(taking, [false, true]);
     }
 }

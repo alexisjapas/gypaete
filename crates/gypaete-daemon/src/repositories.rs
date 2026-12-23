@@ -15,7 +15,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use gypaete_git::{Checkout, Git, GitError, Worktree};
-use gypaete_proto::{ErrorCode, ErrorReply, InWorktree, RepositoryInfo, SessionInfo, WorktreeInfo};
+use gypaete_proto::{
+    Comparison, ErrorCode, ErrorReply, InWorktree, RepositoryInfo, SessionId, SessionInfo,
+    WorktreeInfo,
+};
 use serde_json::{Value, json};
 
 use crate::launcher::Report;
@@ -81,6 +84,40 @@ pub(crate) struct Pending {
     pub(crate) branch: Option<String>,
 }
 
+/// A worktree that is to be deleted.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Removal<'a> {
+    /// The repository, by its name or by a path inside it.
+    pub(crate) repository: &'a str,
+    /// The name of the worktree.
+    pub(crate) name: &'a str,
+    /// Also when it holds work that is not committed.
+    pub(crate) force: bool,
+    /// The sessions that may be closed for it.
+    pub(crate) close: &'a [SessionId],
+}
+
+/// A repository whose directory was moved.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Relocated {
+    pub(crate) repository: RepositoryInfo,
+    /// Where its main working tree was, and where it is.
+    pub(crate) from: PathBuf,
+    pub(crate) to: PathBuf,
+}
+
+/// Where what was at `path` is once the directory `from` became `to`, if it
+/// was in that directory.
+pub(crate) fn moved(path: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
+    let inside = path.strip_prefix(from).ok()?;
+    // Joining nothing would leave a slash at the end.
+    Some(if inside.as_os_str().is_empty() {
+        to.to_owned()
+    } else {
+        to.join(inside)
+    })
+}
+
 /// A repository as the file holds it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Known {
@@ -138,19 +175,7 @@ impl Repositories {
             return Err(invalid(format!("{path:?} is not an absolute path")));
         }
         let listed = self.listed(Path::new(path))?;
-        let main = &listed[0];
-        if main.bare {
-            return Err(invalid(format!(
-                "{} is a bare repository: it has no main working tree, and Gypaete needs one",
-                main.path.display()
-            )));
-        }
-        if main.path.to_str().is_none() {
-            return Err(invalid(format!(
-                "{} is not valid Unicode",
-                main.path.display()
-            )));
-        }
+        let main = usable(&listed[0])?;
         // A name that is given is taken as it is, or refused. Without one,
         // the repository is called after its directory, as near as a name
         // can be: whoever cannot give a name, such as a window where a
@@ -200,6 +225,58 @@ impl Repositories {
             known.push(added);
             Ok(info)
         })
+    }
+
+    /// Takes note that the directory of a repository was moved: `path` is
+    /// inside it, where it is now. The repository keeps its name, and git
+    /// is made to find its worktrees again.
+    pub(crate) fn relocate(&self, name: &str, path: &str) -> Result<Relocated, ErrorReply> {
+        if !Path::new(path).is_absolute() {
+            return Err(invalid(format!("{path:?} is not an absolute path")));
+        }
+        let _changing = self.changing.lock().unwrap_or_else(PoisonError::into_inner);
+        let listed = self.listed(Path::new(path))?;
+        let to = usable(&listed[0])?.path.clone();
+
+        let relocated = self.change(|known| {
+            if let Some(other) = known
+                .iter()
+                .find(|known| known.name != name && same(&known.path, &to))
+            {
+                return Err(invalid(format!(
+                    "{} is another repository, {}",
+                    to.display(),
+                    other.name
+                )));
+            }
+            let Some(known) = known.iter_mut().find(|known| known.name == name) else {
+                return Err(no_repository(name));
+            };
+            let from = std::mem::replace(&mut known.path, to.clone());
+            Ok(Relocated {
+                repository: known.info(),
+                from,
+                to: to.clone(),
+            })
+        })?;
+
+        // The worktrees that were inside the directory went with it, and
+        // git still looks for them where they were.
+        let with_it: Vec<PathBuf> = listed[1..]
+            .iter()
+            .filter(|worktree| worktree.prunable)
+            .filter_map(|worktree| moved(&worktree.path, &relocated.from, &to))
+            .filter(|path| path.is_dir())
+            .collect();
+        // The repository is found again whether this works or not: a
+        // worktree that could not be tied to it is listed as missing.
+        if let Err(error) = self.git.repair_worktrees(&to, &with_it) {
+            log::warn!(
+                "the worktrees of {name} could not all be repaired: {}",
+                Report(&error)
+            );
+        }
+        Ok(relocated)
     }
 
     /// Forgets a repository. Nothing is deleted.
@@ -453,6 +530,14 @@ impl Repositories {
         })
     }
 
+    /// A name a new worktree of a repository could have. Nothing keeps it
+    /// for whoever asked: it is one that nothing has at this moment.
+    pub(crate) fn propose(&self, repository: &str) -> Result<String, ErrorReply> {
+        let known = self.resolve(repository, None)?;
+        let listed = self.listed(&known.path)?;
+        self.new_name(&known, &listed, names::somewhere())
+    }
+
     /// A name for a worktree nobody named: the first, from `start` in the
     /// names there are, that no branch of the repository has and that
     /// nothing is called where its worktrees go.
@@ -478,6 +563,33 @@ impl Repositories {
             "no name is left for a new worktree of {}: ask for a branch by its name",
             known.name
         )))
+    }
+
+    /// What was committed in a worktree that the main working tree does not
+    /// have. That is where a new worktree starts from, and so where its
+    /// work goes back to.
+    pub(crate) fn compare(&self, repository: &str, name: &str) -> Result<Comparison, ErrorReply> {
+        let known = self.resolve(repository, None)?;
+        let listed = self.listed(&known.path)?;
+        let worktree = called(&listed, &known.name, name)?;
+        let main = usable(&listed[0])?;
+        // Without a commit on one side there is nothing to compare.
+        if main.head.is_empty() || worktree.head.is_empty() {
+            return Err(failed(format!(
+                "{name} cannot be compared with the main working tree of {}: one of them has no \
+                 commit",
+                known.name
+            )));
+        }
+        let ahead = self
+            .git
+            .commits_missing_from(&known.path, &main.head, &worktree.head)
+            .map_err(git_error)?;
+        Ok(Comparison {
+            branch: worktree.branch.clone().unwrap_or_default(),
+            base: main.branch.clone().unwrap_or_default(),
+            ahead,
+        })
     }
 
     /// Gives the branch of a worktree another name. The worktree stays
@@ -517,7 +629,8 @@ impl Repositories {
             .map_err(git_error)
     }
 
-    /// Deletes a worktree, unless a program still runs in it.
+    /// Deletes a worktree, unless there is a session in it that was not
+    /// said to be one to close.
     ///
     /// `running` tells what the daemon runs and what it is starting. It is
     /// asked once no other worktree can be created or removed: a session
@@ -525,13 +638,23 @@ impl Repositories {
     /// for this removal to be over, and then creates the worktree anew, or
     /// is among those `running` tells of. It answers nothing when the
     /// daemon can no longer tell.
+    ///
+    /// `end` closes sessions, and returns once they are gone. It is only
+    /// called when nothing is known to prevent the removal: nobody loses a
+    /// session for a worktree that stays. It answers nothing either when
+    /// the daemon can no longer do it.
     pub(crate) fn remove_worktree(
         &self,
-        repository: &str,
-        name: &str,
-        force: bool,
+        removal: Removal<'_>,
         running: impl FnOnce() -> Option<Running>,
+        end: impl FnOnce(Vec<SessionId>) -> Option<()>,
     ) -> Result<(), ErrorReply> {
+        let Removal {
+            repository,
+            name,
+            force,
+            close,
+        } = removal;
         let _changing = self.changing.lock().unwrap_or_else(PoisonError::into_inner);
         let known = self.resolve(repository, None)?;
         if name.is_empty() {
@@ -561,15 +684,18 @@ impl Repositories {
                 "a session is being started in {name}: ask again in a moment"
             )));
         }
-        let (stopped, running): (Vec<&SessionInfo>, Vec<&SessionInfo>) = sessions
+        let (to_close, others): (Vec<&SessionInfo>, Vec<&SessionInfo>) = sessions
             .iter()
             .filter(|session| {
-                session.exit.is_none()
-                    && ((session.repository == known.name && session.worktree == name)
-                        // One that was started there when the repository
-                        // was not known yet says nothing of a worktree.
-                        || real(Path::new(&session.cwd)).starts_with(&directory))
+                (session.repository == known.name && session.worktree == name)
+                    // One that was started there when the repository was
+                    // not known yet says nothing of a worktree.
+                    || real(Path::new(&session.cwd)).starts_with(&directory)
             })
+            .partition(|session| close.contains(&session.id));
+        let (stopped, running): (Vec<&SessionInfo>, Vec<&SessionInfo>) = others
+            .into_iter()
+            .filter(|session| session.exit.is_none())
             .partition(|session| session.stopped);
         let ids = |sessions: &[&SessionInfo]| -> Vec<String> {
             sessions
@@ -611,9 +737,42 @@ impl Repositories {
             }
         }
 
+        let closed = !to_close.is_empty();
+        if closed {
+            // What git would refuse is looked for first: its refusal would
+            // come once the sessions are gone.
+            if worktree.locked {
+                return Err(failed(format!(
+                    "{name} is locked: `git worktree unlock` allows it to be removed. Its \
+                     sessions were left as they are"
+                )));
+            }
+            if !force
+                && !worktree.prunable
+                && self.git.has_changes(&worktree.path).map_err(git_error)?
+            {
+                return Err(failed(format!(
+                    "{name} holds changes that are not committed, or files that git does not \
+                     track. Its sessions were left as they are"
+                )));
+            }
+            let to_close = to_close.iter().map(|session| session.id.clone()).collect();
+            if end(to_close).is_none() {
+                return Err(failed(
+                    "the daemon is stopping: it can no longer close the sessions of the worktree",
+                ));
+            }
+        }
+
         self.git
             .remove_worktree(&known.path, &worktree.path, force)
-            .map_err(git_error)?;
+            .map_err(|error| {
+                let mut error = git_error(error);
+                if closed {
+                    error.message.push_str(". Its sessions were closed");
+                }
+                error
+            })?;
         // The directory of the repository's worktrees goes with the last of
         // them. It is only removed when empty, and only when it is ours.
         if let Some(parent) = worktree.path.parent()
@@ -735,6 +894,23 @@ fn render(known: &[Known]) -> String {
     );
     text.push('\n');
     text
+}
+
+/// The main working tree of a repository, if it is one that can be known.
+fn usable(main: &Worktree) -> Result<&Worktree, ErrorReply> {
+    if main.bare {
+        return Err(invalid(format!(
+            "{} is a bare repository: it has no main working tree, and Gypaete needs one",
+            main.path.display()
+        )));
+    }
+    if main.path.to_str().is_none() {
+        return Err(invalid(format!(
+            "{} is not valid Unicode",
+            main.path.display()
+        )));
+    }
+    Ok(main)
 }
 
 /// What a worktree is called: the name of its directory, and nothing for
@@ -989,6 +1165,8 @@ mod tests {
         added: Mutex<Vec<String>>,
         /// The branches there are. `None`: whatever is asked about is one.
         branches: Option<Vec<String>>,
+        /// Whether every worktree holds work that is not committed.
+        changed: bool,
     }
 
     impl Git for FakeGit {
@@ -1036,6 +1214,28 @@ mod tests {
                 .expect("not poisoned")
                 .push(path.to_owned());
             Ok(())
+        }
+
+        fn has_changes(&self, _: &Path) -> Result<bool, GitError> {
+            Ok(self.changed)
+        }
+
+        fn commits_missing_from(&self, _: &Path, _: &str, _: &str) -> Result<u64, GitError> {
+            Ok(0)
+        }
+
+        fn repair_worktrees(&self, _: &Path, _: &[PathBuf]) -> Result<(), GitError> {
+            Ok(())
+        }
+    }
+
+    /// The worktree `name` of `app`, with the sessions to close for it.
+    fn removal<'a>(name: &'a str, force: bool, close: &'a [SessionId]) -> Removal<'a> {
+        Removal {
+            repository: "app",
+            name,
+            force,
+            close,
         }
     }
 
@@ -1086,6 +1286,118 @@ mod tests {
         let _ = std::fs::remove_dir_all(&directory);
     }
 
+    /// A session that runs, and was told of no worktree.
+    fn session(id: &str, cwd: &str) -> SessionInfo {
+        SessionInfo {
+            id: SessionId::new(id),
+            name: String::new(),
+            program: "sh".to_owned(),
+            args: Vec::new(),
+            cwd: cwd.to_owned(),
+            created_unix_ms: 0,
+            size: gypaete_term::GridSize::default(),
+            title: String::new(),
+            exit: None,
+            pid: 0,
+            agent: String::new(),
+            status: gypaete_proto::Status::None,
+            status_detail: String::new(),
+            status_unix_ms: 0,
+            repository: String::new(),
+            worktree: String::new(),
+            host_is_another_build: false,
+            stopped: false,
+        }
+    }
+
+    #[test]
+    fn sessions_are_only_closed_for_a_worktree_that_can_be_removed() {
+        let directory = std::env::temp_dir().join(format!("gyp-c-{}", std::process::id()));
+        let removed = |git: &Arc<FakeGit>, close: &[SessionId], force: bool| {
+            let repositories =
+                Repositories::new(Arc::clone(git) as Arc<dyn Git>, directory.clone());
+            repositories
+                .add("/code/app", "")
+                .expect("the repository is known");
+            let running = Running {
+                sessions: vec![
+                    session("7", "/data/worktrees/app/fix"),
+                    SessionInfo {
+                        stopped: true,
+                        ..session("8", "/data/worktrees/app/fix/src")
+                    },
+                    session("9", "/code/app"),
+                ],
+                starting: Vec::new(),
+            };
+            let mut closed = Vec::new();
+            let result = repositories.remove_worktree(
+                removal("fix", force, close),
+                || Some(running),
+                |sessions| {
+                    closed = sessions;
+                    Some(())
+                },
+            );
+            (result.map_err(|error| error.message), closed)
+        };
+        let [first, second, elsewhere] = ["7", "8", "9"].map(SessionId::new);
+
+        // One of them was not agreed to: none is closed.
+        let clean = Arc::new(FakeGit::default());
+        assert_eq!(
+            removed(&clean, std::slice::from_ref(&second), false),
+            (
+                Err("session 7 still runs in fix: close it first".to_owned()),
+                Vec::new()
+            )
+        );
+        // Git would refuse: none is closed either.
+        let changed = Arc::new(FakeGit {
+            changed: true,
+            ..FakeGit::default()
+        });
+        let both = [first.clone(), second.clone()];
+        assert_eq!(
+            removed(&changed, &both, false),
+            (
+                Err(
+                    "fix holds changes that are not committed, or files that git does not \
+                     track. Its sessions were left as they are"
+                        .to_owned()
+                ),
+                Vec::new()
+            )
+        );
+        assert!(clean.removed.lock().expect("not poisoned").is_empty());
+        assert!(changed.removed.lock().expect("not poisoned").is_empty());
+
+        // Those of the worktree are closed, and no other, whatever is said.
+        let named = [first.clone(), second.clone(), elsewhere];
+        assert_eq!(
+            removed(&clean, &named, false),
+            (Ok(()), vec![first.clone(), second.clone()])
+        );
+        assert_eq!(clean.removed.lock().expect("not poisoned").len(), 1);
+        assert_eq!(
+            removed(&changed, &both, true),
+            (Ok(()), vec![first, second])
+        );
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn what_was_in_a_directory_that_moved_is_in_the_new_one() {
+        let moved = |path: &str| {
+            moved(Path::new(path), Path::new("/code/app"), Path::new("/srv/x"))
+                .map(|path| path.to_string_lossy().into_owned())
+        };
+        assert_eq!(moved("/code/app").as_deref(), Some("/srv/x"));
+        assert_eq!(moved("/code/app/src/a").as_deref(), Some("/srv/x/src/a"));
+        assert_eq!(moved("/code/apps"), None);
+        assert_eq!(moved("/data/worktrees/app/fix"), None);
+    }
+
     #[test]
     fn a_worktree_is_not_removed_under_a_session_that_runs_or_may_be_starting() {
         let directory = std::env::temp_dir().join(format!("gyp-r-{}", std::process::id()));
@@ -1096,7 +1408,11 @@ mod tests {
             .expect("the repository is added");
         let refused = |running: Option<Running>| {
             repositories
-                .remove_worktree("app", "fix", true, || running)
+                .remove_worktree(
+                    removal("fix", true, &[]),
+                    || running,
+                    |_| panic!("nothing to close"),
+                )
                 .expect_err("the removal is refused")
                 .message
         };
@@ -1125,26 +1441,7 @@ mod tests {
             );
         }
         // A session runs there, though it was told of no worktree.
-        let session = SessionInfo {
-            id: gypaete_proto::SessionId::new("7"),
-            name: String::new(),
-            program: "sh".to_owned(),
-            args: Vec::new(),
-            cwd: "/data/worktrees/app/fix/src".to_owned(),
-            created_unix_ms: 0,
-            size: gypaete_term::GridSize::default(),
-            title: String::new(),
-            exit: None,
-            pid: 0,
-            agent: String::new(),
-            status: gypaete_proto::Status::None,
-            status_detail: String::new(),
-            status_unix_ms: 0,
-            repository: String::new(),
-            worktree: String::new(),
-            host_is_another_build: false,
-            stopped: false,
-        };
+        let session = session("7", "/data/worktrees/app/fix/src");
         assert_eq!(
             refused(Some(Running {
                 sessions: vec![session],
@@ -1168,7 +1465,11 @@ mod tests {
             ],
         };
         repositories
-            .remove_worktree("app", "fix", false, || Some(elsewhere))
+            .remove_worktree(
+                removal("fix", false, &[]),
+                || Some(elsewhere),
+                |_| panic!("nothing to close"),
+            )
             .expect("the worktree is removed");
         assert_eq!(
             *git.removed.lock().expect("not poisoned"),
@@ -1176,7 +1477,11 @@ mod tests {
         );
         // What is not there is said before anybody is asked what runs.
         let missing = repositories
-            .remove_worktree("app", "other", false, || panic!("nothing to ask"))
+            .remove_worktree(
+                removal("other", false, &[]),
+                || panic!("nothing to ask"),
+                |_| panic!("nothing to close"),
+            )
             .expect_err("there is no such worktree");
         assert_eq!(missing.message, "app has no worktree called other");
         let _ = std::fs::remove_dir_all(&directory);

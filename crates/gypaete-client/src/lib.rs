@@ -34,7 +34,7 @@ use crate::terminal::Shared;
 
 pub use gypaete_proto::local::{RUNTIME_DIR_VARIABLE, RuntimeDir, build_of, data_dir_from_env};
 pub use gypaete_proto::{
-    AgentEvent, AgentEventKind, AgentInfo, CreateSession, ErrorCode, Exit, InWorktree,
+    AgentEvent, AgentEventKind, AgentInfo, Comparison, CreateSession, ErrorCode, Exit, InWorktree,
     RepositoryInfo, SessionId, SessionInfo, StartSession, Status, WorktreeInfo,
 };
 
@@ -394,6 +394,24 @@ impl Client {
         })
     }
 
+    /// Tells the daemon where a repository is, given by its name, now that
+    /// its directory was moved. `path` is absolute, and can be anywhere
+    /// inside the repository.
+    pub fn relocate_repository(
+        &self,
+        name: &str,
+        path: &str,
+    ) -> Result<RepositoryInfo, ClientError> {
+        let request = ClientRequest::RelocateRepository {
+            name: name.to_owned(),
+            path: path.to_owned(),
+        };
+        match self.inner.request(request)? {
+            ServerReply::Repository(repository) => Ok(repository),
+            other => Err(unexpected(other)),
+        }
+    }
+
     pub fn list_repositories(&self) -> Result<Vec<RepositoryInfo>, ClientError> {
         match self.inner.request(ClientRequest::ListRepositories)? {
             ServerReply::Repositories(repositories) => Ok(repositories),
@@ -415,18 +433,52 @@ impl Client {
 
     /// Deletes a worktree of a repository, given by its name or by an
     /// absolute path inside it. Its branch stays. With `force`, what it
-    /// holds that is not committed is lost.
+    /// holds that is not committed is lost. The sessions in `close` are
+    /// closed for it, if they are there; it is refused when others are.
     pub fn remove_worktree(
         &self,
         repository: &str,
         name: &str,
         force: bool,
+        close: &[SessionId],
     ) -> Result<(), ClientError> {
         self.inner.request_ok(ClientRequest::RemoveWorktree {
             repository: repository.to_owned(),
             name: name.to_owned(),
             force,
+            close: close.to_vec(),
         })
+    }
+
+    /// A name that a new worktree of a repository could have, with its
+    /// branch: nothing has it at this moment. The repository is given by
+    /// its name or by an absolute path inside it. Nothing is made.
+    pub fn propose_worktree(&self, repository: &str) -> Result<String, ClientError> {
+        let request = ClientRequest::ProposeWorktree {
+            repository: repository.to_owned(),
+        };
+        match self.inner.request(request)? {
+            ServerReply::ProposedName(name) => Ok(name),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// What was committed in a worktree that the main working tree of its
+    /// repository does not have. The worktree is given by the name of its
+    /// repository, or an absolute path inside it, and by its own name.
+    pub fn compare_worktree(
+        &self,
+        repository: &str,
+        name: &str,
+    ) -> Result<Comparison, ClientError> {
+        let request = ClientRequest::CompareWorktree {
+            repository: repository.to_owned(),
+            name: name.to_owned(),
+        };
+        match self.inner.request(request)? {
+            ServerReply::Comparison(comparison) => Ok(comparison),
+            other => Err(unexpected(other)),
+        }
     }
 
     /// Gives the branch a worktree has checked out another name. The

@@ -8,19 +8,20 @@
 
 mod look;
 
-use std::collections::HashMap;
+use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasher as _, RandomState};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gpui::{
-    App, Context, Entity, FocusHandle, Focusable, KeyDownEvent, PathPromptOptions, Pixels, Point,
-    SharedString, Subscription, SystemNotification, Task, Window, prelude::*,
+    App, Bounds, Context, Entity, FocusHandle, Focusable, KeyDownEvent, PathPromptOptions, Pixels,
+    Point, SharedString, Subscription, SystemNotification, Task, Window, prelude::*,
 };
 use gypaete_client::{
-    AgentInfo, Client, ClientError, ClientEvent, CreateSession, InWorktree, RuntimeDir, SessionId,
-    SessionInfo, WorktreeInfo, replace_daemon,
+    AgentInfo, Client, ClientError, ClientEvent, Comparison, CreateSession, InWorktree, RuntimeDir,
+    SessionId, SessionInfo, WorktreeInfo, replace_daemon,
 };
 
 use crate::cli::Options;
@@ -29,8 +30,11 @@ use crate::marble::Surface;
 use crate::marks::Eyes;
 use crate::menu::{Action, Runs};
 use crate::places::{self, Place};
+use crate::split::{Axis, Layout, Zone};
 use crate::status::{self, Notice};
-use crate::task_prompt::{Outcome, RenamePrompt, Renamed, Task as AskedTask, TaskPrompt};
+use crate::task_prompt::{
+    Named, Outcome, RenamePrompt, Task as AskedTask, TaskPrompt, WorktreePrompt,
+};
 use crate::terminal_view::{Open, SharedMetrics, TerminalView, ViewEvent, pick_font};
 use crate::theme;
 use crate::{Failure, describe};
@@ -39,6 +43,15 @@ pub(crate) const WINDOW_TITLE: &str = "Gypaete";
 
 /// How this program names itself to a daemon.
 const SOFTWARE: &str = concat!("gypaete-desktop ", env!("CARGO_PKG_VERSION"));
+
+/// How long the mark of what works takes to go round, and how often it is
+/// drawn meanwhile: often enough to be seen turning, and far less than the
+/// display could.
+const TURN: Duration = Duration::from_millis(1200);
+const TURN_STEP: Duration = Duration::from_millis(50);
+
+/// The least room a terminal is given by moving what is next to it.
+const LEAST_PANE: Pixels = gpui::px(90.);
 
 /// How to reach the daemon.
 #[derive(Clone, Debug)]
@@ -118,11 +131,18 @@ pub(crate) enum DaemonBuild {
 pub(crate) enum Said {
     /// Something that could not be done, and why. Any key closes it.
     Refusal { what: String, why: String },
-    /// A worktree is about to be removed: Enter does it, any other key does
-    /// not.
+    /// A worktree is about to be removed, with its tabs: Enter does it, any
+    /// other key does not. When something runs there, it is done only once
+    /// a box was ticked for it, with a click or with Space.
     Removal {
         repository: String,
         worktree: String,
+        /// The sessions that ran when the box was ticked, for which it was.
+        /// One that is started meanwhile is not among them, and the box is
+        /// then to be ticked again.
+        ending: Vec<SessionId>,
+        /// Whether what was committed there is merged.
+        compared: Compared,
     },
     /// A repository is about to be forgotten: Enter does it, any other key
     /// does not.
@@ -130,6 +150,30 @@ pub(crate) enum Said {
     /// A session whose program still runs is about to be closed: Enter does
     /// it, any other key does not.
     Closing(SessionId),
+}
+
+/// What the daemon says of the commits of a worktree next to those of the
+/// main working tree.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Compared {
+    /// It was asked, and has not answered.
+    Asked,
+    Told(Comparison),
+    /// It could not tell. A daemon older than this window does not know the
+    /// question.
+    Unknown,
+}
+
+/// A tab that is being dragged.
+#[derive(Clone, Debug)]
+pub(crate) struct DraggedTab(SessionId);
+
+/// What is between two terminals, while it is dragged: the parts that lead
+/// to the split it is in, and which part of that split it is before.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Divider {
+    path: Vec<usize>,
+    index: usize,
 }
 
 /// A menu that is open on a line of the list.
@@ -250,17 +294,34 @@ pub(crate) struct Workspace {
     /// The tab that was last looked at in each place: the one shown when
     /// the place is returned to.
     last_tabs: HashMap<Place, SessionId>,
-    /// The tabs that are shown side by side in the places that show
-    /// several, in no order: they are shown in that of the tabs. A place
-    /// that is not here shows one tab at a time. Kept by the window:
+    /// How the tabs share the room in the places that show several. A
+    /// place that is not here shows one tab at a time. Kept by the window:
     /// another window, or this one opened again, starts with one tab at a
     /// time.
-    beside: HashMap<Place, Vec<SessionId>>,
+    layouts: HashMap<Place, Layout>,
+    /// Where the tab that is being dragged would go: the terminal it is
+    /// over, and the part of it.
+    dropping: Option<(SessionId, Zone)>,
+    /// The list only has the marks of its places, to leave its room to the
+    /// terminals.
+    pub(crate) narrow: bool,
+    /// The sessions the daemon said are gone. A program can end while its
+    /// session is still being opened here: it is not to come back as a tab.
+    removed: HashSet<SessionId>,
+    /// When the window opened: what turns is as far as the time since.
+    opened: Instant,
+    /// Something that turns was drawn in the last frame.
+    turns: Cell<bool>,
+    /// What draws the next step of it.
+    turning: Option<Task<()>>,
     /// The prompt for a task, while it is open.
     pub(crate) prompt: Option<TaskPrompt>,
+    /// The prompt for the name of a new worktree, while it is open.
+    pub(crate) naming: Option<WorktreePrompt>,
     /// The prompt for the name of a branch, while it is open.
     pub(crate) renaming: Option<RenamePrompt>,
-    /// The repositories are being asked for, to open that prompt.
+    /// What a prompt opens with is being asked for: the repositories, or a
+    /// name.
     asking: bool,
     /// What the window says or asks, until the next key.
     pub(crate) said: Option<Said>,
@@ -342,8 +403,15 @@ impl Workspace {
             choosing_agents: false,
             place: Place::default(),
             last_tabs: HashMap::new(),
-            beside: HashMap::new(),
+            layouts: HashMap::new(),
+            dropping: None,
+            narrow: false,
+            removed: HashSet::new(),
+            opened: Instant::now(),
+            turns: Cell::new(false),
+            turning: None,
             prompt: None,
+            naming: None,
             renaming: None,
             asking: false,
             said: None,
@@ -415,25 +483,45 @@ impl Workspace {
         places::tabs(&self.sessions, &self.place)
     }
 
-    /// The tabs of the place that is shown which are side by side, from
-    /// left to right. None when it shows one tab at a time.
+    /// The tabs of the place that is shown which share the screen, from
+    /// left to right and from top to bottom. None when it shows one tab at
+    /// a time.
     pub(crate) fn panes(&self) -> Vec<&SessionInfo> {
         self.panes_of(&self.place)
     }
 
-    /// The tabs of a place which are side by side, in the order of its
-    /// tabs: what is at the left above the terminals is at the left among
-    /// them.
     fn panes_of(&self, place: &Place) -> Vec<&SessionInfo> {
-        let Some(beside) = self.beside.get(place) else {
-            return Vec::new();
-        };
-        let panes: Vec<&SessionInfo> = self
-            .sessions
-            .iter()
-            .filter(|tab| place.holds(tab) && beside.contains(&tab.id))
+        self.layouts
+            .get(place)
+            .map(|layout| {
+                let tabs = layout.tabs().into_iter();
+                tabs.filter_map(|tab| self.session(tab)).collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Takes out of the layouts the tabs that are gone, or that turned out
+    /// to be somewhere else.
+    fn tidy_layouts(&mut self) {
+        let sessions = &self.sessions;
+        self.layouts = std::mem::take(&mut self.layouts)
+            .into_iter()
+            .filter_map(|(place, layout)| {
+                let left = layout.keeping(&|tab| {
+                    sessions
+                        .iter()
+                        .any(|known| known.id == *tab && place.holds(known))
+                })?;
+                // One tab alone shares nothing.
+                left.is_split().then_some((place, left))
+            })
             .collect();
-        if panes.len() > 1 { panes } else { Vec::new() }
+    }
+
+    /// Whether the directory of a place is gone from where it was, as the
+    /// daemon last said.
+    pub(crate) fn is_missing(&self, place: &Place) -> bool {
+        self.worktree(place).is_some_and(|known| known.missing)
     }
 
     /// The worktree the daemon listed for a place, if it did.
@@ -464,16 +552,19 @@ impl Workspace {
             return;
         };
         self.place = Place::of(session);
-        // Where several tabs are side by side, one that was not among them
+        // Where several tabs share the screen, one that was not among them
         // takes the place of the one that was looked at last: what is
         // selected is on the screen.
-        if let Some(panes) = self.beside.get_mut(&self.place)
-            && !panes.contains(selected)
+        if let Some(layout) = self.layouts.get_mut(&self.place)
+            && !layout.holds(selected)
         {
             let last = self.last_tabs.get(&self.place);
-            match panes.iter().position(|pane| Some(pane) == last) {
-                Some(index) => panes[index] = selected.clone(),
-                None => panes.push(selected.clone()),
+            let leaving = last
+                .filter(|last| layout.holds(last))
+                .or_else(|| layout.tabs().first().copied())
+                .cloned();
+            if let Some(leaving) = leaving {
+                layout.put_in_place_of(&leaving, selected);
             }
         }
         self.last_tabs.insert(self.place.clone(), selected.clone());
@@ -523,6 +614,12 @@ impl Workspace {
             && (self.shown_view().is_some() || self.page_surface.read(cx).is_complete())
     }
 
+    /// Whether something that turns was drawn, and will be again.
+    #[cfg(test)]
+    pub(crate) fn is_turning(&self) -> bool {
+        self.turns.get() && self.turning.is_some()
+    }
+
     /// Whether a connection to the daemon is being made again.
     #[cfg(test)]
     pub(crate) fn is_reconnecting(&self) -> bool {
@@ -557,6 +654,7 @@ impl Workspace {
         for session in gone {
             self.forget(&session);
         }
+        self.tidy_layouts();
         // Those that were stopped meanwhile have no terminal to follow.
         let sessions = &self.sessions;
         self.views.retain(|session, _| {
@@ -647,6 +745,7 @@ impl Workspace {
             }
             ClientEvent::SessionRemoved(session) => {
                 let neighbour = self.forget(&session);
+                self.removed.insert(session.clone());
                 // Nothing is left to ask about it.
                 let asked = Said::Closing(session.clone());
                 if self.said.as_ref() == Some(&asked) {
@@ -675,6 +774,7 @@ impl Workspace {
             ClientEvent::Disconnected => {
                 self.client = None;
                 self.prompt = None;
+                self.naming = None;
                 self.renaming = None;
                 self.said = None;
                 self.menu = None;
@@ -806,6 +906,7 @@ impl Workspace {
         }
         // Where a session is can be learnt after the session itself.
         places::arrange(&mut self.sessions, &self.worktrees);
+        self.tidy_layouts();
     }
 
     /// Asks the daemon again for the worktrees it knows, away from the UI
@@ -829,7 +930,17 @@ impl Workspace {
                     Ok(worktrees) => {
                         this.worktrees = worktrees;
                         places::arrange(&mut this.sessions, &this.worktrees);
-                        if this.leave_what_is_gone() {
+                        let left = this.leave_what_is_gone();
+                        // What could not be started because its directory is
+                        // gone gives way to what says so.
+                        let failed = matches!(
+                            &this.selection,
+                            Selection::Starting(shown, _) if shown.view.read(cx).failure().is_some()
+                        ) && this.is_missing(&this.place);
+                        if failed {
+                            this.selection = this.tab_to_show(&this.place);
+                        }
+                        if left || failed {
                             this.show_selection(window, cx);
                         }
                     }
@@ -899,6 +1010,7 @@ impl Workspace {
     /// been installed since.
     pub(crate) fn choose_agents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.prompt = None;
+        self.naming = None;
         self.renaming = None;
         self.said = None;
         self.menu = None;
@@ -990,24 +1102,20 @@ impl Workspace {
     fn forget(&mut self, session: &SessionId) -> Option<SessionId> {
         self.views.remove(session);
         self.last_tabs.retain(|_, tab| tab != session);
-        // What was side by side with it stays on the screen: the one at
-        // its right, or else at its left, is looked at next.
+        // What shared the screen with it stays there: the one that comes
+        // after it, or else before it, is looked at next.
         let beside_it = self.session(session).map(Place::of).and_then(|place| {
             let panes = self.panes_of(&place);
             let at = panes.iter().position(|pane| pane.id == *session)?;
             let before = at.checked_sub(1).and_then(|before| panes.get(before));
             panes.get(at + 1).or(before).map(|pane| pane.id.clone())
         });
-        // One tab alone is no longer beside anything.
-        for panes in self.beside.values_mut() {
-            panes.retain(|pane| pane != session);
-        }
-        self.beside.retain(|_, panes| panes.len() > 1);
         let index = self
             .sessions
             .iter()
             .position(|known| known.id == *session)?;
         let place = Place::of(&self.sessions.remove(index));
+        self.tidy_layouts();
         // The sessions of a place follow each other.
         let after = self.sessions.get(index);
         let before = index.checked_sub(1).and_then(|at| self.sessions.get(at));
@@ -1080,6 +1188,7 @@ impl Workspace {
         if self.asking || self.prompt.is_some() {
             return;
         }
+        self.naming = None;
         self.renaming = None;
         self.asking = true;
         let listing = cx.background_spawn(async move { client.list_repositories() });
@@ -1117,6 +1226,7 @@ impl Workspace {
     /// is for nothing else.
     fn say(&mut self, said: Said, window: &mut Window, cx: &mut Context<Self>) {
         self.prompt = None;
+        self.naming = None;
         self.renaming = None;
         self.menu = None;
         self.said = Some(said);
@@ -1127,12 +1237,17 @@ impl Workspace {
     }
 
     /// Takes the answer to what the window said or asked: what was asked is
-    /// done if the user agreed, and nothing is otherwise.
+    /// done if the user agreed, and nothing is otherwise. Agreeing to what a
+    /// box is to be ticked for first is no answer: it is still asked.
     pub(crate) fn answer(&mut self, agreed: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if agreed && !self.can_agree() {
+            return;
+        }
         match self.said.take() {
             Some(Said::Removal {
                 repository,
                 worktree,
+                ..
             }) if agreed => self.remove_worktree(repository, worktree, window, cx),
             Some(Said::Forgetting { repository }) if agreed => {
                 self.forget_repository(repository, window, cx);
@@ -1143,9 +1258,69 @@ impl Workspace {
         self.show_selection(window, cx);
     }
 
+    /// What goes with a worktree when it is removed: the sessions there
+    /// whose program runs, then the others.
+    pub(crate) fn inside(
+        &self,
+        repository: &str,
+        worktree: &str,
+    ) -> (Vec<SessionId>, Vec<SessionId>) {
+        let place = Place::new(repository, worktree);
+        let directory = self.worktree(&place).map(|known| known.path.as_str());
+        let (active, inactive): (Vec<&SessionInfo>, Vec<&SessionInfo>) =
+            places::inside(&self.sessions, &place, directory)
+                .partition(|session| !session.stopped && session.exit.is_none());
+        let ids = |sessions: Vec<&SessionInfo>| {
+            let sessions = sessions.into_iter();
+            sessions.map(|session| session.id.clone()).collect()
+        };
+        (ids(active), ids(inactive))
+    }
+
+    /// Whether what is asked can be agreed to: for a worktree where
+    /// something runs, once the box was ticked for all of it.
+    pub(crate) fn can_agree(&self) -> bool {
+        match &self.said {
+            Some(Said::Removal {
+                repository,
+                worktree,
+                ending,
+                ..
+            }) => {
+                let (active, _) = self.inside(repository, worktree);
+                active.iter().all(|session| ending.contains(session))
+            }
+            _ => true,
+        }
+    }
+
+    /// Ticks the box of a removal, for what runs in the worktree now, or
+    /// unticks it. Returns whether there is such a box.
+    pub(crate) fn toggle_ending(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(Said::Removal {
+            repository,
+            worktree,
+            ..
+        }) = &self.said
+        else {
+            return false;
+        };
+        let (active, _) = self.inside(repository, worktree);
+        if active.is_empty() {
+            return false;
+        }
+        let ticked = self.can_agree();
+        if let Some(Said::Removal { ending, .. }) = &mut self.said {
+            *ending = if ticked { Vec::new() } else { active };
+        }
+        cx.notify();
+        true
+    }
+
     /// Closes what the window asks, with nothing done.
     fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.prompt = None;
+        self.naming = None;
         self.renaming = None;
         self.answer(false, window, cx);
     }
@@ -1159,12 +1334,26 @@ impl Workspace {
     }
 
     /// Does what a key, or the button that stands for it, did to the prompt
-    /// for a name.
-    fn renamed(&mut self, renamed: Renamed, window: &mut Window, cx: &mut Context<Self>) {
+    /// for the name of a new worktree.
+    fn named(&mut self, named: Named, window: &mut Window, cx: &mut Context<Self>) {
+        let asked = match named {
+            Named::Open => return,
+            Named::Cancelled => None,
+            Named::Asked(name) => Some(name),
+        };
+        if let (Some(prompt), Some(name)) = (self.naming.take(), asked) {
+            self.new_worktree(prompt.repository, name, &prompt.runs, window, cx);
+        }
+        self.show_selection(window, cx);
+    }
+
+    /// Does what a key, or the button that stands for it, did to the prompt
+    /// for another name.
+    fn renamed(&mut self, renamed: Named, window: &mut Window, cx: &mut Context<Self>) {
         let asked = match renamed {
-            Renamed::Open => return,
-            Renamed::Cancelled => None,
-            Renamed::Asked(branch) => Some(branch),
+            Named::Open => return,
+            Named::Cancelled => None,
+            Named::Asked(branch) => Some(branch),
         };
         if let (Some(prompt), Some(branch)) = (self.renaming.take(), asked) {
             self.rename_branch(&prompt, branch, window, cx);
@@ -1186,7 +1375,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if actions.is_empty() {
+            return;
+        }
         self.prompt = None;
+        self.naming = None;
         self.renaming = None;
         self.said = None;
         self.menu = Some(Menu { at, actions });
@@ -1204,7 +1397,7 @@ impl Workspace {
         match action {
             Action::NewTab { place, runs } => self.open_tab(&place, &runs, window, cx),
             Action::NewWorktree { repository, runs } => {
-                self.new_worktree(repository, &runs, window, cx);
+                self.ask_for_worktree(repository, runs, window, cx);
             }
             Action::NewTask { repository } => self.ask_for_task(Some(repository), window, cx),
             Action::RenameBranch {
@@ -1213,24 +1406,23 @@ impl Workspace {
                 branch,
             } => {
                 self.prompt = None;
+                self.naming = None;
                 self.said = None;
                 self.renaming = Some(RenamePrompt::new(&repository, &worktree, &branch));
                 // What is typed is for the prompt, not for the terminal.
                 window.focus(&self.focus_handle, cx);
                 cx.notify();
             }
-            Action::ShowBeside(session) => self.show_beside(session, window, cx),
             Action::ShowAlone(session) => self.show_alone(session, window, cx),
             Action::CloseSession(session) => self.ask_to_close(session, window, cx),
             Action::RemoveWorktree {
                 repository,
                 worktree,
             } => {
-                let removal = Said::Removal {
-                    repository,
-                    worktree,
-                };
-                self.say(removal, window, cx);
+                self.ask_to_remove(repository, worktree, window, cx);
+            }
+            Action::FindRepository { repository } => {
+                self.ask_for_location(repository, window, cx);
             }
             Action::ForgetRepository { repository } => {
                 self.say(Said::Forgetting { repository }, window, cx);
@@ -1238,9 +1430,58 @@ impl Workspace {
         }
     }
 
+    /// Asks whether to remove a worktree. Whether its work is merged is
+    /// asked of the daemon meanwhile, and said in the question.
+    fn ask_to_remove(
+        &mut self,
+        repository: String,
+        worktree: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let place = (repository.clone(), worktree.clone());
+        let client = self.client.clone();
+        let removal = Said::Removal {
+            repository,
+            worktree,
+            ending: Vec::new(),
+            compared: match client {
+                Some(_) => Compared::Asked,
+                None => Compared::Unknown,
+            },
+        };
+        self.say(removal, window, cx);
+        let Some(client) = client else {
+            return;
+        };
+        let asked = place.clone();
+        let comparing =
+            cx.background_spawn(async move { client.compare_worktree(&asked.0, &asked.1) });
+        cx.spawn(async move |this, cx| {
+            let told = comparing.await.map_or(Compared::Unknown, Compared::Told);
+            let _ = this.update(cx, |this, cx| {
+                // The question may have been answered, or be another one.
+                if let Some(Said::Removal {
+                    repository,
+                    worktree,
+                    compared,
+                    ..
+                }) = &mut this.said
+                    && (&*repository, &*worktree) == (&place.0, &place.1)
+                {
+                    *compared = told;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     /// Opens a tab in a place: an agent or a shell, started in the
     /// worktree. Outside of the repositories that is the home directory of
     /// the user, since where the window was started from can be in one.
+    /// Nothing can run in a directory that is gone: the place is shown, and
+    /// says so.
     pub(crate) fn open_tab(
         &mut self,
         place: &Place,
@@ -1248,6 +1489,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.is_missing(place) {
+            self.select_place(place.clone(), window, cx);
+            return;
+        }
         let cwd = if place.is_loose() {
             String::new()
         } else {
@@ -1273,12 +1518,65 @@ impl Workspace {
         self.start(create, None, window, cx);
     }
 
-    /// Makes a worktree of a repository, on a new branch from what its
-    /// main working tree has checked out, and opens a tab there. The
-    /// daemon names both: the branch can be given another name afterwards.
-    pub(crate) fn new_worktree(
+    /// Asks what to call a new worktree, with a name to agree to: the
+    /// daemon proposes one that nothing has. It is asked for first, away
+    /// from the UI thread.
+    fn ask_for_worktree(
         &mut self,
         repository: String,
+        runs: Runs,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        if self.asking {
+            return;
+        }
+        self.asking = true;
+        let name = repository.clone();
+        let proposing = cx.background_spawn(async move { client.propose_worktree(&name) });
+        cx.spawn_in(window, async move |this, cx| {
+            let proposed = proposing.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.asking = false;
+                let proposed = match proposed {
+                    Ok(name) => name,
+                    // A daemon older than this window has none to propose:
+                    // it gives one to a worktree that is asked for without.
+                    Err(error) if error.is_unsupported() => String::new(),
+                    Err(error) => {
+                        let refusal = Said::Refusal {
+                            what: format!("No worktree can be made of {repository}."),
+                            why: describe(&error),
+                        };
+                        this.say(refusal, window, cx);
+                        // Its directory may be what is gone.
+                        this.list_worktrees(window, cx);
+                        return;
+                    }
+                };
+                this.prompt = None;
+                this.renaming = None;
+                this.said = None;
+                this.menu = None;
+                this.naming = Some(WorktreePrompt::new(repository, runs, &proposed));
+                // What is typed is for the prompt, not for the terminal.
+                window.focus(&this.focus_handle, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Makes a worktree of a repository, on the branch `name`, and opens a
+    /// tab there. A branch that is new starts from what the main working
+    /// tree has checked out. Without a name, the daemon gives one.
+    fn new_worktree(
+        &mut self,
+        repository: String,
+        name: String,
         runs: &Runs,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1290,7 +1588,7 @@ impl Workspace {
             cwd: main.path.clone(),
             worktree: Some(InWorktree {
                 repository: repository.clone(),
-                branch: String::new(),
+                branch: name,
                 base: String::new(),
             }),
             ..session_to_create(&runs.program())
@@ -1363,8 +1661,8 @@ impl Workspace {
         .detach();
     }
 
-    /// Removes a worktree, away from the UI thread, and asks for the list
-    /// again; a refusal is said. It is never forced: what git holds for
+    /// Removes a worktree with the sessions there, away from the UI thread,
+    /// and asks for the list again; a refusal is said. It is never forced: what git holds for
     /// work that is not committed stays.
     fn remove_worktree(
         &mut self,
@@ -1377,8 +1675,12 @@ impl Workspace {
             return;
         };
         let place = places::heading(&repository, &worktree);
-        let removing = cx
-            .background_spawn(async move { client.remove_worktree(&repository, &worktree, false) });
+        // Those the user was told of. The daemon refuses if there are more.
+        let (mut close, inactive) = self.inside(&repository, &worktree);
+        close.extend(inactive);
+        let removing = cx.background_spawn(async move {
+            client.remove_worktree(&repository, &worktree, false, &close)
+        });
         cx.spawn_in(window, async move |this, cx| {
             let removed = removing.await;
             let _ = this.update_in(cx, |this, window, cx| match removed {
@@ -1400,18 +1702,47 @@ impl Workspace {
     /// Asks for a folder with the dialog of the desktop, and makes the
     /// repository it is in known to the daemon.
     pub(crate) fn ask_for_repository(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let otherwise = ". `gypaete repo add` adds a repository from a terminal";
+        self.ask_for_folder("Add", otherwise, Self::add_repository, window, cx);
+    }
+
+    /// Asks for the folder a repository is in now, with the dialog of the
+    /// desktop, and tells the daemon.
+    pub(crate) fn ask_for_location(
+        &mut self,
+        repository: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let relocate = move |this: &mut Self, folder, window: &mut Window, cx: &mut Context<_>| {
+            this.relocate_repository(repository, folder, window, cx);
+        };
+        self.ask_for_folder("It is here", "", relocate, window, cx);
+    }
+
+    /// Asks for a folder with the dialog of the desktop, whose button says
+    /// `agree`, and does `then` with it. When there is no such dialog, what
+    /// can be done `otherwise` is said.
+    fn ask_for_folder(
+        &mut self,
+        agree: &'static str,
+        otherwise: &'static str,
+        then: impl FnOnce(&mut Self, PathBuf, &mut Window, &mut Context<Self>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let chosen = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("Add".into()),
+            prompt: Some(agree.into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             let chosen = chosen.await;
             let _ = this.update_in(cx, |this, window, cx| match chosen {
                 Ok(Ok(Some(folders))) => {
                     if let Some(folder) = folders.into_iter().next() {
-                        this.add_repository(folder, window, cx);
+                        then(this, folder, window, cx);
                     }
                 }
                 // Nothing was chosen, or the dialog went away.
@@ -1419,9 +1750,7 @@ impl Workspace {
                 Ok(Err(error)) => {
                     let refusal = Said::Refusal {
                         what: "No folder could be asked for.".to_owned(),
-                        why: format!(
-                            "{error}. `gypaete repo add` adds a repository from a terminal"
-                        ),
+                        why: format!("{error}{otherwise}"),
                     };
                     this.say(refusal, window, cx);
                 }
@@ -1471,6 +1800,47 @@ impl Workspace {
         .detach();
     }
 
+    /// Tells the daemon that a repository is now where a folder is, away
+    /// from the UI thread, and asks for the list again; a refusal is said.
+    pub(crate) fn relocate_repository(
+        &mut self,
+        repository: String,
+        folder: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let name = repository.clone();
+        let relocating = cx.background_spawn(async move {
+            match folder.to_str() {
+                Some(folder) => client
+                    .relocate_repository(&name, folder)
+                    .map_err(|error| describe(&error)),
+                None => Err(format!(
+                    "the name of {} cannot be told to the daemon",
+                    folder.display()
+                )),
+            }
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let relocated = relocating.await;
+            let _ = this.update_in(cx, |this, window, cx| match relocated {
+                // As for an addition: asked without waiting to be told.
+                Ok(_) => this.list_worktrees(window, cx),
+                Err(why) => {
+                    let refusal = Said::Refusal {
+                        what: format!("{repository} was not found there."),
+                        why,
+                    };
+                    this.say(refusal, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
     /// Starts what the prompt asked for. A task that cannot be started
     /// says why where its terminal would be.
     fn start_task(&mut self, task: AskedTask, window: &mut Window, cx: &mut Context<Self>) {
@@ -1498,37 +1868,116 @@ impl Workspace {
         self.show_selection(window, cx);
     }
 
-    /// Shows a tab beside those of its place that are on the screen, and
-    /// gives it the keys.
-    pub(crate) fn show_beside(
+    /// Takes note of where the tab that is dragged is, over the terminal of
+    /// `target`: what it would do there is shown.
+    fn drag_over(
         &mut self,
-        session: SessionId,
-        window: &mut Window,
+        target: &SessionId,
+        dragged: &SessionId,
+        terminal: Bounds<Pixels>,
+        at: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
-        let Some(place) = self.session(&session).map(Place::of) else {
+        let dropping = if terminal.contains(&at) && target != dragged {
+            Some((target.clone(), Zone::at(terminal, at)))
+        } else if self
+            .dropping
+            .as_ref()
+            .is_some_and(|(over, _)| over == target)
+        {
+            None
+        } else {
             return;
         };
-        // The tab that was shown alone is the first of them.
-        let alone = self
-            .selected()
-            .filter(|shown| self.session(shown).is_some_and(|shown| place.holds(shown)))
-            .or_else(|| self.last_tabs.get(&place))
-            .cloned();
-        let panes = self.beside.entry(place).or_default();
-        if panes.is_empty()
-            && let Some(alone) = alone
-        {
-            panes.push(alone);
+        if self.dropping != dropping {
+            self.dropping = dropping;
+            cx.notify();
         }
-        if !panes.contains(&session) {
-            panes.push(session.clone());
-        }
-        self.beside.retain(|_, panes| panes.len() > 1);
-        self.select(session, window, cx);
     }
 
-    /// Shows a tab alone, where several were side by side.
+    /// Puts a tab where it was dropped, on the terminal it is over: on the
+    /// side it is near, or in its place. It has the keys from then on.
+    fn drop_tab(&mut self, dragged: &SessionId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((target, zone)) = self.dropping.take() else {
+            return;
+        };
+        let here = |id: &SessionId| self.session(id).is_some_and(|tab| self.place.holds(tab));
+        if !here(dragged) || !here(&target) {
+            return;
+        }
+        let layout = self
+            .layouts
+            .remove(&self.place)
+            .unwrap_or_else(|| Layout::Tab(target.clone()))
+            .drop_on(&target, zone, dragged);
+        if layout.is_split() {
+            self.layouts.insert(self.place.clone(), layout);
+        }
+        self.select(dragged.clone(), window, cx);
+    }
+
+    /// Gives the terminals before and after a divider the room that puts it
+    /// under the pointer. `split` is where the split it is in is drawn.
+    fn move_divider(
+        &mut self,
+        divider: &Divider,
+        split: Bounds<Pixels>,
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let layout = self.layouts.get_mut(&self.place);
+        let Some(shared) = layout.and_then(|layout| layout.split_at(&divider.path)) else {
+            return;
+        };
+        let (at, length) = match shared.axis {
+            Axis::Across => (at.x - split.origin.x, split.size.width),
+            Axis::Down => (at.y - split.origin.y, split.size.height),
+        };
+        shared.move_divider(divider.index, at / length, LEAST_PANE / length);
+        cx.notify();
+    }
+
+    /// Gives the terminals of the split a divider is in the same room.
+    fn even_out(&mut self, divider: &Divider, cx: &mut Context<Self>) {
+        let layout = self.layouts.get_mut(&self.place);
+        if let Some(split) = layout.and_then(|layout| layout.split_at(&divider.path)) {
+            split.even();
+            cx.notify();
+        }
+    }
+
+    /// Makes the list as narrow as its marks, or as wide as its words.
+    pub(crate) fn toggle_list(&mut self, cx: &mut Context<Self>) {
+        self.narrow = !self.narrow;
+        cx.notify();
+    }
+
+    /// How far what turns is, from 0 to 1.
+    fn turn(&self) -> f32 {
+        let turns = self.opened.elapsed().as_secs_f64() / TURN.as_secs_f64();
+        turns.fract() as f32
+    }
+
+    /// Has the next step of what turns drawn, if something does. Each step
+    /// asks for the next one when it is drawn: nothing is woken up when
+    /// nothing turns, or when the window is not shown.
+    fn keep_turning(&mut self, cx: &mut Context<Self>) {
+        if self.turning.is_some() {
+            return;
+        }
+        let step = cx.background_executor().timer(TURN_STEP);
+        self.turning = Some(cx.spawn(async move |this, cx| {
+            step.await;
+            let _ = this.update(cx, |this, cx| {
+                this.turning = None;
+                if this.turns.get() {
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    /// Shows a tab alone, where several shared the screen.
     pub(crate) fn show_alone(
         &mut self,
         session: SessionId,
@@ -1536,21 +1985,17 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if let Some(place) = self.session(&session).map(Place::of) {
-            self.beside.remove(&place);
+            self.layouts.remove(&place);
         }
         self.select(session, window, cx);
     }
 
-    /// Shows every tab of the place that is shown side by side, or, where
-    /// several are, only the one that has the keys.
-    pub(crate) fn toggle_side_by_side(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.beside.remove(&self.place).is_none() {
-            let tabs: Vec<SessionId> = self.tabs().map(|tab| tab.id.clone()).collect();
-            if tabs.len() > 1 {
-                self.beside.insert(self.place.clone(), tabs);
-            }
-        }
-        self.show_selection(window, cx);
+    /// Shows a place whose line was clicked. This is when it matters that
+    /// its directory is still where it was, which nothing else tells: the
+    /// daemon is asked again.
+    pub(crate) fn visit(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_place(place, window, cx);
+        self.list_worktrees(window, cx);
     }
 
     /// Shows a place: the tab that was last looked at there, or else the
@@ -1601,7 +2046,8 @@ impl Workspace {
     /// the one Enter, or a click, starts again.
     pub(crate) fn stopped_shown(&self, cx: &App) -> Option<SessionId> {
         let selected = self.selected()?;
-        if !self.session(selected)?.stopped {
+        // Nor can it start where its directory is no more.
+        if !self.session(selected)?.stopped || self.is_missing(&self.place) {
             return None;
         }
         // A view that is starting it is left to: only one that says why it
@@ -1651,7 +2097,7 @@ impl Workspace {
     }
 
     /// Moves the selection by `step` tabs in the place that is shown,
-    /// around its ends. Where several are side by side, among those: the
+    /// around its ends. Where several share the screen, among those: the
     /// keys go from one to the next, and what is on the screen stays.
     fn select_neighbour(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
         let panes = self.panes();
@@ -1732,7 +2178,7 @@ impl Workspace {
     fn show_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.follow();
         // What is on the screen: the tab that is selected, and those that
-        // are side by side with it.
+        // share it.
         let mut on_screen: Vec<SessionId> = self.selected().into_iter().cloned().collect();
         on_screen.extend(self.panes().into_iter().map(|pane| pane.id.clone()));
         for session in on_screen {
@@ -1761,6 +2207,7 @@ impl Workspace {
         // What is typed goes to what is shown, unless the window is asking
         // something: the answer has the keys until it is given.
         let asking = self.prompt.is_some()
+            || self.naming.is_some()
             || self.renaming.is_some()
             || self.said.is_some()
             || self.menu.is_some()
@@ -1794,6 +2241,14 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match event {
+            ViewEvent::Created(info) if self.removed.contains(&info.id) => {
+                // Its program ended, and the daemon said that it is gone,
+                // before this came.
+                if matches!(&self.selection, Selection::Starting(shown, _) if shown.view == *view) {
+                    self.selection = self.latest_here();
+                    self.show_selection(window, cx);
+                }
+            }
             ViewEvent::Created(info) => {
                 // Only if the daemon has not announced the session yet: what
                 // it has said since is more recent than this description,
@@ -1827,6 +2282,8 @@ impl Workspace {
                     }
                     cx.quit();
                 }
+                // It may be that its directory is gone.
+                self.list_worktrees(window, cx);
             }
             ViewEvent::BenchDone => {
                 self.report_metrics();
@@ -1871,12 +2328,31 @@ impl Workspace {
         // for what was asked to be done, any key for the rest to go away.
         if self.said.is_some() {
             let held = event.keystroke.modifiers;
+            // Space is for the box, where there is one to tick.
+            if event.keystroke.key == "space" && !held.modified() && self.toggle_ending(cx) {
+                cx.stop_propagation();
+                return;
+            }
             let agreed = event.keystroke.key == "enter" && !held.modified();
             self.answer(agreed, window, cx);
             cx.stop_propagation();
             return;
         }
         // While a name is asked for, every key is for its prompt.
+        if let Some(prompt) = &mut self.naming {
+            let held = event.keystroke.modifiers;
+            if held.control && !held.alt && !held.platform && event.keystroke.key == "v" {
+                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                    prompt.insert(&text);
+                }
+            } else {
+                let named = prompt.key(&event.keystroke);
+                self.named(named, window, cx);
+            }
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         if let Some(prompt) = &mut self.renaming {
             let held = event.keystroke.modifiers;
             if held.control && !held.alt && !held.platform && event.keystroke.key == "v" {

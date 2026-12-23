@@ -65,6 +65,13 @@ close its session leaves it stopped. "Stop everything" stops the sessions
 and no longer forgets them. Closing a session is what forgets it, running
 or stopped.
 
+**A shell that is left closes its session.** The owner expects a terminal to
+go away with `exit`, as everywhere else. The daemon closes the session of the
+shell of the user when that shell ends with an exit code. One that a signal
+ended was not left, which is how bash ends when the machine shuts down: it
+is kept, to come back. So is any other program that ends, whose last screen
+is what there is to read.
+
 **A stopped session is started again when a client asks for it, and never
 by itself.** `StartSession` is the request. The window sends it for a click
 on the line of the session, or for Enter where its terminal would be;

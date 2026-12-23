@@ -79,19 +79,24 @@ fn drawing(side: Pixels, draw: impl FnOnce(&mut Pen<'_>) + 'static) -> impl Into
 }
 
 /// The mark of the state of a session. `pupil` is for the one that has an
-/// eye.
-pub(crate) fn mark(mark: Mark, color: Hsla, pupil: Hsla) -> impl IntoElement {
+/// eye, and `turn` for the one that turns: how far it is, from 0 to 1.
+pub(crate) fn mark(mark: Mark, color: Hsla, pupil: Hsla, turn: f32) -> impl IntoElement {
     drawing(px(SIDE), move |pen| match mark {
         // An open eye: it looks at whoever it waits for.
         Mark::Waiting => {
             pen.fill(color, |pen, path| pen.circle(path, (8., 8.), 6.75));
             pen.fill(pupil, |pen, path| pen.circle(path, (8., 8.), 2.5));
         }
-        // A ring that is not closed yet.
+        // A ring that is not closed yet, and turns.
         Mark::Working => pen.line(2., color, |pen, path| {
             let radii = point(px(5.5 * pen.unit), px(5.5 * pen.unit));
-            path.move_to(pen.at(8., 2.5));
-            path.arc_to(radii, px(0.), true, true, pen.at(2.5, 8.));
+            // Three quarters of the ring, from the top when it is at rest.
+            let end = |turn: f32| {
+                let (sin, cos) = (turn * std::f32::consts::TAU).sin_cos();
+                pen.at(8. + 5.5 * sin, 8. - 5.5 * cos)
+            };
+            path.move_to(end(turn));
+            path.arc_to(radii, px(0.), true, true, end(turn + 0.75));
         }),
         Mark::Done => pen.line(2.2, color, |pen, path| {
             path.move_to(pen.at(2.75, 8.5));

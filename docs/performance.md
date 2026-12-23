@@ -294,6 +294,25 @@ drawn again after the typing runs, in squares of the same size. The build before
 these changes was not measured in the same window: what they add is not
 known.
 
+## An agent at work
+
+The mark of an agent that works turns: the window is drawn again twenty times
+a second for as long as one works. Measured on 2026-12-23 on the same
+machine, with a release build, the window at its default size on one session,
+a stand-in for the agent that prints nothing, over ten seconds, twice for the
+first two rows and once for the last.
+
+| | CPU time of the window, per 10 s |
+|---|---|
+| The agent has nothing to do | 0 ms |
+| The agent works, and prints nothing | 340 ms |
+| The agent is done | 0 ms |
+
+That is 3.4% of one core, on top of what an agent that prints costs. What the
+graphics adapter and the compositor do for it was not measured, nor a window
+with several terminals on the screen. The budget for an idle window is for
+one in which nothing works, and is held.
+
 ## Not measured yet
 
 - End-to-end latency, from the key press to the photons.

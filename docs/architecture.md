@@ -182,14 +182,15 @@ the program.
   that is chosen as tabs above their terminal
   ([ADR-0024](adr/0024-the-window-shows-worktrees-with-tabs.md), proposed).
   A tab is an agent or a shell, and a working tree holds as many as are
-  opened in it; several are shown side by side on request. The `+` of a
-  repository makes a worktree, which the daemon names, and starts the agent
-  that is preferred in it
+  opened in it; several share the screen once they are dragged there. The
+  `+` of a repository makes a worktree, for which a name is proposed, and
+  starts the agent that is preferred in it
   ([ADR-0025](adr/0025-the-daemon-knows-which-agents-are-offered.md),
   proposed). A task can be asked for: a branch and a command, typed in the
   window, start the command in the worktree of that branch. A repository is
-  added by choosing a folder and forgotten from its line, the branch of a
-  worktree is given another name, and a worktree is removed. When the
+  added by choosing a folder, found again when that folder was moved, and
+  forgotten from its line; the branch of a worktree is given another name,
+  and a worktree is removed. When the
   daemon is
   another build than the window, the window says so and offers to restart
   it, unless that daemon replaced the build of the window: the window then
@@ -271,7 +272,7 @@ creates it readable by its owner only.
 | `daemon.log` | What a daemon started by a client logs, and its hosts with it. When a daemon is started and the log is larger than 1 MiB, it becomes `daemon.log.old`, in place of the one before. |
 | `next-session` | The number of the next session. Sessions are numbered from 1 and a number is never used twice: where this file was lost, as after a restart of the machine, the next number is above those of the sessions that are kept. |
 | `hosts/<session>.sock` | The socket of a session's host. The host removes it when it ends; a daemon that finds nobody listening on one at startup removes it too. |
-| `agents/<session>/` | What the agent of a session was started with: for Claude Code, `claude-settings.json`, the settings that hold its hooks. Removed when the session is closed, and by the next daemon for a session that ended without one. |
+| `agents/<session>/` | What the agent of a session was started with: for Claude Code, `claude-settings.json`, the settings that hold its hooks. For any session, `setup-failed` says that what sets its worktree up failed, and that its program never ran. Removed when the session is closed, and by the next daemon for a session that ended without one. |
 | `tray.lock` | Locked by the icon of the notification area for as long as it runs, which is what makes it one per directory. |
 | `tray.next` | Where an icon that finds another one in its place leaves the path of its program, for a moment: the one that is there takes it, and becomes that program when it is another build. |
 | `tray.log` | What an icon started by a window logs. Put aside as `tray.log.old` like the log of the daemon. |
@@ -375,8 +376,10 @@ waits for it: the program of a session runs before the daemon has heard of
 its host. Repositories are added, listed and forgotten, and worktrees
 listed and removed, by requests with replies; a worktree is created by the
 request that starts a session in it, and that request can leave the branch
-for the daemon to name. The branch of a worktree is given another name by
-`RenameBranch`. A client that subscribed is told when the daemon changed
+for the daemon to name. `ProposeWorktree` asks for a name nothing has, to
+put to the user first. The branch of a worktree is given another name by
+`RenameBranch`, and `RelocateRepository` tells where a repository is now
+that its directory was moved. A client that subscribed is told when the daemon changed
 its repositories or their worktrees, without being told what changed: it
 asks for the list again.
 
@@ -449,10 +452,16 @@ nothing runs in it, and there is nothing to attach to.
   main screen is kept: what a full-screen program drew on the alternate
   one is not, nor the modes it had set.
 - A worktree is not removed under a stopped session, which would start
-  there again: the session is closed first.
+  there again: the session is closed first, or with it by a client whose
+  user agreed to that.
 
 A session whose program ended stays in the list, with its last screen and its
-exit status, until it is closed. A session can be watched by several clients
+exit status, until it is closed. The shell of the user is the exception: when
+it is left, by `exit` or by the end of its input, the daemon closes its
+session, and clients only hear that it is gone. A shell that a signal ended
+was not left: its session stays, and so does that of a shell that never ran
+because its worktree could not be set up, for what was said to be read. A
+session can be watched by several clients
 at once; they share one size, the last one asked for. Each has its own place
 in the history: one that scrolls back does not move the others, and what a
 client types brings its own view back to the bottom, and no other
@@ -731,8 +740,18 @@ command line, and from the window for what is said at the end:
   first one, from a place in the list that the clock chooses, that is
   neither a branch of the repository, nor one of its worktrees, nor a
   directory where its worktrees are made, and tries the words again with a
-  number when all are taken. The window asks that way; the command line
-  always names the branch.
+  number when all are taken. `ProposeWorktree` answers with such a name and
+  makes nothing: the window shows it to the user, who agrees to it or types
+  another. The name is not kept for whoever asked. The command line always
+  names the branch.
+- **A repository that was moved.** The daemon knows a repository by its
+  path. When nothing is there any more, it is listed as missing.
+  `RelocateRepository` gives it the path where it is now, which must be that
+  of a repository and of no other the daemon knows; nothing checks that it
+  is the same one. It keeps its name. Git is asked to repair its worktrees
+  (`git worktree repair`), those that were inside its directory and moved
+  with it included, and the sessions that were stopped in that directory
+  start again in the new one. Only the window asks for it today.
 - **Another name for a branch.** `RenameBranch` renames the branch that a
   worktree has checked out, with `git branch --move`. The directory of the
   worktree, and the name the daemon calls it by, stay as they were: programs
@@ -755,7 +774,17 @@ command line, and from the window for what is said at the end:
   worktree in which a session still runs, and one for which a session is
   being started. Git refuses one that holds modified or untracked files,
   unless `--force` is given. The branch stays. Ignored files do not count as
-  work for git: they go with the worktree.
+  work for git: they go with the worktree. A client can name sessions to
+  close with the worktree, those its user was told of: they no longer
+  prevent the removal, and any other still does. The daemon first looks for
+  what git would refuse, a worktree that is locked or that holds work, so
+  that nobody loses a session for a worktree that stays; it then closes
+  them, waits until they are gone, and asks git. The window does this; the
+  command line closes nothing.
+- **What is not merged.** `CompareWorktree` counts the commits of a worktree
+  that what the main working tree has checked out does not have
+  (`git rev-list --count`), and names both branches. Only the window asks for
+  it today, before a removal.
 
 ### In the window
 
@@ -776,11 +805,13 @@ many tabs it has when there are several, and the most pressing of what they
 say. A click on the line shows the place, with the tab that was looked at
 last there. From the list and the tabs:
 
-- **A worktree is made** with the `+` of the line of a repository, on a new
-  branch that the daemon names, from what the main working tree has checked
-  out. The agent that is preferred is started in it, or a shell when none
-  is. The menu of a right click on that line offers the same with each
-  agent that is offered and with a terminal.
+- **A worktree is made** with the `+` of the line of a repository. Its name
+  is asked, with one that the daemon proposes already in the line: Enter
+  agrees to it, and what is typed takes its place. The worktree and its
+  branch are called by it, and a branch that is new starts from what the
+  main working tree has checked out. The agent that is preferred is started
+  in it, or a shell when none is. The menu of a right click on that line
+  offers the same with each agent that is offered and with a terminal.
 - **A tab is opened** with the `+` above the tabs: an agent that is offered,
   or a terminal. Ctrl+Shift+T opens a terminal in the place that is shown.
   Outside of the repositories a tab starts in the home directory, and the
@@ -797,32 +828,52 @@ last there. From the list and the tabs:
 - **A branch is given another name** from the menu of the line of its
   worktree: the name is typed in a line that starts as the one it has. The
   worktree stays where it is.
-- **Tabs are shown side by side** from the menu of a right click on a tab,
-  which shows it beside what is on the screen, or with "Side by side" at
-  the right of the tabs, which shows every tab of the place. Each has a
-  column, in the order of the tabs, and a line along the top marks the one
-  that has the keys, on its tab and on its column. A click in a column
-  gives it the keys, and Ctrl+Tab goes from one column to the next. A tab
-  that is selected while it is not on the screen takes the column of the
+- **Tabs share the screen** once one is dragged onto a terminal: near an
+  edge it goes on that side, left, right, above or below, and in the middle
+  it takes the place of what is there; where it would go is shown before it
+  is let go. A tab that is on the screen already is moved the same way.
+  What is between two terminals is dragged to give one more room, and a
+  double click there gives all those of the row or column the same. A line
+  along the top marks the terminal that has the keys, and its tab. A click
+  in a terminal gives it the keys, and Ctrl+Tab goes from one to the next. A
+  tab that is selected while it is not on the screen takes the place of the
   one that had the keys, and so does a tab that is opened. A tab that is
-  stopped says so in its column, and a click there starts it. "Show alone" in
-  the menu of a tab, or "One at a time" at the right of the tabs, shows one
-  tab again. Which tabs are side by side is kept by the window, until it
-  closes.
+  stopped says so where its terminal would be, and a click there starts it.
+  "Show alone" in the menu of a tab shows one tab again. How the tabs of a
+  place share the screen is kept by the window, until it closes.
 - **A repository is added**, with the folder dialog of the desktop: any
   folder inside the repository will do.
+- **A repository whose folder was moved** says so in the place of its tabs,
+  and offers to look for it, with the same dialog. Nothing is started there
+  meanwhile. The click on a line of the list is what has the daemon look
+  whether its folder is still there. The place of a worktree whose folder is
+  gone says so too, and only its removal is offered.
 - **A tab is closed** from the menu of a right click on it, or with
   Ctrl+Shift+W for the one that has the keys. When its program still runs
-  this is asked first, and Enter answers. The place stays shown, with the
-  tab that was beside it, or with none.
-- **A worktree is removed** from the menu of its line, after a question that
-  Enter answers. It is never forced from the window: git refuses a worktree
-  that holds modified or untracked files, and the reason is shown. When it
-  was the place that is shown, the main working tree of its repository is
-  shown instead.
+  this is asked first, and Enter answers. The tab of a terminal also goes
+  when its shell is left. The place stays shown, with the tab that was
+  beside it, or with none.
+- **A worktree is removed** from the menu of its line, with its tabs, after a
+  question that says whether what was committed there is in the branch of
+  the main working tree, or how many commits that branch lacks, and how many
+  tabs are active and how many are not. When some
+  are, a box has to be ticked before Enter or the button does anything; a
+  tab that is opened meanwhile unticks it. It is never forced from the
+  window: a worktree that holds modified or untracked files is kept, with
+  its tabs, and the reason is shown. When it was the place that is shown,
+  the main working tree of its repository is shown instead.
 - **A repository is forgotten** from the menu of its line, after a question
   that Enter answers. Nothing is deleted: its folder, its worktrees and its
   branches stay, and what runs there goes on.
+
+A click on the eye above the list makes the list as narrow as the marks of
+its places, each with the first two letters of its name and the rest under
+the pointer, and a click on it again makes the list wide.
+
+The mark of an agent at work turns, in the list and on its tab. It is drawn
+twenty times a second while such a mark is on the screen, each step asking
+for the next one, and nothing wakes up otherwise. What it costs is in
+[performance.md](performance.md#an-agent-at-work).
 
 Ctrl+Tab and Ctrl+Shift+Tab go through the tabs of the place that is shown,
 and Ctrl+Shift+PageDown and Ctrl+Shift+PageUp through the places of the
@@ -847,7 +898,9 @@ and GitHub operations go through the `gh` program behind a second trait.
 
 **Exists today:** the trait and its implementation for what worktrees need:
 listing them, telling whether a name can be a branch and whether a branch
-exists, adding and removing a worktree. Git 2.36 or later is required, and
+exists, adding and removing a worktree, telling whether one holds work that
+is not committed, counting the commits one has and another lacks, and
+repairing them after a move. Git 2.36 or later is required, and
 checked the first time git is needed: a machine without git still gets
 sessions, and whoever asks for a repository is told what is missing. Git is
 run without a terminal to ask anything on, and what it says when it refuses
@@ -1165,13 +1218,22 @@ What the tabs of the window leave out so far:
 - Tabs are in the order their sessions were created in. A tab is not moved,
   nor given a name from the window: it is called by the title its program
   set, or by its program.
-- Which tabs are side by side is forgotten when the window closes. The
-  columns have the same width and the order of the tabs, and no key shows
-  tabs side by side. While they are, a tab that is not on the screen is
-  only reached with the mouse.
-- A worktree made by the `+` of a repository is called by a word that says
-  nothing of the work until its branch is renamed, and its directory keeps
-  that word. Nothing removes a worktree whose tabs were all closed.
+- How tabs share the screen, and whether the list is narrow, is forgotten
+  when the window closes. No key puts tabs side by side, nor gives one more
+  room. While several share the screen, a tab that is not on it is only
+  reached with the mouse.
+- Only the shell of the user takes its tab along when it is left. The tab of
+  an agent or of another program stays. Zsh told to hang up ends with the
+  exit code 1, as `exit 1` does: its session is closed then, where that of
+  bash is kept.
+- A worktree keeps the name of the directory it was made with when its
+  branch is renamed. Nothing removes a worktree whose tabs were all closed.
+- Whether a branch is merged is only said when its worktree is about to be
+  removed, and only of the local branch that the main working tree has
+  checked out: a branch merged on a server is not merged here until that is
+  pulled. Commits are compared, not what they change: a branch that was
+  squashed or rebased when it was merged is said to have commits that the
+  other does not have.
 - The branch of a main working tree is not renamed from the window, and no
   branch from the command line.
 
@@ -1183,6 +1245,9 @@ What repositories and worktrees leave out so far:
 - In the prompt for a task, text composed by an input method is not taken.
   Its command is split into words by a few rules of a shell and not by a
   shell: quotes and backslashes, but no variable, no `~` and no pattern.
+- A repository that was moved is found by the user, not looked for: the
+  daemon proposes no folder. Whether Claude Code finds its conversation
+  again after the folder moved was not tried.
 - Clients are told when the daemon makes or removes a worktree, not when
   git itself is used to: nothing watches a repository, nor what changes
   inside a worktree.

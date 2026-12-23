@@ -363,3 +363,86 @@ fn a_branch_is_renamed_under_the_worktree_that_has_it() {
     assert!(matches!(refused, GitError::Refused(_)), "{refused:?}");
     assert_eq!(fixture.worktrees()[1].branch.as_deref(), Some("fix/scroll"));
 }
+
+#[test]
+fn work_that_is_not_committed_is_seen() {
+    let fixture = Fixture::new();
+    let changed = || {
+        fixture
+            .git
+            .has_changes(&fixture.repo())
+            .expect("ask for the changes")
+    };
+    assert!(!changed());
+    // A file git does not track is work too, and one it ignores is not.
+    std::fs::write(fixture.repo().join("notes"), "two\n").expect("write a file");
+    assert!(changed());
+    std::fs::write(fixture.repo().join(".git/info/exclude"), "notes\n").expect("write a file");
+    assert!(!changed());
+    std::fs::write(fixture.repo().join("README"), "two\n").expect("write a file");
+    assert!(changed());
+}
+
+#[test]
+fn what_a_branch_has_that_another_lacks_is_counted() {
+    let fixture = Fixture::new();
+    let head = |name: &str| fixture.run(&["rev-parse", name]);
+    let missing = |base: &str, commit: &str| {
+        fixture
+            .git
+            .commits_missing_from(&fixture.repo(), base, commit)
+    };
+    fixture.run(&["checkout", "--quiet", "-b", "work"]);
+    assert_eq!(missing(&head("main"), &head("work")).expect("a count"), 0);
+    fixture.commit("second");
+    fixture.commit("third");
+    assert_eq!(missing(&head("main"), &head("work")).expect("a count"), 2);
+    // What `main` has besides is not counted.
+    fixture.run(&["checkout", "--quiet", "main"]);
+    fixture.commit("elsewhere");
+    assert_eq!(missing(&head("main"), &head("work")).expect("a count"), 2);
+    fixture.run(&["merge", "--quiet", "--message", "merge", "work"]);
+    assert_eq!(missing(&head("main"), &head("work")).expect("a count"), 0);
+
+    assert!(matches!(
+        missing("--all", "nothing"),
+        Err(GitError::Refused(_))
+    ));
+}
+
+#[test]
+fn worktrees_are_found_again_after_their_repository_moved() {
+    let fixture = Fixture::new();
+    let add = |path: &Path, name: &str| {
+        fixture
+            .git
+            .add_worktree(
+                &fixture.repo(),
+                path,
+                Checkout::NewBranch { name, base: None },
+            )
+            .expect("add a worktree");
+    };
+    // One elsewhere, and one inside the repository, which goes with it.
+    let elsewhere = fixture.root.join("elsewhere");
+    add(&elsewhere, "elsewhere");
+    add(&fixture.repo().join("inside"), "inside");
+    let new = fixture.root.join("new");
+    std::fs::rename(fixture.repo(), &new).expect("move the repository");
+    assert!(fixture.git.has_changes(&elsewhere).is_err());
+
+    let inside = new.join("inside");
+    fixture
+        .git
+        .repair_worktrees(&new, std::slice::from_ref(&inside))
+        .expect("repair the worktrees");
+    let listed = fixture.git.worktrees(&new).expect("list the worktrees");
+    let mut found = paths(&listed);
+    found[1..].sort_unstable();
+    assert_eq!(found, [new.as_path(), &elsewhere, &inside]);
+    assert!(listed.iter().all(|worktree| !worktree.prunable));
+    // Git works in each of them again.
+    for worktree in [&elsewhere, &inside] {
+        assert!(!fixture.git.has_changes(worktree).expect("ask in it"));
+    }
+}

@@ -126,6 +126,24 @@ worktree or in a directory of it, and asks what runs only once no other
 worktree can be created or removed, so that a worktree is not removed under a
 session on its way to it. The branch stays.
 
+A client can name the sessions of the worktree that are to be closed for it:
+those its user was told of, and agreed to end. The daemon still refuses when
+another is there. It looks for what git would refuse before it closes
+anything, so that the sessions of a worktree that stays are left alone, and
+asks git once they are gone.
+
+Before it is agreed to, the user can be told whether the work is merged: how
+many commits the worktree has that the main working tree does not
+(`CompareWorktree`). It is asked of git each time and stored nowhere. It is
+told, and refuses nothing, since the branch stays.
+
+**A repository that was moved is told, not guessed.** Its path is the one
+thing the daemon keeps that git does not. When it leads nowhere, the
+repository is listed as missing, and `RelocateRepository` replaces the path:
+the name, which is what everything else refers to, stays. `git worktree
+repair` then ties the worktrees to it again, and the sessions kept as stopped
+in the old directory are kept in the new one.
+
 **Git is checked when it is first needed**, not when the daemon starts as
 ADR-0009 said: a machine without git still gets sessions, and whoever asks
 for a repository gets the message. The minimum is git 2.36. Everything that

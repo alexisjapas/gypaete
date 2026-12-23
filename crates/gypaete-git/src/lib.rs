@@ -135,4 +135,23 @@ pub trait Git: Send + Sync + fmt::Debug + 'static {
     /// Git refuses when it holds changes that are not committed or files it
     /// does not track, unless `force` is set. Its branch stays.
     fn remove_worktree(&self, directory: &Path, path: &Path, force: bool) -> Result<(), GitError>;
+
+    /// Whether the worktree at `path` holds changes that are not committed,
+    /// or files git does not track: what git refuses to remove it for.
+    fn has_changes(&self, path: &Path) -> Result<bool, GitError>;
+
+    /// How many commits lead to `commit` and not to `base`, in the
+    /// repository `directory` is in: what `base` lacks of it. Both are names
+    /// of commits, as [`Worktree::head`] has them.
+    fn commits_missing_from(
+        &self,
+        directory: &Path,
+        base: &str,
+        commit: &str,
+    ) -> Result<u64, GitError>;
+
+    /// Ties a repository whose main working tree was moved to `directory`
+    /// to its worktrees again: those that stayed where they were, and those
+    /// that were moved too, which are now at `moved`.
+    fn repair_worktrees(&self, directory: &Path, moved: &[PathBuf]) -> Result<(), GitError>;
 }

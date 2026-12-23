@@ -53,8 +53,8 @@ including the closest existing project, OxiMux.
 | Daemon, session host processes, attach and detach, CLI | 1 | Implemented, not proven in daily work yet |
 | Agent status for Claude Code, shown in the window and in the list of sessions, with desktop notifications | 2 | Implemented, tried in one short session |
 | Repositories, a worktree and a branch per task, setup scripts; tasks started from the window | 2 | Implemented, tried on a throwaway repository |
-| Adding a repository, opening and removing a worktree from the window | 2 | Implemented, tried in tests only |
-| The window arranged by working tree, with tabs in each (agents and terminals), several of them side by side; a worktree made in one click and named for you; agents found on the machine and chosen in the window | 2 | Implemented, tried in tests only, with stand-ins for the agents |
+| Adding a repository, finding one that was moved, opening and removing a worktree from the window | 2 | Implemented, tried in tests only |
+| The window arranged by working tree, with tabs in each (agents and terminals), dragged beside or above one another; a worktree made under a name that is proposed; agents found on the machine and chosen in the window | 2 | Implemented, tried in tests only, with stand-ins for the agents |
 | Replacing the daemon without ending a session; a client says when the daemon is another build, when its own build was replaced, and which sessions run in a host of another build | 2 | Implemented, tried from the command line |
 | Sessions that come back after everything was stopped, or after a restart of the machine: listed as stopped, and started again by a click, with what their terminals showed | 2 | Implemented, tried without a real restart of the machine and with a stand-in for the agent |
 | Codex as a second agent | 2 | Planned |
@@ -132,20 +132,23 @@ What it does and does not do:
   Ctrl+Shift+T opens a terminal tab, Ctrl+Shift+W closes the one shown,
   Ctrl+Tab and Ctrl+Shift+Tab go from one tab to the next, and
   Ctrl+Shift+PageDown and Ctrl+Shift+PageUp from one working tree to the
-  next. A session whose program ended stays, with its last screen, until it
-  is closed. Closing one whose program still runs is asked first.
+  next. `exit` in a terminal closes its tab. Any other session whose
+  program ended stays, with its last screen, until it is closed. Closing one
+  whose program still runs is asked first. A click on the eye makes the list
+  narrow, and wide again.
 - The `+` of a repository makes a worktree on a new branch and starts your
-  preferred agent in it. Nothing is asked: the branch gets a word for a
-  name, such as `tarn`, and "Rename branch…" in the menu of its line gives
-  it a better one. "Agents…" shows which of Claude Code, Codex, OpenCode
-  and Mistral Vibe are installed, and lets you choose those the `+` above
-  the tabs offers and the one you prefer. Only Claude Code shows its
-  status; the three others are started as plain programs, and were not
-  tried.
-- Several tabs of a working tree are shown side by side: "Show beside" in
-  the menu of a tab, or "Side by side" at the right of the tabs for all of
-  them. A click in a column gives it the keys. What is side by side is
-  forgotten when the window closes.
+  preferred agent in it. It asks for a name, and proposes one, such as
+  `tarn`: Enter takes it, and typing replaces it. "Rename branch…" in the
+  menu of its line gives it another one later. "Agents…" shows which of
+  Claude Code, Codex, OpenCode and Mistral Vibe are installed, and lets you
+  choose those the `+` above the tabs offers and the one you prefer. Only
+  Claude Code shows its status; the three others are started as plain
+  programs, and were not tried.
+- Several tabs of a working tree share the screen: drag a tab onto a
+  terminal, near an edge to put it on that side, in the middle to put it in
+  its place. Drag what is between two terminals to give one more room, and
+  double-click it to make them even again. "Show alone" in the menu of a tab
+  goes back to one. It is forgotten when the window closes.
 - Sessions come back after everything was stopped, and after a restart of
   the machine: they are listed as stopped, and nothing runs in them. A
   click on one starts it again, as does `gypaete attach`, in a terminal
@@ -184,7 +187,9 @@ What it does and does not do:
   argument with blanks together, as in
   `fix/wheel claude "the wheel scrolls the wrong way"`. Every worktree has
   its line in the list of the window. A right click opens a menu that
-  closes a tab, removes a worktree or forgets a repository.
+  closes a tab, removes a worktree with its tabs, once it has said whether
+  its commits are in the branch of the main working tree, or forgets a repository. A
+  repository whose folder was moved says so, and asks where it is now.
   [docs/architecture.md](docs/architecture.md#worktrees) has the details.
 - The window has a light theme and a dark one: the sun or the moon under the
   list changes it, for the terminals too, and the next window opens with it.

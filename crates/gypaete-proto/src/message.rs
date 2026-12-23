@@ -39,7 +39,8 @@ impl fmt::Display for SessionId {
 /// How a program ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Exit {
-    /// `None` when the exit code could not be read.
+    /// `None` when a signal ended the program, and when the exit code could
+    /// not be read.
     pub code: Option<u32>,
 }
 
@@ -244,6 +245,20 @@ pub struct WorktreeInfo {
     pub missing: bool,
 }
 
+/// A worktree next to the main working tree of its repository: whether what
+/// was committed there is merged.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Comparison {
+    /// The branch the worktree has checked out; empty when it is on none.
+    pub branch: String,
+    /// The branch the main working tree has checked out; empty when it is
+    /// on none.
+    pub base: String,
+    /// How many commits the worktree has that the main working tree does
+    /// not.
+    pub ahead: u64,
+}
+
 /// The worktree a new session starts in: the one a branch has, created if
 /// the branch has none.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -420,6 +435,10 @@ pub enum ClientRequest {
     /// Forgets a repository, and deletes nothing. Answered with
     /// [`ServerReply::Ok`].
     RemoveRepository { name: String },
+    /// Tells where a repository is now that its directory was moved:
+    /// `path` is absolute, and anywhere inside it. Answered with
+    /// [`ServerReply::Repository`].
+    RelocateRepository { name: String, path: String },
     /// Answered with [`ServerReply::Repositories`].
     ListRepositories,
     /// The worktrees of one repository, named or given by an absolute path
@@ -427,13 +446,28 @@ pub enum ClientRequest {
     /// with [`ServerReply::Worktrees`].
     ListWorktrees { repository: String },
     /// Deletes a worktree; its branch stays. Refused for the main working
-    /// tree, while a program runs in a session started there and, unless
-    /// `force` is set, when it holds work that is not committed. Answered
-    /// with [`ServerReply::Ok`].
+    /// tree, while a session is there that is not one of those to `close`
+    /// and, unless `force` is set, when it holds work that is not
+    /// committed. Answered with [`ServerReply::Ok`].
     RemoveWorktree {
         repository: String,
         name: String,
         force: bool,
+        /// The sessions of the worktree that are closed for it: those the
+        /// user was told of.
+        close: Vec<SessionId>,
+    },
+    /// Asks for a name a new worktree of a repository could have, with its
+    /// branch: one that nothing has at this moment. Nothing is made.
+    /// Answered with [`ServerReply::ProposedName`].
+    ProposeWorktree { repository: String },
+    /// Asks what was committed in a worktree that the main working tree of
+    /// its repository does not have. Answered with
+    /// [`ServerReply::Comparison`].
+    CompareWorktree {
+        repository: String,
+        /// The name of the worktree.
+        name: String,
     },
     /// Gives the branch a worktree has checked out another name. The
     /// worktree stays where it is and keeps its own name. Refused for the
@@ -493,6 +527,8 @@ pub enum ServerReply {
     /// Every agent the daemon knows of, installed or not, always in the
     /// same order.
     Agents(Vec<AgentInfo>),
+    ProposedName(String),
+    Comparison(Comparison),
 }
 
 /// Something the daemon tells a client without being asked.
@@ -656,6 +692,13 @@ impl WireMessage for ClientMessage {
                 None,
                 Body::RemoveRepository(wire::RemoveRepository { name: name.clone() }),
             ),
+            ClientRequest::RelocateRepository { name, path } => (
+                None,
+                Body::RelocateRepository(wire::RelocateRepository {
+                    name: name.clone(),
+                    path: path.clone(),
+                }),
+            ),
             ClientRequest::ListRepositories => {
                 (None, Body::ListRepositories(wire::ListRepositories {}))
             }
@@ -669,12 +712,27 @@ impl WireMessage for ClientMessage {
                 repository,
                 name,
                 force,
+                close,
             } => (
                 None,
                 Body::RemoveWorktree(wire::RemoveWorktree {
                     repository: repository.clone(),
                     name: name.clone(),
                     force: *force,
+                    close: close.iter().map(ToString::to_string).collect(),
+                }),
+            ),
+            ClientRequest::ProposeWorktree { repository } => (
+                None,
+                Body::ProposeWorktree(wire::ProposeWorktree {
+                    repository: repository.clone(),
+                }),
+            ),
+            ClientRequest::CompareWorktree { repository, name } => (
+                None,
+                Body::CompareWorktree(wire::CompareWorktree {
+                    repository: repository.clone(),
+                    name: name.clone(),
                 }),
             ),
             ClientRequest::RenameBranch {
@@ -789,6 +847,10 @@ impl WireMessage for ClientMessage {
             Some(Body::RemoveRepository(remove)) => {
                 ClientRequest::RemoveRepository { name: remove.name }
             }
+            Some(Body::RelocateRepository(relocate)) => ClientRequest::RelocateRepository {
+                name: relocate.name,
+                path: relocate.path,
+            },
             Some(Body::ListRepositories(_)) => ClientRequest::ListRepositories,
             Some(Body::ListWorktrees(list)) => ClientRequest::ListWorktrees {
                 repository: list.repository,
@@ -797,6 +859,14 @@ impl WireMessage for ClientMessage {
                 repository: remove.repository,
                 name: remove.name,
                 force: remove.force,
+                close: remove.close.into_iter().map(SessionId::new).collect(),
+            },
+            Some(Body::ProposeWorktree(propose)) => ClientRequest::ProposeWorktree {
+                repository: propose.repository,
+            },
+            Some(Body::CompareWorktree(compare)) => ClientRequest::CompareWorktree {
+                repository: compare.repository,
+                name: compare.name,
             },
             Some(Body::RenameBranch(rename)) => ClientRequest::RenameBranch {
                 repository: rename.repository,
@@ -867,6 +937,14 @@ impl WireMessage for ServerMessage {
                             repositories: repositories.iter().map(repository_to_wire).collect(),
                         })
                     }
+                    ServerReply::ProposedName(name) => {
+                        Body::ProposedName(wire::ProposedName { name: name.clone() })
+                    }
+                    ServerReply::Comparison(comparison) => Body::Comparison(wire::Comparison {
+                        branch: comparison.branch.clone(),
+                        base: comparison.base.clone(),
+                        ahead: comparison.ahead,
+                    }),
                     ServerReply::Worktrees(worktrees) => Body::Worktrees(wire::WorktreeList {
                         worktrees: worktrees
                             .iter()
@@ -976,6 +1054,12 @@ impl WireMessage for ServerMessage {
                     .map(repository_from_wire)
                     .collect(),
             )),
+            Some(Body::ProposedName(proposed)) => reply(ServerReply::ProposedName(proposed.name)),
+            Some(Body::Comparison(comparison)) => reply(ServerReply::Comparison(Comparison {
+                branch: comparison.branch,
+                base: comparison.base,
+                ahead: comparison.ahead,
+            })),
             Some(Body::Worktrees(list)) => reply(ServerReply::Worktrees(
                 list.worktrees
                     .into_iter()
@@ -1544,11 +1628,24 @@ mod tests {
                 repository: "/home/someone/Code/gypaete".to_owned(),
                 name: "fix-scroll".to_owned(),
                 force: true,
+                close: Vec::new(),
             },
             ClientRequest::RemoveWorktree {
                 repository: "gypaete".to_owned(),
                 name: "fix-scroll".to_owned(),
                 force: false,
+                close: vec![SessionId::new("3"), SessionId::new("12")],
+            },
+            ClientRequest::RelocateRepository {
+                name: "gypaete".to_owned(),
+                path: "/srv/code/gypaete".to_owned(),
+            },
+            ClientRequest::ProposeWorktree {
+                repository: "gypaete".to_owned(),
+            },
+            ClientRequest::CompareWorktree {
+                repository: "gypaete".to_owned(),
+                name: "tarn".to_owned(),
             },
             ClientRequest::RenameBranch {
                 repository: "gypaete".to_owned(),
@@ -1622,6 +1719,12 @@ mod tests {
             ServerReply::Repository(repository()),
             ServerReply::Repositories(vec![repository()]),
             ServerReply::Repositories(Vec::new()),
+            ServerReply::ProposedName("marmot".to_owned()),
+            ServerReply::Comparison(Comparison {
+                branch: "tarn".to_owned(),
+                base: "main".to_owned(),
+                ahead: 3,
+            }),
             ServerReply::Worktrees(vec![
                 WorktreeInfo {
                     repository: "gypaete".to_owned(),

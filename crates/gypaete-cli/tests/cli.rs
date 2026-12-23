@@ -1911,4 +1911,23 @@ fn what_sets_a_worktree_up_then_becomes_the_program() {
         let ran = run(args, "0", "");
         assert_eq!((ran.stdout.as_str(), ran.code), ("", Some(2)), "{args:?}");
     }
+
+    // In a session, the daemon is left word that the program never ran, and
+    // only then.
+    let directory = sandbox.programs().join("runtime");
+    let noted = directory.join("agents/7/setup-failed");
+    for (code, failed) in [("0", false), ("3", true)] {
+        let status = sandbox
+            .command(&["after-setup", script, "--", "true"])
+            .env("SETUP_CODE", code)
+            .env("GYPAETE_SESSION", "7")
+            .env("GYPAETE_RUNTIME_DIR", &directory)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .expect("gypaete runs");
+        assert_eq!(status.success(), !failed);
+        assert_eq!(noted.exists(), failed);
+    }
 }

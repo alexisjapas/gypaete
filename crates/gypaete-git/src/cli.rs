@@ -188,6 +188,40 @@ impl Git for GitCli {
         let output = self.git(Some(directory), args)?;
         refusal(&output)
     }
+
+    fn has_changes(&self, path: &Path) -> Result<bool, GitError> {
+        // What `git worktree remove` looks at.
+        let output = self.git(
+            Some(path),
+            ["status", "--porcelain", "--ignore-submodules=none"],
+        )?;
+        refusal(&output)?;
+        Ok(!output.stdout.is_empty())
+    }
+
+    fn commits_missing_from(
+        &self,
+        directory: &Path,
+        base: &str,
+        commit: &str,
+    ) -> Result<u64, GitError> {
+        let range = format!("{base}..{commit}");
+        // Two names of commits, whatever they start with, and no path.
+        let args = ["rev-list", "--count", "--end-of-options", &range, "--"];
+        let output = self.git(Some(directory), args)?;
+        refusal(&output)?;
+        std::str::from_utf8(&output.stdout)
+            .ok()
+            .and_then(|count| count.trim_end().parse().ok())
+            .ok_or_else(|| unexpected("rev-list --count", &output))
+    }
+
+    fn repair_worktrees(&self, directory: &Path, moved: &[PathBuf]) -> Result<(), GitError> {
+        let mut args: Vec<&OsStr> = vec!["worktree".as_ref(), "repair".as_ref(), "--".as_ref()];
+        args.extend(moved.iter().map(|path| path.as_os_str()));
+        let output = self.git(Some(directory), args)?;
+        refusal(&output)
+    }
 }
 
 fn refusal(output: &Output) -> Result<(), GitError> {

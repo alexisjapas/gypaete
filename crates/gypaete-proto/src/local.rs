@@ -154,6 +154,15 @@ impl RuntimeDir {
         is_plain(id).then(|| self.agents().join(id.as_str()))
     }
 
+    /// The file that says that the program of a session never started,
+    /// because the worktree it was to run in could not be set up: what
+    /// ended is the setup, and what it said is to stay on the screen.
+    /// `None` as for [`RuntimeDir::agent_dir`].
+    pub fn setup_failed(&self, id: &SessionId) -> Option<PathBuf> {
+        self.agent_dir(id)
+            .map(|directory| directory.join("setup-failed"))
+    }
+
     /// The session whose host listens on `socket`, going by the file's name.
     pub fn session_of(&self, socket: &Path) -> Option<SessionId> {
         let name = socket.file_name()?.to_str()?.strip_suffix(".sock")?;

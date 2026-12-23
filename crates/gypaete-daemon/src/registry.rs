@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver as Inbox, SyncSender};
@@ -26,7 +26,7 @@ use crate::agents::Agents;
 use crate::connection::{ClientLink, HostLink, HostReader, connect_host};
 use crate::launcher::{HostLauncher, Launch, Report};
 use crate::records::{Record, Records};
-use crate::repositories::{Pending, Repositories, Running};
+use crate::repositories::{Pending, Relocated, Removal, Repositories, Running, moved};
 
 /// How long a daemon that stops gives what it queued for its clients and
 /// its hosts to be written. One that does not read is not waited for
@@ -69,6 +69,15 @@ pub(crate) enum Event {
     Running {
         reply: mpsc::SyncSender<Running>,
     },
+    /// A thread that is about to remove a worktree has its sessions closed.
+    /// It is told once none of them is left.
+    CloseSessions {
+        sessions: Vec<SessionId>,
+        closed: SyncSender<()>,
+    },
+    /// A thread took note that the directory of a repository was moved:
+    /// what is kept of the sessions follows it.
+    Relocated(Relocated),
     HostMessage {
         link: u64,
         session: SessionId,
@@ -135,8 +144,11 @@ struct Session {
     host: HostLink,
     /// The clients attached to the session, by subscription.
     subscriptions: HashMap<u64, Subscription>,
+    /// Its host was asked to end for good: nothing is kept of the session
+    /// once that is done. Otherwise a session whose host ends is stopped.
+    closing: bool,
     /// The clients that asked to close the session and wait for it to end.
-    closing: Vec<Request>,
+    waiting: Vec<Request>,
 }
 
 impl Session {
@@ -199,6 +211,9 @@ pub(crate) struct Registry {
     /// with the requests for it that wait for the last host to be gone.
     /// From then on no session is started: the daemon is on its way out.
     quitting: Option<Vec<Request>>,
+    /// The sessions that are closed for a worktree to be removed, with the
+    /// thread that waits for the last of them to be gone.
+    clearing: Vec<(Vec<SessionId>, SyncSender<()>)>,
     /// Shared with the threads that start hosts: each connection to a host
     /// has a number, so that what a replaced connection still sends can be
     /// told apart.
@@ -253,6 +268,7 @@ impl Registry {
             early: Vec::new(),
             resuming: Vec::new(),
             quitting: None,
+            clearing: Vec::new(),
             next_link: Arc::new(AtomicU64::new(1)),
             next_subscription: 1,
             lost_clients: Vec::new(),
@@ -274,7 +290,9 @@ impl Registry {
             self.records
                 .put(Record::of_host(&host.info, shell.as_deref()));
         }
-        self.insert(host);
+        let info = self.insert(host);
+        // Its shell may have ended while there was no daemon.
+        self.close_if_left(&info.id);
     }
 
     fn insert(&mut self, host: HostLink) -> SessionInfo {
@@ -288,7 +306,8 @@ impl Registry {
             info: info.clone(),
             host,
             subscriptions: HashMap::new(),
-            closing: Vec::new(),
+            closing: false,
+            waiting: Vec::new(),
         };
         if let Some(replaced) = self.sessions.insert(info.id.clone(), session) {
             replaced.host.close();
@@ -349,6 +368,8 @@ impl Registry {
                     if self.quitting.is_some() {
                         self.send_to_host(&info.id, HostRequest::Close);
                     }
+                    // Its shell may have ended already.
+                    self.close_if_left(&info.id);
                 }
                 Event::LaunchFailed { creator, error } => {
                     if let Some(id) = self.started(creator) {
@@ -387,6 +408,13 @@ impl Registry {
                             .collect(),
                     });
                 }
+                Event::CloseSessions { sessions, closed } => {
+                    for session in &sessions {
+                        self.close(session);
+                    }
+                    self.clearing.push((sessions, closed));
+                }
+                Event::Relocated(relocated) => self.follow(&relocated),
                 Event::HostMessage {
                     link,
                     session,
@@ -404,6 +432,7 @@ impl Registry {
                 Event::Stop => break,
             }
             self.forget_the_lost();
+            self.tell_what_is_cleared();
             self.quit_once_nothing_runs();
         }
 
@@ -531,8 +560,8 @@ impl Registry {
                 if let Some(session) = self.sessions.get_mut(&id) {
                     // Answered when the host is gone, so that whoever asked
                     // knows the session no longer exists.
-                    session.closing.push(request);
-                    self.send_to_host(&id, HostRequest::Close);
+                    session.waiting.push(request);
+                    self.close(&id);
                 } else if self.resuming.iter().any(|(resumed, _)| *resumed == id) {
                     self.fail(
                         request,
@@ -540,11 +569,8 @@ impl Registry {
                         format!("session {id} is being started: ask again in a moment"),
                     );
                 } else if self.records.get(&id).is_some() {
-                    // A stopped session: nothing runs, and what was kept of
-                    // it is all there is to remove.
-                    self.records.forget(&id);
                     self.reply(request, ServerReply::Ok);
-                    self.announce(&ServerEvent::SessionRemoved(id), Vec::new());
+                    self.close(&id);
                 } else {
                     self.no_such_session(request, &id);
                 }
@@ -571,6 +597,17 @@ impl Registry {
                     all.remove(&name).map(|()| ServerReply::Ok)
                 });
             }
+            ClientRequest::RelocateRepository { name, path } => {
+                let events = self.events.clone();
+                self.work(request, Work::Changes, move |all| {
+                    let relocated = all.relocate(&name, &path)?;
+                    let repository = relocated.repository.clone();
+                    // Before the answer: whoever has it can start again
+                    // what was stopped there.
+                    let _ = events.send(Event::Relocated(relocated));
+                    Ok(ServerReply::Repository(repository))
+                });
+            }
             ClientRequest::ListRepositories => {
                 self.work(request, Work::Reads, |all| {
                     all.list().map(ServerReply::Repositories)
@@ -585,11 +622,12 @@ impl Registry {
                 repository,
                 name,
                 force,
+                close,
             } => {
-                // A worktree in which a program runs is not removed. What
-                // runs is asked for by the thread that removes, at the
-                // moment it is about to: what runs now may be out of date
-                // by then.
+                // A worktree is not removed under a session, unless the
+                // user agreed to close it. What runs is asked for by the
+                // thread that removes, at the moment it is about to: what
+                // runs now may be out of date by then.
                 let events = self.events.clone();
                 self.work(request, Work::Changes, move |all| {
                     let running = || {
@@ -597,8 +635,31 @@ impl Registry {
                         events.send(Event::Running { reply }).ok()?;
                         answer.recv().ok()
                     };
-                    all.remove_worktree(&repository, &name, force, running)
+                    let end = |sessions| {
+                        let (closed, answer) = mpsc::sync_channel(1);
+                        events
+                            .send(Event::CloseSessions { sessions, closed })
+                            .ok()?;
+                        answer.recv().ok()
+                    };
+                    let removal = Removal {
+                        repository: &repository,
+                        name: &name,
+                        force,
+                        close: &close,
+                    };
+                    all.remove_worktree(removal, running, end)
                         .map(|()| ServerReply::Ok)
+                });
+            }
+            ClientRequest::ProposeWorktree { repository } => {
+                self.work(request, Work::Reads, move |all| {
+                    all.propose(&repository).map(ServerReply::ProposedName)
+                });
+            }
+            ClientRequest::CompareWorktree { repository, name } => {
+                self.work(request, Work::Reads, move |all| {
+                    all.compare(&repository, &name).map(ServerReply::Comparison)
                 });
             }
             ClientRequest::RenameBranch {
@@ -798,6 +859,12 @@ impl Registry {
             self.no_such_session(request, id);
             return;
         };
+
+        // Whether a worktree could be set up is of the run before: what
+        // runs now is the program.
+        if let Some(noted) = self.directory.setup_failed(id) {
+            let _ = std::fs::remove_file(noted);
+        }
 
         // An agent this version does not know is a program like another.
         let agent = (!record.agent.is_empty())
@@ -1242,6 +1309,14 @@ impl Registry {
                 }
                 let info = described(info, &session.host.build, &self.build, self.records.get(id));
                 session.info = info.clone();
+                // A shell that was left takes its session along: that it is
+                // gone is all there is to tell.
+                if self.close_if_left(id) {
+                    return;
+                }
+                let Some(session) = self.sessions.get(id) else {
+                    return;
+                };
                 let attached = session.attached();
                 self.announce(&ServerEvent::SessionChanged(info), attached);
             }
@@ -1285,10 +1360,90 @@ impl Registry {
         }
     }
 
+    // ------------------------------------------------------------ Closing
+
+    /// Ends a session for good. One that runs is gone once its host is: see
+    /// `forget_session`. Of one that is stopped, what was kept is all there
+    /// is to remove; one that is being started again is left alone.
+    fn close(&mut self, id: &SessionId) {
+        if let Some(session) = self.sessions.get_mut(id) {
+            session.closing = true;
+            self.send_to_host(id, HostRequest::Close);
+        } else if self.records.get(id).is_some()
+            && !self.resuming.iter().any(|(resumed, _)| resumed == id)
+        {
+            self.records.forget(id);
+            self.announce(&ServerEvent::SessionRemoved(id.clone()), Vec::new());
+        }
+    }
+
+    /// Closes a session whose shell was left, by `exit` or by the end of
+    /// its input, and returns whether it was: a terminal goes away with its
+    /// shell. Any other program that ends leaves its last screen to read,
+    /// and its session stays until it is closed.
+    ///
+    /// Not so for a shell that a signal ended, as when the machine shuts
+    /// down: the user did not leave it, and it is to come back. Nor for one
+    /// that never ran, because its worktree could not be set up.
+    fn close_if_left(&mut self, id: &SessionId) -> bool {
+        // Everything was asked to stop, which is not to be forgotten.
+        if self.quitting.is_some() {
+            return false;
+        }
+        let ended = self
+            .sessions
+            .get(id)
+            .and_then(|session| session.info.exit)
+            .is_some_and(|exit| exit.code.is_some());
+        let left = ended
+            && self.records.get(id).is_some_and(|record| record.shell)
+            && !self
+                .directory
+                .setup_failed(id)
+                .is_some_and(|noted| noted.exists());
+        if left {
+            self.close(id);
+        }
+        left
+    }
+
+    /// Tells the threads that wait for sessions to be closed when none of
+    /// them is left.
+    fn tell_what_is_cleared(&mut self) {
+        let sessions = &self.sessions;
+        self.clearing.retain(|(closing, closed)| {
+            let left = closing.iter().any(|id| sessions.contains_key(id));
+            if !left {
+                // Fails only when nobody waits any more.
+                let _ = closed.try_send(());
+            }
+            left
+        });
+    }
+
+    /// Has the sessions that were in a directory that was moved start again
+    /// where it is now. What runs there goes on, and is followed too: it is
+    /// started again one day.
+    fn follow(&mut self, relocated: &Relocated) {
+        let Relocated { from, to, .. } = relocated;
+        let mut changed = Vec::new();
+        self.records.change_each(|record| {
+            if let Some(cwd) = moved(Path::new(&record.cwd), from, to) {
+                record.cwd = cwd.to_string_lossy().into_owned();
+                changed.push(record.id.clone());
+            }
+        });
+        for id in changed {
+            if !self.sessions.contains_key(&id)
+                && let Some(stopped) = self.records.get(&id).map(Record::stopped)
+            {
+                self.announce(&ServerEvent::SessionChanged(stopped), Vec::new());
+            }
+        }
+    }
+
     // ------------------------------------------------------------ Cleanup
 
-    /// Forgets the clients and the sessions that were found gone. Forgetting
-    /// one can reveal that another is gone too, hence the loop.
     /// When everything was asked to stop and the last host is gone:
     /// answers whoever asked, and has the daemon stopped as a request to
     /// stop does.
@@ -1306,6 +1461,8 @@ impl Registry {
         let _ = self.stop_asked.try_send(());
     }
 
+    /// Forgets the clients and the sessions that were found gone. Forgetting
+    /// one can reveal that another is gone too, hence the loop.
     fn forget_the_lost(&mut self) {
         loop {
             if let Some(client) = self.lost_clients.pop() {
@@ -1337,7 +1494,7 @@ impl Registry {
         };
         session.host.close();
         let attached = session.attached();
-        let closed = !session.closing.is_empty();
+        let closed = session.closing;
         if !closed {
             // What its program last called it is how it is told from the
             // other stopped sessions.
@@ -1382,7 +1539,7 @@ impl Registry {
             // it went: nothing is left of a session that was closed.
             self.records.forget(id);
         }
-        for request in session.closing {
+        for request in session.waiting {
             self.reply(request, ServerReply::Ok);
         }
         match stopped {

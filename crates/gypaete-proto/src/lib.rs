@@ -36,8 +36,8 @@ mod wire {
 pub use frame::{Frame, FrameError};
 pub use framing::{MAX_MESSAGE_BYTES, ProtocolError, Receiver, Sender, WireMessage};
 pub use message::{
-    AgentEvent, AgentEventKind, AgentInfo, ClientMessage, ClientRequest, CreateSession, ErrorCode,
-    ErrorReply, Exit, HostMessage, HostRequest, InWorktree, Input, RepositoryInfo, Resize,
-    ServerEvent, ServerMessage, ServerReply, SessionId, SessionInfo, StartSession, Status,
+    AgentEvent, AgentEventKind, AgentInfo, ClientMessage, ClientRequest, Comparison, CreateSession,
+    ErrorCode, ErrorReply, Exit, HostMessage, HostRequest, InWorktree, Input, RepositoryInfo,
+    Resize, ServerEvent, ServerMessage, ServerReply, SessionId, SessionInfo, StartSession, Status,
     WorktreeInfo,
 };

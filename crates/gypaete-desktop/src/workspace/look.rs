@@ -5,20 +5,22 @@
 //! and how they give way when the window is small.
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, ElementId, FontWeight, Hsla, MouseButton,
-    MouseDownEvent, Pixels, SharedString, Stateful, Window, anchored, deferred, div, img,
-    prelude::*, px, relative,
+    AnyElement, AnyView, App, ClickEvent, Context, Div, DragMoveEvent, ElementId, EmptyView,
+    Entity, FontWeight, Hsla, MouseButton, MouseDownEvent, Pixels, SharedString, Stateful, Window,
+    anchored, deferred, div, img, prelude::*, px, relative,
 };
-use gypaete_client::{AgentInfo, SessionInfo, Status};
+use gypaete_client::{AgentInfo, Comparison, SessionId, SessionInfo, Status};
 
-use super::{DaemonBuild, Said, Selection, WINDOW_TITLE, Workspace};
+use super::{Compared, DaemonBuild, Divider, DraggedTab, Said, Selection, WINDOW_TITLE, Workspace};
 use crate::drawn::Named as _;
 use crate::marble::{LIST, PAGE, marble};
 use crate::marks::{self, Eye, LARGE_EYE, SMALL_EYE};
 use crate::menu::{self, Runs};
 use crate::places::{self, Line, Place, Row};
+use crate::split::{Axis, Layout, Zone};
 use crate::status::{self, Mark};
-use crate::task_prompt::{self, RenamePrompt, Renamed, TaskPrompt, Unfinished};
+use crate::task_prompt::{self, Named, RenamePrompt, TaskPrompt, Unfinished, WorktreePrompt};
+use crate::terminal_view::TerminalView;
 use crate::theme::{self, Colors, TEXT_FONT, TITLE_FONT, Theme};
 
 const TEXT_SIZE: Pixels = px(15.);
@@ -34,6 +36,11 @@ const HEADER_HEIGHT: Pixels = px(54.);
 /// terminal: its name is not above the list, and the tabs are less high.
 const COMPACT_HEIGHT: Pixels = px(360.);
 const COMPACT_TABS_HEIGHT: Pixels = px(32.);
+/// How wide the list is with only the marks of its places.
+const NARROW_LIST_WIDTH: Pixels = px(64.);
+/// How wide what is between two terminals is for the pointer. What is drawn
+/// is one line.
+const DIVIDER_WIDTH: Pixels = px(7.);
 /// The widest a tab gets: the title a program sets can be long.
 const TAB_WIDTH: Pixels = px(210.);
 /// As wide as what is asked can be.
@@ -54,15 +61,158 @@ struct Look {
     theme: Theme,
     colors: Colors,
     compact: bool,
+    /// The list only has its marks.
+    narrow: bool,
+    /// How far what turns is, from 0 to 1.
+    turn: f32,
+}
+
+/// What is said of something while the pointer rests on it.
+struct Tip {
+    words: SharedString,
+    colors: Colors,
+}
+
+impl Tip {
+    /// What makes one, for an element to show.
+    fn of(words: String, look: Look) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+        let words = SharedString::from(words);
+        let colors = look.colors;
+        move |_, cx| {
+            let words = words.clone();
+            cx.new(|_| Self { words, colors }).into()
+        }
+    }
+}
+
+impl Render for Tip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let colors = self.colors;
+        // Away from the pointer.
+        div().pl(px(12.)).pt(px(8.)).child(
+            div()
+                .max_w(px(320.))
+                .px(px(10.))
+                .py(px(5.))
+                .bg(colors.raised)
+                .border_1()
+                .border_color(colors.line)
+                .rounded(px(6.))
+                .shadow_md()
+                .font_family(TEXT_FONT)
+                .text_size(SMALL_TEXT_SIZE)
+                .text_color(colors.text)
+                .child(self.words.clone()),
+        )
+    }
+}
+
+/// What follows the pointer while a tab is dragged: its name.
+struct Dragged {
+    label: SharedString,
+    colors: Colors,
+}
+
+impl Render for Dragged {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let colors = self.colors;
+        div()
+            .max_w(TAB_WIDTH)
+            .px(px(14.))
+            .py(px(6.))
+            .truncate()
+            .bg(colors.raised)
+            .border_1()
+            .border_color(colors.accent)
+            .rounded(px(6.))
+            .shadow_md()
+            .opacity(0.9)
+            .font_family(TEXT_FONT)
+            .text_size(TEXT_SIZE)
+            .text_color(colors.text)
+            .child(self.label.clone())
+    }
+}
+
+/// What the terminals that share the screen are drawn from.
+#[derive(Clone, Copy)]
+struct Panes<'a> {
+    /// The tab that is being started, in the place of the one that has the
+    /// keys.
+    starting: Option<&'a Entity<TerminalView>>,
+    /// The tab that has the keys.
+    focused: Option<&'a SessionId>,
 }
 
 /// What the window asks, or says, once it is put in words.
 struct Question {
     title: String,
+    /// What matters most to answer, before the rest.
+    first: Option<String>,
     text: String,
     /// What is done if the user agrees. Nothing for what is only said.
     agree: Option<&'static str>,
     refuse: &'static str,
+    /// What a box is to be ticked for before the user can agree.
+    tick: Option<String>,
+}
+
+/// A box that is ticked, or not.
+fn tick_box(ticked: bool, look: Look) -> Div {
+    let colors = look.colors;
+    div()
+        .flex_shrink_0()
+        .size(px(18.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.))
+        .border_1()
+        .border_color(colors.accent)
+        .when(ticked, |tick| {
+            tick.bg(colors.accent).child(marks::mark(
+                Mark::Done,
+                colors.on_accent,
+                colors.accent,
+                0.,
+            ))
+        })
+}
+
+/// Whether the work of a worktree is merged. The branch of the main working
+/// tree is called by its name, which need not be `main`.
+fn compared_in_words(comparison: &Comparison) -> String {
+    let Comparison {
+        branch,
+        base,
+        ahead,
+    } = comparison;
+    let base = if base.is_empty() {
+        "the main working tree"
+    } else {
+        base
+    };
+    let commits = match ahead {
+        1 => "1 commit".to_owned(),
+        _ => format!("{ahead} commits"),
+    };
+    match (branch.is_empty(), ahead) {
+        (false, 0) => format!("Everything committed on {branch} is in {base}."),
+        (false, _) => format!("{branch} has {commits} that {base} does not have."),
+        (true, 0) => format!("It is on no branch. Everything committed there is in {base}."),
+        (true, _) => format!(
+            "It is on no branch, and has {commits} that {base} does not have: what no \
+             branch has would be lost."
+        ),
+    }
+}
+
+/// So many tabs, in words.
+fn tabs_in_words(count: usize, state: &str) -> String {
+    match count {
+        1 => format!("1 {state} tab"),
+        _ => format!("{count} {state} tabs"),
+    }
 }
 
 /// A button. `main` is the one Enter stands for.
@@ -141,7 +291,7 @@ fn tie(last: bool, color: Hsla) -> impl IntoElement {
 }
 
 /// What marks the tab that has the keys: a line along the top of it and,
-/// among several that are side by side, of its terminal. Laid over what it
+/// among several that share the screen, of its terminal. Laid over what it
 /// is the child of, which has to be `relative`.
 fn focus_mark(color: Hsla) -> impl IntoElement {
     div()
@@ -171,10 +321,20 @@ fn mark_color(mark: Mark, colors: &Colors, otherwise: Hsla) -> Hsla {
 }
 
 impl Workspace {
+    /// The mark of a state. The one of what works turns: the window is then
+    /// drawn again for its next step.
+    fn mark(&self, mark: Mark, color: Hsla, look: Look) -> impl IntoElement + use<> {
+        if mark == Mark::Working {
+            self.turns.set(true);
+        }
+        marks::mark(mark, color, look.colors.on_gold, look.turn)
+    }
+
     // ---------------------------------------------------------------- List
 
     /// The name of the window, with the eye that says at a glance how much
-    /// goes on and whether an agent waits, and how many do.
+    /// goes on and whether an agent waits, and how many do. A click on the
+    /// eye makes the list narrow, and wide again.
     fn brand(&self, look: Look, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let colors = look.colors;
         let with = |status: Status| {
@@ -215,6 +375,24 @@ impl Workspace {
                 }))
                 .child(SharedString::from(format!("{} waiting", waiting.len())))
         });
+        let eye = div()
+            .id("eye")
+            .named(&self.drawn, || "eye".to_owned())
+            .flex_shrink_0()
+            .rounded_full()
+            .cursor_pointer()
+            .hover(move |style| style.bg(colors.accent.opacity(0.18)))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_list(cx)))
+            .child(img(self.eyes.small(eye)).size(SMALL_EYE));
+        if look.narrow {
+            return div()
+                .h(HEADER_HEIGHT)
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(eye);
+        }
         div()
             .h(HEADER_HEIGHT)
             .flex_shrink_0()
@@ -223,7 +401,7 @@ impl Workspace {
             .gap(px(10.))
             .pl(px(14.))
             .pr(px(12.))
-            .child(img(self.eyes.small(eye)).flex_shrink_0().size(SMALL_EYE))
+            .child(eye)
             .child(
                 div()
                     .flex_1()
@@ -291,38 +469,49 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let line = div()
+            .id(("repository", index))
             .named(&self.drawn, || format!("repository:{name}"))
             // The list scrolls when it is too long: its lines are not
             // squeezed.
             .flex_shrink_0()
             .flex()
             .items_center()
-            .pl(px(18.))
-            .pr(px(14.))
             .pt(px(10.))
             .pb(px(3.))
             .font_family(TITLE_FONT)
             .text_size(HEADING_SIZE)
             .text_color(look.colors.title_on_stone)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .child(SharedString::from(name.clone())),
-            );
+            .map(|line| {
+                if look.narrow {
+                    line.justify_center()
+                        .child(SharedString::from(places::initials(&name)))
+                        .tooltip(Tip::of(name.clone(), look))
+                } else {
+                    line.pl(px(18.)).pr(px(14.)).child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(SharedString::from(name.clone())),
+                    )
+                }
+            });
         if !listed {
             return line;
         }
-        let actions = menu::of_repository(&name, &self.agents);
+        let missing = self.is_missing(&Place::new(&name, ""));
+        let actions = menu::of_repository(&name, missing, &self.agents);
         let new = menu::new_worktree(&name, &self.agents);
-        line.on_mouse_down(
+        let line = line.on_mouse_down(
             MouseButton::Right,
             cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                 this.open_menu(event.position, actions.clone(), window, cx);
             }),
-        )
-        .child(
+        );
+        if missing || look.narrow {
+            return line;
+        }
+        line.child(
             plus(("new-worktree", index), look)
                 .named(&self.drawn, || format!("new-worktree:{name}"))
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -353,6 +542,7 @@ impl Workspace {
         if worktree.is_some_and(|worktree| worktree.missing) {
             name.push_str(" (missing)");
         }
+        let missing = worktree.is_some_and(|worktree| worktree.missing);
         let tabs: Vec<&SessionInfo> = places::tabs(&self.sessions, place).collect();
         let mark = status::mark_of_place(&tabs);
         let selected = self.place == *place;
@@ -393,7 +583,7 @@ impl Workspace {
                 div()
                     .flex_shrink_0()
                     .pt(px(2.))
-                    .child(marks::mark(mark, color, colors.on_gold))
+                    .child(self.mark(mark, color, look))
             }
             None => div().flex_shrink_0().p(px(5.)).pt(px(7.)).child(
                 div()
@@ -403,15 +593,24 @@ impl Workspace {
                     .border_color(dim),
             ),
         };
-        let mut words = div().flex_1().min_w_0().flex().flex_col().child(
-            div()
-                .truncate()
-                .when(selected || waiting, |name| {
-                    name.font_weight(FontWeight::BOLD)
-                })
-                .child(SharedString::from(name)),
-        );
-        if let Some(badge) = status::of_place(tabs.iter().copied()) {
+        let badge = status::of_place(tabs.iter().copied());
+        let bold = selected || waiting;
+        // The rest is in the tip, where there is only room for a start.
+        let tip = look.narrow.then(|| match &badge {
+            Some(badge) => format!("{name}: {}", badge.text),
+            None => name.clone(),
+        });
+        let mut words = if look.narrow {
+            small(places::initials(&name)).flex_shrink_0().pt(px(1.))
+        } else {
+            div().flex_1().min_w_0().flex().flex_col().child(
+                div()
+                    .truncate()
+                    .when(bold, |name| name.font_weight(FontWeight::BOLD))
+                    .child(SharedString::from(name)),
+            )
+        };
+        if let Some(badge) = badge.filter(|_| !look.narrow) {
             words = words.child(
                 small(badge.text)
                     .overflow_hidden()
@@ -438,20 +637,30 @@ impl Workspace {
             .mb(px(2.))
             .flex()
             .items_start()
-            .gap(px(9.))
-            .px(px(9.))
+            .map(|row| {
+                if look.narrow {
+                    row.justify_center().gap(px(4.)).px(px(2.))
+                } else {
+                    row.gap(px(9.)).px(px(9.))
+                }
+            })
+            .when_some(tip, |row, tip| row.tooltip(Tip::of(tip, look)))
             .py(px(4.))
             .rounded(px(6.))
             .border_1()
             .border_color(border)
             .when_some(background, |row, background| row.bg(background))
-            .text_color(if runs || selected { text } else { dim })
+            .text_color(if selected || (runs && !missing) {
+                text
+            } else {
+                dim
+            })
             .cursor_pointer()
             .when(!selected, |row| {
                 row.hover(move |style| style.border_color(colors.accent.opacity(0.45)))
             })
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                this.select_place(to_show.clone(), window, cx);
+                this.visit(to_show.clone(), window, cx);
             }))
             .on_mouse_down(
                 MouseButton::Right,
@@ -461,7 +670,7 @@ impl Workspace {
             )
             .child(mark)
             .child(words)
-            .when(tabs.len() > 1, |row| {
+            .when(tabs.len() > 1 && !look.narrow, |row| {
                 row.child(
                     small(tabs.len().to_string())
                         .flex_shrink_0()
@@ -470,7 +679,7 @@ impl Workspace {
             })
             // A terminal outside of the repositories is opened from its
             // line.
-            .when(place.is_loose(), |row| {
+            .when(place.is_loose() && !look.narrow, |row| {
                 row.child(
                     plus("new-terminal", look)
                         .named(&self.drawn, || "new-terminal".to_owned())
@@ -486,7 +695,7 @@ impl Workspace {
             .flex_shrink_0()
             .flex()
             .px(px(8.))
-            .when(place.is_attached(), |line_of_place| {
+            .when(place.is_attached() && !look.narrow, |line_of_place| {
                 line_of_place.child(tie(line.last, colors.title_on_stone))
             })
             .child(row)
@@ -497,6 +706,55 @@ impl Workspace {
     /// this window would have started.
     fn footer(&self, look: Look, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let colors = look.colors;
+        let sign = div()
+            .id("theme")
+            .flex_shrink_0()
+            .p(px(3.))
+            .rounded(px(5.))
+            .cursor_pointer()
+            .hover(move |style| style.bg(colors.accent.opacity(0.18)))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.switch_theme(cx);
+            }))
+            .child(marks::sign(look.theme, colors.dim_on_stone));
+        if look.narrow {
+            // What there is to say takes room: it is said once the list is
+            // wide again, which a click here makes it.
+            let said = (self.daemon != DaemonBuild::Same).then(|| {
+                div()
+                    .id("daemon-differs")
+                    .px(px(8.))
+                    .cursor_pointer()
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(colors.title_on_stone)
+                    .tooltip(Tip::of(
+                        "The daemon is another build of Gypaete than this window.".to_owned(),
+                        look,
+                    ))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_list(cx)))
+                    .child("!")
+            });
+            return div()
+                .flex_shrink_0()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(6.))
+                .py(if look.compact { px(4.) } else { px(10.) })
+                .border_t_1()
+                .border_color(colors.line_on_stone)
+                .text_color(colors.dim_on_stone)
+                .children(said)
+                .child(
+                    plus("add-repository", look)
+                        .named(&self.drawn, || "add-repository".to_owned())
+                        .tooltip(Tip::of("Add a repository".to_owned(), look))
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.ask_for_repository(window, cx);
+                        })),
+                )
+                .child(sign);
+        }
         let build = match self.daemon {
             DaemonBuild::Same => None,
             DaemonBuild::Successor => Some(
@@ -566,19 +824,7 @@ impl Workspace {
                             }))
                             .child("Agents…"),
                     )
-                    .child(
-                        div()
-                            .id("theme")
-                            .flex_shrink_0()
-                            .p(px(3.))
-                            .rounded(px(5.))
-                            .cursor_pointer()
-                            .hover(move |style| style.bg(colors.accent.opacity(0.18)))
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.switch_theme(cx);
-                            }))
-                            .child(marks::sign(look.theme, colors.dim_on_stone)),
-                    ),
+                    .child(sign),
             )
     }
 
@@ -647,6 +893,11 @@ impl Workspace {
         let panes = self.panes();
         let mut bar = div()
             .id("tabs")
+            // A tab that is dragged and let go here was hardly moved: it is
+            // what a click on it is.
+            .on_drop(cx.listener(|this, dragged: &DraggedTab, window, cx| {
+                this.open_session(dragged.0.clone(), window, cx);
+            }))
             .flex_shrink_0()
             .h(if look.compact {
                 COMPACT_TABS_HEIGHT
@@ -663,7 +914,9 @@ impl Workspace {
             let to_open = tab.id.clone();
             let is_selected = selected == Some(&tab.id);
             let on_screen = is_selected || panes.iter().any(|pane| pane.id == tab.id);
-            let actions = menu::of_tab(&tab.id, on_screen, !panes.is_empty());
+            let actions = menu::of_tab(&tab.id, !panes.is_empty());
+            let label = SharedString::from(status::label(tab).to_owned());
+            let dragged = label.clone();
             bar = bar.child(
                 part()
                     .id(("tab", index))
@@ -684,23 +937,23 @@ impl Workspace {
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         this.open_session(to_open.clone(), window, cx);
                     }))
+                    // Onto a terminal, to share the screen with it.
+                    .on_drag(DraggedTab(tab.id.clone()), move |_, _, _, cx| {
+                        let label = dragged.clone();
+                        cx.new(|_| Dragged { label, colors })
+                    })
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                             this.open_menu(event.position, actions.clone(), window, cx);
                         }),
                     )
-                    .child(div().flex_shrink_0().child(marks::mark(
+                    .child(div().flex_shrink_0().child(self.mark(
                         mark,
                         mark_color(mark, &colors, colors.dim),
-                        colors.on_gold,
+                        look,
                     )))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .child(SharedString::from(status::label(tab).to_owned())),
-                    )
+                    .child(div().min_w_0().truncate().child(label))
                     // A tab that is shown is of a piece with its terminal,
                     // and the one that has the keys is marked.
                     .when(on_screen, |tab| tab.bg(colors.background))
@@ -716,8 +969,9 @@ impl Workspace {
                     .child("starting…"),
             );
         }
-        // What opens a tab here: one thing to start needs no menu.
-        if making.is_none() && self.client.is_some() {
+        // What opens a tab here: one thing to start needs no menu, and
+        // nothing starts where the directory is gone.
+        if making.is_none() && self.client.is_some() && !self.is_missing(place) {
             let actions = menu::to_start(place, &self.agents);
             bar = bar.child(
                 part().flex_shrink_0().px(px(10.)).child(
@@ -750,120 +1004,254 @@ impl Workspace {
                     .text_color(colors.dim),
             );
         }
-        // Several tabs can be looked at together: all of them at once from
-        // here, and one more or one alone from the menu of a tab.
-        if tabs.len() > 1 {
-            bar = bar.child(
-                small(if panes.is_empty() {
-                    "Side by side"
-                } else {
-                    "One at a time"
-                })
-                .id("side-by-side")
-                .named(&self.drawn, || "side-by-side".to_owned())
-                .flex_shrink_0()
-                .self_center()
-                .mr(px(14.))
-                .px(px(10.))
-                .py(px(3.))
-                .rounded(px(5.))
-                .border_1()
-                .border_color(colors.line)
-                .text_color(colors.dim)
-                .cursor_pointer()
-                .hover(move |style| style.border_color(colors.accent).text_color(colors.text))
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                    this.toggle_side_by_side(window, cx);
-                })),
-            );
-        }
         bar
     }
 
-    /// The tabs that are side by side, each in a column of its own, when
-    /// several are: the one that has the keys is marked. While a tab is
-    /// being started, it is shown where the one it takes the place of was.
-    /// `None` when one tab is shown at a time.
-    fn columns(&self, look: Look, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let colors = look.colors;
-        let panes = self.panes();
-        let (starting, focused) = match &self.selection {
-            Selection::Session(session) => (None, Some(session)),
+    /// The tabs that share the screen, each where it was put, when several
+    /// do: the one that has the keys is marked. While a tab is being
+    /// started, it is shown where the one it takes the place of was. `None`
+    /// when one tab is shown at a time.
+    fn shared(&self, look: Look, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let layout = self.layouts.get(&self.place)?;
+        let panes = match &self.selection {
+            Selection::Session(session) => Panes {
+                starting: None,
+                focused: Some(session),
+            },
             // In the place that is shown: where the tab that was looked at
             // last is.
-            Selection::Starting(shown, None) => {
-                (Some(&shown.view), self.last_tabs.get(&self.place))
-            }
+            Selection::Starting(shown, None) => Panes {
+                starting: Some(&shown.view),
+                focused: Some(
+                    self.last_tabs
+                        .get(&self.place)
+                        .filter(|last| layout.holds(last))?,
+                ),
+            },
             // A worktree that is being made is not this place.
             Selection::Starting(_, Some(_)) => return None,
-            Selection::Nothing => (None, None),
+            Selection::Nothing => Panes {
+                starting: None,
+                focused: None,
+            },
         };
-        let has_keys = |pane: &SessionInfo| focused == Some(&pane.id);
-        if panes.is_empty() || (starting.is_some() && !panes.iter().any(|pane| has_keys(pane))) {
-            return None;
-        }
-        let mut columns = div().size_full().flex();
-        for (index, pane) in panes.into_iter().enumerate() {
-            let has_keys = has_keys(pane);
-            let (to_select, to_start) = (pane.id.clone(), pane.id.clone());
-            let content: AnyElement = match (starting, self.views.get(&pane.id)) {
-                (Some(view), _) if has_keys => view.clone().into_any_element(),
-                (_, Some(shown)) => shown.view.clone().into_any_element(),
-                // In the place of its terminal, until it is started again:
-                // a click here does it.
-                (_, None) if pane.stopped => div()
-                    .id(("stopped-pane", index))
-                    .size_full()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(12.))
-                    .p(px(16.))
-                    .text_center()
-                    .text_color(colors.dim)
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.open_session(to_start.clone(), window, cx);
-                    }))
-                    .child(
-                        img(self.eyes.small(Eye::Asleep))
-                            .flex_shrink_0()
-                            .size(SMALL_EYE),
-                    )
-                    .child(if has_keys {
-                        status::WHEN_STOPPED
-                    } else {
-                        status::WHEN_STOPPED_BESIDE
-                    })
-                    .into_any_element(),
-                (_, None) => div().size_full().into_any_element(),
-            };
-            columns = columns.child(
+        Some(self.layout(layout, &[], panes, look, cx))
+    }
+
+    /// A part of what is on the screen, which is reached by going through
+    /// the parts of `path`: a terminal, or a split with its own parts.
+    fn layout(
+        &self,
+        layout: &Layout,
+        path: &[usize],
+        panes: Panes<'_>,
+        look: Look,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let split = match layout {
+            Layout::Tab(tab) => return self.pane(tab, panes, look, cx),
+            Layout::Split(split) => split,
+        };
+        let colors = look.colors;
+        let across = split.axis == Axis::Across;
+        let here = path.to_vec();
+        let mut parts = div()
+            .id(SharedString::from(format!("split-{path:?}")))
+            .size_full()
+            .flex()
+            .when(!across, |parts| parts.flex_col())
+            .on_drag_move(
+                cx.listener(move |this, event: &DragMoveEvent<Divider>, _, cx| {
+                    let divider = event.drag(cx).clone();
+                    if divider.path == here {
+                        this.move_divider(&divider, event.bounds, event.event.position, cx);
+                    }
+                }),
+            );
+        for (index, part) in split.parts.iter().enumerate() {
+            let mut inside = path.to_vec();
+            inside.push(index);
+            let divider = (index > 0).then(|| {
+                let divider = Divider {
+                    path: path.to_vec(),
+                    index,
+                };
+                self.divider(divider, across, look, cx)
+            });
+            parts = parts.child(
                 div()
-                    .id(("pane", index))
-                    .named(&self.drawn, || format!("pane:{}", pane.id))
                     .relative()
-                    .flex_1()
+                    .flex_grow(part.share)
+                    .flex_basis(px(0.))
                     .min_w_0()
-                    .h_full()
-                    // A click in a column gives it the keys, before its
-                    // terminal hears of the click.
-                    .capture_any_mouse_down(cx.listener(
-                        move |this, _: &MouseDownEvent, window, cx| {
-                            if this.selected() != Some(&to_select) {
-                                this.select(to_select.clone(), window, cx);
-                            }
-                        },
-                    ))
-                    .when(index > 0, |column| {
-                        column.border_l_1().border_color(colors.line)
+                    .min_h_0()
+                    .border_color(colors.line)
+                    .map(|part| match (across, index) {
+                        (true, 0) => part.h_full(),
+                        (true, _) => part.h_full().border_l_1(),
+                        (false, 0) => part.w_full(),
+                        (false, _) => part.w_full().border_t_1(),
                     })
-                    .child(content)
-                    .when(has_keys, |column| column.child(focus_mark(colors.accent))),
+                    .child(self.layout(&part.layout, &inside, panes, look, cx))
+                    // Over the edge of the one before it too.
+                    .children(divider),
             );
         }
-        Some(columns.into_any_element())
+        parts.into_any_element()
+    }
+
+    /// What is between two terminals: it is dragged to give one more room,
+    /// and two clicks give all those of the split the same.
+    fn divider(
+        &self,
+        divider: Divider,
+        across: bool,
+        look: Look,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let accent = look.colors.accent;
+        let name = format!("divider:{:?}:{}", divider.path, divider.index);
+        let dragged = divider.clone();
+        // Half of it on each side of the line.
+        let before = -(DIVIDER_WIDTH / 2.).round();
+        div()
+            .id(SharedString::from(name.clone()))
+            .named(&self.drawn, || name)
+            .absolute()
+            .occlude()
+            .map(|line| {
+                if across {
+                    let line = line.top_0().left(before).h_full().w(DIVIDER_WIDTH);
+                    line.cursor_col_resize()
+                } else {
+                    let line = line.left_0().top(before).w_full().h(DIVIDER_WIDTH);
+                    line.cursor_row_resize()
+                }
+            })
+            .hover(move |style| style.bg(accent.opacity(0.35)))
+            .on_drag(dragged, |_, _, _, cx| cx.new(|_| EmptyView))
+            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                if event.click_count() == 2 {
+                    this.even_out(&divider, cx);
+                }
+            }))
+    }
+
+    /// One of the tabs that share the screen.
+    fn pane(
+        &self,
+        tab: &SessionId,
+        panes: Panes<'_>,
+        look: Look,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let colors = look.colors;
+        let has_keys = panes.focused == Some(tab);
+        let (to_select, to_start) = (tab.clone(), tab.clone());
+        let stopped = self.session(tab).is_some_and(|tab| tab.stopped);
+        let content: AnyElement = match (panes.starting, self.views.get(tab)) {
+            (Some(view), _) if has_keys => view.clone().into_any_element(),
+            (_, Some(shown)) => shown.view.clone().into_any_element(),
+            // In the place of its terminal, until it is started again: a
+            // click here does it.
+            (_, None) if stopped => div()
+                .id(SharedString::from(format!("stopped-{tab}")))
+                .size_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(12.))
+                .p(px(16.))
+                .text_center()
+                .text_color(colors.dim)
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.open_session(to_start.clone(), window, cx);
+                }))
+                .child(
+                    img(self.eyes.small(Eye::Asleep))
+                        .flex_shrink_0()
+                        .size(SMALL_EYE),
+                )
+                .child(if has_keys {
+                    status::WHEN_STOPPED
+                } else {
+                    status::WHEN_STOPPED_BESIDE
+                })
+                .into_any_element(),
+            (_, None) => div().size_full().into_any_element(),
+        };
+        div()
+            .id(SharedString::from(format!("pane-{tab}")))
+            .named(&self.drawn, || format!("pane:{tab}"))
+            .relative()
+            .size_full()
+            .overflow_hidden()
+            // A click there gives it the keys, before its terminal hears of
+            // the click.
+            .capture_any_mouse_down(cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                if this.selected() != Some(&to_select) {
+                    this.select(to_select.clone(), window, cx);
+                }
+            }))
+            .child(content)
+            .when(has_keys, |pane| pane.child(focus_mark(colors.accent)))
+            .children(self.drop_target(tab, look, cx))
+            .into_any_element()
+    }
+
+    /// What is laid over the terminal of a tab while something is dragged:
+    /// it takes the tab that is dropped there, and shows where it would go.
+    /// The terminal hears nothing of what the pointer does meanwhile.
+    fn drop_target(
+        &self,
+        tab: &SessionId,
+        look: Look,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        if !cx.has_active_drag() {
+            return None;
+        }
+        let accent = look.colors.accent;
+        let zone = self.dropping.as_ref();
+        let zone = zone.filter(|(over, _)| over == tab).map(|(_, zone)| *zone);
+        let target = tab.clone();
+        let there = zone.map(|zone| {
+            let there = div()
+                .absolute()
+                .bg(accent.opacity(0.2))
+                .border_2()
+                .border_color(accent.opacity(0.6))
+                .rounded(px(4.));
+            let half = relative(0.5);
+            match zone {
+                Zone::Left => there.left_0().top_0().h_full().w(half),
+                Zone::Right => there.right_0().top_0().h_full().w(half),
+                Zone::Above => there.left_0().top_0().w_full().h(half),
+                Zone::Below => there.left_0().bottom_0().w_full().h(half),
+                Zone::Middle => there.left_0().top_0().size_full(),
+            }
+        });
+        let layer = div()
+            .id(SharedString::from(format!("drop-{tab}")))
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .occlude()
+            .on_drag_move(
+                cx.listener(move |this, event: &DragMoveEvent<DraggedTab>, _, cx| {
+                    let dragged = event.drag(cx).0.clone();
+                    let (terminal, at) = (event.bounds, event.event.position);
+                    this.drag_over(&target, &dragged, terminal, at, cx);
+                }),
+            )
+            .on_drop(cx.listener(|this, dragged: &DraggedTab, window, cx| {
+                this.drop_tab(&dragged.0, window, cx);
+            }))
+            .children(there);
+        Some(layer)
     }
 
     /// The agents, in the place of the terminal: which are installed,
@@ -938,22 +1326,7 @@ impl Workspace {
     ) -> impl IntoElement + use<> {
         let colors = look.colors;
         let (to_offer, to_prefer) = (agent.name.clone(), agent.name.clone());
-        let tick = div()
-            .flex_shrink_0()
-            .size(px(18.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(4.))
-            .border_1()
-            .border_color(colors.accent)
-            .when(agent.offered, |tick| {
-                tick.bg(colors.accent).child(marks::mark(
-                    Mark::Done,
-                    colors.on_accent,
-                    colors.accent,
-                ))
-            });
+        let tick = tick_box(agent.offered, look);
         // One that is no longer installed can still be taken away.
         let can_change = agent.installed || agent.offered;
         let name = div()
@@ -1084,15 +1457,45 @@ impl Workspace {
             )
     }
 
-    /// What is shown to the right of the list.
+    /// What is shown to the right of the list. A tab that is dropped on what
+    /// one alone shows shares the screen with it.
     fn shown(&self, look: Look, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let content = self.shown_content(look, window, cx);
+        let alone = self
+            .selected()
+            .filter(|_| !self.choosing_agents && !self.layouts.contains_key(&self.place));
+        let target = alone.and_then(|tab| self.drop_target(tab, look, cx));
+        div()
+            .named(&self.drawn, || "shown".to_owned())
+            .relative()
+            .size_full()
+            .child(content)
+            .children(target)
+            .into_any_element()
+    }
+
+    /// The place that is shown when its directory is gone and nothing that
+    /// is there to see runs in it.
+    fn gone(&self) -> Option<&Place> {
+        let nothing_to_see = match &self.selection {
+            Selection::Nothing => true,
+            Selection::Session(session) => self.session(session).is_some_and(|tab| tab.stopped),
+            Selection::Starting(..) => false,
+        };
+        (nothing_to_see && self.is_missing(&self.place)).then_some(&self.place)
+    }
+
+    fn shown_content(&self, look: Look, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let colors = look.colors;
+        let gone = self.gone();
         let without_marble = if self.choosing_agents {
             // In the place of the terminal, until the user has chosen.
             Some(self.agents_page(look, cx))
+        } else if gone.is_some() {
+            None
         } else {
             let view = || Some(self.shown_view()?.clone().into_any_element());
-            self.columns(look, cx).or_else(view)
+            self.shared(look, cx).or_else(view)
         };
         if let Some(shown) = without_marble {
             // The stone of a page is not kept for the next one.
@@ -1119,10 +1522,44 @@ impl Workspace {
                 )
                 .child(
                     div()
+                        .max_w(px(560.))
                         .text_color(colors.dim_on_stone)
                         .child(SharedString::from(words)),
                 )
         };
+        let stone_of_place =
+            |place: &Place| stone_of(&places::heading(&place.repository, &place.worktree));
+        if let Some(place) = gone {
+            let path = self.worktree(place).map_or("", |known| known.path.as_str());
+            let heading = places::heading(&place.repository, &place.worktree);
+            let content = if place.is_attached() {
+                content(
+                    format!("{heading} is gone"),
+                    format!(
+                        "There is nothing at {path} any more. \u{201c}Remove worktree…\u{201d}, in \
+                         the menu of its line, takes it out of the list. Its branch stays."
+                    ),
+                )
+            } else {
+                let repository = place.repository.clone();
+                let find = button("find-repository", "Find its new location…", true, look)
+                    .named(&self.drawn, || "find-repository".to_owned())
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.ask_for_location(repository.clone(), window, cx);
+                    }));
+                content(
+                    format!("{heading} is not where it was"),
+                    format!(
+                        "There is no repository at {path} any more. If its folder was moved, show \
+                         where it is now: it keeps its name, its worktrees and its tabs."
+                    ),
+                )
+                .child(find)
+            };
+            return self
+                .page(stone_of_place(place), Eye::Asleep, content, look)
+                .into_any_element();
+        }
         match stopped {
             // In the place of its terminal, until it is started again: a
             // click anywhere here does it too.
@@ -1160,11 +1597,7 @@ impl Workspace {
                         .to_owned(),
                 )
                 .child(div().flex().gap(px(8.)).child(terminal).child(task));
-                let stone = stone_of(&places::heading(
-                    &self.place.repository,
-                    &self.place.worktree,
-                ));
-                self.page(stone, Eye::Awake, content, look)
+                self.page(stone_of_place(&self.place), Eye::Awake, content, look)
                     .into_any_element()
             }
         }
@@ -1178,27 +1611,76 @@ impl Workspace {
             // Something that could not be done.
             Said::Refusal { what, why } => Question {
                 title: what.clone(),
+                first: None,
                 text: format!("{why}."),
                 agree: None,
                 refuse: "Close",
+                tick: None,
             },
             Said::Removal {
                 repository,
                 worktree,
-            } => Question {
-                title: format!("Remove {}?", places::heading(repository, worktree)),
-                text: "Its branch stays, and git refuses if it holds work that is not committed."
-                    .to_owned(),
-                agree: Some("Remove worktree"),
-                refuse: "Keep it",
-            },
+                compared,
+                ..
+            } => {
+                let (active, inactive) = self.inside(repository, worktree);
+                let tabs = match (active.len(), inactive.len()) {
+                    (0, 0) => String::new(),
+                    (active, 0) => tabs_in_words(active, "active"),
+                    (0, inactive) => tabs_in_words(inactive, "inactive"),
+                    (active, inactive) => format!(
+                        "{} and {}",
+                        tabs_in_words(active, "active"),
+                        tabs_in_words(inactive, "inactive")
+                    ),
+                };
+                let tabs = match active.len() + inactive.len() {
+                    0 => tabs,
+                    1 => format!("It has {tabs}, which is closed with it. "),
+                    _ => format!("It has {tabs}, which are closed with it. "),
+                };
+                let on_a_branch = match compared {
+                    Compared::Told(comparison) => !comparison.branch.is_empty(),
+                    _ => self
+                        .worktree(&Place::new(repository, worktree))
+                        .is_none_or(|listed| !listed.branch.is_empty()),
+                };
+                let branch = if on_a_branch {
+                    "Its branch stays. "
+                } else {
+                    ""
+                };
+                Question {
+                    title: format!("Remove {}?", places::heading(repository, worktree)),
+                    first: match compared {
+                        // Its line is there from the start: what is under
+                        // does not move when it is told.
+                        Compared::Asked => Some("Looking whether its work is merged…".to_owned()),
+                        Compared::Told(comparison) => Some(compared_in_words(comparison)),
+                        Compared::Unknown => None,
+                    },
+                    text: format!(
+                        "{tabs}{branch}If it holds work that is not committed, nothing is \
+                         removed."
+                    ),
+                    agree: Some("Remove worktree"),
+                    refuse: "Keep it",
+                    tick: match active.len() {
+                        0 => None,
+                        1 => Some("End what runs in its active tab".to_owned()),
+                        count => Some(format!("End what runs in its {count} active tabs")),
+                    },
+                }
+            }
             Said::Forgetting { repository } => Question {
                 title: format!("Forget {repository}?"),
+                first: None,
                 text: "Nothing is deleted: its folder, its worktrees and its branches stay, and \
                        what runs there goes on."
                     .to_owned(),
                 agree: Some("Forget repository"),
                 refuse: "Keep it",
+                tick: None,
             },
             // A session to close while its program runs, or not.
             Said::Closing(session) => {
@@ -1206,9 +1688,11 @@ impl Workspace {
                 let label = session.map_or("", status::label);
                 Question {
                     title: format!("Close {label}?"),
+                    first: None,
                     text: session.map_or("", status::before_closing).to_owned(),
                     agree: Some("Close tab"),
                     refuse: "Keep it",
+                    tick: None,
                 }
             }
         }
@@ -1263,13 +1747,30 @@ impl Workspace {
 
     fn said_dialog(&self, said: &Said, look: Look, cx: &mut Context<Self>) -> Div {
         let question = self.question(said);
-        let keys = match question.agree {
-            Some(_) => "Enter agrees, any other key does not",
-            None => "Any key closes this",
+        let can_agree = self.can_agree();
+        let keys = match (question.agree, &question.tick) {
+            (Some(_), Some(_)) if !can_agree => "Space ticks the box",
+            (Some(_), _) => "Enter agrees, any other key does not",
+            (None, _) => "Any key closes this",
         };
+        let tick = question.tick.map(|words| {
+            div()
+                .id("tick")
+                .named(&self.drawn, || "tick".to_owned())
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.toggle_ending(cx);
+                }))
+                .child(tick_box(can_agree, look))
+                .child(SharedString::from(words))
+        });
         let agree = question.agree.map(|words| {
             button("agree", words, true, look)
                 .named(&self.drawn, || "agree".to_owned())
+                .when(!can_agree, |button| button.opacity(0.5))
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                     this.answer(true, window, cx);
                 }))
@@ -1282,8 +1783,20 @@ impl Workspace {
         Self::dialog_content(
             question.title,
             div()
-                .text_color(look.colors.dim)
-                .child(SharedString::from(question.text)),
+                .flex()
+                .flex_col()
+                .gap(if look.compact { px(6.) } else { px(12.) })
+                .children(
+                    question
+                        .first
+                        .map(|first| div().child(SharedString::from(first))),
+                )
+                .child(
+                    div()
+                        .text_color(look.colors.dim)
+                        .child(SharedString::from(question.text)),
+                )
+                .children(tick),
             keys,
             [Some(refuse), agree],
             look,
@@ -1352,7 +1865,12 @@ impl Workspace {
             choices
         });
 
-        let line = self.typed(prompt.around_cursor(), "branch, then a command", look);
+        let line = self.typed(
+            prompt.around_cursor(),
+            "branch, then a command",
+            false,
+            look,
+        );
         let hint = match prompt.unfinished() {
             Some(Unfinished::Quote) => "A quote is not closed.",
             Some(Unfinished::Backslash) => "Nothing follows the backslash.",
@@ -1385,6 +1903,53 @@ impl Workspace {
         )
     }
 
+    /// The name that is asked for a new worktree, with the one that is
+    /// proposed.
+    fn worktree_dialog(&self, prompt: &WorktreePrompt, look: Look, cx: &mut Context<Self>) -> Div {
+        let cancel = button("cancel", "Cancel", false, look)
+            .named(&self.drawn, || "cancel".to_owned())
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.dismiss(window, cx)));
+        let create = button("create", "Create", true, look)
+            .named(&self.drawn, || "create".to_owned())
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                let name = this.naming.as_ref().map(|prompt| prompt.text().to_owned());
+                this.named(name.map_or(Named::Open, Named::Asked), window, cx);
+            }));
+        let has_a_worktree = self.worktrees.iter().any(|known| {
+            known.repository == prompt.repository
+                && !known.branch.is_empty()
+                && known.branch == prompt.text()
+        });
+        let hint = if prompt.text().is_empty() {
+            "Without a name, Gypaete gives it one."
+        } else if has_a_worktree {
+            "This branch is checked out already: a tab is opened there."
+        } else {
+            "Its branch gets this name too. A branch that exists is checked out as it is."
+        };
+        let opens = match &prompt.runs {
+            Runs::Terminal => "It opens with a terminal.".to_owned(),
+            Runs::Agent { label, .. } => format!("It opens with {label}."),
+        };
+        Self::dialog_content(
+            format!("New worktree in {}", prompt.repository),
+            div()
+                .flex()
+                .flex_col()
+                .gap(if look.compact { px(6.) } else { px(12.) })
+                .child(self.typed(
+                    prompt.around_cursor(),
+                    "name of the worktree",
+                    prompt.is_untouched(),
+                    look,
+                ))
+                .child(small(format!("{hint} {opens}")).text_color(look.colors.dim)),
+            "Enter creates it, Esc cancels",
+            [Some(cancel), Some(create)],
+            look,
+        )
+    }
+
     /// Another name that is asked for the branch of a worktree.
     fn rename_dialog(&self, prompt: &RenamePrompt, look: Look, cx: &mut Context<Self>) -> Div {
         let cancel = button("cancel", "Cancel", false, look)
@@ -1393,7 +1958,7 @@ impl Workspace {
             .named(&self.drawn, || "rename".to_owned())
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                 let renamed = this.renaming.as_ref().map(RenamePrompt::submit);
-                this.renamed(renamed.unwrap_or(Renamed::Open), window, cx);
+                this.renamed(renamed.unwrap_or(Named::Open), window, cx);
             }));
         Self::dialog_content(
             format!("Rename the branch {}", prompt.branch),
@@ -1401,7 +1966,7 @@ impl Workspace {
                 .flex()
                 .flex_col()
                 .gap(if look.compact { px(6.) } else { px(12.) })
-                .child(self.typed(prompt.around_cursor(), "name of the branch", look))
+                .child(self.typed(prompt.around_cursor(), "name of the branch", false, look))
                 .child(small("Its worktree stays where it is.").text_color(look.colors.dim)),
             "Enter renames it, Esc cancels",
             [Some(cancel), Some(rename)],
@@ -1410,8 +1975,16 @@ impl Workspace {
     }
 
     /// One line that is being typed, given as what is before where typing
-    /// goes and what is after it; `hint` is shown while it is empty.
-    fn typed(&self, (before, after): (&str, &str), hint: &'static str, look: Look) -> Div {
+    /// goes and what is after it; `hint` is shown while it is empty. What
+    /// is typed next takes the place of a line that is `replaced`, which is
+    /// drawn as selected.
+    fn typed(
+        &self,
+        (before, after): (&str, &str),
+        hint: &'static str,
+        replaced: bool,
+        look: Look,
+    ) -> Div {
         let colors = look.colors;
         let empty = before.is_empty() && after.is_empty();
         let (before, after) = task_prompt::window(before, after, PROMPT_CHARACTERS);
@@ -1433,9 +2006,13 @@ impl Workspace {
         if empty {
             line.text_color(colors.dim).child(cursor).child(hint)
         } else {
-            line.child(SharedString::from(before))
-                .child(cursor)
-                .child(SharedString::from(after))
+            line.child(
+                div()
+                    .when(replaced, |before| before.bg(colors.accent.opacity(0.22)))
+                    .child(SharedString::from(before)),
+            )
+            .child(cursor)
+            .child(SharedString::from(after))
         }
     }
 
@@ -1533,25 +2110,38 @@ impl Workspace {
     }
 }
 
-/// The colors and the room there is, for a window as it is now.
-fn look(window: &Window, cx: &App) -> Look {
-    let theme = theme::current(cx);
-    Look {
-        theme,
-        colors: theme.colors(),
-        compact: window.viewport_size().height < COMPACT_HEIGHT,
+impl Workspace {
+    /// The colors and the room there is, for the window as it is now.
+    fn look(&self, window: &Window, cx: &App) -> Look {
+        let theme = theme::current(cx);
+        Look {
+            theme,
+            colors: theme.colors(),
+            compact: window.viewport_size().height < COMPACT_HEIGHT,
+            narrow: self.narrow,
+            turn: self.turn(),
+        }
     }
 }
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.drawn.clear();
-        let look = look(window, cx);
+        self.turns.set(false);
+        // Let go of where it goes nowhere: it is no longer over anything.
+        if !cx.has_active_drag() {
+            self.dropping = None;
+        }
+        let look = self.look(window, cx);
         let colors = look.colors;
 
         let list = div()
             .relative()
-            .w(list_width(window.viewport_size().width))
+            .w(if look.narrow {
+                NARROW_LIST_WIDTH
+            } else {
+                list_width(window.viewport_size().width)
+            })
             .h_full()
             .flex_shrink_0()
             .overflow_hidden()
@@ -1570,7 +2160,11 @@ impl Render for Workspace {
                     .size_full()
                     .flex()
                     .flex_col()
-                    .when(!look.compact, |list| list.child(self.brand(look, cx)))
+                    // Narrow, the eye is there whatever the room: it is what
+                    // makes the list wide again.
+                    .when(!look.compact || look.narrow, |list| {
+                        list.child(self.brand(look, cx))
+                    })
                     .child(self.list(look, cx))
                     .child(self.footer(look, cx)),
             );
@@ -1608,14 +2202,21 @@ impl Render for Workspace {
             .child(div().flex_1().min_h_0().child(self.shown(look, window, cx)));
 
         // Over everything else.
-        let asked = match (&self.said, &self.prompt, &self.renaming) {
-            (Some(said), _, _) => Some(self.said_dialog(said, look, cx)),
-            (None, Some(prompt), _) => Some(self.task_dialog(prompt, look, cx)),
-            (None, None, Some(prompt)) => Some(self.rename_dialog(prompt, look, cx)),
-            (None, None, None) => None,
+        let asked = if let Some(said) = &self.said {
+            Some(self.said_dialog(said, look, cx))
+        } else if let Some(prompt) = &self.prompt {
+            Some(self.task_dialog(prompt, look, cx))
+        } else if let Some(prompt) = &self.naming {
+            Some(self.worktree_dialog(prompt, look, cx))
+        } else {
+            let renaming = self.renaming.as_ref();
+            renaming.map(|prompt| self.rename_dialog(prompt, look, cx))
         };
         let asked = asked.map(|content| self.dialog(content, look, cx));
         let menu = self.open_menu_box(look, cx);
+        if self.turns.get() {
+            self.keep_turning(cx);
+        }
 
         div()
             .relative()
@@ -1638,6 +2239,31 @@ impl Render for Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn whether_a_worktree_is_merged_is_said_in_words() {
+        let words = |branch: &str, base: &str, ahead| {
+            compared_in_words(&Comparison {
+                branch: branch.to_owned(),
+                base: base.to_owned(),
+                ahead,
+            })
+        };
+        assert_eq!(
+            words("ui", "main", 0),
+            "Everything committed on ui is in main."
+        );
+        assert_eq!(
+            words("ui", "main", 1),
+            "ui has 1 commit that main does not have."
+        );
+        assert_eq!(
+            words("ui", "", 3),
+            "ui has 3 commits that the main working tree does not have."
+        );
+        assert!(words("", "main", 0).starts_with("It is on no branch. "));
+        assert!(words("", "main", 2).ends_with("what no branch has would be lost."));
+    }
 
     #[test]
     fn the_list_gives_way_to_the_terminal_in_a_narrow_window() {

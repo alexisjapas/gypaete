@@ -47,7 +47,8 @@ pub enum TerminalEvent {
     Bell,
     /// The program asked to copy this text to the clipboard.
     ClipboardStore(String),
-    /// The program exited. `code` is `None` if its status could not be read.
+    /// The program exited. `code` is `None` if a signal ended it, or if its
+    /// status could not be read.
     Exited {
         code: Option<u32>,
     },
@@ -308,5 +309,8 @@ fn dispatch(events: Vec<EmulatorEvent>, input: &Sender<Vec<u8>>, on_event: &Even
 }
 
 fn exit_code(mut child: Box<dyn Child + Send + Sync>) -> Option<u32> {
-    child.wait().ok().map(|status| status.exit_code())
+    // `portable-pty` says 1 of a program that a signal ended, which is what
+    // a program that failed says of itself.
+    let status = child.wait().ok()?;
+    status.signal().is_none().then(|| status.exit_code())
 }

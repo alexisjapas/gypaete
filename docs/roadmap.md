@@ -129,9 +129,9 @@ Makes Gypaete usable as the daily driver. See
   the most pressing of what its tabs say.
 - The window arranged by working tree, as Orca is: under each repository
   its main working tree and its worktrees, drawn as a tree; in each, tabs
-  that are agents or terminals, and several of them side by side; a
-  worktree made with one click, named by the daemon, whose branch is
-  renamed afterwards; the agents that are installed found, and those that
+  that are agents or terminals, dragged beside or above one another; a
+  worktree made from the line of its repository, under a name that is
+  proposed, whose branch can be renamed afterwards; the agents that are installed found, and those that
   are offered chosen in the window. Not in the first plan of this
   milestone: the owner asked for it on 2026-12-23. **Exists** since that
   day ([ADR-0024](adr/0024-the-window-shows-worktrees-with-tabs.md) and
@@ -213,6 +213,15 @@ What came out of it so far:
   clients; it was not tried with two windows by hand.
 - A repository is forgotten from the window, which only the command line
   did.
+- The owner used the window by hand on 2026-12-23, and asked for what it got
+  in the way of: a worktree is removed with its tabs, after a box is ticked
+  when something runs there, and the question says whether its work is
+  merged; `exit` closes the tab of a terminal; a
+  repository whose folder was moved is found again instead of offering a
+  terminal that cannot start; a new worktree asks for its name; tabs are
+  dragged to share the screen, and given more or less room; a click on the
+  eye makes the list narrow; and the mark of an agent at work turns. All of
+  it was tried in tests only.
 - The window had an `×` on each line of its list, to close a session, remove
   a worktree or forget a repository. The owner found them dangerous: they
   are now in the menu of a right click, and closing a session whose program

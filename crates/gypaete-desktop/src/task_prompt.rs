@@ -1,5 +1,6 @@
 //! What the window asks to be typed: a task, which is a branch in whose
-//! worktree a program is started, or another name for a branch.
+//! worktree a program is started, the name of a new worktree, or another
+//! name for a branch.
 //!
 //! This is the state of each prompt and what keys do to it, with nothing
 //! of the window in it. For a task one line is typed: the branch, then the
@@ -9,6 +10,8 @@
 
 use gpui::Keystroke;
 use gypaete_client::{InWorktree, RepositoryInfo};
+
+use crate::menu::Runs;
 
 /// One line that is being typed, and where typing goes in it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -40,6 +43,16 @@ impl Line {
         self.text.extend(characters);
         self.cursor = self.text.len();
         self.text.push_str(&after);
+    }
+
+    /// Puts text where typing goes, for the name of a branch: it holds no
+    /// blank, and one that is typed becomes a dash, which is what is meant.
+    /// What else is not text is left out.
+    fn insert_name(&mut self, text: &str) {
+        self.insert(text.chars().filter_map(|character| match character {
+            blank if blank.is_whitespace() => Some('-'),
+            other => (!other.is_control()).then_some(other),
+        }));
     }
 
     /// Where the character before the cursor starts.
@@ -114,6 +127,78 @@ pub(crate) struct TaskPrompt {
     line: Line,
 }
 
+/// Asking what to call a new worktree and its branch: one line, which holds
+/// a name that is proposed. It is there to be agreed to, or replaced: the
+/// first thing that is typed takes its place.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct WorktreePrompt {
+    pub(crate) repository: String,
+    /// What the worktree opens with.
+    pub(crate) runs: Runs,
+    line: Line,
+    /// The line is the name that was proposed, as it was.
+    untouched: bool,
+}
+
+impl WorktreePrompt {
+    /// Without a name to propose, the line is empty.
+    pub(crate) fn new(repository: String, runs: Runs, proposed: &str) -> Self {
+        Self {
+            repository,
+            runs,
+            line: Line::holding(proposed),
+            untouched: !proposed.is_empty(),
+        }
+    }
+
+    /// The name as it is typed so far.
+    pub(crate) fn text(&self) -> &str {
+        &self.line.text
+    }
+
+    /// Whether what is typed next takes the place of the whole line.
+    pub(crate) fn is_untouched(&self) -> bool {
+        self.untouched
+    }
+
+    /// What is typed, as the part before where typing goes and the part
+    /// after it.
+    pub(crate) fn around_cursor(&self) -> (&str, &str) {
+        self.line.around_cursor()
+    }
+
+    /// Puts text where typing goes, as typed or pasted, or in the place of
+    /// the name that was proposed.
+    pub(crate) fn insert(&mut self, text: &str) {
+        if std::mem::take(&mut self.untouched) {
+            self.line = Line::default();
+        }
+        self.line.insert_name(text);
+    }
+
+    /// Takes a key press. Enter asks for the name as it is, also when there
+    /// is none: the daemon then gives one.
+    pub(crate) fn key(&mut self, keystroke: &Keystroke) -> Named {
+        let held = keystroke.modifiers;
+        match keystroke.key.as_str() {
+            "escape" => return Named::Cancelled,
+            "enter" => return Named::Asked(self.line.text.clone()),
+            "backspace" | "delete" if self.untouched => {
+                self.untouched = false;
+                self.line = Line::default();
+            }
+            _ if self.line.edit(keystroke) => self.untouched = false,
+            _ if held.control || held.alt || held.platform => {}
+            _ => {
+                if let Some(typed) = &keystroke.key_char {
+                    self.insert(typed);
+                }
+            }
+        }
+        Named::Open
+    }
+}
+
 /// Asking what to call the branch of a worktree: one line, which starts as
 /// the name the branch has.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -126,9 +211,9 @@ pub(crate) struct RenamePrompt {
     line: Line,
 }
 
-/// What a key did to the prompt for a name.
+/// What a key did to a prompt for a name.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Renamed {
+pub(crate) enum Named {
     /// It is still open.
     Open,
     Cancelled,
@@ -157,35 +242,29 @@ impl RenamePrompt {
         self.line.around_cursor()
     }
 
-    /// Puts text where typing goes, as typed or pasted. The name of a
-    /// branch holds no blank: one that is typed becomes a dash, which is
-    /// what is meant. What else is not text is left out.
+    /// Puts text where typing goes, as typed or pasted.
     pub(crate) fn insert(&mut self, text: &str) {
-        self.line
-            .insert(text.chars().filter_map(|character| match character {
-                blank if blank.is_whitespace() => Some('-'),
-                other => (!other.is_control()).then_some(other),
-            }));
+        self.line.insert_name(text);
     }
 
     /// What Enter, or the button that stands for it, does: it asks for the
     /// name that is typed, unless there is none; the name the branch has
     /// already asks for nothing.
-    pub(crate) fn submit(&self) -> Renamed {
+    pub(crate) fn submit(&self) -> Named {
         if self.line.text.is_empty() {
-            Renamed::Open
+            Named::Open
         } else if self.line.text == self.branch {
-            Renamed::Cancelled
+            Named::Cancelled
         } else {
-            Renamed::Asked(self.line.text.clone())
+            Named::Asked(self.line.text.clone())
         }
     }
 
     /// Takes a key press.
-    pub(crate) fn key(&mut self, keystroke: &Keystroke) -> Renamed {
+    pub(crate) fn key(&mut self, keystroke: &Keystroke) -> Named {
         let held = keystroke.modifiers;
         match keystroke.key.as_str() {
-            "escape" => return Renamed::Cancelled,
+            "escape" => return Named::Cancelled,
             "enter" => return self.submit(),
             _ if self.line.edit(keystroke) => {}
             _ if held.control || held.alt || held.platform => {}
@@ -195,7 +274,7 @@ impl RenamePrompt {
                 }
             }
         }
-        Renamed::Open
+        Named::Open
     }
 }
 
@@ -702,20 +781,20 @@ mod tests {
         let mut prompt = RenamePrompt::new("app", "marmot", "marmot");
         assert_eq!(prompt.around_cursor(), ("marmot", ""));
         // The name it has asks for nothing.
-        assert_eq!(prompt.clone().key(&key("enter")), Renamed::Cancelled);
-        assert_eq!(prompt.clone().key(&key("escape")), Renamed::Cancelled);
+        assert_eq!(prompt.clone().key(&key("enter")), Named::Cancelled);
+        assert_eq!(prompt.clone().key(&key("escape")), Named::Cancelled);
 
         // The line is edited as that of a task is.
         let held = |name: &str| Keystroke {
             modifiers: Modifiers::control(),
             ..key(name)
         };
-        assert_eq!(prompt.key(&held("u")), Renamed::Open);
+        assert_eq!(prompt.key(&held("u")), Named::Open);
         assert_eq!(prompt.text(), "");
         // No name is not one: the prompt stays open.
-        assert_eq!(prompt.key(&key("enter")), Renamed::Open);
+        assert_eq!(prompt.key(&key("enter")), Named::Open);
         for character in ["f", "i", "x"] {
-            assert_eq!(prompt.key(&typed(character)), Renamed::Open);
+            assert_eq!(prompt.key(&typed(character)), Named::Open);
         }
         // A blank is not part of the name of a branch: a dash is meant.
         let space = Keystroke {
@@ -737,12 +816,48 @@ mod tests {
         assert_eq!(prompt.around_cursor(), ("a/", "fix-the-scroll"));
         assert_eq!(
             prompt.key(&key("enter")),
-            Renamed::Asked("a/fix-the-scroll".to_owned())
+            Named::Asked("a/fix-the-scroll".to_owned())
         );
         assert_eq!(
             (prompt.repository.as_str(), prompt.worktree.as_str()),
             ("app", "marmot")
         );
+    }
+
+    #[test]
+    fn a_new_worktree_is_called_as_proposed_or_as_typed() {
+        let prompt = || WorktreePrompt::new("app".to_owned(), Runs::Terminal, "marmot");
+        let asked = |name: &str| Named::Asked(name.to_owned());
+        // Enter agrees to the name that is proposed.
+        assert!(prompt().is_untouched());
+        assert_eq!(prompt().key(&key("enter")), asked("marmot"));
+        assert_eq!(prompt().key(&key("escape")), Named::Cancelled);
+
+        // What is typed takes its place, and is edited from there.
+        let mut typing = prompt();
+        for character in ["f", "i", "x", "x"] {
+            assert_eq!(typing.key(&typed(character)), Named::Open);
+        }
+        typing.key(&key("backspace"));
+        assert_eq!(typing.text(), "fix");
+        assert_eq!(typing.key(&key("enter")), asked("fix"));
+        // So does what is pasted.
+        let mut pasting = prompt();
+        pasting.insert("fix the scroll");
+        assert_eq!(pasting.text(), "fix-the-scroll");
+
+        // Moving in it keeps it, to change a part of it.
+        let mut moving = prompt();
+        moving.key(&key("home"));
+        assert!(!moving.is_untouched());
+        moving.key(&typed("a"));
+        assert_eq!(moving.around_cursor(), ("a", "marmot"));
+
+        // Erased, there is no name: the daemon gives one.
+        let mut erased = prompt();
+        erased.key(&key("backspace"));
+        assert_eq!(erased.key(&key("enter")), asked(""));
+        assert!(!WorktreePrompt::new("app".to_owned(), Runs::Terminal, "").is_untouched());
     }
 
     #[test]

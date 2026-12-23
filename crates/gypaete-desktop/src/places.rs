@@ -9,6 +9,8 @@
 //! the place of what is in no repository is always there: it is where a
 //! terminal is started.
 
+use std::path::Path;
+
 use gypaete_client::{SessionInfo, WorktreeInfo};
 
 /// Where sessions are: one working tree of a repository, or outside of
@@ -116,6 +118,20 @@ pub(crate) fn tabs<'a>(
     place: &'a Place,
 ) -> impl Iterator<Item = &'a SessionInfo> {
     sessions.iter().filter(move |session| place.holds(session))
+}
+
+/// The sessions that go with a worktree when it is removed: its tabs, and
+/// what was started inside its directory from elsewhere, as before the
+/// repository was known.
+pub(crate) fn inside<'a>(
+    sessions: &'a [SessionInfo],
+    place: &'a Place,
+    directory: Option<&'a str>,
+) -> impl Iterator<Item = &'a SessionInfo> {
+    sessions.iter().filter(move |session| {
+        place.holds(session)
+            || directory.is_some_and(|directory| Path::new(&session.cwd).starts_with(directory))
+    })
 }
 
 /// The session to show when none was asked for: the one that was started
@@ -239,10 +255,22 @@ pub(crate) fn is_listed(session: &SessionInfo, worktrees: &[WorktreeInfo]) -> bo
 pub(crate) fn name(place: &Place, worktree: Option<&WorktreeInfo>) -> String {
     match worktree {
         Some(worktree) if !worktree.branch.is_empty() => worktree.branch.clone(),
+        // What it has checked out is not known.
+        Some(worktree) if worktree.missing && !place.is_attached() => {
+            "main working tree".to_owned()
+        }
         Some(_) if !place.is_attached() => "(no branch)".to_owned(),
         None if !place.is_attached() => "main working tree".to_owned(),
         _ => place.worktree.clone(),
     }
+}
+
+/// The start of a name, for where there is no room for the rest.
+pub(crate) fn initials(name: &str) -> String {
+    name.chars()
+        .filter(|character| character.is_alphanumeric())
+        .take(2)
+        .collect()
 }
 
 /// A place in a few words, for what is said or asked about it: its
@@ -313,6 +341,31 @@ mod tests {
             listed,
             last,
         })
+    }
+
+    #[test]
+    fn what_is_inside_a_worktree_goes_with_it() {
+        let elsewhere = SessionInfo {
+            cwd: "/trees/fixes".to_owned(),
+            ..session("3", 30, "", "")
+        };
+        let unaware = SessionInfo {
+            cwd: "/trees/fix/src".to_owned(),
+            ..session("2", 20, "", "")
+        };
+        let sessions = [session("1", 10, "app", "fix"), unaware, elsewhere];
+        let place = Place::new("app", "fix");
+        let inside = |directory| ids(inside(&sessions, &place, directory));
+        assert_eq!(inside(Some("/trees/fix")), ["1", "2"]);
+        assert_eq!(inside(None), ["1"]);
+    }
+
+    #[test]
+    fn a_name_is_cut_to_its_start() {
+        assert_eq!(initials("gypaete"), "gy");
+        assert_eq!(initials(".nixos-config"), "ni");
+        assert_eq!(initials("é"), "é");
+        assert_eq!(initials("(no branch)"), "no");
     }
 
     #[test]

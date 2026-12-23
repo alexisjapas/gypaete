@@ -12,6 +12,7 @@ mod marks;
 mod menu;
 mod metrics;
 mod places;
+mod split;
 mod status;
 mod task_prompt;
 mod terminal_element;

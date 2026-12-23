@@ -104,10 +104,11 @@ message Session {
   // Window title set by the program; empty when it set none.
   string title = 8;
   // The program has exited. The session stays, with its last screen, until
-  // it is closed.
+  // it is closed. The daemon closes it itself when the program was the
+  // shell of the user, who left it.
   bool exited = 9;
-  // Exit code of the program; absent while it runs and when the code could
-  // not be read.
+  // Exit code of the program; absent while it runs, when a signal ended it
+  // and when the code could not be read.
   optional uint32 exit_code = 10;
   // Process identifier of the program on the daemon's machine; 0 if unknown.
   uint32 pid = 11;
@@ -434,6 +435,11 @@ message ClientMessage {
     // not. Programs that ask the terminal for its colors are told the last
     // ones it was given.
     Palette set_palette = 32;
+    // Reply: `Repository`.
+    RelocateRepository relocate_repository = 33;
+    ProposeWorktree propose_worktree = 34;
+    // Reply: `Comparison`.
+    CompareWorktree compare_worktree = 35;
   }
 }
 
@@ -518,6 +524,16 @@ message RemoveRepository {
   string name = 1;
 }
 
+// Tells where a repository is now that its directory was moved. It keeps
+// its name; git is made to find its worktrees again, and the sessions that
+// are stopped in the directory that was moved are started in the new one.
+message RelocateRepository {
+  // The name of the repository.
+  string name = 1;
+  // An absolute path anywhere inside it, where it is now.
+  string path = 2;
+}
+
 message ListRepositories {}
 
 message ListWorktrees {
@@ -526,9 +542,9 @@ message ListWorktrees {
   string repository = 1;
 }
 
-// Deletes a worktree and makes git forget it. Its branch stays. Refused
-// while a program still runs in a session started there, and for the main
-// working tree.
+// Deletes a worktree and makes git forget it. Its branch stays. Refused for
+// the main working tree, and while there is a session in the worktree,
+// running or stopped, that is not one of those to `close`.
 message RemoveWorktree {
   // The repository: its name, or an absolute path anywhere inside it.
   string repository = 1;
@@ -537,6 +553,27 @@ message RemoveWorktree {
   // Also when it holds changes that are not committed, or files git does
   // not track: they are lost.
   bool force = 3;
+  // The sessions that are closed for it, by their identifiers: those the
+  // user was told of. One that is not in the worktree is left alone. None
+  // is closed when the worktree is found not to be removable.
+  repeated string close = 4;
+}
+
+// Asks for a name a new worktree of a repository could have, with its
+// branch: one that nothing has at this moment. Nothing is made, and the name
+// is not kept for whoever asked.
+message ProposeWorktree {
+  // The repository: its name, or an absolute path anywhere inside it.
+  string repository = 1;
+}
+
+// Asks what was committed in a worktree that the main working tree of its
+// repository does not have: what is not merged yet.
+message CompareWorktree {
+  // The repository: its name, or an absolute path anywhere inside it.
+  string repository = 1;
+  // The name of the worktree.
+  string name = 2;
 }
 
 // Gives the branch a worktree has checked out another name. The worktree
@@ -597,6 +634,9 @@ message ServerMessage {
     RepositoryList repositories = 16;
     WorktreeList worktrees = 17;
     AgentList agents = 18;
+    ProposedName proposed_name = 19;
+    // 20 to 24 are events.
+    Comparison comparison = 25;
 
     SessionEvent session_event = 20;
     TerminalEvent terminal_event = 21;
@@ -610,6 +650,21 @@ message AgentList {
   // Every agent the daemon knows of, installed or not, always in the same
   // order.
   repeated Agent agents = 1;
+}
+
+message ProposedName {
+  string name = 1;
+}
+
+// A worktree next to the main working tree of its repository.
+message Comparison {
+  // The branch the worktree has checked out; empty when it is on none.
+  string branch = 1;
+  // The branch the main working tree has checked out; empty when it is on
+  // none.
+  string base = 2;
+  // How many commits the worktree has that the main working tree does not.
+  uint64 ahead = 3;
 }
 
 message SessionList {

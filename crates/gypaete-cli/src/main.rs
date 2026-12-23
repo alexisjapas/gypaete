@@ -197,7 +197,7 @@ fn run(command: Command) -> Result<ExitCode, String> {
             };
             let client = connect()?;
             return Ok(each(worktrees, |worktree| {
-                client.remove_worktree(&repository, &worktree, force)
+                client.remove_worktree(&repository, &worktree, force, &[])
             }));
         }
     }
@@ -745,6 +745,7 @@ fn after_setup(args: Vec<OsString>) -> ExitCode {
                 "[gypaete: the setup script failed ({status}): nothing else was started. The \
                  worktree is there, as the script left it.]"
             ));
+            note_failed_setup();
             return ExitCode::from(u8::try_from(code).unwrap_or(1));
         }
         Err(error) => {
@@ -756,6 +757,7 @@ fn after_setup(args: Vec<OsString>) -> ExitCode {
                 "[gypaete: the setup script could not be run: {error}{hint}. Nothing else was \
                  started.]"
             ));
+            note_failed_setup();
             return ExitCode::from(126);
         }
     }
@@ -783,6 +785,7 @@ fn after_setup(args: Vec<OsString>) -> ExitCode {
             (shell, error)
         }
     };
+    note_failed_setup();
     say(&format!(
         "gypaete: cannot start {}: {error}",
         name.display()
@@ -791,6 +794,34 @@ fn after_setup(args: Vec<OsString>) -> ExitCode {
         io::ErrorKind::NotFound => 127,
         _ => 126,
     })
+}
+
+/// Has the daemon know that what ended is not the program of the session,
+/// which never ran: the session of a shell goes away with its shell, and
+/// this one is to stay, for what was just said to be read.
+fn note_failed_setup() {
+    use std::os::unix::fs::DirBuilderExt as _;
+
+    // Outside of a session, nobody is to know.
+    let Some(session) = std::env::var_os(SESSION_VARIABLE).and_then(|id| id.into_string().ok())
+    else {
+        return;
+    };
+    let Some(file) = RuntimeDir::from_env().setup_failed(&SessionId::new(session)) else {
+        return;
+    };
+    let noted = file.parent().map_or(Ok(()), |directory| {
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(directory)
+    });
+    if let Err(error) = noted.and_then(|()| std::fs::write(&file, "")) {
+        say(&format!(
+            "gypaete: cannot write {}: {error}",
+            file.display()
+        ));
+    }
 }
 
 /// Asks, in the terminal of a session that was stopped and is started
