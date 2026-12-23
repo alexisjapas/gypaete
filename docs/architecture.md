@@ -541,11 +541,13 @@ knows, with or without a session, under `repository / worktree`, and the
 sessions of each under it. From that list:
 
 - **A task is started.** Ctrl+Shift+N asks for a branch and a command, for
-  one of the repositories the daemon knows. The line is edited where its
-  cursor is, and the clipboard is pasted into it with Ctrl+V. The command
-  is split into words as a shell would for the simple cases: quotes keep
-  an argument with blanks together, which is how an agent is told what to
-  do.
+  one of the repositories the daemon knows. A branch that has a worktree
+  is joined, and the branch of the main working tree is one: `main claude`
+  starts Claude Code there, as an agent, without a new worktree. The line
+  is edited where its cursor is, and the clipboard is pasted into it with
+  Ctrl+V. The command is split into words as a shell would for the simple
+  cases: quotes keep an argument with blanks together, which is how an
+  agent is told what to do.
 - **A repository is added**, with the folder dialog of the desktop: any
   folder inside the repository will do.
 - **A terminal is opened in a worktree** with the `+` of its line: a task
@@ -756,9 +758,10 @@ What the status of agents leaves out so far:
   started as an agent has hooks.
 - A session shows *waiting* from a request for a permission until the tool
   that needed it has finished, not until the permission is given.
-- From its window, the desktop application only starts an agent as a task
-  in a worktree. Outside a worktree, it has to be given the agent on its
-  command line; `gypaete new` can do both.
+- From its window, the desktop application only starts an agent as a task,
+  by the branch of a worktree or of the main working tree. Outside a
+  repository, it has to be given the agent on its command line; `gypaete
+  new` can do both.
 - A notification that was answered or is out of date is not withdrawn.
 - Only Claude Code is known.
 

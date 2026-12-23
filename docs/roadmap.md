@@ -165,6 +165,15 @@ What came out of it so far:
   build it is and is replaced on request, without ending a session:
   [ADR-0019](adr/0019-the-daemon-is-replaced-on-request.md), which is
   proposed and not accepted yet.
+- The same day also closed gaps that using it meets first. Text is selected
+  with the mouse in the terminal and copied
+  ([ADR-0020](adr/0020-text-is-selected-by-each-client.md), which is
+  proposed and not accepted yet). A program is told when its terminal gains
+  and loses the focus. The prompt for a task is edited where its cursor is,
+  pasted into, and takes an argument in quotes. A repository whose directory
+  has a name no repository can have, such as `.nixos-config`, could not be
+  added from the window: it now gets a name made from that of its
+  directory.
 - What these leave out is listed in
   [architecture.md](architecture.md#known-gaps).
 

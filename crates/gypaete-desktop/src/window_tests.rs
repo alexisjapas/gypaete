@@ -1502,6 +1502,7 @@ fn a_task_is_asked_for_in_the_window_and_listed_under_its_worktree() {
             .and_then(|prompt| prompt.repository())
             .is_some_and(|repository| repository.name == "app")
     });
+    harness.render("task_empty");
     harness.press("f i x z backspace space p w d");
     harness.wait_for_window("what was typed is in the prompt", |window| {
         window

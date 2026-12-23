@@ -1257,6 +1257,12 @@ impl Render for Workspace {
                             .child(SharedString::from(after))
                     };
                     let keys = match prompt.unfinished() {
+                        // Before anything is typed, what a branch stands
+                        // for: it is how an agent is started in a worktree
+                        // that exists, the main one included.
+                        None if prompt.text().is_empty() => {
+                            "A branch that has a worktree is joined. Esc cancels"
+                        }
                         None => "Enter starts it, Esc cancels",
                         Some(Unfinished::Quote) => "A quote is not closed. Esc cancels",
                         Some(Unfinished::Backslash) => "Nothing follows the backslash. Esc cancels",
