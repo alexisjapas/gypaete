@@ -6,58 +6,39 @@
 //! opening it again finds them as they are. If the daemon itself goes away,
 //! the window connects to the next one, which has found the same sessions.
 
+mod look;
+
 use std::collections::HashMap;
+use std::hash::{BuildHasher as _, RandomState};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, FocusHandle, Focusable, Hsla, KeyDownEvent,
-    MouseButton, MouseDownEvent, PathPromptOptions, Pixels, Point, SharedString, Subscription,
-    SystemNotification, Task, Window, anchored, deferred, div, prelude::*, px,
+    App, Context, Entity, FocusHandle, Focusable, KeyDownEvent, PathPromptOptions, Pixels, Point,
+    SharedString, Subscription, SystemNotification, Task, Window, prelude::*,
 };
 use gypaete_client::{
     AgentInfo, Client, ClientError, ClientEvent, CreateSession, InWorktree, RuntimeDir, SessionId,
     SessionInfo, WorktreeInfo, replace_daemon,
 };
-use gypaete_term::Palette;
 
 use crate::cli::Options;
-use crate::drawn::{Drawn, Named as _};
-use crate::menu::{self, Action, Runs};
-use crate::places::{self, Line, Place, Row};
-use crate::status::{self, Notice, Tone};
-use crate::task_prompt::{
-    self, Outcome, RenamePrompt, Renamed, Task as AskedTask, TaskPrompt, Unfinished,
-};
-use crate::terminal_element::to_hsla;
-use crate::terminal_view::{Open, PADDING, SharedMetrics, TerminalView, ViewEvent, pick_font};
+use crate::drawn::Drawn;
+use crate::marble::Surface;
+use crate::marks::Eyes;
+use crate::menu::{Action, Runs};
+use crate::places::{self, Place};
+use crate::status::{self, Notice};
+use crate::task_prompt::{Outcome, RenamePrompt, Renamed, Task as AskedTask, TaskPrompt};
+use crate::terminal_view::{Open, SharedMetrics, TerminalView, ViewEvent, pick_font};
+use crate::theme;
 use crate::{Failure, describe};
 
 pub(crate) const WINDOW_TITLE: &str = "Gypaete";
 
 /// How this program names itself to a daemon.
 const SOFTWARE: &str = concat!("gypaete-desktop ", env!("CARGO_PKG_VERSION"));
-
-/// Wide enough for what an agent waits for to be read without opening its
-/// session.
-const SIDEBAR_WIDTH: Pixels = px(260.);
-const TEXT_SIZE: Pixels = px(13.);
-/// What a session says of itself, under its name.
-const BADGE_TEXT_SIZE: Pixels = px(11.);
-const MARKER_SIZE: Pixels = px(8.);
-/// How many characters of what is typed for a task fit in the list.
-const PROMPT_CHARACTERS: usize = 28;
-/// How high the line of the tabs is, above the terminal.
-const TABS_HEIGHT: Pixels = px(30.);
-/// The widest a tab gets: the title a program sets can be long.
-const TAB_WIDTH: Pixels = px(180.);
-/// How wide what ties a worktree to the main working tree of its
-/// repository is, in the list.
-const BRANCHING_WIDTH: Pixels = px(12.);
-/// How far down the line of a worktree that tie reaches it: the middle of
-/// its name.
-const BRANCHING_HEIGHT: Pixels = px(14.);
 
 /// How to reach the daemon.
 #[derive(Clone, Debug)]
@@ -131,7 +112,8 @@ pub(crate) enum DaemonBuild {
     Successor,
 }
 
-/// What the window says or asks where its buttons are, until the next key.
+/// What the window says or asks, over everything else, until it is answered:
+/// with a key, or with a click.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Said {
     /// Something that could not be done, and why. Any key closes it.
@@ -299,7 +281,15 @@ pub(crate) struct Workspace {
     selection: Selection,
     /// Has the focus when no terminal is shown.
     focus_handle: FocusHandle,
+    /// The font of terminals, for what is typed for one.
     font_family: SharedString,
+    /// Which stones this window is made of: no two windows have the same.
+    stone: u32,
+    /// The marble behind the list, and that of a page that shows no
+    /// terminal.
+    list_surface: Entity<Surface>,
+    page_surface: Entity<Surface>,
+    eyes: Eyes,
     metrics: SharedMetrics,
     print_metrics: bool,
     /// `--bench-typing`: the window closes when the typing is done.
@@ -329,6 +319,13 @@ impl Workspace {
             this.report_metrics();
             async {}
         });
+        let surface = |cx: &mut Context<Self>| {
+            let surface = cx.new(|_| Surface::default());
+            // Its marble comes in after it was asked for.
+            cx.observe(&surface, |_, _, cx| cx.notify()).detach();
+            surface
+        };
+        let (list_surface, page_surface) = (surface(cx), surface(cx));
         let mut workspace = Self {
             connector,
             client: None,
@@ -358,6 +355,10 @@ impl Workspace {
             selection: Selection::Nothing,
             focus_handle: cx.focus_handle(),
             font_family: pick_font(cx).family,
+            stone: RandomState::new().hash_one(WINDOW_TITLE) as u32,
+            list_surface,
+            page_surface,
+            eyes: Eyes::new(),
             metrics,
             print_metrics: options.metrics,
             bench: options.bench_typing.is_some(),
@@ -515,6 +516,13 @@ impl Workspace {
         self.client.is_some()
     }
 
+    /// Whether the marble of what is shown is drawn.
+    #[cfg(test)]
+    pub(crate) fn has_its_marble(&self, cx: &App) -> bool {
+        self.list_surface.read(cx).is_complete()
+            && (self.shown_view().is_some() || self.page_surface.read(cx).is_complete())
+    }
+
     /// Whether a connection to the daemon is being made again.
     #[cfg(test)]
     pub(crate) fn is_reconnecting(&self) -> bool {
@@ -538,6 +546,9 @@ impl Workspace {
         self.daemon = daemon;
         places::arrange(&mut self.sessions, &self.worktrees);
         self.disconnected = None;
+        // Before any terminal is asked for: the first screen of each has the
+        // colors of the window.
+        client.set_palette(theme::current(cx).palette());
 
         // Sessions that ended while we were away are gone; the others are
         // followed through the new connection.
@@ -773,6 +784,16 @@ impl Workspace {
             self.select(session, window, cx);
             window.activate_window();
         }
+    }
+
+    /// Goes to the other theme, for the window and for the terminals it
+    /// shows.
+    pub(crate) fn switch_theme(&mut self, cx: &mut Context<Self>) {
+        let theme = theme::switch(cx);
+        if let Some(client) = &self.client {
+            client.set_palette(theme.palette());
+        }
+        cx.refresh_windows();
     }
 
     // ------------------------------------------------------------ Sessions
@@ -1027,7 +1048,7 @@ impl Workspace {
         let view = cx.new(|cx| {
             TerminalView::new(
                 client,
-                Open::Create(create),
+                Open::Create(Box::new(create)),
                 bench_typing,
                 metrics,
                 window,
@@ -1092,8 +1113,8 @@ impl Workspace {
         .detach();
     }
 
-    /// Says or asks something where the buttons of the list are. The next
-    /// key answers it, and is for nothing else.
+    /// Says or asks something over the window. The next key answers it, and
+    /// is for nothing else.
     fn say(&mut self, said: Said, window: &mut Window, cx: &mut Context<Self>) {
         self.prompt = None;
         self.renaming = None;
@@ -1103,6 +1124,58 @@ impl Workspace {
         // terminal.
         window.focus(&self.focus_handle, cx);
         cx.notify();
+    }
+
+    /// Takes the answer to what the window said or asked: what was asked is
+    /// done if the user agreed, and nothing is otherwise.
+    pub(crate) fn answer(&mut self, agreed: bool, window: &mut Window, cx: &mut Context<Self>) {
+        match self.said.take() {
+            Some(Said::Removal {
+                repository,
+                worktree,
+            }) if agreed => self.remove_worktree(repository, worktree, window, cx),
+            Some(Said::Forgetting { repository }) if agreed => {
+                self.forget_repository(repository, window, cx);
+            }
+            Some(Said::Closing(session)) if agreed => self.close(&session, cx),
+            _ => {}
+        }
+        self.show_selection(window, cx);
+    }
+
+    /// Closes what the window asks, with nothing done.
+    fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.prompt = None;
+        self.renaming = None;
+        self.answer(false, window, cx);
+    }
+
+    /// Starts the task that is typed in the prompt, if it is one yet.
+    fn submit_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(task) = self.prompt.as_ref().and_then(TaskPrompt::task) {
+            self.prompt = None;
+            self.start_task(task, window, cx);
+        }
+    }
+
+    /// Does what a key, or the button that stands for it, did to the prompt
+    /// for a name.
+    fn renamed(&mut self, renamed: Renamed, window: &mut Window, cx: &mut Context<Self>) {
+        let asked = match renamed {
+            Renamed::Open => return,
+            Renamed::Cancelled => None,
+            Renamed::Asked(branch) => Some(branch),
+        };
+        if let (Some(prompt), Some(branch)) = (self.renaming.take(), asked) {
+            self.rename_branch(&prompt, branch, window, cx);
+        }
+        self.show_selection(window, cx);
+    }
+
+    /// Closes the choice of agents: what it took the place of is shown.
+    fn stop_choosing_agents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.choosing_agents = false;
+        self.show_selection(window, cx);
     }
 
     /// Opens a menu where a line of the list, or a tab, was clicked.
@@ -1796,21 +1869,10 @@ impl Workspace {
         }
         // What the window said or asked is answered by the next key: Enter
         // for what was asked to be done, any key for the rest to go away.
-        if let Some(said) = self.said.take() {
+        if self.said.is_some() {
             let held = event.keystroke.modifiers;
             let agreed = event.keystroke.key == "enter" && !held.modified();
-            match said {
-                Said::Removal {
-                    repository,
-                    worktree,
-                } if agreed => self.remove_worktree(repository, worktree, window, cx),
-                Said::Forgetting { repository } if agreed => {
-                    self.forget_repository(repository, window, cx);
-                }
-                Said::Closing(session) if agreed => self.close(&session, cx),
-                _ => {}
-            }
-            self.show_selection(window, cx);
+            self.answer(agreed, window, cx);
             cx.stop_propagation();
             return;
         }
@@ -1825,19 +1887,8 @@ impl Workspace {
                 cx.notify();
                 return;
             }
-            match prompt.key(&event.keystroke) {
-                Renamed::Open => {}
-                Renamed::Cancelled => {
-                    self.renaming = None;
-                    self.show_selection(window, cx);
-                }
-                Renamed::Asked(branch) => {
-                    if let Some(asked) = self.renaming.take() {
-                        self.rename_branch(&asked, branch, window, cx);
-                    }
-                    self.show_selection(window, cx);
-                }
-            }
+            let renamed = prompt.key(&event.keystroke);
+            self.renamed(renamed, window, cx);
             cx.stop_propagation();
             cx.notify();
             return;
@@ -1874,8 +1925,7 @@ impl Workspace {
         // The agents are shown in the place of the terminal: Escape puts
         // it back, and no other key is for it meanwhile.
         if self.choosing_agents && event.keystroke.key == "escape" && !held.modified() {
-            self.choosing_agents = false;
-            self.show_selection(window, cx);
+            self.stop_choosing_agents(window, cx);
             cx.stop_propagation();
             return;
         }
@@ -1943,1059 +1993,5 @@ pub(crate) fn session_to_create(program: &[String]) -> CreateSession {
 impl Focusable for Workspace {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
-    }
-}
-
-/// What marks, among several tabs that are side by side, the one that has
-/// the keys: a line along the top of its tab and of its terminal. Laid
-/// over what it is the child of, which has to be `relative`.
-fn focus_mark(color: Hsla) -> impl IntoElement {
-    div()
-        .absolute()
-        .top_0()
-        .left_0()
-        .right_0()
-        .h(px(2.))
-        .bg(color)
-}
-
-/// What is shown in the place of a terminal in a place that has no tab.
-pub(crate) const NO_TAB: &str = "No tab here. Ctrl+Shift+T opens a terminal.";
-
-/// The colours of the window, made from those of the terminal.
-#[derive(Clone, Copy)]
-struct Colors {
-    background: Hsla,
-    panel: Hsla,
-    hovered: Hsla,
-    chosen: Hsla,
-    border: Hsla,
-    dim: Hsla,
-    text: Hsla,
-    /// What tells a worktree from the main working tree of its repository.
-    worktree: Hsla,
-    busy: Hsla,
-    attention: Hsla,
-    finished: Hsla,
-}
-
-impl Colors {
-    fn new() -> Self {
-        let palette = Palette::default();
-        let (background, foreground) = (palette.background, palette.foreground);
-        Self {
-            background: to_hsla(background),
-            panel: to_hsla(background.mix(foreground, 0.05)),
-            hovered: to_hsla(background.mix(foreground, 0.10)),
-            chosen: to_hsla(background.mix(foreground, 0.17)),
-            border: to_hsla(background.mix(foreground, 0.14)),
-            dim: to_hsla(foreground.mix(background, 0.45)),
-            text: to_hsla(foreground),
-            worktree: to_hsla(palette.ansi[5]),
-            busy: to_hsla(palette.ansi[4]),
-            attention: to_hsla(palette.ansi[3]),
-            finished: to_hsla(palette.ansi[2]),
-        }
-    }
-
-    /// The colour of the mark of a state: one that can be told at a
-    /// glance, and none for what asks nothing.
-    fn mark(&self, tone: Tone) -> Option<Hsla> {
-        match tone {
-            Tone::Quiet => None,
-            Tone::Busy => Some(self.busy),
-            Tone::Attention => Some(self.attention),
-            Tone::Finished => Some(self.finished),
-        }
-    }
-
-    /// The mark of a state, of the same size whether it has a colour or
-    /// not: what is beside it does not move.
-    fn marker(&self, tone: Option<Tone>) -> gpui::Div {
-        let marker = div().flex_shrink_0().size(MARKER_SIZE).rounded_full();
-        match tone.and_then(|tone| self.mark(tone)) {
-            Some(mark) => marker.bg(mark),
-            None => marker,
-        }
-    }
-}
-
-impl Workspace {
-    /// The list: the place of what is in no repository, then every
-    /// repository with its working trees under its name.
-    fn render_list(&self, colors: &Colors, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let Colors {
-            border, dim, text, ..
-        } = *colors;
-        let mut list = div()
-            .id("places")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .flex()
-            .flex_col();
-        let rows = places::rows(&self.sessions, &self.worktrees);
-        for (index, row) in rows.into_iter().enumerate() {
-            match row {
-                // What is in no repository: a place like the others,
-                // which is always there.
-                Row::Terminals => {
-                    let line = Line {
-                        place: Place::default(),
-                        listed: None,
-                        last: true,
-                    };
-                    list = list.child(self.render_place(index, &line, colors, cx));
-                }
-                Row::Separator => {
-                    list = list.child(
-                        div()
-                            .flex_shrink_0()
-                            .mx_2()
-                            .mt_2()
-                            .mb_1()
-                            .border_t_1()
-                            .border_color(border),
-                    );
-                }
-                // The name of a repository, above its working trees. A
-                // worktree is made from here: what ends something is only
-                // in the menu of a right click, where a stray click does
-                // not reach it.
-                Row::Repository { name, listed } => {
-                    let mut line = div()
-                        .named(&self.drawn, || format!("repository:{name}"))
-                        // The list scrolls when it is too long: its lines
-                        // are not squeezed.
-                        .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .px_2()
-                        .pt_2()
-                        .text_size(BADGE_TEXT_SIZE)
-                        .text_color(dim)
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .child(SharedString::from(name.clone())),
-                        );
-                    if listed {
-                        let actions = menu::of_repository(&name, &self.agents);
-                        let new = menu::new_worktree(&name, &self.agents);
-                        line = line
-                            .on_mouse_down(
-                                MouseButton::Right,
-                                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                                    this.open_menu(event.position, actions.clone(), window, cx);
-                                }),
-                            )
-                            .child(
-                                div()
-                                    .id(("new-worktree", index))
-                                    .named(&self.drawn, || format!("new-worktree:{name}"))
-                                    .flex_shrink_0()
-                                    .px_1()
-                                    .text_size(TEXT_SIZE)
-                                    .cursor_pointer()
-                                    .hover(move |style| style.text_color(text))
-                                    .on_click(cx.listener(
-                                        move |this, _: &ClickEvent, window, cx| {
-                                            this.choose(new.clone(), window, cx);
-                                        },
-                                    ))
-                                    .child("+"),
-                            );
-                    }
-                    list = list.child(line);
-                }
-                Row::Worktree(line) => {
-                    list = list.child(self.render_place(index, &line, colors, cx));
-                }
-            }
-        }
-        list
-    }
-
-    /// The line of a place: what ties a worktree to the main working tree
-    /// of its repository, its name, what its tabs say together, and how
-    /// many they are when there are several.
-    fn render_place(
-        &self,
-        index: usize,
-        line: &Line,
-        colors: &Colors,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let Colors {
-            hovered,
-            chosen,
-            dim,
-            text,
-            worktree: branching,
-            ..
-        } = *colors;
-        let place = &line.place;
-        let worktree = line.listed.and_then(|listed| self.worktrees.get(listed));
-        let mut name = if place.is_loose() {
-            "Terminals".to_owned()
-        } else {
-            places::name(place, worktree)
-        };
-        if worktree.is_some_and(|worktree| worktree.missing) {
-            name.push_str(" (missing)");
-        }
-        let tabs: Vec<&SessionInfo> = places::tabs(&self.sessions, place).collect();
-        let badge = status::of_place(tabs.iter().copied());
-        let tone = badge.as_ref().map(|badge| badge.tone);
-
-        let mut words = div()
-            .flex_1()
-            .min_w_0()
-            .py_1()
-            .flex()
-            .flex_col()
-            .child(div().truncate().child(SharedString::from(name)));
-        if let Some(badge) = badge {
-            words = words.child(
-                div()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .line_clamp(2)
-                    .text_size(BADGE_TEXT_SIZE)
-                    .text_color(dim)
-                    .child(SharedString::from(badge.text)),
-            );
-        }
-
-        let actions = match worktree {
-            Some(worktree) => menu::of_worktree(worktree, &self.agents),
-            None => menu::to_start(place, &self.agents),
-        };
-        let to_show = place.clone();
-        let mut row = div()
-            .id(("place", index))
-            .named(&self.drawn, || {
-                format!("place:{}/{}", place.repository, place.worktree)
-            })
-            .flex_shrink_0()
-            .flex()
-            .gap_2()
-            .px_2()
-            .cursor_pointer()
-            .hover(move |style| style.bg(hovered))
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                this.select_place(to_show.clone(), window, cx);
-            }))
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                    this.open_menu(event.position, actions.clone(), window, cx);
-                }),
-            );
-        // What ties a worktree to the main working tree above it, as
-        // `tree` draws it: a line that comes down to the middle of its
-        // name, and goes on to the next one if there is one.
-        // In the colour of a worktree, which what is above its tabs has
-        // too: the eye ties the two.
-        if place.is_attached() {
-            let mut below = div().flex_1();
-            if !line.last {
-                below = below.border_l_1().border_color(branching);
-            }
-            row = row.child(
-                div()
-                    .flex_shrink_0()
-                    .ml(px(3.))
-                    .w(BRANCHING_WIDTH)
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .h(BRANCHING_HEIGHT)
-                            .border_l_1()
-                            .border_b_1()
-                            .border_color(branching),
-                    )
-                    .child(below),
-            );
-        }
-        row = row.child(words);
-        if tabs.len() > 1 {
-            row = row.child(
-                div()
-                    .flex_shrink_0()
-                    .self_center()
-                    .text_size(BADGE_TEXT_SIZE)
-                    .text_color(dim)
-                    .child(SharedString::from(tabs.len().to_string())),
-            );
-        }
-        row = row.child(colors.marker(tone).self_center());
-        // A terminal outside of the repositories is opened from its line.
-        if place.is_loose() {
-            row = row.child(
-                div()
-                    .id("new-terminal")
-                    .named(&self.drawn, || "new-terminal".to_owned())
-                    .flex_shrink_0()
-                    .self_center()
-                    .px_1()
-                    .text_color(dim)
-                    .hover(move |style| style.text_color(text))
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        // The line under the button is not what was
-                        // clicked.
-                        cx.stop_propagation();
-                        this.open_tab(&Place::default(), &Runs::Terminal, window, cx);
-                    }))
-                    .child("+"),
-            );
-        }
-        if self.place == *place {
-            row = row.bg(chosen);
-        }
-        // Nothing runs there: it stands back from where something does.
-        if !tabs.iter().any(|tab| !tab.stopped) {
-            row = row.text_color(dim);
-        }
-        row
-    }
-
-    /// The line above the terminal: where the tabs are, the tabs of that
-    /// place, and what opens another.
-    fn render_tabs(&self, colors: &Colors, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let Colors {
-            background,
-            panel,
-            hovered,
-            border,
-            dim,
-            text,
-            ..
-        } = *colors;
-        let making = match &self.selection {
-            Selection::Starting(_, making) => making.as_deref(),
-            _ => None,
-        };
-        let place = &self.place;
-        // A worktree is told from the main working tree of its repository
-        // by more than its name: nothing done there touches the main one.
-        let (label, attached) = match making {
-            Some(repository) => (format!("{repository} › new worktree"), true),
-            None if place.is_loose() => ("Terminals".to_owned(), false),
-            None => (self.place_label(place), place.is_attached()),
-        };
-        let mut heading = div()
-            .flex_shrink_0()
-            .max_w(px(320.))
-            .flex()
-            .items_center()
-            .gap_2()
-            .px_2()
-            .child(div().truncate().child(SharedString::from(label)));
-        if attached {
-            heading = heading.text_color(colors.worktree).child(
-                div()
-                    .flex_shrink_0()
-                    .px_1()
-                    .border_1()
-                    .border_color(colors.worktree)
-                    .text_size(BADGE_TEXT_SIZE)
-                    .child("worktree"),
-            );
-        }
-        let mut bar = div()
-            .id("tabs")
-            .flex_shrink_0()
-            .h(TABS_HEIGHT)
-            .flex()
-            .bg(panel)
-            .border_b_1()
-            .border_color(if attached { colors.worktree } else { border })
-            .child(heading);
-
-        let selected = self.selected();
-        // A worktree that is being made has no tab but the one that
-        // starts.
-        let tabs: Vec<&SessionInfo> = match making {
-            Some(_) => Vec::new(),
-            None => self.tabs().collect(),
-        };
-        let panes = self.panes();
-        for (index, tab) in tabs.iter().enumerate() {
-            let tone = status::badge(tab).map(|badge| badge.tone);
-            let to_open = tab.id.clone();
-            let is_selected = selected == Some(&tab.id);
-            let on_screen = is_selected || panes.iter().any(|pane| pane.id == tab.id);
-            let actions = menu::of_tab(&tab.id, on_screen, !panes.is_empty());
-            let mut item = div()
-                .id(("tab", index))
-                .named(&self.drawn, || format!("tab:{}", tab.id))
-                .relative()
-                .min_w_0()
-                .max_w(TAB_WIDTH)
-                .flex()
-                .items_center()
-                .gap_2()
-                .px_3()
-                .border_l_1()
-                .border_color(border)
-                .cursor_pointer()
-                .hover(move |style| style.bg(hovered))
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    this.open_session(to_open.clone(), window, cx);
-                }))
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                        this.open_menu(event.position, actions.clone(), window, cx);
-                    }),
-                )
-                .child(colors.marker(tone))
-                .child(
-                    div()
-                        .truncate()
-                        .child(SharedString::from(status::label(tab).to_owned())),
-                );
-            // A tab that is shown is of a piece with its terminal.
-            if on_screen {
-                item = item.bg(background);
-            }
-            // Among several, the one that has the keys is marked, as its
-            // terminal is.
-            if is_selected && !panes.is_empty() {
-                item = item.child(focus_mark(text));
-            }
-            // Nothing runs in it: it stands back from those that do.
-            if tab.stopped {
-                item = item.text_color(dim);
-            }
-            bar = bar.child(item);
-        }
-        if matches!(self.selection, Selection::Starting(..)) {
-            bar = bar.child(
-                div()
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .px_3()
-                    .border_l_1()
-                    .border_color(border)
-                    .bg(background)
-                    .text_color(dim)
-                    .child("starting…"),
-            );
-        }
-        // What opens a tab here: one thing to start needs no menu.
-        if making.is_none() && self.client.is_some() {
-            let actions = menu::to_start(place, &self.agents);
-            bar = bar.child(
-                div()
-                    .id("new-tab")
-                    .named(&self.drawn, || "new-tab".to_owned())
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .px_3()
-                    .border_l_1()
-                    .border_color(border)
-                    .text_color(dim)
-                    .cursor_pointer()
-                    .hover(move |style| style.text_color(text))
-                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                        match actions.as_slice() {
-                            [only] => this.choose(only.clone(), window, cx),
-                            several => {
-                                this.open_menu(event.position(), several.to_vec(), window, cx)
-                            }
-                        }
-                    }))
-                    .child("+"),
-            );
-        }
-        bar = bar.child(div().flex_1());
-        // What was changed in the host since the session was started is
-        // not in it: said of the tab that is shown.
-        if selected
-            .and_then(|selected| self.session(selected))
-            .is_some_and(status::has_another_host)
-        {
-            bar = bar.child(
-                div()
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .px_2()
-                    .text_size(BADGE_TEXT_SIZE)
-                    .text_color(dim)
-                    .child(status::ANOTHER_HOST),
-            );
-        }
-        // Several tabs can be looked at together: all of them at once from
-        // here, and one more or one alone from the menu of a tab.
-        if tabs.len() > 1 {
-            bar = bar.child(
-                div()
-                    .id("side-by-side")
-                    .named(&self.drawn, || "side-by-side".to_owned())
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .px_3()
-                    .text_size(BADGE_TEXT_SIZE)
-                    .text_color(dim)
-                    .cursor_pointer()
-                    .hover(move |style| style.text_color(text))
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.toggle_side_by_side(window, cx);
-                    }))
-                    .child(if panes.is_empty() {
-                        "Side by side"
-                    } else {
-                        "One at a time"
-                    }),
-            );
-        }
-        bar
-    }
-
-    /// The tabs that are side by side, each in a column of its own, when
-    /// several are: the one that has the keys is marked. While a tab is
-    /// being started, it is shown where the one it takes the place of was.
-    /// `None` when one tab is shown at a time.
-    fn render_panes(&self, colors: &Colors, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let Colors {
-            border, dim, text, ..
-        } = *colors;
-        let panes = self.panes();
-        let (starting, focused) = match &self.selection {
-            Selection::Session(session) => (None, Some(session)),
-            // In the place that is shown: where the tab that was looked at
-            // last is.
-            Selection::Starting(shown, None) => {
-                (Some(&shown.view), self.last_tabs.get(&self.place))
-            }
-            // A worktree that is being made is not this place.
-            Selection::Starting(_, Some(_)) => return None,
-            Selection::Nothing => (None, None),
-        };
-        let has_keys = |pane: &SessionInfo| focused == Some(&pane.id);
-        if panes.is_empty() || (starting.is_some() && !panes.iter().any(|pane| has_keys(pane))) {
-            return None;
-        }
-        let mut columns = div().size_full().flex();
-        for (index, pane) in panes.into_iter().enumerate() {
-            let has_keys = has_keys(pane);
-            let (to_select, to_start) = (pane.id.clone(), pane.id.clone());
-            let content: AnyElement = match (starting, self.views.get(&pane.id)) {
-                (Some(view), _) if has_keys => view.clone().into_any_element(),
-                (_, Some(shown)) => shown.view.clone().into_any_element(),
-                // In the place of its terminal, until it is started again:
-                // a click here does it.
-                (_, None) if pane.stopped => div()
-                    .id(("stopped-pane", index))
-                    .size_full()
-                    .p(PADDING)
-                    .text_color(dim)
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.open_session(to_start.clone(), window, cx);
-                    }))
-                    .child(if has_keys {
-                        status::WHEN_STOPPED
-                    } else {
-                        status::WHEN_STOPPED_BESIDE
-                    })
-                    .into_any_element(),
-                (_, None) => div().size_full().into_any_element(),
-            };
-            let mut column = div()
-                .id(("pane", index))
-                .named(&self.drawn, || format!("pane:{}", pane.id))
-                .relative()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                // A click in a column gives it the keys, before its
-                // terminal hears of the click.
-                .capture_any_mouse_down(cx.listener(move |this, _: &MouseDownEvent, window, cx| {
-                    if this.selected() != Some(&to_select) {
-                        this.select(to_select.clone(), window, cx);
-                    }
-                }))
-                .child(content);
-            if index > 0 {
-                column = column.border_l_1().border_color(border);
-            }
-            if has_keys {
-                column = column.child(focus_mark(text));
-            }
-            columns = columns.child(column);
-        }
-        Some(columns.into_any_element())
-    }
-
-    /// The agents, in the place of the terminal: which are installed,
-    /// which are offered where a tab is opened, and which one the `+` of a
-    /// repository starts.
-    fn render_agents(&self, colors: &Colors, cx: &mut Context<Self>) -> AnyElement {
-        let Colors {
-            hovered, dim, text, ..
-        } = *colors;
-        let small = |words: &'static str| {
-            div()
-                .text_size(BADGE_TEXT_SIZE)
-                .text_color(dim)
-                .child(words)
-        };
-        let mut panel = div()
-            .id("agents")
-            .size_full()
-            .p(PADDING)
-            .flex()
-            .flex_col()
-            .gap_1()
-            .overflow_y_scroll()
-            .child("Agents")
-            .child(small(
-                "Those that are ticked are offered where a tab is opened. The one that is \
-                 preferred is started by the + of a repository, in a new worktree.",
-            ))
-            .child(div().h_2());
-        for (index, agent) in self.agents.iter().enumerate() {
-            let (to_offer, to_prefer) = (agent.name.clone(), agent.name.clone());
-            let mut name = div()
-                .id(("offer-agent", index))
-                .named(&self.drawn, || format!("offer:{}", agent.name))
-                .w(px(190.))
-                .flex()
-                .gap_2()
-                .child(if agent.offered { "[x]" } else { "[ ]" })
-                .child(SharedString::from(agent.label.clone()));
-            // One that is no longer installed can still be taken away.
-            if agent.installed || agent.offered {
-                name = name
-                    .cursor_pointer()
-                    .hover(move |style| style.bg(hovered))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.offer_agent(&to_offer, window, cx);
-                    }));
-            } else {
-                name = name.text_color(dim);
-            }
-            let preference: AnyElement = if agent.installed {
-                div()
-                    .id(("prefer-agent", index))
-                    .named(&self.drawn, || format!("prefer:{}", agent.name))
-                    .w(px(110.))
-                    .text_color(if agent.preferred { text } else { dim })
-                    .cursor_pointer()
-                    .hover(move |style| style.text_color(text))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.prefer_agent(&to_prefer, window, cx);
-                    }))
-                    .child(if agent.preferred {
-                        "preferred"
-                    } else {
-                        "prefer"
-                    })
-                    .into_any_element()
-            } else {
-                div()
-                    .w(px(110.))
-                    .text_color(dim)
-                    .child("not installed")
-                    .into_any_element()
-            };
-            panel = panel.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(name)
-                    .child(preference)
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .w(px(130.))
-                            .text_size(BADGE_TEXT_SIZE)
-                            .text_color(dim)
-                            .child(if agent.reports_status {
-                                "reports its status"
-                            } else {
-                                "status not shown"
-                            }),
-                    )
-                    // Where its program was found, on one line: what does
-                    // not fit is cut.
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(BADGE_TEXT_SIZE)
-                            .text_color(dim)
-                            .child(SharedString::from(if agent.installed {
-                                agent.program.clone()
-                            } else {
-                                String::new()
-                            })),
-                    ),
-            );
-        }
-        if let Some(reason) = &self.agents_unknown {
-            panel = panel.child(div().text_color(colors.attention).child(SharedString::from(
-                format!("The agents cannot be listed: {reason}"),
-            )));
-        } else if self.agents.is_empty() {
-            panel = panel.child(small("The daemon listed none."));
-        }
-        panel
-            .child(div().h_2())
-            .child(small("Escape closes this."))
-            .into_any_element()
-    }
-}
-
-impl Render for Workspace {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.drawn.clear();
-        let colors = Colors::new();
-        let Colors {
-            background,
-            panel,
-            hovered,
-            chosen,
-            border,
-            dim,
-            text,
-            ..
-        } = colors;
-        let list = self.render_list(&colors, cx);
-
-        let sidebar = div()
-            .w(SIDEBAR_WIDTH)
-            .h_full()
-            .flex_shrink_0()
-            .flex()
-            .flex_col()
-            .bg(panel)
-            .border_r_1()
-            .border_color(border)
-            .child(list);
-        let footer = div()
-            .flex()
-            .flex_col()
-            .px_2()
-            .py_1()
-            .border_t_1()
-            .border_color(border)
-            .text_color(dim);
-        let small = |words: String| {
-            div()
-                .text_size(BADGE_TEXT_SIZE)
-                .child(SharedString::from(words))
-        };
-        let footer = match &self.renaming {
-            // Another name is asked for the branch of a worktree.
-            Some(renaming) => {
-                let (before, after) = renaming.around_cursor();
-                let (before, after) = task_prompt::window(before, after, PROMPT_CHARACTERS);
-                footer
-                    .child(div().truncate().child(SharedString::from(format!(
-                        "Rename the branch {}",
-                        renaming.branch
-                    ))))
-                    .child(
-                        div()
-                            .flex()
-                            .px_1()
-                            .bg(background)
-                            .border_1()
-                            .border_color(border)
-                            .text_color(text)
-                            .child(SharedString::from(before))
-                            // Where what is typed goes.
-                            .child(div().w(px(2.)).mx(px(1.)).bg(text))
-                            .child(SharedString::from(after)),
-                    )
-                    .child(small(
-                        "Its worktree stays where it is. Enter renames it, Esc cancels".to_owned(),
-                    ))
-            }
-            None => match (&self.said, &self.prompt) {
-            // Something that could not be done.
-            (Some(Said::Refusal { what, why }), _) => footer
-                .child(SharedString::from(what.clone()))
-                .child(small(format!("{why}. Any key closes this."))),
-            // A worktree to remove, or not.
-            (
-                Some(Said::Removal {
-                    repository,
-                    worktree,
-                }),
-                _,
-            ) => footer
-                .child(SharedString::from(format!(
-                    "Remove {}?",
-                    places::heading(repository, worktree)
-                )))
-                .child(small(
-                    "Its branch stays, and git refuses if it holds work that is not committed. \
-                     Enter removes it, any other key keeps it."
-                        .to_owned(),
-                )),
-            // A repository to forget, or not.
-            (Some(Said::Forgetting { repository }), _) => footer
-                .child(SharedString::from(format!("Forget {repository}?")))
-                .child(small(
-                    "Nothing is deleted: its folder, its worktrees and its branches stay, and \
-                     what runs there goes on. Enter forgets it, any other key keeps it."
-                        .to_owned(),
-                )),
-            // A session to close while its program runs, or not.
-            (Some(Said::Closing(session)), _) => {
-                let session = self.session(session);
-                let label = session.map_or("", status::label);
-                let state = session.map_or("", status::before_closing);
-                footer
-                    .child(
-                        div()
-                            .truncate()
-                            .child(SharedString::from(format!("Close {label}?"))),
-                    )
-                    .child(small(format!(
-                        "{state} Enter closes it, any other key keeps it."
-                    )))
-            }
-            // A task is being asked for: what is typed, and for which
-            // repository.
-            (None, Some(prompt)) => match prompt.repository() {
-                Some(repository) => {
-                    let mut title = format!("New task in {}", repository.name);
-                    if prompt.has_a_choice() {
-                        title.push_str(" (Tab: another)");
-                    }
-                    let (before, after) = prompt.around_cursor();
-                    let (before, after) = task_prompt::window(before, after, PROMPT_CHARACTERS);
-                    // Where what is typed goes.
-                    let cursor = div().w(px(2.)).mx(px(1.)).bg(text);
-                    let line = div()
-                        .flex()
-                        .px_1()
-                        .bg(background)
-                        .border_1()
-                        .border_color(border);
-                    let line = if prompt.text().is_empty() {
-                        line.child(cursor).child("branch, then a command")
-                    } else {
-                        line.text_color(text)
-                            .child(SharedString::from(before))
-                            .child(cursor)
-                            .child(SharedString::from(after))
-                    };
-                    let keys = match prompt.unfinished() {
-                        // Before anything is typed, what a branch stands
-                        // for: it is how an agent is started in a worktree
-                        // that exists, the main one included.
-                        None if prompt.text().is_empty() => {
-                            "A branch that has a worktree is joined. Esc cancels"
-                        }
-                        None => "Enter starts it, Esc cancels",
-                        Some(Unfinished::Quote) => "A quote is not closed. Esc cancels",
-                        Some(Unfinished::Backslash) => "Nothing follows the backslash. Esc cancels",
-                    };
-                    footer
-                        .child(div().truncate().child(SharedString::from(title)))
-                        .child(line)
-                        .child(small(keys.to_owned()))
-                }
-                None => footer.child("No repository is known.").child(small(
-                    "Add one with “+ Add a repository”, then ask again. Any key closes this."
-                        .to_owned(),
-                )),
-            },
-            (None, None) => footer
-                .child(
-                    div()
-                        .id("add-repository")
-                        .named(&self.drawn, || "add-repository".to_owned())
-                        .cursor_pointer()
-                        .hover(move |style| style.text_color(text))
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                            this.ask_for_repository(window, cx);
-                        }))
-                        .child("+ Add a repository"),
-                )
-                .child(
-                    div()
-                        .id("choose-agents")
-                        .named(&self.drawn, || "choose-agents".to_owned())
-                        .cursor_pointer()
-                        .hover(move |style| style.text_color(text))
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                            this.choose_agents(window, cx);
-                        }))
-                        .child("Agents…"),
-                )
-                // Last, and only when there is something to say: the
-                // daemon is not the one this window would have started.
-                .when(self.daemon == DaemonBuild::Successor, |footer| {
-                    footer
-                        .child(small("This build of Gypaete was replaced.".to_owned()))
-                        .child(small(
-                            "Close this window and open Gypaete again.".to_owned(),
-                        ))
-                })
-                .when(self.daemon == DaemonBuild::Other, |footer| {
-                    footer
-                        .child(small(
-                            "The daemon is another build of Gypaete than this window.".to_owned(),
-                        ))
-                        .child(
-                            div()
-                                .id("restart-daemon")
-                                .cursor_pointer()
-                                .hover(move |style| style.text_color(text))
-                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                    this.restart_daemon(window, cx);
-                                }))
-                                .child("> Restart the daemon"),
-                        )
-                        .child(small("Its sessions keep running.".to_owned()))
-                }),
-            },
-        };
-        let sidebar = sidebar.child(footer);
-
-        let stopped = self
-            .selected()
-            .and_then(|selected| self.session(selected))
-            .is_some_and(|session| session.stopped);
-        let side_by_side = self.render_panes(&colors, cx);
-        let shown: AnyElement = match (side_by_side, self.shown_view()) {
-            // In the place of the terminal, until the user has chosen.
-            _ if self.choosing_agents => self.render_agents(&colors, cx),
-            (Some(columns), _) => columns,
-            (None, Some(view)) => view.clone().into_any_element(),
-            // In the place of its terminal, until it is started again: a
-            // click here does it too.
-            (None, None) if stopped => div()
-                .id("stopped-session")
-                .size_full()
-                .p(PADDING)
-                .text_color(dim)
-                .cursor_pointer()
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                    this.start_shown(window, cx);
-                }))
-                .child(status::WHEN_STOPPED)
-                .into_any_element(),
-            (None, None) => div()
-                .size_full()
-                .p(PADDING)
-                .text_color(dim)
-                .child(NO_TAB)
-                .into_any_element(),
-        };
-        let mut main = div().flex_1().min_w_0().h_full().flex().flex_col();
-        if self.client.is_none() {
-            let notice = match &self.disconnected {
-                Some(reason) => format!(
-                    "No connection to the daemon: {reason}. Press a key or click here to try again."
-                ),
-                None => "Connecting to the daemon again…".to_owned(),
-            };
-            main = main.child(
-                div()
-                    .id("disconnected")
-                    .px_2()
-                    .py_1()
-                    .bg(colors.attention)
-                    .text_color(background)
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.reconnect(window, cx);
-                    }))
-                    .child(SharedString::from(notice)),
-            );
-        }
-        main = main.child(self.render_tabs(&colors, cx)).child(
-            div()
-                .flex_1()
-                .min_h_0()
-                // A terminal that is clicked takes the focus. Were a prompt
-                // left open, it would still take the keys while what an
-                // input method writes went to the terminal: a click here
-                // closes the prompt, before the terminal hears of it, and
-                // what is shown has the keys again wherever the click was.
-                .capture_any_mouse_down(cx.listener(|this, _: &MouseDownEvent, window, cx| {
-                    let asked = this.prompt.take().is_some() | this.renaming.take().is_some();
-                    if this.said.take().is_some() || asked {
-                        this.show_selection(window, cx);
-                    }
-                }))
-                .child(shown),
-        );
-
-        // Drawn last, over everything else, and kept inside the window.
-        let menu = self.menu.as_ref().map(|menu| {
-            let mut items = div()
-                .id("menu")
-                .occlude()
-                .flex()
-                .flex_col()
-                .py_1()
-                .bg(hovered)
-                .border_1()
-                .border_color(border)
-                .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, window, cx| {
-                    this.menu = None;
-                    this.show_selection(window, cx);
-                    // The terminal keeps the focus it was just given, even
-                    // when the click is on nothing.
-                    window.prevent_default();
-                }));
-            for (index, action) in menu.actions.iter().enumerate() {
-                if index > 0 && action.takes_away() {
-                    items = items.child(div().my_1().border_t_1().border_color(border));
-                }
-                let to_do = action.clone();
-                items = items.child(
-                    div()
-                        .id(("menu-item", index))
-                        .px_3()
-                        .py_1()
-                        .cursor_pointer()
-                        .hover(move |style| style.bg(chosen))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            this.choose(to_do.clone(), window, cx);
-                        }))
-                        .child(SharedString::from(action.label())),
-                );
-            }
-            deferred(
-                anchored()
-                    .position(menu.at)
-                    .snap_to_window_with_margin(px(4.))
-                    .child(items),
-            )
-        });
-
-        div()
-            .size_full()
-            .flex()
-            .bg(background)
-            .text_color(text)
-            .text_size(TEXT_SIZE)
-            .font_family(self.font_family.clone())
-            .track_focus(&self.focus_handle)
-            .capture_key_down(cx.listener(Self::on_key_down))
-            .child(sidebar)
-            .child(main)
-            .children(menu)
     }
 }

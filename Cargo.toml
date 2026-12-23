@@ -16,6 +16,7 @@ gypaete-client = { path = "crates/gypaete-client" }
 gypaete-daemon = { path = "crates/gypaete-daemon" }
 gypaete-git = { path = "crates/gypaete-git" }
 gypaete-host = { path = "crates/gypaete-host" }
+gypaete-marble = { path = "crates/gypaete-marble" }
 gypaete-proto = { path = "crates/gypaete-proto" }
 gypaete-term = { path = "crates/gypaete-term" }
 
@@ -64,6 +65,11 @@ unwrap_used = "warn"
 # A terminal is unusable unoptimized, and GPUI's text shaping even more so:
 # optimize dependencies in dev builds, keep our own crates fast to compile.
 [profile.dev.package."*"]
+opt-level = 3
+
+# Every pixel of the marble is computed: unoptimized, it would come in long
+# after the window.
+[profile.dev.package.gypaete-marble]
 opt-level = 3
 
 [profile.release]

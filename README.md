@@ -116,13 +116,13 @@ What it does and does not do:
   another build than the daemon.
 - The window starts an icon in the notification area of the desktop, which
   stays when the window is closed: the eye of a bearded vulture, open while
-  the daemon runs, with its red ring widened when an agent waits for you,
-  and closed when nothing runs. A click opens its menu, which opens the
+  the daemon runs and closed when nothing does. Its red globe grows with
+  the number of agents that work, and fills it when one waits for you. A
+  click opens its menu, which opens the
   window, on a session that waits when one does, restarts Gypaete as the
   build that is installed (the daemon, the icon and the windows; the
   sessions keep running), and stops everything: the sessions are then
-  stopped, and kept. `--no-tray` opens the
-  window without it. It needs a desktop with a notification area that
+  stopped, and kept. `--no-tray` opens the window without it. It needs a desktop with a notification area that
   speaks StatusNotifierItem; it is tested on a session bus of its own, and
   was seen in one panel only, that of COSMIC, before its last changes.
 - The window lists working trees: "Terminals" for what is in no repository,
@@ -186,6 +186,8 @@ What it does and does not do:
   its line in the list of the window. A right click opens a menu that
   closes a tab, removes a worktree or forgets a repository.
   [docs/architecture.md](docs/architecture.md#worktrees) has the details.
+- The window has a light theme and a dark one: the sun or the moon under the
+  list changes it, for the terminals too, and the next window opens with it.
 - Covered by automated tests: the daemon killed under running sessions, with
   real processes; and, driving a real window off screen: colors and
   text styles, wide and combining characters, box drawing, typing, control
@@ -201,8 +203,8 @@ What it does and does not do:
   selects. A selection holds no more than the screen shows. Covered by the
   same tests.
 - Not there yet: showing text while an input method composes it, the kitty
-  keyboard protocol, settings. The font is the first installed one from a
-  built-in list; `GYPAETE_FONT` chooses another.
+  keyboard protocol, settings. The font of terminals is the first installed
+  one from a built-in list; `GYPAETE_FONT` chooses another.
 - Not there yet either: scrolling back in `gypaete attach`, and the rest of
   [the known gaps](docs/architecture.md#known-gaps).
 - `--metrics` prints timing and memory statistics at exit, and
@@ -229,6 +231,7 @@ crates/
   gypaete-client/    client library shared by every client
   gypaete-cli/       command-line client, daemon and host (binary: gypaete)
   gypaete-desktop/   GPUI application (binary: gypaete-desktop)
+  gypaete-marble/    the marble of the window, computed as pixels
   gypaete-tray/      icon of the notification area (binary: gypaete-tray)
 docs/
   product.md         vision, positioning, scope, glossary
@@ -265,6 +268,10 @@ Licensed under either of
 - MIT license ([LICENSE-MIT](LICENSE-MIT))
 
 at your option.
+
+The fonts of the window, Alegreya Sans and Marcellus, are under the SIL Open
+Font License 1.1: see
+[crates/gypaete-desktop/fonts](crates/gypaete-desktop/fonts).
 
 Unless you explicitly state otherwise, any contribution intentionally submitted
 for inclusion in this project by you, as defined in the Apache-2.0 license,

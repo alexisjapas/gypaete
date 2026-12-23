@@ -16,7 +16,7 @@ use gypaete_proto::{
     Resize, Sender, SessionId, SessionInfo, Status,
 };
 use gypaete_term::pty::Command;
-use gypaete_term::{EmulatorConfig, GridSize, Modes, Snapshot};
+use gypaete_term::{EmulatorConfig, GridSize, Modes, Palette, Snapshot};
 
 /// How long a test waits for something before it is declared missing.
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -278,6 +278,52 @@ fn a_daemon_gets_the_session_then_its_screen() {
     assert!(daemon.frame(1, &mut screen), "the first frame is full");
     daemon.frames_until(1, &mut screen, |screen| screen.row_text(0) == "hello");
     assert_eq!(screen.size, GridSize::new(40, 6));
+}
+
+#[test]
+fn each_client_has_its_own_colors() {
+    let host = TestHost::start(
+        r#"printf '\033[31mred'; read -r _; stty -echo -icanon min 24 time 10; \
+           printf '\033]11;?\007'; answer=$(dd bs=24 count=1 2>/dev/null | tr -d '\033\007'); \
+           printf '\r\n%s' "$answer"; read -r _"#,
+    );
+    let mut daemon = TestDaemon::connect(host.socket());
+    let of = |palette: &Palette| (palette.background, palette.ansi[1]);
+    let shown = |screen: &Snapshot| (screen.background, screen.row(0)[0].fg);
+
+    // One says nothing of its colors and gets those of the host.
+    let mut plain = Snapshot::default();
+    daemon.frames_until(1, &mut plain, |screen| screen.row_text(0) == "red");
+    assert_eq!(shown(&plain), of(&Palette::default()));
+
+    // Two others say theirs before their first frame, and share nothing.
+    let (mut light, mut dark) = (Snapshot::default(), Snapshot::default());
+    for (subscription, palette, screen) in [
+        (2, Palette::porphyry(), &mut dark),
+        (3, Palette::marble(), &mut light),
+    ] {
+        daemon.send(HostRequest::SetPalette {
+            subscription,
+            palette: palette.clone(),
+        });
+        assert!(daemon.frame(subscription, screen));
+        assert_eq!(shown(screen), of(&palette));
+    }
+
+    // Another palette is a new frame, with nothing new from the program,
+    // and only for whoever asked for it.
+    daemon.send(HostRequest::SetPalette {
+        subscription: 2,
+        palette: Palette::marble(),
+    });
+    daemon.frame(2, &mut dark);
+    assert_eq!(shown(&dark), of(&Palette::marble()));
+
+    // The program is told the colors that were given last.
+    daemon.type_as(2, "\n");
+    daemon.frames_until(2, &mut dark, |screen| {
+        screen.text().contains("fafa/f7f7/f4f4")
+    });
 }
 
 #[test]

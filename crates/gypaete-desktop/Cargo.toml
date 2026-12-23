@@ -13,12 +13,15 @@ workspace = true
 
 [dependencies]
 gypaete-client.workspace = true
+gypaete-marble.workspace = true
 gypaete-term.workspace = true
 
 anyhow.workspace = true
 async-channel.workspace = true
 gpui.workspace = true
 gpui_platform = { workspace = true, features = ["wayland", "x11"] }
+# The type GPUI takes pixels in; the version it already uses.
+image = { version = "0.25", default-features = false }
 log.workspace = true
 
 [dev-dependencies]
@@ -29,5 +32,3 @@ gypaete-daemon.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 gpui_platform = { workspace = true, features = ["test-support"] }
 gpui_renderer_wgpu = { version = "0.3", features = ["test-support"] }
-# Only to name the type of a rendered frame; the version GPUI already uses.
-image = { version = "0.25", default-features = false }

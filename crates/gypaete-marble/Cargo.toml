@@ -1,0 +1,15 @@
+[package]
+name = "gypaete-marble"
+description = "Procedural marble: the stone behind the lists and the empty pages of Gypaete"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+gypaete-term.workspace = true

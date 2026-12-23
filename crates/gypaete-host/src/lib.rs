@@ -42,7 +42,7 @@ use gypaete_proto::{
 };
 use gypaete_term::pty::Command;
 use gypaete_term::{
-    Emulator, EmulatorConfig, GridSize, Snapshot, Terminal, TerminalConfig, TerminalError,
+    Emulator, EmulatorConfig, GridSize, Palette, Snapshot, Terminal, TerminalConfig, TerminalError,
     TerminalEvent,
 };
 use parking_lot::Mutex;
@@ -209,7 +209,7 @@ pub fn serve(config: HostConfig, ready: impl FnOnce(Ender)) -> Result<(), HostEr
         subscriptions: HashMap::new(),
         agent: status::Tracker::default(),
         screens: Vec::new(),
-        places: Vec::new(),
+        looks: Vec::new(),
         generation: 1,
         anchor: 0,
         terminal_file: config.terminal_file.clone(),
@@ -352,6 +352,26 @@ struct Subscription {
     /// How many lines back into the history this client looks. Each client
     /// has its own place: what one scrolls to, another does not see.
     offset: usize,
+    /// The colors this client draws with. `None` for one that did not say:
+    /// it is sent those the terminal was last given.
+    palette: Option<Palette>,
+}
+
+/// What a client sees of the terminal: how far back in the history, and in
+/// which colors. The clients that see the same share one reading of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Look {
+    offset: usize,
+    palette: Option<Palette>,
+}
+
+impl Look {
+    fn of(subscription: &Subscription) -> Self {
+        Self {
+            offset: subscription.offset,
+            palette: subscription.palette.clone(),
+        }
+    }
 }
 
 struct Host {
@@ -362,11 +382,11 @@ struct Host {
     subscriptions: HashMap<u64, Subscription>,
     /// What the agent reported of itself so far.
     agent: status::Tracker,
-    /// Scratch space: the screen as read at each place of the history that
-    /// a client waiting for a frame looks at, with that place.
-    screens: Vec<(usize, Snapshot)>,
-    /// Scratch space: those places.
-    places: Vec<usize>,
+    /// Scratch space: the screen as each client waiting for a frame sees
+    /// it, once for those that see the same.
+    screens: Vec<Snapshot>,
+    /// Scratch space: what each of those is a reading of.
+    looks: Vec<Look>,
     /// Incremented whenever the screen may have changed, so that a request
     /// for a frame costs nothing when it has not.
     generation: u64,
@@ -513,6 +533,20 @@ impl Host {
                 });
                 self.screen_changed();
             }
+            HostRequest::SetPalette {
+                subscription,
+                palette,
+            } => {
+                // What a program is told when it asks: it is drawn for
+                // whoever spoke last, as it has the size it was last given.
+                self.terminal
+                    .with_emulator(|emulator| emulator.set_palette(palette.clone()));
+                // A client says it before it asks for its first frame.
+                if let Some(subscription) = self.subscription(subscription) {
+                    subscription.palette = Some(palette);
+                }
+                self.screen_changed();
+            }
             HostRequest::Close => {
                 // Whether the session is closed for good or only stopped
                 // is for the daemon to know: it removes what is kept of a
@@ -607,7 +641,8 @@ impl Host {
 
     /// Answers the subscriptions that wait for a frame and whose screen is
     /// out of date. The screen is read once for each place of the history
-    /// they look at: once, at the bottom, unless one of them scrolled back.
+    /// they look at and each palette they draw with: once, at the bottom,
+    /// unless one of them scrolled back or has colors of its own.
     fn send_frames(&mut self) {
         let generation = self.generation;
         let is_due = |subscription: &Subscription| {
@@ -617,47 +652,54 @@ impl Host {
             return;
         }
 
-        let (subscriptions, screens, places) =
-            (&mut self.subscriptions, &mut self.screens, &mut self.places);
+        let (subscriptions, screens, looks) =
+            (&mut self.subscriptions, &mut self.screens, &mut self.looks);
         let anchor = &mut self.anchor;
         self.terminal.with_emulator(|emulator| {
             follow(subscriptions, *anchor, emulator);
-            places.clear();
-            places.extend(
-                subscriptions
-                    .values()
-                    .filter(|subscription| is_due(subscription))
-                    .map(|subscription| subscription.offset),
-            );
-            places.sort_unstable();
-            places.dedup();
-            // A screen for each place. Their allocations are kept from one
-            // time to the next, for as long as a client is scrolled back:
-            // after that one is enough.
-            if screens.len() < places.len() {
-                screens.resize_with(places.len(), Default::default);
+            looks.clear();
+            for subscription in subscriptions.values().filter(|due| is_due(due)) {
+                let look = Look::of(subscription);
+                if !looks.contains(&look) {
+                    looks.push(look);
+                }
             }
-            for (place, (read_at, screen)) in places.iter().zip(screens.iter_mut()) {
-                emulator.scroll_to(*place);
-                emulator.snapshot(screen);
-                *read_at = *place;
+            // A screen for each. Their allocations are kept from one time to
+            // the next, for as long as a client is scrolled back: after that
+            // those of this time are enough.
+            if screens.len() < looks.len() {
+                screens.resize_with(looks.len(), Default::default);
+            }
+            for (look, screen) in looks.iter().zip(screens.iter_mut()) {
+                emulator.scroll_to(look.offset);
+                match &look.palette {
+                    Some(palette) => {
+                        let last_given = emulator.set_palette(palette.clone());
+                        emulator.snapshot(screen);
+                        emulator.set_palette(last_given);
+                    }
+                    None => emulator.snapshot(screen),
+                }
             }
             *anchor = leave(subscriptions, emulator);
             if *anchor == 0 {
-                screens.truncate(1);
+                screens.truncate(looks.len());
             }
         });
-        // What is past the places of this time was read another time.
-        let screens = &self.screens[..self.places.len()];
 
         let mut frames = Vec::new();
         for (id, subscription) in &mut self.subscriptions {
             if !is_due(subscription) {
                 continue;
             }
-            let Some((_, screen)) = screens
+            // What is past the looks of this time was read another time:
+            // there is no look for it to be found by.
+            let look = Look::of(subscription);
+            let Some((_, screen)) = self
+                .looks
                 .iter()
-                .find(|(read_at, _)| *read_at == subscription.offset)
+                .zip(&self.screens)
+                .find(|(read, _)| **read == look)
             else {
                 continue;
             };

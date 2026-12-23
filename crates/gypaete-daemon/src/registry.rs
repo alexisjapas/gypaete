@@ -19,8 +19,8 @@ use gypaete_proto::{
     HostRequest, InWorktree, Input, ServerEvent, ServerMessage, ServerReply, SessionId,
     SessionInfo, StartSession,
 };
-use gypaete_term::EmulatorConfig;
 use gypaete_term::pty::Command;
+use gypaete_term::{EmulatorConfig, Palette};
 
 use crate::agents::Agents;
 use crate::connection::{ClientLink, HostLink, HostReader, connect_host};
@@ -514,6 +514,19 @@ impl Registry {
                     );
                 }
             }
+            ClientRequest::SetPalette { session, palette } => {
+                // As for scrolling: the colors are those of what the client
+                // sees, and one that is not attached sees nothing.
+                if let Some(subscription) = self.subscription(request.client, &session) {
+                    self.send_to_host(
+                        &session,
+                        HostRequest::SetPalette {
+                            subscription,
+                            palette,
+                        },
+                    );
+                }
+            }
             ClientRequest::CloseSession(id) => {
                 if let Some(session) = self.sessions.get_mut(&id) {
                     // Answered when the host is gone, so that whoever asked
@@ -718,7 +731,7 @@ impl Registry {
                     },
                     size: create.size,
                     cell_pixels: create.cell_pixels,
-                    emulator: EmulatorConfig::default(),
+                    emulator: emulator(create.palette),
                     // The host says which build it is: it can be
                     // another than this daemon.
                     build: String::new(),
@@ -818,7 +831,7 @@ impl Registry {
                     },
                     size: start.size,
                     cell_pixels: start.cell_pixels,
-                    emulator: EmulatorConfig::default(),
+                    emulator: emulator(start.palette),
                     build: String::new(),
                     terminal_file: self.records.terminal_file(id),
                 },
@@ -1584,5 +1597,14 @@ impl Starting {
                 .map_or(info.created_unix_ms, |again| again.record.created_unix_ms),
         };
         Ok((host, reader, record))
+    }
+}
+/// The settings of the terminal of a session that is started by a client
+/// with these colors.
+fn emulator(palette: Option<Palette>) -> EmulatorConfig {
+    let settings = EmulatorConfig::default();
+    EmulatorConfig {
+        palette: palette.unwrap_or_else(|| settings.palette.clone()),
+        ..settings
     }
 }

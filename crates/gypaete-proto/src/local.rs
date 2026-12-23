@@ -23,6 +23,11 @@ pub const TOO_OLD_LINE: &str = "too old to stop";
 /// wants a second, separate set of sessions.
 pub const RUNTIME_DIR_VARIABLE: &str = "GYPAETE_RUNTIME_DIR";
 
+/// Overrides where the daemon keeps what must outlast it, and the window what
+/// it was told to remember; used by tests and by anyone who wants a second,
+/// separate daemon.
+pub const DATA_DIR_VARIABLE: &str = "GYPAETE_DATA_DIR";
+
 /// Set for the program of every session to the identifier of that session:
 /// it is how what runs inside one, such as the hook of an agent, says which
 /// session it speaks of.
@@ -194,11 +199,83 @@ fn resolve(variable: impl Fn(&str) -> Option<PathBuf>) -> PathBuf {
     }
 }
 
+/// The data directory for the current user: `$GYPAETE_DATA_DIR` if set,
+/// else `gypaete` under the directory for the data of applications.
+///
+/// It is an absolute path. Git is given the paths of worktrees from the
+/// repository they belong to, and programs are started in them: a path that
+/// depends on where it is read from would name several places.
+pub fn data_dir_from_env() -> PathBuf {
+    let directory = resolve_data_dir(|name| std::env::var_os(name).map(PathBuf::from));
+    // Against the directory the daemon is started in. This reads no file,
+    // and fails only when that directory cannot be told.
+    std::path::absolute(&directory).unwrap_or(directory)
+}
+
+fn resolve_data_dir(variable: impl Fn(&str) -> Option<PathBuf>) -> PathBuf {
+    let set = |name: &str| variable(name).filter(|path| !path.as_os_str().is_empty());
+    if let Some(path) = set(DATA_DIR_VARIABLE) {
+        return path;
+    }
+    // The base directories are absolute paths, and one that is not is to be
+    // taken as not set: that is what their specification says.
+    let base = |name: &str| set(name).filter(|path| path.is_absolute());
+    if let Some(data) = base("XDG_DATA_HOME") {
+        return data.join("gypaete");
+    }
+    match base("HOME") {
+        Some(home) => home.join(".local/share/gypaete"),
+        None => PathBuf::from("gypaete-data"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     use super::*;
+
+    #[test]
+    fn the_data_directory_comes_from_the_environment() {
+        let resolve = |variables: &[(&str, &str)]| {
+            resolve_data_dir(|name| {
+                variables
+                    .iter()
+                    .find(|(key, _)| *key == name)
+                    .map(|(_, value)| PathBuf::from(value))
+            })
+        };
+        let all = [
+            (DATA_DIR_VARIABLE, "/custom"),
+            ("XDG_DATA_HOME", "/data"),
+            ("HOME", "/home/someone"),
+        ];
+        assert_eq!(resolve(&all), PathBuf::from("/custom"));
+        assert_eq!(resolve(&all[1..]), PathBuf::from("/data/gypaete"));
+        assert_eq!(
+            resolve(&all[2..]),
+            PathBuf::from("/home/someone/.local/share/gypaete")
+        );
+        // A variable set to nothing counts as unset, and so does a base
+        // directory that is not an absolute path.
+        for unusable in ["", "data", "./data"] {
+            assert_eq!(
+                resolve(&[("XDG_DATA_HOME", unusable), ("HOME", "/home/someone")]),
+                PathBuf::from("/home/someone/.local/share/gypaete")
+            );
+        }
+        assert_eq!(
+            resolve(&[("HOME", "somewhere")]),
+            PathBuf::from("gypaete-data")
+        );
+        // What the user names is taken as it is; it is made absolute where
+        // it is read.
+        assert_eq!(
+            resolve(&[(DATA_DIR_VARIABLE, "data")]),
+            PathBuf::from("data")
+        );
+        assert!(data_dir_from_env().is_absolute());
+    }
 
     fn resolve_with(variables: &[(&str, &str)]) -> PathBuf {
         resolve(|name| {

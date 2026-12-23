@@ -10,7 +10,7 @@
 
 use std::fmt;
 
-use gypaete_term::GridSize;
+use gypaete_term::{GridSize, Palette, Rgb};
 
 use crate::frame::Frame;
 use crate::framing::{ProtocolError, WireMessage};
@@ -294,6 +294,9 @@ pub struct CreateSession {
     /// created is set up first: the setup script of its repository, if it
     /// has one, runs in the terminal of the session before the program.
     pub worktree: Option<InWorktree>,
+    /// The colors of the client: what the program is told when it asks for
+    /// them as it starts. `None`: those of the host.
+    pub palette: Option<Palette>,
 }
 
 /// What a session that is started again is given anew: the rest is what it
@@ -305,6 +308,8 @@ pub struct StartSession {
     pub size: GridSize,
     /// Size of one cell in pixels, `(0, 0)` when unknown.
     pub cell_pixels: (u16, u16),
+    /// As in [`CreateSession::palette`].
+    pub palette: Option<Palette>,
 }
 
 /// Bytes for the program.
@@ -382,6 +387,13 @@ pub enum ClientRequest {
     /// positive goes back. Not answered. A client that is not attached to
     /// the session has no view there, and scrolls nothing.
     Scroll { session: SessionId, lines: i32 },
+    /// The colors this client draws the session with, from the next frame
+    /// on. Not answered. A client that is not attached to the session draws
+    /// nothing of it, and changes nothing.
+    SetPalette {
+        session: SessionId,
+        palette: Palette,
+    },
     /// Hangs up on the program if it still runs, and forgets the session:
     /// what the daemon kept of it is gone, and so is what its terminal
     /// showed. Answered with [`ServerReply::Ok`].
@@ -550,6 +562,12 @@ pub enum HostRequest {
         subscription: u64,
         lines: i32,
     },
+    /// The colors the client of `subscription` draws the session with.
+    /// Programs that ask for colors are told the last ones given.
+    SetPalette {
+        subscription: u64,
+        palette: Palette,
+    },
     /// Hangs up on the program if it still runs, then exits.
     Close,
     /// What the agent of the session reports about itself.
@@ -601,6 +619,7 @@ impl WireMessage for ClientMessage {
                         branch: worktree.branch.clone(),
                         base: worktree.base.clone(),
                     }),
+                    palette: create.palette.as_ref().map(palette_to_wire),
                 }),
             ),
             ClientRequest::Attach(session) => (Some(session), Body::Attach(wire::Attach {})),
@@ -616,6 +635,9 @@ impl WireMessage for ClientMessage {
             }
             ClientRequest::Scroll { session, lines } => {
                 (Some(session), Body::Scroll(wire::Scroll { lines: *lines }))
+            }
+            ClientRequest::SetPalette { session, palette } => {
+                (Some(session), Body::SetPalette(palette_to_wire(palette)))
             }
             ClientRequest::CloseSession(session) => {
                 (Some(session), Body::CloseSession(wire::CloseSession {}))
@@ -687,6 +709,7 @@ impl WireMessage for ClientMessage {
                     size: Some(size_to_wire(start.size)),
                     cell_width: u32::from(start.cell_pixels.0),
                     cell_height: u32::from(start.cell_pixels.1),
+                    palette: start.palette.as_ref().map(palette_to_wire),
                 }),
             ),
             ClientRequest::Unknown => {
@@ -733,6 +756,7 @@ impl WireMessage for ClientMessage {
                     branch: worktree.branch,
                     base: worktree.base,
                 }),
+                palette: create.palette.map(palette_from_wire).transpose()?,
             }),
             Some(Body::Attach(_)) => ClientRequest::Attach(session()?),
             Some(Body::Detach(_)) => ClientRequest::Detach(session()?),
@@ -748,6 +772,10 @@ impl WireMessage for ClientMessage {
             Some(Body::Scroll(scroll)) => ClientRequest::Scroll {
                 session: session()?,
                 lines: scroll.lines,
+            },
+            Some(Body::SetPalette(palette)) => ClientRequest::SetPalette {
+                session: session()?,
+                palette: palette_from_wire(palette)?,
             },
             Some(Body::CloseSession(_)) => ClientRequest::CloseSession(session()?),
             Some(Body::AgentEvent(event)) => ClientRequest::AgentEvent {
@@ -793,6 +821,7 @@ impl WireMessage for ClientMessage {
                         None => GridSize::default(),
                     },
                     cell_pixels: cell_pixels_from_wire(start.cell_width, start.cell_height),
+                    palette: start.palette.map(palette_from_wire).transpose()?,
                 },
             },
             None => ClientRequest::Unknown,
@@ -1028,6 +1057,10 @@ impl WireMessage for HostRequest {
                 subscription,
                 lines,
             } => (*subscription, Body::Scroll(wire::Scroll { lines: *lines })),
+            HostRequest::SetPalette {
+                subscription,
+                palette,
+            } => (*subscription, Body::SetPalette(palette_to_wire(palette))),
             HostRequest::Close => (0, Body::Close(wire::Close {})),
             HostRequest::AgentEvent(event) => (0, Body::AgentEvent(agent_event_to_wire(event))),
             HostRequest::Unknown => return wire::ToHost::default(),
@@ -1052,6 +1085,10 @@ impl WireMessage for HostRequest {
             Some(Body::Scroll(scroll)) => HostRequest::Scroll {
                 subscription,
                 lines: scroll.lines,
+            },
+            Some(Body::SetPalette(palette)) => HostRequest::SetPalette {
+                subscription,
+                palette: palette_from_wire(palette)?,
             },
             Some(Body::Close(_)) => HostRequest::Close,
             Some(Body::AgentEvent(event)) => HostRequest::AgentEvent(agent_event_from_wire(event)),
@@ -1259,6 +1296,28 @@ fn cell_pixels_from_wire(width: u32, height: u32) -> (u16, u16) {
     }
 }
 
+fn palette_to_wire(palette: &Palette) -> wire::Palette {
+    let packed = |color: Rgb| u32::from_be_bytes([0, color.r, color.g, color.b]);
+    wire::Palette {
+        ansi: palette.ansi.iter().copied().map(packed).collect(),
+        foreground: packed(palette.foreground),
+        background: packed(palette.background),
+        cursor: packed(palette.cursor),
+    }
+}
+
+fn palette_from_wire(palette: wire::Palette) -> Result<Palette, ProtocolError> {
+    let ansi: [u32; 16] = palette.ansi.try_into().map_err(|ansi: Vec<u32>| {
+        ProtocolError::malformed(format!("a palette of {} colors, not 16", ansi.len()))
+    })?;
+    Ok(Palette {
+        ansi: ansi.map(Rgb::from_hex),
+        foreground: Rgb::from_hex(palette.foreground),
+        background: Rgb::from_hex(palette.background),
+        cursor: Rgb::from_hex(palette.cursor),
+    })
+}
+
 fn input_to_wire(input: &Input) -> wire::Input {
     wire::Input {
         data: input.bytes.clone(),
@@ -1420,6 +1479,7 @@ mod tests {
                 name: "review".to_owned(),
                 agent: "claude".to_owned(),
                 worktree: None,
+                palette: Some(Palette::marble()),
             }),
             ClientRequest::CreateSession(CreateSession {
                 worktree: Some(InWorktree {
@@ -1448,6 +1508,10 @@ mod tests {
             ClientRequest::Scroll {
                 session: id.clone(),
                 lines: -3,
+            },
+            ClientRequest::SetPalette {
+                session: id.clone(),
+                palette: Palette::porphyry(),
             },
             ClientRequest::CloseSession(id.clone()),
             ClientRequest::AgentEvent {
@@ -1513,6 +1577,7 @@ mod tests {
                     env: vec![("TERM".to_owned(), "xterm-256color".to_owned())],
                     size: GridSize::new(132, 43),
                     cell_pixels: (9, 18),
+                    palette: Some(Palette::porphyry()),
                 },
             },
             ClientRequest::StartSession {
@@ -1648,6 +1713,10 @@ mod tests {
             HostRequest::Scroll {
                 subscription: 0,
                 lines: -5,
+            },
+            HostRequest::SetPalette {
+                subscription: 7,
+                palette: Palette::marble(),
             },
             HostRequest::Close,
             HostRequest::AgentEvent(blocked()),

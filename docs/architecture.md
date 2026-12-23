@@ -208,10 +208,20 @@ the program.
   selected is view state, of this window alone. It holds no state of its own
   beyond view state:
   closing the window ends no session, and the next window finds them all.
+  It has a light theme, which it opens with, and a dark one, and remembers
+  the one it was left in. The terminals follow
+  ([ADR-0026](adr/0026-each-client-says-the-colors-of-its-terminals.md)).
+  The marble behind the list, and behind a page that shows no terminal, is
+  computed by `gypaete-marble`: a stone without edges, another one for each
+  window, chosen among a few for the veins it has where they show, and of
+  which a larger window shows more. It is drawn in squares, away from the
+  UI thread, and only those that are missing. In a window less than 360
+  pixels high the name of the window goes away and the tabs are less high.
 - **Icon of the notification area** (`gypaete-tray`, **exists today**, on
-  Linux): an eye that is open while the daemon runs, has its red ring
-  widened while an agent waits for the user, and is closed when no daemon
-  runs
+  Linux): an eye that is open while the daemon runs, and closed when none
+  does. Its red globe is larger while agents work, larger still from three,
+  and fills the eye while one waits for the user. The window has the same
+  eye next to its name
   ([ADR-0022](adr/0022-an-icon-in-the-notification-area-as-a-client-of-its-own.md)).
   A click opens its menu, and no window. The menu has a line for each
   session whose agent waits, which opens the window on that session, then
@@ -287,6 +297,7 @@ not the runtime directory: `$GYPAETE_DATA_DIR` if set, else
 | File | What it is |
 |---|---|
 | `repositories.json` | The repositories the daemon was told about: a name and the path of the main working tree, for each. Written beside itself and renamed, so that it is never read half written. |
+| `theme` | The theme the window was left in, `light` or `dark`. Written by the window, not by the daemon. |
 | `repositories.lock` | Locked while that list is changed, so that two daemons sharing the directory do not lose each other's change. |
 | `agents.json` | Which agents the user wants offered where one is started, and which one is preferred ([ADR-0025](adr/0025-the-daemon-knows-which-agents-are-offered.md), proposed). Not there until a choice is made. Written beside itself and renamed. A file that cannot be read is left as it is: the agents are not listed until it is dealt with. |
 | `worktrees/<repository>/<worktree>/` | The worktrees Gypaete created. They hold work that may not be committed, which is why they are not in the runtime directory. |
@@ -633,7 +644,10 @@ for each client, how far back into the history that client looks, and takes
 one snapshot for each place that is looked at: one, when nobody is scrolled
 back. A view that is scrolled back stays on the same lines while the program
 writes, until the history forgets them
-([ADR-0021](adr/0021-each-client-has-its-own-place-in-the-history.md)). The client
+([ADR-0021](adr/0021-each-client-has-its-own-place-in-the-history.md)). It
+also keeps the colors each client draws with, and resolves those of its
+frames with them
+([ADR-0026](adr/0026-each-client-says-the-colors-of-its-terminals.md)). The client
 library applies frames to a snapshot of its own, which the desktop
 application draws with GPUI and `gypaete attach` redraws in the terminal it
 runs in. The same pure functions encode the input on the client side.
@@ -919,6 +933,7 @@ power, leaves what the stop before wrote, or nothing.
 | `gypaete-client` | Shared client core: connection, protocol, state sync. Also exported to Kotlin through UniFFI. | Exists today; UniFFI in milestone 4 |
 | `gypaete-cli` | Binary `gypaete`: the command-line client, `gypaete daemon`, `gypaete host`, `gypaete hook` and `gypaete after-setup`. | Exists today |
 | `gypaete-desktop` | GPUI application, binary `gypaete-desktop`. | Exists today |
+| `gypaete-marble` | The marble of the desktop application, as pixels. No UI dependency. | Exists today |
 | `gypaete-tray` | Binary `gypaete-tray`: the icon of the notification area, with its drawings. | Exists today, on Linux |
 | `gypaete-agents` | Agent adapters: how to start an agent so that it reports its status, and what its reports mean. | Exists today, for Claude Code |
 | `gypaete-git` | Git and GitHub layer: the `git` program behind a trait. | Exists today, for worktrees; the rest in milestones 3 and 6 |
@@ -1009,6 +1024,12 @@ What milestone 1 leaves out, short of what a terminal user would expect:
   lines. A session whose host was started before 2026-12-23 keeps one
   place for all its clients until it ends
   ([ADR-0021](adr/0021-each-client-has-its-own-place-in-the-history.md)).
+- A program that asked its terminal for its colors is not told when the
+  theme changes: one that chose its own for a dark background keeps them on
+  a light one until it is started again. A session whose host was started
+  before the themes existed stays dark in a light window until it is
+  stopped and started again
+  ([ADR-0026](adr/0026-each-client-says-the-colors-of-its-terminals.md)).
 - A selection of text, in the desktop application, holds no more than the
   screen shows: it does not reach into the history, and dragging past an
   edge does not scroll. It is lost when the program writes over it. There

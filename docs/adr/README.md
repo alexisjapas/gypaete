@@ -64,3 +64,4 @@ changed in an afternoon does not need one.
 | [0023](0023-sessions-are-kept-and-started-again-on-request.md) | Sessions are kept on disk, and started again on request (refines 0002, 0016, 0017 and 0022) | Proposed |
 | [0024](0024-the-window-shows-worktrees-with-tabs.md) | The window shows working trees, each with tabs, and what is new is a worktree (refines 0010 and 0018) | Proposed |
 | [0025](0025-the-daemon-knows-which-agents-are-offered.md) | The daemon knows a list of agents, finds those that are installed, and keeps which are offered (refines 0003 and 0017) | Proposed |
+| [0026](0026-each-client-says-the-colors-of-its-terminals.md) | Each client says the colors its terminals are drawn with (refines 0015 and 0016) | Proposed |

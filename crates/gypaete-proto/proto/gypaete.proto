@@ -315,6 +315,18 @@ message Scroll {
   sint32 lines = 1;
 }
 
+// The colors a client draws a terminal with, each as 0x00RRGGBB (ADR 0026).
+// A color that a program gave as red, green and blue is not one of these,
+// and is drawn as it was given.
+message Palette {
+  // The 16 ANSI colors: 8 normal, then 8 bright. The rest of the 256 are the
+  // same for everyone.
+  repeated fixed32 ansi = 1;
+  fixed32 foreground = 2;
+  fixed32 background = 3;
+  fixed32 cursor = 4;
+}
+
 // Something an agent reports about itself, through the hooks it runs. The
 // status of its session follows from the events received so far: it waits
 // as long as one wait is not over, and otherwise it is what the last turn
@@ -417,6 +429,11 @@ message ClientMessage {
     ListAgents list_agents = 30;
     // Reply: `Ok`.
     SetAgents set_agents = 31;
+    // Only when attached. No reply. The frames this client is sent of the
+    // session are drawn with these colors, those of the other clients are
+    // not. Programs that ask the terminal for its colors are told the last
+    // ones it was given.
+    Palette set_palette = 32;
   }
 }
 
@@ -439,6 +456,8 @@ message StartSession {
   GridSize size = 2;
   uint32 cell_width = 3;
   uint32 cell_height = 4;
+  // As in `CreateSession`.
+  Palette palette = 5;
 }
 
 message CreateSession {
@@ -459,6 +478,10 @@ message CreateSession {
   string agent = 9;
   // Start the program in a worktree instead of `cwd`.
   InWorktree worktree = 10;
+  // The colors of the client that creates it: what the program is told when
+  // it asks for them as it starts, before anyone is attached. Absent: those
+  // of the host.
+  Palette palette = 11;
 }
 
 // The worktree a new session starts in: the one a branch has, created if
@@ -648,7 +671,7 @@ message TerminalEvent {
 message ToHost {
   // Which of the daemon's clients this is about. The host keeps, for each
   // subscription, what it last sent and where in the history it looks.
-  // For `next_frame` and `unsubscribe`, and for `input` and `scroll`, where
+  // For `next_frame`, `unsubscribe` and `set_palette`, and for `input` and `scroll`, where
   // 0 stands for every subscription: a daemon built before 2026-12-23 did
   // not say who typed or scrolled, and its clients shared one view.
   uint64 subscription = 1;
@@ -664,6 +687,7 @@ message ToHost {
     // Hang up on the program if it still runs, then exit.
     Close close = 15;
     AgentEvent agent_event = 16;
+    Palette set_palette = 17;
   }
 }
 

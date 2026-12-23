@@ -89,14 +89,15 @@
           ];
           runtimeLibraryPath = lib.makeLibraryPath runtimeLibs;
 
-          # The Rust sources, the protocol schema gypaete-proto compiles, and
-          # the drawings gypaete-tray keeps in its program.
+          # The Rust sources, the protocol schema gypaete-proto compiles, the
+          # drawings gypaete-tray keeps in its program, and the fonts of the
+          # window.
           src = lib.cleanSourceWith {
             src = ./.;
             name = "source";
             filter =
               path: type:
-              lib.hasSuffix ".proto" path || lib.hasSuffix ".svg" path || craneLib.filterCargoSources path type;
+              lib.hasSuffix ".proto" path || lib.hasSuffix ".svg" path || lib.hasSuffix ".ttf" path || craneLib.filterCargoSources path type;
           };
 
           commonArgs = {

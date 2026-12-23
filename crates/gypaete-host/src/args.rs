@@ -10,7 +10,7 @@ use std::path::PathBuf;
 
 use gypaete_proto::SessionId;
 use gypaete_term::pty::Command;
-use gypaete_term::{EmulatorConfig, GridSize};
+use gypaete_term::{EmulatorConfig, GridSize, Palette, Rgb};
 
 use crate::{Asked, HostConfig};
 
@@ -46,6 +46,10 @@ impl HostConfig {
             "--scrollback",
             self.emulator.scrollback_lines.to_string().into(),
         );
+        // Only when it is not the one a host has by itself.
+        if self.emulator.palette != Palette::default() {
+            option("--palette", palette_to_text(&self.emulator.palette).into());
+        }
         if let Some(asked) = &self.asked {
             if let Some(program) = &asked.program {
                 option("--asked-program", program.clone());
@@ -107,6 +111,11 @@ impl HostConfig {
                 "--cell-width" => cell_pixels.0 = number(option, value)?,
                 "--cell-height" => cell_pixels.1 = number(option, value)?,
                 "--scrollback" => emulator.scrollback_lines = number(option, value)?,
+                "--palette" => {
+                    let value = text(option, value)?;
+                    emulator.palette = palette_from_text(&value)
+                        .ok_or_else(|| format!("{option}: {value:?} is not 19 colors"))?;
+                }
                 "--asked-args" => {
                     let count: usize = number(option, value)?;
                     let asked: Vec<OsString> = args.by_ref().take(count).collect();
@@ -139,6 +148,38 @@ impl HostConfig {
             terminal_file,
         })
     }
+}
+
+/// The 16 ANSI colors, the foreground, the background and the cursor, each
+/// as six hexadecimal digits, with commas between them.
+fn palette_to_text(palette: &Palette) -> String {
+    let colors: Vec<String> = palette
+        .ansi
+        .iter()
+        .chain([&palette.foreground, &palette.background, &palette.cursor])
+        .map(|color| format!("{:02x}{:02x}{:02x}", color.r, color.g, color.b))
+        .collect();
+    colors.join(",")
+}
+
+fn palette_from_text(text: &str) -> Option<Palette> {
+    let colors: Vec<Rgb> = text
+        .split(',')
+        .map(|color| {
+            let digits = color.len() == 6;
+            let value = u32::from_str_radix(color, 16).ok();
+            value.filter(|_| digits).map(Rgb::from_hex)
+        })
+        .collect::<Option<_>>()?;
+    let (ansi, [foreground, background, cursor]) = colors.split_first_chunk::<16>()? else {
+        return None;
+    };
+    Some(Palette {
+        ansi: *ansi,
+        foreground: *foreground,
+        background: *background,
+        cursor: *cursor,
+    })
 }
 
 fn text(option: &str, value: OsString) -> Result<String, String> {
@@ -175,7 +216,7 @@ mod tests {
             cell_pixels: (9, 18),
             emulator: EmulatorConfig {
                 scrollback_lines: 2_000,
-                ..EmulatorConfig::default()
+                palette: Palette::marble(),
             },
             // Not an argument: a host is not told which build it is.
             build: String::new(),
@@ -202,6 +243,7 @@ mod tests {
             left.emulator.scrollback_lines,
             right.emulator.scrollback_lines
         );
+        assert_eq!(left.emulator.palette, right.emulator.palette);
     }
 
     #[test]
@@ -219,6 +261,7 @@ mod tests {
             repository: String::new(),
             worktree: String::new(),
             terminal_file: None,
+            emulator: EmulatorConfig::default(),
             ..config.clone()
         };
         let parsed = HostConfig::from_args(shell.to_args()).expect("parses");
@@ -248,6 +291,10 @@ mod tests {
         assert_eq!(
             parse(&["--asked-args", "2", "one"]),
             "--asked-args announces 2 words"
+        );
+        assert_eq!(
+            parse(&["--palette", "2b1a21,red"]),
+            "--palette: \"2b1a21,red\" is not 19 colors"
         );
         assert_eq!(
             parse(&["--cols", "many"]),

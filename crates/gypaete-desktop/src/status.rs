@@ -16,6 +16,59 @@ pub(crate) enum Tone {
     Finished,
 }
 
+/// The state of a session as a drawing can tell it, at a glance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Mark {
+    /// A program that is no agent, and runs.
+    Program,
+    Idle,
+    Working,
+    Waiting,
+    Done,
+    /// The program has ended, well or badly.
+    Ended,
+    Failed,
+    /// Nothing runs until it is started again.
+    Stopped,
+}
+
+pub(crate) fn mark(session: &SessionInfo) -> Mark {
+    if session.stopped {
+        return Mark::Stopped;
+    }
+    if let Some(exit) = session.exit {
+        return match exit.code {
+            Some(0) => Mark::Ended,
+            _ => Mark::Failed,
+        };
+    }
+    match session.status {
+        Status::None => Mark::Program,
+        Status::Idle => Mark::Idle,
+        Status::Working => Mark::Working,
+        Status::Waiting => Mark::Waiting,
+        Status::Done => Mark::Done,
+    }
+}
+
+/// The mark of a place: that of the state its line tells, as [`of_place`]
+/// chooses it. None where there is no tab.
+pub(crate) fn mark_of_place(tabs: &[&SessionInfo]) -> Option<Mark> {
+    if tabs.is_empty() {
+        return None;
+    }
+    let told = of_place(tabs.iter().copied()).map(|badge| badge.tone);
+    Some(match told {
+        Some(Tone::Attention) => Mark::Waiting,
+        Some(Tone::Busy) => Mark::Working,
+        Some(Tone::Finished) => Mark::Done,
+        Some(Tone::Quiet) if tabs.iter().all(|tab| tab.stopped) => Mark::Stopped,
+        Some(Tone::Quiet) => Mark::Idle,
+        None if tabs.iter().all(|tab| tab.exit.is_some()) => Mark::Ended,
+        None => Mark::Program,
+    })
+}
+
 /// What is said of a session besides its name, or of a place besides its
 /// own.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -317,6 +370,24 @@ mod tests {
                 text: "exited 2".to_owned()
             })
         );
+    }
+
+    #[test]
+    fn a_mark_tells_the_state_and_what_comes_before_it() {
+        assert_eq!(mark(&session(Status::None, "")), Mark::Program);
+        assert_eq!(mark(&session(Status::Waiting, "")), Mark::Waiting);
+        let ended = |code| SessionInfo {
+            exit: Some(Exit { code }),
+            ..session(Status::Working, "")
+        };
+        assert_eq!(mark(&ended(Some(0))), Mark::Ended);
+        assert_eq!(mark(&ended(Some(2))), Mark::Failed);
+        assert_eq!(mark(&ended(None)), Mark::Failed);
+        let stopped = SessionInfo {
+            stopped: true,
+            ..ended(Some(2))
+        };
+        assert_eq!(mark(&stopped), Mark::Stopped);
     }
 
     #[test]

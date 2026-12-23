@@ -474,6 +474,7 @@ fn create(client: &Client, new: New) -> Result<ExitCode, String> {
                 branch,
                 base: new.base,
             }),
+            ..CreateSession::default()
         })
         .map_err(explain)?;
 
@@ -515,6 +516,7 @@ fn start_if_stopped(client: &Client, session: &SessionId) -> Result<(), String> 
         env: own_env(),
         size,
         cell_pixels,
+        ..StartSession::default()
     };
     client
         .start_session(session, start)

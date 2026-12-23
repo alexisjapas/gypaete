@@ -7,6 +7,8 @@
 mod cli;
 mod drawn;
 mod environment;
+mod marble;
+mod marks;
 mod menu;
 mod metrics;
 mod places;
@@ -14,6 +16,7 @@ mod status;
 mod task_prompt;
 mod terminal_element;
 mod terminal_view;
+mod theme;
 #[cfg(test)]
 mod window_tests;
 mod workspace;
@@ -27,7 +30,8 @@ use std::time::Instant;
 use anyhow::{Context as _, anyhow};
 use gpui::{App, AppContext as _, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};
 use gypaete_client::{
-    ClientError, OwnProgram, RuntimeDir, daemon_program, start_tray, tray_program,
+    ClientError, OwnProgram, RuntimeDir, daemon_program, data_dir_from_env, start_tray,
+    tray_program,
 };
 
 use crate::cli::{Invocation, Options};
@@ -165,6 +169,7 @@ fn run(options: Options) -> anyhow::Result<()> {
     gpui_platform::application().run(move |cx: &mut App| {
         // Before any window or notification: it is who they come from.
         cx.set_app_identity(APP_ID, APP_NAME);
+        theme::install(Some(data_dir_from_env().join("theme")), cx);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();

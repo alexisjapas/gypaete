@@ -30,6 +30,7 @@ use crate::metrics::Metrics;
 use crate::places::{self, Line, Place, Row};
 use crate::terminal_element::{CellSize, measure_cell};
 use crate::terminal_view::TerminalView;
+use crate::theme::{self, Theme};
 use crate::workspace::{Connector, DaemonBuild, Reopen, Said, Workspace, session_to_create};
 
 /// The line of what is in no repository, in the list.
@@ -101,6 +102,23 @@ impl Harness {
             connector,
             daemon: Some(daemon),
         }
+    }
+
+    /// Gives the window another size, as dragging its edge would.
+    fn resize(&mut self, width: f32, height: f32) {
+        let scale = self
+            .cx
+            .update_window(self.window.into(), |_, window, _| {
+                window.resize(size(px(width), px(height)));
+                window.scale_factor()
+            })
+            .expect("window is open");
+        // A headless platform does not tell the window of its new size by
+        // itself, and does along with its scale.
+        self.cx
+            .simulate_window_scale_factor_change(self.window.into(), scale);
+        self.draw();
+        self.draw();
     }
 
     /// Closes the window, as its user would, and opens another one: with no
@@ -291,6 +309,25 @@ impl Harness {
             assert!(Instant::now() < deadline, "never reached: {what}");
             // A real window is woken by what its sessions report; this loop
             // drives the frames itself and has nothing to wait on.
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Draws frames until every square of marble the window shows is there.
+    fn wait_for_marble(&mut self) {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            self.draw();
+            let complete = self
+                .window
+                .update(&mut self.cx, |window, _, cx| window.has_its_marble(cx))
+                .expect("window is open");
+            if complete {
+                // What came in last is drawn by one more frame.
+                self.draw();
+                return;
+            }
+            assert!(Instant::now() < deadline, "the marble was never drawn");
             std::thread::sleep(Duration::from_millis(10));
         }
     }
@@ -612,6 +649,8 @@ fn open_window(
     connector: &Connector,
     options: &Options,
 ) -> WindowHandle<Workspace> {
+    // The fonts of the window, and a theme that is kept nowhere.
+    cx.update(|cx| theme::install(None, cx));
     let connection = connector.connect().expect("connect to the daemon");
     let connector = connector.clone();
     let window = cx
@@ -632,6 +671,11 @@ fn open_window(
         .expect("window opens");
     activate(cx, window);
     window
+}
+
+/// The colors a terminal has in the theme the window opens with.
+fn palette() -> Palette {
+    Theme::Light.palette()
 }
 
 /// Gives a window the focus of the desktop, which a headless one does not
@@ -704,7 +748,7 @@ fn draws_what_the_program_prints() {
         r"printf 'Gypaete\r\n\033[41m    \033[0m\r\n'",
         (0, 2),
     );
-    let palette = Palette::default();
+    let palette = palette();
 
     // An empty cell shows the terminal background.
     assert!(rendering.cell_is(20, 3, palette.background));
@@ -737,7 +781,7 @@ fn keeps_text_on_the_grid() {
         ),
         (0, 5),
     );
-    let background = Palette::default().background;
+    let background = palette().background;
 
     // "a日b": the wide character takes columns 1 and 2, so `b` is in column 3
     // and columns 4 and 5 stay empty.
@@ -766,7 +810,7 @@ fn keeps_text_on_the_grid() {
 
     // Inverse video paints the cell background with the foreground color.
     let inverse_starts_at = "bold italic under strike ".len() as u16;
-    assert!(!rendering.cell_is(inverse_starts_at - 1, 0, Palette::default().foreground));
+    assert!(!rendering.cell_is(inverse_starts_at - 1, 0, palette().foreground));
     assert!(rendering.ink(0, inverse_starts_at, inverse_starts_at + 6, background) > 500);
 
     // The box is six cells wide and three rows tall, with nothing beside it.
@@ -1242,7 +1286,12 @@ fn a_program_is_told_when_its_terminal_gains_and_loses_the_focus() {
     let screen = harness.screen();
     let cursor = screen.cursor.expect("the cursor is shown");
     let without = harness.render("focus_without");
-    assert!(without.cell_is(cursor.col, cursor.row, screen.background));
+    // What is asked is over a veil, which is on the background too.
+    let color = |col: u16| {
+        let (x, y) = without.at(f32::from(col) + 0.5, f32::from(cursor.row) + 0.5);
+        without.image.get_pixel(x, y).0
+    };
+    assert_eq!(color(cursor.col), color(cursor.col + 2));
 }
 
 #[test]
@@ -1329,8 +1378,8 @@ fn several_sessions_run_side_by_side() {
     // The list is drawn beside the terminal, which starts further right,
     // and the tabs above it.
     let rendering = harness.render("several_sessions_run_side_by_side");
-    let background = Palette::default().background;
-    assert!(rendering.origin.x > px(260.));
+    let background = palette().background;
+    assert!(rendering.origin.x > px(252.));
     assert!(rendering.origin.y >= px(30.));
     assert!(rendering.ink(0, 0, 2, background) > 20, "the terminal");
     let list = (0..rendering.at(0., 0.).0)
@@ -1622,7 +1671,9 @@ fn the_list_follows_what_agents_report() {
 
     // The agent of the session that is not shown starts to work: the list
     // says so, and nobody is interrupted for it.
-    let palette = Palette::default();
+    let gold = Rgb::from_hex(0xc2_95_3f);
+    let working = Rgb::from_hex(0x35_5c_8a);
+    let done = Rgb::from_hex(0x35_70_5f);
     // What is of a colour in the list, then above the terminal: the mark
     // of the place, then that of the tab.
     let marks = |harness: &mut Harness, name: &str, color: Rgb| {
@@ -1630,7 +1681,7 @@ fn the_list_follows_what_agents_report() {
         let (left, top) = rendering.at(0., 0.);
         let of_that_color = |x, y| close(rendering.image.get_pixel(x, y).0, color);
         let list = (0..left)
-            .flat_map(|x| (0..120).map(move |y| (x, y)))
+            .flat_map(|x| (0..160).map(move |y| (x, y)))
             .filter(|&(x, y)| of_that_color(x, y))
             .count();
         let tabs = (left..rendering.image.width())
@@ -1639,14 +1690,16 @@ fn the_list_follows_what_agents_report() {
             .count();
         (list, tabs)
     };
-    assert_eq!(marks(&mut harness, "status_none", palette.ansi[3]), (0, 0));
+    assert_eq!(marks(&mut harness, "status_none", gold), (0, 0));
     harness.report(&first, AgentEvent::new(AgentEventKind::TurnStarted));
     harness.wait_for_window("the agent is at work", |window| {
         window.sessions[0].status == Status::Working
     });
-    let (list, tabs) = marks(&mut harness, "status_working", palette.ansi[4]);
+    // On the line of the place that is shown, only what waits keeps its
+    // color.
+    let (list, tabs) = marks(&mut harness, "status_working", working);
     assert!(
-        list > 10 && tabs > 10,
+        list == 0 && tabs > 10,
         "{list} in the list, {tabs} on the tab"
     );
 
@@ -1659,15 +1712,12 @@ fn the_list_follows_what_agents_report() {
     harness.wait_for_window("the user is told that it waits", |window| {
         window.notices.len() == 1
     });
-    let (list, tabs) = marks(&mut harness, "status_waiting", palette.ansi[3]);
+    let (list, tabs) = marks(&mut harness, "status_waiting", gold);
     assert!(
         list > 10 && tabs > 10,
         "{list} in the list, {tabs} on the tab"
     );
-    assert_eq!(
-        marks(&mut harness, "status_waiting", palette.ansi[4]),
-        (0, 0)
-    );
+    assert_eq!(marks(&mut harness, "status_waiting", working), (0, 0));
 
     harness.report(&first, AgentEvent::new(AgentEventKind::Unblocked));
     harness.report(
@@ -1677,9 +1727,9 @@ fn the_list_follows_what_agents_report() {
     harness.wait_for_window("the user is told that it is done", |window| {
         window.notices.len() == 2
     });
-    let (list, tabs) = marks(&mut harness, "status_done", palette.ansi[2]);
+    let (list, tabs) = marks(&mut harness, "status_done", done);
     assert!(
-        list > 10 && tabs > 10,
+        list == 0 && tabs > 10,
         "{list} in the list, {tabs} on the tab"
     );
     let notices = harness
@@ -1873,7 +1923,7 @@ fn a_task_is_asked_for_in_the_window_and_listed_under_its_worktree() {
         snapshot.row_text(0) == "one"
     });
 
-    // A click in the terminal while a task is asked for closes the prompt:
+    // A click beside the prompt while a task is asked for closes it:
     // the keys and what an input method writes go to one place, and what
     // was typed for the prompt is not for the program.
     harness.press("ctrl-shift-n");
@@ -1881,8 +1931,9 @@ fn a_task_is_asked_for_in_the_window_and_listed_under_its_worktree() {
         window.prompt.is_some()
     });
     harness.press("a b");
-    harness.click(4, 3);
-    harness.wait_for_window("a click in the terminal closes the prompt", |window| {
+    // Past the box of the prompt, which is over the middle of the window.
+    harness.click(70, 3);
+    harness.wait_for_window("a click beside the prompt closes it", |window| {
         window.prompt.is_none()
     });
     harness.press("z");
@@ -2490,7 +2541,9 @@ fn a_stopped_session_is_started_again_by_a_click_or_by_enter() {
     });
     harness.press("enter");
     harness.wait_until("the program, a third time", |snapshot| {
-        snapshot.row_text(6) == "started"
+        let text = snapshot.text();
+        let last = text.lines().rfind(|line| !line.is_empty());
+        last == Some("started")
     });
     harness.wait_for_window("the session runs", |window| !window.sessions[0].stopped);
     // Enter is then a key like another, for the program. The window is
@@ -2667,6 +2720,154 @@ fn replace_the_build_of_the_window(harness: &mut Harness, reopen: Option<Reopen>
     if lost {
         harness.press("y");
     }
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_window_with_room_says_how_many_agents_wait_and_leads_to_them() {
+    let mut harness = Harness::start("printf one; cat");
+    harness.wait_until("the first session", |snapshot| {
+        snapshot.row_text(0) == "one"
+    });
+    for name in ["two", "three", "four"] {
+        harness.start_session(&format!("printf {name}; cat"));
+        harness.wait_until("the next session", |snapshot| snapshot.row_text(0) == name);
+    }
+    harness.wait_for_window("the sessions are listed", |window| {
+        window.sessions.len() == 4
+    });
+    harness.resize(1240., 660.);
+    let sessions: Vec<SessionId> = harness
+        .window
+        .update(&mut harness.cx, |window, _, _| {
+            window
+                .sessions
+                .iter()
+                .map(|session| session.id.clone())
+                .collect()
+        })
+        .expect("window is open");
+    for (session, kind, detail) in [
+        (
+            0,
+            AgentEventKind::Blocked,
+            "Bash: Run the tests of the workspace",
+        ),
+        (
+            1,
+            AgentEventKind::Blocked,
+            "Edit crates/gypaete-term/src/color.rs",
+        ),
+        (2, AgentEventKind::TurnEnded, "All tests pass."),
+        (3, AgentEventKind::TurnStarted, ""),
+    ] {
+        harness.report(
+            &sessions[session],
+            AgentEvent::new(AgentEventKind::TurnStarted),
+        );
+        harness.report(&sessions[session], AgentEvent::new(kind).detail(detail));
+    }
+    harness.wait_for_window("two agents wait", |window| {
+        let count = |status| {
+            let has = |session: &&gypaete_client::SessionInfo| session.status == status;
+            window.sessions.iter().filter(has).count()
+        };
+        (
+            count(Status::Waiting),
+            count(Status::Done),
+            count(Status::Working),
+        ) == (2, 1, 1)
+    });
+    harness.wait_for_marble();
+    harness.render("window_light");
+    harness.act(|window, _, cx| window.switch_theme(cx));
+    harness.wait_for_marble();
+    harness.wait_until("the terminal turns dark", |snapshot| {
+        snapshot.background == Theme::Dark.palette().background
+    });
+    harness.render("window_dark");
+
+    // Each click on how many wait shows the next one that does.
+    for waiting in [0, 1, 0] {
+        harness.click_on("waiting");
+        harness.wait_for_window("an agent that waits is shown", |window| {
+            window.selected() == Some(&window.sessions[waiting].id)
+        });
+    }
+    harness.press("ctrl-shift-w");
+    harness.wait_for_window("closing it is asked", |window| window.said.is_some());
+    harness.render("window_asks");
+
+    // The buttons do what the keys do.
+    harness.click_on("refuse");
+    harness.wait_for_window("it is kept", |window| {
+        window.said.is_none() && window.sessions.len() == 4
+    });
+    harness.press("ctrl-shift-w");
+    harness.wait_for_window("closing it is asked again", |window| window.said.is_some());
+    harness.click_on("agree");
+    harness.wait_for_window("it is closed", |window| window.sessions.len() == 3);
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn the_theme_changes_for_the_window_and_for_the_programs_that_run() {
+    let mut harness = Harness::start(r"printf '\033[31mred\033[0m plain'; read -r _");
+    harness.wait_until("the session", |snapshot| {
+        snapshot.row_text(0) == "red plain"
+    });
+    harness.resize(1240., 760.);
+    let shows = |theme: Theme| {
+        let palette = theme.palette();
+        move |snapshot: &Snapshot| {
+            snapshot.background == palette.background && snapshot.row(0)[0].fg == palette.ansi[1]
+        }
+    };
+    // Light from the first screen, though nobody chose it.
+    harness.wait_until("the light theme", shows(Theme::Light));
+    let light = harness.render("theme_light");
+    assert!(light.cell_is(40, 5, Theme::Light.palette().background));
+
+    harness.act(|window, _, cx| window.switch_theme(cx));
+    harness.wait_until("the terminal turns dark", shows(Theme::Dark));
+    let dark = harness.render("theme_dark");
+    assert!(dark.cell_is(40, 5, Theme::Dark.palette().background));
+
+    // A session that is started now is dark from its first screen.
+    harness.start_session("printf '\\033[31mnew'; read -r _");
+    harness.wait_until("the new session", |snapshot| snapshot.row_text(0) == "new");
+    assert!(shows(Theme::Dark)(&harness.screen()));
+
+    harness.act(|window, _, cx| window.switch_theme(cx));
+    harness.wait_until("light again", shows(Theme::Light));
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn the_marble_stays_where_it_is_when_the_window_grows() {
+    let mut harness = Harness::start("printf one; read -r _");
+    harness.wait_until("the session", |snapshot| snapshot.row_text(0) == "one");
+    harness.press("ctrl-shift-w enter");
+    harness.wait_for_window("the session is closed", |window| window.sessions.is_empty());
+
+    // Nothing but marble below what is written, on both surfaces.
+    harness.resize(1100., 700.);
+    harness.wait_for_marble();
+    let before = harness.picture("marble_before");
+    harness.resize(1500., 1000.);
+    harness.wait_for_marble();
+    let after = harness.picture("marble_after");
+    // The list is as wide in both, and above its footer nothing moved.
+    let scale = before.width() / 1100;
+    let mut colors = std::collections::HashSet::new();
+    for y in (300..600).step_by(7) {
+        for x in (4..280).step_by(7) {
+            let (x, y) = (x * scale, y * scale);
+            assert_eq!(before.get_pixel(x, y), after.get_pixel(x, y), "at {x}, {y}");
+            colors.insert(before.get_pixel(x, y).0);
+        }
+    }
+    assert!(colors.len() > 20, "a stone is not of one color");
 }
 
 #[test]
@@ -2925,6 +3126,7 @@ fn agents_are_chosen_in_the_window_and_started_in_tabs() {
 
     // They are chosen where the terminal is, which what is typed does not
     // reach meanwhile.
+    harness.resize(1100., 560.);
     harness.click_on("choose-agents");
     harness.wait_for_window("the agents are shown", |window| window.choosing_agents);
     harness.picture("agents");
@@ -3026,7 +3228,11 @@ fn agents_are_chosen_in_the_window_and_started_in_tabs() {
         assert_eq!(tab.cwd, made.path);
         assert_eq!(tab.worktree, made.name);
     });
+    harness.wait_for_marble();
     harness.picture("tabs_of_a_worktree");
+    harness.act(|window, _, cx| window.switch_theme(cx));
+    harness.wait_for_marble();
+    harness.picture("tabs_of_a_worktree_dark");
 
     // Ctrl+Tab goes from one tab to the other, and stays in the worktree.
     harness.press("ctrl-tab");

@@ -21,10 +21,11 @@ use gypaete_client::{
     StartSession,
 };
 use gypaete_term::input::{self, Key, Modifiers, MouseAction, Wheel};
-use gypaete_term::{GridSize, Modes, Palette, Pointed, Selection, Snapshot, Unit};
+use gypaete_term::{GridSize, Modes, Pointed, Selection, Snapshot, Unit};
 
 use crate::metrics::Metrics;
 use crate::terminal_element::{GridLayout, TerminalElement, to_hsla};
+use crate::theme;
 
 /// Monospace fonts tried in order when `GYPAETE_FONT` is not set. A bundled
 /// font will replace this guesswork once there is a settings file.
@@ -43,7 +44,7 @@ const FONT_CANDIDATES: &[&str] = &[
 
 const FONT_SIZE: Pixels = px(14.);
 /// Space between the edge of the view and the grid.
-pub(crate) const PADDING: Pixels = px(6.);
+pub(crate) const PADDING: Pixels = px(12.);
 
 /// Delay between two characters typed by `--bench-typing`: long enough for
 /// each one to get its own frame, even on a 30 Hz display.
@@ -60,7 +61,7 @@ pub(crate) type SharedMetrics = Rc<RefCell<Metrics>>;
 #[derive(Clone, Debug)]
 pub(crate) enum Open {
     /// A session that does not exist yet.
-    Create(CreateSession),
+    Create(Box<CreateSession>),
     /// A session that runs already.
     Attach(SessionId),
     /// A session that is stopped: it is started again, in a terminal of
@@ -170,7 +171,7 @@ impl TerminalView {
             grid: None,
             snapshot: Snapshot {
                 // Until the first frame, so the window does not flash black.
-                background: Palette::default().background,
+                background: theme::current(cx).palette().background,
                 ..Snapshot::default()
             },
             focus_handle,
@@ -237,9 +238,9 @@ impl TerminalView {
                 let create = CreateSession {
                     size: grid,
                     cell_pixels,
-                    ..create.clone()
+                    ..CreateSession::clone(create)
                 };
-                self.open(Open::Create(create), window, cx);
+                self.open(Open::Create(Box::new(create)), window, cx);
             }
             // The size it is started with is the one just noted.
             State::Unstarted(open) => {
@@ -373,12 +374,13 @@ impl TerminalView {
                 env: crate::environment::for_a_session(),
                 size,
                 cell_pixels,
+                ..StartSession::default()
             }
         });
         let opening = cx.background_spawn(async move {
             let (began, session) = match open {
                 Open::Create(create) => {
-                    let info = client.create_session(create)?;
+                    let info = client.create_session(*create)?;
                     let session = info.id.clone();
                     (Some(ViewEvent::Created(Box::new(info))), session)
                 }
@@ -736,7 +738,7 @@ impl Render for TerminalView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let State::Failed(reason) = &self.state {
             // In place of the session, the reason there is none to show.
-            let palette = Palette::default();
+            let palette = theme::current(cx).palette();
             return div()
                 .size_full()
                 .p(PADDING)

@@ -98,6 +98,16 @@ impl Emulator {
         }
     }
 
+    /// Resolves colors with `palette` from here on, and answers with it the
+    /// programs that ask for colors. Returns the palette it replaces.
+    ///
+    /// The emulator keeps which color was asked for, not what it looked
+    /// like: what is on the screen already changes too. The colors a
+    /// program gave as red, green and blue stay what they are.
+    pub fn set_palette(&mut self, palette: Palette) -> Palette {
+        std::mem::replace(&mut self.palette, palette)
+    }
+
     /// Feeds program output to the emulator.
     pub fn advance(&mut self, bytes: &[u8]) {
         self.parser.advance(&mut self.term, bytes);
@@ -733,6 +743,29 @@ mod tests {
         };
         let reply = String::from_utf8_lossy(reply);
         assert!(reply.starts_with("\x1b]11;rgb:1818/1818/1818"), "{reply:?}");
+    }
+
+    #[test]
+    fn another_palette_changes_what_is_on_the_screen_already() {
+        let mut emulator = emulator(80, 24);
+        // The second color of the palette, then one given in full.
+        emulator.advance(b"\x1b[31ma\x1b[38;2;1;2;3mb");
+        assert_eq!(emulator.set_palette(Palette::marble()), Palette::default());
+
+        let mut snapshot = Snapshot::default();
+        emulator.snapshot(&mut snapshot);
+        let palette = Palette::marble();
+        assert_eq!(snapshot.background, palette.background);
+        assert_eq!(snapshot.row(0)[0].fg, palette.ansi[1]);
+        assert_eq!(snapshot.row(0)[1].fg, Rgb::new(1, 2, 3));
+
+        emulator.advance(b"\x1b]11;?\x07");
+        let events = emulator.take_events();
+        let [EmulatorEvent::Reply(reply)] = events.as_slice() else {
+            panic!("expected one reply, got {events:?}");
+        };
+        let reply = String::from_utf8_lossy(reply);
+        assert!(reply.starts_with("\x1b]11;rgb:fafa/f7f7/f4f4"), "{reply:?}");
     }
 
     #[test]

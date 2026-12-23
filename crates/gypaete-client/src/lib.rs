@@ -27,11 +27,12 @@ use gypaete_proto::{
     ClientMessage, ClientRequest, ErrorReply, ProtocolError, Receiver, Sender, ServerEvent,
     ServerMessage, ServerReply,
 };
+use gypaete_term::Palette;
 use parking_lot::Mutex;
 
 use crate::terminal::Shared;
 
-pub use gypaete_proto::local::{RUNTIME_DIR_VARIABLE, RuntimeDir, build_of};
+pub use gypaete_proto::local::{RUNTIME_DIR_VARIABLE, RuntimeDir, build_of, data_dir_from_env};
 pub use gypaete_proto::{
     AgentEvent, AgentEventKind, AgentInfo, CreateSession, ErrorCode, Exit, InWorktree,
     RepositoryInfo, SessionId, SessionInfo, StartSession, Status, WorktreeInfo,
@@ -173,6 +174,8 @@ pub(crate) struct Inner {
     /// `None` once the connection is lost: nothing more can be waited for.
     waiting: Mutex<Option<HashMap<u64, Waiter>>>,
     terminals: Mutex<HashMap<SessionId, Weak<Shared>>>,
+    /// The colors this client draws with, once it said so.
+    palette: Mutex<Option<Palette>>,
     on_event: EventCallback,
 }
 
@@ -203,6 +206,7 @@ impl Client {
             next_id: AtomicU64::new(1),
             waiting: Mutex::new(Some(HashMap::new())),
             terminals: Mutex::new(HashMap::new()),
+            palette: Mutex::new(None),
             on_event: Box::new(on_event),
         });
 
@@ -308,8 +312,30 @@ impl Client {
         self.inner.request_ok(ClientRequest::Subscribe)
     }
 
+    /// The colors this client draws terminals with: those it is attached to
+    /// change now, and those it attaches to later, creates or starts have
+    /// them from the start. A client that says nothing is sent the colors
+    /// each terminal has by itself.
+    ///
+    /// The host of a session that was started by an older build does not
+    /// know the request: its terminal keeps the colors it had.
+    pub fn set_palette(&self, palette: Palette) {
+        *self.inner.palette.lock() = Some(palette.clone());
+        let attached: Vec<SessionId> = {
+            let terminals = self.inner.terminals.lock();
+            terminals.keys().cloned().collect()
+        };
+        for session in attached {
+            self.inner.notify(ClientRequest::SetPalette {
+                session,
+                palette: palette.clone(),
+            });
+        }
+    }
+
     /// Starts a program in a new session.
-    pub fn create_session(&self, create: CreateSession) -> Result<SessionInfo, ClientError> {
+    pub fn create_session(&self, mut create: CreateSession) -> Result<SessionInfo, ClientError> {
+        create.palette = create.palette.or_else(|| self.inner.palette.lock().clone());
         match self.inner.request(ClientRequest::CreateSession(create))? {
             ServerReply::Session(session) => Ok(session),
             other => Err(unexpected(other)),
@@ -325,8 +351,9 @@ impl Client {
     pub fn start_session(
         &self,
         session: &SessionId,
-        start: StartSession,
+        mut start: StartSession,
     ) -> Result<SessionInfo, ClientError> {
+        start.palette = start.palette.or_else(|| self.inner.palette.lock().clone());
         let request = ClientRequest::StartSession {
             session: session.clone(),
             start,
@@ -472,6 +499,14 @@ impl Client {
         let terminal = made.lock().take();
         match terminal {
             Some(terminal) => {
+                // Before the first frame is asked for, which has them then.
+                let palette = self.inner.palette.lock().clone();
+                if let Some(palette) = palette {
+                    self.inner.notify(ClientRequest::SetPalette {
+                        session: session.clone(),
+                        palette,
+                    });
+                }
                 // The first frame is on its way before anyone draws.
                 terminal.request_frame();
                 Ok(terminal)

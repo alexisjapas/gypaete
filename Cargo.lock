@@ -2467,6 +2467,7 @@ dependencies = [
  "gpui_renderer_wgpu",
  "gypaete-client",
  "gypaete-daemon",
+ "gypaete-marble",
  "gypaete-term",
  "image",
  "log",
@@ -2488,6 +2489,13 @@ dependencies = [
  "log",
  "parking_lot",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "gypaete-marble"
+version = "0.0.0"
+dependencies = [
+ "gypaete-term",
 ]
 
 [[package]]

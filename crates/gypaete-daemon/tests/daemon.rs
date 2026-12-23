@@ -511,6 +511,7 @@ impl TestClient {
             env,
             size: GridSize::new(200, 16),
             cell_pixels: (8, 16),
+            palette: None,
         };
         let request = ClientRequest::StartSession {
             session: session.clone(),

@@ -168,15 +168,25 @@ impl RenamePrompt {
             }));
     }
 
-    /// Takes a key press. Enter asks for the name that is typed, unless
-    /// there is none; the name the branch has already asks for nothing.
+    /// What Enter, or the button that stands for it, does: it asks for the
+    /// name that is typed, unless there is none; the name the branch has
+    /// already asks for nothing.
+    pub(crate) fn submit(&self) -> Renamed {
+        if self.line.text.is_empty() {
+            Renamed::Open
+        } else if self.line.text == self.branch {
+            Renamed::Cancelled
+        } else {
+            Renamed::Asked(self.line.text.clone())
+        }
+    }
+
+    /// Takes a key press.
     pub(crate) fn key(&mut self, keystroke: &Keystroke) -> Renamed {
         let held = keystroke.modifiers;
         match keystroke.key.as_str() {
             "escape" => return Renamed::Cancelled,
-            "enter" if self.line.text.is_empty() => {}
-            "enter" if self.line.text == self.branch => return Renamed::Cancelled,
-            "enter" => return Renamed::Asked(self.line.text.clone()),
+            "enter" => return self.submit(),
             _ if self.line.edit(keystroke) => {}
             _ if held.control || held.alt || held.platform => {}
             _ => {
@@ -238,11 +248,23 @@ impl TaskPrompt {
         self.repositories.get(self.chosen)
     }
 
+    pub(crate) fn repositories(&self) -> &[RepositoryInfo] {
+        &self.repositories
+    }
+
+    /// Makes the task one for another repository of the list.
+    pub(crate) fn choose(&mut self, index: usize) {
+        if index < self.repositories.len() {
+            self.chosen = index;
+        }
+    }
+
     /// Whether there is another repository to choose.
     pub(crate) fn has_a_choice(&self) -> bool {
         self.repositories.len() > 1
     }
 
+    #[cfg(test)]
     pub(crate) fn text(&self) -> &str {
         &self.line.text
     }
@@ -261,7 +283,7 @@ impl TaskPrompt {
 
     /// The task as it is typed so far, if a branch is and the line is
     /// finished.
-    fn task(&self) -> Option<Task> {
+    pub(crate) fn task(&self) -> Option<Task> {
         let repository = self.repository()?;
         let mut words = words(&self.line.text).ok()?.into_iter();
         let branch = words.next()?;
@@ -509,6 +531,12 @@ mod tests {
         assert_eq!(prompt.text(), "fix");
         assert_eq!(prompt.key(&control("u")), Outcome::Open);
         assert_eq!(prompt.text(), "");
+        // One can be chosen by its place in the list, and only one that is
+        // there.
+        prompt.choose(0);
+        assert_eq!(prompt.repository(), Some(&repository("app")));
+        prompt.choose(2);
+        assert_eq!(prompt.repository(), Some(&repository("app")));
         // Only a branch: the shell is what is started.
         type_text(&mut prompt, "fix");
         let Outcome::Asked(task) = prompt.key(&key("enter")) else {

@@ -275,6 +275,25 @@ The time per hook is the real time divided by 500.
 Nothing checks the budgets automatically yet. CI has no display and no graphics
 adapter, so it cannot run the window measurements as they are.
 
+## With the marble and the themes
+
+Measured on 2026-12-23 on the same machine, with a release build and the
+window at its default size of 1240 × 660, larger than that of the reference
+setup, and before the window had tabs. Two typing runs as above, through the daemon.
+
+| | |
+|---|---|
+| Input latency, software part | p50 0.98 and 1.03 ms, p99 1.77 and 1.83 ms |
+| Frame build | p50 0.32 and 0.33 ms, p99 1.45 and 1.47 ms |
+| Resident memory after the run | 149 and 150 MiB |
+
+A square of marble of 256 × 256 pixels takes about 16 ms to compute, away
+from the UI thread (`cargo run --release -p gypaete-marble --example slab`).
+Only what a surface shows for the first time is computed. The marble was
+drawn again after the typing runs, in squares of the same size. The build before
+these changes was not measured in the same window: what they add is not
+known.
+
 ## Not measured yet
 
 - End-to-end latency, from the key press to the photons.
