@@ -23,7 +23,7 @@ use gypaete_term::Palette;
 use crate::cli::Options;
 use crate::places::{self, Heading, Row};
 use crate::status::{self, Notice, Tone};
-use crate::task_prompt::{Outcome, Task as AskedTask, TaskPrompt, tail};
+use crate::task_prompt::{self, Outcome, Task as AskedTask, TaskPrompt, Unfinished};
 use crate::terminal_element::to_hsla;
 use crate::terminal_view::{Open, PADDING, SharedMetrics, TerminalView, ViewEvent, pick_font};
 use crate::{Failure, describe};
@@ -964,6 +964,17 @@ impl Workspace {
         }
         // While a task is asked for, every key is for its prompt.
         if let Some(prompt) = &mut self.prompt {
+            let held = event.keystroke.modifiers;
+            // The key that pastes in a terminal, and the one that pastes
+            // everywhere else.
+            if held.control && !held.alt && !held.platform && event.keystroke.key == "v" {
+                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                    prompt.insert(&text);
+                }
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
             match prompt.key(&event.keystroke) {
                 Outcome::Open => {}
                 Outcome::Cancelled => {
@@ -1227,28 +1238,33 @@ impl Render for Workspace {
                     if prompt.has_a_choice() {
                         title.push_str(" (Tab: another)");
                     }
-                    let typed = prompt.text();
-                    let line = if typed.is_empty() {
-                        div().child("branch, then a command")
+                    let (before, after) = prompt.around_cursor();
+                    let (before, after) = task_prompt::window(before, after, PROMPT_CHARACTERS);
+                    // Where what is typed goes.
+                    let cursor = div().w(px(2.)).mx(px(1.)).bg(text);
+                    let line = div()
+                        .flex()
+                        .px_1()
+                        .bg(to_hsla(background))
+                        .border_1()
+                        .border_color(border);
+                    let line = if prompt.text().is_empty() {
+                        line.child(cursor).child("branch, then a command")
                     } else {
-                        div()
-                            .text_color(text)
-                            .child(SharedString::from(tail(typed, PROMPT_CHARACTERS)))
+                        line.text_color(text)
+                            .child(SharedString::from(before))
+                            .child(cursor)
+                            .child(SharedString::from(after))
+                    };
+                    let keys = match prompt.unfinished() {
+                        None => "Enter starts it, Esc cancels",
+                        Some(Unfinished::Quote) => "A quote is not closed. Esc cancels",
+                        Some(Unfinished::Backslash) => "Nothing follows the backslash. Esc cancels",
                     };
                     footer
                         .child(div().truncate().child(SharedString::from(title)))
-                        .child(
-                            div()
-                                .flex()
-                                .px_1()
-                                .bg(to_hsla(background))
-                                .border_1()
-                                .border_color(border)
-                                .child(line)
-                                // Where what is typed goes.
-                                .child(div().w(px(2.)).ml(px(1.)).bg(text)),
-                        )
-                        .child(small("Enter starts it, Esc cancels".to_owned()))
+                        .child(line)
+                        .child(small(keys.to_owned()))
                 }
                 None => footer.child("No repository is known.").child(small(
                     "Add one with “+ Add a repository”, then ask again. Any key closes this."

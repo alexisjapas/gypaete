@@ -535,7 +535,11 @@ knows, with or without a session, under `repository / worktree`, and the
 sessions of each under it. From that list:
 
 - **A task is started.** Ctrl+Shift+N asks for a branch and a command, for
-  one of the repositories the daemon knows.
+  one of the repositories the daemon knows. The line is edited where its
+  cursor is, and the clipboard is pasted into it with Ctrl+V. The command
+  is split into words as a shell would for the simple cases: quotes keep
+  an argument with blanks together, which is how an agent is told what to
+  do.
 - **A repository is added**, with the folder dialog of the desktop: any
   folder inside the repository will do.
 - **A terminal is opened in a worktree** with the `+` of its line: a task
@@ -755,9 +759,9 @@ What repositories and worktrees leave out so far:
   is not removed by force: the command line does both. The folder dialog is
   that of the desktop portal: without one, a repository is added from the
   command line.
-- In the prompt for a task, the line is only changed at its end, nothing can
-  be pasted, the command cannot hold an argument with a space, and text
-  composed by an input method is not taken.
+- In the prompt for a task, text composed by an input method is not taken.
+  Its command is split into words by a few rules of a shell and not by a
+  shell: quotes and backslashes, but no variable, no `~` and no pattern.
 - Clients are told when the daemon makes or removes a worktree, not when
   git itself is used to: nothing watches a repository, nor what changes
   inside a worktree.

@@ -1479,6 +1479,107 @@ fn a_task_is_asked_for_in_the_window_and_listed_under_its_worktree() {
 
 #[test]
 #[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_task_is_pasted_corrected_and_given_an_argument_with_blanks() {
+    let mut harness = Harness::start("printf one; cat");
+    harness.wait_until("the first session", |snapshot| {
+        snapshot.row_text(0) == "one"
+    });
+    let app = harness.connector.runtime_dir.path().join("app");
+    std::fs::create_dir_all(&app).expect("create the repository");
+    git(&app, &["init", "--quiet", "--initial-branch", "main"]);
+    std::fs::write(app.join("README"), "one\n").expect("write a file");
+    git(&app, &["add", "README"]);
+    git(&app, &["commit", "--quiet", "--message", "first"]);
+    let socket = harness.connector.runtime_dir.daemon_socket();
+    let client = Client::connect(&socket, "test", |_| {}).expect("connect to the daemon");
+    client
+        .add_repository(&app.to_string_lossy(), "")
+        .expect("the repository is added");
+
+    harness.press("ctrl-shift-n");
+    harness.wait_for_window("the prompt is open", |window| {
+        window
+            .prompt
+            .as_ref()
+            .is_some_and(|prompt| prompt.repository().is_some())
+    });
+    let typed = |harness: &mut Harness| {
+        harness
+            .window
+            .update(&mut harness.cx, |window, _, _| {
+                window.prompt.as_ref().map(|prompt| {
+                    let (before, after) = prompt.around_cursor();
+                    (
+                        before.to_owned(),
+                        after.to_owned(),
+                        prompt.unfinished().is_some(),
+                    )
+                })
+            })
+            .expect("window is open")
+    };
+    let paste = |harness: &mut Harness, text: &str, keys: &'static str| {
+        let text = text.to_owned();
+        harness
+            .cx
+            .update(|cx| cx.write_to_clipboard(ClipboardItem::new_string(text)));
+        harness.press(keys);
+        harness.draw();
+    };
+
+    // A quote that is not closed: the prompt says so, and Enter starts
+    // nothing.
+    paste(&mut harness, "x sh \"open", "ctrl-v");
+    assert_eq!(
+        typed(&mut harness),
+        Some(("x sh \"open".to_owned(), String::new(), true))
+    );
+    harness.render("task_unfinished");
+    harness.press("enter");
+    harness.draw();
+    assert_eq!(
+        typed(&mut harness),
+        Some(("x sh \"open".to_owned(), String::new(), true))
+    );
+
+    // Start over. What is pasted is one line, whatever it was, and the
+    // line is corrected where it is wrong: here its first letter is
+    // missing.
+    harness.press("ctrl-u");
+    paste(
+        &mut harness,
+        "ix/quote sh -c 'printf \"%s|\" \"$@\"; cat'\n",
+        "ctrl-shift-v",
+    );
+    paste(&mut harness, "sh \"two words\" three", "ctrl-v");
+    harness.press("home f right");
+    harness.draw();
+    assert_eq!(
+        typed(&mut harness),
+        Some((
+            "fi".to_owned(),
+            "x/quote sh -c 'printf \"%s|\" \"$@\"; cat' sh \"two words\" three".to_owned(),
+            false
+        ))
+    );
+    harness.render("task_corrected");
+
+    harness.press("enter");
+    harness.wait_for_window("the task is listed in its worktree", |window| {
+        window.prompt.is_none()
+            && window
+                .sessions
+                .iter()
+                .any(|session| session.repository == "app" && !session.worktree.is_empty())
+    });
+    // The program got its arguments as they were quoted.
+    harness.wait_until("the program of the task prints its arguments", |snapshot| {
+        snapshot.row_text(0) == "two words|three|"
+    });
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
 fn repositories_and_worktrees_are_managed_from_the_window() {
     let mut harness = Harness::start("printf one; cat");
     harness.wait_until("the first session", |snapshot| {

@@ -136,7 +136,9 @@ What it does and does not do:
   their sessions, and `gypaete worktree remove` deletes one, unless a
   session still runs in it or, without `--force`, it holds work that is not
   committed. Git 2.36 or later is needed. In the window, Ctrl+Shift+N asks
-  for a branch and a command and starts the same task. Every worktree has
+  for a branch and a command and starts the same task; quotes keep an
+  argument with blanks together, as in
+  `fix/wheel claude "the wheel scrolls the wrong way"`. Every worktree has
   its line in the list of the window, with its sessions under it; from
   there a repository is added, a terminal is opened in a worktree, and a
   worktree is removed.

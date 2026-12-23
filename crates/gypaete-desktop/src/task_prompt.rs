@@ -3,8 +3,9 @@
 //!
 //! This is the state of the prompt and what keys do to it, with nothing of
 //! the window in it. One line is typed: the branch, then the command if it
-//! is not the shell. The line is only ever changed at its end, which is
-//! enough for the name of a branch.
+//! is not the shell. The command is split into words as a shell would for
+//! the simple cases, so that an argument can hold blanks: what an agent is
+//! asked to do is one.
 
 use gpui::Keystroke;
 use gypaete_client::{InWorktree, RepositoryInfo};
@@ -18,6 +19,9 @@ pub(crate) struct TaskPrompt {
     /// Which of them the task is for.
     chosen: usize,
     text: String,
+    /// Where what is typed goes: an index into `text`, between two
+    /// characters.
+    cursor: usize,
 }
 
 /// A task that was asked for.
@@ -28,6 +32,15 @@ pub(crate) struct Task {
     pub(crate) directory: String,
     /// The program and its arguments; empty for the shell.
     pub(crate) program: Vec<String>,
+}
+
+/// Why a line cannot be split into words yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Unfinished {
+    /// A quote is not closed.
+    Quote,
+    /// Nothing follows a backslash.
+    Backslash,
 }
 
 /// What a key did to the prompt.
@@ -52,6 +65,7 @@ impl TaskPrompt {
             repositories,
             chosen,
             text: String::new(),
+            cursor: 0,
         }
     }
 
@@ -69,10 +83,23 @@ impl TaskPrompt {
         &self.text
     }
 
-    /// The task as it is typed so far, if a branch is.
+    /// What is typed, as the part before where typing goes and the part
+    /// after it.
+    pub(crate) fn around_cursor(&self) -> (&str, &str) {
+        self.text.split_at(self.cursor)
+    }
+
+    /// What keeps the line from being a task yet, if something in it is
+    /// not finished.
+    pub(crate) fn unfinished(&self) -> Option<Unfinished> {
+        words(&self.text).err()
+    }
+
+    /// The task as it is typed so far, if a branch is and the line is
+    /// finished.
     fn task(&self) -> Option<Task> {
         let repository = self.repository()?;
-        let mut words = self.text.split_whitespace().map(str::to_owned);
+        let mut words = words(&self.text).ok()?.into_iter();
         let branch = words.next()?;
         Some(Task {
             worktree: InWorktree {
@@ -82,6 +109,49 @@ impl TaskPrompt {
             },
             directory: repository.path.clone(),
             program: words.collect(),
+        })
+    }
+
+    /// Puts text where typing goes, as typed or pasted. The prompt is one
+    /// line: a line break or a tab becomes a blank, and what else is not
+    /// text is left out.
+    pub(crate) fn insert(&mut self, text: &str) {
+        if self.repositories.is_empty() {
+            return;
+        }
+        let characters = text.chars().filter_map(|character| match character {
+            '\n' | '\r' | '\t' => Some(' '),
+            other => (!other.is_control()).then_some(other),
+        });
+        let after = self.text.split_off(self.cursor);
+        self.text.extend(characters);
+        self.cursor = self.text.len();
+        self.text.push_str(&after);
+    }
+
+    /// Where the character before the cursor starts.
+    fn previous(&self) -> usize {
+        self.text[..self.cursor]
+            .char_indices()
+            .next_back()
+            .map_or(0, |(at, _)| at)
+    }
+
+    /// Where the character after the cursor ends.
+    fn next(&self) -> usize {
+        self.text[self.cursor..]
+            .chars()
+            .next()
+            .map_or(self.cursor, |character| self.cursor + character.len_utf8())
+    }
+
+    /// Where the word before the cursor starts, past the blanks between
+    /// that word and the cursor.
+    fn word_start(&self) -> usize {
+        let before = &self.text[..self.cursor];
+        let word = before.trim_end_matches(char::is_whitespace);
+        word.rfind(char::is_whitespace).map_or(0, |blank| {
+            blank + word[blank..].chars().next().map_or(0, char::len_utf8)
         })
     }
 
@@ -102,19 +172,38 @@ impl TaskPrompt {
                 };
             }
             "backspace" => {
-                self.text.pop();
+                let from = self.previous();
+                self.text.replace_range(from..self.cursor, "");
+                self.cursor = from;
             }
+            "delete" => {
+                let to = self.next();
+                self.text.replace_range(self.cursor..to, "");
+            }
+            "left" => self.cursor = self.previous(),
+            "right" => self.cursor = self.next(),
+            "home" => self.cursor = 0,
+            "end" => self.cursor = self.text.len(),
             "tab" => {
                 let count = self.repositories.len();
                 let step = if held.shift { count - 1 } else { 1 };
                 self.chosen = (self.chosen + step) % count;
             }
-            "u" if held.control => self.text.clear(),
+            "a" if held.control => self.cursor = 0,
+            "e" if held.control => self.cursor = self.text.len(),
+            "u" if held.control => {
+                self.text.clear();
+                self.cursor = 0;
+            }
+            "w" if held.control => {
+                let from = self.word_start();
+                self.text.replace_range(from..self.cursor, "");
+                self.cursor = from;
+            }
             _ if held.control || held.alt || held.platform => {}
             _ => {
                 if let Some(typed) = &keystroke.key_char {
-                    self.text
-                        .extend(typed.chars().filter(|typed| !typed.is_control()));
+                    self.insert(typed);
                 }
             }
         }
@@ -122,9 +211,78 @@ impl TaskPrompt {
     }
 }
 
+/// Splits a line into words the way a shell does for the simple cases:
+/// blanks separate words, single and double quotes keep what is between
+/// them together, and a backslash takes the character after it as it is.
+/// Between double quotes a backslash only does so before a double quote or
+/// another backslash; between single quotes it is a character like any
+/// other. Nothing else of a shell is there: no variable, no pattern.
+///
+/// A line that is not finished has no words yet.
+fn words(line: &str) -> Result<Vec<String>, Unfinished> {
+    let mut words = Vec::new();
+    // `Some` from the first character of a word on, were it a quote: `''`
+    // is a word that is empty.
+    let mut word: Option<String> = None;
+    let mut characters = line.chars();
+    while let Some(character) = characters.next() {
+        match character {
+            '\\' => {
+                let kept = characters.next().ok_or(Unfinished::Backslash)?;
+                word.get_or_insert_default().push(kept);
+            }
+            quote @ ('"' | '\'') => {
+                let word = word.get_or_insert_default();
+                loop {
+                    match characters.next().ok_or(Unfinished::Quote)? {
+                        closing if closing == quote => break,
+                        '\\' if quote == '"' => match characters.next().ok_or(Unfinished::Quote)? {
+                            kept @ ('"' | '\\') => word.push(kept),
+                            other => word.extend(['\\', other]),
+                        },
+                        other => word.push(other),
+                    }
+                }
+            }
+            blank if blank.is_whitespace() => words.extend(word.take()),
+            other => word.get_or_insert_default().push(other),
+        }
+    }
+    words.extend(word);
+    Ok(words)
+}
+
+/// What to show of a line in `width` characters when typing goes between
+/// `before` and `after`: the end of what is before and the start of what is
+/// after, each with a mark where it was cut. Most of the room is for what
+/// is before, which is what is being typed.
+pub(crate) fn window(before: &str, after: &str, width: usize) -> (String, String) {
+    let (before_count, after_count) = (before.chars().count(), after.chars().count());
+    if before_count + after_count <= width {
+        return (before.to_owned(), after.to_owned());
+    }
+    // A third at most for what follows, and what it does not need is for
+    // what precedes.
+    let after_width = after_count.min(width / 3);
+    let before_width = (width - after_width).min(before_count);
+    let after_width = width - before_width;
+    (tail(before, before_width), head(after, after_width))
+}
+
+/// The start of `text` that fits in `width` characters, with a mark where
+/// the end was cut.
+fn head(text: &str, width: usize) -> String {
+    if text.chars().count() <= width {
+        return text.to_owned();
+    }
+    let mut head: String = text.chars().take(width.saturating_sub(1)).collect();
+    head.push('…');
+    head
+}
+
 /// The end of `text` that fits in `width` characters, with a mark where the
 /// start was cut: what is being typed is at the end.
-pub(crate) fn tail(text: &str, width: usize) -> String {
+fn tail(text: &str, width: usize) -> String {
     let count = text.chars().count();
     if count <= width {
         return text.to_owned();
@@ -253,7 +411,150 @@ mod tests {
         let mut prompt = TaskPrompt::new(Vec::new(), "");
         assert_eq!(prompt.repository(), None);
         assert!(!prompt.has_a_choice());
+        // Nothing is pasted into what is only a message.
+        prompt.insert("fix");
+        assert_eq!(prompt.text(), "");
         assert_eq!(prompt.key(&typed("a")), Outcome::Cancelled);
+    }
+
+    fn control(name: &str) -> Keystroke {
+        Keystroke {
+            modifiers: Modifiers {
+                control: true,
+                ..Modifiers::default()
+            },
+            key_char: Some(name.to_owned()),
+            ..key(name)
+        }
+    }
+
+    fn press(prompt: &mut TaskPrompt, keys: &[&str]) {
+        for name in keys {
+            assert_eq!(prompt.key(&key(name)), Outcome::Open);
+        }
+    }
+
+    #[test]
+    fn the_line_is_changed_where_the_cursor_is() {
+        let mut prompt = TaskPrompt::new(vec![repository("app")], "app");
+        type_text(&mut prompt, "fx/été claude");
+        assert_eq!(prompt.around_cursor(), ("fx/été claude", ""));
+
+        // Back to the start, one character forward, and the letter that
+        // was missing.
+        press(&mut prompt, &["home", "right"]);
+        type_text(&mut prompt, "i");
+        assert_eq!(prompt.around_cursor(), ("fi", "x/été claude"));
+
+        // Characters of several bytes are one step each, both ways.
+        press(
+            &mut prompt,
+            &[
+                "end", "left", "left", "left", "left", "left", "left", "left",
+            ],
+        );
+        assert_eq!(prompt.around_cursor(), ("fix/été", " claude"));
+        press(&mut prompt, &["backspace", "backspace", "left", "delete"]);
+        assert_eq!(prompt.around_cursor(), ("fix/", " claude"));
+        type_text(&mut prompt, "scroll");
+        assert_eq!(prompt.text(), "fix/scroll claude");
+
+        // The ends stop the cursor, and there is nothing to erase past
+        // them.
+        press(&mut prompt, &["home", "left", "backspace"]);
+        assert_eq!(prompt.around_cursor(), ("", "fix/scroll claude"));
+        press(&mut prompt, &["end", "right", "delete"]);
+        assert_eq!(prompt.around_cursor(), ("fix/scroll claude", ""));
+
+        // Control+A and Control+E go to the ends, Control+W erases the
+        // word before the cursor with the blanks after it.
+        assert_eq!(prompt.key(&control("a")), Outcome::Open);
+        assert_eq!(prompt.around_cursor(), ("", "fix/scroll claude"));
+        assert_eq!(prompt.key(&control("e")), Outcome::Open);
+        type_text(&mut prompt, "  ");
+        assert_eq!(prompt.key(&control("w")), Outcome::Open);
+        assert_eq!(prompt.around_cursor(), ("fix/scroll ", ""));
+        press(&mut prompt, &["left"]);
+        assert_eq!(prompt.key(&control("w")), Outcome::Open);
+        assert_eq!(prompt.around_cursor(), ("", " "));
+        assert_eq!(prompt.key(&control("w")), Outcome::Open);
+        assert_eq!(prompt.text(), " ");
+    }
+
+    #[test]
+    fn what_is_pasted_goes_where_the_cursor_is_on_one_line() {
+        let mut prompt = TaskPrompt::new(vec![repository("app")], "app");
+        type_text(&mut prompt, "fix claude");
+        press(
+            &mut prompt,
+            &["left", "left", "left", "left", "left", "left", "left"],
+        );
+        prompt.insert("/the\tscroll\r\n\u{7}");
+        // The line break is two characters and each became a blank.
+        assert_eq!(prompt.around_cursor(), ("fix/the scroll  ", " claude"));
+    }
+
+    #[test]
+    fn quotes_keep_the_words_of_an_argument_together() {
+        let split = |line: &str| words(line);
+        let owned = |words: &[&str]| Ok(words.iter().map(|&word| word.to_owned()).collect());
+
+        assert_eq!(split(""), owned(&[]));
+        assert_eq!(split("  fix \t claude  "), owned(&["fix", "claude"]));
+        assert_eq!(
+            split(r#"fix claude "the wheel  scrolls" 'the "wrong" way'"#),
+            owned(&["fix", "claude", "the wheel  scrolls", "the \"wrong\" way"])
+        );
+        // Quotes inside a word, and a word that is empty.
+        assert_eq!(split(r#"a"b c"d '' """#), owned(&["ab cd", "", ""]));
+        // A backslash takes the next character as it is. Between double
+        // quotes only before a quote or a backslash, between single quotes
+        // never.
+        assert_eq!(split(r"one\ word it\'s"), owned(&["one word", "it's"]));
+        assert_eq!(
+            split(r#""say \"hi\" \\ C:\dir" '\n'"#),
+            owned(&[r#"say "hi" \ C:\dir"#, r"\n"])
+        );
+        // Not finished.
+        assert_eq!(split(r#"fix claude "the wheel"#), Err(Unfinished::Quote));
+        assert_eq!(split("fix claude 'the wheel"), Err(Unfinished::Quote));
+        assert_eq!(split(r"fix claude\"), Err(Unfinished::Backslash));
+        assert_eq!(split(r#"fix "claude\"#), Err(Unfinished::Quote));
+    }
+
+    #[test]
+    fn a_task_holds_an_argument_with_blanks_once_its_quote_is_closed() {
+        let mut prompt = TaskPrompt::new(vec![repository("app")], "app");
+        type_text(&mut prompt, "fix claude \"the wheel");
+        assert_eq!(prompt.unfinished(), Some(Unfinished::Quote));
+        // Enter does nothing to a line that is not finished.
+        assert_eq!(prompt.key(&key("enter")), Outcome::Open);
+        assert_eq!(prompt.text(), "fix claude \"the wheel");
+
+        type_text(&mut prompt, " scrolls\"");
+        assert_eq!(prompt.unfinished(), None);
+        let Outcome::Asked(task) = prompt.key(&key("enter")) else {
+            panic!("the line is finished");
+        };
+        assert_eq!(task.worktree.branch, "fix");
+        assert_eq!(task.program, ["claude", "the wheel scrolls"]);
+    }
+
+    #[test]
+    fn a_long_line_shows_what_is_around_the_cursor() {
+        let shown = |before: &str, after: &str, width| {
+            let (before, after) = window(before, after, width);
+            format!("{before}|{after}")
+        };
+        // What fits is shown whole.
+        assert_eq!(shown("fix/", "scroll", 10), "fix/|scroll");
+        // Typing at the end: the end is shown.
+        assert_eq!(shown("fix/scrolling", "", 10), "…scrolling|");
+        // In the middle: a third at most for what follows.
+        assert_eq!(shown("fix/scrolling", " claude now", 12), "…rolling| cl…");
+        // What follows gets what the start does not need.
+        assert_eq!(shown("fix", "/scrolling claude", 12), "fix|/scrolli…");
+        assert_eq!(shown("", "fix/scrolling", 6), "|fix/s…");
     }
 
     #[test]
