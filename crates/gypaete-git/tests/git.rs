@@ -187,6 +187,29 @@ fn a_worktree_is_added_on_a_new_branch_then_removed() {
 }
 
 #[test]
+fn a_branch_is_deleted_only_once_it_is_merged() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo();
+    let has = |name: &str| fixture.git.has_branch(&repo, name).expect("ask");
+    fixture.run(&["branch", "merged"]);
+    fixture.run(&["switch", "--quiet", "--create", "ahead"]);
+    let commit = ["commit", "--quiet", "--allow-empty", "--message", "work"];
+    fixture.run(&commit);
+    fixture.run(&["switch", "--quiet", "main"]);
+
+    fixture
+        .git
+        .delete_branch(&repo, "merged")
+        .expect("it is deleted");
+    assert!(!has("merged"));
+    for kept in ["ahead", "main"] {
+        let refused = fixture.git.delete_branch(&repo, kept);
+        assert!(matches!(refused, Err(GitError::Refused(_))), "{refused:?}");
+        assert!(has(kept));
+    }
+}
+
+#[test]
 fn a_new_branch_starts_where_it_is_told() {
     let fixture = Fixture::new();
     let first = fixture.run(&["rev-parse", "HEAD"]);

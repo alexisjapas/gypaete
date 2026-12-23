@@ -49,8 +49,8 @@ const TERMINALS: &str = "Terminals";
 const ADD_A_REPOSITORY: &str = "+ Add a repository";
 const SETTINGS: &str = "Settings…";
 /// What leads to the last words of an agent whose worktree is ready.
-const READ: &str = "Read";
-/// What merges it once they were read.
+const REVIEW: &str = "Review";
+/// What merges it once they were seen.
 const MERGE: &str = "Merge";
 
 /// The height of what is above the list and above the terminal: their lower
@@ -179,8 +179,16 @@ struct Question {
     /// What is done if the user agrees. Nothing for what is only said.
     agree: Option<&'static str>,
     refuse: &'static str,
-    /// What a box is to be ticked for before the user can agree.
-    tick: Option<String>,
+    tick: Option<Tick>,
+}
+
+/// A box of what the window asks.
+struct Tick {
+    /// What it is ticked for.
+    words: String,
+    ticked: bool,
+    /// Without it the user cannot agree. Otherwise it is a choice.
+    needed: bool,
 }
 
 impl Look {
@@ -320,7 +328,9 @@ fn removed_in_words(badge: Option<&str>) -> String {
 
 /// What is asked before a worktree that came to its end goes. `base` is
 /// what the main working tree has checked out, `commits` how many are to be
-/// merged into it, `tabs` how many go with the worktree, and `terminals` how many of them run something that is no agent.
+/// merged into it, `tabs` how many go with the worktree, and `terminals` how
+/// many of them run something that is no agent. `branch` is the one that can
+/// go too, with whether it does.
 fn end_question(
     end: End,
     place: &str,
@@ -328,6 +338,7 @@ fn end_question(
     commits: u64,
     tabs: usize,
     terminals: usize,
+    branch: Option<(&str, bool)>,
 ) -> Question {
     let base = if base.is_empty() {
         "the main working tree"
@@ -351,16 +362,13 @@ fn end_question(
                 "{place} is ready: {} to merge into {base}.",
                 status::commits_in_words(commits)
             ),
-            format!(
-                "Nothing is pushed. Once it is merged, its folder is removed. \
-                 {closes}{ends}Its branch stays."
-            ),
+            format!("Nothing is pushed. Once it is merged, its folder is removed. {closes}{ends}"),
             "Merge and remove",
         ),
         End::Merged => (
             "Well done!",
             format!("{place} is finished: everything committed there is in {base}."),
-            format!("Its folder is removed. {closes}{ends}Its branch stays."),
+            format!("Its folder is removed. {closes}{ends}"),
             "Remove worktree",
         ),
         End::Removed => (
@@ -379,7 +387,11 @@ fn end_question(
             End::Ready => "Not yet",
             End::Merged | End::Removed => "Keep it",
         },
-        tick: None,
+        tick: branch.map(|(branch, ticked)| Tick {
+            words: format!("Delete the branch {branch} too"),
+            ticked,
+            needed: false,
+        }),
     }
 }
 
@@ -540,7 +552,7 @@ impl Workspace {
         // In words while there is something to go through first, and a bin
         // where nothing is left but to throw away.
         let words = if self.to_read(place).is_some() {
-            Some((READ, "Read what the agent said last"))
+            Some((REVIEW, "Review what the agent said last, then merge"))
         } else if end == End::Ready {
             Some((MERGE, "Ready: merge it and remove this worktree…"))
         } else {
@@ -1129,7 +1141,7 @@ impl Workspace {
             let plus = if place.is_loose() { px(29.) } else { px(0.) };
             // As wide before the last words were read as after.
             let end = match self.end_of(&place) {
-                Some(_) => small(READ).max(small(MERGE)) + px(16. + 9.),
+                Some(_) => small(REVIEW).max(small(MERGE)) + px(16. + 9.),
                 None => Pixels::ZERO,
             };
             name.max(badge) + count + tie + plus + end + px(16. + 20. + 16. + 9.)
@@ -2560,12 +2572,18 @@ impl Workspace {
                         0 => None,
                         1 => Some("End what runs in its active tab".to_owned()),
                         count => Some(format!("End what runs in its {count} active tabs")),
-                    },
+                    }
+                    .map(|words| Tick {
+                        words,
+                        ticked: self.can_agree(),
+                        needed: true,
+                    }),
                 }
             }
             Said::Ending {
                 repository,
                 worktree,
+                delete_branch,
                 ..
             } => {
                 let place = Place::new(repository, worktree);
@@ -2586,6 +2604,8 @@ impl Workspace {
                         .map_or(0, |readiness| readiness.ahead),
                     active.len() + inactive.len(),
                     terminals,
+                    self.branch_to_delete(&place)
+                        .map(|branch| (branch, *delete_branch)),
                 )
             }
             Said::Forgetting { repository } => Question {
@@ -2665,11 +2685,12 @@ impl Workspace {
         let question = self.question(said);
         let can_agree = self.can_agree();
         let keys = match (question.agree, &question.tick) {
-            (Some(_), Some(_)) if !can_agree => "Space ticks the box",
+            (Some(_), Some(tick)) if tick.needed && !tick.ticked => "Space ticks the box",
+            (Some(_), Some(tick)) if !tick.needed => "Enter agrees, Space ticks",
             (Some(_), _) => "Enter agrees, any other key does not",
             (None, _) => "Any key closes this",
         };
-        let tick = question.tick.map(|words| {
+        let tick = question.tick.map(|tick| {
             div()
                 .id("tick")
                 .named(&self.drawn, || "tick".to_owned())
@@ -2678,10 +2699,10 @@ impl Workspace {
                 .gap(px(10.))
                 .cursor_pointer()
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.toggle_ending(cx);
+                    this.toggle_box(cx);
                 }))
-                .child(tick_box(can_agree, look))
-                .child(SharedString::from(words))
+                .child(tick_box(tick.ticked, look))
+                .child(SharedString::from(tick.words))
         });
         let agree = question.agree.map(|words| {
             button("agree", words, true, look)
@@ -3186,36 +3207,43 @@ mod tests {
 
     #[test]
     fn what_goes_with_a_finished_worktree_is_said_in_words() {
-        let asked = end_question(End::Ready, "app › fix", "main", 3, 1, 0);
+        let asked = end_question(
+            End::Ready,
+            "app › fix",
+            "main",
+            3,
+            1,
+            0,
+            Some(("fix", true)),
+        );
+        let tick = asked.tick.as_ref().expect("its branch can go");
+        assert_eq!(tick.words, "Delete the branch fix too");
+        assert!(tick.ticked && !tick.needed);
         assert_eq!(
             asked.first.as_deref(),
             Some("app › fix is ready: 3 commits to merge into main.")
         );
         assert_eq!(
             asked.text,
-            "Nothing is pushed. Once it is merged, its folder is removed. Its tab closes. Its \
-             branch stays."
+            "Nothing is pushed. Once it is merged, its folder is removed. Its tab closes."
         );
         assert_eq!(asked.agree, Some("Merge and remove"));
-        let asked = end_question(End::Merged, "app › fix", "main", 0, 2, 0);
+        let asked = end_question(End::Merged, "app › fix", "main", 0, 2, 0, None);
         assert_eq!(asked.title, "Well done!");
         assert_eq!(
             asked.first.as_deref(),
             Some("app › fix is finished: everything committed there is in main.")
         );
-        assert_eq!(
-            asked.text,
-            "Its folder is removed. Its tabs close. Its branch stays."
-        );
-        assert_eq!(asked.tick, None);
-        let asked = end_question(End::Merged, "app › fix", "", 0, 0, 0);
+        assert_eq!(asked.text, "Its folder is removed. Its tabs close.");
+        assert!(asked.tick.is_none());
+        let asked = end_question(End::Merged, "app › fix", "", 0, 0, 0, None);
         assert!(
             asked
                 .first
                 .is_some_and(|first| first.contains("the main working tree"))
         );
-        assert_eq!(asked.text, "Its folder is removed. Its branch stays.");
-        let asked = end_question(End::Removed, "app › fix", "main", 0, 1, 1);
+        assert_eq!(asked.text, "Its folder is removed.");
+        let asked = end_question(End::Removed, "app › fix", "main", 0, 1, 1, None);
         assert_eq!(
             asked.text,
             "Its tab closes. What runs in its terminal is ended. Nothing else is touched."

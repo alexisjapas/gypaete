@@ -439,6 +439,7 @@ impl TestClient {
             name: name.to_owned(),
             force,
             close: close.to_vec(),
+            delete_branch: false,
         })
     }
 
@@ -3500,6 +3501,7 @@ fn a_worktree_that_is_ready_is_merged_and_removed_with_its_sessions() {
         name: "fix".to_owned(),
         head: head.to_owned(),
         close: close.iter().map(|id| (*id).clone()).collect(),
+        delete_branch: false,
     };
     // Whatever it is refused for, nothing is merged and nothing is lost.
     let refused = |client: &mut TestClient, request: ClientRequest, words: &str| {
@@ -3582,10 +3584,91 @@ fn a_worktree_is_not_merged_once_the_main_working_tree_moved_on() {
         name: "fix".to_owned(),
         head: work,
         close: vec![session.id],
+        delete_branch: true,
     });
     assert!(refusal.message.contains("not ready"), "{refusal:?}");
     assert_eq!(git(&app, &["rev-parse", "HEAD"]), elsewhere);
     assert!(fix.exists());
+    assert_eq!(
+        git(
+            &app,
+            &["branch", "--list", "--format=%(refname:short)", "fix"]
+        ),
+        "fix"
+    );
+}
+
+#[test]
+fn a_worktree_goes_with_its_branch_and_what_is_kept_for_it_elsewhere() {
+    let directory = TestDir::new();
+    let _daemon = directory.start();
+    let mut client = directory.client();
+    let app = directory.repository("app");
+    client.add_repository(&app, "").expect("added");
+    // What the script of the repository is told, in the order it is run.
+    let cleared = directory.0.path().join("cleared");
+    let script = format!(
+        "#!/bin/sh\n[ ! -e \"$GYPAETE_WORKTREE\" ] || exit 1\n\
+         echo \"$PWD $GYPAETE_REPOSITORY $GYPAETE_WORKTREE\" >>'{}'\n",
+        cleared.display()
+    );
+    let teardown = app.join(".gypaete/teardown");
+    write_program(&teardown, &script);
+    let cleared_for = |worktrees: &[&Path]| {
+        let expected: String = worktrees
+            .iter()
+            .map(|path| format!("{0} {0} {1}\n", app.display(), path.display()))
+            .collect();
+        let deadline = Instant::now() + PATIENCE;
+        // Nobody is told when it is done: it is not waited for.
+        while std::fs::read_to_string(&cleared).unwrap_or_default() != expected {
+            assert!(Instant::now() < deadline, "the script was not run");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let branches = || git(&app, &["branch", "--list", "--format=%(refname:short)"]);
+    let worktree = |client: &mut TestClient, name: &str| {
+        let session = client
+            .create_in_worktree(branch("app", name), "exec cat")
+            .expect("the session starts");
+        let path = directory.worktree("app", name);
+        let commit = ["commit", "--quiet", "--allow-empty", "--message", name];
+        git(&path, &commit);
+        (session.id, path)
+    };
+
+    let (session, merged) = worktree(&mut client, "merged");
+    let mark = ClientRequest::MarkReady {
+        directory: text(&merged),
+        summary: String::new(),
+        session: None,
+    };
+    assert!(matches!(client.request(mark), ServerReply::Comparison(_)));
+    client.expect_ok(ClientRequest::MergeWorktree {
+        repository: "app".to_owned(),
+        name: "merged".to_owned(),
+        head: git(&merged, &["rev-parse", "HEAD"]),
+        close: vec![session],
+        delete_branch: true,
+    });
+    assert_eq!(branches(), "main");
+    cleared_for(&[&merged]);
+
+    // A branch that is not merged stays, and that is said. The worktree is
+    // gone all the same.
+    let (session, ahead) = worktree(&mut client, "ahead");
+    let refusal = client.expect_error(ClientRequest::RemoveWorktree {
+        repository: "app".to_owned(),
+        name: "ahead".to_owned(),
+        force: false,
+        close: vec![session],
+        delete_branch: true,
+    });
+    let words = "the rest is done, but the branch ahead stays";
+    assert!(refusal.message.starts_with(words), "{refusal:?}");
+    assert!(!ahead.exists());
+    assert_eq!(branches(), "ahead\nmain");
+    cleared_for(&[&merged, &ahead]);
 }
 
 #[test]
@@ -3642,6 +3725,7 @@ fn only_a_worktree_on_a_branch_is_said_to_be_ready() {
         name: "fix".to_owned(),
         force: false,
         close: vec![session.id],
+        delete_branch: false,
     });
     client
         .create_in_worktree(branch("app", "fix"), "exec cat")

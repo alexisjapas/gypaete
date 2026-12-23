@@ -1,0 +1,8 @@
+#!/bin/sh
+# Run by Gypaete once a worktree of this repository was removed: deletes the
+# directory its development shell built in (see flake.nix), which is several
+# gigabytes.
+set -eu
+builds="${XDG_CACHE_HOME:-$HOME/.cache}/gypaete/worktrees"
+sum=$(printf %s "$GYPAETE_WORKTREE" | cksum)
+rm -rf -- "$builds/${GYPAETE_WORKTREE##*/}-${sum%% *}"

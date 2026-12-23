@@ -10,12 +10,14 @@
 //! of the daemon.
 
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use gypaete_git::{Checkout, Git, GitError, Worktree};
 use gypaete_proto::{
     Comparison, ErrorCode, ErrorReply, InWorktree, Readiness, RepositoryInfo, SessionId,
     SessionInfo, Status, WorktreeInfo,
+    local::{REPOSITORY_VARIABLE, WORKTREE_VARIABLE},
 };
 use serde_json::{Value, json};
 
@@ -40,6 +42,8 @@ const UNNAMED: &str = "repository";
 
 /// Where the setup script of a repository is, from its main working tree.
 const SETUP_SCRIPT: &str = ".gypaete/setup";
+/// And the one that clears what is kept for a worktree outside of it.
+const TEARDOWN_SCRIPT: &str = ".gypaete/teardown";
 
 /// Where a session works: a worktree of a repository the daemon knows.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -104,6 +108,8 @@ pub(crate) struct Removal<'a> {
     pub(crate) force: bool,
     /// The sessions that may be closed for it.
     pub(crate) close: &'a [SessionId],
+    /// Delete its branch too, once it is gone and if it is merged.
+    pub(crate) delete_branch: bool,
 }
 
 /// A repository whose directory was moved.
@@ -849,6 +855,7 @@ impl Repositories {
             merge,
             force,
             close,
+            delete_branch,
         } = removal;
         let _changing = self.changing.lock().unwrap_or_else(PoisonError::into_inner);
         let known = self.resolve(repository, None)?;
@@ -973,7 +980,23 @@ impl Repositories {
                 error.message = format!("it is merged, but {}", error.message);
             }
             error
-        })
+        })?;
+        tear_down(&known.path, &worktree.path);
+        match &worktree.branch {
+            Some(branch) if delete_branch => {
+                self.git
+                    .delete_branch(&known.path, branch)
+                    .map_err(|error| {
+                        let mut error = git_error(error);
+                        error.message = format!(
+                            "the rest is done, but the branch {branch} stays: {}",
+                            error.message
+                        );
+                        error
+                    })
+            }
+            _ => Ok(()),
+        }
     }
 
     /// The end of [`Self::remove_worktree`], once nothing is known to
@@ -1051,6 +1074,39 @@ impl Repositories {
             files::replace(&self.data_dir, FILE_NAME, &render(&known))?;
         }
         Ok(result)
+    }
+}
+
+/// Runs the script of a repository, if it has one, that clears what is kept
+/// for a worktree outside of it, as a directory of builds. The worktree is
+/// gone already, and nobody waits for the script: it can have gigabytes to
+/// delete. It is the script of the main working tree, as the one that sets
+/// a worktree up is. That it failed is in the log.
+fn tear_down(main: &Path, worktree: &Path) {
+    let script = main.join(TEARDOWN_SCRIPT);
+    if !script.is_file() {
+        return;
+    }
+    let started = Command::new(&script)
+        .current_dir(main)
+        .env(REPOSITORY_VARIABLE, main)
+        .env(WORKTREE_VARIABLE, worktree)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        // What it has to say goes where the daemon says things. It goes on
+        // if the daemon ends meanwhile.
+        .stderr(Stdio::inherit())
+        .spawn();
+    let worktree = worktree.display().to_string();
+    match started {
+        Ok(mut running) => {
+            std::thread::spawn(move || match running.wait() {
+                Ok(status) if status.success() => {}
+                Ok(status) => log::warn!("{} for {worktree}: {status}", script.display()),
+                Err(error) => log::warn!("{} for {worktree}: {error}", script.display()),
+            });
+        }
+        Err(error) => log::warn!("cannot run {} for {worktree}: {error}", script.display()),
     }
 }
 
@@ -1423,6 +1479,10 @@ mod tests {
             Ok(())
         }
 
+        fn delete_branch(&self, _: &Path, _: &str) -> Result<(), GitError> {
+            Ok(())
+        }
+
         fn remove_worktree(&self, _: &Path, path: &Path, _: bool) -> Result<(), GitError> {
             self.removed
                 .lock()
@@ -1456,6 +1516,7 @@ mod tests {
             merge: None,
             force,
             close,
+            delete_branch: false,
         }
     }
 

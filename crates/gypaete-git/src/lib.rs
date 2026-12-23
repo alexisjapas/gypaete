@@ -136,6 +136,12 @@ pub trait Git: Send + Sync + fmt::Debug + 'static {
     /// does not track, unless `force` is set. Its branch stays.
     fn remove_worktree(&self, directory: &Path, path: &Path, force: bool) -> Result<(), GitError>;
 
+    /// Deletes the local branch `name` of the repository `directory` is in.
+    /// Git refuses when a worktree has it checked out, and when it has
+    /// commits that neither the branch it follows nor, if it follows none,
+    /// what `directory` has checked out has: nothing committed is lost.
+    fn delete_branch(&self, directory: &Path, name: &str) -> Result<(), GitError>;
+
     /// Whether the worktree at `path` holds changes that are not committed,
     /// or files git does not track: what git refuses to remove it for.
     fn has_changes(&self, path: &Path) -> Result<bool, GitError>;

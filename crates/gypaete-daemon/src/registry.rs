@@ -670,15 +670,23 @@ impl Registry {
                 name,
                 force,
                 close,
+                delete_branch,
             } => {
                 let events = self.events.clone();
-                self.work(request, Work::Changes, move |all| {
+                // With its branch it is done in two steps.
+                let work = if delete_branch {
+                    Work::Merges
+                } else {
+                    Work::Changes
+                };
+                self.work(request, work, move |all| {
                     let removal = Removal {
                         repository: &repository,
                         name: &name,
                         merge: None,
                         force,
                         close: &close,
+                        delete_branch,
                     };
                     remove_worktree(all, removal, &events)
                 });
@@ -688,6 +696,7 @@ impl Registry {
                 name,
                 head,
                 close,
+                delete_branch,
             } => {
                 let events = self.events.clone();
                 self.work(request, Work::Merges, move |all| {
@@ -697,6 +706,7 @@ impl Registry {
                         merge: Some(&head),
                         force: false,
                         close: &close,
+                        delete_branch,
                     };
                     remove_worktree(all, removal, &events)
                 });

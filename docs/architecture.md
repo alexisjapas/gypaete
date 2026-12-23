@@ -816,6 +816,13 @@ command line, and from the window for what is said at the end:
   Ctrl+C interrupts the script, not what waits for it: a script that ends on
   it has failed, and one that cleans up and succeeds is followed by the
   program.
+- **The teardown script** is the executable file `.gypaete/teardown` of the
+  main working tree. It runs once a worktree was removed by Gypaete, in the
+  main working tree, with `GYPAETE_WORKTREE` set to where the worktree was:
+  it clears what the repository keeps for it elsewhere, which git knows
+  nothing of. Nobody waits for it, and it has no terminal: that it failed is
+  in the log of the daemon. That of this repository deletes the directory
+  the worktree was built in.
 - **Where a session is.** `gypaete list` shows the repository and the
   worktree of each session, and `gypaete worktree list` the sessions of each
   worktree. A session that was started with a plain directory is placed by
@@ -823,7 +830,9 @@ command line, and from the window for what is said at the end:
 - **Removal.** `gypaete worktree remove` refuses the main working tree, a
   worktree in which a session still runs, and one for which a session is
   being started. Git refuses one that holds modified or untracked files,
-  unless `--force` is given. The branch stays. Ignored files do not count as
+  unless `--force` is given. The branch stays, unless the client asked for it
+  to go too: `git branch --delete` then deletes it last, and refuses one that
+  is not merged. Ignored files do not count as
   work for git: they go with the worktree. A client can name sessions to
   close with the worktree, those its user was told of: they no longer
   prevent the removal, and any other still does. The daemon first looks for
@@ -932,14 +941,15 @@ last there. From the list and the tabs:
   ready to merge" and "Mark as not ready", in the menu of the line, do by
   hand what `gypaete ready` does; the reason of a refusal is shown.
 - **It is read, then merged.** Once no agent there works or waits, its line
-  has a button "Read", which leads to the tab of the agent that said it is
+  has a button "Review", which leads to the tab of the agent that said it is
   ready, as a click on the line does; then to any other tab there whose agent
   ended its turn while nobody looked. What an agent said last is read when
   its terminal is on the screen of the window that is active. The button is
   then "Merge", on the line and above the tabs. It asks one question, which
-  Enter answers: the worktree is merged and removed with its tabs. Nothing
-  has to be ticked: a terminal that still runs there is ended, and the
-  question says so. It is taken back if an agent there is given something to
+  Enter answers: the worktree is merged and removed with its tabs, and its
+  branch is deleted, unless the box for it is unticked. Nothing has to be
+  ticked: a terminal that still runs there is ended, and the question says
+  so. It is taken back if an agent there is given something to
   do meanwhile.
 - **A worktree that was merged or removed with git**, by an agent or by hand,
   says "merged", when it had been said to be ready, or "removed", when it
@@ -1416,6 +1426,9 @@ What repositories and worktrees leave out so far:
 - Clients are told when the daemon makes or removes a worktree, not when
   git itself is used to: nothing watches a repository, nor what changes
   inside a worktree.
+- The teardown script is only run for a worktree that Gypaete removes: what
+  is kept elsewhere for one that was removed with git stays. Nothing shows
+  what worktrees take on the disk.
 - A setup script that failed is not run again: the worktree has to be removed
   and asked for again.
 - A session that could not be started leaves behind the worktree that was

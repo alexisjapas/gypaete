@@ -193,7 +193,9 @@ What it does and does not do:
   typed again opens another terminal in the same worktree. A repository can
   have an executable `.gypaete/setup`: it runs in each new worktree, in the
   terminal of the session and before its program, to copy a `.env` or
-  install dependencies. `gypaete worktree list` shows the worktrees with
+  install dependencies. An executable `.gypaete/teardown` runs once a worktree
+  was removed, to clear what is kept for it elsewhere, as a directory of
+  builds. `gypaete worktree list` shows the worktrees with
   their sessions, and `gypaete worktree remove` deletes one, unless a
   session still runs in it or, without `--force`, it holds work that is not
   committed. Git 2.36 or later is needed. In the window, Ctrl+Shift+N asks
@@ -218,10 +220,11 @@ What it does and does not do:
   new agent would get: "Start" gives it a worktree of its own, made from what
   the main working tree has checked out. Nothing starts by itself. Claude Code
   and Codex are told of it when they start in a repository Gypaete knows.
-- You merge, from the window. "Read" on the line leads to what the agent said
+- You merge, from the window. "Review" on the line leads to what the agent said
   last. "Merge" takes its place once that was on your screen: one answer
   brings the branch of the main working tree forward, on your machine only,
-  and removes the worktree with its tabs. Its branch stays.
+  and removes the worktree with its tabs, and its branch unless you untick
+  that.
 - The window has a light theme and a dark one: the sun or the moon under the
   list changes it, for the terminals too, and the next window opens with it.
 - "Settings…" under the list chooses the title and the buttons of the window:

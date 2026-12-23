@@ -207,3 +207,26 @@ projects, and the creatures, is what Gypaete would add.
 A first version would hold bots of Claude Code that only read, daily or
 weekly, with the run that catches up and the notification. It was thought of
 as coming after milestone 3 at the earliest. Nothing of it was built.
+
+## What worktrees and agents take of the machine
+
+Asked for by the owner on 2026-12-23, for later. That day the builds of this
+repository took 74 GB in `~/.cache/gypaete`, 29 GB of them for two branches
+that were already merged. What a worktree leaves behind is since cleared when
+Gypaete removes it, by the script of its repository
+([ADR-0018](adr/0018-git-is-the-record-of-worktrees.md)). What is left to
+think through:
+
+- **The disk**: what each worktree takes, its builds included, the total, and
+  what is left on the disk. Gypaete does not know where a repository keeps
+  its builds: the repository has to say so, as it does to clear them. It
+  could then also find what belongs to no worktree any more, and offer to
+  delete it.
+- **The machine**: the memory and the processor that each session takes,
+  with the programs its agent started.
+
+Adding up the size of a directory of builds reads every file of it, and
+nothing tells when it changes: it would be done when the user looks, and not
+again and again. The use of the processor can only be read at intervals. The
+project has no periodic timer and does not want one: such a monitor could
+only read while it is on the screen, and that needs a decision.

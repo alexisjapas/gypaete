@@ -433,21 +433,25 @@ impl Client {
     }
 
     /// Deletes a worktree of a repository, given by its name or by an
-    /// absolute path inside it. Its branch stays. With `force`, what it
-    /// holds that is not committed is lost. The sessions in `close` are
-    /// closed for it, if they are there; it is refused when others are.
+    /// absolute path inside it. With `force`, what it holds that is not
+    /// committed is lost. The sessions in `close` are closed for it, if
+    /// they are there; it is refused when others are. Its branch stays
+    /// unless `delete_branch` is set and it is merged: an error says when
+    /// the worktree is gone and the branch could not be deleted.
     pub fn remove_worktree(
         &self,
         repository: &str,
         name: &str,
         force: bool,
         close: &[SessionId],
+        delete_branch: bool,
     ) -> Result<(), ClientError> {
         self.inner.request_ok(ClientRequest::RemoveWorktree {
             repository: repository.to_owned(),
             name: name.to_owned(),
             force,
             close: close.to_vec(),
+            delete_branch,
         })
     }
 
@@ -524,19 +528,22 @@ impl Client {
     /// its repository has checked out, and removes it with the sessions in
     /// `close`: only for a user who asked for it. `head` is the commit they
     /// agreed to. When it is refused before the merge, nothing changed; an
-    /// error says so when it was merged and could not be removed.
+    /// error says so when it was merged and could not be removed. The
+    /// branch is as for [`Self::remove_worktree`].
     pub fn merge_worktree(
         &self,
         repository: &str,
         name: &str,
         head: &str,
         close: &[SessionId],
+        delete_branch: bool,
     ) -> Result<(), ClientError> {
         self.inner.request_ok(ClientRequest::MergeWorktree {
             repository: repository.to_owned(),
             name: name.to_owned(),
             head: head.to_owned(),
             close: close.to_vec(),
+            delete_branch,
         })
     }
 

@@ -157,13 +157,16 @@ pub(crate) enum Said {
         compared: Compared,
     },
     /// A worktree that came to its end is about to go, with its tabs, once
-    /// it is merged: Enter does it, any other key does not. There is no box to tick: it is only
-    /// asked where no agent works.
+    /// it is merged: Enter does it, any other key does not. No box has to
+    /// be ticked first: it is only asked where no agent works.
     Ending {
         repository: String,
         worktree: String,
         /// The commit it had when it was asked: what the user agrees to.
         head: String,
+        /// Its branch goes too: a box that is ticked unless the user
+        /// unticks it, with a click or with Space.
+        delete_branch: bool,
     },
     /// A repository is about to be forgotten: Enter does it, any other key
     /// does not.
@@ -1364,12 +1367,13 @@ impl Workspace {
                 repository,
                 worktree,
                 ..
-            }) if agreed => self.remove_worktree(repository, worktree, None, window, cx),
+            }) if agreed => self.remove_worktree(repository, worktree, None, false, window, cx),
             Some(Said::Ending {
                 repository,
                 worktree,
                 head,
-            }) if agreed => self.end(repository, worktree, head, window, cx),
+                delete_branch,
+            }) if agreed => self.end(repository, worktree, head, delete_branch, window, cx),
             Some(Said::Forgetting { repository }) if agreed => {
                 self.forget_repository(repository, window, cx);
             }
@@ -1488,6 +1492,7 @@ impl Workspace {
             repository: place.repository.clone(),
             worktree: place.worktree.clone(),
             head: self.head_of(place),
+            delete_branch: true,
         };
         self.say(ending, window, cx);
         // What was committed there since the last listing is noticed, and
@@ -1510,6 +1515,7 @@ impl Workspace {
             repository,
             worktree,
             head,
+            ..
         }) = &self.said
         else {
             return;
@@ -1522,21 +1528,26 @@ impl Workspace {
     }
 
     /// Does away with a worktree that came to its end: it is merged if it
-    /// was not, and removed with its tabs. Only they are closed when git
+    /// was not, and removed with its tabs and, with `delete_branch`, its
+    /// branch. Only the tabs are closed when git
     /// does not have it any more.
     fn end(
         &mut self,
         repository: String,
         worktree: String,
         head: String,
+        delete_branch: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match self.end_of(&Place::new(&repository, &worktree)) {
             Some(End::Ready) => {
-                self.remove_worktree(repository, worktree, Some(head), window, cx);
+                let merge = Some(head);
+                self.remove_worktree(repository, worktree, merge, delete_branch, window, cx);
             }
-            Some(End::Merged) => self.remove_worktree(repository, worktree, None, window, cx),
+            Some(End::Merged) => {
+                self.remove_worktree(repository, worktree, None, delete_branch, window, cx);
+            }
             Some(End::Removed) => {
                 let (active, inactive) = self.inside(&repository, &worktree);
                 for session in active.iter().chain(&inactive) {
@@ -1583,9 +1594,36 @@ impl Workspace {
         }
     }
 
-    /// Ticks the box of a removal, for what runs in the worktree now, or
-    /// unticks it. Returns whether there is such a box.
-    pub(crate) fn toggle_ending(&mut self, cx: &mut Context<Self>) -> bool {
+    /// The branch that can go with a worktree that came to its end: none
+    /// when git does not have the worktree any more, or on no branch.
+    pub(crate) fn branch_to_delete(&self, place: &Place) -> Option<&str> {
+        if self.end_of(place)? == End::Removed {
+            return None;
+        }
+        let branch = self.worktree(place)?.branch.as_str();
+        (!branch.is_empty()).then_some(branch)
+    }
+
+    /// Ticks the box of what is asked, or unticks it: that of a removal is
+    /// for what runs in the worktree now, that of a worktree that came to
+    /// its end for its branch. Returns whether there is such a box.
+    pub(crate) fn toggle_box(&mut self, cx: &mut Context<Self>) -> bool {
+        if let Some(Said::Ending {
+            repository,
+            worktree,
+            ..
+        }) = &self.said
+        {
+            let place = Place::new(repository, worktree);
+            let there = self.branch_to_delete(&place).is_some();
+            if let Some(Said::Ending { delete_branch, .. }) = &mut self.said
+                && there
+            {
+                *delete_branch = !*delete_branch;
+                cx.notify();
+            }
+            return there;
+        }
         let Some(Said::Removal {
             repository,
             worktree,
@@ -1997,23 +2035,26 @@ impl Workspace {
 
     /// Removes a worktree with the sessions there, away from the UI thread,
     /// and asks for the list again; a refusal is said. With `merge`, the
-    /// commit the user agreed to, it is merged first. It is never forced:
-    /// what git holds for work that is not committed stays.
+    /// commit the user agreed to, it is merged first. With `delete_branch`,
+    /// its branch goes too, if it is merged. It is never forced: what git
+    /// holds for work that is not committed stays.
     fn remove_worktree(
         &mut self,
         repository: String,
         worktree: String,
         merge: Option<String>,
+        delete_branch: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(client) = self.client.clone() else {
             return;
         };
-        let done = if merge.is_some() {
-            "merged and removed"
-        } else {
-            "removed"
+        // The first steps can be done when another one is not.
+        let done = match (merge.is_some(), delete_branch) {
+            (true, _) => "fully merged and removed",
+            (false, true) => "fully removed",
+            (false, false) => "removed",
         };
         let place = places::heading(&repository, &worktree);
         // Those the user was told of. The daemon refuses if there are more.
@@ -2021,8 +2062,12 @@ impl Workspace {
         close.extend(inactive);
         let removing = cx.background_spawn(async move {
             match merge {
-                Some(head) => client.merge_worktree(&repository, &worktree, &head, &close),
-                None => client.remove_worktree(&repository, &worktree, false, &close),
+                Some(head) => {
+                    client.merge_worktree(&repository, &worktree, &head, &close, delete_branch)
+                }
+                None => {
+                    client.remove_worktree(&repository, &worktree, false, &close, delete_branch)
+                }
             }
         });
         cx.spawn_in(window, async move |this, cx| {
@@ -2779,7 +2824,7 @@ impl Workspace {
         if self.said.is_some() {
             let held = event.keystroke.modifiers;
             // Space is for the box, where there is one to tick.
-            if event.keystroke.key == "space" && !held.modified() && self.toggle_ending(cx) {
+            if event.keystroke.key == "space" && !held.modified() && self.toggle_box(cx) {
                 cx.stop_propagation();
                 return;
             }

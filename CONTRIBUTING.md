@@ -52,8 +52,10 @@ It has two consequences:
   `~/.cache/gypaete/target`, and for a worktree one of its own in
   `~/.cache/gypaete/worktrees`, named after it, so that two can be built at
   once. The first build of a worktree is thus a whole one, and takes several
-  gigabytes. Nothing deletes that directory with the worktree: do it by hand.
-  A `CARGO_TARGET_DIR` you set elsewhere is kept. Do not build into the
+  gigabytes. Gypaete deletes that directory when it
+  removes the worktree, by `.gypaete/teardown`; for a worktree you remove
+  with git, do it by hand. A `CARGO_TARGET_DIR` you set elsewhere is kept,
+  and is yours to delete. Do not build into the
   repository.
 - A normal flake only sees the files git tracks. With `path:.` it sees every
   file in the directory, tracked or not. A file you forgot to `git add` works

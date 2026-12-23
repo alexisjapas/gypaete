@@ -504,7 +504,7 @@ pub enum ClientRequest {
     /// inside it, or of all of them when `repository` is empty. Answered
     /// with [`ServerReply::Worktrees`].
     ListWorktrees { repository: String },
-    /// Deletes a worktree; its branch stays. Refused for the main working
+    /// Deletes a worktree. Refused for the main working
     /// tree, while a session is there that is not one of those to `close`
     /// and, unless `force` is set, when it holds work that is not
     /// committed. Answered with [`ServerReply::Ok`].
@@ -515,6 +515,9 @@ pub enum ClientRequest {
         /// The sessions of the worktree that are closed for it: those the
         /// user was told of.
         close: Vec<SessionId>,
+        /// Its branch goes too, once the worktree is gone and if it is
+        /// merged. It stays otherwise.
+        delete_branch: bool,
     },
     /// Asks for a name a new worktree of a repository could have, with its
     /// branch: one that nothing has at this moment. Nothing is made.
@@ -566,6 +569,8 @@ pub enum ClientRequest {
         head: String,
         /// The sessions there that the user knows of.
         close: Vec<SessionId>,
+        /// As in [`Self::RemoveWorktree`].
+        delete_branch: bool,
     },
     /// Gives the branch a worktree has checked out another name. The
     /// worktree stays where it is and keeps its own name. Refused for the
@@ -820,6 +825,7 @@ impl WireMessage for ClientMessage {
                 name,
                 force,
                 close,
+                delete_branch,
             } => (
                 None,
                 Body::RemoveWorktree(wire::RemoveWorktree {
@@ -827,6 +833,7 @@ impl WireMessage for ClientMessage {
                     name: name.clone(),
                     force: *force,
                     close: close.iter().map(ToString::to_string).collect(),
+                    delete_branch: *delete_branch,
                 }),
             ),
             ClientRequest::ProposeWorktree { repository } => (
@@ -859,6 +866,7 @@ impl WireMessage for ClientMessage {
                 name,
                 head,
                 close,
+                delete_branch,
             } => (
                 None,
                 Body::MergeWorktree(wire::MergeWorktree {
@@ -866,6 +874,7 @@ impl WireMessage for ClientMessage {
                     name: name.clone(),
                     head: head.clone(),
                     close: close.iter().map(ToString::to_string).collect(),
+                    delete_branch: *delete_branch,
                 }),
             ),
             ClientRequest::Propose { session, proposal } => {
@@ -1007,6 +1016,7 @@ impl WireMessage for ClientMessage {
                 name: remove.name,
                 force: remove.force,
                 close: remove.close.into_iter().map(SessionId::new).collect(),
+                delete_branch: remove.delete_branch,
             },
             Some(Body::ProposeWorktree(propose)) => ClientRequest::ProposeWorktree {
                 repository: propose.repository,
@@ -1025,6 +1035,7 @@ impl WireMessage for ClientMessage {
                 name: merge.name,
                 head: merge.head,
                 close: merge.close.into_iter().map(SessionId::new).collect(),
+                delete_branch: merge.delete_branch,
             },
             Some(Body::Propose(proposal)) => ClientRequest::Propose {
                 session: session()?,
@@ -1865,12 +1876,14 @@ mod tests {
                 name: "fix-scroll".to_owned(),
                 force: true,
                 close: Vec::new(),
+                delete_branch: false,
             },
             ClientRequest::RemoveWorktree {
                 repository: "gypaete".to_owned(),
                 name: "fix-scroll".to_owned(),
                 force: false,
                 close: vec![SessionId::new("3"), SessionId::new("12")],
+                delete_branch: true,
             },
             ClientRequest::RelocateRepository {
                 name: "gypaete".to_owned(),
@@ -1898,6 +1911,7 @@ mod tests {
                 name: "tarn".to_owned(),
                 head: "16e6af1".to_owned(),
                 close: vec![SessionId::new("s7"), SessionId::new("s8")],
+                delete_branch: true,
             },
             ClientRequest::UnmarkReady {
                 directory: "/data/worktrees/gypaete/tarn".to_owned(),

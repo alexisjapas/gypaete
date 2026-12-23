@@ -4475,6 +4475,7 @@ fn a_worktree_that_is_ready_is_read_then_merged_and_removed_with_its_tabs() {
         repository: "app".to_owned(),
         worktree: "fix".to_owned(),
         head: head.clone(),
+        delete_branch: true,
     };
     harness.click_on(&button);
     harness.wait_for_window("it is asked", |window| window.said == Some(asked.clone()));
@@ -4497,6 +4498,17 @@ fn a_worktree_that_is_ready_is_read_then_merged_and_removed_with_its_tabs() {
     });
     harness.click_on(&button);
     harness.wait_for_window("it is asked", |window| window.said == Some(asked.clone()));
+    // Its branch goes too, unless the box is unticked.
+    let ticked = |window: &Workspace| match &window.said {
+        Some(Said::Ending { delete_branch, .. }) => Some(*delete_branch),
+        _ => None,
+    };
+    harness.press("space");
+    harness.wait_for_window("the branch would stay", |window| {
+        ticked(window) == Some(false)
+    });
+    harness.click_on("tick");
+    harness.wait_for_window("it would go", |window| ticked(window) == Some(true));
     // One answer, and no box to tick though its program still runs.
     harness.press("enter");
     harness.wait_for_window("it is gone with its tab", |window| {
@@ -4506,6 +4518,12 @@ fn a_worktree_that_is_ready_is_read_then_merged_and_removed_with_its_tabs() {
     });
     assert!(!work.exists());
     assert_eq!(git_says(&app, &["rev-parse", "main"]), head);
+    // The branch is deleted last, once the worktree is gone.
+    let deadline = Instant::now() + TIMEOUT;
+    while !git_says(&app, &["branch", "--list", "fix"]).is_empty() {
+        assert!(Instant::now() < deadline, "the branch was not deleted");
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 #[test]

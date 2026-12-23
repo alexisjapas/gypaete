@@ -98,6 +98,8 @@ Environment:
 The setup script of a repository is the program .gypaete/setup in its main
 working tree. It runs in each new worktree, in the terminal of the session
 that asked for it, with GYPAETE_REPOSITORY set to the main working tree.
+The program .gypaete/teardown there runs once a worktree was removed, with
+GYPAETE_WORKTREE set to where it was, to clear what is kept for it elsewhere.
 ";
 
 #[derive(Clone, Debug, PartialEq, Eq)]

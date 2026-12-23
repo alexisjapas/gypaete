@@ -206,7 +206,7 @@ fn run(command: Command) -> Result<ExitCode, String> {
             };
             let client = connect()?;
             return Ok(each(worktrees, |worktree| {
-                client.remove_worktree(&repository, &worktree, force, &[])
+                client.remove_worktree(&repository, &worktree, force, &[], false)
             }));
         }
         Command::Propose {

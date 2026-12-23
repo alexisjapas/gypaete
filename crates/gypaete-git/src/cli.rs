@@ -179,6 +179,13 @@ impl Git for GitCli {
         refusal(&output)
     }
 
+    fn delete_branch(&self, directory: &Path, name: &str) -> Result<(), GitError> {
+        // What follows is a name, whatever it starts with.
+        let args = ["branch", "--delete", "--quiet", "--", name];
+        let output = self.git(Some(directory), args)?;
+        refusal(&output)
+    }
+
     fn remove_worktree(&self, directory: &Path, path: &Path, force: bool) -> Result<(), GitError> {
         let mut args: Vec<&OsStr> = vec!["worktree".as_ref(), "remove".as_ref()];
         if force {
