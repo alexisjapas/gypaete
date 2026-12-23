@@ -60,7 +60,8 @@ read (see CONTRIBUTING.md).
   package build. It is what CI runs. Run it before declaring a task finished:
   CI does not run on pushes to `main`, so between two tags it is the only
   check there is.
-- Build output goes to `$CARGO_TARGET_DIR`, outside the repository. Never
+- Build output goes to `$CARGO_TARGET_DIR`, outside the repository, which the
+  shell sets to a directory of its own for each worktree. Never
   build into the tree: `path:.` copies the whole directory to the Nix store.
 - With `path:.`, Nix sees untracked files too. `git add` a new file anyway, or
   it will be missing in CI.

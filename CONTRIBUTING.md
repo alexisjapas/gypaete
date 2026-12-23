@@ -48,8 +48,13 @@ It has two consequences:
 
 - Nix copies the whole directory, `.git` included, to its store each time
   something in it changed. Build output would make that copy huge, so the
-  development shell sets `CARGO_TARGET_DIR` to a directory outside the tree,
-  `~/.cache/gypaete/target` by default. Do not build into the repository.
+  development shell sets `CARGO_TARGET_DIR` to a directory outside the tree:
+  `~/.cache/gypaete/target`, and for a worktree one of its own in
+  `~/.cache/gypaete/worktrees`, named after it, so that two can be built at
+  once. The first build of a worktree is thus a whole one, and takes several
+  gigabytes. Nothing deletes that directory with the worktree: do it by hand.
+  A `CARGO_TARGET_DIR` you set elsewhere is kept. Do not build into the
+  repository.
 - A normal flake only sees the files git tracks. With `path:.` it sees every
   file in the directory, tracked or not. A file you forgot to `git add` works
   on your machine and is missing in CI.

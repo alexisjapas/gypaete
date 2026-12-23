@@ -273,8 +273,28 @@
             # This flake is used as `path:.` (see CONTRIBUTING.md), which
             # copies the whole directory to the Nix store each time it
             # changes: build output must stay out of the tree.
+            #
+            # Each worktree has its own: cargo takes a crate of one worktree
+            # for that of another when they share it, and builds with the
+            # wrong one while two are built at once. What the shell of
+            # another worktree left in the environment is not kept.
             shellHook = ''
-              export CARGO_TARGET_DIR="''${CARGO_TARGET_DIR:-''${XDG_CACHE_HOME:-$HOME/.cache}/gypaete/target}"
+              gypaete_target() {
+                local builds="''${XDG_CACHE_HOME:-$HOME/.cache}/gypaete" root sum
+                case "''${CARGO_TARGET_DIR:-}" in
+                  "" | "$builds"/*) ;;
+                  *) return ;;
+                esac
+                export CARGO_TARGET_DIR="$builds/target"
+                root=$(git rev-parse --show-toplevel 2>/dev/null) || return 0
+                # The main working tree has a directory there, not a file.
+                if [ -f "$root/.git" ]; then
+                  sum=$(printf %s "$root" | cksum)
+                  CARGO_TARGET_DIR="$builds/worktrees/''${root##*/}-''${sum%% *}"
+                fi
+              }
+              gypaete_target
+              unset -f gypaete_target
             '';
           };
         }
