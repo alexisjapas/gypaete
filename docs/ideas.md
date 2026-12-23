@@ -6,8 +6,8 @@ room for it. It is kept so that an idea that was thought through is not lost,
 and so that nobody builds it by mistake: an idea comes back when the owner
 puts it on the roadmap, not before.
 
-What is expected but not scheduled yet, such as a scroll position for each
-client, is not an idea in this sense: it is listed at the end of the roadmap.
+What is expected but not scheduled yet, such as an iOS client, is not an
+idea in this sense: it is listed at the end of the roadmap.
 
 ## Conversations between agents
 

@@ -784,6 +784,41 @@ fn the_wheel_scrolls_the_history_when_no_program_asks_for_it() {
 
 #[test]
 #[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn the_place_in_the_history_of_a_session_is_kept_while_another_is_shown() {
+    let mut harness = Harness::start(concat!(
+        r"i=1; while [ $i -le 60 ]; do printf 'line %s\r\n' $i; i=$((i + 1)); done; ",
+        r"read -r _",
+    ));
+    harness.wait_until("the last line is printed", |snapshot| {
+        snapshot.text().contains("line 60")
+    });
+    harness.turn_wheel(0, 0, 3.);
+    harness.wait_until("the view went three lines back", |snapshot| {
+        snapshot.display_offset == 3
+    });
+    let left = harness.screen().text();
+
+    // What is typed goes to the session shown: it brings no other back.
+    harness.start_session("printf two; cat");
+    harness.wait_until("the second session", |snapshot| {
+        snapshot.row_text(0) == "two"
+    });
+    harness.press("x");
+    harness.wait_until("the key reaches the second session", |snapshot| {
+        snapshot.row_text(0) == "twox"
+    });
+
+    harness.press("ctrl-tab");
+    harness.wait_until("the first session is shown again", |snapshot| {
+        snapshot.text().contains("line 5")
+    });
+    let screen = harness.screen();
+    assert_eq!(screen.display_offset, 3);
+    assert_eq!(screen.text(), left);
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
 fn the_mouse_is_reported_to_a_program_that_asks_for_it() {
     // The program asks for mouse events in the SGR encoding, on the alternate
     // screen like a full-screen agent interface. It reads nothing: what the

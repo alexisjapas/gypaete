@@ -316,7 +316,9 @@ pub enum ClientRequest {
     Input { session: SessionId, input: Input },
     /// Not answered.
     Resize { session: SessionId, resize: Resize },
-    /// Scrolls through the history; positive goes back. Not answered.
+    /// Scrolls the view of the client that asks through the history;
+    /// positive goes back. Not answered. A client that is not attached to
+    /// the session has no view there, and scrolls nothing.
     Scroll { session: SessionId, lines: i32 },
     /// Hangs up on the program if it still runs, and forgets the session.
     /// Answered with [`ServerReply::Ok`].
@@ -424,10 +426,19 @@ pub enum HostRequest {
     Unsubscribe {
         subscription: u64,
     },
-    Input(Input),
+    /// Bytes for the program, from the client of `subscription`. What is
+    /// typed brings the view of that client back to the bottom of the
+    /// history. `0` stands for every client: it is what a daemon sends that
+    /// was built when the clients of a session shared one view.
+    Input {
+        subscription: u64,
+        input: Input,
+    },
     Resize(Resize),
-    /// Scrolls through the history; positive goes back.
+    /// Scrolls the view of the client of `subscription` through the
+    /// history; positive goes back. `0` stands for every client.
     Scroll {
+        subscription: u64,
         lines: i32,
     },
     /// Hangs up on the program if it still runs, then exits.
@@ -821,9 +832,15 @@ impl WireMessage for HostRequest {
             HostRequest::Unsubscribe { subscription } => {
                 (*subscription, Body::Unsubscribe(wire::Unsubscribe {}))
             }
-            HostRequest::Input(input) => (0, Body::Input(input_to_wire(input))),
+            HostRequest::Input {
+                subscription,
+                input,
+            } => (*subscription, Body::Input(input_to_wire(input))),
             HostRequest::Resize(resize) => (0, Body::Resize(resize_to_wire(*resize))),
-            HostRequest::Scroll { lines } => (0, Body::Scroll(wire::Scroll { lines: *lines })),
+            HostRequest::Scroll {
+                subscription,
+                lines,
+            } => (*subscription, Body::Scroll(wire::Scroll { lines: *lines })),
             HostRequest::Close => (0, Body::Close(wire::Close {})),
             HostRequest::AgentEvent(event) => (0, Body::AgentEvent(agent_event_to_wire(event))),
             HostRequest::Unknown => return wire::ToHost::default(),
@@ -840,9 +857,13 @@ impl WireMessage for HostRequest {
         Ok(match proto.body {
             Some(Body::NextFrame(_)) => HostRequest::NextFrame { subscription },
             Some(Body::Unsubscribe(_)) => HostRequest::Unsubscribe { subscription },
-            Some(Body::Input(input)) => HostRequest::Input(input_from_wire(input)),
+            Some(Body::Input(input)) => HostRequest::Input {
+                subscription,
+                input: input_from_wire(input),
+            },
             Some(Body::Resize(resize)) => HostRequest::Resize(resize_from_wire(resize)?),
             Some(Body::Scroll(scroll)) => HostRequest::Scroll {
+                subscription,
                 lines: scroll.lines,
             },
             Some(Body::Close(_)) => HostRequest::Close,
@@ -1331,13 +1352,27 @@ mod tests {
         round_trip(vec![
             HostRequest::NextFrame { subscription: 7 },
             HostRequest::Unsubscribe { subscription: 7 },
-            HostRequest::Input(input()),
-            HostRequest::Input(Input {
-                bytes: b"\x1b[<64;3;2M".to_vec(),
-                report: true,
-            }),
+            HostRequest::Input {
+                subscription: 7,
+                input: input(),
+            },
+            // From a daemon that knows one view for all its clients.
+            HostRequest::Input {
+                subscription: 0,
+                input: Input {
+                    bytes: b"\x1b[<64;3;2M".to_vec(),
+                    report: true,
+                },
+            },
             HostRequest::Resize(resize()),
-            HostRequest::Scroll { lines: 5 },
+            HostRequest::Scroll {
+                subscription: 7,
+                lines: 5,
+            },
+            HostRequest::Scroll {
+                subscription: 0,
+                lines: -5,
+            },
             HostRequest::Close,
             HostRequest::AgentEvent(blocked()),
             HostRequest::AgentEvent(AgentEvent::new(AgentEventKind::Started)),

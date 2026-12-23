@@ -89,8 +89,9 @@ What came out of it:
   [ADR-0014](adr/0014-protocol-buffers-in-length-prefixed-frames.md)
   (Protocol Buffers) and [ADR-0015](adr/0015-clients-pull-grid-updates.md)
   (grid updates, which the client asks for). The owner accepted the second
-  one on a condition: the clients of a session share one scroll position
-  today, and each must be able to get its own later.
+  one on a condition: the clients of a session shared one scroll position
+  then, and each had to be able to get its own later. Each got it during
+  milestone 2.
 - An unplanned decision: the exact screen cannot be rebuilt from a bounded
   buffer of recent output, as ADR-0006 planned, so the host keeps the terminal
   state itself.
@@ -174,6 +175,14 @@ What came out of it so far:
   has a name no repository can have, such as `.nixos-config`, could not be
   added from the window: it now gets a name made from that of its
   directory.
+- Each client attached to a session has its own place in its history, which
+  the owner had required when accepting
+  [ADR-0015](adr/0015-clients-pull-grid-updates.md): one that scrolls back
+  no longer moves the others, and what one types brings only its own view
+  back. It is the session host that keeps the places
+  ([ADR-0021](adr/0021-each-client-has-its-own-place-in-the-history.md),
+  which is proposed and not accepted yet). It is covered by tests with two
+  clients; it was not tried with two windows by hand.
 - What these leave out is listed in
   [architecture.md](architecture.md#known-gaps).
 
@@ -232,11 +241,6 @@ platform modules from the start so that these ports stay cheap.
 
 Also expected, but not placed on the roadmap yet:
 
-- A scroll position for each client attached to a session, required by the
-  owner on 2026-12-23 when accepting
-  [ADR-0015](adr/0015-clients-pull-grid-updates.md). Today the clients of a
-  session share one. The protocol needs no change; the work is in the session
-  host.
 - Gemini CLI and OpenCode adapters. They come after Codex; where exactly
   depends on how cheap the second adapter turns out to be in milestone 2.
 - An iOS client, reusing the shared client core built for Android.

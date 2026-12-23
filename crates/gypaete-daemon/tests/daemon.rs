@@ -667,6 +667,68 @@ fn two_clients_watch_the_same_session() {
 }
 
 #[test]
+fn each_client_has_its_own_place_in_the_history() {
+    let directory = TestDir::new();
+    let _daemon = directory.start();
+    let mut first = directory.client();
+    let mut second = directory.client();
+    // A client that types without watching: a script, for instance.
+    let mut passing = directory.client();
+    let scroll = |lines| ClientRequest::Scroll {
+        session: SessionId::new("1"),
+        lines,
+    };
+
+    let session = first.create(concat!(
+        r"i=1; while [ $i -le 60 ]; do printf 'line %s\r\n' $i; i=$((i + 1)); done; ",
+        r"cat",
+    ));
+    assert_eq!(session.id, SessionId::new("1"));
+    let at_the_end = |screen: &Snapshot| screen.text().contains("line 60");
+    let mut first_screen = first.screen(&session.id, at_the_end);
+    let mut second_screen = second.screen(&session.id, at_the_end);
+
+    first.send(scroll(7));
+    first.frames_until(&session.id, &mut first_screen, |screen| {
+        screen.display_offset == 7
+    });
+    assert!(!at_the_end(&first_screen));
+    let top = first_screen.row_text(0);
+
+    // The other client did not move, and what it types adds two lines
+    // without bringing the first one back: it stays on the lines it showed.
+    second.type_text(&session.id, "a\r");
+    second.frames_until(&session.id, &mut second_screen, |screen| {
+        screen.text().matches("\na").count() == 2
+    });
+    assert_eq!(second_screen.display_offset, 0);
+    first.frames_until(&session.id, &mut first_screen, |screen| {
+        screen.display_offset == 9
+    });
+    assert_eq!(first_screen.row_text(0), top);
+
+    // A client that is not attached has no view: what it types brings
+    // nobody back, and it scrolls nothing.
+    passing.type_text(&session.id, "b\r");
+    first.frames_until(&session.id, &mut first_screen, |screen| {
+        screen.display_offset == 11
+    });
+    assert_eq!(first_screen.row_text(0), top);
+    passing.send(scroll(5));
+
+    // What the first one types brings it back, alone.
+    first.type_text(&session.id, "c\r");
+    first.frames_until(&session.id, &mut first_screen, |screen| {
+        screen.display_offset == 0 && screen.text().matches("\nc").count() == 2
+    });
+    second.frames_until(&session.id, &mut second_screen, |screen| {
+        screen.text().matches("\nc").count() == 2
+    });
+    assert_eq!(second_screen.display_offset, 0);
+    assert_eq!(first_screen, second_screen);
+}
+
+#[test]
 fn subscribers_hear_about_sessions() {
     let directory = TestDir::new();
     let _daemon = directory.start();

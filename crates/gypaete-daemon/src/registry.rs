@@ -15,7 +15,7 @@ use gypaete_proto::local::{
 };
 use gypaete_proto::{
     ClientMessage, ClientRequest, CreateSession, ErrorCode, ErrorReply, HostMessage, HostRequest,
-    InWorktree, ServerEvent, ServerMessage, ServerReply, SessionId, SessionInfo,
+    InWorktree, Input, ServerEvent, ServerMessage, ServerReply, SessionId, SessionInfo,
 };
 use gypaete_term::EmulatorConfig;
 use gypaete_term::pty::Command;
@@ -310,13 +310,38 @@ impl Registry {
             }
             ClientRequest::NextFrame(id) => self.next_frame(request, &id),
             ClientRequest::Input { session, input } => {
-                self.send_to_host(&session, HostRequest::Input(input));
+                // A client that is not attached has no view to bring back.
+                // The host must hear of nobody rather than of everybody,
+                // which is what no subscription would mean to it.
+                let subscription = self.subscription(request.client, &session);
+                let input = Input {
+                    report: input.report || subscription.is_none(),
+                    ..input
+                };
+                let subscription = subscription.unwrap_or(0);
+                self.send_to_host(
+                    &session,
+                    HostRequest::Input {
+                        subscription,
+                        input,
+                    },
+                );
             }
             ClientRequest::Resize { session, resize } => {
                 self.send_to_host(&session, HostRequest::Resize(resize));
             }
             ClientRequest::Scroll { session, lines } => {
-                self.send_to_host(&session, HostRequest::Scroll { lines });
+                // The view that scrolls is that of the client: one that is
+                // not attached has none.
+                if let Some(subscription) = self.subscription(request.client, &session) {
+                    self.send_to_host(
+                        &session,
+                        HostRequest::Scroll {
+                            subscription,
+                            lines,
+                        },
+                    );
+                }
             }
             ClientRequest::CloseSession(id) => match self.sessions.get_mut(&id) {
                 Some(session) => {
@@ -600,6 +625,11 @@ impl Registry {
         std::fs::write(&path, (next + 1).to_string())
             .map_err(|error| format!("failed to write {}: {error}", path.display()))?;
         Ok(SessionId::new(next.to_string()))
+    }
+
+    /// The subscription of a client to a session it is attached to.
+    fn subscription(&self, client: u64, session: &SessionId) -> Option<u64> {
+        self.clients.get(&client)?.attached.get(session).copied()
     }
 
     fn attach(&mut self, request: Request, id: &SessionId) {

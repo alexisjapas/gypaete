@@ -116,7 +116,8 @@ What it does and does not do:
   and Ctrl+Shift+Tab go from one to the next. A session whose program ended
   stays, with its last screen, until it is closed.
 - `gypaete` does the same from a terminal: `list`, `new`, `attach` and
-  `close`. Two clients can show the same session at once.
+  `close`. Two clients can show the same session at once, and each scrolls
+  back through its history without moving the other.
 - A session whose program is `claude` shows what the agent is doing: idle,
   working, waiting or done, with what it waits for or the first line of its
   last answer. The window sends a desktop notification when an agent starts

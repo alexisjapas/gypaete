@@ -139,25 +139,16 @@ impl Terminal {
         })
     }
 
-    /// Sends user input to the program and returns the view to the bottom,
-    /// as terminals do when typing while scrolled back.
+    /// Sends bytes to the program: what was typed, or a report it asked
+    /// for. The view stays where it is: whoever shows it decides whether
+    /// typing brings it back to the bottom of the history.
     pub fn send_input(&self, bytes: Vec<u8>) {
         if bytes.is_empty() {
             return;
         }
-        self.emulator.lock().scroll_to_bottom();
         // The writer thread only stops with the terminal: a failed send means
         // the program is gone, and there is nobody left to receive input.
         let _ = self.input.send(bytes);
-    }
-
-    /// Sends the program a report it asked for, such as a mouse event. Unlike
-    /// typing, it leaves the view where it is.
-    pub fn send_report(&self, bytes: Vec<u8>) {
-        if !bytes.is_empty() {
-            // As in `send_input`: a failed send means the program is gone.
-            let _ = self.input.send(bytes);
-        }
     }
 
     /// Resizes the grid and tells the program. Does nothing if unchanged.
@@ -194,9 +185,12 @@ impl Terminal {
         self.emulator.lock().modes()
     }
 
-    /// Scrolls the view by `lines`: positive moves back into history.
-    pub fn scroll(&self, lines: i32) {
-        self.emulator.lock().scroll(lines);
+    /// Runs `f` on the emulator while nothing else touches it, the output
+    /// of the program included: for what takes several steps and must be
+    /// one, such as reading the screen at several places of the history.
+    /// The program is not read from meanwhile, so `f` must be short.
+    pub fn with_emulator<R>(&self, f: impl FnOnce(&mut Emulator) -> R) -> R {
+        f(&mut self.emulator.lock())
     }
 }
 

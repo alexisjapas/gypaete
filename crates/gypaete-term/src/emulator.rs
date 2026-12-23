@@ -149,10 +149,51 @@ impl Emulator {
     /// Scrolls the view by `lines`: positive moves back into history.
     pub fn scroll(&mut self, lines: i32) {
         self.term.scroll_display(Scroll::Delta(lines));
+        self.forget_scrolling();
     }
 
-    pub fn scroll_to_bottom(&mut self) {
+    /// Places the view `offset` lines back into the history, or at the
+    /// start of the history when it is shorter than that.
+    ///
+    /// An emulator has one view. Whoever shows the screen to several
+    /// clients, each at its own place in the history, moves it for each
+    /// reading: see [`Emulator::display_offset`] for what to leave it on.
+    pub fn scroll_to(&mut self, offset: usize) {
+        let offset = offset.min(self.history_size());
+        if offset == self.display_offset() {
+            return;
+        }
         self.term.scroll_display(Scroll::Bottom);
+        if offset != 0 {
+            let lines = i32::try_from(offset).unwrap_or(i32::MAX);
+            self.term.scroll_display(Scroll::Delta(lines));
+        }
+        self.forget_scrolling();
+    }
+
+    /// How many lines back into the history the view is.
+    ///
+    /// A view that is scrolled back stays on the same lines while the
+    /// program writes: it moves back by as many lines as are added below
+    /// it, until it reaches the start of the history. The difference with
+    /// where it was placed is therefore how many lines were added.
+    pub fn display_offset(&self) -> usize {
+        self.term.grid().display_offset()
+    }
+
+    /// How many lines the history holds, the screen not counted.
+    pub fn history_size(&self) -> usize {
+        self.term.grid().history_size()
+    }
+
+    /// Scrolling makes the terminal announce that the pointer may be over
+    /// something else. Nothing here uses that, and what is not taken away
+    /// would pile up until the program next writes.
+    fn forget_scrolling(&mut self) {
+        self.queue
+            .0
+            .lock()
+            .retain(|event| !matches!(event, Event::MouseCursorDirty));
     }
 
     pub fn modes(&self) -> Modes {
@@ -587,8 +628,43 @@ mod tests {
         // The cursor sits below the visible rows once scrolled back.
         assert_eq!(scrolled.cursor, None);
 
-        emulator.scroll_to_bottom();
+        emulator.scroll_to(0);
         assert_eq!(snapshot(&emulator).display_offset, 0);
+    }
+
+    #[test]
+    fn the_view_is_placed_anywhere_in_the_history() {
+        let mut emulator = emulator(10, 3);
+        for line in 1..=6 {
+            emulator.advance(format!("line{line}\r\n").as_bytes());
+        }
+        // Six lines and the one the cursor is on, three of them on screen.
+        assert_eq!(emulator.history_size(), 4);
+        assert_eq!(emulator.display_offset(), 0);
+
+        emulator.scroll_to(3);
+        assert_eq!(emulator.display_offset(), 3);
+        assert_eq!(snapshot(&emulator).row_text(0), "line2");
+        // From anywhere to anywhere, not from where it was.
+        emulator.scroll_to(1);
+        assert_eq!(emulator.display_offset(), 1);
+        assert_eq!(snapshot(&emulator).row_text(0), "line4");
+        // No further than the history goes.
+        emulator.scroll_to(50);
+        assert_eq!(emulator.display_offset(), 4);
+        assert_eq!(snapshot(&emulator).row_text(0), "line1");
+        emulator.scroll_to(0);
+        assert_eq!(emulator.display_offset(), 0);
+        assert_eq!(snapshot(&emulator).row_text(0), "line5");
+
+        // Where it is placed tells how many lines are added afterwards.
+        emulator.scroll_to(2);
+        emulator.advance(b"line7\r\nline8\r\nline9\r\n");
+        assert_eq!(emulator.display_offset(), 5);
+        assert_eq!(emulator.history_size(), 7);
+        // Nothing of all this is left for the owner to find.
+        assert_eq!(emulator.take_events(), []);
+        assert!(emulator.queue.0.lock().is_empty());
     }
 
     #[test]

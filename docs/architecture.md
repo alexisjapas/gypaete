@@ -20,8 +20,10 @@ Milestone 1 rests on three decisions accepted on 2026-12-23:
 [ADR-0015](adr/0015-clients-pull-grid-updates.md) and
 [ADR-0016](adr/0016-the-session-host-owns-the-terminal-state.md), which
 supersedes [ADR-0006](adr/0006-session-host-process.md). ADR-0015 was accepted
-on one condition: the scroll position that the clients of a session share
-today must be able to become each client's own.
+on one condition: the scroll position that the clients of a session shared
+must be able to become each client's own. It has since 2026-12-23, by
+[ADR-0021](adr/0021-each-client-has-its-own-place-in-the-history.md), which
+is proposed and waits for the owner.
 
 What milestone 2 added rests on three decisions that are proposed and wait
 for the owner:
@@ -257,8 +259,10 @@ rots.
   that line as one. A client asks for its next frame and is answered when
   the screen differs from what it has. A client that draws slowly therefore
   skips states instead of falling behind, and one that connects late gets
-  the exact current screen. Keys and mouse events are turned into bytes by
-  the client, with the input modes it was sent.
+  the exact current screen. The screen is that of the client: the last
+  lines, or the part of the history it scrolled back to. Keys and mouse
+  events are turned into bytes by the client, with the input modes it was
+  sent.
 
 Besides requests with replies, a client can subscribe to the list of
 sessions, and is then told when one appears, changes or goes away. A client
@@ -297,9 +301,10 @@ resume allows it.
 
 A session whose program ended stays in the list, with its last screen and its
 exit status, until it is closed. A session can be watched by several clients
-at once; they share one size, the last one asked for. They also share one
-scroll position, which is a limitation to lift, not a choice: see
-[Known gaps](#known-gaps).
+at once; they share one size, the last one asked for. Each has its own place
+in the history: one that scrolls back does not move the others, and what a
+client types brings its own view back to the bottom, and no other
+([ADR-0021](adr/0021-each-client-has-its-own-place-in-the-history.md)).
 
 While no daemon runs, the hosts keep their programs running and nothing is
 lost, but nobody can reach them. A client that needs a daemon starts one: the
@@ -443,7 +448,12 @@ How it is organized:
 
 **Exists today:** the session host is what runs a `Terminal`. When the screen
 changed and a client is waiting for a frame, the host takes a snapshot and
-sends the rows that differ from the last frame that client got. The client
+sends the rows that differ from the last frame that client got. It keeps,
+for each client, how far back into the history that client looks, and takes
+one snapshot for each place that is looked at: one, when nobody is scrolled
+back. A view that is scrolled back stays on the same lines while the program
+writes, until the history forgets them
+([ADR-0021](adr/0021-each-client-has-its-own-place-in-the-history.md)). The client
 library applies frames to a snapshot of its own, which the desktop
 application draws with GPUI and `gypaete attach` redraws in the terminal it
 runs in. The same pure functions encode the input on the client side.
@@ -719,10 +729,13 @@ What milestone 1 leaves out, short of what a terminal user would expect:
 - `gypaete attach` cannot scroll the history of a session, and the wheel there
   does whatever the outer terminal does with it. The desktop application
   scrolls.
-- The clients attached to a session share one scroll position: one that
-  scrolls moves the others. Each client is to get its own. The protocol
-  already allows it and the work is in the session host
-  ([ADR-0015](adr/0015-clients-pull-grid-updates.md)).
+- The place of a client in the history of a session lasts as long as it is
+  attached: it starts at the bottom again after the daemon was replaced.
+  When the screen is resized while several clients are scrolled back to
+  different places, only the nearest to the bottom is sure to stay on its
+  lines. A session whose host was started before 2026-12-23 keeps one
+  place for all its clients until it ends
+  ([ADR-0021](adr/0021-each-client-has-its-own-place-in-the-history.md)).
 - A selection of text, in the desktop application, holds no more than the
   screen shows: it does not reach into the history, and dragging past an
   edge does not scroll. It is lost when the program writes over it. There

@@ -148,11 +148,27 @@ impl TestDaemon {
         self.requests.send(&request).expect("send to the host");
     }
 
+    /// Types as the first client does.
     fn type_text(&mut self, text: &str) {
-        self.send(HostRequest::Input(Input {
-            bytes: text.as_bytes().to_vec(),
-            report: false,
-        }));
+        self.type_as(1, text);
+    }
+
+    /// Types as the client of `subscription` does.
+    fn type_as(&mut self, subscription: u64, text: &str) {
+        self.send(HostRequest::Input {
+            subscription,
+            input: Input {
+                bytes: text.as_bytes().to_vec(),
+                report: false,
+            },
+        });
+    }
+
+    fn scroll(&mut self, subscription: u64, lines: i32) {
+        self.send(HostRequest::Scroll {
+            subscription,
+            lines,
+        });
     }
 
     fn info(&self) -> &SessionInfo {
@@ -391,30 +407,230 @@ fn a_resize_reaches_the_program_and_the_daemon() {
     assert_eq!(daemon.info().size, GridSize::new(50, 10));
 }
 
+/// Prints thirty lines, then repeats what it is given: a line that is typed
+/// adds two, the one the terminal echoes and the one that comes back.
+const THIRTY_LINES: &str = concat!(
+    r"i=1; while [ $i -le 30 ]; do printf 'line %s\r\n' $i; i=$((i + 1)); done; ",
+    r"cat",
+);
+
+/// The lines of a screen that has six rows, the one of the cursor left out.
+fn shown(screen: &Snapshot) -> Vec<String> {
+    (0..5).map(|row| screen.row_text(row)).collect()
+}
+
 #[test]
-fn scrolling_moves_the_view_for_everyone() {
+fn each_client_scrolls_its_own_view() {
+    let host = TestHost::start(THIRTY_LINES);
+    let mut daemon = TestDaemon::connect(host.socket());
+    let (mut first, mut second) = (Snapshot::default(), Snapshot::default());
+    daemon.frames_until(1, &mut first, |screen| screen.row_text(4) == "line 30");
+    daemon.frames_until(2, &mut second, |screen| screen.row_text(4) == "line 30");
+
+    daemon.scroll(1, 3);
+    daemon.frames_until(1, &mut first, |screen| screen.display_offset == 3);
+    assert_eq!(first.row_text(4), "line 27");
+
+    // The other client stays where it was, and what it types does not
+    // bring the first one back.
+    daemon.type_as(2, "a\r");
+    daemon.frames_until(2, &mut second, |screen| {
+        screen.row_text(3) == "a" && screen.row_text(4) == "a"
+    });
+    assert_eq!(second.display_offset, 0);
+    assert_eq!(second.row_text(2), "line 30");
+
+    // The first one is still on the lines it showed, two lines further
+    // from the bottom.
+    let before = shown(&first);
+    daemon.frames_until(1, &mut first, |screen| screen.display_offset == 5);
+    assert_eq!(shown(&first), before);
+
+    // Both scrolled back, each at its own place.
+    daemon.scroll(2, 2);
+    daemon.frames_until(2, &mut second, |screen| screen.display_offset == 2);
+    assert_eq!(second.row_text(4), "line 30");
+
+    // What a client types brings its own view back, and no other.
+    daemon.type_text("b\r");
+    daemon.frames_until(1, &mut first, |screen| {
+        screen.display_offset == 0 && screen.row_text(3) == "b" && screen.row_text(4) == "b"
+    });
+    let before = shown(&second);
+    daemon.frames_until(2, &mut second, |screen| screen.display_offset == 4);
+    assert_eq!(shown(&second), before);
+
+    // A client that comes later starts at the bottom.
+    let mut third = Snapshot::default();
+    assert!(daemon.frame(3, &mut third));
+    assert_eq!(third.display_offset, 0);
+    assert_eq!(third.row_text(4), "b");
+}
+
+#[test]
+fn a_view_goes_no_further_than_the_history() {
+    let host = TestHost::start_with(Command::new("sh").args(["-c", THIRTY_LINES]), |config| {
+        config.emulator.scrollback_lines = 8;
+    })
+    .expect("the host starts");
+    let mut daemon = TestDaemon::connect(host.socket());
+    let (mut first, mut second) = (Snapshot::default(), Snapshot::default());
+    daemon.frames_until(1, &mut first, |screen| screen.row_text(4) == "line 30");
+    daemon.frames_until(2, &mut second, |screen| screen.row_text(4) == "line 30");
+
+    // As far back as it goes: the oldest of the eight lines that are kept.
+    daemon.scroll(1, 100);
+    daemon.frames_until(1, &mut first, |screen| screen.display_offset == 8);
+    assert_eq!(first.row_text(0), "line 18");
+    daemon.scroll(2, 3);
+    daemon.frames_until(2, &mut second, |screen| screen.display_offset == 3);
+    assert_eq!(second.row_text(0), "line 23");
+
+    // Two more lines, typed by a client that looks at neither view. The
+    // first view cannot follow its lines, which are forgotten; the second
+    // one does.
+    daemon.type_as(3, "a\r");
+    daemon.frames_until(2, &mut second, |screen| screen.display_offset == 5);
+    assert_eq!(second.row_text(0), "line 23");
+    daemon.frames_until(1, &mut first, |screen| screen.row_text(0) == "line 20");
+    assert_eq!(first.display_offset, 8);
+
+    // Enough lines for the second one to reach the start of the history
+    // too: both show the same lines.
+    daemon.type_as(3, "b\rc\r");
+    daemon.frames_until(2, &mut second, |screen| screen.row_text(0) == "line 24");
+    daemon.frames_until(1, &mut first, |screen| screen.row_text(0) == "line 24");
+    assert_eq!(second.display_offset, 8);
+    assert_eq!(first, second);
+
+    // Forward again, and no further than the bottom. The other view stays
+    // at the start of the history.
+    daemon.scroll(1, -100);
+    daemon.frames_until(1, &mut first, |screen| screen.display_offset == 0);
+    assert_eq!(first.row_text(4), "c");
+    daemon.type_as(3, "d\r");
+    daemon.frames_until(2, &mut second, |screen| screen.row_text(0) == "line 26");
+    assert_eq!(second.display_offset, 8);
+}
+
+#[test]
+fn views_keep_their_lines_when_the_screen_gets_shorter() {
+    let host = TestHost::start(THIRTY_LINES);
+    let mut daemon = TestDaemon::connect(host.socket());
+    let (mut first, mut second) = (Snapshot::default(), Snapshot::default());
+    daemon.frames_until(1, &mut first, |screen| screen.row_text(4) == "line 30");
+    daemon.frames_until(2, &mut second, |screen| screen.row_text(4) == "line 30");
+    daemon.scroll(1, 3);
+    daemon.frames_until(1, &mut first, |screen| screen.display_offset == 3);
+    daemon.scroll(2, 1);
+    daemon.frames_until(2, &mut second, |screen| screen.display_offset == 1);
+    assert_eq!(first.row_text(0), "line 23");
+    assert_eq!(second.row_text(0), "line 25");
+
+    // Two rows less: two more lines are below each view, which starts on
+    // the line it started on.
+    let shorter = GridSize::new(40, 4);
+    daemon.send(HostRequest::Resize(Resize {
+        size: shorter,
+        cell_pixels: (8, 16),
+    }));
+    daemon.frames_until(1, &mut first, |screen| screen.size == shorter);
+    daemon.frames_until(2, &mut second, |screen| screen.size == shorter);
+    assert_eq!(
+        (first.display_offset, first.row_text(0).as_str()),
+        (5, "line 23")
+    );
+    assert_eq!(
+        (second.display_offset, second.row_text(0).as_str()),
+        (3, "line 25")
+    );
+}
+
+#[test]
+fn a_screen_without_history_is_shown_as_it_is() {
     let host = TestHost::start(concat!(
         r"i=1; while [ $i -le 30 ]; do printf 'line %s\r\n' $i; i=$((i + 1)); done; ",
-        r"cat",
+        r"read -r _; printf '\033[?1049hfull screen'; read -r _; printf '\033[?1049l'; cat",
     ));
     let mut daemon = TestDaemon::connect(host.socket());
     let mut screen = Snapshot::default();
     daemon.frames_until(1, &mut screen, |screen| screen.row_text(4) == "line 30");
-
-    daemon.send(HostRequest::Scroll { lines: 3 });
+    daemon.scroll(1, 3);
     daemon.frames_until(1, &mut screen, |screen| screen.display_offset == 3);
-    assert_eq!(screen.row_text(4), "line 27");
 
-    // Another client sees the same lines.
-    let mut other = Snapshot::default();
-    daemon.frame(2, &mut other);
-    assert_eq!(other.display_offset, 3);
-
-    // Typing brings the view back to the bottom.
-    daemon.type_text("x");
+    // The program takes the whole screen, as an editor does: there is no
+    // history to look at there, and the view shows what the program draws.
+    // The line is typed by a client that looks at no view.
+    daemon.type_as(2, "\r");
     daemon.frames_until(1, &mut screen, |screen| {
+        screen.text().contains("full screen")
+    });
+    assert_eq!(screen.display_offset, 0);
+    assert!(!screen.text().contains("line"), "{}", screen.text());
+
+    // It gives the screen back: the view is at the bottom, and scrolls.
+    daemon.type_as(2, "\r");
+    daemon.frames_until(1, &mut screen, |screen| screen.text().contains("line 30"));
+    assert_eq!(screen.display_offset, 0);
+    daemon.scroll(1, 2);
+    daemon.frames_until(1, &mut screen, |screen| screen.display_offset == 2);
+}
+
+#[test]
+fn the_views_go_with_the_daemon_that_made_them() {
+    let host = TestHost::start(THIRTY_LINES);
+    let mut daemon = TestDaemon::connect(host.socket());
+    let mut screen = Snapshot::default();
+    daemon.frames_until(1, &mut screen, |screen| screen.row_text(4) == "line 30");
+    daemon.scroll(1, 3);
+    daemon.frames_until(1, &mut screen, |screen| screen.display_offset == 3);
+
+    // The next daemon numbers its clients as it likes: the one it calls
+    // the first starts at the bottom, and scrolls from there.
+    let mut next = TestDaemon::connect(host.socket());
+    let mut screen = Snapshot::default();
+    assert!(next.frame(1, &mut screen));
+    assert_eq!(screen.display_offset, 0);
+    assert_eq!(screen.row_text(4), "line 30");
+    next.scroll(1, 2);
+    next.frames_until(1, &mut screen, |screen| screen.display_offset == 2);
+    assert_eq!(screen.row_text(4), "line 28");
+}
+
+#[test]
+fn a_daemon_that_does_not_say_who_scrolls_moves_every_view() {
+    let host = TestHost::start(THIRTY_LINES);
+    let mut daemon = TestDaemon::connect(host.socket());
+    let (mut first, mut second) = (Snapshot::default(), Snapshot::default());
+    daemon.frames_until(1, &mut first, |screen| screen.row_text(4) == "line 30");
+    daemon.frames_until(2, &mut second, |screen| screen.row_text(4) == "line 30");
+
+    // What a daemon sends that was built when the clients shared one view.
+    daemon.scroll(0, 3);
+    daemon.frames_until(1, &mut first, |screen| screen.display_offset == 3);
+    daemon.frames_until(2, &mut second, |screen| screen.display_offset == 3);
+    assert_eq!(first, second);
+
+    daemon.type_as(0, "x");
+    daemon.frames_until(1, &mut first, |screen| {
         screen.display_offset == 0 && screen.row_text(5) == "x"
     });
+    daemon.frames_until(2, &mut second, |screen| screen.display_offset == 0);
+    assert_eq!(first, second);
+}
+
+#[test]
+fn a_client_scrolls_before_its_first_frame() {
+    let host = TestHost::start(THIRTY_LINES);
+    let mut daemon = TestDaemon::connect(host.socket());
+    let mut first = Snapshot::default();
+    daemon.frames_until(1, &mut first, |screen| screen.row_text(4) == "line 30");
+
+    daemon.scroll(2, 4);
+    let mut second = Snapshot::default();
+    assert!(daemon.frame(2, &mut second), "its first frame is whole");
+    assert_eq!(second.display_offset, 4);
+    assert_eq!(second.row_text(4), "line 26");
 }
 
 #[test]

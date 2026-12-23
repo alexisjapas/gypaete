@@ -36,7 +36,8 @@ use gypaete_proto::{
 };
 use gypaete_term::pty::Command;
 use gypaete_term::{
-    EmulatorConfig, GridSize, Snapshot, Terminal, TerminalConfig, TerminalError, TerminalEvent,
+    Emulator, EmulatorConfig, GridSize, Snapshot, Terminal, TerminalConfig, TerminalError,
+    TerminalEvent,
 };
 use parking_lot::Mutex;
 
@@ -53,7 +54,8 @@ const INBOX_EVENTS: usize = 256;
 const OUTBOX_MESSAGES: usize = 256;
 
 /// A daemon has one subscription per client attached to the session. Each
-/// costs a copy of the screen, so their number is bounded.
+/// costs a copy of the screen, and one more while it looks at a place of
+/// the history where no other does, so their number is bounded.
 const MAX_SUBSCRIPTIONS: usize = 64;
 
 /// What a host needs to run one session.
@@ -156,9 +158,10 @@ pub fn serve(config: HostConfig, ready: impl FnOnce()) -> Result<(), HostError> 
         connection: None,
         subscriptions: HashMap::new(),
         agent: status::Tracker::default(),
-        screen: Snapshot::default(),
+        screens: Vec::new(),
+        places: Vec::new(),
         generation: 1,
-        scrolled: false,
+        anchor: 0,
     };
     ready();
     host.run(&inbox);
@@ -290,6 +293,9 @@ struct Subscription {
     generation: u64,
     /// The client asked for its next frame and has not been answered.
     waiting: bool,
+    /// How many lines back into the history this client looks. Each client
+    /// has its own place: what one scrolls to, another does not see.
+    offset: usize,
 }
 
 struct Host {
@@ -300,13 +306,21 @@ struct Host {
     subscriptions: HashMap<u64, Subscription>,
     /// What the agent reported of itself so far.
     agent: status::Tracker,
-    /// Scratch space for the current screen.
-    screen: Snapshot,
+    /// Scratch space: the screen as read at each place of the history that
+    /// a client waiting for a frame looks at, with that place.
+    screens: Vec<(usize, Snapshot)>,
+    /// Scratch space: those places.
+    places: Vec<usize>,
     /// Incremented whenever the screen may have changed, so that a request
     /// for a frame costs nothing when it has not.
     generation: u64,
-    /// The view may be scrolled back into the history.
-    scrolled: bool,
+    /// Where the one view of the emulator was left: where the nearest of
+    /// the clients that are scrolled back looks, or at the bottom. A view
+    /// that is scrolled back moves further back with each line the program
+    /// adds below it, so the view of the emulator tells how many were added
+    /// since, and the views of the clients are moved alike: each stays on
+    /// the lines it showed.
+    anchor: usize,
 }
 
 impl Host {
@@ -370,30 +384,35 @@ impl Host {
     fn handle(&mut self, request: HostRequest) -> bool {
         match request {
             HostRequest::NextFrame { subscription } => {
-                if !self.subscriptions.contains_key(&subscription)
-                    && self.subscriptions.len() >= MAX_SUBSCRIPTIONS
-                {
-                    return true;
+                if let Some(subscription) = self.subscription(subscription) {
+                    subscription.waiting = true;
+                    self.send_frames();
                 }
-                self.subscriptions.entry(subscription).or_default().waiting = true;
-                self.send_frames();
             }
             HostRequest::Unsubscribe { subscription } => {
                 self.subscriptions.remove(&subscription);
             }
-            HostRequest::Input(input) => {
-                if input.report {
-                    self.terminal.send_report(input.bytes);
-                } else {
-                    self.terminal.send_input(input.bytes);
-                    // Typing returns the view to the bottom of the history.
-                    if self.scrolled {
-                        self.screen_changed();
-                    }
+            HostRequest::Input {
+                subscription,
+                input,
+            } => {
+                self.terminal.send_input(input.bytes);
+                // Typing returns the view of whoever types to the bottom of
+                // the history. A report the program asked for is not
+                // typing.
+                if !input.report
+                    && views(&mut self.subscriptions, subscription).any(|view| view.offset != 0)
+                {
+                    self.place(subscription, |_, _| 0);
+                    self.screen_changed();
                 }
             }
             HostRequest::Resize(resize) => {
                 self.terminal.resize(resize.size, resize.cell_pixels);
+                // Lines are cut elsewhere and the view of the emulator
+                // moved with them: the views of the clients move alike, now
+                // rather than when one of them next wants a frame.
+                self.place(NOBODY, |offset, _| offset);
                 let size = self.terminal.size();
                 if size != self.info.size {
                     self.info.size = size;
@@ -401,9 +420,18 @@ impl Host {
                 }
                 self.screen_changed();
             }
-            HostRequest::Scroll { lines } => {
-                self.terminal.scroll(lines);
-                self.scrolled = true;
+            HostRequest::Scroll {
+                subscription,
+                lines,
+            } => {
+                // A client may scroll before it asked for its first frame.
+                if subscription != EVERYBODY {
+                    self.subscription(subscription);
+                }
+                let lines = isize::try_from(lines).unwrap_or(0);
+                self.place(subscription, |offset, _| {
+                    offset.saturating_add_signed(lines)
+                });
                 self.screen_changed();
             }
             HostRequest::Close => return false,
@@ -470,8 +498,31 @@ impl Host {
         self.send_frames();
     }
 
+    /// The subscription a daemon names, created if it is a new one, unless
+    /// there are too many.
+    fn subscription(&mut self, id: u64) -> Option<&mut Subscription> {
+        if !self.subscriptions.contains_key(&id) && self.subscriptions.len() >= MAX_SUBSCRIPTIONS {
+            return None;
+        }
+        Some(self.subscriptions.entry(id).or_default())
+    }
+
+    /// Moves the views `subscription` names to where `to` says, given where
+    /// each one is and how long the history is.
+    fn place(&mut self, subscription: u64, to: impl Fn(usize, usize) -> usize) {
+        let (subscriptions, anchor) = (&mut self.subscriptions, &mut self.anchor);
+        self.terminal.with_emulator(|emulator| {
+            let history = follow(subscriptions, *anchor, emulator);
+            for view in views(subscriptions, subscription) {
+                view.offset = to(view.offset, history).min(history);
+            }
+            *anchor = leave(subscriptions, emulator);
+        });
+    }
+
     /// Answers the subscriptions that wait for a frame and whose screen is
-    /// out of date. The screen is read once for all of them.
+    /// out of date. The screen is read once for each place of the history
+    /// they look at: once, at the bottom, unless one of them scrolled back.
     fn send_frames(&mut self) {
         let generation = self.generation;
         let is_due = |subscription: &Subscription| {
@@ -480,22 +531,56 @@ impl Host {
         if !self.subscriptions.values().any(is_due) {
             return;
         }
-        self.terminal.snapshot(&mut self.screen);
-        self.scrolled = self.screen.display_offset != 0;
+
+        let (subscriptions, screens, places) =
+            (&mut self.subscriptions, &mut self.screens, &mut self.places);
+        let anchor = &mut self.anchor;
+        self.terminal.with_emulator(|emulator| {
+            follow(subscriptions, *anchor, emulator);
+            places.clear();
+            places.extend(
+                subscriptions
+                    .values()
+                    .filter(|subscription| is_due(subscription))
+                    .map(|subscription| subscription.offset),
+            );
+            places.sort_unstable();
+            places.dedup();
+            // A screen for each place. Their allocations are kept from one
+            // time to the next, for as long as a client is scrolled back:
+            // after that one is enough.
+            if screens.len() < places.len() {
+                screens.resize_with(places.len(), Default::default);
+            }
+            for (place, (read_at, screen)) in places.iter().zip(screens.iter_mut()) {
+                emulator.scroll_to(*place);
+                emulator.snapshot(screen);
+                *read_at = *place;
+            }
+            *anchor = leave(subscriptions, emulator);
+            if *anchor == 0 {
+                screens.truncate(1);
+            }
+        });
+        // What is past the places of this time was read another time.
+        let screens = &self.screens[..self.places.len()];
 
         let mut frames = Vec::new();
         for (id, subscription) in &mut self.subscriptions {
             if !is_due(subscription) {
                 continue;
             }
+            let Some((_, screen)) = screens
+                .iter()
+                .find(|(read_at, _)| *read_at == subscription.offset)
+            else {
+                continue;
+            };
             subscription.generation = generation;
             // No frame when nothing visible changed: the subscription keeps
             // waiting.
-            if let Some(frame) = Frame::diff(subscription.last.as_ref(), &self.screen) {
-                subscription
-                    .last
-                    .get_or_insert_default()
-                    .clone_from(&self.screen);
+            if let Some(frame) = Frame::diff(subscription.last.as_ref(), screen) {
+                subscription.last.get_or_insert_default().clone_from(screen);
                 subscription.waiting = false;
                 frames.push(HostMessage::Frame {
                     subscription: *id,
@@ -507,6 +592,70 @@ impl Host {
             self.send(frame);
         }
     }
+}
+
+/// Every subscription, where a request tells whose view it is about: what
+/// a daemon sends that knows one view for all its clients.
+const EVERYBODY: u64 = 0;
+
+/// No subscription: the daemon numbers them from one, and never gets here.
+const NOBODY: u64 = u64::MAX;
+
+/// The views a request is about: that of one subscription, or all of them.
+fn views(
+    subscriptions: &mut HashMap<u64, Subscription>,
+    subscription: u64,
+) -> impl Iterator<Item = &mut Subscription> {
+    subscriptions
+        .iter_mut()
+        .filter(move |(id, _)| subscription == EVERYBODY || **id == subscription)
+        .map(|(_, view)| view)
+}
+
+/// Moves the views that are scrolled back as the view of the emulator moved
+/// since it was left at `anchor`, so that each stays on the lines it
+/// showed, and keeps them within the history. Returns the length of the
+/// history.
+///
+/// The view of the emulator moves back when the program adds lines, which
+/// is the case this is made for and where it is exact. It also moves when
+/// the screen is resized, and comes back to the bottom when the history is
+/// cleared: the other views move as far, which is right for the nearest
+/// and near enough for the others.
+fn follow(
+    subscriptions: &mut HashMap<u64, Subscription>,
+    anchor: usize,
+    emulator: &Emulator,
+) -> usize {
+    let history = emulator.history_size();
+    let now = emulator.display_offset();
+    for view in subscriptions.values_mut() {
+        // Left at the bottom, the view of the emulator tells nothing: but
+        // then no client was scrolled back, and none is to move.
+        if view.offset != 0 && anchor != 0 {
+            view.offset = (view.offset + now).saturating_sub(anchor);
+        }
+        view.offset = view.offset.min(history);
+    }
+    history
+}
+
+/// Leaves the view of the emulator where the nearest of the clients that
+/// are scrolled back looks, or at the bottom when none is, and returns
+/// where that is.
+///
+/// The nearest, because a view stops moving back once at the start of the
+/// history: the nearest is the last one to get there, and by then the
+/// others are there too.
+fn leave(subscriptions: &HashMap<u64, Subscription>, emulator: &mut Emulator) -> usize {
+    let nearest = subscriptions
+        .values()
+        .map(|view| view.offset)
+        .filter(|offset| *offset != 0)
+        .min()
+        .unwrap_or(0);
+    emulator.scroll_to(nearest);
+    emulator.display_offset()
 }
 
 fn spawn_thread(

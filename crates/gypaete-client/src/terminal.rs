@@ -233,8 +233,9 @@ impl RemoteTerminal {
         });
     }
 
-    /// Scrolls the view by `lines`: positive moves back into history. Every
-    /// client attached to the session sees it move.
+    /// Scrolls the view by `lines`: positive moves back into history. The
+    /// view is that of this client: another one attached to the session
+    /// keeps its own place.
     pub fn scroll(&self, lines: i32) {
         if lines == 0 {
             return;
