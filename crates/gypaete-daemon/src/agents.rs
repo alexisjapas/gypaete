@@ -287,7 +287,8 @@ mod tests {
         assert_eq!(agents[0].program, "claude");
         assert_eq!(agents[1].program, "/bin/codex");
         assert!(agents[0].reports_status);
-        assert!(!agents[1].reports_status);
+        assert!(agents[1].reports_status);
+        assert!(!agents[2].reports_status);
 
         // Nothing is installed: nothing is offered, and nothing preferred.
         assert!(

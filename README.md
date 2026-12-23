@@ -7,9 +7,9 @@ phone. Written in Rust, with NixOS as a first-class platform.
 > **Status: pre-alpha, milestone 2 in progress.** Today Gypaete runs
 > programs, for example coding agents, in terminal sessions that belong to a
 > background daemon: a desktop window and a command-line client show them,
-> and closing either one stops nothing. For Claude Code it also shows
-> whether the agent is working, waiting for you or done. It starts a task in
-> a git worktree of its own, on its own branch.
+> and closing either one stops nothing. For Claude Code and Codex it also
+> shows whether the agent is working, waiting for you or done. It starts a
+> task in a git worktree of its own, on its own branch.
 > It shows nothing of git beyond that: no status, no diff. Everything else
 > on this page is planned, not implemented. The [roadmap](docs/roadmap.md)
 > says what comes when.
@@ -64,7 +64,7 @@ including the closest existing project, OxiMux.
 | The window arranged by working tree, with tabs in each (agents and terminals), dragged beside or above one another; a worktree made under a name that is proposed; agents found on the machine and chosen in the window | 2 | Implemented, tried in tests only, with stand-ins for the agents |
 | Replacing the daemon without ending a session; a client says when the daemon is another build, when its own build was replaced, and which sessions run in a host of another build | 2 | Implemented, tried from the command line |
 | Sessions that come back after everything was stopped, or after a restart of the machine: listed as stopped, and started again by a click, with what their terminals showed | 2 | Implemented, tried without a real restart of the machine and with a stand-in for the agent |
-| Codex as a second agent | 2 | Planned |
+| Codex as a second agent: its status, and its conversation taken up again | 2 | Implemented, tried with the real Codex against a stand-in for its model |
 | Diff review, line comments sent back to the agent, commit and push | 3 | Planned |
 | Remote access over iroh, QR pairing, Android client | 4 | Planned |
 | GitHub pull requests and CI status | 6 | Planned |
@@ -148,8 +148,8 @@ What it does and does not do:
   `tarn`: Enter takes it, and typing replaces it. "Rename branch…" in the
   menu of its line gives it another one later. "Agents…" shows which of
   Claude Code, Codex, OpenCode and Mistral Vibe are installed, and lets you
-  choose those the `+` above the tabs offers and the one you prefer. Only
-  Claude Code shows its status; the three others are started as plain
+  choose those the `+` above the tabs offers and the one you prefer. Claude
+  Code and Codex show their status; the two others are started as plain
   programs, and were not tried.
 - Several tabs of a working tree share the screen: drag a tab onto a
   terminal, near an edge to put it on that side, in the middle to put it in
@@ -171,12 +171,12 @@ What it does and does not do:
 - `gypaete` does the same from a terminal: `list`, `new`, `attach` and
   `close`. Two clients can show the same session at once, and each scrolls
   back through its history without moving the other.
-- A session whose program is `claude` shows what the agent is doing: idle,
-  working, waiting or done, with what it waits for or the first line of its
+- A session whose program is `claude` or `codex` shows what the agent is
+  doing: idle, working, waiting or done, with what it waits for or the first line of its
   last answer. The window sends a desktop notification when an agent starts
-  waiting or finishes, unless you are looking at it. Claude Code is given
-  its hooks on its command line for that; none of your files is modified.
-  A `claude` you type yourself in a shell session is not followed.
+  waiting or finishes, unless you are looking at it. The agent is given its
+  hooks on its command line for that; none of your files is modified. An
+  agent you type yourself in a shell session is not followed.
   [docs/architecture.md](docs/architecture.md#status-from-hooks) says how it
   works and what it gets wrong.
 - A task can have a worktree of its own. `gypaete repo add`, typed in a
@@ -227,8 +227,8 @@ What it does and does not do:
 It has been exercised on NixOS under Wayland only, by tests and benchmarks.
 The milestone 0 prototype ran one working session of Claude Code; nobody has
 worked in the daemon-based version yet. The status of agents was tried with
-Claude Code 2.1.347 in one short session, and worktrees on a throwaway
-repository. The X11 backend is compiled in but has not been tried.
+Claude Code 2.1.347 in one short session, with Codex 0.177.4 against a
+stand-in for its model, and worktrees on a throwaway repository. The X11 backend is compiled in but has not been tried.
 
 ## Repository layout
 

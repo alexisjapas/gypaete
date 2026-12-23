@@ -19,7 +19,8 @@ use std::path::Path;
 use gypaete_proto::{AgentEvent, AgentEventKind};
 use serde_json::{Map, Value, json};
 
-use crate::{Agent, PrepareError, Start, shell_word};
+use crate::options::{Takes, kept};
+use crate::{Agent, PrepareError, Start, first_line, shell_word};
 
 /// The file of the session's directory the settings are written to.
 const SETTINGS_FILE: &str = "claude-settings.json";
@@ -47,29 +48,13 @@ const EVENTS: &[&str] = &[
     "SessionEnd",
 ];
 
-/// How much of what the agent said is passed on, in characters.
-const MAX_DETAIL_CHARS: usize = 300;
-
 /// The option that makes Claude Code go on with a conversation.
 const RESUME_OPTION: &str = "--resume";
-
-/// How many words an option takes after it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Takes {
-    Nothing,
-    One,
-    /// Every word up to the next option.
-    Several,
-}
 
 /// The options a conversation that is taken up again is given anew, among
 /// those it was first started with: those that say how the agent works.
 ///
-/// Whatever is not here is left out. The first request and what chose a
-/// conversation must be: the request would be made a second time, and the
-/// conversation is the one to go on with. An option this list does not know
-/// is left out as well, with the word after it, which may be its value:
-/// what is left is then always a command line Claude Code accepts.
+/// Whatever is not here is left out ([`kept`]).
 const KEPT_OPTIONS: &[(&str, Takes)] = &[
     ("--add-dir", Takes::Several),
     ("--agent", Takes::One),
@@ -147,42 +132,9 @@ pub(crate) fn prepare(start: Start<'_>) -> Result<Vec<String>, PrepareError> {
 /// was first started with: the options of [`KEPT_OPTIONS`], then the one
 /// that names the conversation.
 fn to_resume(args: &[String], conversation: &str) -> Vec<String> {
-    let is_option = |word: &str| word.starts_with('-') && word != "-";
-    let mut kept = Vec::new();
-    let mut args = args.iter().peekable();
-    while let Some(arg) = args.next() {
-        // What follows is the first request, whatever it looks like.
-        if arg == "--" {
-            break;
-        }
-        // `--option=value` is one word, whatever the option takes.
-        let name = arg.split_once('=').map_or(arg.as_str(), |(name, _)| name);
-        let takes = KEPT_OPTIONS
-            .iter()
-            .find(|(option, _)| *option == name)
-            .map(|(_, takes)| *takes);
-        let Some(takes) = takes else {
-            // Not kept. An option that is not known may take the word
-            // after it: that word is left out with it, by the next turn of
-            // this loop, where it is not an option either.
-            continue;
-        };
-        kept.push(arg.clone());
-        if name.len() != arg.len() {
-            continue;
-        }
-        match takes {
-            Takes::Nothing => {}
-            Takes::One => kept.extend(args.next().cloned()),
-            Takes::Several => {
-                while let Some(value) = args.next_if(|word| !is_option(word)) {
-                    kept.push(value.clone());
-                }
-            }
-        }
-    }
-    kept.extend([RESUME_OPTION.to_owned(), conversation.to_owned()]);
-    kept
+    let mut args = kept(args, KEPT_OPTIONS);
+    args.extend([RESUME_OPTION.to_owned(), conversation.to_owned()]);
+    args
 }
 
 /// Removes the settings option from the arguments, and returns the value
@@ -346,21 +298,6 @@ fn asked(payload: &Value) -> String {
             }
         }
     }
-}
-
-/// The first line of `text` that says something, cut to a length fit for a
-/// status.
-fn first_line(text: &str) -> String {
-    let line = text
-        .lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-        .unwrap_or("");
-    let mut cut: String = line.chars().take(MAX_DETAIL_CHARS).collect();
-    if cut.len() < line.len() {
-        cut.push('…');
-    }
-    cut
 }
 
 #[cfg(test)]
@@ -812,15 +749,5 @@ mod tests {
         ] {
             assert_eq!(said(payload), None, "{payload}");
         }
-    }
-
-    #[test]
-    fn long_words_are_cut() {
-        let long = "é".repeat(MAX_DETAIL_CHARS + 50);
-        let cut = first_line(&long);
-        assert_eq!(cut.chars().count(), MAX_DETAIL_CHARS + 1);
-        assert!(cut.ends_with('…'));
-        assert_eq!(first_line("short"), "short");
-        assert_eq!(first_line("  \n\n"), "");
     }
 }

@@ -501,8 +501,11 @@ next request), besides **exited**. Parsing the screen to guess them is
 fragile. Instead, Gypaete uses the hook systems the agents already provide:
 commands the agent runs at defined points of its life cycle.
 
-**Exists today, for Claude Code**
-([ADR-0017](adr/0017-agent-status-from-hooks-given-at-launch.md), proposed):
+**Exists today, for Claude Code and Codex**
+([ADR-0017](adr/0017-agent-status-from-hooks-given-at-launch.md), proposed,
+and [ADR-0027](adr/0027-codex-is-given-its-hooks-and-their-trust-at-launch.md),
+accepted). What follows is said of Claude Code; what differs for Codex
+comes after:
 
 ```mermaid
 sequenceDiagram
@@ -561,11 +564,26 @@ ADR with its limits: the main one is that a session still shows *waiting*
 between the moment a permission is accepted and the end of the tool that
 needed it, because Claude Code reports nothing in between.
 
+**Codex** goes through the same steps, with an adapter of its own:
+
+- Its hooks are given as `-c hooks.<Event>=…` options, and nothing is
+  written. Codex only runs hooks that were trusted: Gypaete gives it, in the
+  same way, the digests of its own hooks and of no other. The hooks of the
+  user and of a project are still reviewed in Codex.
+- A conversation is taken up again with `codex resume` and its identifier.
+- Codex says nothing before its first request: until then its session shows
+  no status, and not *idle*.
+- A turn that ends because the model did not answer is told by the hook of
+  the request to the model, and shows the reason.
+
+It was observed with Codex 0.177.4, and tried in a session of Gypaete, both
+against a local stand-in for the model of OpenAI: not with an account, nor
+for real work.
+
 Planned, for the other agents:
 
 | Agent | Mechanism | Notes |
 |---|---|---|
-| Codex | `notify` setting and hooks in its configuration | New or changed hooks must be reviewed and trusted by the user in Codex before they run. Second adapter, milestone 2 |
 | OpenCode | A JavaScript/TypeScript plugin module | Not a shell hook; needs its own small adapter |
 | Gemini CLI | To be verified | No official documentation was checked yet |
 
@@ -579,8 +597,9 @@ changes, and the exit of the child process.
 
 Each agent is described by an adapter in `gypaete-agents`: how to start it so
 that it reports, what its reports mean, and how to start it again in the
-conversation it was in. The adapter boundary is validated in milestone 2 by
-adding Codex after Claude Code.
+conversation it was in. Codex was the test of that boundary: it needed one
+module there, and nothing changed in the daemon, the host, the protocol or
+the clients.
 
 ### The agents that are offered
 
@@ -589,9 +608,9 @@ adding Codex after Claude Code.
 proposed). `gypaete-agents` also holds the list of the agents that Gypaete
 can start by their name: Claude Code (`claude`), Codex (`codex`), OpenCode
 (`opencode`) and Mistral Vibe (`vibe`). Being in that list is not having an
-adapter: only Claude Code reports its status and takes its conversation up
-again. The three others are started as any program is, and the window says
-"status not shown" beside them. None of the three was started in a session
+adapter: only Claude Code and Codex report their status and take their
+conversation up again. The two others are started as any program is, and the
+window says "status not shown" beside them. Neither was started in a session
 of Gypaete: each only answered `--version` on the machine of the owner, on
 2026-12-23.
 
@@ -1204,9 +1223,14 @@ What the status of agents leaves out so far:
   the list, is started as a task, by the branch of a worktree or of the
   main working tree, or with `gypaete new`.
 - A notification that was answered or is out of date is not withdrawn.
-- Only Claude Code reports. Codex, OpenCode and Mistral Vibe are in the
+- Only Claude Code and Codex report. OpenCode and Mistral Vibe are in the
   list of agents and are started as programs: nothing is known of what they
-  do, and none of them was tried in a session.
+  do, and neither was tried in a session.
+- Codex was only tried against a stand-in for its model, and shows no status
+  before its first request. If a later version computes the trust in a hook
+  in another way, it asks to review the hooks of Gypaete when it starts, and
+  shows no status until they are trusted
+  ([ADR-0027](adr/0027-codex-is-given-its-hooks-and-their-trust-at-launch.md)).
 - An agent is taken for installed by the name of its program alone, and
   the agents are chosen in the window only: the command line has nothing
   for them.

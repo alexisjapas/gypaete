@@ -17,10 +17,10 @@ Sessions:
       -C, --cwd <directory>     Start the program there, not in the current
                                 directory
       -d, --detached            Do not attach: print the session and return
-      -a, --agent <agent>       Start the program as this agent (claude), so
-                                that it reports its status, or as a plain
-                                program (none); by default, the name of the
-                                program tells
+      -a, --agent <agent>       Start the program as this agent (claude,
+                                codex), so that it reports its status, or as
+                                a plain program (none); by default, the name
+                                of the program tells
       -w, --worktree <branch>   Start the program in the worktree of this
                                 branch. A branch without one gets one, the
                                 branch is created if need be, and the setup

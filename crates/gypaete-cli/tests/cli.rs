@@ -391,6 +391,34 @@ while read -r word; do
 done
 "#;
 
+/// A stand-in for Codex: it runs the hook it is given on its command line,
+/// and shows what follows the options that hold the hooks.
+const FAKE_CODEX: &str = r#"#!/bin/sh
+hook=$(printf '%s' "$2" | sed -n 's/.*,command="\([^"]*\)",.*/\1/p')
+while [ "$1" = -c ]; do
+    case $2 in
+    hooks.*) shift 2 ;;
+    *) break ;;
+    esac
+done
+say() {
+    printf '%s' "$1" | sh -c "$hook" || echo "the hook failed: $?"
+}
+echo "started with: $*"
+while read -r word; do
+    case $word in
+    prompt)
+        say '{"hook_event_name":"SessionStart","source":"startup","session_id":"thread-7"}'
+        say '{"hook_event_name":"UserPromptSubmit","session_id":"thread-7","prompt":"Run the tests."}'
+        ;;
+    ask) say '{"hook_event_name":"PermissionRequest","session_id":"thread-7","tool_name":"Bash","tool_input":{"command":"cargo test","description":"May I run the tests?"}}' ;;
+    ran) say '{"hook_event_name":"PostToolUse","session_id":"thread-7","tool_name":"Bash","tool_input":{"command":"cargo test"}}' ;;
+    fail) say '{"hook_event_name":"PostModelRequest","session_id":"thread-7","kind":"sampling","status":"failed","error":"Try again later."}' ;;
+    esac
+    echo "did $word"
+done
+"#;
+
 /// What one run of `gypaete` printed, and how it ended.
 #[derive(Debug, PartialEq, Eq)]
 struct Run {
@@ -1390,6 +1418,45 @@ fn an_agent_that_was_stopped_goes_on_with_its_conversation() {
 }
 
 #[test]
+fn codex_reports_and_goes_on_with_its_conversation() {
+    let sandbox = Sandbox::new();
+    let codex = write_program(&sandbox.programs().join("codex"), FAKE_CODEX);
+    let codex = codex.to_str().expect("a path that is text");
+    let created = sandbox.run(&[
+        "new", "-d", "-C", "/", "--", codex, "-m", "gpt-5.4", "Fix it",
+    ]);
+    assert_eq!(created, Run::ok("1\n", ""));
+
+    let (client, events) = sandbox.client();
+    client.subscribe().expect("subscribe");
+    let outer = sandbox.in_a_terminal(&["attach", "1"]);
+    outer.wait_for_text("started with: -m gpt-5.4 Fix it");
+    outer.type_bytes(b"prompt\r");
+    let working = wait_for_status(&client, &events, "1", Status::Working);
+    assert_eq!(working.agent, "codex");
+    assert_eq!(working.args, ["-m", "gpt-5.4", "Fix it"]);
+    outer.type_bytes(b"ask\r");
+    let waiting = wait_for_status(&client, &events, "1", Status::Waiting);
+    assert_eq!(waiting.status_detail, "Bash: May I run the tests?");
+    outer.type_bytes(b"ran\r");
+    wait_for_status(&client, &events, "1", Status::Working);
+    outer.type_bytes(b"fail\r");
+    let done = wait_for_status(&client, &events, "1", Status::Done);
+    assert_eq!(done.status_detail, "Try again later.");
+    let text = outer.wait_for_text("did fail").text();
+    assert!(!text.contains("the hook failed"), "{text}");
+    outer.type_bytes(b"\x1c");
+    assert_eq!(outer.wait_for_exit(), Some(0));
+
+    // Stopped with everything else, it goes on where it was.
+    sandbox.stop_everything();
+    let outer = sandbox.in_a_terminal(&["attach", "1"]);
+    outer.wait_for_text("started with: -m gpt-5.4 resume thread-7");
+    outer.type_bytes(b"\x1c");
+    assert_eq!(outer.wait_for_exit(), Some(0));
+}
+
+#[test]
 fn what_is_told_to_end_ends_as_when_it_is_asked_to() {
     let sandbox = Sandbox::new();
     // The program tells which process hosts its session: its parent.
@@ -1455,7 +1522,9 @@ fn an_agent_can_be_named_and_found_on_the_path() {
 
     assert_eq!(
         sandbox.run(&["new", "-d", "--agent", "clod", "--", "cat"]),
-        Run::failed("gypaete: \"clod\" is not an agent this daemon knows: it knows claude\n")
+        Run::failed(
+            "gypaete: \"clod\" is not an agent this daemon knows: it knows claude, codex\n"
+        )
     );
 }
 

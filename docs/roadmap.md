@@ -108,8 +108,9 @@ What came out of it:
 ## 2. Worktrees and status
 
 **Status: in progress. The status of Claude Code sessions, repositories and
-worktrees exist since 2026-12-23, from the command line and from the window.
-Codex is not there.**
+worktrees exist since 2026-12-23, from the command line and from the window,
+and Codex reports its status since the same day. The exit criterion, real
+work, is not met.**
 
 Makes Gypaete usable as the daily driver. See
 [ADR-0003](adr/0003-pty-first-agent-integration-with-hook-based-status.md) and
@@ -137,9 +138,8 @@ Makes Gypaete usable as the daily driver. See
   day ([ADR-0024](adr/0024-the-window-shows-worktrees-with-tabs.md) and
   [ADR-0025](adr/0025-the-daemon-knows-which-agents-are-offered.md), both
   proposed and not accepted yet). It was tried in the tests of the window,
-  with programs that stand for the agents, and not yet by hand: only Claude
-  Code reports its status, and Codex, OpenCode and Mistral Vibe are started
-  as plain programs.
+  with programs that stand for the agents, and not yet by hand. OpenCode and
+  Mistral Vibe are started as plain programs: their status is not shown.
 - An icon in the notification area of the desktop, to see that Gypaete runs
   and whether an agent waits, and to restart or stop it. Not in the first
   plan of this milestone: the owner asked for it on 2026-12-23. **Exists**,
@@ -152,7 +152,9 @@ Makes Gypaete usable as the daily driver. See
   that has no host is listed as stopped, and is started again when it is
   asked for.
 - Then Codex as the second agent. Adding it is what validates the agent adapter
-  abstraction; one agent proves nothing about it.
+  abstraction; one agent proves nothing about it. **Exists** since
+  2026-12-23, tried with the real Codex 0.177.4 against a local stand-in for
+  its model, and not with an account.
 
 **Exit criterion:** you use Gypaete instead of your current setup for real
 work.
@@ -268,6 +270,12 @@ What came out of it so far:
   such a report now waits for the session. And a daemon that stopped could
   end before it had written what it had to say to its clients: it now
   waits for that, one second at most.
+- Codex needed an adapter and nothing else: the events, the host, the
+  protocol and the clients are those made for Claude Code. What was
+  particular to it is that it only runs hooks that were trusted: Gypaete
+  vouches for its own when it starts Codex, and for no other
+  ([ADR-0027](adr/0027-codex-is-given-its-hooks-and-their-trust-at-launch.md),
+  which the owner accepted the same day).
 - What these leave out is listed in
   [architecture.md](architecture.md#known-gaps).
 

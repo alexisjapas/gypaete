@@ -11,6 +11,8 @@
 //! per agent. The rest of the code base only knows [`Agent`].
 
 mod claude;
+mod codex;
+mod options;
 
 use std::ffi::OsStr;
 use std::io;
@@ -28,6 +30,8 @@ pub const NO_AGENT: &str = "none";
 pub enum Agent {
     /// Claude Code.
     Claude,
+    /// Codex.
+    Codex,
 }
 
 /// A coding agent that can be started by its name: its program is run as
@@ -131,12 +135,13 @@ pub enum PrepareError {
 }
 
 impl Agent {
-    pub const ALL: &[Agent] = &[Agent::Claude];
+    pub const ALL: &[Agent] = &[Agent::Claude, Agent::Codex];
 
     /// The name of the agent in a command line and in a session.
     pub fn name(self) -> &'static str {
         match self {
             Agent::Claude => "claude",
+            Agent::Codex => "codex",
         }
     }
 
@@ -166,6 +171,7 @@ impl Agent {
     pub fn prepare(self, start: Start<'_>) -> Result<Vec<String>, PrepareError> {
         match self {
             Agent::Claude => claude::prepare(start),
+            Agent::Codex => codex::prepare(start),
         }
     }
 
@@ -174,8 +180,27 @@ impl Agent {
     pub fn event(self, payload: &[u8]) -> Option<AgentEvent> {
         match self {
             Agent::Claude => claude::event(payload),
+            Agent::Codex => codex::event(payload),
         }
     }
+}
+
+/// How much of what an agent said is passed on, in characters.
+const MAX_DETAIL_CHARS: usize = 300;
+
+/// The first line of `text` that says something, cut to a length fit for a
+/// status.
+fn first_line(text: &str) -> String {
+    let line = text
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("");
+    let mut cut: String = line.chars().take(MAX_DETAIL_CHARS).collect();
+    if cut.len() < line.len() {
+        cut.push('…');
+    }
+    cut
 }
 
 /// `text` as one word of a POSIX shell command.
@@ -202,6 +227,7 @@ mod tests {
             Agent::of_program("/etc/profiles/per-user/someone/bin/claude"),
             Some(Agent::Claude)
         );
+        assert_eq!(Agent::of_program("codex"), Some(Agent::Codex));
         assert_eq!(Agent::of_program("claude-wrapper"), None);
         assert_eq!(Agent::of_program("sh"), None);
         assert_eq!(Agent::of_program(""), None);
@@ -235,7 +261,7 @@ mod tests {
         assert_eq!(names.len(), KNOWN.len());
         assert!(!names.contains(NO_AGENT));
         assert!(Known::from_name("clod").is_none());
-        assert!(!Known::from_name("codex").expect("known").reports_status());
+        assert!(!Known::from_name("vibe").expect("known").reports_status());
     }
 
     #[test]
@@ -275,6 +301,16 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn long_words_are_cut() {
+        let long = "é".repeat(MAX_DETAIL_CHARS + 50);
+        let cut = first_line(&long);
+        assert_eq!(cut.chars().count(), MAX_DETAIL_CHARS + 1);
+        assert!(cut.ends_with('…'));
+        assert_eq!(first_line("short"), "short");
+        assert_eq!(first_line("  \n\n"), "");
     }
 
     #[test]

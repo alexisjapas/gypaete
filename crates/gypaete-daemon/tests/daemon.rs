@@ -1980,7 +1980,7 @@ fn a_client_chooses_whether_a_program_is_an_agent() {
     assert_eq!(error.code, ErrorCode::Invalid);
     assert_eq!(
         error.message,
-        "\"clod\" is not an agent this daemon knows: it knows claude"
+        "\"clod\" is not an agent this daemon knows: it knows claude, codex"
     );
 
     // Settings of the user's own that the hooks cannot be added to: the
