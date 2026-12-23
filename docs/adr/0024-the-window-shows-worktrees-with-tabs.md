@@ -1,6 +1,6 @@
 # ADR-0024: The window shows working trees, each with tabs, and what is new is a worktree
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-23
 - Refines: [ADR-0010](0010-worktree-model.md),
   [ADR-0018](0018-git-is-the-record-of-worktrees.md)
@@ -74,9 +74,9 @@ of twelve tools that run coding agents in parallel was read on 2026-12-23:
 tree: the main working tree of a repository, one of its worktrees, or
 "Terminals" for what is in no repository. A tab is one session of the
 daemon: one program in one terminal, an agent or a shell. A place holds as
-many of either as are opened in it. The "one main agent" of
-[ADR-0010](0010-worktree-model.md) is a habit the window allows, and no
-longer what it is built around.
+many of either as are opened in it. This
+replaces the "one main agent" of [ADR-0010](0010-worktree-model.md): how many
+agents work in one working tree is for the user to decide.
 
 **The words are those of git.** The window says "worktree" for what holds
 tabs, and shows each working tree by the branch it has checked out. It says
@@ -124,8 +124,12 @@ right, above it, below it, or in its place, and what is between two
 terminals is dragged to share the room otherwise. One of them has the keys,
 and is marked. A tab that is selected while it is not on the screen takes
 the place of the one that had the keys. A tab dropped on a side of its own
-terminal leaves the rest to the tab that was looked at before it. All of it is view state: the window
-keeps it, and no other client hears of it.
+terminal leaves the rest to the tab that was looked at before it. All of it is
+view state, which the next window takes up: the window keeps it, and no other
+client hears of it.
+
+**What ends or removes something is in a menu only**, that of a right click,
+and asks first when something would be lost: a button is one stray click away.
 
 ## Consequences
 
@@ -145,7 +149,6 @@ keeps it, and no other client hears of it.
 - A terminal that shares the screen is smaller than the window: its program
   is told of its new size each time that changes, and all along while what
   is between two terminals is dragged, as when the window is resized.
-- How the screen is shared is forgotten when the window closes.
 - A daemon from before this decision refuses an empty branch and does not
   know the new requests. The window says that the daemon is another build
   and offers to restart it

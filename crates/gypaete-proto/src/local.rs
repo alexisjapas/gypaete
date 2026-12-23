@@ -42,6 +42,9 @@ pub const REPOSITORY_VARIABLE: &str = "GYPAETE_REPOSITORY";
 /// in, which is the main working tree itself when it was started there.
 pub const WORKTREE_VARIABLE: &str = "GYPAETE_WORKTREE";
 
+/// Where a project says which environment it is worked on in, for `direnv`.
+pub const ENVIRONMENT_FILE: &str = ".envrc";
+
 /// Tells one build of a program from another, on one machine: where the
 /// file of the program really is, how long it is and when it was written.
 /// A daemon says it of the program it runs, and a client compares it with

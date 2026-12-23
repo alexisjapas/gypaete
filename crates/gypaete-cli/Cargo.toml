@@ -24,6 +24,8 @@ gypaete-proto.workspace = true
 gypaete-term.workspace = true
 
 log.workspace = true
+# What `direnv` tells of an environment.
+serde_json.workspace = true
 # Raw mode and the size of the terminal `gypaete attach` runs in.
 rustix = { version = "1", features = ["termios"] }
 # Tells when that terminal is resized, without a handler written by hand.

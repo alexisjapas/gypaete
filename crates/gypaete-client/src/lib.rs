@@ -35,7 +35,8 @@ use crate::terminal::Shared;
 pub use gypaete_proto::local::{RUNTIME_DIR_VARIABLE, RuntimeDir, build_of, data_dir_from_env};
 pub use gypaete_proto::{
     AgentEvent, AgentEventKind, AgentInfo, Comparison, CreateSession, ErrorCode, Exit, InWorktree,
-    Readiness, RepositoryInfo, SessionId, SessionInfo, StartSession, Status, WorktreeInfo,
+    Proposal, Readiness, RepositoryInfo, SessionId, SessionInfo, StartSession, Status,
+    WorktreeInfo,
 };
 
 pub use crate::report::report;
@@ -432,21 +433,25 @@ impl Client {
     }
 
     /// Deletes a worktree of a repository, given by its name or by an
-    /// absolute path inside it. Its branch stays. With `force`, what it
-    /// holds that is not committed is lost. The sessions in `close` are
-    /// closed for it, if they are there; it is refused when others are.
+    /// absolute path inside it. With `force`, what it holds that is not
+    /// committed is lost. The sessions in `close` are closed for it, if
+    /// they are there; it is refused when others are. Its branch stays
+    /// unless `delete_branch` is set and it is merged: an error says when
+    /// the worktree is gone and the branch could not be deleted.
     pub fn remove_worktree(
         &self,
         repository: &str,
         name: &str,
         force: bool,
         close: &[SessionId],
+        delete_branch: bool,
     ) -> Result<(), ClientError> {
         self.inner.request_ok(ClientRequest::RemoveWorktree {
             repository: repository.to_owned(),
             name: name.to_owned(),
             force,
             close: close.to_vec(),
+            delete_branch,
         })
     }
 
@@ -503,23 +508,42 @@ impl Client {
         }
     }
 
+    /// Proposes to the user to start a session in a new worktree, from the
+    /// session `session`. The daemon gives the proposal its identifier and
+    /// its agent.
+    pub fn propose(&self, session: &SessionId, proposal: Proposal) -> Result<(), ClientError> {
+        self.inner.request_ok(ClientRequest::Propose {
+            session: session.clone(),
+            proposal,
+        })
+    }
+
+    /// Forgets what an agent proposed. It is started with
+    /// [`CreateSession::proposal`].
+    pub fn dismiss_proposal(&self, id: u64) -> Result<(), ClientError> {
+        self.inner.request_ok(ClientRequest::DismissProposal(id))
+    }
+
     /// Merges a worktree that is ready into what the main working tree of
     /// its repository has checked out, and removes it with the sessions in
     /// `close`: only for a user who asked for it. `head` is the commit they
     /// agreed to. When it is refused before the merge, nothing changed; an
-    /// error says so when it was merged and could not be removed.
+    /// error says so when it was merged and could not be removed. The
+    /// branch is as for [`Self::remove_worktree`].
     pub fn merge_worktree(
         &self,
         repository: &str,
         name: &str,
         head: &str,
         close: &[SessionId],
+        delete_branch: bool,
     ) -> Result<(), ClientError> {
         self.inner.request_ok(ClientRequest::MergeWorktree {
             repository: repository.to_owned(),
             name: name.to_owned(),
             head: head.to_owned(),
             close: close.to_vec(),
+            delete_branch,
         })
     }
 

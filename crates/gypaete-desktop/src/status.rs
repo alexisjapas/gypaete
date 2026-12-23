@@ -92,6 +92,21 @@ pub(crate) fn of_line(tabs: &[&SessionInfo], readiness: Option<&Readiness>) -> O
     }
 }
 
+/// What the line of a place says of the sessions its agents propose, for
+/// who does not look at it: nothing while one of them waits, which asks for
+/// more.
+pub(crate) fn proposed(tabs: &[&SessionInfo]) -> Option<String> {
+    let proposals: Vec<_> = tabs.iter().flat_map(|tab| &tab.proposals).collect();
+    if tabs.iter().any(|tab| mark(tab) == Mark::Waiting) {
+        return None;
+    }
+    match proposals[..] {
+        [] => None,
+        [one] => Some(format!("proposes a session · {}", one.summary)),
+        _ => Some(format!("proposes {} sessions", proposals.len())),
+    }
+}
+
 /// Whether any agent of a place works, or waits for the user.
 fn is_going_on(tabs: &[&SessionInfo]) -> bool {
     tabs.iter()
@@ -273,7 +288,8 @@ pub(crate) fn session_of_tag(tag: &str) -> Option<SessionId> {
 }
 
 /// What to tell the user when a session goes from `before` to `after`:
-/// that an agent started waiting for them, or finished its turn. Nothing for
+/// that an agent started waiting for them, finished its turn, or proposes to
+/// start a session. Nothing for
 /// a session seen for the first time: only what changes is news. `place`
 /// is where the session is, as the list calls it, or nothing for a session
 /// that is in no repository.
@@ -283,6 +299,14 @@ pub(crate) fn notice(
     place: &str,
 ) -> Option<Notice> {
     let before = before?;
+    let known = |id: u64| before.proposals.iter().any(|proposal| proposal.id == id);
+    if let Some(proposal) = after.proposals.iter().find(|proposal| !known(proposal.id)) {
+        return Some(Notice {
+            session: after.id.clone(),
+            title: format!("{} proposes a new session", name(after, place)),
+            body: proposal.summary.clone(),
+        });
+    }
     if after.exit.is_some() || before.status == after.status {
         return None;
     }
@@ -364,7 +388,39 @@ mod tests {
             worktree: String::new(),
             host_is_another_build: false,
             stopped: false,
+            proposals: Vec::new(),
         }
+    }
+
+    #[test]
+    fn the_user_is_told_once_of_what_an_agent_proposes() {
+        let proposing = |status, ids: &[u64]| SessionInfo {
+            proposals: ids
+                .iter()
+                .map(|id| gypaete_client::Proposal {
+                    id: *id,
+                    summary: format!("Task {id}"),
+                    ..gypaete_client::Proposal::default()
+                })
+                .collect(),
+            ..session(status, "")
+        };
+        let [none, one, two] = [&[][..], &[7], &[7, 8]].map(|ids| proposing(Status::Working, ids));
+        let told = |before, after| notice(Some(before), after, "").map(|notice| notice.body);
+        assert_eq!(told(&none, &one), Some("Task 7".to_owned()));
+        assert_eq!(told(&one, &two), Some("Task 8".to_owned()));
+        assert_eq!(told(&one, &one), None);
+        // One that was answered is no news.
+        assert_eq!(told(&two, &one), None);
+
+        assert_eq!(proposed(&[&none]), None);
+        let words = proposed(&[&none, &one]).expect("it is said");
+        assert_eq!(words, "proposes a session · Task 7");
+        let words = proposed(&[&two]).expect("it is said");
+        assert_eq!(words, "proposes 2 sessions");
+        // An agent that waits for an answer comes first.
+        let waiting = session(Status::Waiting, "");
+        assert_eq!(proposed(&[&one, &waiting]), None);
     }
 
     #[test]
@@ -486,6 +542,7 @@ mod tests {
         assert_eq!(mark(&ended(None)), Mark::Failed);
         let stopped = SessionInfo {
             stopped: true,
+            proposals: Vec::new(),
             ..ended(Some(2))
         };
         assert_eq!(mark(&stopped), Mark::Stopped);
@@ -595,6 +652,7 @@ mod tests {
         // A place is stopped when all of its tabs are.
         let stopped = SessionInfo {
             stopped: true,
+            proposals: Vec::new(),
             ..session(Status::None, "")
         };
         assert_eq!(
@@ -614,6 +672,7 @@ mod tests {
         // Whatever it was doing when it stopped, and however it was told.
         let stopped = SessionInfo {
             stopped: true,
+            proposals: Vec::new(),
             host_is_another_build: true,
             ..session(Status::None, "")
         };

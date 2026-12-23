@@ -1,6 +1,6 @@
 # ADR-0026: Each client says the colors its terminals are drawn with
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-23
 - Refines: [ADR-0015](0015-clients-pull-grid-updates.md),
   [ADR-0016](0016-the-session-host-owns-the-terminal-state.md)
@@ -58,10 +58,13 @@ it was left in is a file of the data directory, `theme`.
 
 - The window and what runs in it change together, without starting anything
   again.
-- **A program that asked for the colors before they changed is not told
-  again.** One that chose its own for a dark background keeps them on a
-  light one, until it is started again or asks again. There is a
-  notification for that, mode 2031, which is not implemented.
+- **A program that asked for the colors before they changed is told again
+  if it wants to be**, by turning mode 2031 on: Claude Code does, and picks
+  its own colors anew. One that does not, and chose its own for a dark
+  background, keeps them on a light one until it is started again or asks
+  again. (The first version of this decision left the notification out: a
+  Claude Code that was started in the dark theme then showed what its user
+  wrote on a dark ground in the light one.)
 - A program that gives colors as three numbers has them on both
   backgrounds. They were chosen for one.
 - Two clients with different themes on one session cost two readings of the

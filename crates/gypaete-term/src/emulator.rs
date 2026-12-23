@@ -21,6 +21,7 @@ use alacritty_terminal::vte::ansi::{
 use parking_lot::Mutex;
 
 use crate::color::{Palette, Rgb};
+use crate::scheme::{self, Listener};
 use crate::snapshot::{Cell, CellFlags, Cursor, CursorShape, GridSize, Modes, Snapshot};
 
 /// How far dim text is pulled toward the background.
@@ -64,6 +65,8 @@ pub struct Emulator {
     queue: EventQueue,
     pending: Vec<EmulatorEvent>,
     palette: Palette,
+    /// What the program wants to know of whether it is dark or light.
+    scheme: Listener,
     size: GridSize,
     /// Cell size in pixels, reported to programs that ask for it.
     cell_pixels: (u16, u16),
@@ -93,6 +96,7 @@ impl Emulator {
             queue,
             pending: Vec::new(),
             palette: config.palette,
+            scheme: Listener::default(),
             size,
             cell_pixels: (0, 0),
         }
@@ -108,10 +112,23 @@ impl Emulator {
         std::mem::replace(&mut self.palette, palette)
     }
 
+    /// Goes to `palette` as [`Self::set_palette`] does, for good: a program
+    /// that asked to be told of it is. Returns what to send to it.
+    #[must_use = "the program waits for it"]
+    pub fn change_palette(&mut self, palette: Palette) -> Option<Vec<u8>> {
+        let replaced = self.set_palette(palette);
+        (self.scheme.on && replaced != self.palette).then(|| scheme::report(self.palette.is_dark()))
+    }
+
     /// Feeds program output to the emulator.
     pub fn advance(&mut self, bytes: &[u8]) {
+        let asked = self.scheme.read(bytes);
         self.parser.advance(&mut self.term, bytes);
         self.collect_events();
+        for _ in 0..asked {
+            let answer = scheme::report(self.palette.is_dark());
+            self.pending.push(EmulatorEvent::Reply(answer));
+        }
     }
 
     /// Takes the events produced since the last call.
@@ -434,6 +451,10 @@ impl Emulator {
         let events = std::mem::take(&mut *self.queue.0.lock());
         for event in events {
             match event {
+                Event::PtyWrite(text) if text == scheme::MODE_UNKNOWN => {
+                    let answer = scheme::mode_report(self.scheme.on);
+                    self.pending.push(EmulatorEvent::Reply(answer));
+                }
                 Event::PtyWrite(text) => self.pending.push(EmulatorEvent::Reply(text.into_bytes())),
                 Event::ColorRequest(index, format) => {
                     let color = self.term.colors()[index]
@@ -766,6 +787,43 @@ mod tests {
         };
         let reply = String::from_utf8_lossy(reply);
         assert!(reply.starts_with("\x1b]11;rgb:fafa/f7f7/f4f4"), "{reply:?}");
+    }
+
+    #[test]
+    fn a_program_that_asked_to_be_is_told_of_another_palette() {
+        let mut emulator = emulator(80, 24);
+        // One that did not ask is left alone.
+        assert_eq!(emulator.change_palette(Palette::marble()), None);
+        emulator.advance(b"\x1b[?2031h");
+        let told = |told: &[u8]| Some(told.to_vec());
+        assert_eq!(emulator.change_palette(Palette::marble()), None);
+        assert_eq!(
+            emulator.change_palette(Palette::porphyry()),
+            told(b"\x1b[?997;1n")
+        );
+        assert_eq!(
+            emulator.change_palette(Palette::marble()),
+            told(b"\x1b[?997;2n")
+        );
+        // To read the screen in other colors changes nothing for it.
+        emulator.set_palette(Palette::porphyry());
+        emulator.set_palette(Palette::marble());
+        assert_eq!(emulator.take_events(), []);
+        emulator.advance(b"\x1b[?2031l");
+        assert_eq!(emulator.change_palette(Palette::porphyry()), None);
+    }
+
+    #[test]
+    fn a_program_can_ask_whether_the_terminal_is_dark() {
+        let mut emulator = emulator(80, 24);
+        let reply = |bytes: &[u8]| EmulatorEvent::Reply(bytes.to_vec());
+        emulator.advance(b"\x1b[?996n\x1b[?2031$p");
+        assert_eq!(
+            emulator.take_events(),
+            [reply(b"\x1b[?2031;2$y"), reply(b"\x1b[?997;1n")]
+        );
+        emulator.advance(b"\x1b[?2031h\x1b[?2031$p");
+        assert_eq!(emulator.take_events(), [reply(b"\x1b[?2031;1$y")]);
     }
 
     #[test]

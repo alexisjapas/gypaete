@@ -1,6 +1,6 @@
 # ADR-0017: Agent status from hooks given at launch, kept by the session host
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-23
 - Refines: [ADR-0003](0003-pty-first-agent-integration-with-hook-based-status.md)
 
@@ -73,8 +73,11 @@ says, turns it into an event through the agent's adapter in `gypaete-agents`,
 and sends it to the daemon as an ordinary request of the client protocol. It
 finds the session in `GYPAETE_SESSION` and the daemon in
 `GYPAETE_RUNTIME_DIR`, which the daemon sets for the program of every
-session. It prints nothing and always succeeds, whatever happens, because an
-agent takes what a hook prints and how it ends for an answer. It never starts
+session. It always succeeds, whatever happens, and prints nothing, because an
+agent takes what a hook prints and how it ends for an answer. The one
+exception is the start of a conversation, where what it prints is meant for
+the agent: that is how it is told of the commands of Gypaete
+([ADR-0029](0029-the-window-merges-a-worktree-that-was-read.md)). It never starts
 a daemon, and waits at most two seconds for each thing it expects from one.
 Hooks are synchronous, so that two events are taken in the order the agent
 sent them.

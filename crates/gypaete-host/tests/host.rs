@@ -327,6 +327,29 @@ fn each_client_has_its_own_colors() {
 }
 
 #[test]
+fn a_program_that_asked_to_be_is_told_when_the_colors_change() {
+    let host = TestHost::start(
+        r#"stty -echo -icanon min 9 time 0; printf '\033[?2031hready'; \
+           while answer=$(dd bs=9 count=1 2>/dev/null | tr -d '\033'); do \
+           printf '\r\n%s' "$answer"; done"#,
+    );
+    let mut daemon = TestDaemon::connect(host.socket());
+    let mut screen = Snapshot::default();
+    daemon.frames_until(1, &mut screen, |screen| screen.row_text(0) == "ready");
+    // The host starts dark: another dark palette is another palette too.
+    for (row, palette, told) in [
+        (1, Palette::marble(), "[?997;2n"),
+        (2, Palette::porphyry(), "[?997;1n"),
+    ] {
+        daemon.send(HostRequest::SetPalette {
+            subscription: 1,
+            palette,
+        });
+        daemon.frames_until(1, &mut screen, |screen| screen.row_text(row) == told);
+    }
+}
+
+#[test]
 fn a_session_is_described_by_what_was_asked_and_where() {
     // What runs is not what was asked: something else starts it.
     let command = Command::new("sh").args(["-c", "exec cat"]);

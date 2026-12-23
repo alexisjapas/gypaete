@@ -16,7 +16,7 @@ use gypaete_proto::local::{
 };
 use gypaete_proto::{
     AgentEvent, AgentEventKind, ClientMessage, ClientRequest, CreateSession, ErrorCode, ErrorReply,
-    HostMessage, HostRequest, InWorktree, Input, ServerEvent, ServerMessage, ServerReply,
+    HostMessage, HostRequest, InWorktree, Input, Proposal, ServerEvent, ServerMessage, ServerReply,
     SessionId, SessionInfo, StartSession,
 };
 use gypaete_term::pty::Command;
@@ -24,7 +24,9 @@ use gypaete_term::{EmulatorConfig, Palette};
 
 use crate::agents::Agents;
 use crate::connection::{ClientLink, HostLink, HostReader, connect_host};
+use crate::environment::About;
 use crate::launcher::{HostLauncher, Launch, Report};
+use crate::proposals::Proposals;
 use crate::records::{Record, Records};
 use crate::repositories::{Pending, Relocated, Removal, Repositories, Running, moved};
 
@@ -235,6 +237,10 @@ pub(crate) struct Registry {
     /// each to run: the one it is started for first, which `starting` has
     /// too, then those that asked meanwhile.
     resuming: Vec<(SessionId, Vec<Request>)>,
+    /// What agents proposed to start, and the user has not answered.
+    proposals: Proposals,
+    /// Those that are being started, each with the request for it.
+    accepted: Vec<(Request, u64)>,
     /// `Some` once the daemon was asked to stop every session and to stop,
     /// with the requests for it that wait for the last host to be gone.
     /// From then on no session is started: the daemon is on its way out.
@@ -295,6 +301,8 @@ impl Registry {
             starting: Vec::new(),
             early: Vec::new(),
             resuming: Vec::new(),
+            proposals: Proposals::new(now_ms()),
+            accepted: Vec::new(),
             quitting: None,
             clearing: Vec::new(),
             next_link: Arc::new(AtomicU64::new(1)),
@@ -373,6 +381,7 @@ impl Registry {
                     // session either as being started or as there.
                     let info = self.insert(host);
                     self.started(creator);
+                    let accepted = self.answered(creator);
                     match resumed {
                         // It was listed, as stopped: it is the same
                         // session, which has changed.
@@ -387,6 +396,9 @@ impl Registry {
                             self.announce(&ServerEvent::SessionAdded(info.clone()), Vec::new());
                         }
                     }
+                    if let Some(proposal) = accepted {
+                        self.forget_proposal(proposal);
+                    }
                     // What its agent reported before it was there.
                     for (request, event) in self.take_early(&info.id) {
                         self.agent_said(request, &info.id, event);
@@ -400,6 +412,8 @@ impl Registry {
                     self.close_if_left(&info.id);
                 }
                 Event::LaunchFailed { creator, error } => {
+                    // What was proposed is still there to be started.
+                    self.answered(creator);
                     if let Some(id) = self.started(creator) {
                         for (request, _) in self.take_early(&id) {
                             self.not_running(request, &id);
@@ -527,7 +541,12 @@ impl Registry {
                     "the daemon was asked to stop every session and to stop",
                 );
             }
-            ClientRequest::CreateSession(create) => self.create(request, create),
+            ClientRequest::CreateSession(create) if create.proposal != 0 => {
+                self.create_proposed(request, create);
+            }
+            ClientRequest::CreateSession(create) => {
+                self.create(request, create, false);
+            }
             ClientRequest::StartSession { session, start } => {
                 self.start_again(request, &session, start);
             }
@@ -651,15 +670,23 @@ impl Registry {
                 name,
                 force,
                 close,
+                delete_branch,
             } => {
                 let events = self.events.clone();
-                self.work(request, Work::Changes, move |all| {
+                // With its branch it is done in two steps.
+                let work = if delete_branch {
+                    Work::Merges
+                } else {
+                    Work::Changes
+                };
+                self.work(request, work, move |all| {
                     let removal = Removal {
                         repository: &repository,
                         name: &name,
                         merge: None,
                         force,
                         close: &close,
+                        delete_branch,
                     };
                     remove_worktree(all, removal, &events)
                 });
@@ -669,6 +696,7 @@ impl Registry {
                 name,
                 head,
                 close,
+                delete_branch,
             } => {
                 let events = self.events.clone();
                 self.work(request, Work::Merges, move |all| {
@@ -678,6 +706,7 @@ impl Registry {
                         merge: Some(&head),
                         force: false,
                         close: &close,
+                        delete_branch,
                     };
                     remove_worktree(all, removal, &events)
                 });
@@ -701,6 +730,15 @@ impl Registry {
                     all.mark_ready(&directory, &summary, session)
                         .map(ServerReply::Comparison)
                 });
+            }
+            ClientRequest::Propose { session, proposal } => {
+                let taken = self.propose(&session, proposal);
+                let reply = taken.map_or_else(ServerReply::Error, |()| ServerReply::Ok);
+                self.reply(request, reply);
+            }
+            ClientRequest::DismissProposal(id) => {
+                self.forget_proposal(id);
+                self.reply(request, ServerReply::Ok);
             }
             ClientRequest::UnmarkReady { directory } => {
                 self.work(request, Work::Changes, move |all| {
@@ -759,7 +797,106 @@ impl Registry {
         }
     }
 
-    fn create(&mut self, request: Request, create: CreateSession) {
+    /// Takes in what the agent of a session proposes to start.
+    fn propose(&mut self, session: &SessionId, proposal: Proposal) -> Result<(), ErrorReply> {
+        let refused = |code, why: &str| Err(ErrorReply::new(code, why));
+        let Some(known) = self.sessions.get(session) else {
+            return refused(ErrorCode::NotFound, "this is not typed in a session");
+        };
+        if known.info.repository.is_empty() {
+            return refused(
+                ErrorCode::Invalid,
+                "this session is in no repository Gypaete knows: there is nothing to make a \
+                 worktree of",
+            );
+        }
+        // The one that proposes. One that Gypaete does not know how to ask
+        // something of proposes for the one the user prefers.
+        let agent = Agent::from_name(&known.info.agent).or_else(|| {
+            let agents = self.agents.list("").ok()?;
+            let preferred = agents.iter().find(|agent| agent.preferred)?;
+            Agent::from_name(&preferred.name)
+        });
+        let Some(agent) = agent else {
+            return refused(
+                ErrorCode::Failed,
+                "Gypaete can start no agent with a first message here: Claude Code or Codex has \
+                 to be the preferred one, in its settings",
+            );
+        };
+        self.proposals.add(session, agent, proposal)?;
+        self.tell_proposals(session);
+        Ok(())
+    }
+
+    /// Forgets what was proposed: it was started, or dismissed.
+    fn forget_proposal(&mut self, id: u64) {
+        if let Some(session) = self.proposals.take(id) {
+            self.tell_proposals(&session);
+        }
+    }
+
+    /// Tells what is proposed from a session now.
+    fn tell_proposals(&mut self, id: &SessionId) {
+        let Some(session) = self.sessions.get_mut(id) else {
+            return;
+        };
+        session.info.proposals = self.proposals.of(id);
+        let (info, attached) = (session.info.clone(), session.attached());
+        self.announce(&ServerEvent::SessionChanged(info), attached);
+    }
+
+    /// Notes that a request is over that could be to start what was
+    /// proposed. Returns which proposal, if it was.
+    fn answered(&mut self, request: Request) -> Option<u64> {
+        let index = self.accepted.iter().position(|(by, _)| *by == request)?;
+        Some(self.accepted.remove(index).1)
+    }
+
+    /// Starts what an agent proposed: the user said so. It is started once,
+    /// whatever the number of windows that show it.
+    fn create_proposed(&mut self, request: Request, mut create: CreateSession) {
+        let id = std::mem::take(&mut create.proposal);
+        if self.accepted.iter().any(|(_, known)| *known == id) {
+            self.fail(request, ErrorCode::Failed, "it is being started already");
+            return;
+        }
+        let proposed = self.proposals.get(id).and_then(|(session, proposal)| {
+            let agent = Agent::from_name(&proposal.agent)?;
+            let repository = &self.sessions.get(session)?.info.repository;
+            Some((repository.clone(), agent, proposal.clone()))
+        });
+        let Some((repository, agent, proposal)) = proposed else {
+            self.fail(
+                request,
+                ErrorCode::NotFound,
+                "it is not proposed any more: it was started, dismissed, or said again otherwise",
+            );
+            return;
+        };
+        let create = CreateSession {
+            args: agent.first_request(&proposal.model, &proposal.message),
+            cwd: String::new(),
+            agent: agent.name().to_owned(),
+            worktree: Some(InWorktree {
+                repository,
+                branch: proposal.name,
+                // What the main working tree has checked out: work that has
+                // nothing to do with that of a worktree does not go with it.
+                base: String::new(),
+            }),
+            ..create
+        };
+        self.accepted.push((request, id));
+        if !self.create(request, create, true) {
+            self.answered(request);
+        }
+    }
+
+    /// Starts a session. With `fresh`, never in a worktree that is there
+    /// already: a new one gets a name nothing has. Returns whether it is on
+    /// its way: when it is not, whoever asked was told.
+    fn create(&mut self, request: Request, create: CreateSession, fresh: bool) -> bool {
         let cwd = if create.cwd.is_empty() {
             PathBuf::from(std::env::var_os("HOME").unwrap_or_else(|| OsString::from("/")))
         } else {
@@ -771,7 +908,7 @@ impl Registry {
                 ErrorCode::Invalid,
                 format!("{:?} is not an absolute path", create.cwd),
             );
-            return;
+            return false;
         }
         let agent = match Agent::resolve(&create.agent, &create.program) {
             Ok(agent) => agent,
@@ -785,7 +922,7 @@ impl Registry {
                         known.join(", ")
                     ),
                 );
-                return;
+                return false;
             }
         };
         // An agent that is named without a program is started under its own
@@ -799,7 +936,7 @@ impl Registry {
             Ok(id) => id,
             Err(message) => {
                 self.fail(request, ErrorCode::Failed, message);
-                return;
+                return false;
             }
         };
         // What a worktree is not to be removed under, until the session is
@@ -812,7 +949,7 @@ impl Registry {
             self.directory.host_socket(&id),
             self.directory.agent_dir(&id),
         ) else {
-            return;
+            return false;
         };
         // Its terminal starts with nothing: not with what a session that
         // had the identifier before a restart of the machine left there.
@@ -854,13 +991,14 @@ impl Registry {
             agent,
             agent_dir,
             worktree: create.worktree,
+            fresh,
             again: None,
             link: self.next_link(),
             launcher: Arc::clone(&self.launcher),
             repositories: Arc::clone(&self.repositories),
             program: self.program.clone(),
         };
-        self.launch(request, pending, starting);
+        self.launch(request, pending, starting)
     }
 
     /// What runs in a session finds its way back with these: the hooks of
@@ -961,6 +1099,7 @@ impl Registry {
             agent_dir,
             // Where it runs is there already, set up as it was.
             worktree: None,
+            fresh: false,
             again: Some(Again {
                 record,
                 wait: !at_once,
@@ -1366,10 +1505,12 @@ impl Registry {
                 if info.id != *id {
                     return;
                 }
-                let info = described(info, &session.host.build, &self.build, self.records.get(id));
+                let mut info =
+                    described(info, &session.host.build, &self.build, self.records.get(id));
+                info.proposals = self.proposals.of(id);
                 session.info = info.clone();
-                // A shell that was left takes its session along: that it is
-                // gone is all there is to tell.
+                // A shell or an agent that was left takes its session along:
+                // that it is gone is all there is to tell.
                 if self.close_if_left(id) {
                     return;
                 }
@@ -1436,26 +1577,34 @@ impl Registry {
         }
     }
 
-    /// Closes a session whose shell was left, by `exit` or by the end of
-    /// its input, and returns whether it was: a terminal goes away with its
-    /// shell. Any other program that ends leaves its last screen to read,
-    /// and its session stays until it is closed.
+    /// Closes a session whose shell or whose agent was left, by `exit` or
+    /// by the end of its input, and returns whether it was: a terminal goes
+    /// away with what it was opened for. Any other program that ends leaves
+    /// its last screen to read, and its session stays until it is closed.
     ///
-    /// Not so for a shell that a signal ended, as when the machine shuts
-    /// down: the user did not leave it, and it is to come back. Nor for one
-    /// that never ran, because its worktree could not be set up.
+    /// Not so for one that a signal ended, as when the machine shuts down:
+    /// the user did not leave it, and it is to come back. An agent can turn
+    /// that signal into an exit code, and says why when it fails: it was
+    /// left when it ends with 0, and only then. Nor for one that never ran,
+    /// because its worktree could not be set up.
     fn close_if_left(&mut self, id: &SessionId) -> bool {
         // Everything was asked to stop, which is not to be forgotten.
         if self.quitting.is_some() {
             return false;
         }
-        let ended = self
+        let code = self
             .sessions
             .get(id)
             .and_then(|session| session.info.exit)
-            .is_some_and(|exit| exit.code.is_some());
-        let left = ended
-            && self.records.get(id).is_some_and(|record| record.shell)
+            .and_then(|exit| exit.code);
+        let left = code
+            .zip(self.records.get(id))
+            .is_some_and(|(code, record)| {
+                record.shell
+                    || code == 0
+                        && Agent::from_name(&record.agent)
+                            .is_some_and(|agent| agent.talks_until_left(&record.args))
+            })
             && !self
                 .directory
                 .setup_failed(id)
@@ -1552,6 +1701,7 @@ impl Registry {
             return;
         };
         session.host.close();
+        self.proposals.forget(id);
         let attached = session.attached();
         let closed = session.closing;
         if !closed {
@@ -1618,6 +1768,9 @@ struct Starting {
     /// Where what the agent is started with is written.
     agent_dir: PathBuf,
     worktree: Option<InWorktree>,
+    /// That worktree is to be a new one: it gets another name than the one
+    /// that is asked for when something has it.
+    fresh: bool,
     /// For a session that was stopped: what it is started again from.
     again: Option<Again>,
     /// The number of the connection to the host.
@@ -1648,6 +1801,7 @@ impl Starting {
             agent,
             agent_dir,
             worktree,
+            fresh,
             again,
             link,
             launcher,
@@ -1697,7 +1851,11 @@ impl Starting {
         let mut setup = None;
         let place = match &worktree {
             Some(wanted) => {
-                let entered = repositories.enter(wanted, &directory)?;
+                let entered = if fresh {
+                    repositories.enter_new(wanted, &directory)?
+                } else {
+                    repositories.enter(wanted, &directory)?
+                };
                 if entered.created {
                     made();
                 }
@@ -1723,6 +1881,7 @@ impl Starting {
         if let Some(env) = &mut launch.env {
             env.retain(|(name, _)| name != REPOSITORY_VARIABLE && name != WORKTREE_VARIABLE);
         }
+        let attached = place.as_ref().is_some_and(|place| place.root != place.path);
         let command = &mut launch.config.command;
         if let Some(place) = place {
             command.env.extend([
@@ -1759,6 +1918,19 @@ impl Starting {
         }
         let command = &mut launch.config.command;
 
+        // What it is started with when whoever asked says nothing of it.
+        let own_env: Vec<(OsString, OsString)> = match &launch.env {
+            Some(_) => Vec::new(),
+            None => std::env::vars_os().collect(),
+        };
+        let needs_environment = About {
+            directory: command.cwd.as_deref().unwrap_or(&directory),
+            env: launch.env.as_deref().unwrap_or(&own_env),
+            shell,
+            attached,
+        }
+        .has_an_environment_to_load();
+
         // A worktree that was just created is set up before anything runs
         // in it: `gypaete after-setup` runs the script of its repository in
         // the terminal of the session, then becomes the program.
@@ -1774,6 +1946,16 @@ impl Starting {
             // before the user says so. `gypaete run-again` asks in the
             // terminal of the session, then becomes the program.
             let mut args: Vec<OsString> = vec!["run-again".into(), "--".into()];
+            args.extend(command.program.take());
+            args.append(&mut command.args);
+            command.program = Some(program.into_os_string());
+            command.args = args;
+        } else if needs_environment {
+            // What the project is worked on with is not in the environment
+            // of whoever asked for the session: `gypaete with-environment`
+            // loads it in the terminal of the session, then becomes the
+            // program. The two above do it too, after what they are for.
+            let mut args: Vec<OsString> = vec!["with-environment".into(), "--".into()];
             args.extend(command.program.take());
             args.append(&mut command.args);
             command.program = Some(program.into_os_string());
@@ -1815,6 +1997,14 @@ impl Starting {
         Ok((host, reader, record))
     }
 }
+
+/// The time, in milliseconds since the Unix epoch.
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis() as u64)
+}
+
 /// The settings of the terminal of a session that is started by a client
 /// with these colors.
 fn emulator(palette: Option<Palette>) -> EmulatorConfig {

@@ -20,8 +20,9 @@ use gpui::{
 use gypaete_term::Rgb;
 
 use super::Workspace;
-use super::look::{Look, small};
+use super::look::{Look, SMALL_MARK, small};
 use crate::feast::{Dot, Fallen, Paint, Scene};
+use crate::marks::MARK;
 use crate::places::Place;
 use crate::status::Mark;
 use crate::terminal_element::to_hsla;
@@ -201,7 +202,8 @@ impl Workspace {
         let falling = playing.scene.falling(at).filter_map(|(index, line)| {
             let words = playing.words.get(index)?;
             // One that has no tab has a ring, as in the list.
-            let mark = self.mark_of_line(words.mark, true, look.colors.on_accent, look);
+            let side = if look.folded { SMALL_MARK } else { MARK };
+            let mark = self.mark_of_line(side, words.mark, true, look.colors.on_accent, look);
             Some(falling_line(line, words, mark, look))
         });
         let falling: Vec<_> = falling.collect();
@@ -246,7 +248,7 @@ fn falling_line(line: Fallen, words: &Words, mark: AnyElement, look: Look) -> An
         .h(px(line.high as f32))
         .overflow_hidden()
         .flex()
-        .rounded(px(6.))
+        .rounded(px(if look.folded { 4. } else { 6. }))
         .bg(colors.accent)
         .text_color(colors.on_accent);
     if look.folded {

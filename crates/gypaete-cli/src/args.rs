@@ -61,6 +61,16 @@ Repositories and worktrees:
                             Refused when it could not be merged as it is
       -C, --cwd <directory>     The worktree this directory is in instead
       --undo                    It is not ready any more
+  propose [options] <summary>
+                            Propose to the user to start a session in a new
+                            worktree, for what has nothing to do with the
+                            work of the session this is typed in: for its
+                            agent to type. The summary says what it is about,
+                            and the standard input is the first message of
+                            the new agent. Nothing starts until the user
+                            says so in the window
+      -n, --name <name>         What to call the worktree and its branch
+      -m, --model <model>       The model, instead of the default one
 
   daemon                    Run the daemon in the foreground; the other
                             commands start one when none is running
@@ -88,6 +98,8 @@ Environment:
 The setup script of a repository is the program .gypaete/setup in its main
 working tree. It runs in each new worktree, in the terminal of the session
 that asked for it, with GYPAETE_REPOSITORY set to the main working tree.
+The program .gypaete/teardown there runs once a worktree was removed, with
+GYPAETE_WORKTREE set to where it was, to clear what is kept for it elsewhere.
 ";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -124,6 +136,13 @@ pub(crate) enum Command {
         /// Empty for none.
         summary: String,
     },
+    Propose {
+        /// Of the worktree and its branch.
+        name: String,
+        /// Empty for the default one.
+        model: String,
+        summary: String,
+    },
     Daemon {
         /// In the place of the daemon that runs, instead of leaving it
         /// alone.
@@ -148,6 +167,11 @@ pub(crate) enum Command {
     /// by hand: the arguments are `--`, then the program and its
     /// arguments.
     RunAgain(Vec<OsString>),
+    /// Loads the environment of the project, then becomes a program. Started
+    /// by the daemon in a session of a project that describes one, not by
+    /// hand: the arguments are `--`, then the program and its arguments, or
+    /// nothing for the shell of the user.
+    WithEnvironment(Vec<OsString>),
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -176,7 +200,8 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command,
     };
     // The arguments of a host are paths and a command line: they are passed
     // on as they are, valid Unicode or not. So are those of a program that
-    // waits for its worktree to be set up, or for the user.
+    // waits for its worktree to be set up, for its environment or for the
+    // user.
     if command == "host" {
         return Ok(Command::Host(args.collect()));
     }
@@ -185,6 +210,9 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command,
     }
     if command == "run-again" {
         return Ok(Command::RunAgain(args.collect()));
+    }
+    if command == "with-environment" {
+        return Ok(Command::WithEnvironment(args.collect()));
     }
     // A hook is never refused for its arguments: the agent that runs it
     // would take the refusal for an answer.
@@ -229,6 +257,7 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command,
         "repo" => parse_repo(rest),
         "worktree" => parse_worktree(rest),
         "ready" => parse_ready(rest),
+        "propose" => parse_propose(rest),
         _ => Err(format!("{command:?} is not a command")),
     }
 }
@@ -430,6 +459,35 @@ fn parse_worktree(args: Vec<String>) -> Result<Command, String> {
     }
 }
 
+fn parse_propose(args: Vec<String>) -> Result<Command, String> {
+    let mut name = String::new();
+    let mut model = String::new();
+    let mut words = Vec::new();
+    let mut args = Arguments::new("propose", args);
+    while let Some(argument) = args.next() {
+        match argument {
+            Argument::Option(option, inline) => match option.as_str() {
+                "-n" | "--name" => name = args.value(&option, inline)?,
+                "-m" | "--model" => model = args.value(&option, inline)?,
+                _ => return Err(args.unknown(&option)),
+            },
+            Argument::Word(word) => words.push(word),
+            Argument::End => words.extend(args.rest.by_ref()),
+        }
+    }
+    if name.is_empty() {
+        return Err("propose expects a name for the worktree, with --name".to_owned());
+    }
+    if words.is_empty() {
+        return Err("propose expects what it is about, in one line".to_owned());
+    }
+    Ok(Command::Propose {
+        name,
+        model,
+        summary: words.join(" "),
+    })
+}
+
 fn parse_ready(args: Vec<String>) -> Result<Command, String> {
     let mut directory = None;
     let mut undo = false;
@@ -531,6 +589,12 @@ mod tests {
                     .into_iter()
                     .map(OsString::from)
                     .collect()
+            ))
+        );
+        assert_eq!(
+            parse_words(&["with-environment", "--", "claude", "-h"]),
+            Ok(Command::WithEnvironment(
+                ["--", "claude", "-h"].map(OsString::from).to_vec()
             ))
         );
         assert_eq!(
@@ -672,6 +736,20 @@ mod tests {
                 worktrees: vec!["fix".to_owned(), "-odd".to_owned()],
             })
         );
+    }
+
+    #[test]
+    fn a_session_is_proposed() {
+        assert_eq!(
+            parse_words(&["propose", "--name", "bones", "-m", "opus", "Draw", "bones"]),
+            Ok(Command::Propose {
+                name: "bones".to_owned(),
+                model: "opus".to_owned(),
+                summary: "Draw bones".to_owned(),
+            })
+        );
+        assert!(parse_words(&["propose", "Draw bones"]).is_err());
+        assert!(parse_words(&["propose", "--name", "bones"]).is_err());
     }
 
     #[test]

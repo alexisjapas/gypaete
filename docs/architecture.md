@@ -23,11 +23,10 @@ Milestone 1 rests on three decisions accepted on 2026-12-23:
 supersedes [ADR-0006](adr/0006-session-host-process.md). ADR-0015 was accepted
 on one condition: the scroll position that the clients of a session shared
 must be able to become each client's own. It has since 2026-12-23, by
-[ADR-0021](adr/0021-each-client-has-its-own-place-in-the-history.md), which
-is proposed and waits for the owner.
+[ADR-0021](adr/0021-each-client-has-its-own-place-in-the-history.md).
 
-What milestone 2 added rests on three decisions that are proposed and wait
-for the owner:
+What milestone 2 added rests on three more, which the owner accepted on
+2026-12-23 with the others up to ADR-0028:
 [ADR-0017](adr/0017-agent-status-from-hooks-given-at-launch.md),
 [ADR-0018](adr/0018-git-is-the-record-of-worktrees.md) and
 [ADR-0019](adr/0019-the-daemon-is-replaced-on-request.md). So does the
@@ -180,13 +179,13 @@ the program.
   ([ADR-0004](adr/0004-gpui-for-the-desktop-ui.md)) showing the working
   trees of the repositories the daemon knows, and the sessions of the one
   that is chosen as tabs above their terminal
-  ([ADR-0024](adr/0024-the-window-shows-worktrees-with-tabs.md), proposed).
+  ([ADR-0024](adr/0024-the-window-shows-worktrees-with-tabs.md)).
   A tab is an agent or a shell, and a working tree holds as many as are
   opened in it; several share the screen once they are dragged there. The
   `+` of a repository makes a worktree, for which a name is proposed, and
   starts the agent that is preferred in it
-  ([ADR-0025](adr/0025-the-daemon-knows-which-agents-are-offered.md),
-  proposed). A task can be asked for: a branch and a command, typed in the
+  ([ADR-0025](adr/0025-the-daemon-knows-which-agents-are-offered.md)).
+  A task can be asked for: a branch and a command, typed in the
   window, start the command in the worktree of that branch. A repository is
   added by choosing a folder, found again when that folder was moved, and
   forgotten from its line; the branch of a worktree is given another name,
@@ -208,11 +207,21 @@ the program.
   ([ADR-0020](adr/0020-text-is-selected-by-each-client.md)): what is
   selected is view state, of this window alone. It holds no state of its own
   beyond view state:
-  closing the window ends no session, and the next window finds them all.
+  closing the window ends no session, and the next window finds them all, and
+  opens as this one was left: its size, the tab it showed, how tabs shared the
+  screen and what was read.
   It has a light theme, which it opens with, and a dark one, and remembers
   the one it was left in. The terminals follow
   ([ADR-0026](adr/0026-each-client-says-the-colors-of-its-terminals.md)).
-  The marble behind the list, and behind a page that shows no terminal, is
+  Who draws the title and the buttons of the window is a setting: the desktop,
+  Gypaete at the end of the tabs, or nobody. Without those of the desktop
+  the window is moved by what is empty beside the tabs and by its name, where
+  two clicks maximize it and a right click opens the menu the desktop has
+  for it, and its edges give it another size. A desktop that draws none has
+  the last word: the window then has buttons of its own. Another setting
+  stops all that moves in it.
+  The marble behind the list and the tabs, which is one stone, and behind a
+  page that shows no terminal, is
   computed by `gypaete-marble`: a stone without edges, another one for each
   window, chosen among a few for the veins it has where they show, and of
   which a larger window shows more. It is drawn in squares, away from the
@@ -294,18 +303,20 @@ whoever asked for it does.
 not the runtime directory: `$GYPAETE_DATA_DIR` if set, else
 `$XDG_DATA_HOME/gypaete`, else `~/.local/share/gypaete`. A relative
 `GYPAETE_DATA_DIR` is read from the directory the daemon is started in.
-([ADR-0018](adr/0018-git-is-the-record-of-worktrees.md), proposed)
+([ADR-0018](adr/0018-git-is-the-record-of-worktrees.md))
 
 | File | What it is |
 |---|---|
 | `repositories.json` | The repositories the daemon was told about: a name and the path of the main working tree, for each. Written beside itself and renamed, so that it is never read half written. |
 | `theme` | The theme the window was left in, `light` or `dark`. Written by the window, not by the daemon. |
 | `list` | The width the user gave the list of the window, in pixels, and `folded` when it was left folded. Written by the window, not by the daemon. |
+| `settings` | Who draws the title and the buttons of the window (`frame desktop`, `own` or `bare`), and whether anything moves in it (`animations on` or `off`). Written by the window, not by the daemon, once a choice is made. |
+| `window.json` | How the last window was left: its size and whether it filled the screen, the tab it showed, the tabs that were looked at, how they shared the screen, and which turns of agents were read. Written by the window, not by the daemon, half a second after one of them changed and when it closes. Written beside itself and renamed. What cannot be read of it is as if it were not there. |
 | `repositories.lock` | Locked while that list is changed, so that two daemons sharing the directory do not lose each other's change. |
-| `agents.json` | Which agents the user wants offered where one is started, and which one is preferred ([ADR-0025](adr/0025-the-daemon-knows-which-agents-are-offered.md), proposed). Not there until a choice is made. Written beside itself and renamed. A file that cannot be read is left as it is: the agents are not listed until it is dealt with. |
-| `ready.json` | The worktrees that were said to be ready to be merged ([ADR-0028](adr/0028-the-agent-of-a-worktree-says-it-is-ready-to-merge.md), proposed): the path of each, the commit it was said of, what was done, and the session it was said from. Written beside itself and renamed, under the lock `ready.lock`. A file that cannot be read is left as it is: nothing is shown as ready until it is dealt with. |
+| `agents.json` | Which agents the user wants offered where one is started, and which one is preferred ([ADR-0025](adr/0025-the-daemon-knows-which-agents-are-offered.md)). Not there until a choice is made. Written beside itself and renamed. A file that cannot be read is left as it is: the agents are not listed until it is dealt with. |
+| `ready.json` | The worktrees that were said to be ready to be merged ([ADR-0028](adr/0028-the-agent-of-a-worktree-says-it-is-ready-to-merge.md)): the path of each, the commit it was said of, what was done, and the session it was said from. Written beside itself and renamed, under the lock `ready.lock`. A file that cannot be read is left as it is: nothing is shown as ready until it is dealt with. |
 | `worktrees/<repository>/<worktree>/` | The worktrees Gypaete created. They hold work that may not be committed, which is why they are not in the runtime directory. |
-| `sessions/<runtime directory>/sessions.json` | What it takes to start each session of that runtime directory again ([ADR-0023](adr/0023-sessions-are-kept-and-started-again-on-request.md), proposed): the command that was asked for, the directory, the agent and its conversation, the last title. The directory is named after the path of the runtime directory, with `%2F` for each `/`, so that two daemons that share a data directory keep their sessions apart. For the user alone, like its directory: the arguments of an agent hold what was asked of it. Written beside itself and renamed. A file that cannot be read is put aside as `sessions.json.unusable`, and the list starts empty. |
+| `sessions/<runtime directory>/sessions.json` | What it takes to start each session of that runtime directory again ([ADR-0023](adr/0023-sessions-are-kept-and-started-again-on-request.md)): the command that was asked for, the directory, the agent and its conversation, the last title. The directory is named after the path of the runtime directory, with `%2F` for each `/`, so that two daemons that share a data directory keep their sessions apart. For the user alone, like its directory: the arguments of an agent hold what was asked of it. Written beside itself and renamed. A file that cannot be read is put aside as `sessions.json.unusable`, and the list starts empty. |
 | `sessions/<runtime directory>/<session>.terminal` | What the terminal of a session held when its host ended on request: its history and its screen, as the bytes that print them again. For the user alone. Removed when the session is closed, and before a new session is given the same number. |
 
 ### Threads
@@ -384,7 +395,9 @@ put to the user first. The branch of a worktree is given another name by
 `RenameBranch`, and `RelocateRepository` tells where a repository is now
 that its directory was moved. `MarkReady` says that a worktree can be
 merged, `UnmarkReady` takes it back, and `MergeWorktree` merges it and
-removes it. A client that subscribed is told
+removes it. `Propose` puts a session to start to the user, which is then
+part of what is told of the session it comes from; a session is created from
+it by its number, and `DismissProposal` forgets it. A client that subscribed is told
 when the daemon changed its repositories or their worktrees, and when the
 agent of a session in a repository ends its turn, without being told what
 changed: it asks for the list again.
@@ -393,8 +406,7 @@ The agents that can be started by their name are listed by `ListAgents`,
 for a `PATH` the client gives: which are installed, where, which the user
 wants offered and which one is preferred. `SetAgents` replaces that choice,
 and clients that subscribed are told that it changed
-([ADR-0025](adr/0025-the-daemon-knows-which-agents-are-offered.md),
-proposed).
+([ADR-0025](adr/0025-the-daemon-knows-which-agents-are-offered.md)).
 
 Two requests are about the daemon itself. `StopDaemon` stops it and leaves
 the sessions to the next one
@@ -432,8 +444,8 @@ and the agent's own session identifier, what the terminal showed) to start
 the session again where the agent's native resume allows it.
 
 **Stopped sessions, exist today**
-([ADR-0023](adr/0023-sessions-are-kept-and-started-again-on-request.md),
-proposed). The daemon keeps a record of each session from the moment it
+([ADR-0023](adr/0023-sessions-are-kept-and-started-again-on-request.md)).
+The daemon keeps a record of each session from the moment it
 knows it, in the data directory (see
 [Files that outlast a daemon](#files-that-outlast-a-daemon)). A session
 that has a record and no host is *stopped*: it is listed with the others,
@@ -462,12 +474,14 @@ nothing runs in it, and there is nothing to attach to.
   user agreed to that.
 
 A session whose program ended stays in the list, with its last screen and its
-exit status, until it is closed. The shell of the user is the exception: when
+exit status, until it is closed. The shell of the user is an exception: when
 it is left, by `exit` or by the end of its input, the daemon closes its
-session, and clients only hear that it is gone. A shell that a signal ended
-was not left: its session stays, and so does that of a shell that never ran
-because its worktree could not be set up, for what was said to be read. A
-session can be watched by several clients
+session, and clients only hear that it is gone. Claude Code and Codex are
+the other one, when they end with the exit code 0 and were not asked to
+print an answer and end. A shell or an agent that a signal ended was not
+left: its session stays, and so does that of an agent that failed, and that
+of one that never ran because its worktree could not be set up, for what was
+said to be read. A session can be watched by several clients
 at once; they share one size, the last one asked for. Each has its own place
 in the history: one that scrolls back does not move the others, and what a
 client types brings its own view back to the bottom, and no other
@@ -508,9 +522,9 @@ fragile. Instead, Gypaete uses the hook systems the agents already provide:
 commands the agent runs at defined points of its life cycle.
 
 **Exists today, for Claude Code and Codex**
-([ADR-0017](adr/0017-agent-status-from-hooks-given-at-launch.md), proposed,
-and [ADR-0027](adr/0027-codex-is-given-its-hooks-and-their-trust-at-launch.md),
-accepted). What follows is said of Claude Code; what differs for Codex
+([ADR-0017](adr/0017-agent-status-from-hooks-given-at-launch.md) and
+[ADR-0027](adr/0027-codex-is-given-its-hooks-and-their-trust-at-launch.md)).
+What follows is said of Claude Code; what differs for Codex
 comes after:
 
 ```mermaid
@@ -613,8 +627,8 @@ the clients.
 ### The agents that are offered
 
 **Exists today**
-([ADR-0025](adr/0025-the-daemon-knows-which-agents-are-offered.md),
-proposed). `gypaete-agents` also holds the list of the agents that Gypaete
+([ADR-0025](adr/0025-the-daemon-knows-which-agents-are-offered.md)).
+`gypaete-agents` also holds the list of the agents that Gypaete
 can start by their name: Claude Code (`claude`), Codex (`codex`), OpenCode
 (`opencode`) and Mistral Vibe (`vibe`). Being in that list is not having an
 adapter: only Claude Code and Codex report their status and take their
@@ -630,7 +644,7 @@ of Gypaete: each only answered `--version` on the machine of the owner, on
 - **Offered and preferred** are what the user chose, kept by the daemon in
   `agents.json`. Until a choice is made, every agent that is installed is
   offered, and the first of them is preferred.
-- **In the window**, "Agents…" under the list shows them where the terminal
+- **In the window**, "Settings…" under the list shows them where the terminal
   is: a click on a name offers the agent or no longer does, and a click on
   "prefer" makes it the one the `+` of a repository starts. Escape closes
   it. The `+` above the tabs offers a terminal, then each agent
@@ -713,10 +727,9 @@ one takes about as long as a checkout and no extra clone, and it lets several
 agents change code at once without touching each other's files.
 
 The model ([ADR-0010](adr/0010-worktree-model.md)): **one task = one worktree =
-one branch = one main agent.** Extra terminals can be opened in the same
-worktree. The window no longer holds to one agent
-([ADR-0024](adr/0024-the-window-shows-worktrees-with-tabs.md), proposed): a
-working tree has tabs, and as many of them as wanted are agents.
+one branch.** A working tree has tabs, and as many of them as wanted are agents
+or terminals ([ADR-0024](adr/0024-the-window-shows-worktrees-with-tabs.md),
+which replaces the one main agent of ADR-0010).
 
 A worktree isolates tracked files and nothing else. The design has to account
 for what it leaves shared or missing:
@@ -735,11 +748,17 @@ for what it leaves shared or missing:
 On NixOS the environment question has a clean answer: a flake development shell
 loaded by direnv in each worktree gives every agent the same pinned toolchain
 without installing anything globally.
+**Exists today**: what a session runs is given the environment of its
+directory before it starts, where there is an `.envrc` and direnv is
+installed, and an `.envrc` that is allowed in the main working tree is
+allowed in its worktrees while it is the same
+([ADR-0030](adr/0030-a-session-is-given-the-environment-of-its-project.md),
+proposed). A shell loads it by itself, with the hook of its user.
 
 There is no container or VM isolation in v1.
 
 **Exists today**
-([ADR-0018](adr/0018-git-is-the-record-of-worktrees.md), proposed), from the
+([ADR-0018](adr/0018-git-is-the-record-of-worktrees.md)), from the
 command line, and from the window for what is said at the end:
 
 - **Repositories.** `gypaete repo add` makes the repository of a directory
@@ -762,7 +781,7 @@ command line, and from the window for what is said at the end:
   has checked out.
 - **A worktree that nobody named.** A client can ask for a session in a new
   worktree without a branch
-  ([ADR-0024](adr/0024-the-window-shows-worktrees-with-tabs.md), proposed).
+  ([ADR-0024](adr/0024-the-window-shows-worktrees-with-tabs.md)).
   The daemon then makes a new branch and a new worktree, and calls both by
   a word from a list of its own: `avens`, `tarn`, `chamois`. It takes the
   first one, from a place in the list that the clock chooses, that is
@@ -794,6 +813,13 @@ command line, and from the window for what is said at the end:
   Ctrl+C interrupts the script, not what waits for it: a script that ends on
   it has failed, and one that cleans up and succeeds is followed by the
   program.
+- **The teardown script** is the executable file `.gypaete/teardown` of the
+  main working tree. It runs once a worktree was removed by Gypaete, in the
+  main working tree, with `GYPAETE_WORKTREE` set to where the worktree was:
+  it clears what the repository keeps for it elsewhere, which git knows
+  nothing of. Nobody waits for it, and it has no terminal: that it failed is
+  in the log of the daemon. That of this repository deletes the directory
+  the worktree was built in.
 - **Where a session is.** `gypaete list` shows the repository and the
   worktree of each session, and `gypaete worktree list` the sessions of each
   worktree. A session that was started with a plain directory is placed by
@@ -801,7 +827,9 @@ command line, and from the window for what is said at the end:
 - **Removal.** `gypaete worktree remove` refuses the main working tree, a
   worktree in which a session still runs, and one for which a session is
   being started. Git refuses one that holds modified or untracked files,
-  unless `--force` is given. The branch stays. Ignored files do not count as
+  unless `--force` is given. The branch stays, unless the client asked for it
+  to go too: `git branch --delete` then deletes it last, and refuses one that
+  is not merged. Ignored files do not count as
   work for git: they go with the worktree. A client can name sessions to
   close with the worktree, those its user was told of: they no longer
   prevent the removal, and any other still does. The daemon first looks for
@@ -814,8 +842,8 @@ command line, and from the window for what is said at the end:
   (`git rev-list --count`), and names both branches. Only the window asks for
   it today, before a removal.
 - **What is ready to be merged**
-  ([ADR-0028](adr/0028-the-agent-of-a-worktree-says-it-is-ready-to-merge.md),
-  proposed). `gypaete ready "<what was done>"`, typed in a worktree by its
+  ([ADR-0028](adr/0028-the-agent-of-a-worktree-says-it-is-ready-to-merge.md)).
+  `gypaete ready "<what was done>"`, typed in a worktree by its
   agent or by the user, says so; `--undo` takes it back. The daemon refuses
   when something is not committed, when there is nothing to merge, and when
   the main working tree has commits that the worktree does not have: the
@@ -838,11 +866,25 @@ command line, and from the window for what is said at the end:
   that would prevent it is looked for first: the worktree is ready at the
   commit the user agreed to, no agent works or waits there, and nothing
   prevents the removal. Nothing is pushed. Only the window asks for it.
+- **What is off topic**
+  ([ADR-0031](adr/0031-an-agent-proposes-a-session-for-what-is-off-topic.md),
+  proposed). `gypaete propose --name <name> "<what it is about>"`, typed by
+  an agent in its session with a first message on the standard input,
+  proposes to the user to start another one, in a new worktree made from what
+  the main working tree has checked out. Nothing starts until the user says
+  so in the window. The daemon holds what is proposed in memory, while the
+  session runs. Claude Code and Codex are told when to do it as their
+  conversation starts, in any working tree of a repository Gypaete knows: for
+  a request that has nothing to do with the conversation and that can be
+  started on without having read it, and not in the place of their own
+  subagents. In one try on a throwaway repository, Claude Code did a
+  follow-up where it was and proposed a session for an unrelated request.
+  Codex is answered the same, which was not tried.
 
 ### In the window
 
 **Exists today**
-([ADR-0024](adr/0024-the-window-shows-worktrees-with-tabs.md), proposed).
+([ADR-0024](adr/0024-the-window-shows-worktrees-with-tabs.md)).
 The list of the desktop application is a tree. "Terminals" comes first: it
 holds what is in no repository. Then each repository the daemon knows has
 a line with its name, and under it its main working tree, then its
@@ -868,7 +910,10 @@ last there. From the list and the tabs:
 - **A tab is opened** with the `+` above the tabs: an agent that is offered,
   or a terminal. Ctrl+Shift+T opens a terminal in the place that is shown.
   Outside of the repositories a tab starts in the home directory, and the
-  `+` of the line "Terminals" opens a terminal there.
+  `+` of the line "Terminals" opens a terminal there. A place that has no
+  tab offers the same in the middle of the window: a terminal, then the
+  agents, which work in that place, and in the main working tree of a
+  repository "New worktree…", which does what the `+` of the repository does.
 - **A task is started** with Ctrl+Shift+N, or from the menu of the line of
   a repository. It asks for a branch and a command, for one of the
   repositories the daemon knows. A branch that has a worktree is joined,
@@ -881,20 +926,27 @@ last there. From the list and the tabs:
 - **A branch is given another name** from the menu of the line of its
   worktree: the name is typed in a line that starts as the one it has. The
   worktree stays where it is.
+- **A session that an agent proposes** is shown between the tabs and the
+  terminal of the place that agent is in: what it is about, the agent, the
+  name of the worktree and the whole message. "Start" creates it, and leaves
+  on the screen what is there; "Dismiss" forgets it. No key does either.
+  From another place, the line of the worktree says that something is
+  proposed, unless an agent waits there.
 - **A worktree that is ready to be merged** says so on its line, with what
   was done and the mark of what is done, or that the main working tree moved
   on since. An agent that works or that waits there is told first. "Mark as
   ready to merge" and "Mark as not ready", in the menu of the line, do by
   hand what `gypaete ready` does; the reason of a refusal is shown.
 - **It is read, then merged.** Once no agent there works or waits, its line
-  has a button "Read", which leads to the tab of the agent that said it is
+  has a button "Review", which leads to the tab of the agent that said it is
   ready, as a click on the line does; then to any other tab there whose agent
   ended its turn while nobody looked. What an agent said last is read when
   its terminal is on the screen of the window that is active. The button is
   then "Merge", on the line and above the tabs. It asks one question, which
-  Enter answers: the worktree is merged and removed with its tabs. Nothing
-  has to be ticked: a terminal that still runs there is ended, and the
-  question says so. It is taken back if an agent there is given something to
+  Enter answers: the worktree is merged and removed with its tabs, and its
+  branch is deleted, unless the box for it is unticked. Nothing has to be
+  ticked: a terminal that still runs there is ended, and the question says
+  so. It is taken back if an agent there is given something to
   do meanwhile.
 - **A worktree that was merged or removed with git**, by an agent or by hand,
   says "merged", when it had been said to be ready, or "removed", when it
@@ -947,8 +999,12 @@ or on the marble under its last line, make it as wide as what is written in
 it, and two more give it back its standard width, which follows that of the
 window. A click on the eye above the list folds it, and so does dragging its
 edge near the side of the window: each repository then has its name written
-from bottom to top, with the marks of its working trees beside it, and what
-they are called under the pointer. A click on the eye again, or dragging the
+from bottom to top, in the middle of the marks of its working trees, and what
+they are called under the pointer. The mark of the main one is large, and
+those of its worktrees are half as high, under it. Four fit: of more than
+that, the one that is shown and those where an agent waits are always there,
+then come those that are done, that work, and the others. The last cell says
+how many are left out, and a click on it unfolds the list. A click on the eye again, or dragging the
 edge back, unfolds it. The width is kept in the file `list` of the data
 directory, for the next window. GPUI writes from left to right only: the
 names of a folded list are drawn from the outlines of the font of titles,
@@ -959,7 +1015,7 @@ way round it, rest, and go on. It is in the list and on its tab, on the tab
 of a session that starts, and large in the place of the terminal when a
 worktree takes more than 0.4 s to be made. It is drawn twenty times a second
 while such a mark is on the screen, each step asking for the next one, and
-nothing wakes up otherwise. What it costs is in
+nothing wakes up otherwise. It stands still when animations are off. What it costs is in
 [performance.md](performance.md#an-agent-at-work).
 
 When a worktree is merged or removed from the window, its line falls to the
@@ -969,7 +1025,7 @@ It is only a drawing. It starts once the daemon has said that the worktree is
 gone and the line has left the list, so nothing waits for it and a refusal
 shows none of it; a click goes to what is under it. Several worktrees removed
 in a row fall in the same scene. It ends when the list is folded or unfolded,
-and there is none where the list has less than 48 pixels of height. What is
+and there is none when animations are off, nor where the list has less than 48 pixels of height. What is
 seen is computed from the time alone (`crates/gypaete-desktop/src/feast.rs`),
 without any UI type, and the window is drawn again as it is for an agent at
 work, until the bird has left. What it costs is in
@@ -1039,8 +1095,7 @@ takes to start each session again
 files move into the database when there is one.
 ([ADR-0018](adr/0018-git-is-the-record-of-worktrees.md),
 [ADR-0023](adr/0023-sessions-are-kept-and-started-again-on-request.md) and
-[ADR-0025](adr/0025-the-daemon-knows-which-agents-are-offered.md),
-proposed)
+[ADR-0025](adr/0025-the-daemon-knows-which-agents-are-offered.md))
 
 User configuration lives in text files, so it can be versioned and managed
 declaratively, which matters on NixOS.
@@ -1090,7 +1145,7 @@ power, leaves what the stop before wrote, or nothing.
 | `gypaete-host` | The session host, as a library. | Exists today |
 | `gypaete-daemon` | The daemon, as a library. | Exists today (session registry, repositories and worktrees) |
 | `gypaete-client` | Shared client core: connection, protocol, state sync. Also exported to Kotlin through UniFFI. | Exists today; UniFFI in milestone 4 |
-| `gypaete-cli` | Binary `gypaete`: the command-line client, `gypaete daemon`, `gypaete host`, `gypaete hook` and `gypaete after-setup`. | Exists today |
+| `gypaete-cli` | Binary `gypaete`: the command-line client, `gypaete daemon`, `gypaete host`, `gypaete hook`, `gypaete after-setup` and `gypaete with-environment`. | Exists today |
 | `gypaete-desktop` | GPUI application, binary `gypaete-desktop`. | Exists today |
 | `gypaete-marble` | The marble of the desktop application, as pixels. No UI dependency. | Exists today |
 | `gypaete-tray` | Binary `gypaete-tray`: the icon of the notification area, with its drawings. | Exists today, on Linux |
@@ -1183,9 +1238,10 @@ What milestone 1 leaves out, short of what a terminal user would expect:
   lines. A session whose host was started before 2026-12-23 keeps one
   place for all its clients until it ends
   ([ADR-0021](adr/0021-each-client-has-its-own-place-in-the-history.md)).
-- A program that asked its terminal for its colors is not told when the
-  theme changes: one that chose its own for a dark background keeps them on
-  a light one until it is started again. A session whose host was started
+- A program that asked its terminal for its colors is told when the theme
+  changes if it turned mode 2031 on, as Claude Code does. Another keeps
+  those it chose for a dark background on a light one until it is started
+  again. A session whose host was started
   before the themes existed stays dark in a light window until it is
   stopped and started again
   ([ADR-0026](adr/0026-each-client-says-the-colors-of-its-terminals.md)).
@@ -1201,12 +1257,17 @@ What milestone 1 leaves out, short of what a terminal user would expect:
   those. The merge checks it again.
 - Several worktrees that are ready are merged one by one, by hand. Each merge
   makes the others late, and their agents have to be asked to take it in.
+- A session that was proposed and not started is forgotten when the daemon
+  restarts, and when the session it was proposed from stops.
+- Agents other than Claude Code and Codex are not told of `gypaete propose`,
+  and cannot be started with a first message by it.
 - Whether what an agent said last was read is only known by the window that
   showed it, until it closes.
 - In the sandbox Codex 0.177.4 gives its commands by default, `git commit`
   in a worktree and `gypaete ready` both fail: git writes in the main working
   tree, and `ready` connects to the socket of the daemon. The user has to
   allow them outside of it. Seen with `codex sandbox` on 2026-12-23.
+  `gypaete propose` connects to the same socket.
 - A program that listens for the focus is told by the desktop application
   only. Several clients on one session each tell it about their own, and it
   hears the last one.
@@ -1341,11 +1402,12 @@ What the tabs of the window leave out so far:
 - Tabs are in the order their sessions were created in. A tab is not moved,
   nor given a name from the window: it is called by the title its program
   set, or by its program.
-- How tabs share the screen is forgotten when the window closes. No key puts tabs side by side, nor gives one more
+- No key puts tabs side by side, nor gives one more
   room. While several share the screen, a tab that is not on it is only
   reached with the mouse.
-- Only the shell of the user takes its tab along when it is left. The tab of
-  an agent or of another program stays. Zsh told to hang up ends with the
+- The shell of the user, Claude Code and Codex take their tab along when they
+  are left. The tab of another program stays, that of OpenCode and of Mistral
+  Vibe among them. Zsh told to hang up ends with the
   exit code 1, as `exit 1` does: its session is closed then, where that of
   bash is kept.
 - A worktree keeps the name of the directory it was made with when its
@@ -1373,6 +1435,9 @@ What repositories and worktrees leave out so far:
 - Clients are told when the daemon makes or removes a worktree, not when
   git itself is used to: nothing watches a repository, nor what changes
   inside a worktree.
+- The teardown script is only run for a worktree that Gypaete removes: what
+  is kept elsewhere for one that was removed with git stays. Nothing shows
+  what worktrees take on the disk.
 - A setup script that failed is not run again: the worktree has to be removed
   and asked for again.
 - A session that could not be started leaves behind the worktree that was

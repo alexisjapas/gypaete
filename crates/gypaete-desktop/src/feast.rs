@@ -1102,8 +1102,8 @@ mod tests {
             Fallen {
                 left: 28.,
                 top,
-                wide: 26.,
-                high: 26.,
+                wide: 30.,
+                high: 15.,
             }
         } else {
             Fallen {

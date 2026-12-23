@@ -1,6 +1,6 @@
 # ADR-0022: An icon in the notification area, as a client of its own
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-23
 - Refines: [ADR-0002](0002-daemon-per-machine-with-thin-clients.md),
   [ADR-0019](0019-the-daemon-is-replaced-on-request.md)
@@ -97,7 +97,9 @@ it is another build than itself.
 
 **Everything is ended by one request, `Quit`.** The daemon tells the clients
 that subscribed, with a `Quitting` event, then closes every session, starts
-no other, answers once they have ended, and stops. A window that is told
+no other, answers once they have ended, and stops. The sessions are stopped,
+not forgotten: they are listed the next time and can be started again
+([ADR-0023](0023-sessions-are-kept-and-started-again-on-request.md)). A window that is told
 closes, and starts no daemon when it is hung up on. The icon leaves when the
 daemon hangs up.
 

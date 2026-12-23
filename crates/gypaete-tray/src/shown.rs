@@ -266,6 +266,7 @@ mod tests {
             worktree: String::new(),
             host_is_another_build: false,
             stopped: false,
+            proposals: Vec::new(),
         }
     }
 
@@ -343,6 +344,7 @@ mod tests {
         // Nor what is stopped, whatever it was doing when it stopped.
         let stopped = SessionInfo {
             stopped: true,
+            proposals: Vec::new(),
             ..session("4", Status::Waiting, "Bash: Run the tests")
         };
         let only = running(std::slice::from_ref(&stopped));

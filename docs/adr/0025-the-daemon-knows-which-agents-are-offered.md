@@ -1,6 +1,6 @@
 # ADR-0025: The daemon knows a list of agents, finds those that are installed, and keeps which are offered
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-23
 - Refines: [ADR-0003](0003-pty-first-agent-integration-with-hook-based-status.md),
   [ADR-0017](0017-agent-status-from-hooks-given-at-launch.md)
@@ -55,7 +55,7 @@ above the tabs offers a terminal, then each agent that is offered and
 installed, and the `+` of a repository starts the one that is preferred in
 a new worktree
 ([ADR-0024](0024-the-window-shows-worktrees-with-tabs.md)). The agents are
-chosen in the window, where the terminal is, from "Agents…" under the
+chosen in the window, where the terminal is, from "Settings…" under the
 list.
 
 **An agent of the list without an adapter is a program like another.** It

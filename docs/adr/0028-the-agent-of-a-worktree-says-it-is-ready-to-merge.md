@@ -1,6 +1,6 @@
 # ADR-0028: The agent of a worktree says it is ready to merge, the user merges
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-23
 - Refines: [ADR-0010](0010-worktree-model.md),
   [ADR-0018](0018-git-is-the-record-of-worktrees.md)

@@ -10,12 +10,14 @@
 //! of the daemon.
 
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use gypaete_git::{Checkout, Git, GitError, Worktree};
 use gypaete_proto::{
     Comparison, ErrorCode, ErrorReply, InWorktree, Readiness, RepositoryInfo, SessionId,
     SessionInfo, Status, WorktreeInfo,
+    local::{REPOSITORY_VARIABLE, WORKTREE_VARIABLE},
 };
 use serde_json::{Value, json};
 
@@ -40,6 +42,8 @@ const UNNAMED: &str = "repository";
 
 /// Where the setup script of a repository is, from its main working tree.
 const SETUP_SCRIPT: &str = ".gypaete/setup";
+/// And the one that clears what is kept for a worktree outside of it.
+const TEARDOWN_SCRIPT: &str = ".gypaete/teardown";
 
 /// Where a session works: a worktree of a repository the daemon knows.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -76,6 +80,10 @@ pub(crate) struct Running {
     pub(crate) starting: Vec<Pending>,
 }
 
+/// How many worktrees that were wanted under one name can have it, with a
+/// number.
+const MOST_OF_A_NAME: u32 = 99;
+
 /// A session that is being started, by what was asked of it: where it will
 /// run is told by the session itself, once it is there.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -100,6 +108,8 @@ pub(crate) struct Removal<'a> {
     pub(crate) force: bool,
     /// The sessions that may be closed for it.
     pub(crate) close: &'a [SessionId],
+    /// Delete its branch too, once it is gone and if it is merged.
+    pub(crate) delete_branch: bool,
 }
 
 /// A repository whose directory was moved.
@@ -469,7 +479,17 @@ impl Repositories {
         wanted: &InWorktree,
         directory: &Path,
     ) -> Result<Entered, ErrorReply> {
-        self.enter_from(wanted, directory, names::somewhere())
+        self.enter_from(wanted, directory, false, names::somewhere())
+    }
+
+    /// [`Self::enter`], always in a new worktree on a new branch: when
+    /// something has the name that is wanted, it gets a number.
+    pub(crate) fn enter_new(
+        &self,
+        wanted: &InWorktree,
+        directory: &Path,
+    ) -> Result<Entered, ErrorReply> {
+        self.enter_from(wanted, directory, true, names::somewhere())
     }
 
     /// [`Self::enter`], with where the names of a worktree nobody named
@@ -478,6 +498,7 @@ impl Repositories {
         &self,
         wanted: &InWorktree,
         directory: &Path,
+        fresh: bool,
         names_from: usize,
     ) -> Result<Entered, ErrorReply> {
         let _changing = self.changing.lock().unwrap_or_else(PoisonError::into_inner);
@@ -493,7 +514,12 @@ impl Repositories {
         let listed = self.listed(&known.path)?;
         let named;
         let branch = if wanted.branch.is_empty() {
-            named = self.new_name(&known, &listed, names_from)?;
+            named = self.new_name(&known, &listed, names::candidates(names_from))?;
+            named.as_str()
+        } else if fresh {
+            let numbered = (2..=MOST_OF_A_NAME).map(|number| format!("{}-{number}", wanted.branch));
+            let candidates = std::iter::once(wanted.branch.clone()).chain(numbered);
+            named = self.new_name(&known, &listed, candidates)?;
             named.as_str()
         } else {
             wanted.branch.as_str()
@@ -588,20 +614,20 @@ impl Repositories {
     pub(crate) fn propose(&self, repository: &str) -> Result<String, ErrorReply> {
         let known = self.resolve(repository, None)?;
         let listed = self.listed(&known.path)?;
-        self.new_name(&known, &listed, names::somewhere())
+        self.new_name(&known, &listed, names::candidates(names::somewhere()))
     }
 
-    /// A name for a worktree nobody named: the first, from `start` in the
-    /// names there are, that no branch of the repository has and that
-    /// nothing is called where its worktrees go.
+    /// A name for a new worktree: the first of `candidates` that no branch
+    /// of the repository has and that nothing is called where its worktrees
+    /// go.
     fn new_name(
         &self,
         known: &Known,
         listed: &[Worktree],
-        start: usize,
+        candidates: impl Iterator<Item = String>,
     ) -> Result<String, ErrorReply> {
         let directory = self.worktrees_dir().join(&known.name);
-        for name in names::candidates(start) {
+        for name in candidates {
             let path = directory.join(&name);
             // What is left of a worktree that was not removed properly is
             // in the way too.
@@ -829,6 +855,7 @@ impl Repositories {
             merge,
             force,
             close,
+            delete_branch,
         } = removal;
         let _changing = self.changing.lock().unwrap_or_else(PoisonError::into_inner);
         let known = self.resolve(repository, None)?;
@@ -953,7 +980,23 @@ impl Repositories {
                 error.message = format!("it is merged, but {}", error.message);
             }
             error
-        })
+        })?;
+        tear_down(&known.path, &worktree.path);
+        match &worktree.branch {
+            Some(branch) if delete_branch => {
+                self.git
+                    .delete_branch(&known.path, branch)
+                    .map_err(|error| {
+                        let mut error = git_error(error);
+                        error.message = format!(
+                            "the rest is done, but the branch {branch} stays: {}",
+                            error.message
+                        );
+                        error
+                    })
+            }
+            _ => Ok(()),
+        }
     }
 
     /// The end of [`Self::remove_worktree`], once nothing is known to
@@ -1031,6 +1074,39 @@ impl Repositories {
             files::replace(&self.data_dir, FILE_NAME, &render(&known))?;
         }
         Ok(result)
+    }
+}
+
+/// Runs the script of a repository, if it has one, that clears what is kept
+/// for a worktree outside of it, as a directory of builds. The worktree is
+/// gone already, and nobody waits for the script: it can have gigabytes to
+/// delete. It is the script of the main working tree, as the one that sets
+/// a worktree up is. That it failed is in the log.
+fn tear_down(main: &Path, worktree: &Path) {
+    let script = main.join(TEARDOWN_SCRIPT);
+    if !script.is_file() {
+        return;
+    }
+    let started = Command::new(&script)
+        .current_dir(main)
+        .env(REPOSITORY_VARIABLE, main)
+        .env(WORKTREE_VARIABLE, worktree)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        // What it has to say goes where the daemon says things. It goes on
+        // if the daemon ends meanwhile.
+        .stderr(Stdio::inherit())
+        .spawn();
+    let worktree = worktree.display().to_string();
+    match started {
+        Ok(mut running) => {
+            std::thread::spawn(move || match running.wait() {
+                Ok(status) if status.success() => {}
+                Ok(status) => log::warn!("{} for {worktree}: {status}", script.display()),
+                Err(error) => log::warn!("{} for {worktree}: {error}", script.display()),
+            });
+        }
+        Err(error) => log::warn!("cannot run {} for {worktree}: {error}", script.display()),
     }
 }
 
@@ -1403,6 +1479,10 @@ mod tests {
             Ok(())
         }
 
+        fn delete_branch(&self, _: &Path, _: &str) -> Result<(), GitError> {
+            Ok(())
+        }
+
         fn remove_worktree(&self, _: &Path, path: &Path, _: bool) -> Result<(), GitError> {
             self.removed
                 .lock()
@@ -1436,6 +1516,7 @@ mod tests {
             merge: None,
             force,
             close,
+            delete_branch: false,
         }
     }
 
@@ -1461,7 +1542,7 @@ mod tests {
         };
 
         let entered = repositories
-            .enter_from(&unnamed, Path::new("/"), 7)
+            .enter_from(&unnamed, Path::new("/"), false, 7)
             .expect("a worktree is made");
         assert!(entered.created);
         assert_eq!(entered.place.worktree, names[2]);
@@ -1475,7 +1556,7 @@ mod tests {
         let all_taken = Arc::new(FakeGit::default());
         let full = Repositories::new(Arc::clone(&all_taken) as Arc<dyn Git>, directory.clone());
         let refused = full
-            .enter_from(&unnamed, Path::new("/"), 7)
+            .enter_from(&unnamed, Path::new("/"), false, 7)
             .expect_err("no name is left");
         assert_eq!(
             refused.message,
@@ -1507,6 +1588,7 @@ mod tests {
             worktree: String::new(),
             host_is_another_build: false,
             stopped: false,
+            proposals: Vec::new(),
         }
     }
 
@@ -1524,6 +1606,7 @@ mod tests {
                     session("7", "/data/worktrees/app/fix"),
                     SessionInfo {
                         stopped: true,
+                        proposals: Vec::new(),
                         ..session("8", "/data/worktrees/app/fix/src")
                     },
                     session("9", "/code/app"),

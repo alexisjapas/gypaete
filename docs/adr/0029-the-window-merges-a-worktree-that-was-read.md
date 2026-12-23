@@ -33,7 +33,7 @@ What was observed the same day:
 **The window offers the end of a worktree in two steps**, once no agent there
 works or waits:
 
-1. "Read" leads to the tab of the agent that said it is ready, then to any
+1. "Review" leads to the tab of the agent that said it is ready, then to any
    other there whose agent ended its turn while nobody looked. What an agent
    said is read when its terminal is on the screen of the active window.
 2. "Merge" then takes its place. It asks one question, which says how many
@@ -42,8 +42,14 @@ works or waits:
 **One answer merges and removes.** `MergeWorktree` names the commit the user
 agreed to. The daemon checks again that the worktree is ready at that commit,
 that no agent is at work there, and that nothing else prevents the removal.
-It merges, then closes the sessions and removes the worktree. The branch
-stays, and nothing is pushed.
+It merges, then closes the sessions and removes the worktree. Nothing is
+pushed.
+
+**The branch goes too, unless the user unticks it.** The question has a box
+for it, which is ticked: Enter is still enough. It is deleted last, by `git
+branch --delete`, which refuses a branch that is not merged. The owner asked
+for both on 2026-12-23, after the first merge they did this way: branches that
+are merged pile up.
 
 **The merge only brings the branch of the main working tree forward**
 (`git merge --ff-only`). A worktree that is ready has all that the main
@@ -69,7 +75,10 @@ the user and the repository ask for comes first.
   merged.
 - Merging one worktree makes the others that were ready late: their agents
   have to take it in. The queue that ADR-0028 plans is for that.
-- A button removes something, where ADR-0024 had put that in menus only. It is
+- "Review" is the word developers have for what comes before a merge. It leads
+  to the words of the agent, and not to its changes: there is no view of them
+  yet (milestone 3).
+- A button removes something, where ADR-0024 puts that in menus only. It is
   there only when nothing is lost, and it asks.
 - The hook of an agent is no longer always silent. Its model reads some two
   hundred words more at the start of each conversation in a worktree, which
@@ -81,8 +90,8 @@ the user and the repository ask for comes first.
   there is ended.
 - A merge that succeeds can be followed by a removal that fails. The message
   says that it is merged, and the worktree then has its bin.
-- What was read is known by the window alone: after it is opened again, the
-  last words are to be read once more.
+- What was read is known by the window alone, and kept for the next one with
+  the time the agent ended: words that came later are to be read.
 
 ## Alternatives considered
 
@@ -90,8 +99,10 @@ the user and the repository ask for comes first.
   and an identity, runs the hooks of the repository, and is another commit
   than the one that was tested. It can become a setting.
 - **Merging and removing as two answers.** The worktree could be kept. The
-  owner wants one, and the branch stays.
-- **Offering the merge without "Read".** One click less. The user would merge
+  owner wants one.
+- **Keeping the branch**, as was first built. Nothing is lost by deleting it:
+  the branch of the main working tree has all its commits.
+- **Offering the merge without "Review".** One click less. The user would merge
   without what the agent had to tell them.
 - **Only the `AGENTS.md` of each repository**, as ADR-0028 had it. The user
   sees and controls what is said. It has to be written in each repository, and

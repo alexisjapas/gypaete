@@ -2428,6 +2428,7 @@ dependencies = [
  "gypaete-term",
  "log",
  "rustix",
+ "serde_json",
  "signal-hook",
 ]
 
@@ -2472,6 +2473,7 @@ dependencies = [
  "gypaete-term",
  "image",
  "log",
+ "serde_json",
  "ttf-parser",
 ]
 

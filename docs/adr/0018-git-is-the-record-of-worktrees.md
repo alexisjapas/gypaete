@@ -1,6 +1,6 @@
 # ADR-0018: Git is the record of worktrees, the daemon keeps a list of repositories
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-23
 - Refines: [ADR-0009](0009-git-and-github-through-clis-behind-traits.md),
   [ADR-0010](0010-worktree-model.md)
@@ -117,6 +117,16 @@ main working tree is used, not the copy of the new worktree: it works when it
 is not committed, and checking out a branch does not run what that branch
 brought.
 
+**The teardown script is the executable file `.gypaete/teardown` of the main
+working tree.** It runs once Gypaete removed a worktree, in the main working
+tree, with the same two variables: `GYPAETE_WORKTREE` says where the worktree
+was. It clears what the repository keeps for a worktree outside of it, which
+git does not know of, as a directory of builds. The daemon starts it and
+waits for nothing: it can have gigabytes to delete, and the worktree is gone
+whatever it does. That it failed is in the log. The owner asked for it on
+2026-12-23: 14 GB of builds were left by the first worktree they merged from
+the window.
+
 **A worktree is removed on request**, by `git worktree remove`, which decides
 what uncommitted work is. The daemon refuses first, forced or not, for the
 main working tree and for a worktree in which a session still runs: one that
@@ -124,7 +134,9 @@ was started there, or in a directory of it, and whose program has not ended.
 It refuses as well while a session is being started for the branch of the
 worktree or in a directory of it, and asks what runs only once no other
 worktree can be created or removed, so that a worktree is not removed under a
-session on its way to it. The branch stays.
+session on its way to it. The branch stays, unless the request says that it
+goes too: it is then deleted last, by `git branch --delete`, which refuses one
+that is not merged.
 
 A client can name the sessions of the worktree that are to be closed for it:
 those its user was told of, and agreed to end. The daemon still refuses when
@@ -155,9 +167,10 @@ runs git happens away from the thread that owns the daemon's state.
   git, and nothing to repair after the user ran git by hand.
 - Each listing runs git once per repository, and each session started while a
   repository is known runs it once. Neither is on a path a keystroke takes.
-  Nothing is cached, and clients are not told when a worktree appears or
-  goes: they ask again. The window will need an event, and ADR-0009 already
-  wants it to come from file system notifications.
+  Nothing is cached. Clients that
+  subscribed are told when the daemon makes or removes a worktree, and ask
+  again. They are not told when git itself is used to: ADR-0009 wants that to
+  come from file system notifications, which nothing does yet.
 - Removal without `--force` deletes ignored files without asking, because
   that is what clean means to git. A `.env` that the setup script copied is
   lost with its worktree, as expected; so is anything else that was ignored
@@ -168,6 +181,8 @@ runs git happens away from the thread that owns the daemon's state.
 - A setup that failed is not run again: the next session for that branch
   joins the worktree as it is. Starting over means removing the worktree and
   asking again. There is no command to run the setup again.
+- What a worktree that was removed with git kept elsewhere stays there: the
+  teardown script only runs for what Gypaete removes.
 - A script changed on a branch does not apply until it is in the main working
   tree.
 - A session that could not be started after its worktree was created, for a
@@ -215,6 +230,12 @@ runs git happens away from the thread that owns the daemon's state.
   state for "being set up", and cannot ask anything.
 - **A shell line, `<script> && exec <program>`.** No command of ours, but
   every argument has to be quoted for a shell that may not be there.
+- **Deleting the builds of a worktree without a script.** Nothing to write in
+  a repository. Gypaete would have to know where each tool keeps them, and to
+  delete directories on a guess.
+- **Running the teardown before the worktree is removed**, in a terminal, as
+  the setup. It could read the worktree, and what it says would be seen. The
+  removal would wait for it, and a script that fails would keep the worktree.
 - **Checking git when the daemon starts**, as ADR-0009 put it. The message
   would go to a log, and a daemon that is only asked for terminals would run
   git for nothing.

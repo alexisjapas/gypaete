@@ -13,9 +13,11 @@
 
 mod agents;
 mod connection;
+mod environment;
 mod files;
 mod launcher;
 mod names;
+mod proposals;
 mod ready;
 mod records;
 mod registry;

@@ -1,0 +1,153 @@
+//! What the user can choose of the window itself: who draws what is around
+//! it, and whether anything moves in it.
+//!
+//! The settings are those of the application, as the theme is, and are kept
+//! in a file: one word and its value on each line. A line that is not
+//! understood, as one a later version wrote, says nothing.
+
+use std::io;
+use std::path::{Path, PathBuf};
+
+use gpui::{App, Global, WindowDecorations};
+
+/// What is around the window, and what closes it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Frame {
+    /// What the desktop puts around every window: a title and its buttons.
+    #[default]
+    Desktop,
+    /// No title, and buttons drawn by Gypaete at the end of the tabs.
+    Own,
+    /// No title and no button: the desktop has keys to close a window.
+    Bare,
+}
+
+impl Frame {
+    pub(crate) const ALL: [Self; 3] = [Self::Desktop, Self::Own, Self::Bare];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Desktop => "desktop",
+            Self::Own => "own",
+            Self::Bare => "bare",
+        }
+    }
+
+    /// What to ask the desktop for.
+    pub(crate) fn decorations(self) -> WindowDecorations {
+        match self {
+            Self::Desktop => WindowDecorations::Server,
+            Self::Own | Self::Bare => WindowDecorations::Client,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Settings {
+    pub(crate) frame: Frame,
+    /// Whether what goes on is shown by something that moves.
+    pub(crate) animations: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            frame: Frame::default(),
+            animations: true,
+        }
+    }
+}
+
+impl Settings {
+    fn from_words(words: &str) -> Self {
+        let mut settings = Self::default();
+        for line in words.lines() {
+            match line.split_once(' ') {
+                Some(("frame", name)) => {
+                    let named = Frame::ALL.into_iter().find(|frame| frame.name() == name);
+                    settings.frame = named.unwrap_or_default();
+                }
+                Some(("animations", value)) => settings.animations = value != "off",
+                _ => {}
+            }
+        }
+        settings
+    }
+
+    fn in_words(self) -> String {
+        let animations = if self.animations { "on" } else { "off" };
+        format!("frame {}\nanimations {animations}\n", self.frame.name())
+    }
+
+    fn write(self, file: &Path) -> io::Result<()> {
+        if let Some(directory) = file.parent() {
+            std::fs::create_dir_all(directory)?;
+        }
+        std::fs::write(file, self.in_words())
+    }
+}
+
+/// The settings of the application, and where they are kept.
+struct Chosen {
+    settings: Settings,
+    file: Option<PathBuf>,
+}
+
+impl Global for Chosen {}
+
+/// Takes the settings that are kept in `file`. Without a file, a choice
+/// lasts as long as the application.
+pub(crate) fn install(file: Option<PathBuf>, cx: &mut App) {
+    let settings = file
+        .as_deref()
+        .and_then(|file| std::fs::read_to_string(file).ok())
+        .map(|words| Settings::from_words(&words))
+        .unwrap_or_default();
+    cx.set_global(Chosen { settings, file });
+}
+
+pub(crate) fn current(cx: &App) -> Settings {
+    cx.try_global::<Chosen>()
+        .map(|chosen| chosen.settings)
+        .unwrap_or_default()
+}
+
+/// Makes a choice, and keeps it for the next window.
+pub(crate) fn change(change: impl FnOnce(&mut Settings), cx: &mut App) -> Settings {
+    let mut settings = current(cx);
+    change(&mut settings);
+    let file = cx
+        .try_global::<Chosen>()
+        .and_then(|chosen| chosen.file.clone());
+    if let Some(file) = &file
+        && let Err(error) = settings.write(file)
+    {
+        log::warn!("the settings cannot be kept in {}: {error}", file.display());
+    }
+    cx.set_global(Chosen { settings, file });
+    settings
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_are_kept_in_words() {
+        for frame in Frame::ALL {
+            for animations in [true, false] {
+                let settings = Settings { frame, animations };
+                assert_eq!(Settings::from_words(&settings.in_words()), settings);
+            }
+        }
+        // Nothing chosen, and what this version does not know.
+        assert_eq!(Settings::from_words(""), Settings::default());
+        assert_eq!(
+            Settings::from_words("frame round\nsounds loud\nanimations off\n"),
+            Settings {
+                animations: false,
+                ..Settings::default()
+            }
+        );
+    }
+}
