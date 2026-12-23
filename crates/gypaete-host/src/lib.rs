@@ -545,10 +545,10 @@ impl Host {
                 subscription,
                 palette,
             } => {
-                // What a program is told when it asks: it is drawn for
-                // whoever spoke last, as it has the size it was last given.
-                self.terminal
-                    .with_emulator(|emulator| emulator.set_palette(palette.clone()));
+                // What a program is told when it asks, or at once if it
+                // wants to be: it is drawn for whoever spoke last, as it
+                // has the size it was last given.
+                self.terminal.change_palette(palette.clone());
                 // A client says it before it asks for its first frame.
                 if let Some(subscription) = self.subscription(subscription) {
                     subscription.palette = Some(palette);

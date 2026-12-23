@@ -14,6 +14,7 @@ use std::time::Instant;
 use parking_lot::Mutex;
 use portable_pty::{Child, ChildKiller, MasterPty};
 
+use crate::color::Palette;
 use crate::emulator::{Emulator, EmulatorConfig, EmulatorEvent};
 use crate::pty::{Command, Pty, PtyError};
 use crate::snapshot::{GridSize, Modes, Snapshot};
@@ -195,6 +196,13 @@ impl Terminal {
 
     pub fn modes(&self) -> Modes {
         self.emulator.lock().modes()
+    }
+
+    /// Resolves colors with `palette` from here on, and tells the program
+    /// if it asked to be told.
+    pub fn change_palette(&self, palette: Palette) {
+        let told = self.emulator.lock().change_palette(palette);
+        self.send_input(told.unwrap_or_default());
     }
 
     /// Runs `f` on the emulator while nothing else touches it, the output

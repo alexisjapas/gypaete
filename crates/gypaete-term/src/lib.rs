@@ -17,6 +17,7 @@ mod color;
 mod emulator;
 pub mod input;
 pub mod pty;
+mod scheme;
 mod selection;
 mod snapshot;
 mod terminal;

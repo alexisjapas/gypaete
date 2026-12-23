@@ -133,6 +133,15 @@ impl Palette {
         }
     }
 
+    /// Whether text is lighter than what is under it, which is what a
+    /// program means when it asks whether a terminal is dark.
+    pub fn is_dark(&self) -> bool {
+        let lightness = |color: Rgb| {
+            299 * u32::from(color.r) + 587 * u32::from(color.g) + 114 * u32::from(color.b)
+        };
+        lightness(self.background) < lightness(self.foreground)
+    }
+
     /// Returns the color at `index` in the xterm 256-color table: the 16 ANSI
     /// colors, a 6x6x6 color cube, then a 24-step grey ramp.
     pub fn indexed(&self, index: u8) -> Rgb {
@@ -204,6 +213,13 @@ mod tests {
         assert_eq!(palette.indexed(231), Rgb::new(255, 255, 255));
         assert_eq!(palette.indexed(232), Rgb::new(8, 8, 8));
         assert_eq!(palette.indexed(255), Rgb::new(238, 238, 238));
+    }
+
+    #[test]
+    fn a_palette_is_dark_or_light() {
+        assert!(Palette::default().is_dark());
+        assert!(Palette::porphyry().is_dark());
+        assert!(!Palette::marble().is_dark());
     }
 
     #[test]

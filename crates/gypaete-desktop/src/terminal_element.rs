@@ -16,7 +16,7 @@ use gpui::{
 };
 use gypaete_term::{Cell, CellFlags, CursorShape, GridSize, Pointed, Rgb, Snapshot};
 
-use crate::terminal_view::TerminalView;
+use crate::terminal_view::{PADDING, TerminalView};
 
 /// Height of a row relative to the font size, for a font that does not
 /// report its own metrics.
@@ -291,7 +291,9 @@ impl Element for TerminalElement {
             cx,
         );
 
-        window.paint_quad(fill(bounds, frame.background));
+        // The room around the grid too: the view that lays it out only knows
+        // the background of the frame before, which can be of another theme.
+        window.paint_quad(fill(bounds.dilate(PADDING), frame.background));
         for rect in frame.rects.drain(..) {
             window.paint_quad(rect);
         }
