@@ -388,6 +388,9 @@ pub enum ServerEvent {
         session: SessionId,
         text: String,
     },
+    /// The repositories the daemon knows, or the worktrees it made or
+    /// removed, changed: a list that was asked for is out of date.
+    WorktreesChanged,
 }
 
 /// Daemon to client.
@@ -705,6 +708,9 @@ impl WireMessage for ServerMessage {
                             event: Some(terminal_event::Event::ClipboardStore(text.clone())),
                         })
                     }
+                    ServerEvent::WorktreesChanged => {
+                        Body::WorktreesChanged(wire::WorktreesChanged {})
+                    }
                 },
             ),
             ServerMessage::Unknown => return wire::ServerMessage::default(),
@@ -791,6 +797,7 @@ impl WireMessage for ServerMessage {
                     None => ServerMessage::Unknown,
                 }
             }
+            Some(Body::WorktreesChanged(_)) => ServerMessage::Event(ServerEvent::WorktreesChanged),
             None => ServerMessage::Unknown,
         })
     }
@@ -1304,6 +1311,7 @@ mod tests {
                     session: id,
                     text: "copied".to_owned(),
                 },
+                ServerEvent::WorktreesChanged,
             ]
             .map(ServerMessage::Event),
         );

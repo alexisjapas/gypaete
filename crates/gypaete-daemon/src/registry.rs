@@ -48,6 +48,9 @@ pub(crate) enum Event {
         request: Request,
         reply: ServerReply,
     },
+    /// A thread added or forgot a repository, or made or removed a
+    /// worktree: whoever lists them is to be told.
+    WorktreesChanged,
     /// A thread asks what runs, before it removes a worktree.
     Running {
         reply: mpsc::SyncSender<Running>,
@@ -62,6 +65,16 @@ pub(crate) enum Event {
         session: SessionId,
     },
     Stop,
+}
+
+/// What a request about repositories does to them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Work {
+    /// Nothing: it only reads.
+    Reads,
+    /// It changes the repositories or their worktrees, when it succeeds:
+    /// the clients that subscribed are told.
+    Changes,
 }
 
 /// A request waiting for its reply: who asked, and under which identifier.
@@ -213,6 +226,9 @@ impl Registry {
                     self.reply(creator, ServerReply::Error(error));
                 }
                 Event::Answer { request, reply } => self.reply(request, reply),
+                Event::WorktreesChanged => {
+                    self.announce(&ServerEvent::WorktreesChanged, Vec::new());
+                }
                 Event::Running { reply } => {
                     // Whoever asked may have given up: nothing to do then.
                     let _ = reply.try_send(Running {
@@ -318,18 +334,26 @@ impl Registry {
                     self.no_such_session(request, &session);
                 }
             }
-            ClientRequest::AddRepository { path, name } => self.work(request, move |all| {
-                all.add(&path, &name).map(ServerReply::Repository)
-            }),
-            ClientRequest::RemoveRepository { name } => self.work(request, move |all| {
-                all.remove(&name).map(|()| ServerReply::Ok)
-            }),
-            ClientRequest::ListRepositories => {
-                self.work(request, |all| all.list().map(ServerReply::Repositories));
+            ClientRequest::AddRepository { path, name } => {
+                self.work(request, Work::Changes, move |all| {
+                    all.add(&path, &name).map(ServerReply::Repository)
+                });
             }
-            ClientRequest::ListWorktrees { repository } => self.work(request, move |all| {
-                all.worktrees(&repository).map(ServerReply::Worktrees)
-            }),
+            ClientRequest::RemoveRepository { name } => {
+                self.work(request, Work::Changes, move |all| {
+                    all.remove(&name).map(|()| ServerReply::Ok)
+                });
+            }
+            ClientRequest::ListRepositories => {
+                self.work(request, Work::Reads, |all| {
+                    all.list().map(ServerReply::Repositories)
+                });
+            }
+            ClientRequest::ListWorktrees { repository } => {
+                self.work(request, Work::Reads, move |all| {
+                    all.worktrees(&repository).map(ServerReply::Worktrees)
+                });
+            }
             ClientRequest::RemoveWorktree {
                 repository,
                 name,
@@ -340,7 +364,7 @@ impl Registry {
                 // moment it is about to: what runs now may be out of date
                 // by then.
                 let events = self.events.clone();
-                self.work(request, move |all| {
+                self.work(request, Work::Changes, move |all| {
                     let running = || {
                         let (reply, answer) = mpsc::sync_channel(1);
                         events.send(Event::Running { reply }).ok()?;
@@ -465,22 +489,29 @@ impl Registry {
         let events = self.events.clone();
         let spawned = thread::Builder::new()
             .name("gypaete-launch".to_owned())
-            .spawn(move || match starting.start() {
-                Ok((host, reader)) => {
-                    // The session first, then what its host says of it.
-                    let ready = Event::HostReady {
-                        host,
-                        creator: request,
-                    };
-                    if events.send(ready).is_ok() {
-                        reader.start(&events);
+            .spawn(move || {
+                // A worktree that was made for the session is there whether
+                // the session then starts or not.
+                let made = || {
+                    let _ = events.send(Event::WorktreesChanged);
+                };
+                match starting.start(made) {
+                    Ok((host, reader)) => {
+                        // The session first, then what its host says of it.
+                        let ready = Event::HostReady {
+                            host,
+                            creator: request,
+                        };
+                        if events.send(ready).is_ok() {
+                            reader.start(&events);
+                        }
                     }
-                }
-                Err(error) => {
-                    let _ = events.send(Event::LaunchFailed {
-                        creator: request,
-                        error,
-                    });
+                    Err(error) => {
+                        let _ = events.send(Event::LaunchFailed {
+                            creator: request,
+                            error,
+                        });
+                    }
                 }
             });
         match spawned {
@@ -511,6 +542,7 @@ impl Registry {
     fn work(
         &mut self,
         request: Request,
+        work: Work,
         job: impl FnOnce(&Repositories) -> Result<ServerReply, ErrorReply> + Send + 'static,
     ) {
         let repositories = Arc::clone(&self.repositories);
@@ -519,7 +551,12 @@ impl Registry {
             .name("gypaete-git".to_owned())
             .spawn(move || {
                 let reply = job(&repositories).unwrap_or_else(ServerReply::Error);
+                let changed = work == Work::Changes && !matches!(reply, ServerReply::Error(_));
+                // Whoever asked has its answer before the news it made.
                 let _ = events.send(Event::Answer { request, reply });
+                if changed {
+                    let _ = events.send(Event::WorktreesChanged);
+                }
             });
         if let Err(error) = spawned {
             self.fail(
@@ -852,8 +889,9 @@ struct Starting {
 }
 
 impl Starting {
-    /// Starts the host of the session and connects to it.
-    fn start(self) -> Result<(HostLink, HostReader), ErrorReply> {
+    /// Starts the host of the session and connects to it. `made` is called
+    /// if a worktree had to be created for it.
+    fn start(self, made: impl FnOnce()) -> Result<(HostLink, HostReader), ErrorReply> {
         let Self {
             mut launch,
             agent,
@@ -878,6 +916,9 @@ impl Starting {
         let place = match &worktree {
             Some(wanted) => {
                 let entered = repositories.enter(wanted, &directory)?;
+                if entered.created {
+                    made();
+                }
                 setup = entered.setup;
                 command.cwd = Some(entered.place.path.clone());
                 Some(entered.place)

@@ -18,9 +18,6 @@ pub(crate) struct TaskPrompt {
     /// Which of them the task is for.
     chosen: usize,
     text: String,
-    /// Why there is nothing to choose from, when the daemon did not say
-    /// which repositories it knows.
-    refusal: Option<String>,
 }
 
 /// A task that was asked for.
@@ -55,22 +52,7 @@ impl TaskPrompt {
             repositories,
             chosen,
             text: String::new(),
-            refusal: None,
         }
-    }
-
-    /// A prompt that only says why no task can be asked for: the daemon
-    /// did not tell which repositories it knows.
-    pub(crate) fn refused(reason: String) -> Self {
-        Self {
-            refusal: Some(reason),
-            ..Self::new(Vec::new(), "")
-        }
-    }
-
-    /// Why the repositories could not be listed, if they could not.
-    pub(crate) fn refusal(&self) -> Option<&str> {
-        self.refusal.as_deref()
     }
 
     /// The repository the task is for, if the daemon knows any.

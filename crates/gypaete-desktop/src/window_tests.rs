@@ -14,9 +14,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AppContext as _, ClipboardItem, Entity, HeadlessAppContext, Keystroke, Modifiers, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta,
-    ScrollEvent, WindowHandle, point, px, size,
+    AppContext as _, ClipboardItem, Context, Entity, HeadlessAppContext, Keystroke, Modifiers,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point,
+    ScrollDelta, ScrollEvent, Window, WindowHandle, point, px, size,
 };
 use gpui_renderer_wgpu::CosmicTextSystem;
 use gypaete_client::{AgentEvent, AgentEventKind, Client, Exit, RuntimeDir, SessionId, Status};
@@ -26,10 +26,10 @@ use gypaete_term::{Modes, Palette, Rgb, Snapshot};
 use crate::Failure;
 use crate::cli::Options;
 use crate::metrics::Metrics;
-use crate::places::{self, Row};
+use crate::places::{self, Heading, Row};
 use crate::terminal_element::{CellSize, measure_cell};
 use crate::terminal_view::TerminalView;
-use crate::workspace::{Connector, Workspace, session_to_create};
+use crate::workspace::{Connector, Said, Workspace, session_to_create};
 
 const TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -125,6 +125,22 @@ impl Harness {
             .update(&mut self.cx, |workspace, window, cx| {
                 workspace.start(create, None, window, cx);
             })
+            .expect("window is open");
+    }
+
+    /// The lines of the list of the window.
+    fn rows(&mut self) -> Vec<Row> {
+        self.window
+            .update(&mut self.cx, |window, _, _| {
+                places::rows(&window.sessions, &window.worktrees)
+            })
+            .expect("window is open")
+    }
+
+    /// Does to the window what one of its buttons does.
+    fn act(&mut self, action: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>)) {
+        self.window
+            .update(&mut self.cx, action)
             .expect("window is open");
     }
 
@@ -1054,6 +1070,14 @@ fn git(directory: &std::path::Path, args: &[&str]) {
     );
 }
 
+/// The line of a place in the list of the window.
+fn place(text: &str, worktree: Option<usize>) -> Row {
+    Row::Heading(Heading {
+        text: text.to_owned(),
+        worktree,
+    })
+}
+
 #[test]
 #[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
 fn a_task_is_asked_for_in_the_window_and_listed_under_its_worktree() {
@@ -1120,18 +1144,19 @@ fn a_task_is_asked_for_in_the_window_and_listed_under_its_worktree() {
     harness.wait_for_window("the task is what is shown", |window| {
         window.selected() == Some(&window.sessions[1].id)
     });
-    let rows = harness
-        .window
-        .update(&mut harness.cx, |window, _, _| {
-            places::rows(&window.sessions)
-        })
-        .expect("window is open");
+    // The daemon said that its worktrees changed: the window asked for them.
+    harness.wait_for_window("the worktrees are listed", |window| {
+        window.worktrees.len() == 2
+    });
     assert_eq!(
-        rows,
+        harness.rows(),
         [
-            Row::Heading("No repository".to_owned()),
+            place("No repository", None),
             Row::Session(0),
-            Row::Heading("app / fix".to_owned()),
+            // The main working tree has no session, and its line all the
+            // same.
+            place("app", Some(0)),
+            place("app / fix", Some(1)),
             Row::Session(1),
         ]
     );
@@ -1181,4 +1206,146 @@ fn a_task_is_asked_for_in_the_window_and_listed_under_its_worktree() {
         assert!(Instant::now() < deadline, "the refusal was never shown");
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn repositories_and_worktrees_are_managed_from_the_window() {
+    let mut harness = Harness::start("printf one; cat");
+    harness.wait_until("the first session", |snapshot| {
+        snapshot.row_text(0) == "one"
+    });
+    let said = |window: &Workspace, what: &str, why: &str| {
+        matches!(
+            &window.said,
+            Some(Said::Refusal { what: said, why: reason }) if said == what && reason.contains(why)
+        )
+    };
+
+    // What is not in a repository is refused, and the reason is said until
+    // a key is pressed. That key is not for the program.
+    let base = harness.connector.runtime_dir.path().to_owned();
+    let outside = base.join("outside");
+    std::fs::create_dir_all(&outside).expect("create a directory");
+    harness.act(|window, w, cx| window.add_repository(outside, w, cx));
+    harness.wait_for_window("the refusal is said", |window| {
+        said(
+            window,
+            "The repository was not added.",
+            "is not in a git repository",
+        )
+    });
+    harness.render("repository_refused");
+    harness.press("x");
+    harness.wait_for_window("the refusal is closed", |window| window.said.is_none());
+    assert_eq!(harness.screen().row_text(0), "one");
+    assert_eq!(harness.rows(), [Row::Session(0)]);
+
+    // A repository with a worktree that was made behind the daemon. From
+    // anywhere inside it: the folder that is chosen need not be its top.
+    let app = base.join("app");
+    std::fs::create_dir_all(app.join("src")).expect("create the repository");
+    git(&app, &["init", "--quiet", "--initial-branch", "main"]);
+    std::fs::write(app.join("README"), "one\n").expect("write a file");
+    git(&app, &["add", "README"]);
+    git(&app, &["commit", "--quiet", "--message", "first"]);
+    let old = base.join("old");
+    let path = old.to_string_lossy().into_owned();
+    git(&app, &["worktree", "add", "--quiet", "-b", "old", &path]);
+    let inside = app.join("src");
+    harness.act(|window, w, cx| window.add_repository(inside, w, cx));
+    harness.wait_for_window("the worktrees of the repository are listed", |window| {
+        window.worktrees.len() == 2
+    });
+    assert_eq!(
+        harness.rows(),
+        [
+            place("No repository", None),
+            Row::Session(0),
+            place("app", Some(0)),
+            place("app / old", Some(1)),
+        ]
+    );
+    harness.render("worktrees_listed");
+
+    // A terminal is opened in the worktree that had no session.
+    harness.act(|window, w, cx| window.open_worktree(1, w, cx));
+    harness.wait_for_window("the session is listed in its worktree", |window| {
+        window.sessions.len() == 2 && window.selected() == Some(&window.sessions[1].id)
+    });
+    let opened = harness
+        .window
+        .update(&mut harness.cx, |window, _, _| window.sessions[1].clone())
+        .expect("window is open");
+    assert_eq!(
+        (opened.repository.as_str(), opened.worktree.as_str()),
+        ("app", "old")
+    );
+    assert_eq!(opened.cwd, path);
+    assert_eq!(
+        harness.rows(),
+        [
+            place("No repository", None),
+            Row::Session(0),
+            place("app", Some(0)),
+            place("app / old", Some(1)),
+            Row::Session(1),
+        ]
+    );
+
+    // The main working tree of a repository is not one that is removed.
+    harness.act(|window, w, cx| window.ask_to_remove(0, w, cx));
+    harness.wait_for_window("nothing is asked", |window| window.said.is_none());
+
+    // A removal is asked first, and a key that is not Enter keeps the
+    // worktree.
+    let removal = Said::Removal {
+        repository: "app".to_owned(),
+        worktree: "old".to_owned(),
+    };
+    harness.act(|window, w, cx| window.ask_to_remove(1, w, cx));
+    harness.wait_for_window("the removal is asked", |window| {
+        window.said.as_ref() == Some(&removal)
+    });
+    harness.render("worktree_removal_asked");
+    harness.press("x");
+    harness.wait_for_window("the question is closed", |window| window.said.is_none());
+    assert!(old.is_dir());
+
+    // Enter asks the daemon, which refuses while a session runs there.
+    harness.act(|window, w, cx| window.ask_to_remove(1, w, cx));
+    harness.press("enter");
+    harness.wait_for_window("the refusal is said", |window| {
+        said(
+            window,
+            "app / old was not removed.",
+            "still runs in old: close it first",
+        )
+    });
+    harness.press("enter");
+    harness.wait_for_window("the refusal is closed", |window| window.said.is_none());
+    assert!(old.is_dir());
+
+    // Once its session is closed, the worktree is removed and leaves the
+    // list. Its branch stays.
+    harness.press("ctrl-shift-w");
+    harness.wait_for_window("the session is closed", |window| window.sessions.len() == 1);
+    harness.act(|window, w, cx| window.ask_to_remove(1, w, cx));
+    harness.press("enter");
+    harness.wait_for_window("the worktree left the list", |window| {
+        window.worktrees.len() == 1
+    });
+    assert!(!old.exists());
+    assert_eq!(
+        harness.rows(),
+        [
+            place("No repository", None),
+            Row::Session(0),
+            place("app", Some(0)),
+        ]
+    );
+    git(
+        &app,
+        &["rev-parse", "--verify", "--quiet", "refs/heads/old"],
+    );
 }

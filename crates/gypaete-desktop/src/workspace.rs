@@ -11,16 +11,17 @@ use std::time::Instant;
 
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, FocusHandle, Focusable, KeyDownEvent,
-    MouseDownEvent, Pixels, SharedString, Subscription, SystemNotification, Task, Window, div,
-    prelude::*, px,
+    MouseDownEvent, PathPromptOptions, Pixels, SharedString, Subscription, SystemNotification,
+    Task, Window, div, prelude::*, px,
 };
 use gypaete_client::{
     Client, ClientError, ClientEvent, CreateSession, RuntimeDir, SessionId, SessionInfo,
+    WorktreeInfo,
 };
 use gypaete_term::Palette;
 
 use crate::cli::Options;
-use crate::places::{self, Row};
+use crate::places::{self, Heading, Row};
 use crate::status::{self, Notice, Tone};
 use crate::task_prompt::{Outcome, Task as AskedTask, TaskPrompt, tail};
 use crate::terminal_element::to_hsla;
@@ -57,6 +58,20 @@ pub(crate) struct Connection {
     client: Client,
     events: async_channel::Receiver<ClientEvent>,
     sessions: Vec<SessionInfo>,
+    worktrees: Vec<WorktreeInfo>,
+}
+
+/// What the window says or asks where its buttons are, until the next key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Said {
+    /// Something that could not be done, and why. Any key closes it.
+    Refusal { what: String, why: String },
+    /// A worktree is about to be removed: Enter does it, any other key does
+    /// not.
+    Removal {
+        repository: String,
+        worktree: String,
+    },
 }
 
 impl Connector {
@@ -81,10 +96,14 @@ impl Connector {
         // would be in neither.
         client.subscribe()?;
         let sessions = client.list_sessions()?;
+        // A daemon older than this window does not know the question: the
+        // places of the list are then those of the sessions alone.
+        let worktrees = client.list_worktrees("").unwrap_or_default();
         Ok(Connection {
             client,
             events,
             sessions,
+            worktrees,
         })
     }
 }
@@ -112,10 +131,20 @@ pub(crate) struct Workspace {
     /// The sessions of the daemon, in the order the list shows them: those
     /// of one worktree together, oldest first.
     pub(crate) sessions: Vec<SessionInfo>,
+    /// The worktrees of the repositories the daemon knows, as it last
+    /// listed them: each has its line in the list, with or without a
+    /// session.
+    pub(crate) worktrees: Vec<WorktreeInfo>,
+    /// The worktrees are being asked for.
+    listing: bool,
+    /// They changed again since they were asked for.
+    listing_again: bool,
     /// The prompt for a task, while it is open.
     pub(crate) prompt: Option<TaskPrompt>,
     /// The repositories are being asked for, to open that prompt.
     asking: bool,
+    /// What the window says or asks, until the next key.
+    pub(crate) said: Option<Said>,
     /// The sessions looked at since the window opened. A session that is
     /// not shown asks the daemon for nothing.
     views: HashMap<SessionId, Shown>,
@@ -155,8 +184,12 @@ impl Workspace {
             disconnected: None,
             reconnecting: false,
             sessions: Vec::new(),
+            worktrees: Vec::new(),
+            listing: false,
+            listing_again: false,
             prompt: None,
             asking: false,
+            said: None,
             views: HashMap::new(),
             selection: Selection::Nothing,
             focus_handle: cx.focus_handle(),
@@ -180,7 +213,8 @@ impl Workspace {
         {
             let create = session_to_create(&options.program);
             workspace.start(create, options.bench_typing, window, cx);
-        } else if let Some(latest) = workspace.sessions.last().map(|session| session.id.clone()) {
+        } else if let Some(latest) = places::latest(&workspace.sessions) {
+            let latest = latest.id.clone();
             workspace.select(latest, window, cx);
         }
         workspace
@@ -218,9 +252,11 @@ impl Workspace {
             client,
             events,
             sessions,
+            worktrees,
         } = connection;
         self.sessions = sessions;
-        places::arrange(&mut self.sessions);
+        self.worktrees = worktrees;
+        places::arrange(&mut self.sessions, &self.worktrees);
         self.disconnected = None;
 
         // Sessions that ended while we were away are gone; the others are
@@ -257,8 +293,16 @@ impl Workspace {
     }
 
     fn handle_event(&mut self, event: ClientEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let added = matches!(&event, ClientEvent::SessionAdded(_));
         match event {
+            ClientEvent::WorktreesChanged => self.list_worktrees(window, cx),
             ClientEvent::SessionAdded(info) | ClientEvent::SessionChanged(info) => {
+                // A session in a worktree the daemon did not list: one that
+                // was made with git itself, of which the daemon tells
+                // nothing.
+                if added && !places::is_listed(&info, &self.worktrees) {
+                    self.list_worktrees(window, cx);
+                }
                 let selected = self.selected() == Some(&info.id);
                 let before = self.sessions.iter().find(|known| known.id == info.id);
                 let notice = status::notice(before, &info);
@@ -288,6 +332,8 @@ impl Workspace {
             ClientEvent::Disconnected => {
                 self.client = None;
                 self.prompt = None;
+                self.said = None;
+                self.listing_again = false;
                 self.reconnect(window, cx);
                 cx.notify();
             }
@@ -357,7 +403,42 @@ impl Workspace {
             None => self.sessions.push(info),
         }
         // Where a session is can be learnt after the session itself.
-        places::arrange(&mut self.sessions);
+        places::arrange(&mut self.sessions, &self.worktrees);
+    }
+
+    /// Asks the daemon again for the worktrees it knows, away from the UI
+    /// thread. One question at a time: what changes meanwhile is asked for
+    /// when the answer is there.
+    fn list_worktrees(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        if self.listing {
+            self.listing_again = true;
+            return;
+        }
+        self.listing = true;
+        let listing = cx.background_spawn(async move { client.list_worktrees("") });
+        cx.spawn_in(window, async move |this, cx| {
+            let listed = listing.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.listing = false;
+                match listed {
+                    Ok(worktrees) => {
+                        this.worktrees = worktrees;
+                        places::arrange(&mut this.sessions, &this.worktrees);
+                    }
+                    Err(error) => {
+                        log::warn!("cannot list the worktrees: {}", describe(&error));
+                    }
+                }
+                if std::mem::take(&mut this.listing_again) {
+                    this.list_worktrees(window, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Drops a session that no longer exists, and returns the one to look
@@ -369,14 +450,10 @@ impl Workspace {
         if let Some(index) = index {
             self.sessions.remove(index);
         }
-        let neighbour = index
+        index
             .and_then(|index| self.sessions.get(index))
             .or(self.sessions.last())
-            .map(|next| next.id.clone());
-        // A worktree is listed where its oldest session puts it, and that
-        // session may be the one that is gone.
-        places::arrange(&mut self.sessions);
-        neighbour
+            .map(|next| next.id.clone())
     }
 
     /// Starts a program in a new session and shows it.
@@ -425,6 +502,7 @@ impl Workspace {
             let listed = listing.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.asking = false;
+                this.said = None;
                 match listed {
                     Ok(repositories) => {
                         // The repository of what is being looked at.
@@ -443,12 +521,166 @@ impl Workspace {
                     // A daemon older than this window, for one: said where
                     // the prompt would be, rather than nothing happening.
                     Err(error) => {
-                        this.prompt = Some(TaskPrompt::refused(describe(&error)));
-                        window.focus(&this.focus_handle, cx);
+                        let refusal = Said::Refusal {
+                            what: "The repositories cannot be listed.".to_owned(),
+                            why: describe(&error),
+                        };
+                        this.say(refusal, window, cx);
                     }
                 }
                 cx.notify();
             });
+        })
+        .detach();
+    }
+
+    /// Says or asks something where the buttons of the list are. The next
+    /// key answers it, and is for nothing else.
+    fn say(&mut self, said: Said, window: &mut Window, cx: &mut Context<Self>) {
+        self.prompt = None;
+        self.said = Some(said);
+        // Whatever the key and however it is typed, it is not for the
+        // terminal.
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    /// Starts a shell in a worktree the daemon listed: a task is returned
+    /// to, or a terminal is opened beside its agent.
+    pub(crate) fn open_worktree(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(worktree) = self.worktrees.get(index) else {
+            return;
+        };
+        let create = CreateSession {
+            cwd: worktree.path.clone(),
+            ..session_to_create(&[])
+        };
+        self.start(create, None, window, cx);
+    }
+
+    /// Asks whether to remove a worktree the daemon listed. The main
+    /// working tree of a repository is not one that is removed.
+    pub(crate) fn ask_to_remove(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(worktree) = self
+            .worktrees
+            .get(index)
+            .filter(|worktree| !worktree.name.is_empty())
+        else {
+            return;
+        };
+        let removal = Said::Removal {
+            repository: worktree.repository.clone(),
+            worktree: worktree.name.clone(),
+        };
+        self.say(removal, window, cx);
+    }
+
+    /// Removes a worktree, away from the UI thread. It leaves the list when
+    /// the daemon says that the worktrees changed; a refusal is said. It is
+    /// never forced: what git holds for work that is not committed stays.
+    fn remove_worktree(
+        &mut self,
+        repository: String,
+        worktree: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let place = places::heading(&repository, &worktree);
+        let removing = cx
+            .background_spawn(async move { client.remove_worktree(&repository, &worktree, false) });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Err(error) = removing.await {
+                let _ = this.update_in(cx, |this, window, cx| {
+                    let refusal = Said::Refusal {
+                        what: format!("{place} was not removed."),
+                        why: describe(&error),
+                    };
+                    this.say(refusal, window, cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Asks for a folder with the dialog of the desktop, and makes the
+    /// repository it is in known to the daemon.
+    pub(crate) fn ask_for_repository(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Add".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let chosen = chosen.await;
+            let _ = this.update_in(cx, |this, window, cx| match chosen {
+                Ok(Ok(Some(folders))) => {
+                    if let Some(folder) = folders.into_iter().next() {
+                        this.add_repository(folder, window, cx);
+                    }
+                }
+                // Nothing was chosen, or the dialog went away.
+                Ok(Ok(None)) | Err(_) => {}
+                Ok(Err(error)) => {
+                    let refusal = Said::Refusal {
+                        what: "No folder could be asked for.".to_owned(),
+                        why: format!(
+                            "{error}. `gypaete repo add` adds a repository from a terminal"
+                        ),
+                    };
+                    this.say(refusal, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Makes the repository a folder is in known to the daemon, away from
+    /// the UI thread. It enters the list when the daemon says that the
+    /// worktrees changed; a refusal is said.
+    pub(crate) fn add_repository(
+        &mut self,
+        folder: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let adding = cx.background_spawn(async move {
+            match folder.to_str() {
+                Some(folder) => client
+                    .add_repository(folder, "")
+                    .map_err(|error| describe(&error)),
+                None => Err(format!(
+                    "the name of {} cannot be told to the daemon",
+                    folder.display()
+                )),
+            }
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Err(why) = adding.await {
+                let _ = this.update_in(cx, |this, window, cx| {
+                    let refusal = Said::Refusal {
+                        what: "The repository was not added.".to_owned(),
+                        why,
+                    };
+                    this.say(refusal, window, cx);
+                });
+            }
         })
         .detach();
     }
@@ -552,10 +784,12 @@ impl Workspace {
                 },
             );
         }
-        // What is typed goes to what is shown, unless a task is being
-        // asked for: the prompt keeps the keys until it is closed.
+        // What is typed goes to what is shown, unless the window is asking
+        // something: the answer has the keys until it is given.
         let focus = match self.shown_view() {
-            Some(view) if self.prompt.is_none() => view.read(cx).focus_handle.clone(),
+            Some(view) if self.prompt.is_none() && self.said.is_none() => {
+                view.read(cx).focus_handle.clone()
+            }
             _ => self.focus_handle.clone(),
         };
         window.focus(&focus, cx);
@@ -641,6 +875,23 @@ impl Workspace {
             cx.stop_propagation();
             return;
         }
+        // What the window said or asked is answered by the next key: Enter
+        // for a removal to be done, any key for the rest to go away.
+        if let Some(said) = self.said.take() {
+            let held = event.keystroke.modifiers;
+            if let Said::Removal {
+                repository,
+                worktree,
+            } = said
+                && event.keystroke.key == "enter"
+                && !held.modified()
+            {
+                self.remove_worktree(repository, worktree, window, cx);
+            }
+            self.show_selection(window, cx);
+            cx.stop_propagation();
+            return;
+        }
         // While a task is asked for, every key is for its prompt.
         if let Some(prompt) = &mut self.prompt {
             match prompt.key(&event.keystroke) {
@@ -718,23 +969,71 @@ impl Render for Workspace {
             .overflow_y_scroll()
             .flex()
             .flex_col();
-        for row in places::rows(&self.sessions) {
+        for row in places::rows(&self.sessions, &self.worktrees) {
             let index = match row {
                 Row::Session(index) => index,
                 // Where the sessions below are.
-                Row::Heading(place) => {
-                    list = list.child(
-                        div()
-                            // The list scrolls when it is too long: its
-                            // lines are not squeezed.
-                            .flex_shrink_0()
-                            .px_2()
-                            .pt_2()
-                            .truncate()
-                            .text_size(BADGE_TEXT_SIZE)
-                            .text_color(dim)
-                            .child(SharedString::from(place)),
-                    );
+                Row::Heading(Heading {
+                    text: place,
+                    worktree,
+                }) => {
+                    let listed =
+                        worktree.and_then(|index| Some((index, self.worktrees.get(index)?)));
+                    let mut name = place;
+                    if listed.is_some_and(|(_, worktree)| worktree.missing) {
+                        name.push_str(" (missing)");
+                    }
+                    let mut line = div()
+                        // The list scrolls when it is too long: its lines
+                        // are not squeezed.
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .px_2()
+                        .pt_2()
+                        .text_size(BADGE_TEXT_SIZE)
+                        .text_color(dim)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .child(SharedString::from(name)),
+                        );
+                    // What can be done with a worktree the daemon listed: a
+                    // terminal there, and its removal unless it is the main
+                    // working tree of its repository.
+                    if let Some((index, worktree)) = listed {
+                        line = line.child(
+                            div()
+                                .id(("open-worktree", index))
+                                .flex_shrink_0()
+                                .px_1()
+                                .cursor_pointer()
+                                .hover(move |style| style.text_color(text))
+                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                    this.open_worktree(index, window, cx);
+                                }))
+                                .child("+"),
+                        );
+                        if !worktree.name.is_empty() {
+                            line = line.child(
+                                div()
+                                    .id(("remove-worktree", index))
+                                    .flex_shrink_0()
+                                    .px_1()
+                                    .cursor_pointer()
+                                    .hover(move |style| style.text_color(text))
+                                    .on_click(cx.listener(
+                                        move |this, _: &ClickEvent, window, cx| {
+                                            this.ask_to_remove(index, window, cx);
+                                        },
+                                    ))
+                                    .child("×"),
+                            );
+                        }
+                    }
+                    list = list.child(line);
                     continue;
                 }
             };
@@ -823,80 +1122,102 @@ impl Render for Workspace {
             .border_t_1()
             .border_color(border)
             .text_color(dim);
-        let sidebar =
-            sidebar.child(match &self.prompt {
-                // A task is being asked for: what is typed, and for which
-                // repository.
-                Some(prompt) => match prompt.repository() {
-                    Some(repository) => {
-                        let mut title = format!("New task in {}", repository.name);
-                        if prompt.has_a_choice() {
-                            title.push_str(" (Tab: another)");
-                        }
-                        let typed = prompt.text();
-                        let line = if typed.is_empty() {
-                            div().child("branch, then a command")
-                        } else {
-                            div()
-                                .text_color(text)
-                                .child(SharedString::from(tail(typed, PROMPT_CHARACTERS)))
-                        };
-                        footer
-                            .child(div().truncate().child(SharedString::from(title)))
-                            .child(
-                                div()
-                                    .flex()
-                                    .px_1()
-                                    .bg(to_hsla(background))
-                                    .border_1()
-                                    .border_color(border)
-                                    .child(line)
-                                    // Where what is typed goes.
-                                    .child(div().w(px(2.)).ml(px(1.)).bg(text)),
-                            )
-                            .child(
-                                div()
-                                    .text_size(BADGE_TEXT_SIZE)
-                                    .child("Enter starts it, Esc cancels"),
-                            )
+        let small = |words: String| {
+            div()
+                .text_size(BADGE_TEXT_SIZE)
+                .child(SharedString::from(words))
+        };
+        let footer = match (&self.said, &self.prompt) {
+            // Something that could not be done.
+            (Some(Said::Refusal { what, why }), _) => footer
+                .child(SharedString::from(what.clone()))
+                .child(small(format!("{why}. Any key closes this."))),
+            // A worktree to remove, or not.
+            (
+                Some(Said::Removal {
+                    repository,
+                    worktree,
+                }),
+                _,
+            ) => footer
+                .child(SharedString::from(format!(
+                    "Remove {}?",
+                    places::heading(repository, worktree)
+                )))
+                .child(small(
+                    "Its branch stays, and git refuses if it holds work that is not committed. \
+                     Enter removes it, any other key keeps it."
+                        .to_owned(),
+                )),
+            // A task is being asked for: what is typed, and for which
+            // repository.
+            (None, Some(prompt)) => match prompt.repository() {
+                Some(repository) => {
+                    let mut title = format!("New task in {}", repository.name);
+                    if prompt.has_a_choice() {
+                        title.push_str(" (Tab: another)");
                     }
-                    None => match prompt.refusal() {
-                        Some(reason) => {
-                            footer.child("The repositories cannot be listed.").child(
-                                div().text_size(BADGE_TEXT_SIZE).child(SharedString::from(
-                                    format!("{reason}. Any key closes this."),
-                                )),
-                            )
-                        }
-                        None => footer
-                            .child("No repository is known.")
-                            .child(div().text_size(BADGE_TEXT_SIZE).child(
-                            "Run `gypaete repo add` in one, then ask again. Any key closes this.",
-                        )),
-                    },
-                },
-                None => footer
-                    .child(
+                    let typed = prompt.text();
+                    let line = if typed.is_empty() {
+                        div().child("branch, then a command")
+                    } else {
                         div()
-                            .id("new-session")
-                            .cursor_pointer()
-                            .hover(move |style| style.text_color(text))
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                this.start(session_to_create(&[]), None, window, cx);
-                            }))
-                            .child("+ New session"),
-                    )
-                    .child(
-                        div()
-                            .id("new-task")
-                            .cursor_pointer()
-                            .hover(move |style| style.text_color(text))
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                this.ask_for_task(window, cx);
-                            }))
-                            .child("+ New task in a worktree"),
-                    ),
-            });
+                            .text_color(text)
+                            .child(SharedString::from(tail(typed, PROMPT_CHARACTERS)))
+                    };
+                    footer
+                        .child(div().truncate().child(SharedString::from(title)))
+                        .child(
+                            div()
+                                .flex()
+                                .px_1()
+                                .bg(to_hsla(background))
+                                .border_1()
+                                .border_color(border)
+                                .child(line)
+                                // Where what is typed goes.
+                                .child(div().w(px(2.)).ml(px(1.)).bg(text)),
+                        )
+                        .child(small("Enter starts it, Esc cancels".to_owned()))
+                }
+                None => footer.child("No repository is known.").child(small(
+                    "Add one with “+ Add a repository”, then ask again. Any key closes this."
+                        .to_owned(),
+                )),
+            },
+            (None, None) => footer
+                .child(
+                    div()
+                        .id("new-session")
+                        .cursor_pointer()
+                        .hover(move |style| style.text_color(text))
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.start(session_to_create(&[]), None, window, cx);
+                        }))
+                        .child("+ New session"),
+                )
+                .child(
+                    div()
+                        .id("new-task")
+                        .cursor_pointer()
+                        .hover(move |style| style.text_color(text))
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.ask_for_task(window, cx);
+                        }))
+                        .child("+ New task in a worktree"),
+                )
+                .child(
+                    div()
+                        .id("add-repository")
+                        .cursor_pointer()
+                        .hover(move |style| style.text_color(text))
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.ask_for_repository(window, cx);
+                        }))
+                        .child("+ Add a repository"),
+                ),
+        };
+        let sidebar = sidebar.child(footer);
 
         let shown: AnyElement = match self.shown_view() {
             Some(view) => view.clone().into_any_element(),
@@ -939,7 +1260,8 @@ impl Render for Workspace {
                 // closes the prompt, before the terminal hears of it, and
                 // what is shown has the keys again wherever the click was.
                 .capture_any_mouse_down(cx.listener(|this, _: &MouseDownEvent, window, cx| {
-                    if this.prompt.take().is_some() {
+                    let asked = this.prompt.take().is_some();
+                    if this.said.take().is_some() || asked {
                         this.show_selection(window, cx);
                     }
                 }))

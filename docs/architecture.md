@@ -120,10 +120,12 @@ old daemon must keep working with a newer one.
 
 - **Desktop** (`gypaete-desktop`, **exists today**): a GPUI application
   ([ADR-0004](adr/0004-gpui-for-the-desktop-ui.md)) showing the list of
-  sessions and the terminal of the selected one. The sessions of one
-  worktree are listed together, under its name, and a task can be asked for:
-  a branch and a command, typed in the window, start the command in the
-  worktree of that branch. It holds no state of its own beyond view state:
+  sessions and the terminal of the selected one. Every worktree of the
+  repositories the daemon knows has its line in the list, with its sessions
+  under it. A task can be asked for: a branch and a command, typed in the
+  window, start the command in the worktree of that branch. A repository is
+  added by choosing a folder, a terminal is opened in a worktree, and a
+  worktree is removed. It holds no state of its own beyond view state:
   closing the window ends no session, and the next window finds them all.
 - **Android**, planned: a Kotlin and Jetpack Compose application on top of the
   shared Rust client core
@@ -236,8 +238,9 @@ to the clipboard. One request does not come from a user: an event that the
 agent of a session reports about itself, which the daemon hands to the host
 of that session. Repositories are added, listed and forgotten, and worktrees
 listed and removed, by requests with replies; a worktree is created by the
-request that starts a session in it. Nothing tells a client that a worktree
-appeared or went: it asks again.
+request that starts a session in it. A client that subscribed is told when
+the daemon changed its repositories or their worktrees, without being told
+what changed: it asks for the list again.
 
 The protocol between the daemon and a host has the same framing and
 handshake, and its own version number.
@@ -491,11 +494,25 @@ command line, and from the window for what is said at the end:
   unless `--force` is given. The branch stays. Ignored files do not count as
   work for git: they go with the worktree.
 
-The desktop application lists the sessions of each worktree together, under
-`repository / worktree`, and starts a task: Ctrl+Shift+N asks for a branch
-and a command, for one of the repositories the daemon knows. It does not add
-a repository, list the worktrees that have no session or remove one: the
-command line does.
+The desktop application lists every worktree of the repositories the daemon
+knows, with or without a session, under `repository / worktree`, and the
+sessions of each under it. From that list:
+
+- **A task is started.** Ctrl+Shift+N asks for a branch and a command, for
+  one of the repositories the daemon knows.
+- **A repository is added**, with the folder dialog of the desktop: any
+  folder inside the repository will do.
+- **A terminal is opened in a worktree** with the `+` of its line: a task
+  whose sessions ended is returned to, or a shell is opened beside an agent.
+- **A worktree is removed** with the `×` of its line, after a question that
+  Enter answers. It is never forced from the window: git refuses a worktree
+  that holds modified or untracked files, and the reason is shown.
+
+The list follows the daemon: clients that subscribed are told when the
+daemon adds or forgets a repository, or makes or removes a worktree, and ask
+for the list again. What is done with git itself, behind the daemon, is not
+told: such a worktree enters the list the next time the list is asked for,
+which a session started there causes.
 
 ## Git and GitHub
 
@@ -682,14 +699,16 @@ What the status of agents leaves out so far:
 
 What repositories and worktrees leave out so far:
 
-- The desktop application starts a task and shows where sessions are, and
-  nothing else: adding a repository, listing worktrees that have no session
-  and removing one are for the command line.
+- From the desktop application a repository is not forgotten, and a worktree
+  is not removed by force: the command line does both. The folder dialog is
+  that of the desktop portal: without one, a repository is added from the
+  command line.
 - In the prompt for a task, the line is only changed at its end, nothing can
   be pasted, the command cannot hold an argument with a space, and text
   composed by an input method is not taken.
-- Clients are not told when a worktree appears or goes, and nothing watches
-  what changes inside one.
+- Clients are told when the daemon makes or removes a worktree, not when
+  git itself is used to: nothing watches a repository, nor what changes
+  inside a worktree.
 - A setup script that failed is not run again: the worktree has to be removed
   and asked for again.
 - A session that could not be started leaves behind the worktree that was

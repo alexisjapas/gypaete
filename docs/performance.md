@@ -294,3 +294,6 @@ adapter, so it cannot run the window measurements as they are.
   script adds.
 - Listing worktrees with many repositories: git is run once for each, one
   after the other.
+- What the list of worktrees adds to the start of the window: it is asked
+  for once before the window opens, and again each time the daemon says
+  that its worktrees changed.

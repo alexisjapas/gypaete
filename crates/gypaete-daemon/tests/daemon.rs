@@ -1672,3 +1672,79 @@ fn what_cannot_be_done_with_a_worktree_is_said() {
     assert_eq!(listed[2].path, text(&unknown));
     assert!(listed[..2].iter().all(|worktree| !worktree.missing));
 }
+
+#[test]
+fn subscribers_hear_when_repositories_or_worktrees_change() {
+    let directory = TestDir::new();
+    let _daemon = directory.start();
+    let mut watcher = directory.client();
+    let mut actor = directory.client();
+    watcher.expect_ok(ClientRequest::Subscribe);
+    let app = directory.repository("app");
+    let changed = |event: &ServerEvent| *event == ServerEvent::WorktreesChanged;
+    let added = |session: &SessionInfo| {
+        let id = session.id.clone();
+        move |event: &ServerEvent| matches!(event, ServerEvent::SessionAdded(info) if info.id == id)
+    };
+
+    // A repository is added.
+    actor
+        .add_repository(&app, "")
+        .expect("the repository is added");
+    watcher.event(changed);
+
+    // Looking changes nothing, and neither does a session that needs no
+    // worktree: what would have been said of it comes before the session.
+    assert_eq!(actor.worktrees("").len(), 1);
+    let plain = actor.create("exec cat");
+    watcher.event(added(&plain));
+    assert_eq!(watcher.events, []);
+
+    // A worktree is made for a session; a second session finds it there.
+    let first = actor
+        .create_in_worktree(branch("app", "fix"), "exec cat")
+        .expect("the session starts");
+    watcher.event(added(&first));
+    assert_eq!(watcher.events, [ServerEvent::WorktreesChanged]);
+    watcher.event(changed);
+    let second = actor
+        .create_in_worktree(branch("app", "fix"), "exec cat")
+        .expect("the session starts");
+    watcher.event(added(&second));
+    assert_eq!(watcher.events, []);
+
+    // A removal that is refused changes nothing; one that is done does.
+    assert!(matches!(
+        actor.remove_worktree("app", "fix", false),
+        ServerReply::Error(_)
+    ));
+    for session in [&first, &second] {
+        actor.expect_ok(ClientRequest::CloseSession(session.id.clone()));
+        let id = session.id.clone();
+        watcher.event(|event| matches!(event, ServerEvent::SessionRemoved(gone) if *gone == id));
+    }
+    assert_eq!(watcher.events, []);
+    assert_eq!(actor.remove_worktree("app", "fix", false), ServerReply::Ok);
+    watcher.event(changed);
+
+    // A worktree that is made for a session that cannot start is there all
+    // the same.
+    actor
+        .try_create(CreateSession {
+            program: "gypaete-no-such-program".to_owned(),
+            cwd: "/".to_owned(),
+            worktree: Some(branch("app", "left")),
+            ..CreateSession::default()
+        })
+        .expect_err("the program does not exist");
+    watcher.event(changed);
+
+    // The repository is forgotten.
+    actor.expect_ok(ClientRequest::RemoveRepository {
+        name: "app".to_owned(),
+    });
+    watcher.event(changed);
+    assert_eq!(watcher.events, []);
+    // Whoever did not subscribe heard none of it.
+    assert_eq!(actor.events, []);
+}

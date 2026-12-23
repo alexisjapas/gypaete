@@ -88,6 +88,12 @@ pub enum ClientEvent {
     /// A session no longer exists. For the same sessions as
     /// [`ClientEvent::SessionChanged`].
     SessionRemoved(SessionId),
+    /// The repositories the daemon knows, or the worktrees it made or
+    /// removed, are no longer what [`Client::list_repositories`] and
+    /// [`Client::list_worktrees`] answered. Only after
+    /// [`Client::subscribe`], and not for what git itself was asked behind
+    /// the daemon.
+    WorktreesChanged,
     /// The connection is gone. Nothing follows, and every request fails.
     Disconnected,
 }
@@ -488,6 +494,7 @@ impl Inner {
                     terminal.emit(RemoteEvent::ClipboardStore(text));
                 }
             }
+            ServerEvent::WorktreesChanged => (self.on_event)(ClientEvent::WorktreesChanged),
         }
     }
 

@@ -53,7 +53,8 @@ including the closest existing project, OxiMux.
 | Daemon, session host processes, attach and detach, CLI | 1 | Implemented, not proven in daily work yet |
 | Agent status for Claude Code, shown in the list of sessions, with desktop notifications | 2 | Implemented, tried in one short session |
 | Repositories, a worktree and a branch per task, setup scripts; tasks started from the window | 2 | Implemented, tried on a throwaway repository |
-| Managing repositories and worktrees from the window, Codex | 2 | Planned |
+| Adding a repository, opening and removing a worktree from the window | 2 | Implemented, tried in tests only |
+| Codex as a second agent | 2 | Planned |
 | Diff review, line comments sent back to the agent, commit and push | 3 | Planned |
 | Remote access over iroh, QR pairing, Android client | 4 | Planned |
 | GitHub pull requests and CI status | 6 | Planned |

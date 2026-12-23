@@ -452,6 +452,7 @@ message ServerMessage {
 
     SessionEvent session_event = 20;
     TerminalEvent terminal_event = 21;
+    WorktreesChanged worktrees_changed = 22;
   }
 }
 
@@ -479,6 +480,13 @@ message SessionEvent {
     string removed = 3;
   }
 }
+
+// Sent to the clients that subscribed: the repositories the daemon knows, or
+// the worktrees it made or removed, are no longer what they were. It does not
+// say what changed: whoever shows them asks again (`list_repositories`,
+// `list_worktrees`). What is done to a repository with git itself, behind the
+// daemon, is not told.
+message WorktreesChanged {}
 
 // Sent to the clients attached to the session.
 message TerminalEvent {

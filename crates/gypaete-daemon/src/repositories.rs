@@ -51,6 +51,8 @@ pub(crate) struct Entered {
     /// The worktree was just created, and its repository has a script to
     /// set it up, which has not run yet.
     pub(crate) setup: Option<PathBuf>,
+    /// The worktree was just created, rather than found.
+    pub(crate) created: bool,
 }
 
 /// What the daemon runs at one moment, for a worktree not to be removed
@@ -362,6 +364,7 @@ impl Repositories {
                     path: worktree.path.clone(),
                 },
                 setup: None,
+                created: false,
             });
         }
 
@@ -404,6 +407,7 @@ impl Repositories {
 
         let setup = known.path.join(SETUP_SCRIPT);
         Ok(Entered {
+            created: true,
             setup: setup.is_file().then_some(setup),
             place: Place {
                 repository: known.name,

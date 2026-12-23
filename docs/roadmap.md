@@ -107,17 +107,18 @@ What came out of it:
 ## 2. Worktrees and status
 
 **Status: in progress. The status of Claude Code sessions, repositories and
-worktrees exist since 2026-12-23. The window starts a task and shows where
-sessions are; the rest of repositories and worktrees is on the command line
-only. Codex is not there.**
+worktrees exist since 2026-12-23, from the command line and from the window.
+Codex is not there.**
 
 Makes Gypaete usable as the daily driver. See
 [ADR-0003](adr/0003-pty-first-agent-integration-with-hook-based-status.md) and
 [ADR-0010](adr/0010-worktree-model.md).
 
-- Repository registry. **Exists**, as `gypaete repo`.
+- Repository registry. **Exists**, as `gypaete repo` and as "Add a
+  repository" in the window.
 - Worktree creation and removal, with a per-repository setup script.
-  **Exists**, as `gypaete new --worktree` and `gypaete worktree`.
+  **Exists**, as `gypaete new --worktree` and `gypaete worktree`, and in the
+  window, which lists every worktree with or without a session.
 - Launching an agent in a worktree. **Exists**, from the command line and
   from the window (Ctrl+Shift+N).
 - Claude Code hooks reporting status: working, waiting, done. **Exists.**
