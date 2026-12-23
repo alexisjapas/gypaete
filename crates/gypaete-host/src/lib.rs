@@ -452,7 +452,15 @@ impl Host {
             .is_some_and(|current| current.id == connection)
     }
 
+    /// The daemon that connected last is the one that is served. Each
+    /// connection has a thread, and one can be done with its handshake after
+    /// one that came later: it takes the place of nobody.
     fn connected(&mut self, connection: Connection) {
+        let is_late = |current: &Connection| current.id > connection.id;
+        if self.connection.as_ref().is_some_and(is_late) {
+            connection.close();
+            return;
+        }
         self.disconnect();
         self.connection = Some(connection);
         self.send(HostMessage::Info(self.info.clone()));

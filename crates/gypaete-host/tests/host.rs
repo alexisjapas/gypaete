@@ -451,6 +451,26 @@ fn a_second_daemon_takes_over_from_the_first() {
 }
 
 #[test]
+fn a_daemon_that_is_slow_to_introduce_itself_does_not_replace_a_later_one() {
+    let host = TestHost::start("cat");
+    let mut slow = UnixStream::connect(host.socket()).expect("connect");
+    let mut daemon = TestDaemon::connect(host.socket());
+
+    handshake::connect(&mut slow, Protocol::Host, "slow daemon").expect("handshake");
+    slow.set_read_timeout(Some(PATIENCE))
+        .expect("set a read timeout");
+    let mut messages = Receiver::<_, HostMessage>::new(BufReader::new(slow));
+    assert!(matches!(
+        messages.receive(),
+        Err(ProtocolError::Closed | ProtocolError::Io(_))
+    ));
+
+    // The one that came last is still served.
+    let mut screen = Snapshot::default();
+    assert!(daemon.frame(1, &mut screen));
+}
+
+#[test]
 fn each_subscription_gets_its_own_frames() {
     let host = TestHost::start("cat");
     let mut daemon = TestDaemon::connect(host.socket());
