@@ -6,7 +6,11 @@
 //! opening it again finds them as they are. If the daemon itself goes away,
 //! the window connects to the next one, which has found the same sessions.
 
+mod frame;
 mod look;
+
+#[cfg(test)]
+pub(crate) use frame::NoFrame;
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -26,11 +30,13 @@ use gypaete_client::{
 
 use crate::cli::Options;
 use crate::drawn::Drawn;
+use crate::left::{self, Left};
 use crate::marble::Surface;
 use crate::marks::{Eyes, Wordmark};
 use crate::menu::{Action, Runs};
 use crate::panel::Panel;
 use crate::places::{self, Place};
+use crate::settings::{self, Settings};
 use crate::spine::Spines;
 use crate::split::{Axis, Layout, Zone};
 use crate::status::{self, Mark, Notice};
@@ -51,6 +57,9 @@ const SOFTWARE: &str = concat!("gypaete-desktop ", env!("CARGO_PKG_VERSION"));
 /// the display could.
 const TURN: Duration = Duration::from_millis(1900);
 const TURN_STEP: Duration = Duration::from_millis(50);
+
+/// How long after it changed how the window is is written for the next one.
+const WRITTEN_AFTER: Duration = Duration::from_millis(500);
 
 /// The least room a terminal is given by moving what is next to it.
 const LEAST_PANE: Pixels = gpui::px(90.);
@@ -343,17 +352,15 @@ pub(crate) struct Workspace {
     listing_agents_again: bool,
     /// The agents are shown in the place of a terminal, for the user to
     /// choose those that are offered.
-    pub(crate) choosing_agents: bool,
+    pub(crate) in_settings: bool,
     /// The place whose tabs are shown.
     pub(crate) place: Place,
     /// The tabs that were looked at, the last one at the end. The last one
     /// of a place is shown when the place is returned to.
     looked_at: Vec<SessionId>,
     /// How the tabs share the room in the places that show several. A
-    /// place that is not here shows one tab at a time. Kept by the window:
-    /// another window, or this one opened again, starts with one tab at a
-    /// time.
-    layouts: HashMap<Place, Layout>,
+    /// place that is not here shows one tab at a time.
+    pub(crate) layouts: HashMap<Place, Layout>,
     /// Where the tab that is being dragged would go.
     dropping: Option<Dropping>,
     /// How wide the list is.
@@ -418,6 +425,14 @@ pub(crate) struct Workspace {
     failure: Failure,
     events_task: Option<Task<()>>,
     _quit: Subscription,
+    /// How the window is, as of the last frame, and as it was last written
+    /// for the next window.
+    left: Left,
+    written: Left,
+    /// What writes it, a moment after it changed.
+    writing: Option<Task<()>>,
+    /// Where the button went down on what the window is moved by.
+    moving: Option<Point<Pixels>>,
     /// Where the parts of the window were last drawn, for the tests to
     /// click on them.
     pub(crate) drawn: Drawn,
@@ -436,8 +451,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let quit = cx.on_app_quit(|this, _| {
+        let left = left::kept(cx);
+        let quit = cx.on_app_quit(|this, cx| {
             this.report_metrics();
+            this.write_left(cx);
             async {}
         });
         let surface = |cx: &mut Context<Self>| {
@@ -457,15 +474,15 @@ impl Workspace {
             listing: false,
             listing_again: false,
             removed_with_git: HashSet::new(),
-            read: HashMap::new(),
+            read: left.read.clone(),
             agents: Vec::new(),
             agents_unknown: None,
             listing_agents: false,
             listing_agents_again: false,
-            choosing_agents: false,
+            in_settings: false,
             place: Place::default(),
-            looked_at: Vec::new(),
-            layouts: HashMap::new(),
+            looked_at: left.looked_at.clone(),
+            layouts: left.layouts.clone(),
             dropping: None,
             panel: Panel::kept(cx),
             resizing: false,
@@ -499,19 +516,27 @@ impl Workspace {
             failure,
             events_task: None,
             _quit: quit,
+            left: left.clone(),
+            written: left.clone(),
+            writing: None,
+            moving: None,
             drawn: Drawn::default(),
             #[cfg(test)]
             notices: Vec::new(),
         };
         workspace.adopt(connection, window, cx);
 
-        // What was asked for on the command line; failing that the most
-        // recent session; failing that a shell, as a terminal would open.
-        let asked = options
-            .session
-            .as_deref()
-            .map(SessionId::new)
-            .filter(|asked| workspace.sessions.iter().any(|known| known.id == *asked));
+        // What was asked for on the command line; failing that what the last
+        // window showed; failing that the most recent session; failing that
+        // a shell, as a terminal would open.
+        let is_there = |asked: &SessionId| workspace.session(asked).is_some();
+        let asked = options.session.as_deref().map(SessionId::new);
+        let asked = asked.filter(is_there);
+        let without_a_tab = asked.is_none()
+            && left.session.is_none()
+            && !left.place.is_loose()
+            && workspace.worktree(&left.place).is_some();
+        let asked = asked.or_else(|| left.session.clone().filter(is_there));
         if options.bench_typing.is_some()
             || !options.program.is_empty()
             || workspace.sessions.is_empty()
@@ -520,6 +545,8 @@ impl Workspace {
             workspace.start(create, options.bench_typing, window, cx);
         } else if let Some(asked) = asked {
             workspace.select(asked, window, cx);
+        } else if without_a_tab {
+            workspace.select_place(left.place, window, cx);
         } else if let Some(latest) = places::latest(&workspace.sessions) {
             let latest = latest.id.clone();
             workspace.select(latest, window, cx);
@@ -1088,13 +1115,13 @@ impl Workspace {
     /// Shows the agents in the place of the terminal, for the user to
     /// choose among them, and asks the daemon for them again: one may have
     /// been installed since.
-    pub(crate) fn choose_agents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.prompt = None;
         self.naming = None;
         self.renaming = None;
         self.said = None;
         self.menu = None;
-        self.choosing_agents = true;
+        self.in_settings = true;
         self.list_agents(window, cx);
         // What is typed is not for the terminal that is hidden.
         window.focus(&self.focus_handle, cx);
@@ -1232,7 +1259,7 @@ impl Workspace {
         let Some(client) = self.client.clone() else {
             return;
         };
-        self.choosing_agents = false;
+        self.in_settings = false;
         let metrics = self.metrics.clone();
         let view = cx.new(|cx| {
             TerminalView::new(
@@ -1416,7 +1443,7 @@ impl Workspace {
     /// Notes that what the agents on the screen last said is read: their
     /// terminals are shown, in the window the user works in.
     fn note_what_is_read(&mut self, window: &Window) {
-        if self.choosing_agents || !window.is_window_active() {
+        if self.in_settings || !window.is_window_active() {
             return;
         }
         let selected = self.selected().and_then(|id| self.session(id));
@@ -1617,8 +1644,8 @@ impl Workspace {
     }
 
     /// Closes the choice of agents: what it took the place of is shown.
-    fn stop_choosing_agents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.choosing_agents = false;
+    fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.in_settings = false;
         self.show_selection(window, cx);
     }
 
@@ -2175,7 +2202,7 @@ impl Workspace {
         if !self.sessions.iter().any(|known| known.id == session) {
             return;
         }
-        self.choosing_agents = false;
+        self.in_settings = false;
         self.selection = Selection::Session(session);
         self.show_selection(window, cx);
     }
@@ -2368,7 +2395,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.choosing_agents = false;
+        self.in_settings = false;
         self.selection = self.tab_to_show(&place);
         self.place = place;
         self.show_selection(window, cx);
@@ -2569,7 +2596,7 @@ impl Workspace {
             || self.renaming.is_some()
             || self.said.is_some()
             || self.menu.is_some()
-            || self.choosing_agents;
+            || self.in_settings;
         let focus = match self.shown_view() {
             Some(view) if !asking => view.read(cx).focus_handle.clone(),
             _ => self.focus_handle.clone(),
@@ -2657,6 +2684,64 @@ impl Workspace {
     }
 
     /// Prints the measurements, once, if they were asked for.
+    /// Notes how the window is, and has it written for the next one if it
+    /// changed: a moment later, once for all that changes meanwhile, as
+    /// while its edge is dragged.
+    fn note_how_it_is(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if !left::is_kept(cx) {
+            return;
+        }
+        // What is being started will be there to be shown.
+        if !matches!(self.selection, Selection::Starting(..)) {
+            self.left.session = self.selected().cloned();
+            self.left.place = self.place.clone();
+        }
+        // The sessions of a daemon that is away are still there.
+        if self.client.is_some() {
+            let sessions = &self.sessions;
+            let is_there = |id: &SessionId| sessions.iter().any(|known| known.id == *id);
+            self.left.looked_at = self.looked_at.clone();
+            self.left.looked_at.retain(is_there);
+            self.left.read = self.read.clone();
+            self.left.read.retain(|id, _| is_there(id));
+        }
+        self.left.layouts = self.layouts.clone();
+        self.left.note_bounds(window.inner_window_bounds());
+        if self.left == self.written || self.writing.is_some() {
+            return;
+        }
+        let later = cx.background_executor().timer(WRITTEN_AFTER);
+        self.writing = Some(cx.spawn(async move |this, cx| {
+            later.await;
+            let _ = this.update(cx, |this, cx| {
+                this.writing = None;
+                this.write_left(cx);
+            });
+        }));
+    }
+
+    fn write_left(&mut self, cx: &App) {
+        if self.left != self.written {
+            left::keep(&self.left, cx);
+            self.written = self.left.clone();
+        }
+    }
+
+    /// Changes a setting of the application, for this window too.
+    pub(crate) fn set(
+        &mut self,
+        change: impl FnOnce(&mut Settings),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let before = settings::current(cx).frame;
+        let settings = settings::change(change, cx);
+        if settings.frame != before {
+            window.request_decorations(settings.frame.decorations());
+        }
+        cx.refresh_windows();
+    }
+
     fn report_metrics(&mut self) {
         if self.print_metrics {
             eprint!("{}", self.metrics.borrow().report(Instant::now()));
@@ -2758,8 +2843,8 @@ impl Workspace {
         let held = event.keystroke.modifiers;
         // The agents are shown in the place of the terminal: Escape puts
         // it back, and no other key is for it meanwhile.
-        if self.choosing_agents && event.keystroke.key == "escape" && !held.modified() {
-            self.stop_choosing_agents(window, cx);
+        if self.in_settings && event.keystroke.key == "escape" && !held.modified() {
+            self.close_settings(window, cx);
             cx.stop_propagation();
             return;
         }
@@ -2767,7 +2852,7 @@ impl Workspace {
         // a click on its tab.
         if event.keystroke.key == "enter"
             && !held.modified()
-            && !self.choosing_agents
+            && !self.in_settings
             && self.stopped_shown(cx).is_some()
         {
             self.start_shown(window, cx);

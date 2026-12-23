@@ -10,8 +10,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use gpui::{
-    Bounds, Context, Corners, Entity, IntoElement, Pixels, RenderImage, Size, Window, canvas,
-    point, prelude::*, px, size,
+    Bounds, Context, Corners, Entity, IntoElement, Pixels, RenderImage, Window, canvas, point,
+    prelude::*, px, size,
 };
 use gypaete_marble::{Cut, Slab, tile};
 
@@ -34,7 +34,7 @@ pub(crate) struct Laid {
     seen: (f32, f32),
 }
 
-/// Behind the list.
+/// Behind the list and the tabs: one stone goes from one to the other.
 pub(crate) const LIST: Laid = Laid {
     figure: 1.,
     seen: (292., 640.),
@@ -77,11 +77,12 @@ impl Surface {
         }
     }
 
-    /// The squares that are ready among those a surface of this size shows.
+    /// The squares that are ready among those that `parts` of the surface
+    /// show, given from its corner.
     /// The others are asked for, and the surface tells when they are there.
     fn squares(
         &mut self,
-        size: Size<Pixels>,
+        parts: &[Bounds<Pixels>],
         source: Source,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -90,9 +91,17 @@ impl Surface {
             self.clear(window);
             self.source = Some(source);
         }
-        let count = |length: Pixels| (length.as_f32() * source.scale / SIDE as f32).ceil() as i32;
-        let shown = (0..count(size.height))
-            .flat_map(|row| (0..count(size.width)).map(move |column| (column, row)));
+        let at = |length: Pixels| length.as_f32() * source.scale / SIDE as f32;
+        let mut shown = Vec::new();
+        for part in parts.iter().filter(|part| !part.is_empty()) {
+            let columns = at(part.left()).floor() as i32..at(part.right()).ceil() as i32;
+            for row in at(part.top()).floor() as i32..at(part.bottom()).ceil() as i32 {
+                shown.extend(columns.clone().map(|column| (column, row)));
+            }
+        }
+        // Two parts can show the same one.
+        shown.sort_unstable();
+        shown.dedup();
         let mut ready = Vec::new();
         let mut missing = Vec::new();
         for square in shown {
@@ -172,11 +181,15 @@ fn image_of(slab: Slab, source: Source, (column, row): Square) -> Option<Arc<Ren
 /// A surface as an element that fills its parent, under what comes after.
 /// Until its squares are there, what is under it shows.
 /// The same seed is the same stone.
+///
+/// Only `parts` of it are seen, given from its corner; all of it without
+/// any.
 pub(crate) fn marble(
     surface: Entity<Surface>,
     seed: u32,
     laid: Laid,
     theme: Theme,
+    parts: Vec<Bounds<Pixels>>,
 ) -> impl IntoElement {
     canvas(
         move |bounds, window, cx| {
@@ -186,25 +199,41 @@ pub(crate) fn marble(
                 theme,
                 scale: window.scale_factor(),
             };
+            let parts = if parts.is_empty() {
+                vec![Bounds::new(point(px(0.), px(0.)), bounds.size)]
+            } else {
+                parts
+            };
             let squares = surface.update(cx, |surface, cx| {
-                surface.squares(bounds.size, source, window, cx)
+                surface.squares(&parts, source, window, cx)
             });
-            (squares, source.scale)
+            (squares, parts, source.scale)
         },
-        |bounds, (squares, scale), window, _| {
+        |bounds, (squares, parts, scale), window, _| {
             let side = px(SIDE as f32 / scale);
             let margin = px(MARGIN as f32 / scale);
             for ((column, row), image) in squares {
                 let origin = bounds.origin + point(side * column as f32, side * row as f32);
                 let square = Bounds::new(origin, size(side, side));
                 let whole = square.dilate(margin);
-                let shown = square.intersect(&bounds);
-                // Fails only when the display has no room for the image:
-                // what is under it shows.
-                if let Err(error) =
-                    window.paint_image(shown, whole, Corners::default(), image, 0, false)
-                {
-                    log::debug!("a square of marble was not drawn: {error:#}");
+                for part in &parts {
+                    let part = *part + bounds.origin;
+                    let shown = square.intersect(&part).intersect(&bounds);
+                    if shown.is_empty() {
+                        continue;
+                    }
+                    // Fails only when the display has no room for the image:
+                    // what is under it shows.
+                    if let Err(error) = window.paint_image(
+                        shown,
+                        whole,
+                        Corners::default(),
+                        image.clone(),
+                        0,
+                        false,
+                    ) {
+                        log::debug!("a square of marble was not drawn: {error:#}");
+                    }
                 }
             }
         },

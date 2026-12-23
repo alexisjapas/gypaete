@@ -55,7 +55,7 @@ above the tabs offers a terminal, then each agent that is offered and
 installed, and the `+` of a repository starts the one that is preferred in
 a new worktree
 ([ADR-0024](0024-the-window-shows-worktrees-with-tabs.md)). The agents are
-chosen in the window, where the terminal is, from "Agents…" under the
+chosen in the window, where the terminal is, from "Settings…" under the
 list.
 
 **An agent of the list without an adapter is a program like another.** It

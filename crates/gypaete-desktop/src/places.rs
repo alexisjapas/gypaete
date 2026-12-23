@@ -152,6 +152,27 @@ pub(crate) fn latest_in<'a>(sessions: &'a [SessionInfo], place: &Place) -> Optio
         .max_by_key(|session| (!session.stopped, session.created_unix_ms))
 }
 
+/// How many worktrees of a repository a folded list shows under its main
+/// working tree, when it has more: the last one of them says how many
+/// others there are.
+const STACKED: usize = 4;
+
+/// Which lines of a repository a folded list shows, in their order, given
+/// how little each can be left out: the first line, all those of rank 0, and
+/// then as many as there is room for, the lowest ranks first.
+pub(crate) fn that_fit(ranks: &[u8]) -> Vec<usize> {
+    if ranks.len() <= 1 + STACKED {
+        return (0..ranks.len()).collect();
+    }
+    let mut attached: Vec<usize> = (1..ranks.len()).collect();
+    attached.sort_by_key(|at| ranks[*at]);
+    let needed = attached.iter().filter(|at| ranks[**at] == 0).count();
+    attached.truncate(needed.max(STACKED - 1));
+    attached.push(0);
+    attached.sort_unstable();
+    attached
+}
+
 /// The tab that shares the room with one that is dropped on a side of its
 /// own terminal: among those that are not `shown` already, the one that was
 /// looked at last. When none was, the one that is nearest among `tabs`, the
@@ -309,6 +330,18 @@ mod tests {
     use gypaete_term::GridSize;
 
     use super::*;
+
+    #[test]
+    fn a_folded_list_leaves_out_what_matters_least() {
+        assert_eq!(that_fit(&[]), Vec::<usize>::new());
+        assert_eq!(that_fit(&[5]), [0]);
+        assert_eq!(that_fit(&[5, 5, 5, 5, 5]), [0, 1, 2, 3, 4]);
+        // One more, and the last of the four says how many are left out.
+        assert_eq!(that_fit(&[5, 5, 5, 5, 5, 5]), [0, 1, 2, 3]);
+        assert_eq!(that_fit(&[5, 5, 2, 5, 1, 0]), [0, 2, 4, 5]);
+        // What waits is never left out.
+        assert_eq!(that_fit(&[5, 0, 0, 1, 0, 0, 5]), [0, 1, 2, 4, 5]);
+    }
 
     fn session(id: &str, created: u64, repository: &str, worktree: &str) -> SessionInfo {
         SessionInfo {

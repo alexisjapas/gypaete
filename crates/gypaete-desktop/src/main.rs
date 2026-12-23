@@ -7,12 +7,14 @@
 mod cli;
 mod drawn;
 mod environment;
+mod left;
 mod marble;
 mod marks;
 mod menu;
 mod metrics;
 mod panel;
 mod places;
+mod settings;
 mod spine;
 mod split;
 mod status;
@@ -31,7 +33,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use anyhow::{Context as _, anyhow};
-use gpui::{App, AppContext as _, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};
+use gpui::{App, AppContext as _, TitlebarOptions, WindowOptions, px, size};
 use gypaete_client::{
     ClientError, OwnProgram, RuntimeDir, daemon_program, data_dir_from_env, start_tray,
     tray_program,
@@ -174,6 +176,8 @@ fn run(options: Options) -> anyhow::Result<()> {
         cx.set_app_identity(APP_ID, APP_NAME);
         theme::install(Some(data_dir_from_env().join("theme")), cx);
         panel::install(data_dir_from_env().join("list"), cx);
+        settings::install(Some(data_dir_from_env().join("settings")), cx);
+        left::install(data_dir_from_env().join("window.json"), cx);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();
@@ -182,11 +186,8 @@ fn run(options: Options) -> anyhow::Result<()> {
         .detach();
 
         let window_options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                None,
-                size(px(1240.), px(660.)),
-                cx,
-            ))),
+            window_bounds: Some(left::kept(cx).bounds(size(px(1240.), px(660.)), cx)),
+            window_decorations: Some(settings::current(cx).frame.decorations()),
             titlebar: Some(TitlebarOptions {
                 title: Some(WINDOW_TITLE.into()),
                 ..TitlebarOptions::default()

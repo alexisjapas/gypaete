@@ -151,7 +151,7 @@ What it does and does not do:
 - The `+` of a repository makes a worktree on a new branch and starts your
   preferred agent in it. It asks for a name, and proposes one, such as
   `tarn`: Enter takes it, and typing replaces it. "Rename branch…" in the
-  menu of its line gives it another one later. "Agents…" shows which of
+  menu of its line gives it another one later. "Settings…" shows which of
   Claude Code, Codex, OpenCode and Mistral Vibe are installed, and lets you
   choose those the `+` above the tabs offers and the one you prefer. Claude
   Code and Codex show their status; the two others are started as plain
@@ -162,7 +162,7 @@ What it does and does not do:
   terminal: the one you looked at before it takes the rest. Drag what is
   between two terminals to give one more room, and
   double-click it to make them even again. "Show alone" in the menu of a tab
-  goes back to one. It is forgotten when the window closes.
+  goes back to one. The next window opens with it.
 - Sessions come back after everything was stopped, and after a restart of
   the machine: they are listed as stopped, and nothing runs in them. A
   click on one starts it again, as does `gypaete attach`, in a terminal
@@ -218,6 +218,14 @@ What it does and does not do:
   and removes the worktree with its tabs. Its branch stays.
 - The window has a light theme and a dark one: the sun or the moon under the
   list changes it, for the terminals too, and the next window opens with it.
+- "Settings…" under the list chooses the title and the buttons of the window:
+  those of the desktop, those of Gypaete at the end of the tabs, or none. It
+  also stops what moves. The next window opens as the last one was left: its
+  size, the tab it showed, and the tabs that shared the screen.
+- An agent has the environment of its project, in the main working tree as in
+  every worktree, when an `.envrc` makes it and `direnv` is installed. An
+  `.envrc` you allowed in the main working tree is allowed in its worktrees
+  while it is the same.
 - Covered by automated tests: the daemon killed under running sessions, with
   real processes; and, driving a real window off screen: colors and
   text styles, wide and combining characters, box drawing, typing, control

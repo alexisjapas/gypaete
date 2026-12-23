@@ -1,0 +1,315 @@
+//! How the window was left: its size, what it showed, how the tabs shared
+//! the screen and what was read. The next window opens the same.
+//!
+//! It is written a moment after something changed, and when the window
+//! closes. The sessions are those of the daemon: one that is gone meanwhile
+//! is left out by whoever takes this in. The width of the list and the theme
+//! have files of their own.
+
+use std::collections::HashMap;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use gpui::{App, Bounds, Global, Pixels, Size, WindowBounds, px, size};
+use gypaete_client::SessionId;
+use serde_json::{Value, json};
+
+use crate::places::Place;
+use crate::split::{Axis, Layout, Part, Split};
+
+/// The least a window that is opened has, whatever was kept.
+const LEAST: Size<Pixels> = size(px(480.), px(160.));
+/// How deep a layout that is read can be: far more than a screen has room
+/// for.
+const DEEPEST: usize = 16;
+
+/// How a window is on the screen. Where it is belongs to the desktop.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Extent {
+    #[default]
+    Window,
+    Maximized,
+    Fullscreen,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Left {
+    extent: Extent,
+    /// The size it has when it is neither maximized nor full screen.
+    size: Option<Size<Pixels>>,
+    pub(crate) place: Place,
+    /// The tab that was shown. None in a place without one.
+    pub(crate) session: Option<SessionId>,
+    /// The tabs that were looked at, the last one at the end.
+    pub(crate) looked_at: Vec<SessionId>,
+    /// The turns of agents that were read, by when they ended.
+    pub(crate) read: HashMap<SessionId, u64>,
+    pub(crate) layouts: HashMap<Place, Layout>,
+}
+
+impl Left {
+    /// Notes how the window is on the screen.
+    pub(crate) fn note_bounds(&mut self, bounds: WindowBounds) {
+        self.extent = match bounds {
+            WindowBounds::Windowed(_) => Extent::Window,
+            WindowBounds::Maximized(_) => Extent::Maximized,
+            WindowBounds::Fullscreen(_) => Extent::Fullscreen,
+        };
+        self.size = Some(bounds.get_bounds().size.map(|length| length.round()));
+    }
+
+    /// How to open a window that is like this one, or that has the size of
+    /// `standard` when nothing was kept.
+    pub(crate) fn bounds(&self, standard: Size<Pixels>, cx: &App) -> WindowBounds {
+        let size = self.size.map_or(standard, |size| size.max(&LEAST));
+        let bounds = Bounds::centered(None, size, cx);
+        match self.extent {
+            Extent::Window => WindowBounds::Windowed(bounds),
+            Extent::Maximized => WindowBounds::Maximized(bounds),
+            Extent::Fullscreen => WindowBounds::Fullscreen(bounds),
+        }
+    }
+
+    fn to_json(&self) -> Value {
+        let ids =
+            |ids: &[SessionId]| -> Vec<String> { ids.iter().map(|id| id.to_string()).collect() };
+        let read: serde_json::Map<String, Value> = self
+            .read
+            .iter()
+            .map(|(id, at)| (id.to_string(), json!(at)))
+            .collect();
+        let layouts: Vec<Value> = self
+            .layouts
+            .iter()
+            .map(|(place, layout)| {
+                json!({ "place": place_to_json(place), "layout": layout_to_json(layout) })
+            })
+            .collect();
+        json!({
+            "extent": match self.extent {
+                Extent::Window => "window",
+                Extent::Maximized => "maximized",
+                Extent::Fullscreen => "fullscreen",
+            },
+            "size": self.size.map(|size| [size.width.as_f32(), size.height.as_f32()]),
+            "place": place_to_json(&self.place),
+            "session": self.session.as_ref().map(ToString::to_string),
+            "looked_at": ids(&self.looked_at),
+            "read": read,
+            "layouts": layouts,
+        })
+    }
+
+    /// What is understood of what was kept. The rest is as if it was not:
+    /// none of it is worth not opening a window.
+    fn from_json(kept: &Value) -> Self {
+        let id = |value: &Value| value.as_str().map(SessionId::new);
+        let length = |at: usize| {
+            let length = kept["size"][at].as_f64()?;
+            (length.is_finite() && length > 0.).then(|| px(length as f32))
+        };
+        let layout = |kept: &Value| {
+            let layout = layout_from_json(&kept["layout"], 0)?;
+            Some((place_from_json(&kept["place"]), layout))
+        };
+        Self {
+            extent: match kept["extent"].as_str() {
+                Some("maximized") => Extent::Maximized,
+                Some("fullscreen") => Extent::Fullscreen,
+                _ => Extent::Window,
+            },
+            size: length(0)
+                .zip(length(1))
+                .map(|(width, height)| size(width, height)),
+            place: place_from_json(&kept["place"]),
+            session: id(&kept["session"]),
+            looked_at: list(&kept["looked_at"]).iter().filter_map(id).collect(),
+            read: kept["read"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter_map(|(id, at)| Some((SessionId::new(id), at.as_u64()?)))
+                .collect(),
+            layouts: list(&kept["layouts"]).iter().filter_map(layout).collect(),
+        }
+    }
+
+    fn write(&self, file: &Path) -> io::Result<()> {
+        if let Some(directory) = file.parent() {
+            std::fs::create_dir_all(directory)?;
+        }
+        // Another window can be reading it: it is there whole or not at all.
+        let whole = file.with_extension(format!("{}.new", std::process::id()));
+        std::fs::write(&whole, format!("{:#}\n", self.to_json()))?;
+        std::fs::rename(&whole, file)
+    }
+}
+
+fn list(value: &Value) -> &[Value] {
+    value.as_array().map_or(&[], Vec::as_slice)
+}
+
+fn place_to_json(place: &Place) -> Value {
+    json!({ "repository": place.repository, "worktree": place.worktree })
+}
+
+fn place_from_json(kept: &Value) -> Place {
+    let word = |name: &str| kept[name].as_str().unwrap_or_default();
+    Place::new(word("repository"), word("worktree"))
+}
+
+fn layout_to_json(layout: &Layout) -> Value {
+    match layout {
+        Layout::Tab(tab) => json!(tab.to_string()),
+        Layout::Split(split) => {
+            let parts: Vec<Value> = split
+                .parts
+                .iter()
+                .map(|part| json!({ "share": part.share, "layout": layout_to_json(&part.layout) }))
+                .collect();
+            let axis = match split.axis {
+                Axis::Across => "across",
+                Axis::Down => "down",
+            };
+            json!({ "axis": axis, "parts": parts })
+        }
+    }
+}
+
+/// A layout that keeps what a [`Split`] promises of its parts, or nothing.
+fn layout_from_json(kept: &Value, depth: usize) -> Option<Layout> {
+    if let Some(tab) = kept.as_str() {
+        return Some(Layout::Tab(SessionId::new(tab)));
+    }
+    if depth >= DEEPEST {
+        return None;
+    }
+    let axis = match kept["axis"].as_str()? {
+        "across" => Axis::Across,
+        "down" => Axis::Down,
+        _ => return None,
+    };
+    let mut parts = Vec::new();
+    for part in kept["parts"].as_array()? {
+        let share = part["share"].as_f64()? as f32;
+        let layout = layout_from_json(&part["layout"], depth + 1)?;
+        let same_axis = matches!(&layout, Layout::Split(inner) if inner.axis == axis);
+        if !(share.is_finite() && share > 0.) || same_axis {
+            return None;
+        }
+        parts.push(Part { share, layout });
+    }
+    if parts.len() < 2 {
+        return None;
+    }
+    let whole: f32 = parts.iter().map(|part| part.share).sum();
+    for part in &mut parts {
+        part.share /= whole;
+    }
+    Some(Layout::Split(Split { axis, parts }))
+}
+
+/// Where it is kept. Nowhere until this is set.
+struct Kept(PathBuf);
+
+impl Global for Kept {}
+
+pub(crate) fn install(file: PathBuf, cx: &mut App) {
+    cx.set_global(Kept(file));
+}
+
+/// Whether windows are to be kept.
+pub(crate) fn is_kept(cx: &App) -> bool {
+    cx.has_global::<Kept>()
+}
+
+/// Keeps a window as it is for the next one.
+pub(crate) fn keep(left: &Left, cx: &App) {
+    if let Some(Kept(file)) = cx.try_global::<Kept>()
+        && let Err(error) = left.write(file)
+    {
+        log::warn!(
+            "how the window is cannot be kept in {}: {error}",
+            file.display()
+        );
+    }
+}
+
+/// How the last window was left.
+pub(crate) fn kept(cx: &App) -> Left {
+    cx.try_global::<Kept>()
+        .and_then(|kept| std::fs::read_to_string(&kept.0).ok())
+        .and_then(|kept| serde_json::from_str(&kept).ok())
+        .map(|kept| Left::from_json(&kept))
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn id(name: &str) -> SessionId {
+        SessionId::new(name)
+    }
+
+    #[test]
+    fn a_window_is_read_as_it_was_written() {
+        assert_eq!(Left::from_json(&Left::default().to_json()), Left::default());
+
+        let part = |share: f32, layout: Layout| Part { share, layout };
+        let down = Layout::Split(Split {
+            axis: Axis::Down,
+            parts: vec![
+                part(0.5, Layout::Tab(id("2"))),
+                part(0.5, Layout::Tab(id("3"))),
+            ],
+        });
+        let across = Layout::Split(Split {
+            axis: Axis::Across,
+            parts: vec![part(0.25, Layout::Tab(id("1"))), part(0.75, down)],
+        });
+        let left = Left {
+            extent: Extent::Maximized,
+            size: Some(size(px(1240.), px(660.))),
+            place: Place::new("app", "fix"),
+            session: Some(id("2")),
+            looked_at: vec![id("1"), id("2")],
+            read: HashMap::from([(id("2"), 1_798_000_000_000)]),
+            layouts: HashMap::from([(Place::new("app", "fix"), across)]),
+        };
+        let written = left.to_json().to_string();
+        let read = serde_json::from_str(&written).expect("it is JSON");
+        assert_eq!(Left::from_json(&read), left);
+    }
+
+    #[test]
+    fn what_makes_no_sense_is_left_out() {
+        for nothing in [
+            "null",
+            "[]",
+            "3",
+            r#"{"size":[0,-3],"layouts":7,"read":[1]}"#,
+        ] {
+            let kept = serde_json::from_str(nothing).expect("it is JSON");
+            assert_eq!(Left::from_json(&kept), Left::default(), "{nothing}");
+        }
+        for broken in [
+            r#"{"axis":"across","parts":[{"share":1,"layout":"1"}]}"#,
+            r#"{"axis":"across","parts":[{"share":0,"layout":"1"},{"share":1,"layout":"2"}]}"#,
+            r#"{"axis":"around","parts":[{"share":1,"layout":"1"},{"share":1,"layout":"2"}]}"#,
+            r#"{"axis":"down","parts":[{"share":1,"layout":"1"},{"share":1,"layout":
+                {"axis":"down","parts":[{"share":1,"layout":"2"},{"share":1,"layout":"3"}]}}]}"#,
+        ] {
+            let kept = serde_json::from_str(broken).expect("it is JSON");
+            assert_eq!(layout_from_json(&kept, 0), None, "{broken}");
+        }
+        // Shares that do not make one are brought to it.
+        let kept = json!({"axis": "down", "parts": [
+            {"share": 1, "layout": "1"}, {"share": 3, "layout": "2"},
+        ]});
+        let Some(Layout::Split(split)) = layout_from_json(&kept, 0) else {
+            panic!("it is a split");
+        };
+        assert_eq!(split.parts[1].share, 0.75);
+    }
+}

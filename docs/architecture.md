@@ -208,11 +208,21 @@ the program.
   ([ADR-0020](adr/0020-text-is-selected-by-each-client.md)): what is
   selected is view state, of this window alone. It holds no state of its own
   beyond view state:
-  closing the window ends no session, and the next window finds them all.
+  closing the window ends no session, and the next window finds them all, and
+  opens as this one was left: its size, the tab it showed, how tabs shared the
+  screen and what was read.
   It has a light theme, which it opens with, and a dark one, and remembers
   the one it was left in. The terminals follow
   ([ADR-0026](adr/0026-each-client-says-the-colors-of-its-terminals.md)).
-  The marble behind the list, and behind a page that shows no terminal, is
+  Who draws the title and the buttons of the window is a setting: the desktop,
+  Gypaete at the end of the tabs, or nobody. Without those of the desktop
+  the window is moved by what is empty beside the tabs and by its name, where
+  two clicks maximize it and a right click opens the menu the desktop has
+  for it, and its edges give it another size. A desktop that draws none has
+  the last word: the window then has buttons of its own. Another setting
+  stops all that moves in it.
+  The marble behind the list and the tabs, which is one stone, and behind a
+  page that shows no terminal, is
   computed by `gypaete-marble`: a stone without edges, another one for each
   window, chosen among a few for the veins it has where they show, and of
   which a larger window shows more. It is drawn in squares, away from the
@@ -301,6 +311,8 @@ not the runtime directory: `$GYPAETE_DATA_DIR` if set, else
 | `repositories.json` | The repositories the daemon was told about: a name and the path of the main working tree, for each. Written beside itself and renamed, so that it is never read half written. |
 | `theme` | The theme the window was left in, `light` or `dark`. Written by the window, not by the daemon. |
 | `list` | The width the user gave the list of the window, in pixels, and `folded` when it was left folded. Written by the window, not by the daemon. |
+| `settings` | Who draws the title and the buttons of the window (`frame desktop`, `own` or `bare`), and whether anything moves in it (`animations on` or `off`). Written by the window, not by the daemon, once a choice is made. |
+| `window.json` | How the last window was left: its size and whether it filled the screen, the tab it showed, the tabs that were looked at, how they shared the screen, and which turns of agents were read. Written by the window, not by the daemon, half a second after one of them changed and when it closes. Written beside itself and renamed. What cannot be read of it is as if it were not there. |
 | `repositories.lock` | Locked while that list is changed, so that two daemons sharing the directory do not lose each other's change. |
 | `agents.json` | Which agents the user wants offered where one is started, and which one is preferred ([ADR-0025](adr/0025-the-daemon-knows-which-agents-are-offered.md), proposed). Not there until a choice is made. Written beside itself and renamed. A file that cannot be read is left as it is: the agents are not listed until it is dealt with. |
 | `ready.json` | The worktrees that were said to be ready to be merged ([ADR-0028](adr/0028-the-agent-of-a-worktree-says-it-is-ready-to-merge.md), proposed): the path of each, the commit it was said of, what was done, and the session it was said from. Written beside itself and renamed, under the lock `ready.lock`. A file that cannot be read is left as it is: nothing is shown as ready until it is dealt with. |
@@ -630,7 +642,7 @@ of Gypaete: each only answered `--version` on the machine of the owner, on
 - **Offered and preferred** are what the user chose, kept by the daemon in
   `agents.json`. Until a choice is made, every agent that is installed is
   offered, and the first of them is preferred.
-- **In the window**, "Agents…" under the list shows them where the terminal
+- **In the window**, "Settings…" under the list shows them where the terminal
   is: a click on a name offers the agent or no longer does, and a click on
   "prefer" makes it the one the `+` of a repository starts. Escape closes
   it. The `+` above the tabs offers a terminal, then each agent
@@ -953,8 +965,12 @@ or on the marble under its last line, make it as wide as what is written in
 it, and two more give it back its standard width, which follows that of the
 window. A click on the eye above the list folds it, and so does dragging its
 edge near the side of the window: each repository then has its name written
-from bottom to top, with the marks of its working trees beside it, and what
-they are called under the pointer. A click on the eye again, or dragging the
+from bottom to top, in the middle of the marks of its working trees, and what
+they are called under the pointer. The mark of the main one is large, and
+those of its worktrees are half as high, under it. Four fit: of more than
+that, the one that is shown and those where an agent waits are always there,
+then come those that are done, that work, and the others. The last cell says
+how many are left out, and a click on it unfolds the list. A click on the eye again, or dragging the
 edge back, unfolds it. The width is kept in the file `list` of the data
 directory, for the next window. GPUI writes from left to right only: the
 names of a folded list are drawn from the outlines of the font of titles,
@@ -965,7 +981,7 @@ way round it, rest, and go on. It is in the list and on its tab, on the tab
 of a session that starts, and large in the place of the terminal when a
 worktree takes more than 0.4 s to be made. It is drawn twenty times a second
 while such a mark is on the screen, each step asking for the next one, and
-nothing wakes up otherwise. What it costs is in
+nothing wakes up otherwise. It stands still when animations are off. What it costs is in
 [performance.md](performance.md#an-agent-at-work).
 
 The name of the window is a drawing, in the capitals of the font of titles
@@ -1335,7 +1351,7 @@ What the tabs of the window leave out so far:
 - Tabs are in the order their sessions were created in. A tab is not moved,
   nor given a name from the window: it is called by the title its program
   set, or by its program.
-- How tabs share the screen is forgotten when the window closes. No key puts tabs side by side, nor gives one more
+- No key puts tabs side by side, nor gives one more
   room. While several share the screen, a tab that is not on it is only
   reached with the mouse.
 - Only the shell of the user takes its tab along when it is left. The tab of

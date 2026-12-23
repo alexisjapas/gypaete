@@ -7,20 +7,23 @@
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, AnyView, App, ClickEvent, Context, CursorStyle, Div, DragMoveEvent, ElementId,
-    EmptyView, Entity, FontWeight, Hsla, MouseButton, MouseDownEvent, Pixels, SharedString,
-    Stateful, TextRun, Window, anchored, deferred, div, font, img, prelude::*, px, relative,
+    AnyElement, AnyView, App, Bounds, ClickEvent, Context, CursorStyle, Div, DragMoveEvent,
+    ElementId, EmptyView, Entity, FontWeight, Hsla, MouseButton, MouseDownEvent, Pixels,
+    SharedString, Stateful, TextRun, Window, anchored, deferred, div, font, img, point, prelude::*,
+    px, relative, size,
 };
 use gypaete_client::{AgentInfo, Comparison, SessionId, SessionInfo, Status, WorktreeInfo};
 
+use super::frame::Around;
 use super::{
     Compared, DaemonBuild, Divider, DraggedTab, End, ListEdge, Said, Selection, Workspace,
 };
 use crate::drawn::Named as _;
 use crate::marble::{LIST, PAGE, marble};
-use crate::marks::{self, Eye, LARGE_EYE, SMALL_EYE, WORDMARK};
+use crate::marks::{self, Eye, LARGE_EYE, MARK, SMALL_EYE, WORDMARK};
 use crate::menu::{self, Runs};
 use crate::places::{self, Line, Place, Row};
+use crate::settings::{self, Frame};
 use crate::spine;
 use crate::split::{Axis, Layout, Zone};
 use crate::status::{self, Mark};
@@ -44,7 +47,7 @@ const LONG_START: Duration = Duration::from_millis(400);
 const TERMINALS: &str = "Terminals";
 /// What is under the list.
 const ADD_A_REPOSITORY: &str = "+ Add a repository";
-const AGENTS: &str = "Agents…";
+const SETTINGS: &str = "Settings…";
 /// What leads to the last words of an agent whose worktree is ready.
 const READ: &str = "Read";
 /// What merges it once they were read.
@@ -57,6 +60,10 @@ const HEADER_HEIGHT: Pixels = px(54.);
 /// terminal: its name is not above the list, and the tabs are less high.
 const COMPACT_HEIGHT: Pixels = px(360.);
 const COMPACT_TABS_HEIGHT: Pixels = px(32.);
+/// The cell of the main working tree of a repository in a folded list, and
+/// how high that of a worktree is.
+const CELL: Pixels = px(30.);
+const SMALL_CELL: Pixels = px(15.);
 /// How wide what is between two terminals is for the pointer, and between
 /// the list and them. What is drawn is one line.
 const DIVIDER_WIDTH: Pixels = px(7.);
@@ -69,10 +76,14 @@ const PROMPT_CHARACTERS: usize = 44;
 
 /// What every part of the window is drawn with.
 #[derive(Clone, Copy)]
-struct Look {
-    theme: Theme,
-    colors: Colors,
-    compact: bool,
+pub(super) struct Look {
+    pub(super) theme: Theme,
+    pub(super) colors: Colors,
+    pub(super) compact: bool,
+    /// What the window draws around itself.
+    pub(super) around: Around,
+    /// What goes on is shown by something that moves.
+    moves: bool,
     /// The list only has its marks.
     folded: bool,
     /// How far what turns is, from 0 to 1.
@@ -80,14 +91,17 @@ struct Look {
 }
 
 /// What is said of something while the pointer rests on it.
-struct Tip {
+pub(super) struct Tip {
     words: SharedString,
     colors: Colors,
 }
 
 impl Tip {
     /// What makes one, for an element to show.
-    fn of(words: String, look: Look) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    pub(super) fn of(
+        words: String,
+        look: Look,
+    ) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
         let words = SharedString::from(words);
         let colors = look.colors;
         move |_, cx| {
@@ -169,6 +183,17 @@ struct Question {
     tick: Option<String>,
 }
 
+impl Look {
+    /// How high what is above the terminal is.
+    fn tabs_height(self) -> Pixels {
+        if self.compact {
+            COMPACT_TABS_HEIGHT
+        } else {
+            HEADER_HEIGHT
+        }
+    }
+}
+
 /// A box that is ticked, or not.
 fn tick_box(ticked: bool, look: Look) -> Div {
     let colors = look.colors;
@@ -183,6 +208,7 @@ fn tick_box(ticked: bool, look: Look) -> Div {
         .border_color(colors.accent)
         .when(ticked, |tick| {
             tick.bg(colors.accent).child(marks::mark(
+                MARK,
                 Mark::Done,
                 colors.on_accent,
                 colors.accent,
@@ -477,10 +503,20 @@ impl Workspace {
     /// The mark of a state. The one of what works turns: the window is then
     /// drawn again for its next step.
     fn mark(&self, mark: Mark, color: Hsla, look: Look) -> impl IntoElement + use<> {
+        self.sized_mark(MARK, mark, color, look)
+    }
+
+    fn sized_mark(
+        &self,
+        side: Pixels,
+        mark: Mark,
+        color: Hsla,
+        look: Look,
+    ) -> impl IntoElement + use<> {
         if mark == Mark::Working {
-            self.turns.set(true);
+            self.turns.set(look.moves);
         }
-        marks::mark(mark, color, look.colors.on_gold, look.turn)
+        marks::mark(side, mark, color, look.colors.on_gold, look.turn)
     }
 
     /// What a place that came to its end offers: to read what its agent
@@ -653,7 +689,19 @@ impl Workspace {
             .pl(px(14.))
             .pr(px(12.))
             .child(eye)
-            .child(div().flex_1().min_w_0().flex().children(name))
+            .child(
+                self.moves_the_window(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .flex()
+                        .items_center()
+                        .children(name),
+                    look,
+                    cx,
+                ),
+            )
             .children(pill)
     }
 
@@ -751,9 +799,21 @@ impl Workspace {
             let first = lines.first().map(|line| line.place.clone());
             let holds_shown = lines.iter().any(|line| line.place == self.place);
             let mut marks = div().flex().flex_col().gap(px(2.));
-            for line in &lines {
+            // The worktrees that matter most when there is no room for all.
+            let ranks: Vec<u8> = lines.iter().map(|line| self.rank_of(&line.place)).collect();
+            let shown = places::that_fit(&ranks);
+            for line in shown.iter().filter_map(|at| lines.get(*at)) {
                 marks = marks.child(self.place_cell(cells, line, look, cx));
                 cells += 1;
+            }
+            if shown.len() < lines.len() {
+                let hidden: Vec<&Line> = lines
+                    .iter()
+                    .enumerate()
+                    .filter(|(at, _)| !shown.contains(at))
+                    .map(|(_, line)| line)
+                    .collect();
+                marks = marks.child(self.more_places(index, &hidden, look, cx));
             }
             let loose = first.as_ref().is_some_and(Place::is_loose);
             let spine = self.spine(index, &name, listed, loose, holds_shown, look);
@@ -777,9 +837,12 @@ impl Workspace {
             drawn.push(
                 div()
                     .flex_shrink_0()
-                    .mx(px(6.))
+                    .mx(px(4.))
                     .py(px(7.))
                     .flex()
+                    // The name is in the middle of its marks, or they are in
+                    // the middle of it.
+                    .items_center()
                     .justify_between()
                     .when(index > 0, |group| {
                         group.border_t_1().border_color(look.colors.line_on_stone)
@@ -867,17 +930,24 @@ impl Workspace {
             Some(worktree) => menu::of_worktree(worktree, &self.agents),
             None => menu::to_start(place, &self.agents),
         };
+        // A worktree is half as high as the working tree it is attached to.
+        let (height, side, corner) = if place.is_attached() {
+            (SMALL_CELL, px(11.), px(4.))
+        } else {
+            (CELL, px(18.), px(6.))
+        };
         let to_show = place.clone();
         div()
             .id(("place", index))
             .named(&self.drawn, || name_of_part(place))
             .relative()
             .flex_shrink_0()
-            .size(px(26.))
+            .w(CELL)
+            .h(height)
             .flex()
             .items_center()
             .justify_center()
-            .rounded(px(6.))
+            .rounded(corner)
             .border_1()
             .border_color(on.border)
             .when_some(on.background, |cell, background| cell.bg(background))
@@ -895,13 +965,69 @@ impl Workspace {
                     this.open_menu(event.position, actions.clone(), window, cx);
                 }),
             )
-            .child(self.mark_of_line(mark, selected, on.dim, look))
+            .child(self.mark_of_line(side, mark, selected, on.dim, look))
+    }
+
+    /// How little a place of a folded list can be left out: those of 0 never
+    /// are.
+    fn rank_of(&self, place: &Place) -> u8 {
+        let tabs: Vec<&SessionInfo> = places::tabs(&self.sessions, place).collect();
+        let mark = self.mark_of(place, &tabs);
+        if self.place == *place || mark == Some(Mark::Waiting) {
+            return 0;
+        }
+        match mark {
+            Some(Mark::Done | Mark::Failed) => 1,
+            Some(Mark::Working) => 2,
+            Some(Mark::Stopped) => 4,
+            Some(_) => 3,
+            None => 5,
+        }
+    }
+
+    /// How many places of a repository a folded list has no room for, which
+    /// a click unfolds the list for.
+    fn more_places(
+        &self,
+        index: usize,
+        hidden: &[&Line],
+        look: Look,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let colors = look.colors;
+        let names: Vec<String> = hidden
+            .iter()
+            .map(|line| {
+                let worktree = line.listed.and_then(|listed| self.worktrees.get(listed));
+                name_of_line(&line.place, worktree)
+            })
+            .collect();
+        div()
+            .id(("more-places", index))
+            .named(&self.drawn, || "more-places".to_owned())
+            .relative()
+            .flex_shrink_0()
+            .w(CELL)
+            .h(SMALL_CELL)
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(4.))
+            .text_size(px(11.))
+            .line_height(relative(1.))
+            .text_color(colors.dim_on_stone)
+            .cursor_pointer()
+            .hover(move |style| style.bg(colors.accent.opacity(0.18)))
+            .tooltip(Tip::of(names.join(", "), look))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_list(cx)))
+            .child(SharedString::from(format!("+{}", hidden.len())))
     }
 
     /// The mark of a place on its line. A place without a tab has a ring as
     /// large as the others: the names are in one column.
     fn mark_of_line(
         &self,
+        side: Pixels,
         mark: Option<Mark>,
         selected: bool,
         dim: Hsla,
@@ -910,10 +1036,13 @@ impl Workspace {
         let Some(mark) = mark else {
             return div()
                 .flex_shrink_0()
-                .p(px(5.))
+                .size(side)
+                .flex()
+                .items_center()
+                .justify_center()
                 .child(
                     div()
-                        .size(px(6.))
+                        .size((side * 0.4).round())
                         .rounded_full()
                         .border_1()
                         .border_color(dim),
@@ -926,7 +1055,7 @@ impl Workspace {
             _ if selected => look.colors.on_accent,
             _ => mark_color(mark, &look.colors, dim),
         };
-        self.mark(mark, color, look).into_any_element()
+        self.sized_mark(side, mark, color, look).into_any_element()
     }
 
     /// How wide the list has to be for all that is written in it to be
@@ -962,7 +1091,7 @@ impl Workspace {
             .iter()
             .any(|tab| tab.status == Status::Waiting);
         let brand = Self::brand_width(waits);
-        let footer = text(ADD_A_REPOSITORY) + text(AGENTS) + px(18. + 30. + 24. + 12.);
+        let footer = text(ADD_A_REPOSITORY) + text(SETTINGS) + px(18. + 30. + 24. + 12.);
         let rows = places::rows(&self.sessions, &self.worktrees);
         let lines = rows.iter().map(|row| {
             let (place, listed) = match row {
@@ -1124,7 +1253,7 @@ impl Workspace {
         let mark = div()
             .flex_shrink_0()
             .pt(px(2.))
-            .child(self.mark_of_line(mark, selected, dim, look));
+            .child(self.mark_of_line(MARK, mark, selected, dim, look));
         let badge = self.words_of_place(place, &tabs);
         let end = self.end_button(
             ("end", index),
@@ -1277,6 +1406,21 @@ impl Workspace {
                             this.ask_for_repository(window, cx);
                         })),
                 )
+                .child(
+                    div()
+                        .id("settings")
+                        .named(&self.drawn, || "settings".to_owned())
+                        .relative()
+                        .p(px(3.))
+                        .rounded(px(5.))
+                        .cursor_pointer()
+                        .hover(move |style| style.bg(colors.accent.opacity(0.18)))
+                        .tooltip(Tip::of("Settings".to_owned(), look))
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.open_settings(window, cx);
+                        }))
+                        .child(marks::sliders(colors.dim_on_stone)),
+                )
                 .child(sign);
         }
         let build = match self.daemon {
@@ -1338,15 +1482,15 @@ impl Workspace {
                     .child(div().flex_1())
                     .child(
                         div()
-                            .id("choose-agents")
-                            .named(&self.drawn, || "choose-agents".to_owned())
+                            .id("settings")
+                            .named(&self.drawn, || "settings".to_owned())
                             .flex_shrink_0()
                             .cursor_pointer()
                             .hover(move |style| style.text_color(colors.title_on_stone))
                             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                this.choose_agents(window, cx);
+                                this.open_settings(window, cx);
                             }))
-                            .child(AGENTS),
+                            .child(SETTINGS),
                     )
                     .child(sign),
             )
@@ -1357,7 +1501,12 @@ impl Workspace {
     /// What is above the terminal: where the tabs are, the tabs of that
     /// place, and what opens another. It is there before a session is, so
     /// that the terminal has its size from the start.
-    fn tab_bar(&self, look: Look, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn tab_bar(
+        &self,
+        look: Look,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let colors = look.colors;
         let making = match &self.selection {
             Selection::Starting(_, making) => making.as_deref(),
@@ -1388,12 +1537,16 @@ impl Workspace {
             .pl(px(18.))
             .pr(px(16.))
             .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .font_family(TITLE_FONT)
-                    .text_size(if look.compact { HEADING_SIZE } else { px(19.) })
-                    .child(SharedString::from(label)),
+                self.moves_the_window(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(TITLE_FONT)
+                        .text_size(if look.compact { HEADING_SIZE } else { px(19.) })
+                        .child(SharedString::from(label)),
+                    look,
+                    cx,
+                ),
             )
             .when(attached, |heading| {
                 heading.child(
@@ -1414,7 +1567,7 @@ impl Workspace {
                 .items_center()
                 .px(px(14.))
                 .border_l_1()
-                .border_color(colors.line)
+                .border_color(colors.line_on_stone)
         };
 
         let selected = self.selected();
@@ -1432,15 +1585,10 @@ impl Workspace {
                 this.open_session(dragged.0.clone(), window, cx);
             }))
             .flex_shrink_0()
-            .h(if look.compact {
-                COMPACT_TABS_HEIGHT
-            } else {
-                HEADER_HEIGHT
-            })
+            .h(look.tabs_height())
             .flex()
-            .bg(colors.raised)
             .border_b_1()
-            .border_color(colors.line)
+            .border_color(colors.line_on_stone)
             .child(heading);
         for (index, tab) in tabs.iter().enumerate() {
             let mark = status::mark(tab);
@@ -1463,8 +1611,10 @@ impl Workspace {
                     // back.
                     .text_color(if on_screen && !tab.stopped {
                         colors.text
-                    } else {
+                    } else if on_screen {
                         colors.dim
+                    } else {
+                        colors.dim_on_stone
                     })
                     .hover(move |style| style.bg(colors.background).text_color(colors.text))
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -1515,7 +1665,7 @@ impl Workspace {
                 part().flex_shrink_0().px(px(10.)).child(
                     plus("new-tab", look)
                         .named(&self.drawn, || "new-tab".to_owned())
-                        .text_color(colors.dim)
+                        .text_color(colors.dim_on_stone)
                         .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                             match actions.as_slice() {
                                 [only] => this.choose(only.clone(), window, cx),
@@ -1527,7 +1677,17 @@ impl Workspace {
                 ),
             );
         }
-        bar = bar.child(div().flex_1());
+        bar = bar.child(
+            self.moves_the_window(
+                div()
+                    .flex_1()
+                    // However many tabs there are, something is left to move
+                    // the window by.
+                    .when(look.around.ours, |empty| empty.min_w(px(28.))),
+                look,
+                cx,
+            ),
+        );
         // What was changed in the host since the session was started is
         // not in it: said of the tab that is shown.
         if selected
@@ -1539,10 +1699,10 @@ impl Workspace {
                     .flex_shrink_0()
                     .self_center()
                     .px(px(10.))
-                    .text_color(colors.dim),
+                    .text_color(colors.dim_on_stone),
             );
         }
-        bar
+        bar.children(self.window_buttons(window.window_controls(), look))
     }
 
     /// The tabs that share the screen, each where it was put, when several
@@ -1807,23 +1967,23 @@ impl Workspace {
         Some(layer)
     }
 
-    /// The agents, in the place of the terminal: which are installed,
-    /// which are offered where a tab is opened, and which one the `+` of a
+    /// The settings, in the place of the terminal: what is around the
+    /// window, what moves in it, and the agents: which are installed, which
+    /// are offered where a tab is opened, and which one the `+` of a
     /// repository starts.
-    fn agents_page(&self, look: Look, cx: &mut Context<Self>) -> AnyElement {
+    fn settings_page(&self, look: Look, cx: &mut Context<Self>) -> AnyElement {
         let colors = look.colors;
+        let title = |words: &'static str| div().font_family(TITLE_FONT).child(words);
         let mut page = div()
             .w_full()
             .max_w(px(760.))
             .flex()
             .flex_col()
             .gap(px(6.))
-            .child(
-                div()
-                    .font_family(TITLE_FONT)
-                    .text_size(px(26.))
-                    .child("Agents"),
-            )
+            .child(title("Window").text_size(px(26.)))
+            .child(self.frame_choices(look, cx))
+            .child(self.animations_choice(look, cx))
+            .child(title("Agents").pt(px(22.)).text_size(px(26.)))
             .child(div().pb(px(10.)).text_color(colors.dim).child(
                 "Those that are ticked are offered where a tab is opened. The one that is \
                  preferred is started by the + of a repository, in a new worktree.",
@@ -1846,8 +2006,8 @@ impl Workspace {
                     .child("The daemon listed none."),
             );
         }
-        let done = button("agents-done", "Done", true, look).on_click(
-            cx.listener(|this, _: &ClickEvent, window, cx| this.stop_choosing_agents(window, cx)),
+        let done = button("settings-done", "Done", true, look).on_click(
+            cx.listener(|this, _: &ClickEvent, window, cx| this.close_settings(window, cx)),
         );
         page = page.child(
             div()
@@ -1859,7 +2019,7 @@ impl Workspace {
                 .child(small("Escape closes this too.").text_color(colors.dim)),
         );
         div()
-            .id("agents")
+            .id("settings-page")
             .size_full()
             .overflow_y_scroll()
             .flex()
@@ -1868,6 +2028,97 @@ impl Workspace {
             .p(if look.compact { px(14.) } else { px(32.) })
             .child(page)
             .into_any_element()
+    }
+
+    /// Who draws the title and the buttons of the window: one of three.
+    fn frame_choices(&self, look: Look, cx: &mut Context<Self>) -> Div {
+        let colors = look.colors;
+        let chosen = settings::current(cx).frame;
+        let mut choices = div().flex().flex_col().gap(px(6.)).child(
+            div()
+                .text_color(colors.dim)
+                .child("The title and the buttons of the window."),
+        );
+        for (index, frame) in Frame::ALL.into_iter().enumerate() {
+            let (words, more) = match frame {
+                Frame::Desktop => ("Native", "Those the desktop gives every window."),
+                Frame::Own => (
+                    "Gypaete's own",
+                    "At the end of the tabs. The window is moved by what is empty beside them.",
+                ),
+                Frame::Bare => (
+                    "None",
+                    "The keys of the desktop close the window, or its menu: a right click \
+                     beside the tabs.",
+                ),
+            };
+            let picked = frame == chosen;
+            choices = choices.child(
+                div()
+                    .id(("frame", index))
+                    .named(&self.drawn, || format!("frame:{index}"))
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .cursor_pointer()
+                    .hover(move |style| style.text_color(colors.title_on_stone))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.set(|settings| settings.frame = frame, window, cx);
+                    }))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .size(px(18.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_full()
+                            .border_1()
+                            .border_color(colors.accent)
+                            .when(picked, |ring| {
+                                ring.child(div().size(px(10.)).rounded_full().bg(colors.accent))
+                            }),
+                    )
+                    .child(div().flex_shrink_0().w(px(130.)).child(words))
+                    .child(small(more).min_w_0().text_color(colors.dim)),
+            );
+        }
+        // The desktop has the last word.
+        if chosen == Frame::Desktop && look.around.ours {
+            choices = choices.child(
+                small("This desktop draws none: the window has its own.").text_color(colors.dim),
+            );
+        }
+        choices
+    }
+
+    fn animations_choice(&self, look: Look, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let colors = look.colors;
+        div()
+            .id("animations")
+            .named(&self.drawn, || "animations".to_owned())
+            .relative()
+            .pt(px(8.))
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .cursor_pointer()
+            .hover(move |style| style.text_color(colors.title_on_stone))
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.set(
+                    |settings| settings.animations = !settings.animations,
+                    window,
+                    cx,
+                );
+            }))
+            .child(tick_box(look.moves, look))
+            .child(div().flex_shrink_0().w(px(130.)).child("Animations"))
+            .child(
+                small("The mark of an agent that works turns.")
+                    .min_w_0()
+                    .text_color(colors.dim),
+            )
     }
 
     fn agent_row(
@@ -1992,6 +2243,7 @@ impl Workspace {
                 self.stone.wrapping_add(stone),
                 PAGE,
                 look.theme,
+                Vec::new(),
             ))
             .child(
                 div()
@@ -2016,13 +2268,13 @@ impl Workspace {
         let content = self.shown_content(look, window, cx);
         let alone = self
             .selected()
-            .filter(|_| !self.choosing_agents && !self.layouts.contains_key(&self.place));
+            .filter(|_| !self.in_settings && !self.layouts.contains_key(&self.place));
         let target = alone.and_then(|tab| self.drop_target(tab, look, cx));
         // Over the terminal that is not there yet, which takes what is
         // typed meanwhile.
         let making = match &self.selection {
             Selection::Starting(_, Some(_))
-                if !self.choosing_agents
+                if !self.in_settings
                     && self.is_starting(cx)
                     && self.starting_since.elapsed() >= LONG_START =>
             {
@@ -2042,7 +2294,7 @@ impl Workspace {
 
     /// Says that a worktree is being made: git may have many files to write.
     fn making_a_worktree(&self, look: Look) -> impl IntoElement + use<> {
-        self.turns.set(true);
+        self.turns.set(look.moves);
         div()
             .named(&self.drawn, || "making-a-worktree".to_owned())
             .absolute()
@@ -2078,9 +2330,9 @@ impl Workspace {
     fn shown_content(&self, look: Look, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let colors = look.colors;
         let gone = self.gone();
-        let without_marble = if self.choosing_agents {
+        let without_marble = if self.in_settings {
             // In the place of the terminal, until the user has chosen.
-            Some(self.agents_page(look, cx))
+            Some(self.settings_page(look, cx))
         } else if gone.is_some() {
             None
         } else {
@@ -2729,12 +2981,15 @@ impl Workspace {
     /// The colors and the room there is, for the window as it is now.
     fn look(&self, window: &Window, cx: &App) -> Look {
         let theme = theme::current(cx);
+        let settings = settings::current(cx);
         Look {
             theme,
             colors: theme.colors(),
             compact: window.viewport_size().height < COMPACT_HEIGHT,
             folded: self.panel.folded,
-            turn: self.turn(),
+            around: Around::of(window, settings, cx),
+            moves: settings.animations,
+            turn: if settings.animations { self.turn() } else { 0. },
         }
     }
 }
@@ -2761,15 +3016,8 @@ impl Render for Workspace {
             .h_full()
             .flex_shrink_0()
             .overflow_hidden()
-            .bg(colors.background)
             .border_r_1()
-            .border_color(colors.line)
-            .child(marble(
-                self.list_surface.clone(),
-                self.stone,
-                LIST,
-                look.theme,
-            ))
+            .border_color(colors.line_on_stone)
             .child(
                 div()
                     .relative()
@@ -2813,9 +3061,26 @@ impl Render for Workspace {
             .h_full()
             .flex()
             .flex_col()
+            .child(self.tab_bar(look, window, cx))
+            // Under the tabs, which stay on their marble.
             .children(disconnected)
-            .child(self.tab_bar(look, cx))
             .child(div().flex_1().min_h_0().child(self.shown(look, window, cx)));
+
+        // One stone behind the list and the tabs.
+        let room = window.viewport_size();
+        let stone = marble(
+            self.list_surface.clone(),
+            self.stone,
+            LIST,
+            look.theme,
+            vec![
+                Bounds::new(point(px(0.), px(0.)), size(list_width, room.height)),
+                Bounds::new(
+                    point(list_width, px(0.)),
+                    size((room.width - list_width).max(px(0.)), look.tabs_height()),
+                ),
+            ],
+        );
 
         // Over everything else.
         let asked = if let Some(said) = &self.said {
@@ -2833,6 +3098,7 @@ impl Render for Workspace {
         if self.turns.get() {
             self.keep_turning(cx);
         }
+        self.note_how_it_is(window, cx);
 
         div()
             .relative()
@@ -2854,11 +3120,13 @@ impl Render for Workspace {
                     cx.notify();
                 }),
             )
+            .child(stone)
             .child(list)
             .child(main)
             .child(self.list_edge(list_width, look, cx))
             .children(asked)
             .children(menu)
+            .children(self.window_edges(look))
     }
 }
 

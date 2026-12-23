@@ -2473,6 +2473,7 @@ dependencies = [
  "gypaete-term",
  "image",
  "log",
+ "serde_json",
  "ttf-parser",
 ]
 

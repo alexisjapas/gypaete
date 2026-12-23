@@ -28,14 +28,16 @@ use gypaete_term::{Modes, Palette, Rgb, Snapshot};
 
 use crate::Failure;
 use crate::cli::Options;
+use crate::left;
 use crate::menu::{self, Action, Runs};
 use crate::metrics::Metrics;
 use crate::places::{self, Line, Place, Row};
+use crate::settings::{self, Frame};
 use crate::terminal_element::{CellSize, measure_cell};
 use crate::terminal_view::TerminalView;
 use crate::theme::{self, Theme};
 use crate::workspace::{
-    Compared, Connector, DaemonBuild, End, Reopen, Said, Workspace, session_to_create,
+    Compared, Connector, DaemonBuild, End, NoFrame, Reopen, Said, Workspace, session_to_create,
 };
 
 /// The line of what is in no repository, in the list.
@@ -352,6 +354,24 @@ impl Harness {
         self.window
             .update(&mut self.cx, action)
             .expect("window is open");
+    }
+
+    /// What the window says of itself.
+    fn act_for<R>(&mut self, look: impl FnOnce(&Workspace) -> R) -> R {
+        self.cx
+            .update_window(self.window.into(), |root, _, cx| {
+                let window = root.downcast::<Workspace>().expect("the window is one");
+                look(window.read(cx))
+            })
+            .expect("window is open")
+    }
+
+    /// Answers as a desktop that draws nothing around the window.
+    fn leave_the_frame_to_the_window(&mut self) {
+        self.cx.update(|cx| {
+            cx.set_global(NoFrame);
+            cx.refresh_windows();
+        });
     }
 
     /// The terminal view the window shows.
@@ -742,7 +762,10 @@ fn open_window(
     options: &Options,
 ) -> WindowHandle<Workspace> {
     // The fonts of the window, and a theme that is kept nowhere.
-    cx.update(|cx| theme::install(None, cx));
+    cx.update(|cx| {
+        theme::install(None, cx);
+        settings::install(None, cx);
+    });
     let connection = connector.connect().expect("connect to the daemon");
     let connector = connector.clone();
     let window = cx
@@ -3429,8 +3452,8 @@ fn agents_are_chosen_in_the_window_and_started_in_tabs() {
     // They are chosen where the terminal is, which what is typed does not
     // reach meanwhile.
     harness.resize(1100., 560.);
-    harness.click_on("choose-agents");
-    harness.wait_for_window("the agents are shown", |window| window.choosing_agents);
+    harness.click_on("settings");
+    harness.wait_for_window("the agents are shown", |window| window.in_settings);
     harness.picture("agents");
     harness.press("x");
     // One is no longer offered, and so no longer preferred.
@@ -3449,9 +3472,7 @@ fn agents_are_chosen_in_the_window_and_started_in_tabs() {
     });
     harness.picture("agents_chosen");
     harness.press("escape");
-    harness.wait_for_window("the terminal is shown again", |window| {
-        !window.choosing_agents
-    });
+    harness.wait_for_window("the terminal is shown again", |window| !window.in_settings);
     assert_eq!(harness.screen().row_text(0), "one");
 
     // The `+` of the tabs offers a terminal, then the agent.
@@ -4394,4 +4415,184 @@ fn the_tabs_of_a_worktree_an_agent_removed_are_closed_from_its_line() {
     harness.wait_for_window("its tab is closed", |window| {
         window.sessions.len() == 1 && window.place == Place::new("app", "")
     });
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn nothing_around_a_terminal_stays_in_the_theme_before() {
+    let mut harness = Harness::start("printf one; read -r _");
+    harness.wait_until("the first session", |snapshot| {
+        snapshot.row_text(0) == "one"
+    });
+    harness.resize(1000., 500.);
+    let first = harness.tab(0);
+    harness.start_session("printf two; read -r _");
+    harness.wait_until("the second session", |snapshot| {
+        snapshot.row_text(0) == "two"
+    });
+    harness.act(|window, _, cx| window.switch_theme(cx));
+    // The other tab was hidden meanwhile: its first frame can still be in
+    // the colors of before, but then all of it is.
+    harness.click_on(&first);
+    let shown = harness.render("tab_after_the_theme_changed");
+    let (x, y) = shown.at(0., 0.);
+    let around = shown.image.get_pixel(x - 4, y + 40).0;
+    let (x, y) = shown.at(40.5, 5.5);
+    let inside = shown.image.get_pixel(x, y).0;
+    assert_eq!(around, inside);
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_window_opens_as_the_one_before_was_left() {
+    let mut harness = Harness::start("printf one; read -r _");
+    let file = harness.connector.runtime_dir.path().join("window.json");
+    harness.cx.update(|cx| left::install(file.clone(), cx));
+    harness.wait_until("the first session", |snapshot| {
+        snapshot.row_text(0) == "one"
+    });
+    harness.resize(1000., 500.);
+    let first = harness.act_for(|window| window.selected().cloned().expect("a session"));
+    harness.start_session("printf two; read -r _");
+    harness.wait_until("the second session", |snapshot| {
+        snapshot.row_text(0) == "two"
+    });
+    let second = harness.act_for(|window| window.selected().cloned().expect("a session"));
+    // The two of them share the screen, and the older one is looked at.
+    harness.drag_tab(&first, "shown", (0.05, 0.5));
+    harness.wait_for_window("both share the screen", |window| window.panes().len() == 2);
+    let shared = harness.act_for(|window| window.layouts.clone());
+    assert_eq!(shared.len(), 1);
+    harness.act(|window, w, cx| window.select(first.clone(), w, cx));
+    harness.draw();
+    let deadline = Instant::now() + TIMEOUT;
+    let kept = |cx: &mut HeadlessAppContext| cx.update(|cx| left::kept(cx));
+    while kept(&mut harness.cx).session.as_ref() != Some(&first) {
+        assert!(Instant::now() < deadline, "nothing was written");
+        harness.cx.advance_clock(Duration::from_millis(600));
+        harness.draw();
+    }
+
+    // Not the session that was started last, as when nothing was kept.
+    harness.reopen_window();
+    harness.resize(1000., 500.);
+    let (selected, layouts) =
+        harness.act_for(|window| (window.selected().cloned(), window.layouts.clone()));
+    assert_eq!(selected.as_ref(), Some(&first));
+    assert_eq!(layouts, shared);
+
+    // What is asked for on the command line goes before.
+    harness.reopen_window_with(&Options {
+        session: Some(second.to_string()),
+        ..Options::default()
+    });
+    let selected = harness.act_for(|window| window.selected().cloned());
+    assert_eq!(selected.as_ref(), Some(&second));
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn the_window_has_the_buttons_that_were_chosen() {
+    let mut harness = Harness::start("printf one; read -r _");
+    harness.wait_until("the session", |snapshot| snapshot.row_text(0) == "one");
+    harness.resize(1100., 700.);
+    let buttons = ["minimize-window", "maximize-window", "close-window"];
+    let shown = |harness: &mut Harness| {
+        harness.draw();
+        buttons.map(|button| harness.act_for(|window| window.drawn.at(button).is_some()))
+    };
+    // The desktop draws them.
+    assert_eq!(shown(&mut harness), [false; 3]);
+
+    harness.click_on("settings");
+    harness.wait_for_window("the settings are shown", |window| window.in_settings);
+    harness.click_on("frame:1");
+    // As a desktop answers.
+    harness.leave_the_frame_to_the_window();
+    assert_eq!(shown(&mut harness), [true; 3]);
+    harness.wait_for_marble();
+    harness.picture("settings_own_buttons");
+
+    harness.click_on("frame:2");
+    assert_eq!(shown(&mut harness), [false; 3]);
+    harness.click_on("animations");
+    harness.act(|_, _, cx| {
+        let settings = settings::current(cx);
+        assert_eq!(settings.frame, Frame::Bare);
+        assert!(!settings.animations);
+    });
+    harness.act(|window, _, cx| window.switch_theme(cx));
+    harness.wait_for_marble();
+    harness.picture("settings_no_buttons_in_the_dark");
+
+    // A desktop that draws nothing leaves the window with what closes it.
+    harness.click_on("frame:0");
+    assert_eq!(shown(&mut harness), [true; 3]);
+    harness.press("escape");
+    harness.wait_for_window("the terminal is back", |window| !window.in_settings);
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_folded_list_stacks_the_worktrees_under_their_repository() {
+    let mut harness = Harness::start("printf one; cat");
+    harness.resize(1000., 700.);
+    harness.wait_until("the first session", |snapshot| {
+        snapshot.row_text(0) == "one"
+    });
+    add_a_repository(&mut harness, "app");
+    add_a_repository(&mut harness, "gypaete");
+    let mut made = Vec::new();
+    for repository in ["app", "gypaete", "gypaete", "gypaete", "gypaete", "gypaete"] {
+        harness.click_on(&format!("new-worktree:{repository}"));
+        harness.agree_to_the_name();
+        harness.wait_for_window("the worktree is there", |window| {
+            window.selected().is_some()
+                && window.place.is_attached()
+                && !made.contains(&window.place)
+        });
+        made.push(harness.act_for(|window| window.place.clone()));
+    }
+    harness.click_on("eye");
+    harness.wait_for_window("the list is folded", |window| window.panel.folded);
+    harness.wait_for_marble();
+    harness.picture("folded_list_stacked");
+
+    let main = harness.part(&place("gypaete", ""));
+    let last = made.last().expect("they were made");
+    let worktree = harness.part(&place("gypaete", &last.worktree));
+    assert_eq!(worktree.size.width, main.size.width);
+    // What is drawn is inside a border of one pixel.
+    let border = px(2.);
+    assert_eq!(
+        (worktree.size.height + border) * 2.,
+        main.size.height + border
+    );
+    // Three of the five, and how many are left out.
+    let stacked = |harness: &mut Harness| {
+        let mut count = 0;
+        for place_of in &made {
+            let name = place(&place_of.repository, &place_of.worktree);
+            let drawn = harness.act_for(|window| window.drawn.at(&name).is_some());
+            count += usize::from(drawn && place_of.repository == "gypaete");
+        }
+        count
+    };
+    assert_eq!(stacked(&mut harness), 3);
+    let more = harness.part("more-places");
+
+    // The name is in the middle of its marks.
+    let name = harness.part("repository:gypaete");
+    let middle = (main.top() + more.bottom()) / 2.;
+    assert!(
+        (name.center().y - middle).abs() < px(2.),
+        "{name:?} {middle:?}"
+    );
+
+    harness.click_on(&place("gypaete", ""));
+    harness.wait_for_window("the repository is shown", |window| {
+        window.place == Place::new("gypaete", "")
+    });
+    harness.click_on("more-places");
+    harness.wait_for_window("the list is wide", |window| !window.panel.folded);
 }

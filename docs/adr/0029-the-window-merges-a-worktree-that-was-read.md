@@ -81,8 +81,8 @@ the user and the repository ask for comes first.
   there is ended.
 - A merge that succeeds can be followed by a removal that fails. The message
   says that it is merged, and the worktree then has its bin.
-- What was read is known by the window alone: after it is opened again, the
-  last words are to be read once more.
+- What was read is known by the window alone, and kept for the next one with
+  the time the agent ended: words that came later are to be read.
 
 ## Alternatives considered
 

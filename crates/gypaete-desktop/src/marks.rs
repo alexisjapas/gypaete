@@ -135,10 +135,19 @@ pub(crate) fn lids(side: Pixels, color: Hsla, turn: f32) -> impl IntoElement {
     drawing(side, move |pen| draw_lids(pen, color, turn))
 }
 
+/// The side of the mark of a session, where there is room for its words.
+pub(crate) const MARK: Pixels = px(SIDE);
+
 /// The mark of the state of a session. `pupil` is for the one that waits,
 /// and `turn` for the one that moves: how far it is, from 0 to 1.
-pub(crate) fn mark(mark: Mark, color: Hsla, pupil: Hsla, turn: f32) -> impl IntoElement {
-    drawing(px(SIDE), move |pen| match mark {
+pub(crate) fn mark(
+    side: Pixels,
+    mark: Mark,
+    color: Hsla,
+    pupil: Hsla,
+    turn: f32,
+) -> impl IntoElement {
+    drawing(side, move |pen| match mark {
         // An open eye: it looks at whoever it waits for.
         Mark::Waiting => {
             pen.fill(color, |pen, path| pen.circle(path, (8., 8.), 6.75));
@@ -198,6 +207,62 @@ pub(crate) fn bin(color: Hsla) -> impl IntoElement {
             path.move_to(pen.at(9.25, 7.));
             path.line_to(pen.at(9., 11.25));
         });
+    })
+}
+
+/// What a button of the window does to it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WindowSign {
+    Minimize,
+    Maximize,
+    Close,
+}
+
+impl WindowSign {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Minimize => "minimize-window",
+            Self::Maximize => "maximize-window",
+            Self::Close => "close-window",
+        }
+    }
+}
+
+pub(crate) fn window_sign(sign: WindowSign, color: Hsla) -> impl IntoElement {
+    drawing(px(SIDE), move |pen| {
+        pen.line(1.4, color, |pen, path| match sign {
+            WindowSign::Minimize => {
+                path.move_to(pen.at(3.5, 11.5));
+                path.line_to(pen.at(12.5, 11.5));
+            }
+            WindowSign::Maximize => {
+                path.move_to(pen.at(3.75, 3.75));
+                path.line_to(pen.at(12.25, 3.75));
+                path.line_to(pen.at(12.25, 12.25));
+                path.line_to(pen.at(3.75, 12.25));
+                path.close();
+            }
+            WindowSign::Close => {
+                path.move_to(pen.at(4., 4.));
+                path.line_to(pen.at(12., 12.));
+                path.move_to(pen.at(12., 4.));
+                path.line_to(pen.at(4., 12.));
+            }
+        });
+    })
+}
+
+/// The sign of the settings, where there is no room for the word: three
+/// lines, each with what is moved along it.
+pub(crate) fn sliders(color: Hsla) -> impl IntoElement {
+    drawing(px(18.), move |pen| {
+        for (y, at) in [(3.75, 10.5), (8., 5.5), (12.25, 9.)] {
+            pen.line(1.3, color, |pen, path| {
+                path.move_to(pen.at(2., y));
+                path.line_to(pen.at(14., y));
+            });
+            pen.fill(color, |pen, path| pen.circle(path, (at, y), 2.));
+        }
     })
 }
 

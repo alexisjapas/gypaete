@@ -124,7 +124,7 @@ right, above it, below it, or in its place, and what is between two
 terminals is dragged to share the room otherwise. One of them has the keys,
 and is marked. A tab that is selected while it is not on the screen takes
 the place of the one that had the keys. A tab dropped on a side of its own
-terminal leaves the rest to the tab that was looked at before it. All of it is view state: the window
+terminal leaves the rest to the tab that was looked at before it. All of it is view state, which the next window takes up: the window
 keeps it, and no other client hears of it.
 
 ## Consequences
@@ -145,7 +145,6 @@ keeps it, and no other client hears of it.
 - A terminal that shares the screen is smaller than the window: its program
   is told of its new size each time that changes, and all along while what
   is between two terminals is dragged, as when the window is resized.
-- How the screen is shared is forgotten when the window closes.
 - A daemon from before this decision refuses an empty branch and does not
   know the new requests. The window says that the daemon is another build
   and offers to restart it
