@@ -11,7 +11,7 @@
 
 use std::path::{Path, PathBuf};
 
-use gypaete_proto::{ErrorCode, ErrorReply};
+use gypaete_proto::{ErrorCode, ErrorReply, SessionId};
 use serde_json::{Value, json};
 
 use crate::files;
@@ -34,6 +34,9 @@ pub(crate) struct Mark {
     pub(crate) head: String,
     /// What was done, or nothing.
     pub(crate) summary: String,
+    /// The session it was said from, if it was from one. It only leads the
+    /// user to what the agent there said.
+    pub(crate) session: Option<SessionId>,
 }
 
 #[derive(Debug)]
@@ -139,6 +142,10 @@ fn parse(text: &str) -> Result<Vec<Mark>, String> {
                 path: PathBuf::from(text("path")?),
                 head: text("head")?.to_owned(),
                 summary: text("summary")?.to_owned(),
+                session: entry
+                    .get("session")
+                    .and_then(Value::as_str)
+                    .map(SessionId::new),
             })
         })
         .collect()
@@ -152,6 +159,7 @@ fn render(marks: &[Mark]) -> String {
                 "path": mark.path.to_string_lossy(),
                 "head": mark.head,
                 "summary": mark.summary,
+                "session": mark.session.as_ref().map(SessionId::as_str),
             })
         })
         .collect();
@@ -171,11 +179,13 @@ mod tests {
                 path: PathBuf::from("/data/worktrees/app/fix"),
                 head: "16e6af1".to_owned(),
                 summary: "the \"wheel\" scrolls".to_owned(),
+                session: Some(SessionId::new("7")),
             },
             Mark {
                 path: PathBuf::from("/data/worktrees/app/tarn"),
                 head: "1090fda".to_owned(),
                 summary: String::new(),
+                session: None,
             },
         ];
         assert_eq!(parse(&render(&marks)), Ok(marks));

@@ -244,8 +244,7 @@ pub struct WorktreeInfo {
     /// working tree, the repository itself can no longer be read.
     pub missing: bool,
     /// Its work was said to be ready to be merged. `None` when it was not,
-    /// when what it holds is no longer what was said to be ready, and when
-    /// it is merged.
+    /// and when what it holds is no longer what was said to be ready.
     pub readiness: Option<Readiness>,
 }
 
@@ -260,13 +259,21 @@ pub struct Readiness {
     /// How many commits the main working tree has that the worktree does
     /// not: it moved on since.
     pub behind: u64,
+    /// The session this was said from, if it was from one.
+    pub session: Option<SessionId>,
 }
 
 impl Readiness {
     /// Whether it can be merged as it is: the worktree has all that the
     /// main working tree has.
     pub fn is_ready(&self) -> bool {
-        self.behind == 0
+        self.ahead > 0 && self.behind == 0
+    }
+
+    /// Whether the main working tree has all of it: nothing is left to do
+    /// in the worktree.
+    pub fn is_merged(&self) -> bool {
+        self.ahead == 0
     }
 }
 
@@ -503,11 +510,25 @@ pub enum ClientRequest {
         directory: String,
         /// What was done, in a few words, or nothing.
         summary: String,
+        /// The session this is said from, if it is from one.
+        session: Option<SessionId>,
     },
     /// Takes [`Self::MarkReady`] back. Answered with [`ServerReply::Ok`].
     UnmarkReady {
         /// An absolute path anywhere inside the worktree.
         directory: String,
+    },
+    /// Merges a worktree that is ready into what the main working tree has
+    /// checked out, and removes it with its sessions. Refused with nothing
+    /// merged when it cannot be. Answered with [`ServerReply::Ok`].
+    MergeWorktree {
+        repository: String,
+        /// The name of the worktree.
+        name: String,
+        /// The commit the user agreed to merge.
+        head: String,
+        /// The sessions there that the user knows of.
+        close: Vec<SessionId>,
     },
     /// Gives the branch a worktree has checked out another name. The
     /// worktree stays where it is and keeps its own name. Refused for the
@@ -775,11 +796,30 @@ impl WireMessage for ClientMessage {
                     name: name.clone(),
                 }),
             ),
-            ClientRequest::MarkReady { directory, summary } => (
+            ClientRequest::MarkReady {
+                directory,
+                summary,
+                session,
+            } => (
                 None,
                 Body::MarkReady(wire::MarkReady {
                     directory: directory.clone(),
                     summary: summary.clone(),
+                    session: name_of_session(session.as_ref()),
+                }),
+            ),
+            ClientRequest::MergeWorktree {
+                repository,
+                name,
+                head,
+                close,
+            } => (
+                None,
+                Body::MergeWorktree(wire::MergeWorktree {
+                    repository: repository.clone(),
+                    name: name.clone(),
+                    head: head.clone(),
+                    close: close.iter().map(ToString::to_string).collect(),
                 }),
             ),
             ClientRequest::UnmarkReady { directory } => (
@@ -924,6 +964,13 @@ impl WireMessage for ClientMessage {
             Some(Body::MarkReady(mark)) => ClientRequest::MarkReady {
                 directory: mark.directory,
                 summary: mark.summary,
+                session: session_named(mark.session),
+            },
+            Some(Body::MergeWorktree(merge)) => ClientRequest::MergeWorktree {
+                repository: merge.repository,
+                name: merge.name,
+                head: merge.head,
+                close: merge.close.into_iter().map(SessionId::new).collect(),
             },
             Some(Body::UnmarkReady(unmark)) => ClientRequest::UnmarkReady {
                 directory: unmark.directory,
@@ -1021,6 +1068,7 @@ impl WireMessage for ServerMessage {
                                         summary: readiness.summary.clone(),
                                         ahead: readiness.ahead,
                                         behind: readiness.behind,
+                                        session: name_of_session(readiness.session.as_ref()),
                                     }
                                 }),
                             })
@@ -1142,6 +1190,7 @@ impl WireMessage for ServerMessage {
                             summary: readiness.summary,
                             ahead: readiness.ahead,
                             behind: readiness.behind,
+                            session: session_named(readiness.session),
                         }),
                     })
                     .collect(),
@@ -1503,6 +1552,15 @@ fn resize_from_wire(resize: wire::Resize) -> Result<Resize, ProtocolError> {
     })
 }
 
+/// A session that may not be there, as it is written: nothing for none.
+fn name_of_session(session: Option<&SessionId>) -> String {
+    session.map(ToString::to_string).unwrap_or_default()
+}
+
+fn session_named(name: String) -> Option<SessionId> {
+    (!name.is_empty()).then(|| SessionId::new(name))
+}
+
 #[cfg(test)]
 mod tests {
     use gypaete_term::{Emulator, EmulatorConfig, Snapshot};
@@ -1722,6 +1780,18 @@ mod tests {
             ClientRequest::MarkReady {
                 directory: "/data/worktrees/gypaete/tarn".to_owned(),
                 summary: "the wheel scrolls the right way".to_owned(),
+                session: None,
+            },
+            ClientRequest::MarkReady {
+                directory: "/data/worktrees/gypaete/tarn".to_owned(),
+                summary: String::new(),
+                session: Some(SessionId::new("s7")),
+            },
+            ClientRequest::MergeWorktree {
+                repository: "gypaete".to_owned(),
+                name: "tarn".to_owned(),
+                head: "16e6af1".to_owned(),
+                close: vec![SessionId::new("s7"), SessionId::new("s8")],
             },
             ClientRequest::UnmarkReady {
                 directory: "/data/worktrees/gypaete/tarn".to_owned(),
@@ -1822,6 +1892,7 @@ mod tests {
                         summary: "the wheel scrolls the right way".to_owned(),
                         ahead: 3,
                         behind: 1,
+                        session: Some(SessionId::new("s7")),
                     }),
                     ..WorktreeInfo::default()
                 },

@@ -303,7 +303,7 @@ not the runtime directory: `$GYPAETE_DATA_DIR` if set, else
 | `list` | The width the user gave the list of the window, in pixels, and `folded` when it was left folded. Written by the window, not by the daemon. |
 | `repositories.lock` | Locked while that list is changed, so that two daemons sharing the directory do not lose each other's change. |
 | `agents.json` | Which agents the user wants offered where one is started, and which one is preferred ([ADR-0025](adr/0025-the-daemon-knows-which-agents-are-offered.md), proposed). Not there until a choice is made. Written beside itself and renamed. A file that cannot be read is left as it is: the agents are not listed until it is dealt with. |
-| `ready.json` | The worktrees that were said to be ready to be merged ([ADR-0028](adr/0028-the-agent-of-a-worktree-says-it-is-ready-to-merge.md), proposed): the path of each, the commit it was said of, and what was done. Written beside itself and renamed, under the lock `ready.lock`. A file that cannot be read is left as it is: nothing is shown as ready until it is dealt with. |
+| `ready.json` | The worktrees that were said to be ready to be merged ([ADR-0028](adr/0028-the-agent-of-a-worktree-says-it-is-ready-to-merge.md), proposed): the path of each, the commit it was said of, what was done, and the session it was said from. Written beside itself and renamed, under the lock `ready.lock`. A file that cannot be read is left as it is: nothing is shown as ready until it is dealt with. |
 | `worktrees/<repository>/<worktree>/` | The worktrees Gypaete created. They hold work that may not be committed, which is why they are not in the runtime directory. |
 | `sessions/<runtime directory>/sessions.json` | What it takes to start each session of that runtime directory again ([ADR-0023](adr/0023-sessions-are-kept-and-started-again-on-request.md), proposed): the command that was asked for, the directory, the agent and its conversation, the last title. The directory is named after the path of the runtime directory, with `%2F` for each `/`, so that two daemons that share a data directory keep their sessions apart. For the user alone, like its directory: the arguments of an agent hold what was asked of it. Written beside itself and renamed. A file that cannot be read is put aside as `sessions.json.unusable`, and the list starts empty. |
 | `sessions/<runtime directory>/<session>.terminal` | What the terminal of a session held when its host ended on request: its history and its screen, as the bytes that print them again. For the user alone. Removed when the session is closed, and before a new session is given the same number. |
@@ -383,7 +383,8 @@ for the daemon to name. `ProposeWorktree` asks for a name nothing has, to
 put to the user first. The branch of a worktree is given another name by
 `RenameBranch`, and `RelocateRepository` tells where a repository is now
 that its directory was moved. `MarkReady` says that a worktree can be
-merged, and `UnmarkReady` takes it back. A client that subscribed is told
+merged, `UnmarkReady` takes it back, and `MergeWorktree` merges it and
+removes it. A client that subscribed is told
 when the daemon changed its repositories or their worktrees, and when the
 agent of a session in a repository ends its turn, without being told what
 changed: it asks for the list again.
@@ -539,8 +540,11 @@ sequenceDiagram
 - **Reporting.** Each hook runs `gypaete hook claude`, which turns what
   Claude Code says into one of seven events (started, turn started, active,
   blocked, unblocked, turn ended, ended) and sends it to the daemon. It
-  prints nothing and always succeeds, so that it can never change what the
-  agent does; without a daemon it gives up at once.
+  always succeeds, and prints nothing, so that it does not change what the
+  agent does; without a daemon it gives up at once. There is one exception:
+  in a worktree, the hook that starts a conversation answers with a few
+  sentences for the agent, on how to say that its work there is ready to be
+  merged (see [Worktrees](#worktrees)).
 - **Taking a conversation up again.** What Claude Code reports carries the
   identifier of its conversation, which the daemon keeps with the session.
   A session that is started again is given the options it was first started
@@ -819,9 +823,21 @@ command line, and from the window for what is said at the end:
   `ready.json`, and asks git at each listing what has become of it. Another
   commit, or a change, and nothing is said any more; the main working tree
   moves on, and the worktree is listed as behind, by how many commits; it
-  has everything, and the work is merged. `gypaete worktree list` has a
-  column for it when there is something to say. Nothing is merged by
-  Gypaete: that is **planned**, first from the menu of the worktree.
+  has everything, and the worktree is listed as merged. `gypaete worktree
+  list` has a column for it when there is something to say. An agent is told
+  of the command, by the full path of the program, when its conversation
+  starts in a worktree. In one try on a throwaway repository, Claude Code was
+  asked to close its worktree: it took in the commit that the main working
+  tree had made meanwhile, and said that it was ready. Codex is answered the
+  same, which was not tried.
+- **The merge**
+  ([ADR-0029](adr/0029-the-window-merges-a-worktree-that-was-read.md),
+  proposed). `MergeWorktree` brings the branch of the main working tree
+  forward to the commit that is ready, with `git merge --ff-only`, and then
+  removes the worktree with the sessions its user was told of. Everything
+  that would prevent it is looked for first: the worktree is ready at the
+  commit the user agreed to, no agent works or waits there, and nothing
+  prevents the removal. Nothing is pushed. Only the window asks for it.
 
 ### In the window
 
@@ -870,6 +886,20 @@ last there. From the list and the tabs:
   on since. An agent that works or that waits there is told first. "Mark as
   ready to merge" and "Mark as not ready", in the menu of the line, do by
   hand what `gypaete ready` does; the reason of a refusal is shown.
+- **It is read, then merged.** Once no agent there works or waits, its line
+  has a button "Read", which leads to the tab of the agent that said it is
+  ready, as a click on the line does; then to any other tab there whose agent
+  ended its turn while nobody looked. What an agent said last is read when
+  its terminal is on the screen of the window that is active. The button is
+  then "Merge", on the line and above the tabs. It asks one question, which
+  Enter answers: the worktree is merged and removed with its tabs. Nothing
+  has to be ticked: a terminal that still runs there is ended, and the
+  question says so. It is taken back if an agent there is given something to
+  do meanwhile.
+- **A worktree that was merged or removed with git**, by an agent or by hand,
+  says "merged", when it had been said to be ready, or "removed", when it
+  still has tabs. A bin is there in the place of "Merge", to remove it or to
+  close its tabs.
 - **Tabs share the screen** once one is dragged onto a terminal: near an
   edge it goes on that side, left, right, above or below, and in the middle
   it takes the place of what is there; where it would go is shown before it
@@ -941,7 +971,9 @@ and Ctrl+Shift+PageDown and Ctrl+Shift+PageUp through the places of the
 list.
 
 What ends or removes something has no button, only an entry in the menu of
-a right click: a button is one stray click away.
+a right click: a button is one stray click away. The end of a worktree that
+is ready, merged or gone is the exception: nothing is lost there, and it
+asks.
 
 The list follows the daemon: clients that subscribed are told when the
 daemon adds or forgets a repository, makes or removes a worktree, or
@@ -1153,7 +1185,11 @@ What milestone 1 leaves out, short of what a terminal user would expect:
 - What is ready to be merged is asked of git when the worktrees are listed.
   The window asks again when the daemon changed something and when an agent
   ends its turn: a commit or a merge made in a terminal shows at the next of
-  those.
+  those. The merge checks it again.
+- Several worktrees that are ready are merged one by one, by hand. Each merge
+  makes the others late, and their agents have to be asked to take it in.
+- Whether what an agent said last was read is only known by the window that
+  showed it, until it closes.
 - In the sandbox Codex 0.177.4 gives its commands by default, `git commit`
   in a worktree and `gypaete ready` both fail: git writes in the main working
   tree, and `ready` connects to the socket of the daemon. The user has to

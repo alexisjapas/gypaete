@@ -33,7 +33,7 @@ use crate::panel::Panel;
 use crate::places::{self, Place};
 use crate::spine::Spines;
 use crate::split::{Axis, Layout, Zone};
-use crate::status::{self, Notice};
+use crate::status::{self, Mark, Notice};
 use crate::task_prompt::{
     Named, Outcome, RenamePrompt, Task as AskedTask, TaskPrompt, WorktreePrompt,
 };
@@ -146,12 +146,43 @@ pub(crate) enum Said {
         /// Whether what was committed there is merged.
         compared: Compared,
     },
+    /// A worktree that came to its end is about to go, with its tabs, once
+    /// it is merged: Enter does it, any other key does not. There is no box to tick: it is only
+    /// asked where no agent works.
+    Ending {
+        repository: String,
+        worktree: String,
+        /// The commit it had when it was asked: what the user agrees to.
+        head: String,
+    },
     /// A repository is about to be forgotten: Enter does it, any other key
     /// does not.
     Forgetting { repository: String },
     /// A session whose program still runs is about to be closed: Enter does
     /// it, any other key does not.
     Closing(SessionId),
+}
+
+/// How a worktree came to its end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum End {
+    /// Its work is ready to be merged.
+    Ready,
+    /// Its work was said to be ready, and the main working tree has it.
+    Merged,
+    /// It was removed with git itself: only its tabs are left.
+    Removed,
+}
+
+impl End {
+    /// What is said of the worktree, in a word.
+    pub(crate) fn word(self) -> &'static str {
+        match self {
+            Self::Ready => "ready to merge",
+            Self::Merged => "merged",
+            Self::Removed => "removed",
+        }
+    }
 }
 
 /// What the daemon says of the commits of a worktree next to those of the
@@ -294,6 +325,13 @@ pub(crate) struct Workspace {
     listing: bool,
     /// They changed again since they were asked for.
     listing_again: bool,
+    /// The worktrees that have tabs, and that git did not know any more
+    /// when the daemon last listed those of their repository.
+    removed_with_git: HashSet<Place>,
+    /// The end of the turn of an agent that was on the screen, by when it
+    /// was: what it said then was read. Kept by the window, as what was
+    /// looked at.
+    read: HashMap<SessionId, u64>,
     /// The agents that can be started by their name, as the daemon last
     /// listed them: those that are offered are in the menus.
     pub(crate) agents: Vec<AgentInfo>,
@@ -418,6 +456,8 @@ impl Workspace {
             worktrees: Vec::new(),
             listing: false,
             listing_again: false,
+            removed_with_git: HashSet::new(),
+            read: HashMap::new(),
             agents: Vec::new(),
             agents_unknown: None,
             listing_agents: false,
@@ -674,6 +714,7 @@ impl Workspace {
         self.worktrees = worktrees;
         self.daemon = daemon;
         places::arrange(&mut self.sessions, &self.worktrees);
+        self.note_what_was_removed();
         self.disconnected = None;
         // Before any terminal is asked for: the first screen of each has the
         // colors of the window.
@@ -767,6 +808,7 @@ impl Workspace {
                 } else if selected {
                     self.show_title(window);
                 }
+                self.withdraw_what_goes_on(window, cx);
                 // Whoever is looking at the session sees what it does.
                 if let Some(notice) = notice
                     && !(selected && window.is_window_active())
@@ -962,6 +1004,12 @@ impl Workspace {
                     Ok(worktrees) => {
                         this.worktrees = worktrees;
                         places::arrange(&mut this.sessions, &this.worktrees);
+                        // A session that came meanwhile can be in a worktree
+                        // made since: the next answer tells.
+                        if !this.listing_again {
+                            this.note_what_was_removed();
+                        }
+                        this.withdraw_what_goes_on(window, cx);
                         let left = this.leave_what_is_gone();
                         // What could not be started because its directory is
                         // gone gives way to what says so.
@@ -1134,6 +1182,7 @@ impl Workspace {
     fn forget(&mut self, session: &SessionId) -> Option<SessionId> {
         self.views.remove(session);
         self.looked_at.retain(|tab| tab != session);
+        self.read.remove(session);
         // What shared the screen with it stays there: the one that comes
         // after it, or else before it, is looked at next.
         let beside_it = self.session(session).map(Place::of).and_then(|place| {
@@ -1281,7 +1330,12 @@ impl Workspace {
                 repository,
                 worktree,
                 ..
-            }) if agreed => self.remove_worktree(repository, worktree, window, cx),
+            }) if agreed => self.remove_worktree(repository, worktree, None, window, cx),
+            Some(Said::Ending {
+                repository,
+                worktree,
+                head,
+            }) if agreed => self.end(repository, worktree, head, window, cx),
             Some(Said::Forgetting { repository }) if agreed => {
                 self.forget_repository(repository, window, cx);
             }
@@ -1289,6 +1343,174 @@ impl Workspace {
             _ => {}
         }
         self.show_selection(window, cx);
+    }
+
+    /// Notes which worktrees that have tabs git does not know any more: an
+    /// agent, or the user, removed them without Gypaete.
+    fn note_what_was_removed(&mut self) {
+        let is_there = |place: &Place| {
+            self.worktree(place)
+                .is_some_and(|worktree| !worktree.missing)
+        };
+        self.removed_with_git = self
+            .sessions
+            .iter()
+            .map(Place::of)
+            .filter(|place| {
+                place.is_attached()
+                    && self.worktree(place).is_none()
+                    && is_there(&Place::new(&place.repository, ""))
+            })
+            .collect();
+    }
+
+    /// The sessions that go with a worktree.
+    fn sessions_of<'a>(&'a self, place: &'a Place) -> impl Iterator<Item = &'a SessionInfo> {
+        let directory = self.worktree(place).map(|known| known.path.as_str());
+        places::inside(&self.sessions, place, directory)
+    }
+
+    /// How a worktree came to its end, if it did and no agent works there
+    /// or waits for the user.
+    pub(crate) fn end_of(&self, place: &Place) -> Option<End> {
+        if !place.is_attached() {
+            return None;
+        }
+        let end = match self.worktree(place) {
+            Some(worktree) => {
+                let readiness = worktree.readiness.as_ref()?;
+                if readiness.is_merged() {
+                    Some(End::Merged)
+                } else {
+                    readiness.is_ready().then_some(End::Ready)
+                }
+            }
+            None => self
+                .removed_with_git
+                .contains(place)
+                .then_some(End::Removed),
+        }?;
+        let goes_on = self
+            .sessions_of(place)
+            .any(|session| matches!(status::mark(session), Mark::Working | Mark::Waiting));
+        (!goes_on).then_some(end)
+    }
+
+    /// The tab to read before a worktree that came to its end goes: the one
+    /// whose agent said that it is ready, then any other whose agent ended
+    /// its turn while nobody looked. None once all were read.
+    pub(crate) fn to_read(&self, place: &Place) -> Option<SessionId> {
+        self.end_of(place)?;
+        let by = self
+            .worktree(place)
+            .and_then(|known| known.readiness.as_ref()?.session.as_ref());
+        self.sessions_of(place)
+            .filter(|session| {
+                status::mark(session) == Mark::Done
+                    && self.read.get(&session.id) != Some(&session.status_unix_ms)
+            })
+            .max_by_key(|session| (by == Some(&session.id), session.status_unix_ms))
+            .map(|session| session.id.clone())
+    }
+
+    /// Notes that what the agents on the screen last said is read: their
+    /// terminals are shown, in the window the user works in.
+    fn note_what_is_read(&mut self, window: &Window) {
+        if self.choosing_agents || !window.is_window_active() {
+            return;
+        }
+        let selected = self.selected().and_then(|id| self.session(id));
+        let on_screen: Vec<(SessionId, u64)> = selected
+            .into_iter()
+            .chain(
+                selected
+                    .is_some()
+                    .then(|| self.panes())
+                    .into_iter()
+                    .flatten(),
+            )
+            .filter(|session| status::mark(session) == Mark::Done)
+            .map(|session| (session.id.clone(), session.status_unix_ms))
+            .collect();
+        self.read.extend(on_screen);
+    }
+
+    /// Asks whether to do away with a worktree that came to its end. What
+    /// its agents said is read first: it is shown instead when it was not.
+    pub(crate) fn ask_to_end(
+        &mut self,
+        place: &Place,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(session) = self.to_read(place) {
+            self.select(session, window, cx);
+            return;
+        }
+        if self.end_of(place).is_none() {
+            return;
+        }
+        let ending = Said::Ending {
+            repository: place.repository.clone(),
+            worktree: place.worktree.clone(),
+            head: self.head_of(place),
+        };
+        self.say(ending, window, cx);
+        // What was committed there since the last listing is noticed, and
+        // takes the question back.
+        self.list_worktrees(window, cx);
+    }
+
+    /// The commit a worktree has checked out, as far as the daemon said.
+    fn head_of(&self, place: &Place) -> String {
+        self.worktree(place)
+            .map(|worktree| worktree.head.clone())
+            .unwrap_or_default()
+    }
+
+    /// Takes back the question about a worktree that came to its end when
+    /// it goes on after all: an agent was given something to do, or it has
+    /// changed since.
+    fn withdraw_what_goes_on(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Said::Ending {
+            repository,
+            worktree,
+            head,
+        }) = &self.said
+        else {
+            return;
+        };
+        let place = Place::new(repository, worktree);
+        if self.end_of(&place).is_none() || self.head_of(&place) != *head {
+            self.said = None;
+            self.show_selection(window, cx);
+        }
+    }
+
+    /// Does away with a worktree that came to its end: it is merged if it
+    /// was not, and removed with its tabs. Only they are closed when git
+    /// does not have it any more.
+    fn end(
+        &mut self,
+        repository: String,
+        worktree: String,
+        head: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.end_of(&Place::new(&repository, &worktree)) {
+            Some(End::Ready) => {
+                self.remove_worktree(repository, worktree, Some(head), window, cx);
+            }
+            Some(End::Merged) => self.remove_worktree(repository, worktree, None, window, cx),
+            Some(End::Removed) => {
+                let (active, inactive) = self.inside(&repository, &worktree);
+                for session in active.iter().chain(&inactive) {
+                    self.close(session, cx);
+                }
+            }
+            None => {}
+        }
     }
 
     /// What goes with a worktree when it is removed: the sessions there
@@ -1648,7 +1870,7 @@ impl Workspace {
         };
         let marking = cx.background_spawn(async move {
             if ready {
-                client.mark_ready(&path, "").map(|_| ())
+                client.mark_ready(&path, "", None).map(|_| ())
             } else {
                 client.unmark_ready(&path)
             }
@@ -1740,24 +1962,34 @@ impl Workspace {
     }
 
     /// Removes a worktree with the sessions there, away from the UI thread,
-    /// and asks for the list again; a refusal is said. It is never forced: what git holds for
-    /// work that is not committed stays.
+    /// and asks for the list again; a refusal is said. With `merge`, the
+    /// commit the user agreed to, it is merged first. It is never forced:
+    /// what git holds for work that is not committed stays.
     fn remove_worktree(
         &mut self,
         repository: String,
         worktree: String,
+        merge: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(client) = self.client.clone() else {
             return;
         };
+        let done = if merge.is_some() {
+            "merged and removed"
+        } else {
+            "removed"
+        };
         let place = places::heading(&repository, &worktree);
         // Those the user was told of. The daemon refuses if there are more.
         let (mut close, inactive) = self.inside(&repository, &worktree);
         close.extend(inactive);
         let removing = cx.background_spawn(async move {
-            client.remove_worktree(&repository, &worktree, false, &close)
+            match merge {
+                Some(head) => client.merge_worktree(&repository, &worktree, &head, &close),
+                None => client.remove_worktree(&repository, &worktree, false, &close),
+            }
         });
         cx.spawn_in(window, async move |this, cx| {
             let removed = removing.await;
@@ -1767,10 +1999,12 @@ impl Workspace {
                 Ok(()) => this.list_worktrees(window, cx),
                 Err(error) => {
                     let refusal = Said::Refusal {
-                        what: format!("{place} was not removed."),
+                        what: format!("{place} was not {done}."),
                         why: describe(&error),
                     };
                     this.say(refusal, window, cx);
+                    // What it was refused for may not be shown yet.
+                    this.list_worktrees(window, cx);
                 }
             });
         })
@@ -2113,11 +2347,15 @@ impl Workspace {
         self.select(session, window, cx);
     }
 
-    /// Shows a place whose line was clicked. This is when it matters that
-    /// its directory is still where it was, which nothing else tells: the
+    /// Shows a place whose line was clicked: where it came to its end, what
+    /// is to be read of it first. This is when it matters that its
+    /// directory is still where it was, which nothing else tells: the
     /// daemon is asked again.
     pub(crate) fn visit(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
-        self.select_place(place, window, cx);
+        match self.to_read(&place) {
+            Some(session) => self.select(session, window, cx),
+            None => self.select_place(place, window, cx),
+        }
         self.list_worktrees(window, cx);
     }
 

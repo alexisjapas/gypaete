@@ -484,16 +484,43 @@ impl Client {
     /// Says that the work of the worktree `directory` is in, as it is
     /// committed at this moment, is ready to be merged into what the main
     /// working tree has checked out. `summary` says what was done, or
-    /// nothing. Refused when it cannot be merged as it is.
-    pub fn mark_ready(&self, directory: &str, summary: &str) -> Result<Comparison, ClientError> {
+    /// nothing, and `session` where it is said, if in one. Refused when it
+    /// cannot be merged as it is.
+    pub fn mark_ready(
+        &self,
+        directory: &str,
+        summary: &str,
+        session: Option<SessionId>,
+    ) -> Result<Comparison, ClientError> {
         let request = ClientRequest::MarkReady {
             directory: directory.to_owned(),
             summary: summary.to_owned(),
+            session,
         };
         match self.inner.request(request)? {
             ServerReply::Comparison(comparison) => Ok(comparison),
             other => Err(unexpected(other)),
         }
+    }
+
+    /// Merges a worktree that is ready into what the main working tree of
+    /// its repository has checked out, and removes it with the sessions in
+    /// `close`: only for a user who asked for it. `head` is the commit they
+    /// agreed to. When it is refused before the merge, nothing changed; an
+    /// error says so when it was merged and could not be removed.
+    pub fn merge_worktree(
+        &self,
+        repository: &str,
+        name: &str,
+        head: &str,
+        close: &[SessionId],
+    ) -> Result<(), ClientError> {
+        self.inner.request_ok(ClientRequest::MergeWorktree {
+            repository: repository.to_owned(),
+            name: name.to_owned(),
+            head: head.to_owned(),
+            close: close.to_vec(),
+        })
     }
 
     /// Takes back that the worktree `directory` is in is ready to be

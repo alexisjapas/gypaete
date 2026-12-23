@@ -20,8 +20,8 @@ use gpui::{
 };
 use gpui_renderer_wgpu::CosmicTextSystem;
 use gypaete_client::{
-    AgentEvent, AgentEventKind, Client, Comparison, CreateSession, Exit, RuntimeDir, SessionId,
-    Status,
+    AgentEvent, AgentEventKind, Client, Comparison, CreateSession, Exit, InWorktree, RuntimeDir,
+    SessionId, Status,
 };
 use gypaete_daemon::{Daemon, DaemonConfig, GitCli, ThreadLauncher};
 use gypaete_term::{Modes, Palette, Rgb, Snapshot};
@@ -35,7 +35,7 @@ use crate::terminal_element::{CellSize, measure_cell};
 use crate::terminal_view::TerminalView;
 use crate::theme::{self, Theme};
 use crate::workspace::{
-    Compared, Connector, DaemonBuild, Reopen, Said, Workspace, session_to_create,
+    Compared, Connector, DaemonBuild, End, Reopen, Said, Workspace, session_to_create,
 };
 
 /// The line of what is in no repository, in the list.
@@ -3169,7 +3169,7 @@ fn a_worktree_says_that_its_work_is_ready_to_be_merged() {
     let socket = harness.connector.runtime_dir.daemon_socket();
     let client = Client::connect(&socket, "test", |_| {}).expect("connect to the daemon");
     client
-        .mark_ready(&path, "the wheel scrolls the right way")
+        .mark_ready(&path, "the wheel scrolls the right way", None)
         .expect("it is ready");
     harness.wait_for_window("what was done is told", |window| {
         window.worktrees[1]
@@ -4177,4 +4177,221 @@ fn a_stopped_tab_is_started_from_its_column() {
         snapshot.row_text(3) == "x"
     });
     harness.picture("one_started_side_by_side");
+}
+
+/// What git answers, in a repository.
+fn git_says(directory: &std::path::Path, args: &[&str]) -> String {
+    let output = std::process::Command::new("git")
+        .args(args)
+        .current_dir(directory)
+        .output()
+        .expect("git runs");
+    assert!(output.status.success(), "{output:?}");
+    String::from_utf8_lossy(&output.stdout)
+        .trim_end()
+        .to_owned()
+}
+
+/// A worktree `fix` of a repository `app`, made for a tab whose program
+/// only waits: the repository, the worktree and the session.
+fn a_worktree_with_a_tab(harness: &mut Harness) -> (std::path::PathBuf, String, SessionId) {
+    let app = add_a_repository(harness, "app");
+    harness.act(|window, w, cx| {
+        let sh = ["sh", "-c", "printf two; cat"].map(str::to_owned);
+        let create = CreateSession {
+            cwd: window.worktrees[0].path.clone(),
+            worktree: Some(InWorktree {
+                repository: "app".to_owned(),
+                branch: "fix".to_owned(),
+                base: String::new(),
+            }),
+            ..session_to_create(&sh)
+        };
+        window.start(create, None, w, cx);
+    });
+    harness.wait_for_window("the worktree has its tab", |window| {
+        window.worktrees.len() == 2
+            && window.sessions.len() == 2
+            && window.selected() == Some(&window.sessions[1].id)
+    });
+    let (path, session) = harness
+        .window
+        .update(&mut harness.cx, |window, _, _| {
+            let path = window.worktrees[1].path.clone();
+            (path, window.sessions[1].id.clone())
+        })
+        .expect("window is open");
+    (app, path, session)
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_worktree_that_is_ready_is_read_then_merged_and_removed_with_its_tabs() {
+    let mut harness = Harness::start("printf one; cat");
+    harness.resize(1000., 600.);
+    harness.wait_until("the first session", |snapshot| {
+        snapshot.row_text(0) == "one"
+    });
+    let (app, path, session) = a_worktree_with_a_tab(&mut harness);
+    let fix = Place::new("app", "fix");
+    let button = format!("end:{}", place("app", "fix"));
+    let has_button = |harness: &mut Harness| {
+        harness.draw();
+        let drawn = harness.window.update(&mut harness.cx, |window, _, _| {
+            window.drawn.at(&button).is_some()
+        });
+        drawn.expect("window is open")
+    };
+    let work = std::path::PathBuf::from(&path);
+    git(
+        &work,
+        &["commit", "--quiet", "--allow-empty", "--message", "work"],
+    );
+    let head = git_says(&work, &["rev-parse", "HEAD"]);
+    // The user is elsewhere when the agent says that it is ready.
+    harness.click_on(&place("app", ""));
+    harness.report(&session, AgentEvent::new(AgentEventKind::TurnStarted));
+    let socket = harness.connector.runtime_dir.daemon_socket();
+    let client = Client::connect(&socket, "test", |_| {}).expect("connect to the daemon");
+    client
+        .mark_ready(&path, "the wheel scrolls", Some(session.clone()))
+        .expect("it is ready");
+    harness.wait_for_window("it is known to be ready", |window| {
+        window.worktrees[1].readiness.is_some() && window.sessions[1].status == Status::Working
+    });
+    // Its turn is not over: nothing is offered yet.
+    assert!(!has_button(&mut harness));
+    let last_words = "The wheel scrolls the right way.";
+    let end = AgentEvent::new(AgentEventKind::TurnEnded).detail(last_words);
+    harness.report(&session, end);
+    harness.wait_for_window("its last words are to be read", |window| {
+        window.to_read(&fix) == Some(session.clone())
+    });
+    harness.picture("worktree_ready_to_read");
+
+    // The button leads to them, and asks nothing yet.
+    harness.click_on(&button);
+    harness.wait_for_window("its tab is shown", |window| {
+        window.selected() == Some(&session) && window.said.is_none()
+    });
+    harness.draw();
+    harness.wait_for_window("they are read", |window| {
+        window.end_of(&fix) == Some(End::Ready) && window.to_read(&fix).is_none()
+    });
+    harness.picture("worktree_ready_read");
+
+    // Now it asks, and Escape keeps everything.
+    let asked = Said::Ending {
+        repository: "app".to_owned(),
+        worktree: "fix".to_owned(),
+        head: head.clone(),
+    };
+    harness.click_on(&button);
+    harness.wait_for_window("it is asked", |window| window.said == Some(asked.clone()));
+    harness.picture("worktree_ready_asked");
+    harness.press("escape");
+    harness.wait_for_window("nothing is asked", |window| window.said.is_none());
+    assert!(std::path::Path::new(&path).exists());
+
+    // Above the terminal too. The agent is given something to do: the
+    // question is taken back, and so is the button.
+    harness.click_on("end-of-shown");
+    harness.wait_for_window("it is asked", |window| window.said == Some(asked.clone()));
+    harness.report(&session, AgentEvent::new(AgentEventKind::TurnStarted));
+    harness.wait_for_window("it is asked no more", |window| window.said.is_none());
+    assert!(!has_button(&mut harness));
+    // What it says next is on the screen: there is nothing to go and read.
+    harness.report(&session, AgentEvent::new(AgentEventKind::TurnEnded));
+    harness.wait_for_window("the turn is over", |window| {
+        window.sessions[1].status == Status::Done
+    });
+    harness.click_on(&button);
+    harness.wait_for_window("it is asked", |window| window.said == Some(asked.clone()));
+    // One answer, and no box to tick though its program still runs.
+    harness.press("enter");
+    harness.wait_for_window("it is gone with its tab", |window| {
+        window.worktrees.len() == 1
+            && window.sessions.len() == 1
+            && window.place == Place::new("app", "")
+    });
+    assert!(!work.exists());
+    assert_eq!(git_says(&app, &["rev-parse", "main"]), head);
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_worktree_that_was_merged_with_git_only_has_to_be_removed() {
+    let mut harness = Harness::start("printf one; cat");
+    harness.resize(1000., 600.);
+    harness.wait_until("the first session", |snapshot| {
+        snapshot.row_text(0) == "one"
+    });
+    let (app, path, session) = a_worktree_with_a_tab(&mut harness);
+    let fix = Place::new("app", "fix");
+    let commit = ["commit", "--quiet", "--allow-empty", "--message", "work"];
+    git(std::path::Path::new(&path), &commit);
+    let socket = harness.connector.runtime_dir.daemon_socket();
+    let client = Client::connect(&socket, "test", |_| {}).expect("connect to the daemon");
+    client.mark_ready(&path, "", None).expect("it is ready");
+    git(&app, &["merge", "--quiet", "fix"]);
+    harness.report(&session, AgentEvent::new(AgentEventKind::TurnEnded));
+    harness.wait_for_window("it is known to be merged", |window| {
+        window.end_of(&fix) == Some(End::Merged) && window.to_read(&fix).is_none()
+    });
+    harness.picture("worktree_merged");
+
+    // A file is in the way: nothing goes, and the reason is said.
+    let notes = std::path::Path::new(&path).join("notes");
+    harness.click_on("end-of-shown");
+    harness.wait_for_window("it is asked", |window| {
+        matches!(window.said, Some(Said::Ending { .. }))
+    });
+    std::fs::write(&notes, "to do").expect("write a file");
+    harness.press("enter");
+    harness.wait_for_window("the refusal is said", |window| {
+        matches!(&window.said, Some(Said::Refusal { why, .. }) if why.contains("not committed"))
+    });
+    assert!(notes.exists());
+    std::fs::remove_file(&notes).expect("delete it");
+    harness.press("escape");
+    harness.act(|window, w, cx| window.list_worktrees(w, cx));
+    harness.wait_for_window("it is merged again", |window| {
+        window.end_of(&fix) == Some(End::Merged)
+    });
+    harness.click_on("end-of-shown");
+    harness.press("enter");
+    harness.wait_for_window("it is gone with its tab", |window| {
+        window.worktrees.len() == 1 && window.sessions.len() == 1
+    });
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn the_tabs_of_a_worktree_an_agent_removed_are_closed_from_its_line() {
+    let mut harness = Harness::start("printf one; cat");
+    harness.resize(1000., 600.);
+    harness.wait_until("the first session", |snapshot| {
+        snapshot.row_text(0) == "one"
+    });
+    let (app, path, session) = a_worktree_with_a_tab(&mut harness);
+    let fix = Place::new("app", "fix");
+    harness.report(&session, AgentEvent::new(AgentEventKind::TurnStarted));
+    harness.wait_for_window("the agent works", |window| {
+        window.sessions[1].status == Status::Working
+    });
+    git(&app, &["worktree", "remove", "--force", &path]);
+    // Nothing tells of it until the turn is over.
+    harness.report(&session, AgentEvent::new(AgentEventKind::TurnEnded));
+    harness.wait_for_window("it is noticed", |window| {
+        window.worktrees.len() == 1 && window.end_of(&fix) == Some(End::Removed)
+    });
+    harness.click_on(&format!("end:{}", place("app", "fix")));
+    harness.wait_for_window("it is asked", |window| {
+        matches!(window.said, Some(Said::Ending { .. }))
+    });
+    harness.picture("worktree_removed_asked");
+    harness.click_on("agree");
+    harness.wait_for_window("its tab is closed", |window| {
+        window.sessions.len() == 1 && window.place == Place::new("app", "")
+    });
 }

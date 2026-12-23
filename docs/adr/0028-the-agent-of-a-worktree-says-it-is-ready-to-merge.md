@@ -4,6 +4,8 @@
 - Date: 2026-12-23
 - Refines: [ADR-0010](0010-worktree-model.md),
   [ADR-0018](0018-git-is-the-record-of-worktrees.md)
+- Refined by: [ADR-0029](0029-the-window-merges-a-worktree-that-was-read.md),
+  for how agents are told, what is said once it is merged, and the merge
 
 ## Context
 
@@ -31,8 +33,9 @@ working tree.
 
 **The agent of the worktree prepares its branch.** It takes in what the main
 working tree has checked out, resolves the conflicts, runs the tests and
-commits. The instructions of the repository, its `AGENTS.md`, tell it so:
-Gypaete gives agents no instruction of its own.
+commits. It is told so when its conversation starts
+([ADR-0029](0029-the-window-merges-a-worktree-that-was-read.md)), and what the
+repository says in its `AGENTS.md` comes first.
 
 **It then says so, with `gypaete ready "<what was done>"`**, typed in the
 worktree. The user can say it too, from the menu of the worktree in the
@@ -53,16 +56,18 @@ listed:
 
 - another commit is checked out, or something is not committed: the worktree
   is not ready, and nothing is said of it;
-- the main working tree has everything: it is merged, and nothing is said;
+- the main working tree has everything: it is *merged*;
 - the main working tree has commits it does not have: it is listed as
   *behind*, by how many;
 - otherwise it is *ready*, with its number of commits and its summary.
 
 **The user merges.** Nothing touches the branch of the main working tree
-without the user having asked for that merge. **Planned**, in this order:
+without the user having asked for that merge. The first of these exists, the
+others are **planned**, in this order:
 
-1. A merge from the menu of a worktree that is ready, in the main working
-   tree and on this machine, after which its removal is proposed.
+1. A merge from the line of a worktree that is ready, in the main working
+   tree and on this machine, with its removal
+   ([ADR-0029](0029-the-window-merges-a-worktree-that-was-read.md)).
 2. Those that are ready as a queue, merged one at a time. After each merge
    the agent of the next one is asked to take in the new state of the branch
    and to run the tests again.
@@ -97,8 +102,9 @@ worktree.
   moved with it. They have to be made again.
 - In the default sandbox of Codex, neither the commit nor `gypaete ready`
   works: the user has to allow them outside of it.
-- The repository has to tell its agents, once. An agent that is not told
-  never says it is ready, and the user can do it by hand.
+- An agent that Gypaete does not tell, any but Claude Code and Codex, never
+  says it is ready unless its repository asks for it. The user can do it by
+  hand.
 
 ## Alternatives considered
 

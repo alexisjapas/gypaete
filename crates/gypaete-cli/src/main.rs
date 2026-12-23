@@ -23,7 +23,9 @@ use gypaete_client::{
 };
 use gypaete_daemon::{Daemon, DaemonConfig, DaemonError, GitCli, ProcessLauncher, Report};
 use gypaete_host::HostConfig;
-use gypaete_proto::local::{READY_LINE, RuntimeDir, SESSION_VARIABLE, TOO_OLD_LINE};
+use gypaete_proto::local::{
+    READY_LINE, REPOSITORY_VARIABLE, RuntimeDir, SESSION_VARIABLE, TOO_OLD_LINE, WORKTREE_VARIABLE,
+};
 
 use crate::args::{Command, New};
 use crate::attach::Ending;
@@ -211,7 +213,12 @@ fn run(command: Command) -> Result<ExitCode, String> {
                 client.unmark_ready(&directory).map_err(explain)?;
                 print("Not ready to be merged any more.");
             } else {
-                let ready = client.mark_ready(&directory, &summary).map_err(explain)?;
+                // The window leads the user to what the agent says there.
+                let session = std::env::var(SESSION_VARIABLE).ok();
+                let session = session.filter(|id| !id.is_empty()).map(SessionId::new);
+                let ready = client
+                    .mark_ready(&directory, &summary, session)
+                    .map_err(explain)?;
                 print(&ready_in_words(&ready));
             }
         }
@@ -228,7 +235,8 @@ fn ready_in_words(ready: &Comparison) -> String {
         &ready.base
     };
     format!(
-        "{} is ready: {} to merge into {base}. The user merges.",
+        "{} is ready: {} to merge into {base}. The user merges it from the window of Gypaete, \
+         which then removes the worktree: leave both to them.",
         ready.branch,
         commits(ready.ahead)
     )
@@ -430,9 +438,10 @@ fn host(args: Vec<OsString>) -> Result<ExitCode, String> {
 /// Reports what an agent says to one of its hooks.
 ///
 /// The agent waits for the hook, and takes what it prints and how it ends
-/// for an answer: nothing is printed on the standard output, and the hook
-/// always succeeds. Why a report could not be made is only logged, and at a
-/// level that is silent unless asked for.
+/// for an answer: nothing is printed on the standard output but what an
+/// agent that starts in a worktree is told, and the hook always succeeds.
+/// Why a report could not be made is only logged, and at a level that is
+/// silent unless asked for.
 fn hook(args: &[OsString]) -> ExitCode {
     match report(args) {
         Ok(()) => {}
@@ -447,6 +456,16 @@ enum Unreported {
     /// The hook was not run the way an agent started by Gypaete runs it.
     Misused(String),
     Failed(String),
+}
+
+/// Whether this runs in a session that was started in a worktree, and not
+/// in the main working tree of a repository, nor outside of any.
+fn is_in_a_worktree() -> bool {
+    let of = |name| std::env::var_os(name).filter(|path| !path.is_empty());
+    match (of(REPOSITORY_VARIABLE), of(WORKTREE_VARIABLE)) {
+        (Some(repository), Some(worktree)) => repository != worktree,
+        _ => false,
+    }
 }
 
 fn report(args: &[OsString]) -> Result<(), Unreported> {
@@ -471,6 +490,12 @@ fn report(args: &[OsString]) -> Result<(), Unreported> {
         .take(HOOK_INPUT_BYTES)
         .read_to_end(&mut said)
         .map_err(|error| Unreported::Failed(format!("cannot read the standard input: {error}")))?;
+    if is_in_a_worktree()
+        && let Ok(program) = std::env::current_exe()
+        && let Some(told) = agent.told_at_start(&said, &program)
+    {
+        print(&told);
+    }
     // Most of what an agent says is not about its status.
     let Some(event) = agent.event(&said) else {
         return Ok(());
@@ -733,10 +758,13 @@ fn worktree_table(worktrees: &[WorktreeInfo], sessions: &[SessionInfo], home: &s
 }
 
 fn readiness_in_words(readiness: &Readiness) -> String {
-    if !readiness.is_ready() {
+    let mut words = if readiness.is_merged() {
+        "merged".to_owned()
+    } else if readiness.is_ready() {
+        commits(readiness.ahead)
+    } else {
         return format!("no more: {} behind", commits(readiness.behind));
-    }
-    let mut words = commits(readiness.ahead);
+    };
     if !readiness.summary.is_empty() {
         words.push_str(": ");
         words.push_str(&shorten(&readiness.summary, 60));
@@ -1236,6 +1264,7 @@ gone        -           -           -         ~/Code/gone (missing)
                 summary: summary.to_owned(),
                 ahead,
                 behind,
+                session: None,
             }),
             ..WorktreeInfo::default()
         };
@@ -1243,6 +1272,7 @@ gone        -           -           -         ~/Code/gone (missing)
             worktree("fix", Some((1, 0, "the wheel scrolls"))),
             worktree("tarn", Some((3, 0, ""))),
             worktree("ibex", Some((3, 2, "colors"))),
+            worktree("lynx", Some((0, 2, "paws"))),
             worktree("avens", None),
         ];
         assert_eq!(
@@ -1252,6 +1282,7 @@ REPOSITORY  WORKTREE  BRANCH  SESSIONS  DIRECTORY    READY
 app         fix       fix     -         /data/fix    1 commit: the wheel scrolls
 app         tarn      tarn    -         /data/tarn   3 commits
 app         ibex      ibex    -         /data/ibex   no more: 2 commits behind
+app         lynx      lynx    -         /data/lynx   merged: paws
 app         avens     avens   -         /data/avens
 "
         );
@@ -1266,13 +1297,14 @@ app         avens     avens   -         /data/avens
         };
         assert_eq!(
             ready_in_words(&ready),
-            "fix is ready: 1 commit to merge into main. The user merges."
+            "fix is ready: 1 commit to merge into main. The user merges it from the window of \
+             Gypaete, which then removes the worktree: leave both to them."
         );
         ready.base.clear();
         ready.ahead = 2;
-        assert_eq!(
-            ready_in_words(&ready),
-            "fix is ready: 2 commits to merge into the main working tree. The user merges."
+        assert!(
+            ready_in_words(&ready)
+                .starts_with("fix is ready: 2 commits to merge into the main working tree. ")
         );
     }
 

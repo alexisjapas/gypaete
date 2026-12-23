@@ -111,6 +111,31 @@ fn described(
     info
 }
 
+/// Removes a worktree, merged first if it is to be. It is not removed under
+/// a session, unless the user agreed to close it. What runs is asked for by
+/// the thread that removes, at the moment it is about to: what ran when the
+/// request came may be out of date by then.
+fn remove_worktree(
+    all: &Repositories,
+    removal: Removal<'_>,
+    events: &SyncSender<Event>,
+) -> Result<ServerReply, ErrorReply> {
+    let running = || {
+        let (reply, answer) = mpsc::sync_channel(1);
+        events.send(Event::Running { reply }).ok()?;
+        answer.recv().ok()
+    };
+    let end = |sessions| {
+        let (closed, answer) = mpsc::sync_channel(1);
+        events
+            .send(Event::CloseSessions { sessions, closed })
+            .ok()?;
+        answer.recv().ok()
+    };
+    all.remove_worktree(removal, running, end)
+        .map(|()| ServerReply::Ok)
+}
+
 /// What a request about repositories does to them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Work {
@@ -122,6 +147,9 @@ enum Work {
     /// It changes which agents are offered, when it succeeds: the clients
     /// that subscribed are told.
     ChangesAgents,
+    /// Changes them in several steps, of which the first can be done when
+    /// another fails: they are looked at again either way.
+    Merges,
 }
 
 /// A request waiting for its reply: who asked, and under which identifier.
@@ -624,32 +652,34 @@ impl Registry {
                 force,
                 close,
             } => {
-                // A worktree is not removed under a session, unless the
-                // user agreed to close it. What runs is asked for by the
-                // thread that removes, at the moment it is about to: what
-                // runs now may be out of date by then.
                 let events = self.events.clone();
                 self.work(request, Work::Changes, move |all| {
-                    let running = || {
-                        let (reply, answer) = mpsc::sync_channel(1);
-                        events.send(Event::Running { reply }).ok()?;
-                        answer.recv().ok()
-                    };
-                    let end = |sessions| {
-                        let (closed, answer) = mpsc::sync_channel(1);
-                        events
-                            .send(Event::CloseSessions { sessions, closed })
-                            .ok()?;
-                        answer.recv().ok()
-                    };
                     let removal = Removal {
                         repository: &repository,
                         name: &name,
+                        merge: None,
                         force,
                         close: &close,
                     };
-                    all.remove_worktree(removal, running, end)
-                        .map(|()| ServerReply::Ok)
+                    remove_worktree(all, removal, &events)
+                });
+            }
+            ClientRequest::MergeWorktree {
+                repository,
+                name,
+                head,
+                close,
+            } => {
+                let events = self.events.clone();
+                self.work(request, Work::Merges, move |all| {
+                    let removal = Removal {
+                        repository: &repository,
+                        name: &name,
+                        merge: Some(&head),
+                        force: false,
+                        close: &close,
+                    };
+                    remove_worktree(all, removal, &events)
                 });
             }
             ClientRequest::ProposeWorktree { repository } => {
@@ -662,9 +692,13 @@ impl Registry {
                     all.compare(&repository, &name).map(ServerReply::Comparison)
                 });
             }
-            ClientRequest::MarkReady { directory, summary } => {
+            ClientRequest::MarkReady {
+                directory,
+                summary,
+                session,
+            } => {
                 self.work(request, Work::Changes, move |all| {
-                    all.mark_ready(&directory, &summary)
+                    all.mark_ready(&directory, &summary, session)
                         .map(ServerReply::Comparison)
                 });
             }
@@ -1097,6 +1131,9 @@ impl Registry {
                 // Whoever asked has its answer before the news it made.
                 let _ = events.send(Event::Answer { request, reply });
                 match work {
+                    Work::Merges => {
+                        let _ = events.send(Event::WorktreesChanged);
+                    }
                     Work::Changes if done => {
                         let _ = events.send(Event::WorktreesChanged);
                     }

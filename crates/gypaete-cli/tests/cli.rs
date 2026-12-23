@@ -69,7 +69,10 @@ impl Sandbox {
             .args(args)
             .envs(self.env())
             .env_remove("GYPAETE_BIN")
-            .env_remove("GYPAETE_LOG");
+            .env_remove("GYPAETE_LOG")
+            // The tests can be run in a session of Gypaete.
+            .env_remove("GYPAETE_REPOSITORY")
+            .env_remove("GYPAETE_WORKTREE");
         command
     }
 
@@ -1724,7 +1727,7 @@ fn an_agent_says_that_its_worktree_is_ready_to_be_merged() {
         )
     );
     git(&fix, &commit);
-    let said = "fix is ready: 1 commit to merge into main. The user merges.\n";
+    let said = "fix is ready: 1 commit to merge into main. The user merges it from the window of Gypaete, which then removes the worktree: leave both to them.\n";
     assert_eq!(
         sandbox.run_in(&fix, &["ready", "the wheel scrolls"]),
         Run::ok(said, "")
@@ -1916,6 +1919,57 @@ fn what_cannot_be_done_with_a_repository_is_said() {
         git(&sandbox.worktree("site", "earlier"), &["rev-parse", "HEAD"]),
         first
     );
+}
+
+#[test]
+fn an_agent_is_told_how_to_say_that_its_worktree_is_ready_and_says_it() {
+    let sandbox = Sandbox::new();
+    let app = sandbox.repository("app");
+    assert_eq!(sandbox.run_in(&app, &["repo", "add"]).code, Some(0));
+    // It says what its hook answers, then waits.
+    let start = r#"'{"hook_event_name":"SessionStart","source":"startup"}'"#;
+    let script = format!("printf '%s' {start} | '{GYPAETE}' hook claude > told; exec cat");
+    let new = |more: &[&str]| {
+        let args = [&["new", "--detached"], more, &["--", "sh", "-c", &script]].concat();
+        let run = sandbox.run_in(&app, &args);
+        assert_eq!(run.code, Some(0), "{run:?}");
+    };
+    let (client, events) = sandbox.client();
+    client.subscribe().expect("subscribe");
+    let told = |session: &str, directory: &Path| {
+        // It answers before it reports.
+        wait_for_status(&client, &events, session, Status::Idle);
+        std::fs::read_to_string(directory.join("told")).expect("read it")
+    };
+
+    // In the main working tree there is nothing to say.
+    new(&[]);
+    assert_eq!(told("1", &app), "");
+    std::fs::remove_file(app.join("told")).expect("delete it");
+    new(&["-w", "fix"]);
+    let fix = sandbox.worktree("app", "fix");
+    let words = told("2", &fix);
+    assert!(words.contains("additionalContext"), "{words}");
+    assert!(words.contains(&format!("{GYPAETE} ready")), "{words}");
+    std::fs::remove_file(fix.join("told")).expect("delete it");
+
+    // The window is told where it was said.
+    git(
+        &fix,
+        &["commit", "--quiet", "--allow-empty", "--message", "work"],
+    );
+    let output = sandbox
+        .command(&["ready", "the wheel scrolls"])
+        .current_dir(&fix)
+        .env(SESSION_VARIABLE, "2")
+        .output()
+        .expect("gypaete runs");
+    let said = Run::from(output);
+    assert_eq!(said.code, Some(0), "{said:?}");
+    assert!(said.stdout.contains("leave both to them"), "{said:?}");
+    let listed = client.list_worktrees("app").expect("list");
+    let readiness = listed[1].readiness.clone().expect("it is ready");
+    assert_eq!(readiness.session, Some(SessionId::new("2")));
 }
 
 #[test]

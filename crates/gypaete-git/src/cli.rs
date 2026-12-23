@@ -223,6 +223,21 @@ impl Git for GitCli {
             .ok_or_else(|| unexpected("rev-list --count", &output))
     }
 
+    fn fast_forward(&self, path: &Path, commit: &str) -> Result<(), GitError> {
+        // What the user did not commit is not put aside, whatever they
+        // configured: it could come back in conflict.
+        let args = [
+            "merge",
+            "--ff-only",
+            "--no-autostash",
+            "--quiet",
+            "--end-of-options",
+            commit,
+        ];
+        let output = self.git(Some(path), args)?;
+        refusal(&output)
+    }
+
     fn repair_worktrees(&self, directory: &Path, moved: &[PathBuf]) -> Result<(), GitError> {
         let mut args: Vec<&OsStr> = vec!["worktree".as_ref(), "repair".as_ref(), "--".as_ref()];
         args.extend(moved.iter().map(|path| path.as_os_str()));

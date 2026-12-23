@@ -150,6 +150,12 @@ pub trait Git: Send + Sync + fmt::Debug + 'static {
         commit: &str,
     ) -> Result<u64, GitError>;
 
+    /// Brings the branch that the working tree at `path` has checked out
+    /// forward to `commit`, with its files. Git refuses, and changes
+    /// nothing, when the branch has commits that `commit` does not, or when
+    /// changes that are not committed there are in the way.
+    fn fast_forward(&self, path: &Path, commit: &str) -> Result<(), GitError>;
+
     /// Ties a repository whose main working tree was moved to `directory`
     /// to its worktrees again: those that stayed where they were, and those
     /// that were moved too, which are now at `moved`.

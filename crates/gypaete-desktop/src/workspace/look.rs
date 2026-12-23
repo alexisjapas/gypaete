@@ -13,7 +13,9 @@ use gpui::{
 };
 use gypaete_client::{AgentInfo, Comparison, SessionId, SessionInfo, Status, WorktreeInfo};
 
-use super::{Compared, DaemonBuild, Divider, DraggedTab, ListEdge, Said, Selection, Workspace};
+use super::{
+    Compared, DaemonBuild, Divider, DraggedTab, End, ListEdge, Said, Selection, Workspace,
+};
 use crate::drawn::Named as _;
 use crate::marble::{LIST, PAGE, marble};
 use crate::marks::{self, Eye, LARGE_EYE, SMALL_EYE, WORDMARK};
@@ -43,6 +45,10 @@ const TERMINALS: &str = "Terminals";
 /// What is under the list.
 const ADD_A_REPOSITORY: &str = "+ Add a repository";
 const AGENTS: &str = "Agents…";
+/// What leads to the last words of an agent whose worktree is ready.
+const READ: &str = "Read";
+/// What merges it once they were read.
+const MERGE: &str = "Merge";
 
 /// The height of what is above the list and above the terminal: their lower
 /// edges are one line.
@@ -271,6 +277,81 @@ fn plus(id: impl Into<ElementId>, look: Look) -> Stateful<Div> {
         .child("+")
 }
 
+/// What the line of a worktree that git does not have any more says: that,
+/// then what its agent said last, as the badge of the place has it.
+fn removed_in_words(badge: Option<&str>) -> String {
+    let word = End::Removed.word();
+    match badge.and_then(|badge| badge.split_once(" · ")) {
+        Some((_, detail)) => format!("{word} · {detail}"),
+        None => word.to_owned(),
+    }
+}
+
+/// What is asked before a worktree that came to its end goes. `base` is
+/// what the main working tree has checked out, `commits` how many are to be
+/// merged into it, `tabs` how many go with the worktree, and `terminals` how many of them run something that is no agent.
+fn end_question(
+    end: End,
+    place: &str,
+    base: &str,
+    commits: u64,
+    tabs: usize,
+    terminals: usize,
+) -> Question {
+    let base = if base.is_empty() {
+        "the main working tree"
+    } else {
+        base
+    };
+    let closes = match tabs {
+        0 => "",
+        1 => "Its tab closes. ",
+        _ => "Its tabs close. ",
+    };
+    let ends = match terminals {
+        0 => "",
+        1 => "What runs in its terminal is ended. ",
+        _ => "What runs in its terminals is ended. ",
+    };
+    let (title, first, text, agree) = match end {
+        End::Ready => (
+            "Well done!",
+            format!(
+                "{place} is ready: {} to merge into {base}.",
+                status::commits_in_words(commits)
+            ),
+            format!(
+                "Nothing is pushed. Once it is merged, its folder is removed. \
+                 {closes}{ends}Its branch stays."
+            ),
+            "Merge and remove",
+        ),
+        End::Merged => (
+            "Well done!",
+            format!("{place} is finished: everything committed there is in {base}."),
+            format!("Its folder is removed. {closes}{ends}Its branch stays."),
+            "Remove worktree",
+        ),
+        End::Removed => (
+            "Already removed",
+            format!("Git does not have {place} any more: only its tabs are left."),
+            format!("{closes}{ends}Nothing else is touched."),
+            "Close its tabs",
+        ),
+    };
+    Question {
+        title: title.to_owned(),
+        first: Some(first),
+        text: text.trim_end().to_owned(),
+        agree: Some(agree),
+        refuse: match end {
+            End::Ready => "Not yet",
+            End::Merged | End::Removed => "Keep it",
+        },
+        tick: None,
+    }
+}
+
 /// What ties a worktree to the main working tree above it, as `tree` draws
 /// it: a line that comes down to the middle of its name, and goes on to the
 /// next one if there is one.
@@ -400,6 +481,90 @@ impl Workspace {
             self.turns.set(true);
         }
         marks::mark(mark, color, look.colors.on_gold, look.turn)
+    }
+
+    /// What a place that came to its end offers: to read what its agent
+    /// said last and, once that was read, to do away with it. `part` is
+    /// what the tests call it.
+    fn end_button(
+        &self,
+        id: impl Into<ElementId>,
+        part: String,
+        place: &Place,
+        color: Hsla,
+        look: Look,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let end = self.end_of(place)?;
+        // In words while there is something to go through first, and a bin
+        // where nothing is left but to throw away.
+        let words = if self.to_read(place).is_some() {
+            Some((READ, "Read what the agent said last"))
+        } else if end == End::Ready {
+            Some((MERGE, "Ready: merge it and remove this worktree…"))
+        } else {
+            None
+        };
+        let colors = look.colors;
+        let ended = place.clone();
+        let button = div()
+            .id(id)
+            .named(&self.drawn, || part)
+            .relative()
+            .flex_shrink_0()
+            .h(px(20.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(5.))
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                // The line under the button is not what was clicked.
+                cx.stop_propagation();
+                this.ask_to_end(&ended, window, cx);
+            }));
+        Some(if let Some((words, tip)) = words {
+            button
+                .px(px(7.))
+                .border_1()
+                // That of the words: it is seen on the line that is shown too.
+                .border_color(color)
+                .text_color(color)
+                .hover(move |style| style.bg(colors.accent).text_color(colors.on_accent))
+                .tooltip(Tip::of(tip.to_owned(), look))
+                .child(small(words))
+        } else {
+            let tip = match end {
+                End::Ready | End::Merged => "Merged: remove this worktree…",
+                End::Removed => "Removed: close its tabs…",
+            };
+            button
+                .w(px(20.))
+                .hover(move |style| style.bg(colors.accent.opacity(0.28)))
+                .tooltip(Tip::of(tip.to_owned(), look))
+                .child(marks::bin(color))
+        })
+    }
+
+    /// What the line of a place says under its name.
+    fn words_of_place(&self, place: &Place, tabs: &[&SessionInfo]) -> Option<String> {
+        if self.end_of(place) == Some(End::Removed) {
+            let badge = status::of_place(tabs.iter().copied());
+            return Some(removed_in_words(badge.as_ref().map(|badge| &*badge.text)));
+        }
+        let readiness = self
+            .worktree(place)
+            .and_then(|known| known.readiness.as_ref());
+        status::of_line(tabs, readiness).map(|badge| badge.text)
+    }
+
+    /// The mark of a place. One that came to its end has that of what is
+    /// done, whatever its tabs are.
+    fn mark_of(&self, place: &Place, tabs: &[&SessionInfo]) -> Option<Mark> {
+        match self.end_of(place) {
+            Some(_) => Some(Mark::Done),
+            None => status::mark_of_place(tabs),
+        }
     }
 
     // ---------------------------------------------------------------- List
@@ -691,12 +856,11 @@ impl Workspace {
         let worktree = line.listed.and_then(|listed| self.worktrees.get(listed));
         let name = name_of_line(place, worktree);
         let tabs: Vec<&SessionInfo> = places::tabs(&self.sessions, place).collect();
-        let readiness = worktree.and_then(|worktree| worktree.readiness.as_ref());
-        let mark = status::mark_of_line(&tabs, readiness);
+        let mark = self.mark_of(place, &tabs);
         let selected = self.place == *place;
         let on = Ground::of(selected, mark == Some(Mark::Waiting), &colors);
-        let tip = match status::of_line(&tabs, readiness) {
-            Some(badge) => format!("{name}: {}", badge.text),
+        let tip = match self.words_of_place(place, &tabs) {
+            Some(words) => format!("{name}: {words}"),
             None => name,
         };
         let actions = match worktree {
@@ -812,8 +976,9 @@ impl Workspace {
             let worktree = listed.and_then(|listed| self.worktrees.get(listed));
             let tabs: Vec<&SessionInfo> = places::tabs(&self.sessions, &place).collect();
             let name = bold(&name_of_line(&place, worktree));
-            let readiness = worktree.and_then(|worktree| worktree.readiness.as_ref());
-            let badge = status::of_line(&tabs, readiness).map(|badge| small(&badge.text));
+            let badge = self
+                .words_of_place(&place, &tabs)
+                .map(|words| small(&words));
             // Lines are cut between words: half of it is not enough.
             let badge = badge.map_or(Pixels::ZERO, |wide| wide.min(wide / 2. + px(36.)));
             let count = match tabs.len() {
@@ -822,7 +987,12 @@ impl Workspace {
             };
             let tie = if place.is_attached() { px(28.) } else { px(0.) };
             let plus = if place.is_loose() { px(29.) } else { px(0.) };
-            name.max(badge) + count + tie + plus + px(16. + 20. + 16. + 9.)
+            // As wide before the last words were read as after.
+            let end = match self.end_of(&place) {
+                Some(_) => small(READ).max(small(MERGE)) + px(16. + 9.),
+                None => Pixels::ZERO,
+            };
+            name.max(badge) + count + tie + plus + end + px(16. + 20. + 16. + 9.)
         });
         // The line between the list and the terminal, and what is lost by
         // rounding.
@@ -941,8 +1111,7 @@ impl Workspace {
         let name = name_of_line(place, worktree);
         let missing = worktree.is_some_and(|worktree| worktree.missing);
         let tabs: Vec<&SessionInfo> = places::tabs(&self.sessions, place).collect();
-        let readiness = worktree.and_then(|worktree| worktree.readiness.as_ref());
-        let mark = status::mark_of_line(&tabs, readiness);
+        let mark = self.mark_of(place, &tabs);
         let selected = self.place == *place;
         let waiting = mark == Some(Mark::Waiting);
         let Ground {
@@ -956,7 +1125,15 @@ impl Workspace {
             .flex_shrink_0()
             .pt(px(2.))
             .child(self.mark_of_line(mark, selected, dim, look));
-        let badge = status::of_line(&tabs, readiness);
+        let badge = self.words_of_place(place, &tabs);
+        let end = self.end_button(
+            ("end", index),
+            format!("end:{}", name_of_part(place)),
+            place,
+            text,
+            look,
+            cx,
+        );
         let bold = selected || waiting;
         let mut words = div().flex_1().min_w_0().flex().flex_col().child(
             div()
@@ -966,7 +1143,7 @@ impl Workspace {
         );
         if let Some(badge) = badge {
             words = words.child(
-                small(badge.text)
+                small(badge)
                     .overflow_hidden()
                     .text_ellipsis()
                     .line_clamp(2)
@@ -1023,6 +1200,7 @@ impl Workspace {
                         .text_color(dim),
                 )
             })
+            .children(end)
             // A terminal outside of the repositories is opened from its
             // line.
             .when(place.is_loose(), |row| {
@@ -1193,6 +1371,14 @@ impl Workspace {
             None if place.is_loose() => ("Terminals".to_owned(), false),
             None => (self.place_label(place), place.is_attached()),
         };
+        let end = match making {
+            Some(_) => None,
+            None => self.end_of(place),
+        };
+        let end_button = end.and_then(|_| {
+            let part = "end-of-shown".to_owned();
+            self.end_button("end-of-shown", part, place, colors.text, look, cx)
+        });
         let heading = div()
             .flex_shrink_0()
             .max_w(relative(0.45))
@@ -1211,7 +1397,7 @@ impl Workspace {
             )
             .when(attached, |heading| {
                 heading.child(
-                    small("worktree")
+                    small(end.map_or("worktree", End::word))
                         .flex_shrink_0()
                         .px(px(8.))
                         .rounded_full()
@@ -1219,7 +1405,8 @@ impl Workspace {
                         .border_color(colors.title_on_stone)
                         .text_color(colors.title_on_stone),
                 )
-            });
+            })
+            .children(end_button);
         // A part of the bar, set apart from the one before it.
         let part = || {
             div()
@@ -2075,6 +2262,31 @@ impl Workspace {
                     },
                 }
             }
+            Said::Ending {
+                repository,
+                worktree,
+                ..
+            } => {
+                let place = Place::new(repository, worktree);
+                let (active, inactive) = self.inside(repository, worktree);
+                let terminals = active
+                    .iter()
+                    .filter_map(|id| self.session(id))
+                    .filter(|session| status::mark(session) == Mark::Program)
+                    .count();
+                let main = self.worktree(&Place::new(repository, ""));
+                end_question(
+                    // It is asked no more once there is no such end.
+                    self.end_of(&place).unwrap_or(End::Merged),
+                    &self.place_label(&place),
+                    main.map_or("", |main| &main.branch),
+                    self.worktree(&place)
+                        .and_then(|listed| listed.readiness.as_ref())
+                        .map_or(0, |readiness| readiness.ahead),
+                    active.len() + inactive.len(),
+                    terminals,
+                )
+            }
             Said::Forgetting { repository } => Question {
                 title: format!("Forget {repository}?"),
                 first: None,
@@ -2531,6 +2743,7 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.drawn.clear();
         self.turns.set(false);
+        self.note_what_is_read(window);
         // Let go of where it goes nowhere: it is no longer over anything.
         if !cx.has_active_drag() {
             self.dropping = None;
@@ -2652,6 +2865,51 @@ impl Render for Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_goes_with_a_finished_worktree_is_said_in_words() {
+        let asked = end_question(End::Ready, "app › fix", "main", 3, 1, 0);
+        assert_eq!(
+            asked.first.as_deref(),
+            Some("app › fix is ready: 3 commits to merge into main.")
+        );
+        assert_eq!(
+            asked.text,
+            "Nothing is pushed. Once it is merged, its folder is removed. Its tab closes. Its \
+             branch stays."
+        );
+        assert_eq!(asked.agree, Some("Merge and remove"));
+        let asked = end_question(End::Merged, "app › fix", "main", 0, 2, 0);
+        assert_eq!(asked.title, "Well done!");
+        assert_eq!(
+            asked.first.as_deref(),
+            Some("app › fix is finished: everything committed there is in main.")
+        );
+        assert_eq!(
+            asked.text,
+            "Its folder is removed. Its tabs close. Its branch stays."
+        );
+        assert_eq!(asked.tick, None);
+        let asked = end_question(End::Merged, "app › fix", "", 0, 0, 0);
+        assert!(
+            asked
+                .first
+                .is_some_and(|first| first.contains("the main working tree"))
+        );
+        assert_eq!(asked.text, "Its folder is removed. Its branch stays.");
+        let asked = end_question(End::Removed, "app › fix", "main", 0, 1, 1);
+        assert_eq!(
+            asked.text,
+            "Its tab closes. What runs in its terminal is ended. Nothing else is touched."
+        );
+
+        assert_eq!(removed_in_words(None), "removed");
+        assert_eq!(removed_in_words(Some("idle")), "removed");
+        assert_eq!(
+            removed_in_words(Some("done · Merged · pushed.")),
+            "removed · Merged · pushed."
+        );
+    }
 
     #[test]
     fn whether_a_worktree_is_merged_is_said_in_words() {

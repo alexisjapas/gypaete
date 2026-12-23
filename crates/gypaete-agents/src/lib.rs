@@ -20,6 +20,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
 use gypaete_proto::AgentEvent;
+use serde_json::{Value, json};
 
 /// What a client asks for when a program must be started as it is, whatever
 /// its name.
@@ -175,6 +176,28 @@ impl Agent {
         }
     }
 
+    /// What to answer to a hook of an agent that is in a worktree, on its
+    /// standard output, for the agent to know how to say that its work
+    /// there is ready to be merged. `payload` is what it gave the hook. `None` for
+    /// the hooks that are not about a conversation that starts, goes on or
+    /// was compacted: those are answered nothing.
+    ///
+    /// Claude Code and Codex read the same answer.
+    pub fn told_at_start(self, payload: &[u8], program: &Path) -> Option<String> {
+        let payload: Value = serde_json::from_slice(payload).ok()?;
+        let text = |name: &str| payload.get(name).and_then(Value::as_str).unwrap_or("");
+        if text("hook_event_name") != "SessionStart" || !text("agent_id").is_empty() {
+            return None;
+        }
+        let answer = json!({
+            "hookSpecificOutput": {
+                "hookEventName": "SessionStart",
+                "additionalContext": about_the_worktree(program.to_str()?),
+            },
+        });
+        Some(answer.to_string())
+    }
+
     /// What the agent says with one hook: `payload` is what it gave the hook
     /// on its standard input. `None` for what says nothing of its status.
     pub fn event(self, payload: &[u8]) -> Option<AgentEvent> {
@@ -183,6 +206,28 @@ impl Agent {
             Agent::Codex => codex::event(payload),
         }
     }
+}
+
+/// What an agent that starts in a worktree is told, for it to say when its
+/// work there is ready to be merged. `program` is the `gypaete` to say it
+/// with, which need not be on the `PATH` of the session.
+///
+/// It is a remark among the instructions of the user and of the repository,
+/// which come first.
+fn about_the_worktree(program: &str) -> String {
+    let ready = format!("{} ready", shell_word(program));
+    format!(
+        "This session runs in Gypaete, in a git worktree of its own. Gypaete merges the work of \
+         a worktree and removes it when its user clicks on it there; you prepare the branch and \
+         say that it is ready. When the work the user asked for here is finished, or when they \
+         ask you to merge it or to close the worktree: merge the branch that the main working \
+         tree has checked out into yours, resolve the conflicts, run the tests, commit, and run \
+         `{ready} \"<what was done, in one line>\"` from the worktree. If it refuses, do what it \
+         says and run it again. Then end your turn with what the user has to know: they read it \
+         before they merge. Do not merge into the main branch and do not remove the worktree \
+         yourself. What the user or the repository says about committing and merging comes \
+         first."
+    )
 }
 
 /// How much of what an agent said is passed on, in characters.
@@ -301,6 +346,31 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_agent_is_told_how_to_say_that_its_worktree_is_ready() {
+        let program = Path::new("/opt/some where/gypaete");
+        for agent in Agent::ALL {
+            let told = |payload: &str| agent.told_at_start(payload.as_bytes(), program);
+            for source in ["startup", "resume", "clear", "compact"] {
+                let answer = told(&format!(
+                    r#"{{"hook_event_name":"SessionStart","source":"{source}"}}"#
+                ))
+                .expect("it is told");
+                let answer: Value = serde_json::from_str(&answer).expect("JSON");
+                let answer = &answer["hookSpecificOutput"];
+                assert_eq!(answer["hookEventName"], "SessionStart");
+                let context = answer["additionalContext"].as_str().expect("words");
+                assert!(context.contains("`'/opt/some where/gypaete' ready "));
+            }
+            assert_eq!(told(r#"{"hook_event_name":"Stop"}"#), None);
+            assert_eq!(
+                told(r#"{"hook_event_name":"SessionStart","agent_id":"7"}"#),
+                None
+            );
+            assert_eq!(told("nothing"), None);
+        }
     }
 
     #[test]

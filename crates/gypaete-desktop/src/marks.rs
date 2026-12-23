@@ -175,6 +175,32 @@ pub(crate) fn mark(mark: Mark, color: Hsla, pupil: Hsla, turn: f32) -> impl Into
     })
 }
 
+/// A bin: what is finished can go.
+pub(crate) fn bin(color: Hsla) -> impl IntoElement {
+    drawing(px(SIDE), move |pen| {
+        pen.line(1.4, color, |pen, path| {
+            // The lid and its handle.
+            path.move_to(pen.at(2.75, 4.5));
+            path.line_to(pen.at(13.25, 4.5));
+            path.move_to(pen.at(6., 4.25));
+            path.line_to(pen.at(6.5, 2.5));
+            path.line_to(pen.at(9.5, 2.5));
+            path.line_to(pen.at(10., 4.25));
+            // What it holds goes in between.
+            path.move_to(pen.at(4., 4.75));
+            path.line_to(pen.at(4.75, 13.5));
+            path.line_to(pen.at(11.25, 13.5));
+            path.line_to(pen.at(12., 4.75));
+        });
+        pen.line(1.1, color, |pen, path| {
+            path.move_to(pen.at(6.75, 7.));
+            path.line_to(pen.at(7., 11.25));
+            path.move_to(pen.at(9.25, 7.));
+            path.line_to(pen.at(9., 11.25));
+        });
+    })
+}
+
 /// The sign of a theme: a sun, or a moon.
 pub(crate) fn sign(theme: Theme, color: Hsla) -> impl IntoElement {
     drawing(px(18.), move |pen| match theme {

@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use gypaete_git::{Checkout, Git, GitError, Worktree};
 use gypaete_proto::{
     Comparison, ErrorCode, ErrorReply, InWorktree, Readiness, RepositoryInfo, SessionId,
-    SessionInfo, WorktreeInfo,
+    SessionInfo, Status, WorktreeInfo,
 };
 use serde_json::{Value, json};
 
@@ -93,6 +93,9 @@ pub(crate) struct Removal<'a> {
     pub(crate) repository: &'a str,
     /// The name of the worktree.
     pub(crate) name: &'a str,
+    /// Merge it first, into what the main working tree has checked out, if
+    /// it is ready and this is the commit it has.
+    pub(crate) merge: Option<&'a str>,
     /// Also when it holds work that is not committed.
     pub(crate) force: bool,
     /// The sessions that may be closed for it.
@@ -393,8 +396,8 @@ impl Repositories {
     }
 
     /// What is to be said of a worktree that was said to be ready to be
-    /// merged. Nothing when it was not, when it no longer is what was said
-    /// to be ready, or when `main`, the main working tree, has all of it.
+    /// merged into `main`, the main working tree. Nothing when it was not,
+    /// or when it no longer is what was said to be ready.
     fn readiness(&self, main: &Worktree, worktree: &Worktree, marks: &[Mark]) -> Option<Readiness> {
         let mark = marks
             .iter()
@@ -407,10 +410,11 @@ impl Repositories {
                 return Ok(None);
             }
             let (ahead, behind) = self.apart(main, worktree)?;
-            Ok((ahead > 0).then(|| Readiness {
+            Ok(Some(Readiness {
                 summary: mark.summary.clone(),
                 ahead,
                 behind,
+                session: mark.session.clone(),
             }))
         };
         asked().unwrap_or_else(|error| {
@@ -649,6 +653,7 @@ impl Repositories {
         &self,
         directory: &str,
         summary: &str,
+        session: Option<SessionId>,
     ) -> Result<Comparison, ErrorReply> {
         let _changing = self.changing.lock().unwrap_or_else(PoisonError::into_inner);
         let (known, listed, index) = self.place_of(directory)?;
@@ -702,6 +707,7 @@ impl Repositories {
             path: worktree.path.clone(),
             head: worktree.head.clone(),
             summary: summary.to_owned(),
+            session,
         })?;
         Ok(Comparison {
             branch: branch.clone(),
@@ -771,8 +777,34 @@ impl Repositories {
             .map_err(git_error)
     }
 
+    /// Brings what `main`, the main working tree, has checked out forward to
+    /// the commit of a worktree that is ready, which must still be `head`.
+    /// It is the state its tests ran on: no commit is made, and there is no
+    /// conflict to resolve. When it is refused nothing changed.
+    fn merge(&self, main: &Worktree, worktree: &Worktree, head: &str) -> Result<(), ErrorReply> {
+        let name = name_of(1, worktree);
+        if main.branch.is_none() {
+            return Err(failed(format!(
+                "{} is on no branch: there is none to merge into",
+                main.path.display()
+            )));
+        }
+        let ready = self.readiness(main, worktree, &self.ready.load()?);
+        if worktree.head != head || !ready.is_some_and(|readiness| readiness.is_ready()) {
+            return Err(failed(format!(
+                "{name} is not ready any more: it changed, or the main working tree did"
+            )));
+        }
+        self.git.fast_forward(&main.path, head).map_err(|error| {
+            let mut error = git_error(error);
+            error.message.push_str(". Nothing was merged");
+            error
+        })
+    }
+
     /// Deletes a worktree, unless there is a session in it that was not
-    /// said to be one to close.
+    /// said to be one to close. When it is to be merged first, nothing is
+    /// deleted unless it was.
     ///
     /// `running` tells what the daemon runs and what it is starting. It is
     /// asked once no other worktree can be created or removed: a session
@@ -794,6 +826,7 @@ impl Repositories {
         let Removal {
             repository,
             name,
+            merge,
             force,
             close,
         } = removal;
@@ -879,8 +912,18 @@ impl Repositories {
             }
         }
 
+        let at_work = to_close.iter().any(|session| {
+            session.exit.is_none() && matches!(session.status, Status::Working | Status::Waiting)
+        });
+        if merge.is_some() && at_work {
+            return Err(failed(format!(
+                "an agent is at work in {name}, or waits for you there: what it does would not \
+                 be merged"
+            )));
+        }
+
         let closed = !to_close.is_empty();
-        if closed {
+        if closed || merge.is_some() {
             // What git would refuse is looked for first: its refusal would
             // come once the sessions are gone.
             if worktree.locked {
@@ -898,6 +941,33 @@ impl Repositories {
                      track. Its sessions were left as they are"
                 )));
             }
+        }
+        if let Some(head) = merge {
+            self.merge(usable(&listed[0])?, worktree, head)?;
+        }
+        // From here on it is merged, if it was to be: whoever asked is not
+        // to think that nothing was done.
+        let removed = self.delete(&known, worktree, force, to_close, end);
+        removed.map_err(|mut error| {
+            if merge.is_some() {
+                error.message = format!("it is merged, but {}", error.message);
+            }
+            error
+        })
+    }
+
+    /// The end of [`Self::remove_worktree`], once nothing is known to
+    /// prevent it.
+    fn delete(
+        &self,
+        known: &Known,
+        worktree: &Worktree,
+        force: bool,
+        to_close: Vec<&SessionInfo>,
+        end: impl FnOnce(Vec<SessionId>) -> Option<()>,
+    ) -> Result<(), ErrorReply> {
+        let closed = !to_close.is_empty();
+        if closed {
             let to_close = to_close.iter().map(|session| session.id.clone()).collect();
             if end(to_close).is_none() {
                 return Err(failed(
@@ -1349,6 +1419,10 @@ mod tests {
             Ok(0)
         }
 
+        fn fast_forward(&self, _: &Path, _: &str) -> Result<(), GitError> {
+            Ok(())
+        }
+
         fn repair_worktrees(&self, _: &Path, _: &[PathBuf]) -> Result<(), GitError> {
             Ok(())
         }
@@ -1359,6 +1433,7 @@ mod tests {
         Removal {
             repository: "app",
             name,
+            merge: None,
             force,
             close,
         }

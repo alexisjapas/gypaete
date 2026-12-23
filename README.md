@@ -65,8 +65,9 @@ including the closest existing project, OxiMux.
 | Replacing the daemon without ending a session; a client says when the daemon is another build, when its own build was replaced, and which sessions run in a host of another build | 2 | Implemented, tried from the command line |
 | Sessions that come back after everything was stopped, or after a restart of the machine: listed as stopped, and started again by a click, with what their terminals showed | 2 | Implemented, tried without a real restart of the machine and with a stand-in for the agent |
 | Codex as a second agent: its status, and its conversation taken up again | 2 | Implemented, tried with the real Codex against a stand-in for its model |
-| An agent says that its worktree is ready to be merged, checked against git and shown in the window and in the list of worktrees | 3 | Implemented, tried on a throwaway repository and without an agent |
-| Merging a worktree that is ready from the window, one after the other when there are several | 3 | Planned |
+| An agent says that its worktree is ready to be merged, checked against git and shown in the window and in the list of worktrees | 3 | Implemented; Claude Code did its part in one try, on a throwaway repository |
+| Merging a worktree that is ready from the window, once what its agent said was read, and removing it with its tabs | 3 | Implemented, tried in tests only |
+| Several worktrees that are ready, merged one after the other | 3 | Planned |
 | Diff review, line comments sent back to the agent, commit and push | 3 | Planned |
 | Remote access over iroh, QR pairing, Android client | 4 | Planned |
 | GitHub pull requests and CI status | 6 | Planned |
@@ -208,16 +209,13 @@ What it does and does not do:
   `gypaete ready "what was done"`. It is refused while something is not
   committed or while the branch of the main working tree has commits the
   worktree does not have. The line of the worktree then says so, until one of
-  the two branches moves; the menu of the line does the same by hand. You
-  merge yourself: Gypaete does not do it yet. Agents have to be told, in the
-  `AGENTS.md` or the `CLAUDE.md` of your repository, for instance:
-
-  ```markdown
-  When your work in a git worktree is finished: merge the branch of the main
-  working tree into yours, resolve the conflicts, run the tests and commit.
-  Then run `gypaete ready "<what you did, in one line>"`. If it refuses, do
-  what it says and run it again. Never merge into the main branch yourself.
-  ```
+  the two branches moves; the menu of the line does the same by hand. Claude
+  Code and Codex are told of it when they start in a worktree; what your
+  `AGENTS.md` or `CLAUDE.md` says about committing and merging comes first.
+- You merge, from the window. "Read" on the line leads to what the agent said
+  last. "Merge" takes its place once that was on your screen: one answer
+  brings the branch of the main working tree forward, on your machine only,
+  and removes the worktree with its tabs. Its branch stays.
 - The window has a light theme and a dark one: the sun or the moon under the
   list changes it, for the terminals too, and the next window opens with it.
 - Covered by automated tests: the daemon killed under running sessions, with

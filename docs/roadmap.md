@@ -6,7 +6,8 @@ finished when its exit criterion is met, not when its list is ticked.
 
 **Current status: milestone 0 done; milestone 1 implemented, its decisions
 accepted, not proven in daily work yet; milestone 2 in progress.** Of what is
-beyond milestone 2, only `gypaete ready`, of milestone 3, is implemented.
+beyond milestone 2, only the merge of a worktree, of milestone 3, is
+implemented.
 
 | # | Milestone | Exit criterion |
 |---|---|---|
@@ -296,9 +297,12 @@ What came out of it so far:
   - `gypaete ready`, with which the agent of a worktree says that it can be
     merged, once Gypaete has checked it against git; shown in the window and
     in the list. **Exists** since that day. It was tried by hand on a
-    throwaway repository, and in tests; no agent has used it yet.
-  - The merge itself, on this machine, from the menu of a worktree that is
-    ready, and then its removal. Planned.
+    throwaway repository, in tests, and once by Claude Code.
+  - The merge itself, on this machine, from the line of a worktree that is
+    ready, with its removal, once what its agent said last was read
+    ([ADR-0029](adr/0029-the-window-merges-a-worktree-that-was-read.md),
+    proposed and not accepted yet). **Exists** since that day. It was tried
+    in tests only.
   - Several that are ready, merged one at a time: after each merge the agent
     of the next one is asked to take it in and to run the tests again.
     Planned.

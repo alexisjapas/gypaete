@@ -446,3 +446,47 @@ fn worktrees_are_found_again_after_their_repository_moved() {
         assert!(!fixture.git.has_changes(worktree).expect("ask in it"));
     }
 }
+
+#[test]
+fn a_branch_is_brought_forward_or_left_as_it_is() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo();
+    let head = |name: &str| fixture.run(&["rev-parse", name]);
+    fixture.run(&["checkout", "--quiet", "-b", "work"]);
+    std::fs::write(repo.join("new"), "of the work\n").expect("write a file");
+    fixture.run(&["add", "new"]);
+    fixture.commit("second");
+    let work = head("work");
+    fixture.run(&["checkout", "--quiet", "main"]);
+    let main = head("main");
+
+    // A file that is in the way is left as it is, whatever the
+    // configuration of the user says.
+    fixture.run(&["config", "merge.autoStash", "true"]);
+    std::fs::write(repo.join("new"), "mine\n").expect("write a file");
+    assert!(matches!(
+        fixture.git.fast_forward(&repo, &work),
+        Err(GitError::Refused(_))
+    ));
+    assert_eq!(head("main"), main);
+    assert_eq!(
+        std::fs::read_to_string(repo.join("new")).expect("read it"),
+        "mine\n"
+    );
+    // One that is not in the way does not prevent anything.
+    std::fs::rename(repo.join("new"), repo.join("other")).expect("move it");
+    fixture.git.fast_forward(&repo, &work).expect("forward");
+    assert_eq!(head("main"), work);
+    assert_eq!(fixture.run(&["branch", "--show-current"]), "main");
+    assert!(repo.join("new").exists() && repo.join("other").exists());
+
+    // No commit is made: a branch that has others is not brought forward.
+    fixture.run(&["checkout", "--quiet", "-b", "apart", &main]);
+    fixture.commit("elsewhere");
+    let apart = head("apart");
+    assert!(matches!(
+        fixture.git.fast_forward(&repo, &work),
+        Err(GitError::Refused(_))
+    ));
+    assert_eq!(head("apart"), apart);
+}

@@ -3310,6 +3310,7 @@ fn a_worktree_is_ready_to_be_merged_until_something_moves() {
     let ready = |at: &Path, summary: &str| ClientRequest::MarkReady {
         directory: text(at),
         summary: summary.to_owned(),
+        session: None,
     };
     let undo = |at: &Path| ClientRequest::UnmarkReady {
         directory: text(at),
@@ -3321,6 +3322,7 @@ fn a_worktree_is_ready_to_be_merged_until_something_moves() {
             summary: "the wheel scrolls".to_owned(),
             ahead,
             behind,
+            session: None,
         })
     };
 
@@ -3403,11 +3405,135 @@ fn a_worktree_is_ready_to_be_merged_until_something_moves() {
     client.expect_ok(undo(&fix));
     assert_eq!(listed(&mut client), None);
 
-    // Once merged, there is nothing left to say.
+    // Once merged, with git here, that is what is left to say, whatever the
+    // main working tree has besides.
     client.request(ready(&fix, "the wheel scrolls"));
     assert_eq!(listed(&mut client), told(3, 0));
     git(&app, &["merge", "--quiet", "fix/wheel"]);
-    assert_eq!(listed(&mut client), None);
+    assert_eq!(listed(&mut client), told(0, 0));
+    git(&app, &commit);
+    assert_eq!(listed(&mut client), told(0, 1));
+}
+
+#[test]
+fn a_worktree_that_is_ready_is_merged_and_removed_with_its_sessions() {
+    let directory = TestDir::new();
+    let _daemon = directory.start();
+    let mut client = directory.client();
+    let app = directory.repository("app");
+    client.add_repository(&app, "").expect("added");
+    let session = client
+        .create_in_worktree(branch("app", "fix"), "exec cat")
+        .expect("the session starts");
+    let fix = directory.worktree("app", "fix");
+    client.expect_ok(ClientRequest::Subscribe);
+    let head = |at: &Path| git(at, &["rev-parse", "HEAD"]);
+    let start = head(&app);
+    let ready = |client: &mut TestClient| {
+        let mark = ClientRequest::MarkReady {
+            directory: text(&fix),
+            summary: String::new(),
+            session: Some(session.id.clone()),
+        };
+        let reply = client.request(mark);
+        assert!(matches!(reply, ServerReply::Comparison(_)), "{reply:?}");
+        let readiness = client.worktrees("app")[1].readiness.clone();
+        assert_eq!(
+            readiness.expect("it is ready").session,
+            Some(session.id.clone())
+        );
+    };
+    let merge = |head: &str, close: &[&SessionId]| ClientRequest::MergeWorktree {
+        repository: "app".to_owned(),
+        name: "fix".to_owned(),
+        head: head.to_owned(),
+        close: close.iter().map(|id| (*id).clone()).collect(),
+    };
+    // Whatever it is refused for, nothing is merged and nothing is lost.
+    let refused = |client: &mut TestClient, request: ClientRequest, words: &str| {
+        let refusal = client.expect_error(request).message;
+        assert!(refusal.contains(words), "{refusal}");
+        assert_eq!(head(&app), start);
+        assert!(fix.exists());
+        assert_eq!(client.list().len(), 1);
+    };
+
+    std::fs::write(fix.join("wheel"), "scrolls\n").expect("write a file");
+    git(&fix, &["add", "wheel"]);
+    git(&fix, &["commit", "--quiet", "--message", "work"]);
+    let work = head(&fix);
+    // Not said to be ready.
+    refused(&mut client, merge(&work, &[&session.id]), "not ready");
+    ready(&mut client);
+    // Another commit than the one the user agreed to.
+    refused(&mut client, merge(&start, &[&session.id]), "not ready");
+    // A session the user was not told of.
+    refused(&mut client, merge(&work, &[]), "still runs in fix");
+    // An agent at work.
+    client.report(&session.id, AgentEvent::new(AgentEventKind::TurnStarted));
+    client.status(&session.id, Status::Working);
+    refused(&mut client, merge(&work, &[&session.id]), "at work");
+    client.report(&session.id, AgentEvent::new(AgentEventKind::TurnEnded));
+    client.status(&session.id, Status::Done);
+    // Something that is not committed, there or in the way.
+    std::fs::write(fix.join("notes"), "to do\n").expect("write a file");
+    refused(&mut client, merge(&work, &[&session.id]), "not committed");
+    std::fs::remove_file(fix.join("notes")).expect("delete it");
+    std::fs::write(app.join("wheel"), "mine\n").expect("write a file");
+    let in_the_way = merge(&work, &[&session.id]);
+    refused(&mut client, in_the_way, "Nothing was merged");
+    std::fs::remove_file(app.join("wheel")).expect("delete it");
+    // A main working tree on no branch, or that moved on.
+    git(&app, &["checkout", "--quiet", "--detach"]);
+    refused(&mut client, merge(&work, &[&session.id]), "on no branch");
+    git(&app, &["checkout", "--quiet", "main"]);
+    git(&fix, &["worktree", "lock", &text(&fix)]);
+    refused(&mut client, merge(&work, &[&session.id]), "locked");
+    git(&fix, &["worktree", "unlock", &text(&fix)]);
+
+    client.expect_ok(merge(&work, &[&session.id]));
+    assert_eq!(head(&app), work);
+    assert_eq!(git(&app, &["branch", "--show-current"]), "main");
+    assert!(app.join("wheel").exists() && !fix.exists());
+    assert_eq!(client.list(), []);
+    assert_eq!(client.worktrees("app").len(), 1);
+    // Its branch stays.
+    assert_eq!(git(&app, &["rev-parse", "fix"]), work);
+}
+
+#[test]
+fn a_worktree_is_not_merged_once_the_main_working_tree_moved_on() {
+    let directory = TestDir::new();
+    let _daemon = directory.start();
+    let mut client = directory.client();
+    let app = directory.repository("app");
+    client.add_repository(&app, "").expect("added");
+    let session = client
+        .create_in_worktree(branch("app", "fix"), "exec cat")
+        .expect("the session starts");
+    let fix = directory.worktree("app", "fix");
+    let commit = |at: &Path, words: &str| {
+        let args = ["commit", "--quiet", "--allow-empty", "--message", words];
+        git(at, &args);
+        git(at, &["rev-parse", "HEAD"])
+    };
+    let work = commit(&fix, "work");
+    let mark = ClientRequest::MarkReady {
+        directory: text(&fix),
+        summary: String::new(),
+        session: None,
+    };
+    assert!(matches!(client.request(mark), ServerReply::Comparison(_)));
+    let elsewhere = commit(&app, "elsewhere");
+    let refusal = client.expect_error(ClientRequest::MergeWorktree {
+        repository: "app".to_owned(),
+        name: "fix".to_owned(),
+        head: work,
+        close: vec![session.id],
+    });
+    assert!(refusal.message.contains("not ready"), "{refusal:?}");
+    assert_eq!(git(&app, &["rev-parse", "HEAD"]), elsewhere);
+    assert!(fix.exists());
 }
 
 #[test]
@@ -3419,6 +3545,7 @@ fn only_a_worktree_on_a_branch_is_said_to_be_ready() {
     let ready = |at: &str| ClientRequest::MarkReady {
         directory: at.to_owned(),
         summary: String::new(),
+        session: None,
     };
     // A repository the daemon was not told of.
     assert_eq!(

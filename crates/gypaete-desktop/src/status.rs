@@ -69,15 +69,6 @@ pub(crate) fn mark_of_place(tabs: &[&SessionInfo]) -> Option<Mark> {
     })
 }
 
-/// The mark of the line of a place: that of its tabs, or that its work is
-/// ready to be merged, as [`of_line`] chooses.
-pub(crate) fn mark_of_line(tabs: &[&SessionInfo], readiness: Option<&Readiness>) -> Option<Mark> {
-    match readiness {
-        Some(readiness) if readiness.is_ready() && !is_going_on(tabs) => Some(Mark::Done),
-        _ => mark_of_place(tabs),
-    }
-}
-
 /// What is said of a session besides its name, or of a place besides its
 /// own.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -107,23 +98,32 @@ fn is_going_on(tabs: &[&SessionInfo]) -> bool {
         .any(|tab| matches!(mark(tab), Mark::Working | Mark::Waiting))
 }
 
+/// So many commits, in words.
+pub(crate) fn commits_in_words(count: u64) -> String {
+    match count {
+        1 => "1 commit".to_owned(),
+        _ => format!("{count} commits"),
+    }
+}
+
 fn ready_badge(readiness: &Readiness) -> Badge {
-    if !readiness.is_ready() {
-        let commits = match readiness.behind {
-            1 => "1 commit".to_owned(),
-            behind => format!("{behind} commits"),
-        };
+    let state = if readiness.is_merged() {
+        "merged"
+    } else if readiness.is_ready() {
+        "ready to merge"
+    } else {
+        let commits = commits_in_words(readiness.behind);
         return Badge {
             tone: Tone::Quiet,
             text: format!("no longer ready · {commits} behind"),
         };
-    }
+    };
     Badge {
         tone: Tone::Finished,
         text: if readiness.summary.is_empty() {
-            "ready to merge".to_owned()
+            state.to_owned()
         } else {
-            format!("ready to merge · {}", readiness.summary)
+            format!("{state} · {}", readiness.summary)
         },
     }
 }
@@ -373,51 +373,52 @@ mod tests {
             summary: "the wheel scrolls".to_owned(),
             ahead: 2,
             behind: 0,
+            session: None,
         };
         let behind = Readiness {
             behind: 1,
             ..ready.clone()
         };
-        let without_words = Readiness::default();
+        let without_words = Readiness {
+            ahead: 1,
+            ..Readiness::default()
+        };
+        // Whatever the main working tree has besides.
+        let merged = Readiness {
+            ahead: 0,
+            ..behind.clone()
+        };
         let done = session(Status::Done, "Committed.");
         let working = session(Status::Working, "");
         let waiting = session(Status::Waiting, "");
-        let said = |tabs: &[&SessionInfo], readiness| {
-            (
-                of_line(tabs, readiness).map(|badge| badge.text),
-                mark_of_line(tabs, readiness),
-            )
-        };
+        let said =
+            |tabs: &[&SessionInfo], readiness| of_line(tabs, readiness).map(|badge| badge.text);
         let words = "ready to merge · the wheel scrolls".to_owned();
         // With an agent that is done, and with no tab at all.
+        assert_eq!(said(&[&done], Some(&ready)), Some(words.clone()));
+        assert_eq!(said(&[], Some(&ready)), Some(words));
         assert_eq!(
-            said(&[&done], Some(&ready)),
-            (Some(words.clone()), Some(Mark::Done))
-        );
-        assert_eq!(said(&[], Some(&ready)), (Some(words), Some(Mark::Done)));
-        assert_eq!(
-            said(&[], Some(&without_words)).0.as_deref(),
+            said(&[], Some(&without_words)).as_deref(),
             Some("ready to merge")
         );
-        // What goes on is told first.
         assert_eq!(
-            said(&[&working], Some(&ready)),
-            (Some("working".to_owned()), Some(Mark::Working))
+            said(&[&done], Some(&merged)).as_deref(),
+            Some("merged · the wheel scrolls")
         );
+        // What goes on is told first.
+        assert_eq!(said(&[&working], Some(&ready)), Some("working".to_owned()));
         // Also when another agent there is done: it is told as if nothing
         // had been said to be ready.
         assert_eq!(
             said(&[&done, &working], Some(&ready)),
             said(&[&done, &working], None)
         );
-        assert_eq!(said(&[&waiting], Some(&ready)).1, Some(Mark::Waiting));
-        // It is no longer ready: the mark is the one of its tabs.
+        assert_eq!(said(&[&waiting], Some(&ready)), Some("waiting".to_owned()));
         assert_eq!(
             said(&[], Some(&behind)),
-            (Some("no longer ready · 1 commit behind".to_owned()), None)
+            Some("no longer ready · 1 commit behind".to_owned())
         );
-        assert_eq!(said(&[&done], None).1, Some(Mark::Done));
-        assert_eq!(said(&[], None), (None, None));
+        assert_eq!(said(&[], None), None);
     }
 
     #[test]

@@ -168,8 +168,7 @@ message Worktree {
   // working tree, the repository itself can no longer be read.
   bool missing = 7;
   // Its work was said to be ready to be merged (`MarkReady`). Absent when it
-  // was not, when what it holds is no longer what was said to be ready, and
-  // when it is merged.
+  // was not, and when what it holds is no longer what was said to be ready.
   Readiness readiness = 8;
 }
 
@@ -178,11 +177,15 @@ message Readiness {
   // What was done, in the words of whoever said so. Can be empty.
   string summary = 1;
   // How many commits the worktree has that the main working tree does not.
+  // None once it is merged: nothing is left to do there.
   uint64 ahead = 2;
   // How many commits the main working tree has that the worktree does not.
   // It is only ready when there is none: else the main working tree moved
   // on since, and the worktree has to take that in first.
   uint64 behind = 3;
+  // The session this was said from, whose agent has more to say of it;
+  // empty when it was said from none.
+  string session = 4;
 }
 
 // A coding agent that can be started by its name: one of the programs
@@ -460,6 +463,8 @@ message ClientMessage {
     MarkReady mark_ready = 36;
     // Reply: `Ok`.
     UnmarkReady unmark_ready = 37;
+    // Reply: `Ok`, once it is merged and removed.
+    MergeWorktree merge_worktree = 38;
   }
 }
 
@@ -606,6 +611,8 @@ message MarkReady {
   string directory = 1;
   // What was done, in a few words. Can be empty.
   string summary = 2;
+  // The session this is said from; may be empty.
+  string session = 3;
 }
 
 // Takes `MarkReady` back. Nothing to do for a worktree that was not said to
@@ -613,6 +620,26 @@ message MarkReady {
 message UnmarkReady {
   // An absolute path anywhere inside the worktree.
   string directory = 1;
+}
+
+// Merges a worktree that is ready into what the main working tree has checked
+// out, and removes it with its sessions. The user asks for it: nothing else
+// does. The branch of the main working tree is brought forward to the commit
+// that was said to be ready, and no commit is made. Refused, with nothing
+// merged, when the worktree is not ready any more, when an agent works or
+// waits there, for what `RemoveWorktree` is refused for without `force`, and
+// when git refuses, as for changes of the main working tree that are in the
+// way. The branch stays.
+message MergeWorktree {
+  // The repository: its name, or an absolute path anywhere inside it.
+  string repository = 1;
+  // The name of the worktree.
+  string name = 2;
+  // The commit the user agreed to merge: the one the worktree was listed
+  // with. Refused when it has another one.
+  string head = 3;
+  // The sessions there that the user knows of, which are closed.
+  repeated string close = 4;
 }
 
 // Gives the branch a worktree has checked out another name. The worktree
