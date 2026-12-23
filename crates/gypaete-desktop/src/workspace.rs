@@ -78,6 +78,9 @@ pub(crate) enum Said {
         repository: String,
         worktree: String,
     },
+    /// A repository is about to be forgotten: Enter does it, any other key
+    /// does not.
+    Forgetting { repository: String },
 }
 
 impl Connector {
@@ -471,7 +474,7 @@ impl Workspace {
     /// Asks the daemon again for the worktrees it knows, away from the UI
     /// thread. One question at a time: what changes meanwhile is asked for
     /// when the answer is there.
-    fn list_worktrees(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn list_worktrees(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(client) = self.client.clone() else {
             return;
         };
@@ -626,25 +629,57 @@ impl Workspace {
     }
 
     /// Asks whether to remove a worktree the daemon listed. The main
-    /// working tree of a repository is not one that is removed.
+    /// working tree of a repository is not one that is removed: what is
+    /// asked there is whether to forget the repository.
     pub(crate) fn ask_to_remove(
         &mut self,
         index: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(worktree) = self
-            .worktrees
-            .get(index)
-            .filter(|worktree| !worktree.name.is_empty())
-        else {
+        let Some(worktree) = self.worktrees.get(index) else {
             return;
         };
-        let removal = Said::Removal {
-            repository: worktree.repository.clone(),
-            worktree: worktree.name.clone(),
+        let repository = worktree.repository.clone();
+        let asked = if worktree.name.is_empty() {
+            Said::Forgetting { repository }
+        } else {
+            Said::Removal {
+                repository,
+                worktree: worktree.name.clone(),
+            }
         };
-        self.say(removal, window, cx);
+        self.say(asked, window, cx);
+    }
+
+    /// Makes the daemon forget a repository, away from the UI thread, and
+    /// asks for the list again; a refusal is said. Nothing is deleted.
+    fn forget_repository(
+        &mut self,
+        repository: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let name = repository.clone();
+        let forgetting = cx.background_spawn(async move { client.remove_repository(&name) });
+        cx.spawn_in(window, async move |this, cx| {
+            let forgotten = forgetting.await;
+            let _ = this.update_in(cx, |this, window, cx| match forgotten {
+                // As for a worktree: asked without waiting to be told.
+                Ok(()) => this.list_worktrees(window, cx),
+                Err(error) => {
+                    let refusal = Said::Refusal {
+                        what: format!("{repository} was not forgotten."),
+                        why: describe(&error),
+                    };
+                    this.say(refusal, window, cx);
+                }
+            });
+        })
+        .detach();
     }
 
     /// Removes a worktree, away from the UI thread, and asks for the list
@@ -946,17 +981,19 @@ impl Workspace {
             return;
         }
         // What the window said or asked is answered by the next key: Enter
-        // for a removal to be done, any key for the rest to go away.
+        // for what was asked to be done, any key for the rest to go away.
         if let Some(said) = self.said.take() {
             let held = event.keystroke.modifiers;
-            if let Said::Removal {
-                repository,
-                worktree,
-            } = said
-                && event.keystroke.key == "enter"
-                && !held.modified()
-            {
-                self.remove_worktree(repository, worktree, window, cx);
+            let agreed = event.keystroke.key == "enter" && !held.modified();
+            match said {
+                Said::Removal {
+                    repository,
+                    worktree,
+                } if agreed => self.remove_worktree(repository, worktree, window, cx),
+                Said::Forgetting { repository } if agreed => {
+                    self.forget_repository(repository, window, cx);
+                }
+                _ => {}
             }
             self.show_selection(window, cx);
             cx.stop_propagation();
@@ -1081,9 +1118,10 @@ impl Render for Workspace {
                                 .child(SharedString::from(name)),
                         );
                     // What can be done with a worktree the daemon listed: a
-                    // terminal there, and its removal unless it is the main
-                    // working tree of its repository.
-                    if let Some((index, worktree)) = listed {
+                    // terminal there, and its removal. For the main working
+                    // tree of a repository, which is not removed, it is the
+                    // repository that is forgotten.
+                    if let Some((index, _)) = listed {
                         line = line.child(
                             div()
                                 .id(("open-worktree", index))
@@ -1096,22 +1134,18 @@ impl Render for Workspace {
                                 }))
                                 .child("+"),
                         );
-                        if !worktree.name.is_empty() {
-                            line = line.child(
-                                div()
-                                    .id(("remove-worktree", index))
-                                    .flex_shrink_0()
-                                    .px_1()
-                                    .cursor_pointer()
-                                    .hover(move |style| style.text_color(text))
-                                    .on_click(cx.listener(
-                                        move |this, _: &ClickEvent, window, cx| {
-                                            this.ask_to_remove(index, window, cx);
-                                        },
-                                    ))
-                                    .child("×"),
-                            );
-                        }
+                        line = line.child(
+                            div()
+                                .id(("remove-worktree", index))
+                                .flex_shrink_0()
+                                .px_1()
+                                .cursor_pointer()
+                                .hover(move |style| style.text_color(text))
+                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                    this.ask_to_remove(index, window, cx);
+                                }))
+                                .child("×"),
+                        );
                     }
                     list = list.child(line);
                     continue;
@@ -1227,6 +1261,14 @@ impl Render for Workspace {
                 .child(small(
                     "Its branch stays, and git refuses if it holds work that is not committed. \
                      Enter removes it, any other key keeps it."
+                        .to_owned(),
+                )),
+            // A repository to forget, or not.
+            (Some(Said::Forgetting { repository }), _) => footer
+                .child(SharedString::from(format!("Forget {repository}?")))
+                .child(small(
+                    "Nothing is deleted: its folder, its worktrees and its branches stay, and \
+                     what runs there goes on. Enter forgets it, any other key keeps it."
                         .to_owned(),
                 )),
             // A task is being asked for: what is typed, and for which

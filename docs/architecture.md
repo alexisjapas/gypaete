@@ -148,8 +148,9 @@ old daemon must keep working with a newer one.
   repositories the daemon knows has its line in the list, with its sessions
   under it. A task can be asked for: a branch and a command, typed in the
   window, start the command in the worktree of that branch. A repository is
-  added by choosing a folder, a terminal is opened in a worktree, and a
-  worktree is removed. When the daemon is another build than the window, the
+  added by choosing a folder and forgotten from its line, a terminal is
+  opened in a worktree, and a worktree is removed. When the daemon is
+  another build than the window, the
   window says so and offers to restart it. Text is selected in the terminal
   with the mouse and copied
   ([ADR-0020](adr/0020-text-is-selected-by-each-client.md)): what is
@@ -565,6 +566,10 @@ sessions of each under it. From that list:
 - **A worktree is removed** with the `×` of its line, after a question that
   Enter answers. It is never forced from the window: git refuses a worktree
   that holds modified or untracked files, and the reason is shown.
+- **A repository is forgotten** with the `×` of the line of its main
+  working tree, which is not a worktree that can be removed, after a
+  question that Enter answers. Nothing is deleted: its folder, its
+  worktrees and its branches stay, and what runs there goes on.
 
 The list follows the daemon: clients that subscribed are told when the
 daemon adds or forgets a repository, or makes or removes a worktree, and ask
@@ -782,10 +787,9 @@ What the status of agents leaves out so far:
 
 What repositories and worktrees leave out so far:
 
-- From the desktop application a repository is not forgotten, and a worktree
-  is not removed by force: the command line does both. The folder dialog is
-  that of the desktop portal: without one, a repository is added from the
-  command line.
+- From the desktop application a worktree is not removed by force: the
+  command line does it. The folder dialog is that of the desktop portal:
+  without one, a repository is added from the command line.
 - In the prompt for a task, text composed by an input method is not taken.
   Its command is split into words by a few rules of a shell and not by a
   shell: quotes and backslashes, but no variable, no `~` and no pattern.

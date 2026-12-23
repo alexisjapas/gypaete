@@ -141,8 +141,8 @@ What it does and does not do:
   argument with blanks together, as in
   `fix/wheel claude "the wheel scrolls the wrong way"`. Every worktree has
   its line in the list of the window, with its sessions under it; from
-  there a repository is added, a terminal is opened in a worktree, and a
-  worktree is removed.
+  there a repository is added or forgotten, a terminal is opened in a
+  worktree, and a worktree is removed.
   [docs/architecture.md](docs/architecture.md#worktrees) has the details.
 - Covered by automated tests: the daemon killed under running sessions, with
   real processes; and, driving a real window off screen: colors and

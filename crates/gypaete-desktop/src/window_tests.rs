@@ -1810,10 +1810,6 @@ fn repositories_and_worktrees_are_managed_from_the_window() {
         ]
     );
 
-    // The main working tree of a repository is not one that is removed.
-    harness.act(|window, w, cx| window.ask_to_remove(0, w, cx));
-    harness.wait_for_window("nothing is asked", |window| window.said.is_none());
-
     // A removal is asked first, and a key that is not Enter keeps the
     // worktree.
     let removal = Said::Removal {
@@ -1865,6 +1861,44 @@ fn repositories_and_worktrees_are_managed_from_the_window() {
         &app,
         &["rev-parse", "--verify", "--quiet", "refs/heads/old"],
     );
+
+    // The main working tree of a repository is not one that is removed:
+    // what is asked there is whether to forget the repository. A session
+    // runs in it meanwhile.
+    harness.act(|window, w, cx| window.open_worktree(0, w, cx));
+    harness.wait_for_window("a session runs in the repository", |window| {
+        window.sessions.len() == 2
+    });
+    let forgetting = Said::Forgetting {
+        repository: "app".to_owned(),
+    };
+    harness.act(|window, w, cx| window.ask_to_remove(0, w, cx));
+    harness.wait_for_window("forgetting is asked", |window| {
+        window.said.as_ref() == Some(&forgetting)
+    });
+    harness.render("repository_forgetting_asked");
+    harness.press("x");
+    harness.wait_for_window("the question is closed", |window| window.said.is_none());
+    harness.act(|window, w, cx| {
+        window.worktrees.clear();
+        window.list_worktrees(w, cx);
+    });
+    harness.wait_for_window("the daemon still knows the repository", |window| {
+        window.worktrees.len() == 1
+    });
+
+    // Enter forgets it. Nothing is deleted, and what runs there goes on.
+    harness.act(|window, w, cx| window.ask_to_remove(0, w, cx));
+    harness.press("enter");
+    harness.wait_for_window("the repository left the list", |window| {
+        window.worktrees.is_empty()
+    });
+    assert!(app.join("README").is_file());
+    assert_eq!(harness.rows().len(), 2 + 2, "{:?}", harness.rows());
+    harness.press("y");
+    harness.wait_until("the session in the repository still answers", |snapshot| {
+        snapshot.text().contains('y')
+    });
 }
 
 #[test]

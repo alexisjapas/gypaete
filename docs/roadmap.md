@@ -183,6 +183,8 @@ What came out of it so far:
   ([ADR-0021](adr/0021-each-client-has-its-own-place-in-the-history.md),
   which is proposed and not accepted yet). It is covered by tests with two
   clients; it was not tried with two windows by hand.
+- A repository is forgotten from the window, which only the command line
+  did.
 - What these leave out is listed in
   [architecture.md](architecture.md#known-gaps).
 
