@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
-  <!-- The eye of a bearded vulture with its red ring widened, as when the bird is alarmed. Drawn to say that something waits for the user; nothing uses it yet. -->
+  <!-- The eye of a bearded vulture with its red ring widened, as when the bird is alarmed: the icon of the notification area while an agent waits for the user. -->
   <defs>
     <radialGradient id="ring" cx="32" cy="32" r="21.5" gradientUnits="userSpaceOnUse">
       <stop offset=".45" stop-color="#FF4A3A"/>

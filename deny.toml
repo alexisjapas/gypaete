@@ -45,6 +45,12 @@ allow = ["MPL-2.0"]
 crate = "option-ext" # via `dirs`
 allow = ["MPL-2.0"]
 
+# The Unlicense gives a work to the public domain, and asks nothing of who
+# uses it. Named for the one crate that has it, for the same reason.
+[[licenses.exceptions]]
+crate = "ksni" # the notification area (ADR 0022)
+allow = ["Unlicense"]
+
 [bans]
 # GPUI's dependency tree carries several versions of some crates; that costs
 # build time, not correctness.

@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Instant;
 
 use gpui::{
@@ -54,6 +55,29 @@ pub(crate) struct Connector {
     /// Whether a daemon is started with that program when none is running.
     /// Not in tests, which start theirs.
     pub(crate) starts_daemon: bool,
+    /// How the window opens again as another build, when its own was
+    /// replaced. `None` for a window that stays as it is.
+    pub(crate) reopen: Option<Reopen>,
+}
+
+/// Opens the window again, on a session, as the build that is now where
+/// this window was started from. Says whether it did: not when no other
+/// build is there, and this window is then the one to stay.
+#[derive(Clone)]
+pub(crate) struct Reopen(Arc<Opener>);
+
+type Opener = dyn Fn(Option<&SessionId>) -> bool + Send + Sync;
+
+impl Reopen {
+    pub(crate) fn new(open: impl Fn(Option<&SessionId>) -> bool + Send + Sync + 'static) -> Self {
+        Self(Arc::new(open))
+    }
+}
+
+impl std::fmt::Debug for Reopen {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Reopen")
+    }
 }
 
 /// A connection to the daemon, with what it knew when the connection was
@@ -78,9 +102,11 @@ pub(crate) enum DaemonBuild {
     /// asks. Said where the buttons are, with the way to replace it.
     Other,
     /// It is another build, which took the place of the one of this
-    /// window: the window is the one that is out of date. Said where the
-    /// buttons are, without the way to replace the daemon, which would
-    /// bring back what was replaced.
+    /// window: the window is the one that is out of date. It opens again
+    /// as the build that is where it was started from, if there is another
+    /// one there. Otherwise it is said where the buttons are, without the
+    /// way to replace the daemon, which would bring back what was
+    /// replaced.
     Successor,
 }
 
@@ -199,6 +225,12 @@ pub(crate) struct Workspace {
     pub(crate) said: Option<Said>,
     /// How the daemon compares with the program of this window.
     pub(crate) daemon: DaemonBuild,
+    /// Another window was opened in the place of this one, which is on its
+    /// way out.
+    pub(crate) reopened: bool,
+    /// The daemon was asked to end every session and to stop: this window
+    /// closes, and starts no daemon when that one hangs up.
+    pub(crate) quitting: bool,
     /// The sessions looked at since the window opened. A session that is
     /// not shown asks the daemon for nothing.
     views: HashMap<SessionId, Shown>,
@@ -245,6 +277,8 @@ impl Workspace {
             asking: false,
             said: None,
             daemon: DaemonBuild::Same,
+            reopened: false,
+            quitting: false,
             views: HashMap::new(),
             selection: Selection::Nothing,
             focus_handle: cx.focus_handle(),
@@ -262,12 +296,19 @@ impl Workspace {
 
         // What was asked for on the command line; failing that the most
         // recent session; failing that a shell, as a terminal would open.
+        let asked = options
+            .session
+            .as_deref()
+            .map(SessionId::new)
+            .filter(|asked| workspace.sessions.iter().any(|known| known.id == *asked));
         if options.bench_typing.is_some()
             || !options.program.is_empty()
             || workspace.sessions.is_empty()
         {
             let create = session_to_create(&options.program);
             workspace.start(create, options.bench_typing, window, cx);
+        } else if let Some(asked) = asked {
+            workspace.select(asked, window, cx);
         } else if let Some(latest) = places::latest(&workspace.sessions) {
             let latest = latest.id.clone();
             workspace.select(latest, window, cx);
@@ -296,6 +337,18 @@ impl Workspace {
     #[cfg(test)]
     pub(crate) fn disconnected(&self) -> Option<&str> {
         self.disconnected.as_deref()
+    }
+
+    /// Whether there is a connection to the daemon.
+    #[cfg(test)]
+    pub(crate) fn is_connected(&self) -> bool {
+        self.client.is_some()
+    }
+
+    /// Whether a connection to the daemon is being made again.
+    #[cfg(test)]
+    pub(crate) fn is_reconnecting(&self) -> bool {
+        self.reconnecting
     }
 
     // ---------------------------------------------------------- Connection
@@ -336,6 +389,18 @@ impl Workspace {
         }
         self.client = Some(client);
         self.show_selection(window, cx);
+
+        // A daemon of another build took the place of the build of this
+        // window. When that build, or a later one, is also where the window
+        // was started from, the window opens again as it, on the session it
+        // shows: whoever replaced the daemon asked for the new build.
+        if self.daemon == DaemonBuild::Successor
+            && let Some(reopen) = &self.connector.reopen
+            && (reopen.0)(self.selected())
+        {
+            self.reopened = true;
+            cx.quit();
+        }
 
         self.events_task = Some(cx.spawn_in(window, async move |this, cx| {
             while let Ok(event) = events.recv().await {
@@ -386,13 +451,22 @@ impl Workspace {
                 }
                 cx.notify();
             }
+            ClientEvent::Quitting => {
+                // Everything was asked to stop, and this window is part of
+                // it: left open, it would start the next daemon as soon as
+                // this one hangs up.
+                self.quitting = true;
+                cx.quit();
+            }
             ClientEvent::Disconnected => {
                 self.client = None;
                 self.prompt = None;
                 self.said = None;
                 self.listing_again = false;
                 self.daemon = DaemonBuild::Same;
-                self.reconnect(window, cx);
+                if !self.quitting {
+                    self.reconnect(window, cx);
+                }
                 cx.notify();
             }
         }

@@ -63,7 +63,7 @@ Run these inside the development shell.
 | `run-desktop` | Builds the checkout and opens the window on your sessions, or on your shell in a first one |
 | `run-desktop claude` | Same, with the given command in a new session |
 | `run-gypaete list` | Builds and runs the command-line client; `--help` lists its commands |
-| `cargo build --workspace` | Builds both programs. `cargo run -p gypaete-desktop` alone does not build `gypaete`, which the window needs next to it; `run-desktop` does |
+| `cargo build --workspace` | Builds the three programs. `cargo run -p gypaete-desktop` alone builds neither `gypaete` nor `gypaete-tray`, which the window needs next to it; `run-desktop` does |
 | `cargo test --workspace` | Runs the tests that need neither a display nor a graphics adapter |
 | `cargo test -p gypaete-desktop -- --ignored` | Runs the window tests (see below) |
 | `cargo fmt --all` | Formats the code |
@@ -101,6 +101,10 @@ the list of repositories and the worktrees Gypaete creates. Set
 `GYPAETE_DATA_DIR` to another empty directory as well, so that an experiment
 neither lists your repositories nor creates worktrees among yours.
 
+A window opened on such a daemon still starts an icon in the notification
+area of your desktop, next to the one of your real sessions. Give it
+`--no-tray`, as in `run-desktop --no-tray`, to have none.
+
 When you are done, close its sessions with `gypaete close`, then stop the
 daemon, with the same variables set:
 
@@ -135,7 +139,12 @@ What to know:
 - What it runs is the directory as it is at that moment, uncommitted changes
   included.
 - It uses the same daemon as every other client of yours: a daemon that is
-  already running stays the version it was started as.
+  already running stays the version it was started as. The window says so
+  and offers to restart it. The icon of the notification area becomes the
+  new build when that window opens, since the launcher runs it through a
+  link it moves to each build; "Restart Gypaete" in its menu then replaces
+  the daemon, and the windows of the build before open again as the new
+  one.
 - The entry holds the path of the checkout: run the installer again if the
   checkout moves. Or give it several places,
   `scripts/install-gypaete-dev ~/Code/gypaete ~/Dev/gypaete`: the entry then
@@ -222,7 +231,7 @@ it superseded.
 
 ### Tests
 
-There are five kinds, from the cheapest to the most complete:
+There are six kinds, from the cheapest to the most complete:
 
 - **Unit tests**, next to the code: escape sequences in, grid out; keys in,
   bytes out.
@@ -241,6 +250,11 @@ There are five kinds, from the cheapest to the most complete:
   so they are marked `#[ignore]`: `nix flake check` and CI do not run them.
   Run them yourself when you touch the desktop crate. Set
   `GYPAETE_SCREENSHOT_DIR` to a directory to keep the images they render.
+- **Icon tests** (`crates/gypaete-tray/tests/`): the real `gypaete-tray` on
+  a session bus the test starts for itself, so that nothing reaches the bus
+  of your desktop, read and clicked as the panel of a desktop would. They
+  need `dbus-daemon` on the `PATH`, which the development shell provides,
+  and run in `nix flake check` and in CI.
 
 Rules:
 

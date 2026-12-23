@@ -60,7 +60,11 @@
           # with the `git` it finds on the PATH (ADR 0009), and its tests do
           # so with a real one. The package does not bring a git of its own:
           # it uses the one of the user, with their configuration.
+          #
+          # The tests of the icon of the notification area run it on a
+          # session bus of their own, which `dbus-daemon` gives them.
           testInputs = with pkgs; [
+            dbus
             git
           ];
 
@@ -85,11 +89,14 @@
           ];
           runtimeLibraryPath = lib.makeLibraryPath runtimeLibs;
 
-          # The Rust sources, and the protocol schema gypaete-proto compiles.
+          # The Rust sources, the protocol schema gypaete-proto compiles, and
+          # the drawings gypaete-tray keeps in its program.
           src = lib.cleanSourceWith {
             src = ./.;
             name = "source";
-            filter = path: type: lib.hasSuffix ".proto" path || craneLib.filterCargoSources path type;
+            filter =
+              path: type:
+              lib.hasSuffix ".proto" path || lib.hasSuffix ".svg" path || craneLib.filterCargoSources path type;
           };
 
           commonArgs = {
@@ -102,13 +109,14 @@
           # Dependencies are built once and reused by every derivation below.
           cargoArtifacts = craneLib.buildDepsOnly commonArgs;
 
-          # Both programs in one package: the desktop application starts the
-          # daemon with the `gypaete` it finds next to itself.
+          # The three programs in one package: the desktop application starts
+          # the daemon with the `gypaete` it finds next to itself, and the
+          # icon of the notification area with the `gypaete-tray` there.
           gypaete = craneLib.buildPackage (
             commonArgs
             // {
               inherit cargoArtifacts;
-              cargoExtraArgs = "--locked -p gypaete-cli -p gypaete-desktop";
+              cargoExtraArgs = "--locked -p gypaete-cli -p gypaete-desktop -p gypaete-tray";
               # The tests run in `checks.test` below.
               doCheck = false;
               # The window finds the libraries GPUI opens, and is told which
@@ -138,8 +146,9 @@
           # which builds the whole package again.
           devCommands = [
             (pkgs.writeShellScriptBin "run-desktop" ''
-              # The window starts the daemon with the `gypaete` next to it.
-              cargo build -p gypaete-cli && exec cargo run -p gypaete-desktop -- "$@"
+              # The window starts the daemon with the `gypaete` next to it,
+              # and the icon of the notification area with `gypaete-tray`.
+              cargo build -p gypaete-cli -p gypaete-tray && exec cargo run -p gypaete-desktop -- "$@"
             '')
             (pkgs.writeShellScriptBin "run-gypaete" ''
               exec cargo run --quiet -p gypaete-cli -- "$@"

@@ -1,0 +1,26 @@
+[package]
+name = "gypaete-tray"
+description = "Gypaete icon of the notification area"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+gypaete-client.workspace = true
+
+ksni.workspace = true
+log.workspace = true
+resvg.workspace = true
+rustix = { workspace = true, features = ["fs"] }
+zbus.workspace = true
+
+[dev-dependencies]
+# The daemon in the test process, with session hosts on threads.
+gypaete-daemon.workspace = true
+gypaete-term.workspace = true

@@ -126,6 +126,10 @@ Makes Gypaete usable as the daily driver. See
 - Dashboard of all sessions and their status; desktop notifications when an
   agent starts waiting or finishes. **Exists** as the list of sessions of
   the window and of `gypaete list`, both arranged by worktree.
+- An icon in the notification area of the desktop, to see that Gypaete runs
+  and whether an agent waits, and to restart or stop it. Not in the first
+  plan of this milestone: the owner asked for it on 2026-12-23. **Exists**,
+  as `gypaete-tray`, which the window starts.
 - Then Codex as the second agent. Adding it is what validates the agent adapter
   abstraction; one agent proves nothing about it.
 
@@ -188,6 +192,17 @@ What came out of it so far:
   clients; it was not tried with two windows by hand.
 - A repository is forgotten from the window, which only the command line
   did.
+- Once its windows were closed, nothing on the desktop showed that Gypaete
+  ran, and an upgrade left the daemon and the windows to be replaced one by
+  one. An icon in the notification area now shows whether the daemon runs
+  and whether an agent waits; its menu opens the window on a session that
+  waits, restarts Gypaete as the build that is installed, and stops
+  everything
+  ([ADR-0022](adr/0022-an-icon-in-the-notification-area-as-a-client-of-its-own.md),
+  which is proposed and not accepted yet). A window whose build was replaced
+  opens the next one by itself when it can. It is covered by tests on a
+  session bus of their own, and was tried by hand the same way with the
+  real daemon; it was not tried in the panel of a desktop.
 - What these leave out is listed in
   [architecture.md](architecture.md#known-gaps).
 

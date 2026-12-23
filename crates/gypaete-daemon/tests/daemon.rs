@@ -845,6 +845,76 @@ fn a_daemon_says_which_sessions_have_a_host_of_another_build() {
 }
 
 #[test]
+fn everything_ends_when_a_client_asks_for_it() {
+    let directory = TestDir::new();
+    let daemon = directory.start();
+    let serving = thread::spawn(move || daemon.wait());
+    let mut client = directory.client();
+    let first = client.create("cat");
+    let second = client.create("cat");
+    let host_of = |session: &SessionInfo| {
+        directory
+            .0
+            .host_socket(&session.id)
+            .expect("a session has a socket")
+    };
+    assert!(host_of(&first).exists() && host_of(&second).exists());
+    // A client that only watches, as a window does.
+    let mut watcher = directory.client();
+    watcher.expect_ok(ClientRequest::Subscribe);
+
+    let quit = client.ask(ClientRequest::Quit);
+    // From then on no session is started, whatever happens first.
+    let refused = client.ask(ClientRequest::CreateSession(CreateSession {
+        program: "cat".to_owned(),
+        cwd: "/".to_owned(),
+        size: GridSize::new(40, 6),
+        ..CreateSession::default()
+    }));
+
+    // Whoever watches is told before anything of it shows: a client that
+    // starts a daemon when it is hung up on knows not to.
+    let mut heard = Vec::new();
+    while heard.len() < 3 {
+        match watcher.messages.receive().expect("an event") {
+            ServerMessage::Event(event) => heard.push(event),
+            other => panic!("expected an event, got {other:?}"),
+        }
+    }
+    assert_eq!(heard[0], ServerEvent::Quitting);
+    let mut removed = heard.split_off(1);
+    removed.sort_by_key(|event| format!("{event:?}"));
+    assert_eq!(
+        removed,
+        [
+            ServerEvent::SessionRemoved(first.id.clone()),
+            ServerEvent::SessionRemoved(second.id.clone()),
+        ]
+    );
+
+    // Answered once the sessions have ended, and then the daemon stops.
+    let ServerReply::Error(error) = client.reply_to(refused) else {
+        panic!("a session was started while everything was ending");
+    };
+    assert_eq!(error.code, ErrorCode::Failed);
+    assert_eq!(client.reply_to(quit), ServerReply::Ok);
+    serving.join().expect("the daemon stopped");
+    assert!(watcher.messages.receive().is_err());
+
+    // Nothing is left for the next daemon to find.
+    assert!(!host_of(&first).exists() && !host_of(&second).exists());
+    let _daemon = directory.start();
+    assert_eq!(directory.client().list(), []);
+
+    // With no session, there is only the daemon to stop.
+    let directory = TestDir::new();
+    let daemon = directory.start();
+    let serving = thread::spawn(move || daemon.wait());
+    directory.client().expect_ok(ClientRequest::Quit);
+    serving.join().expect("the daemon stopped");
+}
+
+#[test]
 fn two_clients_watch_the_same_session() {
     let directory = TestDir::new();
     let _daemon = directory.start();

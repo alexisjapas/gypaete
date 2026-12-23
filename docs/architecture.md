@@ -7,9 +7,10 @@ repeating them.
 
 **Read this first:** Gypaete is in milestone 2. What exists today is the
 skeleton of the target architecture on one Linux machine: a daemon, one host
-process per session, a protocol over a local socket, a command-line client
-and a desktop client; the status of Claude Code sessions; repositories and
-worktrees, with a task started from either client. There is no view of git,
+process per session, a protocol over a local socket, a command-line client,
+a desktop client and an icon in the notification area; the status of Claude
+Code sessions; repositories and worktrees, with a task started from either
+client. There is no view of git,
 no database and no remote access yet. Everything below describes
 the target architecture unless it is explicitly marked **exists today**.
 Names of commands and environment variables that do not exist yet are
@@ -31,7 +32,9 @@ for the owner:
 [ADR-0018](adr/0018-git-is-the-record-of-worktrees.md) and
 [ADR-0019](adr/0019-the-daemon-is-replaced-on-request.md). So does the
 selection of text, which milestone 1 had left out:
-[ADR-0020](adr/0020-text-is-selected-by-each-client.md).
+[ADR-0020](adr/0020-text-is-selected-by-each-client.md). So does the icon of
+the notification area, which the owner asked for on 2026-12-23:
+[ADR-0022](adr/0022-an-icon-in-the-notification-area-as-a-client-of-its-own.md).
 
 ## Overview
 
@@ -61,6 +64,7 @@ flowchart LR
   end
   desktop["Desktop client<br/>GPUI"] <-->|local socket| daemon
   cli["CLI"] <-->|local socket| daemon
+  tray["Icon of the<br/>notification area"] <-->|local socket| daemon
   phone["Android client"] <-->|"iroh: QUIC, end-to-end encrypted"| daemon
 ```
 
@@ -72,11 +76,14 @@ without consequence.
 
 ## Processes
 
-There are two programs. `gypaete` is the command-line client, and also runs
+There are three programs. `gypaete` is the command-line client, and also runs
 the daemon (`gypaete daemon`) and the session hosts (`gypaete host`, which only
-the daemon starts). `gypaete-desktop` is the desktop application. One program
-for the daemon, the hosts and the CLI means one file to install, and a daemon
-that can always start hosts of its own version.
+the daemon starts). `gypaete-desktop` is the desktop application.
+`gypaete-tray` is the icon of the notification area, which the desktop
+application starts. One program for the daemon, the hosts and the CLI means
+one file to install, and a daemon that can always start hosts of its own
+version. The icon is apart so that this program, which every hook of an
+agent starts, links nothing of a desktop.
 
 ### Daemon (`gypaete daemon`)
 
@@ -166,13 +173,33 @@ old daemon must keep working with a newer one.
   opened in a worktree, and a worktree is removed. When the daemon is
   another build than the window, the window says so and offers to restart
   it, unless that daemon replaced the build of the window: the window then
-  says that it is the one to open again. A session whose host is another
-  build than the daemon says so in its line. Text is selected in the terminal
+  opens the build that is now where it was started from, on the session it
+  shows, and closes; when no other build is there, it says that it is the
+  one to open again. It closes when the daemon says that everything is
+  being ended. `--session` opens it on one session. A session whose host is
+  another build than the daemon says so in its line. Text is selected in the terminal
   with the mouse and copied
   ([ADR-0020](adr/0020-text-is-selected-by-each-client.md)): what is
   selected is view state, of this window alone. It holds no state of its own
   beyond view state:
   closing the window ends no session, and the next window finds them all.
+- **Icon of the notification area** (`gypaete-tray`, **exists today**, on
+  Linux): an eye that is open while the daemon runs, has its red ring
+  widened while an agent waits for the user, and is closed when no daemon
+  runs
+  ([ADR-0022](adr/0022-an-icon-in-the-notification-area-as-a-client-of-its-own.md)).
+  A click opens the window. Its menu has a line for each session whose
+  agent waits, which opens the window on that session, then "Open Gypaete",
+  "Restart Gypaete" and "Stop everything". Restarting runs the program of
+  the icon again, as the build that is installed where it was started from;
+  that one replaces the daemon by the daemon of its build, and the windows
+  of the build before open again by themselves when they can. Stopping ends
+  every session, the daemon, the windows and the icon. The window starts the
+  icon when it opens, unless it is given `--no-tray`; there is one icon per
+  runtime directory, and it becomes the build of the window opened last. It
+  starts no daemon: the kernel tells it when the socket of one appears. It
+  speaks the StatusNotifierItem protocol on the session bus, and leaves
+  when that bus is gone.
 - **Android**, planned: a Kotlin and Jetpack Compose application on top of the
   shared Rust client core
   ([ADR-0008](adr/0008-android-client-on-shared-rust-core.md)).
@@ -182,8 +209,9 @@ old daemon must keep working with a newer one.
   it running when detached. For agents, `gypaete hook` is what their hooks
   run to report what they do (see [Status from hooks](#status-from-hooks)).
 
-All three use `gypaete-client`, a Rust library that implements the connection,
-the protocol and the synchronization of state (**exists today**). Writing that
+All of them use `gypaete-client`, a Rust library that implements the
+connection, the protocol and the synchronization of state (**exists
+today**). Writing that
 logic once is the reason the Android application is a thin UI over Rust rather
 than a separate implementation.
 
@@ -203,6 +231,10 @@ creates it readable by its owner only.
 | `next-session` | The number of the next session. Sessions are numbered from 1 and a number is never used twice. |
 | `hosts/<session>.sock` | The socket of a session's host. The host removes it when it ends; a daemon that finds nobody listening on one at startup removes it too. |
 | `agents/<session>/` | What the agent of a session was started with: for Claude Code, `claude-settings.json`, the settings that hold its hooks. Removed when the session is closed, and by the next daemon for a session that ended without one. |
+| `tray.lock` | Locked by the icon of the notification area for as long as it runs, which is what makes it one per directory. |
+| `tray.next` | Where an icon that finds another one in its place leaves the path of its program, for a moment: the one that is there takes it, and becomes that program when it is another build. |
+| `tray.log` | What an icon started by a window logs. Put aside as `tray.log.old` like the log of the daemon. |
+| `icons/` | The drawings of the icon, which the notification area is told to look for there. Written by the icon when it starts. |
 
 The program of every session is given two variables: `GYPAETE_SESSION`, the
 identifier of its session, and `GYPAETE_RUNTIME_DIR`, the directory of the
@@ -293,6 +325,14 @@ listed and removed, by requests with replies; a worktree is created by the
 request that starts a session in it. A client that subscribed is told when
 the daemon changed its repositories or their worktrees, without being told
 what changed: it asks for the list again.
+
+Two requests are about the daemon itself. `StopDaemon` stops it and leaves
+the sessions to the next one
+([ADR-0019](adr/0019-the-daemon-is-replaced-on-request.md)). `Quit` ends
+everything: the daemon first tells the clients that subscribed, which is
+when a window closes, then closes every session and starts no other,
+answers once they have ended, and stops
+([ADR-0022](adr/0022-an-icon-in-the-notification-area-as-a-client-of-its-own.md)).
 
 The protocol between the daemon and a host has the same framing and
 handshake, and its own version number.
@@ -679,6 +719,7 @@ scrollback limit, and do not survive a reboot.
 | `gypaete-client` | Shared client core: connection, protocol, state sync. Also exported to Kotlin through UniFFI. | Exists today; UniFFI in milestone 4 |
 | `gypaete-cli` | Binary `gypaete`: the command-line client, `gypaete daemon`, `gypaete host`, `gypaete hook` and `gypaete after-setup`. | Exists today |
 | `gypaete-desktop` | GPUI application, binary `gypaete-desktop`. | Exists today |
+| `gypaete-tray` | Binary `gypaete-tray`: the icon of the notification area, with its drawings. | Exists today, on Linux |
 | `gypaete-agents` | Agent adapters: how to start an agent so that it reports its status, and what its reports mean. | Exists today, for Claude Code |
 | `gypaete-git` | Git and GitHub layer: the `git` program behind a trait. | Exists today, for worktrees; the rest in milestones 3 and 6 |
 
@@ -728,6 +769,13 @@ is meant to be achieved. The measurements and the budgets are in
   rendered image. They need a graphics adapter and fonts, which the build
   sandbox does not have, so `nix flake check` and CI skip them; they are run
   by hand.
+- **Icon of the notification area, exists today:** tests that run the real
+  `gypaete-tray` on a session bus the test starts for itself with
+  `dbus-daemon`, in front of a stand-in for the notification area, with a
+  daemon inside the test process and scripts in the place of the window and
+  of `gypaete`. They read the icon and its menu from the bus as a panel
+  does, and click. No panel of a desktop is involved, so they run in the
+  build sandbox and in CI.
 - **Agents, exists today:** the adapter of an agent is tested on what the
   real agent was seen to send. End to end, a fake agent stands in for it: a
   small script named `claude` that runs the hooks it is given the way Claude
@@ -776,7 +824,8 @@ What milestone 1 leaves out, short of what a terminal user would expect:
   gives to sessions. A window started with `cargo run` does not: its
   sessions get what cargo and the development shell put there.
 - Nothing stops the daemon when its last session is closed: it stays, idle,
-  until `gypaete daemon stop`.
+  until `gypaete daemon stop` or "Stop everything" in the icon of the
+  notification area.
 - When the daemon is replaced, a `gypaete attach` ends and has to be run
   again, and what the hook of an agent reports while no daemon runs is
   lost: the status of that session is right again at its next report.
@@ -798,6 +847,35 @@ What milestone 1 leaves out, short of what a terminal user would expect:
   restart` between two copies of the program. A real window restarting a
   real daemon was not tried, nor a real window whose build was replaced:
   the tests of the window draw both with a daemon inside the test.
+
+What the icon of the notification area leaves out so far:
+
+- It was not tried in the panel of a desktop. Its tests and a trial by hand
+  read it from a session bus of their own, as a panel does; what the panel
+  of COSMIC shows of it is known from the sources of that panel only.
+- Nothing starts it with the desktop session: it appears with the first
+  window. On a desktop without a notification area it shows nothing.
+- "Open Gypaete" opens one more window each time: nothing brings a window
+  that is open to the front. Whether a window it opens takes the focus was
+  not tried.
+- "Restart Gypaete" restarts the build the icon is, unless another one is
+  where the icon was started from: a program built again in place, or
+  behind a link that was moved, as `scripts/gypaete-dev` keeps one. An icon
+  started from a path of the Nix store stays that build until a window of
+  another build is opened.
+- A window that opens again by itself shows the same session, but not what
+  it had scrolled back to nor what was selected. A real window doing so was
+  not tried: the tests of the window check that it asks for the next one.
+- A window built before 2026-12-23 does not close when everything is
+  stopped: hung up on, it starts a daemon again. A daemon built before then
+  does not know the request: the icon says so in its menu.
+- The hosts of the sessions are not restarted, as before.
+- When everything is stopped, the daemon waits for every session to have
+  ended. If the host of one does not end, the daemon stays and starts no
+  session until it is replaced, by `gypaete daemon restart`. Nothing ends
+  that host by force.
+- Two installations that share a runtime directory take the icon from each
+  other, each time a window of one is opened.
 
 What the status of agents leaves out so far:
 

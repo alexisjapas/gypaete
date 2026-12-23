@@ -11,7 +11,13 @@ which is started if none is running: they go on when the window is closed.
 With COMMAND, starts it in a new session. Without one, shows the sessions
 that exist, or starts your shell in a first one.
 
+The window also starts the icon of the notification area, unless one is
+there already.
+
 Options:
+      --session <ID>      Show this session first, instead of the most
+                          recent one
+      --no-tray           Do not start the icon of the notification area
       --metrics           Print frame and memory statistics on exit
       --bench-typing[=N]  Type N characters (default 300) into `cat` in a
                           session of its own, print the measured input
@@ -36,6 +42,10 @@ pub(crate) struct Options {
     pub(crate) metrics: bool,
     /// Type this many characters automatically, then exit.
     pub(crate) bench_typing: Option<u32>,
+    /// The session to show first, if it exists.
+    pub(crate) session: Option<String>,
+    /// Leave the icon of the notification area alone: start none.
+    pub(crate) no_tray: bool,
 }
 
 #[derive(Debug)]
@@ -52,19 +62,27 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Invocati
     // Options stop at the first argument that is not one: everything from
     // there on belongs to the command, flags included.
     let mut command: Vec<OsString> = Vec::new();
-    for arg in args.by_ref() {
+    while let Some(arg) = args.next() {
         let Some(text) = arg.to_str() else {
             command.push(arg);
             break;
         };
         match text {
             "--" => break,
+            "--no-tray" => options.no_tray = true,
+            "--session" => {
+                let session = args.next().and_then(|session| session.into_string().ok());
+                options.session =
+                    Some(session.ok_or_else(|| "--session needs a session".to_owned())?);
+            }
             "-h" | "--help" => return Ok(Invocation::Help),
             "-V" | "--version" => return Ok(Invocation::Version),
             "--metrics" => options.metrics = true,
             "--bench-typing" => options.bench_typing = Some(DEFAULT_BENCH_KEYSTROKES),
             _ => {
-                if let Some(count) = text.strip_prefix("--bench-typing=") {
+                if let Some(session) = text.strip_prefix("--session=") {
+                    options.session = Some(session.to_owned());
+                } else if let Some(count) = text.strip_prefix("--bench-typing=") {
                     let count = count
                         .parse::<u32>()
                         .ok()
@@ -82,6 +100,9 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Invocati
     }
     command.extend(args);
 
+    if options.session.is_some() && (!command.is_empty() || options.bench_typing.is_some()) {
+        return Err("--session shows a session that exists and takes no COMMAND".to_owned());
+    }
     if options.bench_typing.is_some() {
         if !command.is_empty() {
             return Err("--bench-typing runs its own program and takes no COMMAND".to_owned());
@@ -149,8 +170,30 @@ mod tests {
     }
 
     #[test]
+    fn a_session_to_show_and_no_icon_can_be_asked_for() {
+        let options = run(&[]);
+        assert_eq!(options.session, None);
+        assert!(!options.no_tray);
+
+        let options = run(&["--session", "7", "--no-tray"]);
+        assert_eq!(options.session.as_deref(), Some("7"));
+        assert!(options.no_tray);
+        assert!(options.program.is_empty());
+        assert_eq!(run(&["--session=12"]).session.as_deref(), Some("12"));
+
+        // After the command, they are its own.
+        let options = run(&["sh", "--session", "7", "--no-tray"]);
+        assert_eq!(options.session, None);
+        assert!(!options.no_tray);
+        assert_eq!(options.program, ["sh", "--session", "7", "--no-tray"]);
+    }
+
+    #[test]
     fn rejects_bad_input() {
         let parse = |args: &[&str]| parse(args.iter().map(OsString::from));
+        assert!(parse(&["--session"]).is_err());
+        assert!(parse(&["--session", "7", "sh"]).is_err());
+        assert!(parse(&["--session=7", "--bench-typing"]).is_err());
         assert!(parse(&["--nope"]).is_err());
         assert!(parse(&["--bench-typing=0"]).is_err());
         assert!(parse(&["--bench-typing=many"]).is_err());

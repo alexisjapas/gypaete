@@ -112,6 +112,16 @@ What it does and does not do:
   after an upgrade; the window and `gypaete list` say when the daemon is
   another build than they are, and which sessions still run in a host of
   another build than the daemon.
+- The window starts an icon in the notification area of the desktop, which
+  stays when the window is closed: the eye of a bearded vulture, open while
+  the daemon runs, with its red ring widened when an agent waits for you,
+  and closed when nothing runs. A click opens the window. Its menu opens
+  the window on a session that waits, restarts Gypaete as the build that is
+  installed (the daemon, the icon and the windows; the sessions keep
+  running), and stops everything. `--no-tray` opens the window without it.
+  It needs a desktop with a notification area that speaks
+  StatusNotifierItem; it has been tested on a session bus of its own and
+  not yet in the panel of a desktop.
 - The window lists the sessions beside the terminal of the selected one.
   Ctrl+Shift+T starts a session, Ctrl+Shift+W closes the one shown, Ctrl+Tab
   and Ctrl+Shift+Tab go from one to the next. A session whose program ended
@@ -188,6 +198,7 @@ crates/
   gypaete-client/    client library shared by every client
   gypaete-cli/       command-line client, daemon and host (binary: gypaete)
   gypaete-desktop/   GPUI application (binary: gypaete-desktop)
+  gypaete-tray/      icon of the notification area (binary: gypaete-tray)
 docs/
   product.md         vision, positioning, scope, glossary
   architecture.md    how the system is put together, and why

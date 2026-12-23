@@ -371,6 +371,9 @@ message ClientMessage {
     // Reply: `Ok`, and then the daemon stops. A client that is hung up on
     // before it read the reply was answered all the same.
     StopDaemon stop_daemon = 26;
+    // Reply: `Ok` once every session has ended, and then the daemon stops.
+    // The clients that subscribed are sent `Quitting` first.
+    Quit quit = 27;
   }
 }
 
@@ -462,6 +465,11 @@ message RemoveWorktree {
 // programs go on: the daemon that is started next finds them.
 message StopDaemon {}
 
+// Ends every session, as `close_session` does for one, then stops the
+// daemon: nothing is left running for the user to come back to. While it
+// waits for the sessions to end, the daemon starts no other.
+message Quit {}
+
 // Daemon to client.
 message ServerMessage {
   // The `id` of the request this answers. 0 for an event.
@@ -480,6 +488,7 @@ message ServerMessage {
     SessionEvent session_event = 20;
     TerminalEvent terminal_event = 21;
     WorktreesChanged worktrees_changed = 22;
+    Quitting quitting = 23;
   }
 }
 
@@ -514,6 +523,12 @@ message SessionEvent {
 // `list_worktrees`). What is done to a repository with git itself, behind the
 // daemon, is not told.
 message WorktreesChanged {}
+
+// Sent to the clients that subscribed when the daemon was asked to end
+// every session and to stop (`quit`), before it does. A client that starts
+// a daemon when it finds none must not do it when this daemon hangs up:
+// the user asked for nothing to be left running. A window closes.
+message Quitting {}
 
 // Sent to the clients attached to the session.
 message TerminalEvent {

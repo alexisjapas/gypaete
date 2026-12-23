@@ -29,7 +29,11 @@ read (see CONTRIBUTING.md).
   `gypaete` program, which is the command-line client, the daemon and the
   session hosts. Both are commands of the development shell. With plain
   cargo, `cargo build --workspace` comes first: the window needs `gypaete`
-  next to it.
+  and `gypaete-tray` next to it.
+- The window starts `gypaete-tray`, the icon of the notification area, on
+  the desktop of the user. Give `--no-tray` to every window you open, so
+  that no icon of yours appears there. To try the icon itself, give it a
+  session bus of your own, as its tests do: never the one of the user.
 - Sessions and the daemon outlive the program that started them. To try
   something, set `GYPAETE_RUNTIME_DIR` to a directory of your own, so that
   you get a daemon of your own. When you are done, close its sessions, which
@@ -44,7 +48,9 @@ read (see CONTRIBUTING.md).
   running.
 - The tests of worktrees run the real `git`, which the development shell
   provides.
-- `cargo test --workspace` runs the tests that need no display.
+- `cargo test --workspace` runs the tests that need no display. Those of
+  the icon start a `dbus-daemon` of their own, which the development shell
+  provides.
   `cargo test -p gypaete-desktop -- --ignored` runs the window tests, which
   need a graphics adapter and fonts: run them when you touch the desktop crate.
 - `nix flake check path:.` runs formatting, clippy, tests, cargo-deny and the

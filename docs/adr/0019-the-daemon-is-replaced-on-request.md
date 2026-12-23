@@ -91,7 +91,10 @@ no session.
   with "Restart the daemon". When that daemon replaced the build of the
   window, the window says that its build was replaced, to close it and to
   open Gypaete again, and offers nothing: restarting would bring back what
-  was replaced. In its list, a session whose host is another build than the
+  was replaced. Since
+  [ADR-0022](0022-an-icon-in-the-notification-area-as-a-client-of-its-own.md)
+  it opens the next build itself, when that build is where the window was
+  started from. In its list, a session whose host is another build than the
   daemon says so.
 - `gypaete list` adds a note for either case, and one that names the
   sessions whose host is another build than the daemon.

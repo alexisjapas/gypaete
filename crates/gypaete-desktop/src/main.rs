@@ -24,11 +24,13 @@ use std::time::Instant;
 
 use anyhow::{Context as _, anyhow};
 use gpui::{App, AppContext as _, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};
-use gypaete_client::{ClientError, RuntimeDir, daemon_program};
+use gypaete_client::{
+    ClientError, OwnProgram, RuntimeDir, daemon_program, start_tray, tray_program,
+};
 
 use crate::cli::{Invocation, Options};
 use crate::metrics::Metrics;
-use crate::workspace::{Connector, WINDOW_TITLE, Workspace};
+use crate::workspace::{Connector, Reopen, WINDOW_TITLE, Workspace};
 
 /// Application identifier: the Wayland app id and the X11 window class.
 const APP_ID: &str = "gypaete";
@@ -79,13 +81,55 @@ fn main() -> ExitCode {
     }
 }
 
+/// How this window opens again when another build took its place: by
+/// starting what is now where it was started from, if that is another
+/// build, on the session it shows.
+fn reopener(own: OwnProgram, no_tray: bool) -> Reopen {
+    Reopen::new(move |session| {
+        if !own.was_replaced() {
+            return false;
+        }
+        let mut command = std::process::Command::new(own.path());
+        if no_tray {
+            command.arg("--no-tray");
+        }
+        if let Some(session) = session {
+            command.arg("--session").arg(session.to_string());
+        }
+        // Without the libraries that were added for this build of the
+        // window: the next one is given its own.
+        command.env_clear().envs(environment::for_a_session());
+        match command.spawn() {
+            Ok(mut window) => {
+                // This process ends first; until then nothing is left
+                // behind if the other one does.
+                let _ = std::thread::Builder::new()
+                    .name("gypaete-window-reaper".to_owned())
+                    .spawn(move || {
+                        let _ = window.wait();
+                    });
+                true
+            }
+            Err(error) => {
+                log::warn!("cannot open {}: {error}", own.path().display());
+                false
+            }
+        }
+    })
+}
+
 fn run(options: Options) -> anyhow::Result<()> {
+    // Before another build can be installed where this one was started
+    // from.
+    let own = OwnProgram::at_start();
+    let tray = tray_program(own.as_ref());
     // Before the window opens: without a daemon there is nothing to show,
     // and the reason belongs where this was started from.
     let connector = Connector {
         runtime_dir: RuntimeDir::from_env(),
         daemon_program: Some(daemon_program()),
         starts_daemon: true,
+        reopen: own.map(|own| reopener(own, options.no_tray)),
     };
     let connection = connector.connect().map_err(|error| {
         let hint = match &error {
@@ -97,6 +141,21 @@ fn run(options: Options) -> anyhow::Result<()> {
         };
         anyhow!("{}{hint}", describe(&error))
     })?;
+
+    // The icon of the notification area goes with the window: the first
+    // window starts it, and it stays when the window is closed. One that is
+    // there already stays, and becomes the build of this window if it was
+    // another. A measurement needs none.
+    if !options.no_tray && options.bench_typing.is_none() {
+        // Without the libraries that were added for the window alone.
+        let environment = Some(environment::for_a_session());
+        if let Err(error) = start_tray(&tray, &connector.runtime_dir, environment) {
+            log::info!(
+                "no icon in the notification area: {}: {error}",
+                tray.display()
+            );
+        }
+    }
 
     let failure = Failure::default();
     let window_failure = failure.clone();

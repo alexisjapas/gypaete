@@ -31,7 +31,7 @@ use parking_lot::Mutex;
 
 use crate::terminal::Shared;
 
-pub use gypaete_proto::local::{RuntimeDir, build_of};
+pub use gypaete_proto::local::{RUNTIME_DIR_VARIABLE, RuntimeDir, build_of};
 pub use gypaete_proto::{
     AgentEvent, AgentEventKind, CreateSession, ErrorCode, Exit, InWorktree, RepositoryInfo,
     SessionId, SessionInfo, Status, WorktreeInfo,
@@ -39,7 +39,8 @@ pub use gypaete_proto::{
 
 pub use crate::report::report;
 pub use crate::start::{
-    PROGRAM_VARIABLE, REPLACE_OPTION, daemon_program, replace_daemon, start_daemon,
+    OwnProgram, PROGRAM_VARIABLE, REPLACE_OPTION, daemon_program, replace_daemon, start_daemon,
+    start_tray, tray_program, wait_for_starting_daemon, window_program,
 };
 pub use crate::terminal::{RemoteEvent, RemoteTerminal};
 
@@ -111,6 +112,11 @@ pub enum ClientEvent {
     /// [`Client::subscribe`], and not for what git itself was asked behind
     /// the daemon.
     WorktreesChanged,
+    /// The daemon was asked to end every session and to stop, and does it
+    /// next: [`ClientEvent::Disconnected`] follows. Whoever starts a daemon
+    /// when it finds none must not do it then. Only after
+    /// [`Client::subscribe`].
+    Quitting,
     /// The connection is gone. Nothing follows, and every request fails.
     Disconnected,
 }
@@ -267,6 +273,18 @@ impl Client {
     /// longer takes clients in.
     pub fn stop_daemon(&self) -> Result<(), ClientError> {
         match self.inner.request_ok(ClientRequest::StopDaemon) {
+            // The daemon can be gone before its answer was read.
+            Ok(()) | Err(ClientError::Disconnected) => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Ends every session and stops the daemon: nothing is left running.
+    /// The clients that subscribed hear [`ClientEvent::Quitting`] first,
+    /// this one included. Returns once the sessions have ended, which is
+    /// when the daemon stops.
+    pub fn quit(&self) -> Result<(), ClientError> {
+        match self.inner.request_ok(ClientRequest::Quit) {
             // The daemon can be gone before its answer was read.
             Ok(()) | Err(ClientError::Disconnected) => Ok(()),
             Err(error) => Err(error),
@@ -555,6 +573,7 @@ impl Inner {
                 }
             }
             ServerEvent::WorktreesChanged => (self.on_event)(ClientEvent::WorktreesChanged),
+            ServerEvent::Quitting => (self.on_event)(ClientEvent::Quitting),
         }
     }
 

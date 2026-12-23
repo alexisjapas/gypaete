@@ -1,4 +1,5 @@
-//! The environment the window gives to the sessions it starts.
+//! The environment the window gives to what it starts: the sessions, and the
+//! other programs of Gypaete.
 //!
 //! A session is started as if from where the window was: with its variables.
 //! Not all of them are meant for it. GPUI opens some libraries when it runs,

@@ -152,6 +152,10 @@ pub(crate) struct Registry {
     /// `sessions` or known to have failed. Each with the request it
     /// answers.
     starting: Vec<(Request, Pending)>,
+    /// `Some` once the daemon was asked to end every session and to stop,
+    /// with the requests for it that wait for the last session to be gone.
+    /// From then on no session is started: the daemon is on its way out.
+    quitting: Option<Vec<Request>>,
     /// Shared with the threads that start hosts: each connection to a host
     /// has a number, so that what a replaced connection still sends can be
     /// told apart.
@@ -184,6 +188,7 @@ impl Registry {
             clients: HashMap::new(),
             sessions: BTreeMap::new(),
             starting: Vec::new(),
+            quitting: None,
             next_link: Arc::new(AtomicU64::new(1)),
             next_subscription: 1,
             lost_clients: Vec::new(),
@@ -240,7 +245,12 @@ impl Registry {
                     let info = self.insert(host);
                     self.started(creator);
                     self.reply(creator, ServerReply::Session(info.clone()));
-                    self.announce(&ServerEvent::SessionAdded(info), Vec::new());
+                    self.announce(&ServerEvent::SessionAdded(info.clone()), Vec::new());
+                    // It was being started when everything was asked to
+                    // end: it ends as the others do.
+                    if self.quitting.is_some() {
+                        self.send_to_host(&info.id, HostRequest::Close);
+                    }
                 }
                 Event::LaunchFailed { creator, error } => {
                     self.started(creator);
@@ -282,6 +292,7 @@ impl Registry {
                 Event::Stop => break,
             }
             self.forget_the_lost();
+            self.quit_once_nothing_runs();
         }
 
         // Clients are hung up on, and hosts are let go of: their sessions
@@ -318,6 +329,11 @@ impl Registry {
                 }
                 self.reply(request, ServerReply::Ok);
             }
+            ClientRequest::CreateSession(_) if self.quitting.is_some() => self.fail(
+                request,
+                ErrorCode::Failed,
+                "the daemon was asked to end every session and to stop",
+            ),
             ClientRequest::CreateSession(create) => self.create(request, create),
             ClientRequest::Attach(id) => self.attach(request, &id),
             ClientRequest::Detach(id) => {
@@ -425,6 +441,21 @@ impl Registry {
                 // Asked twice, it is told once: fails only when it already
                 // was.
                 let _ = self.stop_asked.try_send(());
+            }
+            ClientRequest::Quit => {
+                log::info!("asked to end every session and to stop");
+                // First, for the clients that would start a daemon when
+                // this one hangs up: they are told before any of it shows.
+                if self.quitting.is_none() {
+                    self.announce(&ServerEvent::Quitting, Vec::new());
+                    let sessions: Vec<SessionId> = self.sessions.keys().cloned().collect();
+                    for session in &sessions {
+                        self.send_to_host(session, HostRequest::Close);
+                    }
+                }
+                // Answered when the hosts are gone: see
+                // `quit_once_nothing_runs`.
+                self.quitting.get_or_insert_default().push(request);
             }
             ClientRequest::Unknown => self.fail(
                 request,
@@ -868,6 +899,23 @@ impl Registry {
 
     /// Forgets the clients and the sessions that were found gone. Forgetting
     /// one can reveal that another is gone too, hence the loop.
+    /// When everything was asked to end and the last session is gone:
+    /// answers whoever asked, and has the daemon stopped as a request to
+    /// stop does.
+    fn quit_once_nothing_runs(&mut self) {
+        if !self.sessions.is_empty() || !self.starting.is_empty() {
+            return;
+        }
+        let Some(waiting) = self.quitting.as_mut().map(std::mem::take) else {
+            return;
+        };
+        for request in waiting {
+            self.reply(request, ServerReply::Ok);
+        }
+        // Asked twice, it is told once: fails only when it already was.
+        let _ = self.stop_asked.try_send(());
+    }
+
     fn forget_the_lost(&mut self) {
         loop {
             if let Some(client) = self.lost_clients.pop() {

@@ -107,6 +107,19 @@ impl RuntimeDir {
         self.0.join("daemon.starting")
     }
 
+    /// Locked by the icon of the notification area for as long as it runs:
+    /// there is one per directory.
+    pub fn tray_lock(&self) -> PathBuf {
+        self.0.join("tray.lock")
+    }
+
+    /// Where an icon that finds another one in its place leaves the path of
+    /// its own program: the one that is there becomes that program, if it
+    /// is another build.
+    pub fn tray_next(&self) -> PathBuf {
+        self.0.join("tray.next")
+    }
+
     /// Where the daemon keeps the number of the next session.
     pub fn session_counter(&self) -> PathBuf {
         self.0.join("next-session")

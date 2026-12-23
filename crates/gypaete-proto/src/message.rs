@@ -363,6 +363,11 @@ pub enum ClientRequest {
     /// Stops the daemon, which hangs up on its clients; the sessions go on.
     /// Answered with [`ServerReply::Ok`] before it stops.
     StopDaemon,
+    /// Ends every session, then stops the daemon: nothing is left running.
+    /// The clients that subscribed are sent [`ServerEvent::Quitting`]
+    /// first. Answered with [`ServerReply::Ok`] once the sessions have
+    /// ended, before the daemon stops.
+    Quit,
     /// A request this version does not know.
     Unknown,
 }
@@ -405,6 +410,10 @@ pub enum ServerEvent {
     /// The repositories the daemon knows, or the worktrees it made or
     /// removed, changed: a list that was asked for is out of date.
     WorktreesChanged,
+    /// The daemon was asked to end every session and to stop, and does it
+    /// next. A client that starts a daemon when it finds none must not do
+    /// it when this one hangs up.
+    Quitting,
 }
 
 /// Daemon to client.
@@ -562,6 +571,7 @@ impl WireMessage for ClientMessage {
                 }),
             ),
             ClientRequest::StopDaemon => (None, Body::StopDaemon(wire::StopDaemon {})),
+            ClientRequest::Quit => (None, Body::Quit(wire::Quit {})),
             ClientRequest::Unknown => {
                 return wire::ClientMessage {
                     id: self.id,
@@ -648,6 +658,7 @@ impl WireMessage for ClientMessage {
                 force: remove.force,
             },
             Some(Body::StopDaemon(wire::StopDaemon {})) => ClientRequest::StopDaemon,
+            Some(Body::Quit(wire::Quit {})) => ClientRequest::Quit,
             None => ClientRequest::Unknown,
         };
         Ok(ClientMessage {
@@ -736,6 +747,7 @@ impl WireMessage for ServerMessage {
                     ServerEvent::WorktreesChanged => {
                         Body::WorktreesChanged(wire::WorktreesChanged {})
                     }
+                    ServerEvent::Quitting => Body::Quitting(wire::Quitting {}),
                 },
             ),
             ServerMessage::Unknown => return wire::ServerMessage::default(),
@@ -823,6 +835,7 @@ impl WireMessage for ServerMessage {
                 }
             }
             Some(Body::WorktreesChanged(_)) => ServerMessage::Event(ServerEvent::WorktreesChanged),
+            Some(Body::Quitting(_)) => ServerMessage::Event(ServerEvent::Quitting),
             None => ServerMessage::Unknown,
         })
     }
@@ -1277,6 +1290,7 @@ mod tests {
                 force: false,
             },
             ClientRequest::StopDaemon,
+            ClientRequest::Quit,
             ClientRequest::Unknown,
         ];
         round_trip(
@@ -1352,6 +1366,7 @@ mod tests {
                     text: "copied".to_owned(),
                 },
                 ServerEvent::WorktreesChanged,
+                ServerEvent::Quitting,
             ]
             .map(ServerMessage::Event),
         );

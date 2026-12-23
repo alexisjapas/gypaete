@@ -1,4 +1,6 @@
-//! Starting the daemon when a client finds none.
+//! Starting the programs that go with a client: the daemon when it finds
+//! none, the icon of the notification area, and the program of the client
+//! itself when another build took its place.
 
 use std::fs::File;
 use std::io::{self, BufRead, BufReader};
@@ -7,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
 
-use gypaete_proto::local::{READY_LINE, RUNTIME_DIR_VARIABLE, RuntimeDir, TOO_OLD_LINE};
+use gypaete_proto::local::{READY_LINE, RUNTIME_DIR_VARIABLE, RuntimeDir, TOO_OLD_LINE, build_of};
 
 use crate::ClientError;
 
@@ -28,11 +30,155 @@ pub fn daemon_program() -> PathBuf {
     if let Some(program) = std::env::var_os(PROGRAM_VARIABLE).filter(|path| !path.is_empty()) {
         return PathBuf::from(program);
     }
+    sibling("gypaete")
+}
+
+/// The program that shows the icon of the notification area, for a program
+/// that was started as `own`: the `gypaete-tray` next to where that one was
+/// started from, else the one installed next to the running program, else
+/// whichever is on the `PATH`.
+///
+/// Where it was started from comes first so that the icon, too, runs by a
+/// path that an installation moves to each new build: started again from
+/// there, it is the build that is installed.
+pub fn tray_program(own: Option<&OwnProgram>) -> PathBuf {
+    const NAME: &str = "gypaete-tray";
+    own.and_then(|own| Some(own.path.parent()?.join(NAME)))
+        .filter(|beside| beside.is_file())
+        .unwrap_or_else(|| sibling(NAME))
+}
+
+/// The program that opens the window: the `gypaete-desktop` installed next
+/// to the running program, else whichever is on the `PATH`.
+pub fn window_program() -> PathBuf {
+    sibling("gypaete-desktop")
+}
+
+/// The program called `name` that is installed next to the running one;
+/// failing that its name alone, to be looked for on the `PATH`.
+fn sibling(name: &str) -> PathBuf {
     let sibling = std::env::current_exe()
         .ok()
-        .and_then(|program| Some(program.parent()?.join("gypaete")))
+        .and_then(|program| Some(program.parent()?.join(name)))
         .filter(|sibling| sibling.is_file());
-    sibling.unwrap_or_else(|| PathBuf::from("gypaete"))
+    sibling.unwrap_or_else(|| PathBuf::from(name))
+}
+
+/// The program of a process as it was started: by which path, and which
+/// build was there then.
+///
+/// What runs is not what is at that path now: another build can have been
+/// installed there since. A window or an icon that learns that its build
+/// was replaced asks whether that happened, to start the build that is
+/// there in its own place.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OwnProgram {
+    path: PathBuf,
+    build: Option<String>,
+}
+
+impl OwnProgram {
+    /// The program of this process. To be asked when the process starts,
+    /// before another build can be where it was started from.
+    ///
+    /// The path is the one the process was started with, when it names a
+    /// file: a link that an installation moves to each new build still
+    /// leads to the next one, whereas the file that runs is the build not
+    /// to start again. A process started by a name found on the `PATH` has
+    /// the path of the file that runs.
+    pub fn at_start() -> Option<Self> {
+        let named = std::env::args_os()
+            .next()
+            .map(PathBuf::from)
+            .filter(|path| path.components().count() > 1)
+            .and_then(|path| std::path::absolute(path).ok())
+            .filter(|path| path.is_file());
+        let path = named.or_else(|| std::env::current_exe().ok())?;
+        Some(Self::of(path))
+    }
+
+    /// The program at `path`, as the build that is there now.
+    pub fn of(path: impl Into<PathBuf>) -> Self {
+        let path = path.into();
+        let build = build_of(&path);
+        Self { path, build }
+    }
+
+    /// What to run to start the program again.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Whether another build is now where this one was started from. Not
+    /// when that cannot be told: the file is gone, or never could be
+    /// looked at.
+    pub fn was_replaced(&self) -> bool {
+        match (&self.build, build_of(&self.path)) {
+            (Some(then), Some(now)) => *then != now,
+            _ => false,
+        }
+    }
+
+    /// Whether `program` is another build than the one this process was
+    /// started as. Not when that cannot be told.
+    pub fn is_another_build_than(&self, program: &Path) -> bool {
+        match (&self.build, build_of(program)) {
+            (Some(mine), Some(theirs)) => *mine != theirs,
+            _ => false,
+        }
+    }
+}
+
+/// Starts the icon of the notification area for `directory` with `program`,
+/// and does not wait for it: a second icon for the same directory ends at
+/// once, and a desktop without a notification area shows none.
+///
+/// With `environment` the icon gets those variables and no other, instead
+/// of the ones of this process. What it logs goes to `tray.log` in the
+/// directory.
+pub fn start_tray(
+    program: &Path,
+    directory: &RuntimeDir,
+    environment: Option<Vec<(String, String)>>,
+) -> io::Result<()> {
+    directory.create()?;
+    let log = open_log(&directory.path().join("tray.log"), LOG_LIMIT)?;
+    let mut command = Command::new(program);
+    if let Some(environment) = environment {
+        command.env_clear().envs(environment);
+    }
+    let mut child = command
+        .env(RUNTIME_DIR_VARIABLE, directory.path())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(log)
+        // A group of its own: closing the terminal or the window this
+        // client runs in must not take the icon with it.
+        .process_group(0)
+        .spawn()?;
+    // Collects the exit status when the icon ends before this program.
+    let _ = thread::Builder::new()
+        .name("gypaete-tray-reaper".to_owned())
+        .spawn(move || {
+            let _ = child.wait();
+        });
+    Ok(())
+}
+
+/// Returns once no daemon is starting in `directory`: one that was is then
+/// ready for clients. A daemon holds a lock from before it is where clients
+/// look for it until it takes them in; this waits on that lock.
+///
+/// For a client that saw the socket of a daemon appear and starts none
+/// itself: the socket is there before the daemon listens on it.
+pub fn wait_for_starting_daemon(directory: &RuntimeDir) -> io::Result<()> {
+    let lock = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(directory.startup_lock())?;
+    // Let go of when the file is closed, which is at once.
+    lock.lock()
 }
 
 /// Starts a daemon for `directory` and returns once one is ready, whether it
@@ -139,6 +285,57 @@ mod tests {
     use std::io::Write;
 
     use super::*;
+
+    #[test]
+    fn a_program_knows_when_another_build_is_where_it_was_started_from() {
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let directory = std::env::temp_dir().join(format!(
+            "gypaete-own-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let builds = directory.join("builds");
+        std::fs::create_dir_all(&builds).expect("create the directory");
+        std::fs::write(builds.join("one"), "a program").expect("write");
+        std::fs::write(builds.join("two"), "another program").expect("write");
+
+        // Installed as a link that is moved to each new build.
+        let link = directory.join("gypaete-desktop");
+        std::os::unix::fs::symlink(builds.join("one"), &link).expect("link");
+        let own = OwnProgram::of(&link);
+        assert_eq!(own.path(), link);
+        assert!(!own.was_replaced());
+        std::fs::remove_file(&link).expect("remove the link");
+        // Nothing is there: nothing to start in its place.
+        assert!(!own.was_replaced());
+        std::os::unix::fs::symlink(builds.join("two"), &link).expect("link");
+        assert!(own.was_replaced());
+        // The build that is there now is not replaced by itself.
+        assert!(!OwnProgram::of(&link).was_replaced());
+
+        // Another program is another build, and the same one is not, by
+        // whichever path it is named.
+        let own = OwnProgram::of(&link);
+        assert!(own.is_another_build_than(&builds.join("one")));
+        assert!(!own.is_another_build_than(&builds.join("two")));
+        assert!(!own.is_another_build_than(&link));
+        assert!(!own.is_another_build_than(Path::new("gypaete-that-is-nowhere")));
+
+        // The icon that goes with it is the one next to where it was
+        // started from, which the next build is found by as well.
+        std::fs::write(directory.join("gypaete-tray"), "an icon").expect("write");
+        assert_eq!(tray_program(Some(&own)), directory.join("gypaete-tray"));
+
+        // Built again where it was.
+        let own = OwnProgram::of(builds.join("one"));
+        assert!(!own.was_replaced());
+        std::fs::write(builds.join("one"), "the program, built again").expect("write");
+        assert!(own.was_replaced());
+
+        // A name to look for on the `PATH` tells nothing.
+        assert!(!OwnProgram::of("gypaete-desktop-that-is-nowhere").was_replaced());
+        std::fs::remove_dir_all(&directory).expect("remove the directory");
+    }
 
     #[test]
     fn a_log_that_grew_too_large_is_put_aside() {
