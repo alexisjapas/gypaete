@@ -23,10 +23,10 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, SyncSender};
+use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::thread::{self, JoinHandle};
 
-use gypaete_proto::local::RuntimeDir;
+use gypaete_proto::local::{RuntimeDir, build_of};
 
 use crate::connection::{accept_clients, connect_host};
 use crate::registry::{Event, Registry};
@@ -52,7 +52,9 @@ pub struct DaemonConfig {
     pub runtime_dir: RuntimeDir,
     pub launcher: Arc<dyn HostLauncher>,
     /// The `gypaete` program: the hooks of agents run it to report what
-    /// their agent does, and a new worktree is set up by it.
+    /// their agent does, and a new worktree is set up by it. It is the
+    /// program of the daemon itself, and clients are told which build of it
+    /// that is.
     pub program: PathBuf,
     pub git: Arc<dyn Git>,
     /// Where the daemon keeps what must outlast it and the session of its
@@ -117,6 +119,8 @@ pub enum DaemonError {
 #[derive(Debug)]
 pub struct Daemon {
     events: SyncSender<Event>,
+    /// Receives when a client asked the daemon to stop.
+    stop_asked: Receiver<()>,
     socket: PathBuf,
     closing: Arc<AtomicBool>,
     registry: Option<JoinHandle<()>>,
@@ -174,13 +178,18 @@ impl Daemon {
         let _ = std::fs::remove_file(&socket);
         let listener = UnixListener::bind(&socket).map_err(io_error(socket.clone()))?;
 
+        // Which build of the program this is, as of now: the file can be
+        // replaced by another build while this daemon runs.
+        let build: Arc<str> = build_of(&config.program).unwrap_or_default().into();
         let (events, inbox) = mpsc::sync_channel(INBOX_EVENTS);
+        let (ask_to_stop, stop_asked) = mpsc::sync_channel(1);
         let mut registry = Registry::new(
             directory.clone(),
             config.launcher,
             config.program,
             Repositories::new(config.git, config.data_dir),
             events.clone(),
+            ask_to_stop,
         );
         // Before the first client is served, so that it sees every session.
         for (id, socket) in host_sockets(&directory) {
@@ -215,13 +224,14 @@ impl Daemon {
             let events = events.clone();
             let closing = Arc::clone(&closing);
             spawn_thread("gypaete-accept", move || {
-                accept_clients(&listener, &events, &closing);
+                accept_clients(&listener, &events, &closing, &build);
             })?
         };
 
         // `startup` is released here: a daemon is ready.
         Ok(Daemon {
             events,
+            stop_asked,
             socket,
             closing,
             registry: Some(registry),
@@ -230,20 +240,23 @@ impl Daemon {
         })
     }
 
-    /// Serves until the process is terminated.
-    pub fn wait(mut self) {
-        if let Some(registry) = self.registry.take() {
-            let _ = registry.join();
-        }
+    /// Serves until a client asks the daemon to stop, and then stops it as
+    /// dropping it does. Without such a request, until the process is
+    /// terminated.
+    pub fn wait(self) {
+        // Also returns if the thread that owns the state is no more: there
+        // is nothing left to serve with.
+        let _ = self.stop_asked.recv();
     }
 }
 
 impl Drop for Daemon {
     fn drop(&mut self) {
-        let _ = self.events.send(Event::Stop);
-        if let Some(registry) = self.registry.take() {
-            let _ = registry.join();
-        }
+        // New clients are turned away before those there are hung up on: a
+        // client that is hung up on connects again, and must then find no
+        // daemon, to start the next one, rather than this one on its way
+        // out.
+        //
         // The accept loop only looks at the flag when a connection arrives,
         // so one is made. If the socket is no longer where it was put,
         // nothing can reach that loop and it is left behind.
@@ -255,6 +268,11 @@ impl Drop for Daemon {
             }
         }
         let _ = std::fs::remove_file(&self.socket);
+
+        let _ = self.events.send(Event::Stop);
+        if let Some(registry) = self.registry.take() {
+            let _ = registry.join();
+        }
     }
 }
 

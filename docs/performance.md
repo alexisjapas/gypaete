@@ -267,7 +267,7 @@ gypaete new -d -- cat     # session 1, and the daemon with it
 echo '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"true"}}' > event.json
 time sh -c 'i=0; while [ $i -lt 500 ]; do gypaete hook claude < event.json; i=$((i + 1)); done'
 gypaete close 1
-kill "$(cat "$GYPAETE_RUNTIME_DIR/daemon.lock")"
+gypaete daemon stop
 ```
 
 The time per hook is the real time divided by 500.

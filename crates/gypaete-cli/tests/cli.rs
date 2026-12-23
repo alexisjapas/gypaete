@@ -4,18 +4,22 @@
 use std::cell::Cell;
 use std::ffi::OsString;
 use std::fs::File;
-use std::io::Write as _;
+use std::io::{BufReader, Write as _};
+use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use gypaete_client::{
     Client, ClientEvent, RemoteEvent, RemoteTerminal, SessionId, SessionInfo, Status,
 };
 use gypaete_daemon::DATA_DIR_VARIABLE;
+use gypaete_proto::handshake::{self, Protocol};
 use gypaete_proto::local::{RUNTIME_DIR_VARIABLE, RuntimeDir, SESSION_VARIABLE};
+use gypaete_proto::{ClientMessage, ErrorCode, ErrorReply, ServerMessage, ServerReply};
 use gypaete_term::pty;
 use gypaete_term::{GridSize, Modes, Snapshot, Terminal, TerminalConfig, TerminalEvent};
 
@@ -635,6 +639,166 @@ fn sessions_survive_a_daemon_that_is_killed() {
         sandbox.run(&["new", "-d", "-C", "/", "--", "cat"]),
         Run::ok("3\n", "")
     );
+}
+
+#[test]
+fn a_daemon_is_stopped_and_replaced_without_its_sessions() {
+    let sandbox = Sandbox::new();
+    assert_eq!(
+        sandbox.run(&["daemon", "stop"]),
+        Run::ok("", "No daemon is running.\n")
+    );
+    assert_eq!(
+        sandbox.run(&["new", "-d", "-C", "/", "--", "cat"]),
+        Run::ok("1\n", "")
+    );
+    let listed = sandbox.run(&["list"]);
+    assert!(listed.stdout.contains("1   running"), "{listed:?}");
+    assert_eq!(listed.stderr, "");
+    let first = sandbox.daemon_pid();
+
+    // The daemon stops, and by the time the command returns nothing
+    // listens any more. Its other clients are hung up on.
+    let (_client, events) = sandbox.client();
+    assert_eq!(
+        sandbox.run(&["daemon", "stop"]),
+        Run::ok("", "The daemon stopped. Its sessions keep running.\n")
+    );
+    assert!(!sandbox.0.daemon_socket().exists());
+    assert_eq!(events.recv_timeout(PATIENCE), Ok(ClientEvent::Disconnected));
+
+    // The next command starts another daemon, which finds the session.
+    assert_eq!(sandbox.run(&["list"]), listed);
+    let second = sandbox.daemon_pid();
+    assert_ne!(second, first);
+
+    // Replaced in one command.
+    assert_eq!(
+        sandbox.run(&["daemon", "restart"]),
+        Run::ok("", "The daemon was replaced. Its sessions keep running.\n")
+    );
+    let third = sandbox.daemon_pid();
+    assert_ne!(third, second);
+    assert_eq!(sandbox.run(&["list"]), listed);
+    assert_eq!(sandbox.daemon_pid(), third);
+
+    // And the session still takes what is typed.
+    let (client, _events) = sandbox.client();
+    let mut watched = Watched::attach(&client, "1");
+    watched.terminal.send_input(b"still here\r".to_vec());
+    watched.screen_until(|screen| screen.row_text(1) == "still here");
+
+    // With no daemon to replace, one is started.
+    sandbox.run(&["daemon", "stop"]);
+    assert_eq!(
+        sandbox.run(&["daemon", "restart"]),
+        Run::ok("", "No daemon was running: one was started.\n")
+    );
+    assert_eq!(sandbox.run(&["list"]), listed);
+}
+
+#[test]
+fn a_daemon_of_another_build_is_told_and_replaced() {
+    let sandbox = Sandbox::new();
+    // The same program installed elsewhere: another build of it.
+    let other = sandbox.programs().join("other").join("gypaete");
+    std::fs::create_dir_all(other.parent().expect("a directory")).expect("create");
+    // Copied by another process: a file this one wrote could still be open
+    // in a child that another test is starting, and a program that is open
+    // for writing cannot be run.
+    let copied = Command::new("cp")
+        .arg(GYPAETE)
+        .arg(&other)
+        .status()
+        .expect("cp runs");
+    assert!(copied.success(), "the program could not be copied");
+    let started = Command::new(&other)
+        .args(["new", "-d", "-C", "/", "--", "cat"])
+        .envs(sandbox.env())
+        .env_remove("GYPAETE_BIN")
+        .env_remove("GYPAETE_LOG")
+        .stdin(Stdio::null())
+        .output()
+        .expect("the other gypaete runs");
+    assert_eq!(Run::from(started), Run::ok("1\n", ""));
+    let its_daemon = sandbox.daemon_pid();
+
+    // This program lists what that daemon has, and says what it found.
+    let listed = sandbox.run(&["list"]);
+    assert!(listed.stdout.contains("1   running"), "{listed:?}");
+    assert_eq!(
+        listed.stderr,
+        "note: the daemon is another build of gypaete than this program; `gypaete daemon \
+         restart` replaces it, and its sessions keep running\n"
+    );
+    assert_eq!(sandbox.daemon_pid(), its_daemon);
+
+    // Replaced by a daemon of this program, there is nothing to say.
+    assert_eq!(
+        sandbox.run(&["daemon", "restart"]),
+        Run::ok("", "The daemon was replaced. Its sessions keep running.\n")
+    );
+    assert_ne!(sandbox.daemon_pid(), its_daemon);
+    assert_eq!(sandbox.run(&["list"]), Run::ok(&listed.stdout, ""));
+}
+
+#[test]
+fn a_daemon_too_old_to_be_asked_to_stop_is_said_to_be() {
+    let sandbox = Sandbox::new();
+    sandbox.0.create().expect("create the runtime directory");
+    // What stands in for the process of the daemon: one of the test, since
+    // the sandbox ends whatever the lock names.
+    let mut process = Command::new("sleep")
+        .arg("600")
+        .spawn()
+        .expect("sleep runs");
+    std::fs::write(sandbox.0.daemon_lock(), format!("{}\n", process.id())).expect("write");
+
+    // A daemon from before the request existed: it shakes hands, tells no
+    // build, and does not know what it is asked.
+    let listener = UnixListener::bind(sandbox.0.daemon_socket()).expect("bind");
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            if handshake::accept(&mut stream, Protocol::Client, "gypaete 0.0.0", "").is_err() {
+                continue;
+            }
+            let Ok(writing) = stream.try_clone() else {
+                continue;
+            };
+            let mut requests =
+                gypaete_proto::Receiver::<_, ClientMessage>::new(BufReader::new(stream));
+            let mut replies = gypaete_proto::Sender::<_, ServerMessage>::new(writing);
+            while let Ok(message) = requests.receive() {
+                let refusal = ErrorReply::new(
+                    ErrorCode::Unsupported,
+                    "gypaete 0.0.0 does not know this request",
+                );
+                let reply = ServerMessage::Reply {
+                    to: message.id,
+                    reply: ServerReply::Error(refusal),
+                };
+                if replies.send(&reply).is_err() {
+                    break;
+                }
+            }
+        }
+    });
+
+    let expected = format!(
+        "gypaete: the daemon is too old to be asked to stop. End its process with `kill {}`: \
+         its sessions keep running, and the next command starts a daemon that finds them\n",
+        process.id()
+    );
+    for command in ["stop", "restart"] {
+        let run = sandbox.run(&["daemon", command]);
+        assert_eq!(run, Run::failed(&expected), "daemon {command}");
+    }
+
+    let _ = process.kill();
+    let _ = process.wait();
+    // Nothing of the test is left under that number.
+    std::fs::remove_file(sandbox.0.daemon_lock()).expect("remove the lock");
 }
 
 #[test]

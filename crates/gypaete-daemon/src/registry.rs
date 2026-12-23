@@ -129,6 +129,9 @@ pub(crate) struct Registry {
     program: PathBuf,
     repositories: Arc<Repositories>,
     events: SyncSender<Event>,
+    /// Told when a client asks the daemon to stop: stopping is for whoever
+    /// owns the daemon, which first stops taking new clients in.
+    stop_asked: SyncSender<()>,
     clients: HashMap<u64, Client>,
     sessions: BTreeMap<SessionId, Session>,
     /// The sessions that are being started: asked for, and not yet among
@@ -153,6 +156,7 @@ impl Registry {
         program: PathBuf,
         repositories: Repositories,
         events: SyncSender<Event>,
+        stop_asked: SyncSender<()>,
     ) -> Self {
         Self {
             directory,
@@ -160,6 +164,7 @@ impl Registry {
             program,
             repositories: Arc::new(repositories),
             events,
+            stop_asked,
             clients: HashMap::new(),
             sessions: BTreeMap::new(),
             starting: Vec::new(),
@@ -373,6 +378,13 @@ impl Registry {
                     all.remove_worktree(&repository, &name, force, running)
                         .map(|()| ServerReply::Ok)
                 });
+            }
+            ClientRequest::StopDaemon => {
+                log::info!("asked to stop");
+                self.reply(request, ServerReply::Ok);
+                // Asked twice, it is told once: fails only when it already
+                // was.
+                let _ = self.stop_asked.try_send(());
             }
             ClientRequest::Unknown => self.fail(
                 request,

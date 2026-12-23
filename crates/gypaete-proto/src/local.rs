@@ -5,6 +5,7 @@ use std::fs::DirBuilder;
 use std::io;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
 
 use crate::message::SessionId;
 
@@ -29,6 +30,28 @@ pub const REPOSITORY_VARIABLE: &str = "GYPAETE_REPOSITORY";
 /// Set with [`REPOSITORY_VARIABLE`]: the worktree the session was started
 /// in, which is the main working tree itself when it was started there.
 pub const WORKTREE_VARIABLE: &str = "GYPAETE_WORKTREE";
+
+/// Tells one build of a program from another, on one machine: where the
+/// file of the program really is, how long it is and when it was written.
+/// A daemon says it of the program it runs, and a client compares it with
+/// that of the program it would start a daemon with.
+///
+/// A program that is built again where it was has another date, and one that
+/// is installed elsewhere, as every build is by Nix, has another place.
+/// `None` when the file cannot be looked at, such as a name that is only
+/// found on the `PATH`.
+pub fn build_of(program: &Path) -> Option<String> {
+    let file = std::fs::canonicalize(program).ok()?;
+    let about = std::fs::metadata(&file).ok()?;
+    let written = about.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+    Some(format!(
+        "{} {} {}.{:09}",
+        file.display(),
+        about.len(),
+        written.as_secs(),
+        written.subsec_nanos()
+    ))
+}
 
 /// The directory shared by the daemon, its hosts and the local clients.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -59,6 +82,17 @@ impl RuntimeDir {
     /// Holds its process identifier, for whoever has to stop it.
     pub fn daemon_lock(&self) -> PathBuf {
         self.0.join("daemon.lock")
+    }
+
+    /// The process identifier the daemon wrote in its lock, for a message
+    /// that tells how to end it by hand. It says nothing of whether that
+    /// daemon still runs: the lock does.
+    pub fn daemon_pid(&self) -> Option<u32> {
+        std::fs::read_to_string(self.daemon_lock())
+            .ok()?
+            .trim()
+            .parse()
+            .ok()
     }
 
     /// Held by a daemon while it starts, so that whoever is waiting for a
@@ -220,6 +254,61 @@ mod tests {
                 .mode();
             assert_eq!(mode & 0o777, 0o700, "{}", path.display());
         }
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn a_build_is_told_by_the_file_of_the_program() {
+        let base = std::env::temp_dir().join(format!("gypaete-build-test-{}", std::process::id()));
+        std::fs::create_dir_all(&base).expect("create");
+        let program = base.join("program");
+        std::fs::write(&program, "one").expect("write");
+        let build = build_of(&program).expect("a file has a build");
+        assert_eq!(build_of(&program).as_ref(), Some(&build));
+
+        // Whatever name leads to the file.
+        let link = base.join("link");
+        std::os::unix::fs::symlink(&program, &link).expect("link");
+        assert_eq!(build_of(&link).as_ref(), Some(&build));
+        // The same program elsewhere is another build.
+        let copy = base.join("copy");
+        std::fs::copy(&program, &copy).expect("copy");
+        assert_ne!(build_of(&copy).as_ref(), Some(&build));
+
+        // Built again where it was: of the same length, at another time.
+        let written = std::fs::metadata(&program)
+            .and_then(|about| about.modified())
+            .expect("date");
+        let file = std::fs::File::options()
+            .write(true)
+            .open(&program)
+            .expect("open");
+        file.set_modified(written + std::time::Duration::from_secs(1))
+            .expect("date it");
+        let again = build_of(&program).expect("a file has a build");
+        assert_ne!(again, build);
+        // At the same time, of another length.
+        std::fs::write(&program, "three").expect("write");
+        file.set_modified(written + std::time::Duration::from_secs(1))
+            .expect("date it");
+        assert_ne!(build_of(&program), Some(again));
+
+        // A name that only the `PATH` would find, or nothing at all.
+        assert_eq!(build_of(Path::new("gypaete-that-is-nowhere")), None);
+        assert_eq!(build_of(&base.join("missing")), None);
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn the_process_of_the_daemon_is_read_from_its_lock() {
+        let base = std::env::temp_dir().join(format!("gypaete-pid-test-{}", std::process::id()));
+        let directory = RuntimeDir::new(&base);
+        assert_eq!(directory.daemon_pid(), None);
+        directory.create().expect("create");
+        std::fs::write(directory.daemon_lock(), "4242\n").expect("write");
+        assert_eq!(directory.daemon_pid(), Some(4242));
+        std::fs::write(directory.daemon_lock(), "").expect("write");
+        assert_eq!(directory.daemon_pid(), None);
         let _ = std::fs::remove_dir_all(base);
     }
 }

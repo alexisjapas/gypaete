@@ -57,3 +57,4 @@ changed in an afternoon does not need one.
 | [0016](0016-the-session-host-owns-the-terminal-state.md) | The session host owns the terminal state (supersedes 0006) | Accepted |
 | [0017](0017-agent-status-from-hooks-given-at-launch.md) | Agent status from hooks given at launch, kept by the session host (refines 0003) | Proposed |
 | [0018](0018-git-is-the-record-of-worktrees.md) | Git is the record of worktrees, the daemon keeps a list of repositories (refines 0009 and 0010) | Proposed |
+| [0019](0019-the-daemon-is-replaced-on-request.md) | The daemon is replaced on request, and tells which build it is (refines 0002 and 0014) | Proposed |

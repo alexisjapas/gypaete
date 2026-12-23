@@ -51,6 +51,11 @@ Repositories and worktrees:
 
   daemon                    Run the daemon in the foreground; the other
                             commands start one when none is running
+  daemon stop               Stop the daemon. Its sessions keep running, and
+                            the next command starts a daemon that finds
+                            them
+  daemon restart            Replace the daemon by one of this program, as
+                            after an upgrade. Its sessions keep running
 
 Options:
   -h, --help                Print this help
@@ -97,6 +102,8 @@ pub(crate) enum Command {
         worktrees: Vec<String>,
     },
     Daemon,
+    DaemonStop,
+    DaemonRestart,
     /// Runs the host of one session. Started by the daemon, not by hand:
     /// the arguments are those of `HostConfig::from_args`.
     Host(Vec<OsString>),
@@ -162,7 +169,12 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command,
         "-h" | "--help" | "help" => Ok(Command::Help),
         "-V" | "--version" => Ok(Command::Version),
         "list" | "ls" => no_arguments(&command, &rest).map(|()| Command::List),
-        "daemon" => no_arguments(&command, &rest).map(|()| Command::Daemon),
+        "daemon" => match rest.as_slice() {
+            [] => Ok(Command::Daemon),
+            [what] if what == "stop" => Ok(Command::DaemonStop),
+            [what] if what == "restart" => Ok(Command::DaemonRestart),
+            _ => Err("daemon expects stop, restart or nothing".to_owned()),
+        },
         "new" => parse_new(rest).map(Command::New),
         "attach" => match rest.as_slice() {
             [session] if !session.starts_with('-') => {
@@ -394,6 +406,19 @@ mod tests {
         assert_eq!(parse_words(&["list"]), Ok(Command::List));
         assert_eq!(parse_words(&["ls"]), Ok(Command::List));
         assert_eq!(parse_words(&["daemon"]), Ok(Command::Daemon));
+        assert_eq!(parse_words(&["daemon", "stop"]), Ok(Command::DaemonStop));
+        assert_eq!(
+            parse_words(&["daemon", "restart"]),
+            Ok(Command::DaemonRestart)
+        );
+        assert_eq!(
+            parse_words(&["daemon", "pause"]),
+            Err("daemon expects stop, restart or nothing".to_owned())
+        );
+        assert_eq!(
+            parse_words(&["daemon", "stop", "now"]),
+            Err("daemon expects stop, restart or nothing".to_owned())
+        );
         assert_eq!(parse_words(&["--help"]), Ok(Command::Help));
         assert_eq!(parse_words(&["-V"]), Ok(Command::Version));
         assert_eq!(

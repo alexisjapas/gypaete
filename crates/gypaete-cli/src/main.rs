@@ -12,12 +12,13 @@ use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::io::{self, Read as _, Write as _};
 use std::process::ExitCode;
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use gypaete_agents::Agent;
 use gypaete_client::{
-    Client, CreateSession, InWorktree, SessionId, SessionInfo, Status, WorktreeInfo, daemon_program,
+    Client, ClientError, ClientEvent, CreateSession, InWorktree, SessionId, SessionInfo, Status,
+    WorktreeInfo, daemon_program,
 };
 use gypaete_daemon::{Daemon, DaemonConfig, DaemonError, GitCli, ProcessLauncher, Report};
 use gypaete_host::HostConfig;
@@ -33,6 +34,9 @@ const SOFTWARE: &str = concat!("gypaete ", env!("CARGO_PKG_VERSION"));
 /// agent waits for its hook meanwhile: a report that is lost costs less than
 /// an agent that is held up.
 const HOOK_PATIENCE: Duration = Duration::from_secs(2);
+
+/// How long a daemon that agreed to stop is given to hang up.
+const STOP_PATIENCE: Duration = Duration::from_secs(10);
 
 /// The most a hook reads of what its agent says. A request for a permission
 /// carries what the tool was given, which can be a whole file.
@@ -61,16 +65,50 @@ fn run(command: Command) -> Result<ExitCode, String> {
         Command::Help => print(args::USAGE.trim_end()),
         Command::Version => print(SOFTWARE),
         Command::Daemon => return daemon(),
+        Command::DaemonStop => {
+            if stop_daemon(&RuntimeDir::from_env())? {
+                say("The daemon stopped. Its sessions keep running.");
+            } else {
+                say("No daemon is running.");
+            }
+        }
+        Command::DaemonRestart => {
+            let stopped = stop_daemon(&RuntimeDir::from_env())?;
+            let program = daemon_program();
+            let client = connect()?;
+            // Whoever asks for a daemon starts one: another program can
+            // have been first.
+            if client.daemon_is_build_of(&program) == Some(false) {
+                return Err(
+                    "another program started a daemon first, and it is not of this build"
+                        .to_owned(),
+                );
+            }
+            say(if stopped {
+                "The daemon was replaced. Its sessions keep running."
+            } else {
+                "No daemon was running: one was started."
+            });
+        }
         Command::Host(args) => return host(args),
         Command::Hook(args) => return Ok(hook(&args)),
         Command::AfterSetup(args) => return Ok(after_setup(args)),
         Command::List => {
-            let sessions = connect()?.list_sessions().map_err(explain)?;
+            let client = connect()?;
+            let sessions = client.list_sessions().map_err(explain)?;
             if sessions.is_empty() {
                 say("No session.");
             } else {
                 let home = std::env::var("HOME").unwrap_or_default();
                 print(table(&sessions, &home).trim_end());
+            }
+            // What this program can do and the daemon cannot is refused
+            // when it is asked for: better known before.
+            if client.daemon_is_build_of(&daemon_program()) == Some(false) {
+                say(
+                    "note: the daemon is another build of gypaete than this program; \
+                     `gypaete daemon restart` replaces it, and its sessions keep running",
+                );
             }
         }
         Command::New(new) => return create(&connect()?, new),
@@ -189,9 +227,52 @@ fn connect() -> Result<Client, String> {
         .map_err(explain)
 }
 
-/// Runs the daemon until it is killed. Whoever started it reads one line on
-/// its standard output, which says that a daemon is ready: this one, or the
-/// one that was there before.
+/// Asks the daemon to stop, and returns once it has hung up: it then takes
+/// no client in any more, and whoever asks for a daemon starts the next
+/// one. `false` when no daemon was running.
+fn stop_daemon(directory: &RuntimeDir) -> Result<bool, String> {
+    let (hung_up, gone) = mpsc::channel();
+    let on_event = move |event| {
+        if event == ClientEvent::Disconnected {
+            let _ = hung_up.send(());
+        }
+    };
+    let client = match Client::connect(&directory.daemon_socket(), SOFTWARE, on_event) {
+        Ok(client) => client,
+        Err(error) if error.is_not_running() => return Ok(false),
+        Err(error) => return Err(explain(error)),
+    };
+    client
+        .stop_daemon()
+        .map_err(|error| why_not_stopped(&error, directory))?;
+    match gone.recv_timeout(STOP_PATIENCE) {
+        Ok(()) => Ok(true),
+        Err(_) => Err(format!(
+            "{} agreed to stop and has not hung up",
+            client.daemon()
+        )),
+    }
+}
+
+/// Why a daemon did not stop. One that does not know the request is older
+/// than the request: what is left is to end its process.
+fn why_not_stopped(error: &ClientError, directory: &RuntimeDir) -> String {
+    if !error.is_unsupported() {
+        return explain(error);
+    }
+    let how = match directory.daemon_pid() {
+        Some(pid) => format!("`kill {pid}`"),
+        None => format!("the identifier in {}", directory.daemon_lock().display()),
+    };
+    format!(
+        "the daemon is too old to be asked to stop. End its process with {how}: its sessions \
+         keep running, and the next command starts a daemon that finds them"
+    )
+}
+
+/// Runs the daemon until it is asked to stop, or killed. Whoever started
+/// it reads one line on its standard output, which says that a daemon is
+/// ready: this one, or the one that was there before.
 fn daemon() -> Result<ExitCode, String> {
     let program = std::env::current_exe()
         .map_err(|error| format!("cannot tell where this program is: {error}"))?;

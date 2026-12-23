@@ -32,12 +32,16 @@ read (see CONTRIBUTING.md).
   next to it.
 - Sessions and the daemon outlive the program that started them. To try
   something, set `GYPAETE_RUNTIME_DIR` to a directory of your own, so that
-  you get a daemon of your own, and stop that daemon when you are done: its
-  process identifier is in `daemon.lock` in that directory. Never stop the
-  daemon of the user's own sessions. Set `GYPAETE_DATA_DIR` to another
-  directory of your own too: it is where the list of repositories is kept and
-  where worktrees are created, and without it your experiments share those of
-  the user.
+  you get a daemon of your own. When you are done, close its sessions, which
+  outlive it, and stop it with `gypaete daemon stop` and the same variable
+  set. Never stop the daemon of the user's own sessions. Set
+  `GYPAETE_DATA_DIR` to another directory of your own too: it is where the
+  list of repositories is kept and where worktrees are created, and without
+  it your experiments share those of the user.
+- A build does not replace the daemon that runs: it is still the build
+  before, and may not know what the new clients ask. `run-gypaete daemon
+  restart` replaces it by the one of the checkout, and the sessions keep
+  running.
 - The tests of worktrees run the real `git`, which the development shell
   provides.
 - `cargo test --workspace` runs the tests that need no display.

@@ -56,6 +56,11 @@ message HelloReply {
     string refused = 2;
   }
   string software = 3;
+  // Which build of that program answers: the same text for the same file of
+  // the same program, another one for any other. A client on the same
+  // machine compares it with the build of the program it would start, to
+  // tell whether the daemon is that program. Empty when it is not told.
+  string build = 4;
 }
 
 // ------------------------------------------------------------- Shared types
@@ -349,6 +354,8 @@ message ClientMessage {
     ListWorktrees list_worktrees = 24;
     // Reply: `Ok`.
     RemoveWorktree remove_worktree = 25;
+    // Reply: `Ok`, and then the daemon stops.
+    StopDaemon stop_daemon = 26;
   }
 }
 
@@ -434,6 +441,10 @@ message RemoveWorktree {
   // not track: they are lost.
   bool force = 3;
 }
+
+// Stops the daemon. Its clients are hung up on. The sessions and their
+// programs go on: the daemon that is started next finds them.
+message StopDaemon {}
 
 // Daemon to client.
 message ServerMessage {

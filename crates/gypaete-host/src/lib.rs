@@ -539,7 +539,8 @@ fn accept_loop(listener: &UnixListener, events: &SyncSender<Event>, closing: &At
 
 /// Reads the daemon's requests until the connection ends.
 fn serve_connection(mut stream: UnixStream, id: u64, events: &SyncSender<Event>) {
-    if handshake::accept(&mut stream, Protocol::Host, SOFTWARE).is_err() {
+    // A host tells no build: nothing asks which one runs a session.
+    if handshake::accept(&mut stream, Protocol::Host, SOFTWARE, "").is_err() {
         return;
     }
     let (Ok(for_writer), Ok(for_host)) = (stream.try_clone(), stream.try_clone()) else {

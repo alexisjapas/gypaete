@@ -9,6 +9,7 @@ use std::io::{self, BufReader, ErrorKind};
 use std::net::Shutdown;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver as Queue, SyncSender};
 use std::thread;
@@ -83,6 +84,7 @@ pub(crate) fn accept_clients(
     listener: &UnixListener,
     events: &SyncSender<Event>,
     closing: &AtomicBool,
+    build: &Arc<str>,
 ) {
     let mut next_id = 1;
     for stream in listener.incoming() {
@@ -95,15 +97,16 @@ pub(crate) fn accept_clients(
         let id = next_id;
         next_id += 1;
         let events = events.clone();
+        let build = Arc::clone(build);
         // Without a thread the connection is dropped, which the client sees.
         let _ = thread::Builder::new()
             .name("gypaete-client".to_owned())
-            .spawn(move || serve_client(stream, id, &events));
+            .spawn(move || serve_client(stream, id, &events, &build));
     }
 }
 
-fn serve_client(mut stream: UnixStream, id: u64, events: &SyncSender<Event>) {
-    if handshake::accept(&mut stream, Protocol::Client, SOFTWARE).is_err() {
+fn serve_client(mut stream: UnixStream, id: u64, events: &SyncSender<Event>, build: &str) {
+    if handshake::accept(&mut stream, Protocol::Client, SOFTWARE, build).is_err() {
         return;
     }
     let Some(link) = start_writer(&stream, id, CLIENT_OUTBOX, "gypaete-client-writer") else {

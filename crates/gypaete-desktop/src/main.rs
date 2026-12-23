@@ -84,6 +84,7 @@ fn run(options: Options) -> anyhow::Result<()> {
     let connector = Connector {
         runtime_dir: RuntimeDir::from_env(),
         daemon_program: Some(daemon_program()),
+        starts_daemon: true,
     };
     let connection = connector.connect().map_err(|error| {
         let hint = match &error {

@@ -349,6 +349,9 @@ pub enum ClientRequest {
         name: String,
         force: bool,
     },
+    /// Stops the daemon, which hangs up on its clients; the sessions go on.
+    /// Answered with [`ServerReply::Ok`] before it stops.
+    StopDaemon,
     /// A request this version does not know.
     Unknown,
 }
@@ -538,6 +541,7 @@ impl WireMessage for ClientMessage {
                     force: *force,
                 }),
             ),
+            ClientRequest::StopDaemon => (None, Body::StopDaemon(wire::StopDaemon {})),
             ClientRequest::Unknown => {
                 return wire::ClientMessage {
                     id: self.id,
@@ -623,6 +627,7 @@ impl WireMessage for ClientMessage {
                 name: remove.name,
                 force: remove.force,
             },
+            Some(Body::StopDaemon(wire::StopDaemon {})) => ClientRequest::StopDaemon,
             None => ClientRequest::Unknown,
         };
         Ok(ClientMessage {
@@ -1237,6 +1242,7 @@ mod tests {
                 name: "fix-scroll".to_owned(),
                 force: false,
             },
+            ClientRequest::StopDaemon,
             ClientRequest::Unknown,
         ];
         round_trip(

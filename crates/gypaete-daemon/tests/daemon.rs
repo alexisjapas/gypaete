@@ -7,11 +7,12 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::thread;
 use std::time::Duration;
 
 use gypaete_daemon::{Daemon, DaemonConfig, DaemonError, GitCli, ThreadLauncher};
 use gypaete_proto::handshake::{self, Protocol};
-use gypaete_proto::local::{REPOSITORY_VARIABLE, RuntimeDir, WORKTREE_VARIABLE};
+use gypaete_proto::local::{REPOSITORY_VARIABLE, RuntimeDir, WORKTREE_VARIABLE, build_of};
 use gypaete_proto::{
     AgentEvent, AgentEventKind, ClientMessage, ClientRequest, CreateSession, ErrorCode, ErrorReply,
     Exit, InWorktree, Input, Receiver, RepositoryInfo, Resize, Sender, ServerEvent, ServerMessage,
@@ -573,6 +574,71 @@ fn the_sessions_survive_the_daemon() {
 
     // A session created by the new daemon does not reuse an identifier.
     assert_eq!(client.create("cat").id, SessionId::new("3"));
+}
+
+/// Which build the daemon of `directory` says it is, in the handshake.
+fn build_told(directory: &TestDir) -> String {
+    let mut stream =
+        UnixStream::connect(directory.0.daemon_socket()).expect("connect to the daemon");
+    handshake::connect(&mut stream, Protocol::Client, "test client")
+        .expect("handshake")
+        .build
+}
+
+#[test]
+fn a_daemon_stops_when_asked_and_its_sessions_go_on() {
+    let directory = TestDir::new();
+    let daemon = directory.start();
+    // Served as the process of a daemon serves: until it is asked to stop.
+    let serving = thread::spawn(move || daemon.wait());
+
+    let mut client = directory.client();
+    let mut other = directory.client();
+    let session = client.create("printf 'here'; cat");
+    client.attach(&session.id);
+    let mut before = Snapshot::default();
+    client.frames_until(&session.id, &mut before, |screen| {
+        screen.row_text(0) == "here"
+    });
+
+    client.expect_ok(ClientRequest::StopDaemon);
+    // Every client is hung up on, and by then no daemon is to be found:
+    // one that connects again starts the next daemon, it does not meet
+    // this one on its way out.
+    assert!(other.messages.receive().is_err());
+    assert!(!directory.0.daemon_socket().exists());
+    assert!(client.messages.receive().is_err());
+    serving.join().expect("the daemon stopped");
+
+    // The next daemon finds the session as it was.
+    let _daemon = directory.start();
+    let mut client = directory.client();
+    assert_eq!(client.list(), std::slice::from_ref(&session));
+    client.attach(&session.id);
+    let mut after = Snapshot::default();
+    assert!(client.frame(&session.id, &mut after));
+    assert_eq!(after, before);
+}
+
+#[test]
+fn a_daemon_tells_which_build_of_its_program_it_is() {
+    // The program is a file: the daemon says which one, as it is now.
+    let directory = TestDir::new();
+    let program = write_program(&directory.fake_gypaete(), FAKE_GYPAETE);
+    let build = build_of(&program).expect("a file has a build");
+    let _daemon = directory.start();
+    assert_eq!(build_told(&directory), build);
+
+    // The file is replaced while the daemon runs, as when the program is
+    // built again: the daemon is still the build it was started from.
+    std::fs::write(&program, format!("{FAKE_GYPAETE}# built again\n")).expect("write");
+    assert_ne!(build_of(&program).expect("a file has a build"), build);
+    assert_eq!(build_told(&directory), build);
+
+    // A program that cannot be looked at has no build to tell.
+    let directory = TestDir::new();
+    let _daemon = directory.start();
+    assert_eq!(build_told(&directory), "");
 }
 
 #[test]

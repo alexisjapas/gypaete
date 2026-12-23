@@ -47,9 +47,13 @@ const PROMPT_CHARACTERS: usize = 28;
 #[derive(Clone, Debug)]
 pub(crate) struct Connector {
     pub(crate) runtime_dir: RuntimeDir,
-    /// The program to start a daemon with when none is running; `None` to
-    /// only ever connect to one that is.
+    /// The `gypaete` program that goes with this window. The daemon that
+    /// runs is compared with it: one of another build may not know what
+    /// this window asks.
     pub(crate) daemon_program: Option<PathBuf>,
+    /// Whether a daemon is started with that program when none is running.
+    /// Not in tests, which start theirs.
+    pub(crate) starts_daemon: bool,
 }
 
 /// A connection to the daemon, with what it knew when the connection was
@@ -59,6 +63,8 @@ pub(crate) struct Connection {
     events: async_channel::Receiver<ClientEvent>,
     sessions: Vec<SessionInfo>,
     worktrees: Vec<WorktreeInfo>,
+    /// The daemon is another build than the program of this window.
+    other_build: bool,
 }
 
 /// What the window says or asks where its buttons are, until the next key.
@@ -86,11 +92,16 @@ impl Connector {
             let _ = sender.try_send(event);
         };
         let client = match &self.daemon_program {
-            Some(program) => {
+            Some(program) if self.starts_daemon => {
                 Client::connect_or_start(&self.runtime_dir, program, SOFTWARE, on_event)
             }
-            None => Client::connect(&self.runtime_dir.daemon_socket(), SOFTWARE, on_event),
+            _ => Client::connect(&self.runtime_dir.daemon_socket(), SOFTWARE, on_event),
         }?;
+        let other_build = self
+            .daemon_program
+            .as_deref()
+            .and_then(|program| client.daemon_is_build_of(program))
+            == Some(false);
         // In this order: a session that appears in between is in both the
         // list and the events, which is harmless; the other way round it
         // would be in neither.
@@ -104,8 +115,22 @@ impl Connector {
             events,
             sessions,
             worktrees,
+            other_build,
         })
     }
+}
+
+/// Why a daemon that does not know how to stop was not restarted, and what
+/// is left to do, for a [`Said::Refusal`].
+fn too_old_to_stop(process: Option<u32>) -> String {
+    let how = match process {
+        Some(process) => format!("`kill {process}` in a terminal ends it"),
+        None => "ending its process stops it".to_owned(),
+    };
+    format!(
+        "it is too old to be asked: {how}, its sessions keep running, and this window then \
+         starts the next daemon"
+    )
 }
 
 /// A view and what keeps the window listening to it.
@@ -145,6 +170,10 @@ pub(crate) struct Workspace {
     asking: bool,
     /// What the window says or asks, until the next key.
     pub(crate) said: Option<Said>,
+    /// The daemon is another build of Gypaete than this window: it can be
+    /// older, and not know what the window asks. Said where the buttons
+    /// are, with the way to replace it.
+    pub(crate) other_build: bool,
     /// The sessions looked at since the window opened. A session that is
     /// not shown asks the daemon for nothing.
     views: HashMap<SessionId, Shown>,
@@ -190,6 +219,7 @@ impl Workspace {
             prompt: None,
             asking: false,
             said: None,
+            other_build: false,
             views: HashMap::new(),
             selection: Selection::Nothing,
             focus_handle: cx.focus_handle(),
@@ -253,9 +283,11 @@ impl Workspace {
             events,
             sessions,
             worktrees,
+            other_build,
         } = connection;
         self.sessions = sessions;
         self.worktrees = worktrees;
+        self.other_build = other_build;
         places::arrange(&mut self.sessions, &self.worktrees);
         self.disconnected = None;
 
@@ -334,6 +366,7 @@ impl Workspace {
                 self.prompt = None;
                 self.said = None;
                 self.listing_again = false;
+                self.other_build = false;
                 self.reconnect(window, cx);
                 cx.notify();
             }
@@ -361,6 +394,35 @@ impl Workspace {
                 }
                 cx.notify();
             });
+        })
+        .detach();
+    }
+
+    /// Asks the daemon to stop, for the daemon of this window to take its
+    /// place. The sessions keep running. The daemon hangs up, and the
+    /// window connects again as after any loss of the connection: that is
+    /// what starts the next daemon, which finds the sessions.
+    pub(crate) fn restart_daemon(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let process = self.connector.runtime_dir.daemon_pid();
+        let stopping = cx.background_spawn(async move { client.stop_daemon() });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Err(error) = stopping.await {
+                let _ = this.update_in(cx, |this, window, cx| {
+                    let why = if error.is_unsupported() {
+                        too_old_to_stop(process)
+                    } else {
+                        describe(&error)
+                    };
+                    let refusal = Said::Refusal {
+                        what: "The daemon was not restarted.".to_owned(),
+                        why,
+                    };
+                    this.say(refusal, window, cx);
+                });
+            }
         })
         .detach();
     }
@@ -585,9 +647,9 @@ impl Workspace {
         self.say(removal, window, cx);
     }
 
-    /// Removes a worktree, away from the UI thread. It leaves the list when
-    /// the daemon says that the worktrees changed; a refusal is said. It is
-    /// never forced: what git holds for work that is not committed stays.
+    /// Removes a worktree, away from the UI thread, and asks for the list
+    /// again; a refusal is said. It is never forced: what git holds for
+    /// work that is not committed stays.
     fn remove_worktree(
         &mut self,
         repository: String,
@@ -602,15 +664,19 @@ impl Workspace {
         let removing = cx
             .background_spawn(async move { client.remove_worktree(&repository, &worktree, false) });
         cx.spawn_in(window, async move |this, cx| {
-            if let Err(error) = removing.await {
-                let _ = this.update_in(cx, |this, window, cx| {
+            let removed = removing.await;
+            let _ = this.update_in(cx, |this, window, cx| match removed {
+                // The daemon says that its worktrees changed, unless it is
+                // older than this window: asked without waiting to be told.
+                Ok(()) => this.list_worktrees(window, cx),
+                Err(error) => {
                     let refusal = Said::Refusal {
                         what: format!("{place} was not removed."),
                         why: describe(&error),
                     };
                     this.say(refusal, window, cx);
-                });
-            }
+                }
+            });
         })
         .detach();
     }
@@ -672,15 +738,19 @@ impl Workspace {
             }
         });
         cx.spawn_in(window, async move |this, cx| {
-            if let Err(why) = adding.await {
-                let _ = this.update_in(cx, |this, window, cx| {
+            let added = adding.await;
+            let _ = this.update_in(cx, |this, window, cx| match added {
+                // As for a removal: a daemon older than this window does
+                // not say that its repositories changed.
+                Ok(_) => this.list_worktrees(window, cx),
+                Err(why) => {
                     let refusal = Said::Refusal {
                         what: "The repository was not added.".to_owned(),
                         why,
                     };
                     this.say(refusal, window, cx);
-                });
-            }
+                }
+            });
         })
         .detach();
     }
@@ -1215,7 +1285,26 @@ impl Render for Workspace {
                             this.ask_for_repository(window, cx);
                         }))
                         .child("+ Add a repository"),
-                ),
+                )
+                // Last, and only when there is something to say: the
+                // daemon is not the one this window would have started.
+                .when(self.other_build, |footer| {
+                    footer
+                        .child(small(
+                            "The daemon is another build of Gypaete than this window.".to_owned(),
+                        ))
+                        .child(
+                            div()
+                                .id("restart-daemon")
+                                .cursor_pointer()
+                                .hover(move |style| style.text_color(text))
+                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                    this.restart_daemon(window, cx);
+                                }))
+                                .child("> Restart the daemon"),
+                        )
+                        .child(small("Its sessions keep running.".to_owned()))
+                }),
         };
         let sidebar = sidebar.child(footer);
 

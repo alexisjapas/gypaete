@@ -160,7 +160,12 @@ What came out of it so far:
   remove it. The real Claude Code 2.1.347 was started once in a new worktree
   of a repository whose folder it already trusted: it did not ask to trust
   the worktree, and reported its status. No real task was done that way.
-- What both leave out is listed in
+- Using it showed that a program that was just built finds the daemon of
+  the build before, and that nothing said so. The daemon now tells which
+  build it is and is replaced on request, without ending a session:
+  [ADR-0019](adr/0019-the-daemon-is-replaced-on-request.md), which is
+  proposed and not accepted yet.
+- What these leave out is listed in
   [architecture.md](architecture.md#known-gaps).
 
 ## 3. Review

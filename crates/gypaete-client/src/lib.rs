@@ -31,7 +31,7 @@ use parking_lot::Mutex;
 
 use crate::terminal::Shared;
 
-pub use gypaete_proto::local::RuntimeDir;
+pub use gypaete_proto::local::{RuntimeDir, build_of};
 pub use gypaete_proto::{
     AgentEvent, AgentEventKind, CreateSession, ErrorCode, Exit, InWorktree, RepositoryInfo,
     SessionId, SessionInfo, Status, WorktreeInfo,
@@ -73,6 +73,12 @@ impl ClientError {
                 io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
             )
         )
+    }
+
+    /// The daemon does not know what it was asked: it is older than the
+    /// request.
+    pub fn is_unsupported(&self) -> bool {
+        matches!(self, Self::Refused(reply) if reply.code == ErrorCode::Unsupported)
     }
 }
 
@@ -137,6 +143,9 @@ pub(crate) struct Inner {
     stream: UnixStream,
     /// Name and version of the daemon, from the handshake.
     daemon: String,
+    /// Which build of its program the daemon said it is; empty when it did
+    /// not say.
+    daemon_build: String,
     next_id: AtomicU64,
     /// `None` once the connection is lost: nothing more can be waited for.
     waiting: Mutex<Option<HashMap<u64, Waiter>>>,
@@ -166,6 +175,7 @@ impl Client {
             sender: Mutex::new(Sender::new(writing)),
             stream,
             daemon: daemon.software,
+            daemon_build: daemon.build,
             next_id: AtomicU64::new(1),
             waiting: Mutex::new(Some(HashMap::new())),
             terminals: Mutex::new(HashMap::new()),
@@ -212,6 +222,30 @@ impl Client {
     /// Name and version of the daemon at the other end.
     pub fn daemon(&self) -> &str {
         &self.inner.daemon
+    }
+
+    /// Whether the daemon at the other end is the build of `program` that
+    /// is there now, `program` being what this client would start a daemon
+    /// with. `None` when that cannot be told: `program` is only a name to
+    /// look for on the `PATH`, or is not there.
+    ///
+    /// A daemon that did not say which build it is, is another build: it is
+    /// too old to say it, and this program is not.
+    pub fn daemon_is_build_of(&self, program: &Path) -> Option<bool> {
+        let build = build_of(program)?;
+        Some(self.inner.daemon_build == build)
+    }
+
+    /// Stops the daemon. It hangs up on its clients, this one included, and
+    /// its sessions go on: the next daemon finds them. Returns once the
+    /// daemon agreed; [`ClientEvent::Disconnected`] follows when it no
+    /// longer takes clients in.
+    pub fn stop_daemon(&self) -> Result<(), ClientError> {
+        match self.inner.request_ok(ClientRequest::StopDaemon) {
+            // The daemon can be gone before its answer was read.
+            Ok(()) | Err(ClientError::Disconnected) => Ok(()),
+            Err(error) => Err(error),
+        }
     }
 
     pub fn list_sessions(&self) -> Result<Vec<SessionInfo>, ClientError> {

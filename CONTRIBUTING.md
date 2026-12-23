@@ -101,15 +101,17 @@ the list of repositories and the worktrees Gypaete creates. Set
 `GYPAETE_DATA_DIR` to another empty directory as well, so that an experiment
 neither lists your repositories nor creates worktrees among yours.
 
-There is no command to stop a daemon yet. Close its sessions with
-`gypaete close`, then end the process whose identifier is in `daemon.lock`:
+When you are done, close its sessions with `gypaete close`, then stop the
+daemon, with the same variables set:
 
 ```sh
-kill "$(cat "$GYPAETE_RUNTIME_DIR/daemon.lock")"
+gypaete daemon stop
 ```
 
-Ending the daemon alone ends no session: the hosts keep running, and the next
-daemon for that directory finds them.
+Stopping the daemon alone ends no session: the hosts keep running, and the
+next daemon for that directory finds them. That is also how a daemon is
+replaced after a build: `gypaete daemon restart` stops the one that runs and
+starts the one of the program it is typed with.
 
 ### The development version, without a terminal
 

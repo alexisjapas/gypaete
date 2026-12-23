@@ -23,9 +23,11 @@ supersedes [ADR-0006](adr/0006-session-host-process.md). ADR-0015 was accepted
 on one condition: the scroll position that the clients of a session share
 today must be able to become each client's own.
 
-What milestone 2 added rests on two decisions that are proposed and wait for
-the owner: [ADR-0017](adr/0017-agent-status-from-hooks-given-at-launch.md)
-and [ADR-0018](adr/0018-git-is-the-record-of-worktrees.md).
+What milestone 2 added rests on three decisions that are proposed and wait
+for the owner:
+[ADR-0017](adr/0017-agent-status-from-hooks-given-at-launch.md),
+[ADR-0018](adr/0018-git-is-the-record-of-worktrees.md) and
+[ADR-0019](adr/0019-the-daemon-is-replaced-on-request.md).
 
 ## Overview
 
@@ -90,6 +92,24 @@ A client that finds no daemon starts one, which then outlives it. Running it
 as a systemd user service, installed by a home-manager module shipped in the
 flake, is planned.
 
+**Exists today:** the daemon is replaced on request, and never by itself
+([ADR-0019](adr/0019-the-daemon-is-replaced-on-request.md)). A daemon
+outlives the program it was started from: after an upgrade, or a build, the
+clients are new and the daemon is not.
+
+- The daemon tells each client which build of its program it is: where the
+  file is, its length and its date, as they were when it started. A client
+  on the same machine compares that with the `gypaete` it would start a
+  daemon with, and says when they differ: the window where its buttons are,
+  `gypaete list` in a note.
+- A client asks the daemon to stop: `gypaete daemon stop`, or "Restart the
+  daemon" in the window. The daemon stops taking clients in, removes its
+  socket, hangs up on the clients it has and lets go of the hosts. The
+  sessions go on.
+- The next daemon is started the way the first one was, by whoever connects
+  and finds none: the window that was hung up on, or `gypaete daemon
+  restart`, which does both. It finds the hosts and their sessions.
+
 A desktop client connecting to several daemons at once, for example the one on
 the workstation and the one on a VPS, is planned.
 
@@ -125,7 +145,9 @@ old daemon must keep working with a newer one.
   under it. A task can be asked for: a branch and a command, typed in the
   window, start the command in the worktree of that branch. A repository is
   added by choosing a folder, a terminal is opened in a worktree, and a
-  worktree is removed. It holds no state of its own beyond view state:
+  worktree is removed. When the daemon is another build than the window, the
+  window says so and offers to restart it. It holds no state of its own
+  beyond view state:
   closing the window ends no session, and the next window finds them all.
 - **Android**, planned: a Kotlin and Jetpack Compose application on top of the
   shared Rust client core
@@ -221,6 +243,7 @@ rots.
   clients and daemons are upgraded independently: a phone application updates
   on its own schedule, and a daemon on a VPS may lag behind the desktop. The
   schema grows by adding fields and messages, which an older peer ignores.
+  In its answer the daemon also tells which build of its program it is.
 - **What a client receives of a terminal**
   ([ADR-0015](adr/0015-clients-pull-grid-updates.md)). Not the bytes the
   program wrote, but the screen: the rows that changed since the last frame
@@ -681,9 +704,20 @@ What milestone 1 leaves out, short of what a terminal user would expect:
 - A session started from the desktop application gets that application's
   environment. Packaged with Nix, it includes the `LD_LIBRARY_PATH` the
   package sets for GPUI.
-- Nothing stops the daemon when its last session is closed: it stays, idle.
-  There is no command to stop it either; ending its process does, and leaves
-  the sessions running.
+- Nothing stops the daemon when its last session is closed: it stays, idle,
+  until `gypaete daemon stop`.
+- When the daemon is replaced, a `gypaete attach` ends and has to be run
+  again, and what the hook of an agent reports while no daemon runs is
+  lost: the status of that session is right again at its next report.
+- A daemon built before 2026-12-23 does not know how to stop: its process
+  has to be ended, once. The window and `gypaete daemon stop` say so, with
+  its number.
+- Two installations that share a runtime directory, such as a development
+  build and a released one, each find the daemon of the other to be another
+  build. Nothing gives them separate directories.
+- "Restart the daemon" was tried in the tests of the window, where the
+  daemon runs inside the test, and `gypaete daemon restart` with real
+  processes. A real window restarting a real daemon was not tried.
 
 What the status of agents leaves out so far:
 
