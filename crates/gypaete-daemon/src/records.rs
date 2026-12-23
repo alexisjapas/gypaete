@@ -126,6 +126,7 @@ impl Record {
             worktree: self.worktree.clone(),
             host_is_another_build: false,
             stopped: true,
+            proposals: Vec::new(),
         }
     }
 }

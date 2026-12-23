@@ -189,6 +189,28 @@ pub struct SessionInfo {
     /// ([`ClientRequest::StartSession`]). Meanwhile it has no terminal to
     /// attach to, no process and no status, and its size says nothing.
     pub stopped: bool,
+    /// The sessions its agent proposed to start, which the user neither
+    /// started nor dismissed. Said by the daemon.
+    pub proposals: Vec<Proposal>,
+}
+
+/// A session an agent proposes to start in a new worktree (ADR 0031), for
+/// something that has nothing to do with what it works on. Nothing starts
+/// until the user says so.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Proposal {
+    /// Given by the daemon: no two have the same.
+    pub id: u64,
+    /// What to call the worktree and its branch.
+    pub name: String,
+    /// What it is about, in one line.
+    pub summary: String,
+    /// What the new agent is asked: all it is told.
+    pub message: String,
+    /// The agent that is started, by its name. Chosen by the daemon.
+    pub agent: String,
+    /// The model it is started with. Empty: the default of the agent.
+    pub model: String,
 }
 
 /// A coding agent that can be started by its name: one of the programs
@@ -344,6 +366,11 @@ pub struct CreateSession {
     /// The colors of the client: what the program is told when it asks for
     /// them as it starts. `None`: those of the host.
     pub palette: Option<Palette>,
+    /// Start what an agent proposed ([`Proposal::id`]), in a new worktree.
+    /// The arguments, the directory, the agent and the worktree are then
+    /// those of the proposal, and the program is where the client found the
+    /// agent, or empty for its name. 0 for none.
+    pub proposal: u64,
 }
 
 /// What a session that is started again is given anew: the rest is what it
@@ -518,6 +545,16 @@ pub enum ClientRequest {
         /// An absolute path anywhere inside the worktree.
         directory: String,
     },
+    /// Proposes to start a session, from another one. The identifier and
+    /// the agent are the daemon's to give. Answered with
+    /// [`ServerReply::Ok`].
+    Propose {
+        session: SessionId,
+        proposal: Proposal,
+    },
+    /// Forgets what an agent proposed, by its identifier. Answered with
+    /// [`ServerReply::Ok`].
+    DismissProposal(u64),
     /// Merges a worktree that is ready into what the main working tree has
     /// checked out, and removes it with its sessions. Refused with nothing
     /// merged when it cannot be. Answered with [`ServerReply::Ok`].
@@ -574,6 +611,10 @@ pub struct ClientMessage {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "they are passed on one at a time, never kept in numbers"
+)]
 pub enum ServerReply {
     Ok,
     Error(ErrorReply),
@@ -675,6 +716,10 @@ pub enum HostRequest {
 
 /// Host to daemon.
 #[derive(Clone, Debug, PartialEq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "they are passed on one at a time, never kept in numbers"
+)]
 pub enum HostMessage {
     /// Sent first, then again whenever the title, the size, the exit status
     /// or the status of the agent changes.
@@ -717,6 +762,7 @@ impl WireMessage for ClientMessage {
                         base: worktree.base.clone(),
                     }),
                     palette: create.palette.as_ref().map(palette_to_wire),
+                    proposal: create.proposal,
                 }),
             ),
             ClientRequest::Attach(session) => (Some(session), Body::Attach(wire::Attach {})),
@@ -822,6 +868,13 @@ impl WireMessage for ClientMessage {
                     close: close.iter().map(ToString::to_string).collect(),
                 }),
             ),
+            ClientRequest::Propose { session, proposal } => {
+                (Some(session), Body::Propose(proposal_to_wire(proposal)))
+            }
+            ClientRequest::DismissProposal(id) => (
+                None,
+                Body::DismissProposal(wire::DismissProposal { id: *id }),
+            ),
             ClientRequest::UnmarkReady { directory } => (
                 None,
                 Body::UnmarkReady(wire::UnmarkReady {
@@ -908,6 +961,7 @@ impl WireMessage for ClientMessage {
                     base: worktree.base,
                 }),
                 palette: create.palette.map(palette_from_wire).transpose()?,
+                proposal: create.proposal,
             }),
             Some(Body::Attach(_)) => ClientRequest::Attach(session()?),
             Some(Body::Detach(_)) => ClientRequest::Detach(session()?),
@@ -972,6 +1026,11 @@ impl WireMessage for ClientMessage {
                 head: merge.head,
                 close: merge.close.into_iter().map(SessionId::new).collect(),
             },
+            Some(Body::Propose(proposal)) => ClientRequest::Propose {
+                session: session()?,
+                proposal: proposal_from_wire(proposal),
+            },
+            Some(Body::DismissProposal(dismiss)) => ClientRequest::DismissProposal(dismiss.id),
             Some(Body::UnmarkReady(unmark)) => ClientRequest::UnmarkReady {
                 directory: unmark.directory,
             },
@@ -1365,6 +1424,29 @@ fn session_to_wire(session: &SessionInfo) -> wire::Session {
         worktree: session.worktree.clone(),
         host_is_another_build: session.host_is_another_build,
         stopped: session.stopped,
+        proposals: session.proposals.iter().map(proposal_to_wire).collect(),
+    }
+}
+
+fn proposal_to_wire(proposal: &Proposal) -> wire::Proposal {
+    wire::Proposal {
+        id: proposal.id,
+        name: proposal.name.clone(),
+        summary: proposal.summary.clone(),
+        message: proposal.message.clone(),
+        agent: proposal.agent.clone(),
+        model: proposal.model.clone(),
+    }
+}
+
+fn proposal_from_wire(proposal: wire::Proposal) -> Proposal {
+    Proposal {
+        id: proposal.id,
+        name: proposal.name,
+        summary: proposal.summary,
+        message: proposal.message,
+        agent: proposal.agent,
+        model: proposal.model,
     }
 }
 
@@ -1426,6 +1508,11 @@ fn session_from_wire(session: wire::Session) -> Result<SessionInfo, ProtocolErro
         worktree: session.worktree,
         host_is_another_build: session.host_is_another_build,
         stopped: session.stopped,
+        proposals: session
+            .proposals
+            .into_iter()
+            .map(proposal_from_wire)
+            .collect(),
     })
 }
 
@@ -1588,6 +1675,14 @@ mod tests {
             worktree: String::new(),
             host_is_another_build: false,
             stopped: false,
+            proposals: vec![Proposal {
+                id: 1_798_000_000_001,
+                name: "falling-bones".to_owned(),
+                summary: "Animate what is merged".to_owned(),
+                message: "Draw it first.\nThen wait.".to_owned(),
+                agent: "claude".to_owned(),
+                model: "opus".to_owned(),
+            }],
         }
     }
 
@@ -1628,6 +1723,7 @@ mod tests {
     fn stopped(id: &str) -> SessionInfo {
         SessionInfo {
             stopped: true,
+            proposals: Vec::new(),
             pid: 0,
             size: GridSize::default(),
             ..session(id)
@@ -1694,6 +1790,7 @@ mod tests {
                 agent: "claude".to_owned(),
                 worktree: None,
                 palette: Some(Palette::marble()),
+                proposal: 1_798_000_000_001,
             }),
             ClientRequest::CreateSession(CreateSession {
                 worktree: Some(InWorktree {
@@ -1747,6 +1844,15 @@ mod tests {
             ClientRequest::RemoveRepository {
                 name: "site".to_owned(),
             },
+            ClientRequest::Propose {
+                session: SessionId::new("3"),
+                proposal: Proposal {
+                    name: "falling-bones".to_owned(),
+                    message: "Draw it first.".to_owned(),
+                    ..Proposal::default()
+                },
+            },
+            ClientRequest::DismissProposal(7),
             ClientRequest::ListRepositories,
             ClientRequest::ListWorktrees {
                 repository: String::new(),

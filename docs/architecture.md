@@ -396,7 +396,9 @@ put to the user first. The branch of a worktree is given another name by
 `RenameBranch`, and `RelocateRepository` tells where a repository is now
 that its directory was moved. `MarkReady` says that a worktree can be
 merged, `UnmarkReady` takes it back, and `MergeWorktree` merges it and
-removes it. A client that subscribed is told
+removes it. `Propose` puts a session to start to the user, which is then
+part of what is told of the session it comes from; a session is created from
+it by its number, and `DismissProposal` forgets it. A client that subscribed is told
 when the daemon changed its repositories or their worktrees, and when the
 agent of a session in a repository ends its turn, without being told what
 changed: it asks for the list again.
@@ -856,6 +858,20 @@ command line, and from the window for what is said at the end:
   that would prevent it is looked for first: the worktree is ready at the
   commit the user agreed to, no agent works or waits there, and nothing
   prevents the removal. Nothing is pushed. Only the window asks for it.
+- **What is off topic**
+  ([ADR-0031](adr/0031-an-agent-proposes-a-session-for-what-is-off-topic.md),
+  proposed). `gypaete propose --name <name> "<what it is about>"`, typed by
+  an agent in its session with a first message on the standard input,
+  proposes to the user to start another one, in a new worktree made from what
+  the main working tree has checked out. Nothing starts until the user says
+  so in the window. The daemon holds what is proposed in memory, while the
+  session runs. Claude Code and Codex are told when to do it as their
+  conversation starts, in any working tree of a repository Gypaete knows: for
+  a request that has nothing to do with the conversation and that can be
+  started on without having read it, and not in the place of their own
+  subagents. In one try on a throwaway repository, Claude Code did a
+  follow-up where it was and proposed a session for an unrelated request.
+  Codex is answered the same, which was not tried.
 
 ### In the window
 
@@ -899,6 +915,12 @@ last there. From the list and the tabs:
 - **A branch is given another name** from the menu of the line of its
   worktree: the name is typed in a line that starts as the one it has. The
   worktree stays where it is.
+- **A session that an agent proposes** is shown between the tabs and the
+  terminal of the place that agent is in: what it is about, the agent, the
+  name of the worktree and the whole message. "Start" creates it, and leaves
+  on the screen what is there; "Dismiss" forgets it. No key does either.
+  From another place, the line of the worktree says that something is
+  proposed, unless an agent waits there.
 - **A worktree that is ready to be merged** says so on its line, with what
   was done and the mark of what is done, or that the main working tree moved
   on since. An agent that works or that waits there is told first. "Mark as
@@ -1211,12 +1233,17 @@ What milestone 1 leaves out, short of what a terminal user would expect:
   those. The merge checks it again.
 - Several worktrees that are ready are merged one by one, by hand. Each merge
   makes the others late, and their agents have to be asked to take it in.
+- A session that was proposed and not started is forgotten when the daemon
+  restarts, and when the session it was proposed from stops.
+- Agents other than Claude Code and Codex are not told of `gypaete propose`,
+  and cannot be started with a first message by it.
 - Whether what an agent said last was read is only known by the window that
   showed it, until it closes.
 - In the sandbox Codex 0.177.4 gives its commands by default, `git commit`
   in a worktree and `gypaete ready` both fail: git writes in the main working
   tree, and `ready` connects to the socket of the daemon. The user has to
   allow them outside of it. Seen with `codex sandbox` on 2026-12-23.
+  `gypaete propose` connects to the same socket.
 - A program that listens for the focus is told by the desktop application
   only. Several clients on one session each tell it about their own, and it
   hears the last one.

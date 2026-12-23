@@ -254,7 +254,12 @@ fn tabs_in_words(count: usize, state: &str) -> String {
 }
 
 /// A button. `main` is the one Enter stands for.
-fn button(id: impl Into<ElementId>, words: &'static str, main: bool, look: Look) -> Stateful<Div> {
+pub(super) fn button(
+    id: impl Into<ElementId>,
+    words: &'static str,
+    main: bool,
+    look: Look,
+) -> Stateful<Div> {
     let colors = look.colors;
     let button = div()
         .id(id)
@@ -281,7 +286,7 @@ fn button(id: impl Into<ElementId>, words: &'static str, main: bool, look: Look)
 }
 
 /// Words that are said besides others.
-fn small(words: impl Into<SharedString>) -> Div {
+pub(super) fn small(words: impl Into<SharedString>) -> Div {
     div().text_size(SMALL_TEXT_SIZE).child(words.into())
 }
 
@@ -587,6 +592,12 @@ impl Workspace {
         if self.end_of(place) == Some(End::Removed) {
             let badge = status::of_place(tabs.iter().copied());
             return Some(removed_in_words(badge.as_ref().map(|badge| &*badge.text)));
+        }
+        // Where it is shown, the proposal itself is.
+        if self.place != *place
+            && let Some(proposed) = status::proposed(tabs)
+        {
+            return Some(proposed);
         }
         let readiness = self
             .worktree(place)
@@ -3064,6 +3075,7 @@ impl Render for Workspace {
             .child(self.tab_bar(look, window, cx))
             // Under the tabs, which stay on their marble.
             .children(disconnected)
+            .children(self.proposed(look, cx))
             .child(div().flex_1().min_h_0().child(self.shown(look, window, cx)));
 
         // One stone behind the list and the tabs.

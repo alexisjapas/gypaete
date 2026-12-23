@@ -212,6 +212,12 @@ What it does and does not do:
   the two branches moves; the menu of the line does the same by hand. Claude
   Code and Codex are told of it when they start in a worktree; what your
   `AGENTS.md` or `CLAUDE.md` says about committing and merging comes first.
+- When you ask an agent for something that has nothing to do with its work, it
+  proposes a session for it instead of mixing the two, with `gypaete
+  propose`. What it proposes is shown above its terminal, with the message the
+  new agent would get: "Start" gives it a worktree of its own, made from what
+  the main working tree has checked out. Nothing starts by itself. Claude Code
+  and Codex are told of it when they start in a repository Gypaete knows.
 - You merge, from the window. "Read" on the line leads to what the agent said
   last. "Merge" takes its place once that was on your screen: one answer
   brings the branch of the main working tree forward, on your machine only,

@@ -363,6 +363,7 @@ mod tests {
             worktree: worktree.to_owned(),
             host_is_another_build: false,
             stopped: false,
+            proposals: Vec::new(),
         }
     }
 

@@ -20,8 +20,8 @@ use gpui::{
 };
 use gpui_renderer_wgpu::CosmicTextSystem;
 use gypaete_client::{
-    AgentEvent, AgentEventKind, Client, Comparison, CreateSession, Exit, InWorktree, RuntimeDir,
-    SessionId, Status,
+    AgentEvent, AgentEventKind, Client, Comparison, CreateSession, Exit, InWorktree, Proposal,
+    RuntimeDir, SessionId, Status,
 };
 use gypaete_daemon::{Daemon, DaemonConfig, GitCli, ThreadLauncher};
 use gypaete_term::{Modes, Palette, Rgb, Snapshot};
@@ -87,6 +87,9 @@ impl Harness {
             reopen: None,
         };
         let daemon = start_daemon(&connector);
+        // What a window starts, it starts where it was started: not in this
+        // repository, whose environment would be loaded.
+        std::env::set_current_dir(std::env::temp_dir()).expect("go to the temporary directory");
 
         let text_system = Arc::new(CosmicTextSystem::new("DejaVu Sans Mono"));
         let mut cx = HeadlessAppContext::with_platform(
@@ -168,12 +171,8 @@ impl Harness {
     /// runs a program again without asking: what `gypaete run-again` does
     /// once the user has pressed Enter.
     fn run_programs_again_without_asking(&mut self) {
-        use std::os::unix::fs::PermissionsExt as _;
-
         let program = self.connector.runtime_dir.path().join("gypaete");
-        std::fs::write(&program, "#!/bin/sh\nshift 2\nexec \"$@\"\n").expect("write the program");
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
-            .expect("make it a program");
+        write_program(&program, "#!/bin/sh\nshift 2\nexec \"$@\"\n");
         self.connector.daemon_program = Some(program);
     }
 
@@ -735,17 +734,31 @@ fn start_daemon(connector: &Connector) -> Daemon {
     Daemon::start(daemon_config(connector)).expect("the daemon starts")
 }
 
+fn write_program(path: &std::path::Path, script: &str) {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    if let Some(directory) = path.parent() {
+        std::fs::create_dir_all(directory).expect("create a directory");
+    }
+    std::fs::write(path, script).expect("write the program");
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
+        .expect("make it a program");
+}
+
 /// What the daemon of a test is started with.
 fn daemon_config(connector: &Connector) -> DaemonConfig {
     DaemonConfig {
         runtime_dir: connector.runtime_dir.clone(),
         launcher: Arc::new(ThreadLauncher),
         // The program that goes with the window, when a test wrote one: the
-        // daemon is then the build the window expects.
-        program: connector
-            .daemon_program
-            .clone()
-            .unwrap_or_else(|| "gypaete".into()),
+        // daemon is then the build the window expects. Otherwise one that
+        // becomes the program at once: whoever runs the tests may do it in
+        // an environment direnv loaded, which is loaded again elsewhere.
+        program: connector.daemon_program.clone().unwrap_or_else(|| {
+            let program = connector.runtime_dir.path().join("gypaete-stand-in");
+            write_program(&program, "#!/bin/sh\nshift 2\nexec \"$@\"\n");
+            program
+        }),
         // Without the configuration of whoever runs the tests.
         git: Arc::new(
             GitCli::default()
@@ -2727,6 +2740,7 @@ fn a_stopped_session_that_cannot_be_started_says_why_and_is_closed_from_its_menu
     let mut harness = Harness::start(r"printf 'started\r\n'; cat");
     harness.wait_until("the session", |snapshot| snapshot.row_text(0) == "started");
     harness.stop_everything();
+    harness.connector.daemon_program = Some("/nowhere/gypaete".into());
     harness.start_daemon();
     harness.reopen_window();
     harness.wait_for_window("the stopped session is listed", |window| {
@@ -3121,6 +3135,86 @@ fn a_worktree_that_takes_a_while_is_said_to_be_made() {
     harness.draw();
     assert!(!is_said(&mut harness));
     harness.act(|window, _, _| assert!(!window.is_turning()));
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn what_an_agent_proposes_is_started_by_a_click() {
+    let mut harness = Harness::start("printf one; cat");
+    harness.resize(1100., 700.);
+    harness.wait_until("the first session", |snapshot| {
+        snapshot.row_text(0) == "one"
+    });
+    // Before anything can be started: it stands for the real one.
+    harness.install_agent("claude");
+    add_a_repository(&mut harness, "app");
+    harness.click_on("new-worktree:app");
+    harness.agree_to_the_name();
+    harness.wait_for_window("the worktree is there", |window| {
+        window.selected().is_some() && window.place.is_attached()
+    });
+    let here = harness.act_for(|window| (window.place.clone(), window.selected().cloned()));
+    let session = here.1.clone().expect("a session is shown");
+
+    let socket = harness.connector.runtime_dir.daemon_socket();
+    let client = Client::connect(&socket, "test", |_| {}).expect("connect to the daemon");
+    let propose = |name: &str| {
+        let proposal = Proposal {
+            name: name.to_owned(),
+            summary: "Animate the bones of what is merged".to_owned(),
+            message: "The user wants an animation when a worktree is merged.\n\nPropose \
+                      drawings first, then wait for an answer.\nIt has to be possible to turn it \
+                      off, in the settings of the window."
+                .to_owned(),
+            ..Proposal::default()
+        };
+        client.propose(&session, proposal).expect("it is proposed");
+    };
+    let proposed = |window: &Workspace, count: usize| {
+        window
+            .sessions
+            .iter()
+            .map(|session| session.proposals.len())
+            .sum::<usize>()
+            == count
+    };
+    propose("falling-bones");
+    harness.wait_for_window("it is proposed", |window| proposed(window, 1));
+    harness.picture("proposal");
+    harness.click_on("message-of-proposal");
+    harness.draw();
+    harness.picture("proposal_with_its_message");
+
+    // No key starts it: it is for the terminal.
+    harness.press("enter");
+    harness.act(|window, _, _| assert!(proposed(window, 1)));
+
+    harness.click_on("start-proposal");
+    harness.wait_for_window("it is started", |window| {
+        proposed(window, 0)
+            && window
+                .sessions
+                .iter()
+                .any(|session| session.worktree == "falling-bones")
+    });
+    // What was looked at still is.
+    let now = harness.act_for(|window| (window.place.clone(), window.selected().cloned()));
+    assert_eq!(now, here);
+
+    // From another place, its line tells of it.
+    propose("another");
+    harness.wait_for_window("it is proposed", |window| proposed(window, 1));
+    harness.click_on(TERMINALS);
+    harness.draw();
+    harness.picture("proposal_elsewhere");
+    let is_shown =
+        |harness: &mut Harness| harness.act_for(|w| w.drawn.at("dismiss-proposal").is_some());
+    assert!(!is_shown(&mut harness));
+    harness.click_on(&place("app", &here.0.worktree));
+    harness.draw();
+    assert!(is_shown(&mut harness));
+    harness.click_on("dismiss-proposal");
+    harness.wait_for_window("it is gone", |window| proposed(window, 0));
 }
 
 #[test]

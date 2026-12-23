@@ -11,7 +11,7 @@ mod tty;
 
 use std::ffi::OsString;
 use std::fmt::Write as _;
-use std::io::{self, Read as _, Write as _};
+use std::io::{self, IsTerminal as _, Read as _, Write as _};
 use std::os::unix::net::UnixStream;
 use std::process::ExitCode;
 use std::sync::{Arc, mpsc};
@@ -19,8 +19,8 @@ use std::time::Duration;
 
 use gypaete_agents::Agent;
 use gypaete_client::{
-    Client, ClientEvent, Comparison, CreateSession, InWorktree, Readiness, SessionId, SessionInfo,
-    StartSession, Status, WorktreeInfo, build_of, daemon_program, replace_daemon,
+    Client, ClientEvent, Comparison, CreateSession, InWorktree, Proposal, Readiness, SessionId,
+    SessionInfo, StartSession, Status, WorktreeInfo, build_of, daemon_program, replace_daemon,
 };
 use gypaete_daemon::{Daemon, DaemonConfig, DaemonError, GitCli, ProcessLauncher, Report};
 use gypaete_host::HostConfig;
@@ -46,6 +46,10 @@ const STOP_PATIENCE: Duration = Duration::from_secs(10);
 /// The most a hook reads of what its agent says. A request for a permission
 /// carries what the tool was given, which can be a whole file.
 const HOOK_INPUT_BYTES: u64 = 16 * 1024 * 1024;
+
+/// The most that is read of what a new agent is asked: more than the daemon
+/// takes, which says so.
+const MESSAGE_INPUT_BYTES: u64 = 1024 * 1024;
 
 fn main() -> ExitCode {
     logger::init();
@@ -204,6 +208,45 @@ fn run(command: Command) -> Result<ExitCode, String> {
             return Ok(each(worktrees, |worktree| {
                 client.remove_worktree(&repository, &worktree, force, &[])
             }));
+        }
+        Command::Propose {
+            name,
+            model,
+            summary,
+        } => {
+            let session = std::env::var(SESSION_VARIABLE).unwrap_or_default();
+            if session.is_empty() {
+                return Err(format!(
+                    "a session is proposed from another one, by its agent: {SESSION_VARIABLE} is \
+                     not set"
+                ));
+            }
+            if io::stdin().is_terminal() {
+                return Err(
+                    "what the new agent is asked is expected on the standard input".to_owned(),
+                );
+            }
+            let mut message = String::new();
+            io::stdin()
+                .lock()
+                .take(MESSAGE_INPUT_BYTES)
+                .read_to_string(&mut message)
+                .map_err(|error| format!("cannot read the standard input: {error}"))?;
+            let proposal = Proposal {
+                name,
+                summary,
+                message,
+                model,
+                ..Proposal::default()
+            };
+            connect()?
+                .propose(&SessionId::new(session), proposal)
+                .map_err(explain)?;
+            // An agent reads it, and must not wait for the answer.
+            print(
+                "Proposed to the user, who starts it from the window of Gypaete or not: leave it \
+                 to them, and go on with the work here.",
+            );
         }
         Command::Ready {
             directory,
@@ -442,7 +485,7 @@ fn host(args: Vec<OsString>) -> Result<ExitCode, String> {
 ///
 /// The agent waits for the hook, and takes what it prints and how it ends
 /// for an answer: nothing is printed on the standard output but what an
-/// agent that starts in a worktree is told, and the hook always succeeds.
+/// agent that starts in a repository is told, and the hook always succeeds.
 /// Why a report could not be made is only logged, and at a level that is
 /// silent unless asked for.
 fn hook(args: &[OsString]) -> ExitCode {
@@ -462,13 +505,10 @@ enum Unreported {
 }
 
 /// Whether this runs in a session that was started in a worktree, and not
-/// in the main working tree of a repository, nor outside of any.
-fn is_in_a_worktree() -> bool {
+/// in the main working tree of a repository. `None` outside of any.
+fn is_in_a_worktree() -> Option<bool> {
     let of = |name| std::env::var_os(name).filter(|path| !path.is_empty());
-    match (of(REPOSITORY_VARIABLE), of(WORKTREE_VARIABLE)) {
-        (Some(repository), Some(worktree)) => repository != worktree,
-        _ => false,
-    }
+    Some(of(REPOSITORY_VARIABLE)? != of(WORKTREE_VARIABLE)?)
 }
 
 fn report(args: &[OsString]) -> Result<(), Unreported> {
@@ -493,9 +533,9 @@ fn report(args: &[OsString]) -> Result<(), Unreported> {
         .take(HOOK_INPUT_BYTES)
         .read_to_end(&mut said)
         .map_err(|error| Unreported::Failed(format!("cannot read the standard input: {error}")))?;
-    if is_in_a_worktree()
+    if let Some(in_a_worktree) = is_in_a_worktree()
         && let Ok(program) = std::env::current_exe()
-        && let Some(told) = agent.told_at_start(&said, &program)
+        && let Some(told) = agent.told_at_start(&said, &program, in_a_worktree)
     {
         print(&told);
     }
@@ -1110,6 +1150,7 @@ mod tests {
             worktree: String::new(),
             host_is_another_build: false,
             stopped: false,
+            proposals: Vec::new(),
         }
     }
 

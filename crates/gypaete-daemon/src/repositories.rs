@@ -76,6 +76,10 @@ pub(crate) struct Running {
     pub(crate) starting: Vec<Pending>,
 }
 
+/// How many worktrees that were wanted under one name can have it, with a
+/// number.
+const MOST_OF_A_NAME: u32 = 99;
+
 /// A session that is being started, by what was asked of it: where it will
 /// run is told by the session itself, once it is there.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -469,7 +473,17 @@ impl Repositories {
         wanted: &InWorktree,
         directory: &Path,
     ) -> Result<Entered, ErrorReply> {
-        self.enter_from(wanted, directory, names::somewhere())
+        self.enter_from(wanted, directory, false, names::somewhere())
+    }
+
+    /// [`Self::enter`], always in a new worktree on a new branch: when
+    /// something has the name that is wanted, it gets a number.
+    pub(crate) fn enter_new(
+        &self,
+        wanted: &InWorktree,
+        directory: &Path,
+    ) -> Result<Entered, ErrorReply> {
+        self.enter_from(wanted, directory, true, names::somewhere())
     }
 
     /// [`Self::enter`], with where the names of a worktree nobody named
@@ -478,6 +492,7 @@ impl Repositories {
         &self,
         wanted: &InWorktree,
         directory: &Path,
+        fresh: bool,
         names_from: usize,
     ) -> Result<Entered, ErrorReply> {
         let _changing = self.changing.lock().unwrap_or_else(PoisonError::into_inner);
@@ -493,7 +508,12 @@ impl Repositories {
         let listed = self.listed(&known.path)?;
         let named;
         let branch = if wanted.branch.is_empty() {
-            named = self.new_name(&known, &listed, names_from)?;
+            named = self.new_name(&known, &listed, names::candidates(names_from))?;
+            named.as_str()
+        } else if fresh {
+            let numbered = (2..=MOST_OF_A_NAME).map(|number| format!("{}-{number}", wanted.branch));
+            let candidates = std::iter::once(wanted.branch.clone()).chain(numbered);
+            named = self.new_name(&known, &listed, candidates)?;
             named.as_str()
         } else {
             wanted.branch.as_str()
@@ -588,20 +608,20 @@ impl Repositories {
     pub(crate) fn propose(&self, repository: &str) -> Result<String, ErrorReply> {
         let known = self.resolve(repository, None)?;
         let listed = self.listed(&known.path)?;
-        self.new_name(&known, &listed, names::somewhere())
+        self.new_name(&known, &listed, names::candidates(names::somewhere()))
     }
 
-    /// A name for a worktree nobody named: the first, from `start` in the
-    /// names there are, that no branch of the repository has and that
-    /// nothing is called where its worktrees go.
+    /// A name for a new worktree: the first of `candidates` that no branch
+    /// of the repository has and that nothing is called where its worktrees
+    /// go.
     fn new_name(
         &self,
         known: &Known,
         listed: &[Worktree],
-        start: usize,
+        candidates: impl Iterator<Item = String>,
     ) -> Result<String, ErrorReply> {
         let directory = self.worktrees_dir().join(&known.name);
-        for name in names::candidates(start) {
+        for name in candidates {
             let path = directory.join(&name);
             // What is left of a worktree that was not removed properly is
             // in the way too.
@@ -1461,7 +1481,7 @@ mod tests {
         };
 
         let entered = repositories
-            .enter_from(&unnamed, Path::new("/"), 7)
+            .enter_from(&unnamed, Path::new("/"), false, 7)
             .expect("a worktree is made");
         assert!(entered.created);
         assert_eq!(entered.place.worktree, names[2]);
@@ -1475,7 +1495,7 @@ mod tests {
         let all_taken = Arc::new(FakeGit::default());
         let full = Repositories::new(Arc::clone(&all_taken) as Arc<dyn Git>, directory.clone());
         let refused = full
-            .enter_from(&unnamed, Path::new("/"), 7)
+            .enter_from(&unnamed, Path::new("/"), false, 7)
             .expect_err("no name is left");
         assert_eq!(
             refused.message,
@@ -1507,6 +1527,7 @@ mod tests {
             worktree: String::new(),
             host_is_another_build: false,
             stopped: false,
+            proposals: Vec::new(),
         }
     }
 
@@ -1524,6 +1545,7 @@ mod tests {
                     session("7", "/data/worktrees/app/fix"),
                     SessionInfo {
                         stopped: true,
+                        proposals: Vec::new(),
                         ..session("8", "/data/worktrees/app/fix/src")
                     },
                     session("9", "/code/app"),

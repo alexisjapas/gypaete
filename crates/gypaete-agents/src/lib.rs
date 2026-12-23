@@ -176,23 +176,51 @@ impl Agent {
         }
     }
 
-    /// What to answer to a hook of an agent that is in a worktree, on its
-    /// standard output, for the agent to know how to say that its work
-    /// there is ready to be merged. `payload` is what it gave the hook. `None` for
-    /// the hooks that are not about a conversation that starts, goes on or
-    /// was compacted: those are answered nothing.
+    /// The arguments that start the agent on `message`, with `model` if one
+    /// is given. Nothing in the message is read as an option.
+    ///
+    /// Claude Code and Codex read the same ones.
+    pub fn first_request(self, model: &str, message: &str) -> Vec<String> {
+        let mut args = Vec::new();
+        if !model.is_empty() {
+            args.extend(["--model".to_owned(), model.to_owned()]);
+        }
+        args.extend(["--".to_owned(), message.to_owned()]);
+        args
+    }
+
+    /// What to answer to a hook of an agent that is in a repository, on its
+    /// standard output, for the agent to know how to propose a session of
+    /// its own for what has nothing to do with its work, and, when it is
+    /// `in_a_worktree`, how to say that its work there is ready to be
+    /// merged. `payload` is what it gave the hook. `None` for the hooks that
+    /// are not about a conversation that starts, goes on or was compacted:
+    /// those are answered nothing.
     ///
     /// Claude Code and Codex read the same answer.
-    pub fn told_at_start(self, payload: &[u8], program: &Path) -> Option<String> {
+    pub fn told_at_start(
+        self,
+        payload: &[u8],
+        program: &Path,
+        in_a_worktree: bool,
+    ) -> Option<String> {
         let payload: Value = serde_json::from_slice(payload).ok()?;
         let text = |name: &str| payload.get(name).and_then(Value::as_str).unwrap_or("");
         if text("hook_event_name") != "SessionStart" || !text("agent_id").is_empty() {
             return None;
         }
+        let program = program.to_str()?;
+        let mut context = if in_a_worktree {
+            about_the_worktree(program)
+        } else {
+            "This session runs in Gypaete.".to_owned()
+        };
+        context.push_str("\n\n");
+        context.push_str(&about_other_work(program));
         let answer = json!({
             "hookSpecificOutput": {
                 "hookEventName": "SessionStart",
-                "additionalContext": about_the_worktree(program.to_str()?),
+                "additionalContext": context,
             },
         });
         Some(answer.to_string())
@@ -227,6 +255,36 @@ fn about_the_worktree(program: &str) -> String {
          before they merge. Do not merge into the main branch and do not remove the worktree \
          yourself. What the user or the repository says about committing and merging comes \
          first."
+    )
+}
+
+/// What an agent is told to do with what has nothing to do with its work
+/// (ADR 0031): propose a session of its own for it.
+///
+/// Most of it is about when not to: an agent that proposes for anything is
+/// one whose proposals are not read any more.
+fn about_other_work(program: &str) -> String {
+    let propose = format!("{} propose", shell_word(program));
+    format!(
+        "When the user asks for something that has nothing to do with the work of this \
+         conversation, do not start on it here: propose a new session for it, which gets an \
+         agent and a worktree of its own. Run\n\
+         {propose} --name <short-name> \"<what it is about, in one line>\" <<'END'\n\
+         <the first message of the new agent>\n\
+         END\n\
+         That message is all the new agent will know: give what the user asked for, in their \
+         words, and what you know that it needs. Add `--model <model>` only if the task clearly \
+         calls for another one than usual. The user sees the proposal in Gypaete and starts it \
+         or not; nothing starts without them. Say in one line that you proposed it, and go on \
+         with the work here.\n\
+         Do it each time both are true, and only then: the request is unrelated to what this \
+         conversation is about, and someone who read none of it could start from the request \
+         alone. Not for a part, a follow-up or a correction of the work here, not for a question \
+         you can answer in passing, not for what the first request of a conversation asks for, \
+         and not when the user wants it done here. The new session starts from what the main \
+         working tree has checked out: do not propose what needs work that is not merged there. \
+         It does not replace your own subagents: use them as you always do for the work of this \
+         conversation."
     )
 }
 
@@ -349,10 +407,34 @@ mod tests {
     }
 
     #[test]
+    fn an_agent_is_asked_something_from_its_command_line() {
+        for agent in Agent::ALL {
+            assert_eq!(agent.first_request("", "Fix it."), ["--", "Fix it."]);
+            assert_eq!(
+                agent.first_request("opus", "--help"),
+                ["--model", "opus", "--", "--help"]
+            );
+        }
+    }
+
+    #[test]
+    fn an_agent_in_the_main_working_tree_is_told_how_to_propose_a_session() {
+        let start = br#"{"hook_event_name":"SessionStart","source":"startup"}"#;
+        for agent in Agent::ALL {
+            let answer = agent
+                .told_at_start(start, Path::new("/bin/gypaete"), false)
+                .expect("it is told");
+            assert!(answer.contains("/bin/gypaete propose --name "));
+            // There is nothing to merge from there.
+            assert!(!answer.contains("gypaete ready"));
+        }
+    }
+
+    #[test]
     fn an_agent_is_told_how_to_say_that_its_worktree_is_ready() {
         let program = Path::new("/opt/some where/gypaete");
         for agent in Agent::ALL {
-            let told = |payload: &str| agent.told_at_start(payload.as_bytes(), program);
+            let told = |payload: &str| agent.told_at_start(payload.as_bytes(), program, true);
             for source in ["startup", "resume", "clear", "compact"] {
                 let answer = told(&format!(
                     r#"{{"hook_event_name":"SessionStart","source":"{source}"}}"#
@@ -363,6 +445,7 @@ mod tests {
                 assert_eq!(answer["hookEventName"], "SessionStart");
                 let context = answer["additionalContext"].as_str().expect("words");
                 assert!(context.contains("`'/opt/some where/gypaete' ready "));
+                assert!(context.contains("'/opt/some where/gypaete' propose "));
             }
             assert_eq!(told(r#"{"hook_event_name":"Stop"}"#), None);
             assert_eq!(

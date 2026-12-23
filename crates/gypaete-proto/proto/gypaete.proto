@@ -139,6 +139,29 @@ message Session {
   // (`start_session`). It has no terminal to attach to meanwhile, no
   // process and no status, and its size says nothing.
   bool stopped = 19;
+  // The sessions its agent proposed to start, which the user neither started
+  // nor dismissed. Set by the daemon; a host leaves it empty.
+  repeated Proposal proposals = 20;
+}
+
+// A session an agent proposes to start in a new worktree, for something that
+// has nothing to do with what it works on. Nothing starts until the user
+// says so.
+message Proposal {
+  // Given by the daemon: no two have the same.
+  uint64 id = 1;
+  // What to call the worktree and its branch: letters, digits and dashes.
+  // With a number after it if something has the name when it is started.
+  string name = 2;
+  // What it is about, in one line.
+  string summary = 3;
+  // What the new agent is asked: all it is told.
+  string message = 4;
+  // The agent that is started, by its name. Chosen by the daemon: the one
+  // that proposes, or else the one that is preferred.
+  string agent = 5;
+  // The model it is started with, as the agent calls it. Empty: its default.
+  string model = 6;
 }
 
 // A git repository the daemon was told about: it can create worktrees of
@@ -465,6 +488,12 @@ message ClientMessage {
     UnmarkReady unmark_ready = 37;
     // Reply: `Ok`, once it is merged and removed.
     MergeWorktree merge_worktree = 38;
+    // Propose to start a session, from the session this is about. One that has
+    // the name of another of its proposals takes its place. `id` and `agent`
+    // are not read. Reply: `Ok`.
+    Proposal propose = 39;
+    // Reply: `Ok`, also when it is no longer there.
+    DismissProposal dismiss_proposal = 40;
   }
 }
 
@@ -513,6 +542,12 @@ message CreateSession {
   // it asks for them as it starts, before anyone is attached. Absent: those
   // of the host.
   Palette palette = 11;
+  // Start what an agent proposed (`Proposal.id`) in a new worktree of the
+  // repository of its session, from what the main working tree has checked
+  // out. `program` is where the client found the agent, or empty for its
+  // name; `args`, `cwd`, `agent` and `worktree` are not read. The proposal is
+  // gone once the session is there. 0 for none.
+  uint64 proposal = 12;
 }
 
 // The worktree a new session starts in: the one a branch has, created if
@@ -620,6 +655,12 @@ message MarkReady {
 message UnmarkReady {
   // An absolute path anywhere inside the worktree.
   string directory = 1;
+}
+
+// Forgets what an agent proposed.
+message DismissProposal {
+  // `Proposal.id`.
+  uint64 id = 1;
 }
 
 // Merges a worktree that is ready into what the main working tree has checked

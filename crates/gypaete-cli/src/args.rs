@@ -61,6 +61,16 @@ Repositories and worktrees:
                             Refused when it could not be merged as it is
       -C, --cwd <directory>     The worktree this directory is in instead
       --undo                    It is not ready any more
+  propose [options] <summary>
+                            Propose to the user to start a session in a new
+                            worktree, for what has nothing to do with the
+                            work of the session this is typed in: for its
+                            agent to type. The summary says what it is about,
+                            and the standard input is the first message of
+                            the new agent. Nothing starts until the user
+                            says so in the window
+      -n, --name <name>         What to call the worktree and its branch
+      -m, --model <model>       The model, instead of the default one
 
   daemon                    Run the daemon in the foreground; the other
                             commands start one when none is running
@@ -122,6 +132,13 @@ pub(crate) enum Command {
         /// Take it back.
         undo: bool,
         /// Empty for none.
+        summary: String,
+    },
+    Propose {
+        /// Of the worktree and its branch.
+        name: String,
+        /// Empty for the default one.
+        model: String,
         summary: String,
     },
     Daemon {
@@ -238,6 +255,7 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command,
         "repo" => parse_repo(rest),
         "worktree" => parse_worktree(rest),
         "ready" => parse_ready(rest),
+        "propose" => parse_propose(rest),
         _ => Err(format!("{command:?} is not a command")),
     }
 }
@@ -437,6 +455,35 @@ fn parse_worktree(args: Vec<String>) -> Result<Command, String> {
         )),
         None => Err("worktree expects a command: list or remove".to_owned()),
     }
+}
+
+fn parse_propose(args: Vec<String>) -> Result<Command, String> {
+    let mut name = String::new();
+    let mut model = String::new();
+    let mut words = Vec::new();
+    let mut args = Arguments::new("propose", args);
+    while let Some(argument) = args.next() {
+        match argument {
+            Argument::Option(option, inline) => match option.as_str() {
+                "-n" | "--name" => name = args.value(&option, inline)?,
+                "-m" | "--model" => model = args.value(&option, inline)?,
+                _ => return Err(args.unknown(&option)),
+            },
+            Argument::Word(word) => words.push(word),
+            Argument::End => words.extend(args.rest.by_ref()),
+        }
+    }
+    if name.is_empty() {
+        return Err("propose expects a name for the worktree, with --name".to_owned());
+    }
+    if words.is_empty() {
+        return Err("propose expects what it is about, in one line".to_owned());
+    }
+    Ok(Command::Propose {
+        name,
+        model,
+        summary: words.join(" "),
+    })
 }
 
 fn parse_ready(args: Vec<String>) -> Result<Command, String> {
@@ -687,6 +734,20 @@ mod tests {
                 worktrees: vec!["fix".to_owned(), "-odd".to_owned()],
             })
         );
+    }
+
+    #[test]
+    fn a_session_is_proposed() {
+        assert_eq!(
+            parse_words(&["propose", "--name", "bones", "-m", "opus", "Draw", "bones"]),
+            Ok(Command::Propose {
+                name: "bones".to_owned(),
+                model: "opus".to_owned(),
+                summary: "Draw bones".to_owned(),
+            })
+        );
+        assert!(parse_words(&["propose", "Draw bones"]).is_err());
+        assert!(parse_words(&["propose", "--name", "bones"]).is_err());
     }
 
     #[test]

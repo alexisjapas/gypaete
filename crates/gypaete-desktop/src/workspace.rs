@@ -8,6 +8,7 @@
 
 mod frame;
 mod look;
+mod proposals;
 
 #[cfg(test)]
 pub(crate) use frame::NoFrame;
@@ -431,6 +432,10 @@ pub(crate) struct Workspace {
     written: Left,
     /// What writes it, a moment after it changed.
     writing: Option<Task<()>>,
+    /// The proposals whose message is shown whole, and those the user
+    /// started, until they are gone.
+    unfolded: HashSet<u64>,
+    accepted: HashSet<u64>,
     /// Where the button went down on what the window is moved by.
     moving: Option<Point<Pixels>>,
     /// Where the parts of the window were last drawn, for the tests to
@@ -519,6 +524,8 @@ impl Workspace {
             left: left.clone(),
             written: left.clone(),
             writing: None,
+            unfolded: HashSet::new(),
+            accepted: HashSet::new(),
             moving: None,
             drawn: Drawn::default(),
             #[cfg(test)]

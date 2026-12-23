@@ -35,7 +35,8 @@ use crate::terminal::Shared;
 pub use gypaete_proto::local::{RUNTIME_DIR_VARIABLE, RuntimeDir, build_of, data_dir_from_env};
 pub use gypaete_proto::{
     AgentEvent, AgentEventKind, AgentInfo, Comparison, CreateSession, ErrorCode, Exit, InWorktree,
-    Readiness, RepositoryInfo, SessionId, SessionInfo, StartSession, Status, WorktreeInfo,
+    Proposal, Readiness, RepositoryInfo, SessionId, SessionInfo, StartSession, Status,
+    WorktreeInfo,
 };
 
 pub use crate::report::report;
@@ -501,6 +502,22 @@ impl Client {
             ServerReply::Comparison(comparison) => Ok(comparison),
             other => Err(unexpected(other)),
         }
+    }
+
+    /// Proposes to the user to start a session in a new worktree, from the
+    /// session `session`. The daemon gives the proposal its identifier and
+    /// its agent.
+    pub fn propose(&self, session: &SessionId, proposal: Proposal) -> Result<(), ClientError> {
+        self.inner.request_ok(ClientRequest::Propose {
+            session: session.clone(),
+            proposal,
+        })
+    }
+
+    /// Forgets what an agent proposed. It is started with
+    /// [`CreateSession::proposal`].
+    pub fn dismiss_proposal(&self, id: u64) -> Result<(), ClientError> {
+        self.inner.request_ok(ClientRequest::DismissProposal(id))
     }
 
     /// Merges a worktree that is ready into what the main working tree of

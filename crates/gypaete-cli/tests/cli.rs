@@ -14,7 +14,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use gypaete_client::{
-    Client, ClientEvent, RemoteEvent, RemoteTerminal, SessionId, SessionInfo, Status,
+    Client, ClientEvent, CreateSession, RemoteEvent, RemoteTerminal, SessionId, SessionInfo, Status,
 };
 use gypaete_daemon::DATA_DIR_VARIABLE;
 use gypaete_proto::handshake::{self, Protocol, Told};
@@ -1946,9 +1946,11 @@ fn an_agent_is_told_how_to_say_that_its_worktree_is_ready_and_says_it() {
         std::fs::read_to_string(directory.join("told")).expect("read it")
     };
 
-    // In the main working tree there is nothing to say.
+    // In the main working tree there is nothing to merge.
     new(&[]);
-    assert_eq!(told("1", &app), "");
+    let words = told("1", &app);
+    assert!(words.contains(&format!("{GYPAETE} propose")), "{words}");
+    assert!(!words.contains(&format!("{GYPAETE} ready")), "{words}");
     std::fs::remove_file(app.join("told")).expect("delete it");
     new(&["-w", "fix"]);
     let fix = sandbox.worktree("app", "fix");
@@ -1974,6 +1976,94 @@ fn an_agent_is_told_how_to_say_that_its_worktree_is_ready_and_says_it() {
     let listed = client.list_worktrees("app").expect("list");
     let readiness = listed[1].readiness.clone().expect("it is ready");
     assert_eq!(readiness.session, Some(SessionId::new("2")));
+}
+
+#[test]
+fn an_agent_proposes_a_session_that_only_the_user_starts() {
+    let sandbox = Sandbox::new();
+    let agent = sandbox.fake_agent();
+    let app = sandbox.repository("app");
+    assert_eq!(sandbox.run_in(&app, &["repo", "add"]).code, Some(0));
+    let new = ["new", "-d", "-r", "app", "-w", "fix", "--", &agent];
+    assert_eq!(sandbox.run(&new).code, Some(0));
+    let (client, events) = sandbox.client();
+    client.subscribe().expect("subscribe");
+    wait_for_status(&client, &events, "1", Status::Idle);
+    // Work that is not merged, which is not to go with what is proposed.
+    let fix = sandbox.worktree("app", "fix");
+    git(
+        &fix,
+        &["commit", "--quiet", "--allow-empty", "--message", "work"],
+    );
+
+    let propose = |session: Option<&str>, args: &[&str], message: &str| {
+        let mut command = sandbox.command(&[&["propose"], args].concat());
+        command.stdin(Stdio::piped()).stdout(Stdio::piped());
+        command.stderr(Stdio::piped()).env_remove(SESSION_VARIABLE);
+        if let Some(session) = session {
+            command.env(SESSION_VARIABLE, session);
+        }
+        let mut child = command.spawn().expect("gypaete runs");
+        let mut input = child.stdin.take().expect("it is piped");
+        // One that refuses before it reads hangs up.
+        let _ = input.write_all(message.as_bytes());
+        drop(input);
+        Run::from(child.wait_with_output().expect("it ends"))
+    };
+    let about = ["--name", "bones", "--model", "opus", "Animate the bones"];
+    assert_eq!(propose(None, &about, "Draw it.").code, Some(1));
+    assert_eq!(propose(Some("1"), &about, " \n").code, Some(1));
+    let odd = ["--name", "../bones", "Animate the bones"];
+    assert_eq!(propose(Some("1"), &odd, "Draw it.").code, Some(1));
+    let said = propose(Some("1"), &about, "--help\nDraw \"it\" first.\n");
+    assert_eq!(said.code, Some(0), "{said:?}");
+    assert!(said.stdout.contains("leave it to them"), "{said:?}");
+
+    // Nothing started, and every client is told of it.
+    let sessions = client.list_sessions().expect("list");
+    assert_eq!(sessions.len(), 1);
+    let [proposal] = &sessions[0].proposals[..] else {
+        panic!("one is proposed: {sessions:?}");
+    };
+    assert_eq!(proposal.summary, "Animate the bones");
+    assert_eq!(proposal.agent, "claude");
+
+    // Something took the name meanwhile: what is there is left alone.
+    git(&app, &["branch", "bones"]);
+    let start = || {
+        client.create_session(CreateSession {
+            program: agent.clone(),
+            proposal: proposal.id,
+            ..CreateSession::default()
+        })
+    };
+    let started = start().expect("it starts");
+    assert_eq!(
+        (&*started.repository, &*started.worktree),
+        ("app", "bones-2")
+    );
+    assert_eq!(
+        started.args,
+        ["--model", "opus", "--", "--help\nDraw \"it\" first."]
+    );
+    assert_eq!(
+        git(&sandbox.worktree("app", "bones-2"), &["rev-parse", "HEAD"]),
+        git(&app, &["rev-parse", "HEAD"])
+    );
+    // It is started once.
+    assert!(start().is_err());
+    let proposed = || {
+        let sessions = client.list_sessions().expect("list");
+        sessions[0].proposals.clone()
+    };
+    assert_eq!(proposed(), []);
+
+    let said = propose(Some("1"), &["-n", "docs", "Write"], "Write it.");
+    assert_eq!(said.code, Some(0), "{said:?}");
+    client
+        .dismiss_proposal(proposed()[0].id)
+        .expect("it is dismissed");
+    assert_eq!(proposed(), []);
 }
 
 #[test]

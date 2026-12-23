@@ -269,6 +269,7 @@ fn session_info(config: &HostConfig, terminal: &Terminal) -> SessionInfo {
         // For the daemon to say: it knows which build it is itself.
         host_is_another_build: false,
         stopped: false,
+        proposals: Vec::new(),
     }
 }
 
