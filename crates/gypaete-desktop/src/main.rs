@@ -7,6 +7,7 @@
 mod cli;
 mod drawn;
 mod environment;
+mod feast;
 mod marble;
 mod marks;
 mod menu;

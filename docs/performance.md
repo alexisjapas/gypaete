@@ -318,6 +318,23 @@ eye since then, drawn as often. A release build took 350 to 400 ms per 10 s
 with them the same day, in a window that was also being used meanwhile: this
 says that the cost is of the same order, and not by how much it changed.
 
+## A line that falls
+
+The line of a worktree that is merged or removed falls, and a bird eats what
+is left of it: the window is drawn again twenty times a second meanwhile,
+which is about half a minute for one worktree. Measured on 2026-12-23 on the
+same machine, with a release build, the window at its default size on one
+session that runs `sleep`, over ten seconds, twice. The scene was started
+over and over by a change made for the measurement.
+
+| | CPU time of the window, per 10 s |
+|---|---|
+| Nothing falls | 0 ms |
+| A scene plays | 450 and 460 ms |
+
+That is 4.6% of one core while it plays. What the graphics adapter and the
+compositor do for it was not measured.
+
 ## Not measured yet
 
 - End-to-end latency, from the key press to the photons.

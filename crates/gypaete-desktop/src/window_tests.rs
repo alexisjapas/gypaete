@@ -4395,3 +4395,149 @@ fn the_tabs_of_a_worktree_an_agent_removed_are_closed_from_its_line() {
         window.sessions.len() == 1 && window.place == Place::new("app", "")
     });
 }
+
+/// Adds a worktree to a repository with git, and waits for its line.
+fn add_a_worktree(harness: &mut Harness, app: &std::path::Path, name: &str) -> std::path::PathBuf {
+    let path = app.with_file_name(name);
+    let directory = path.to_string_lossy();
+    git(app, &["worktree", "add", "--quiet", "-b", name, &directory]);
+    harness.act(|window, w, cx| window.list_worktrees(w, cx));
+    harness.wait_for_window("the worktree is listed", |window| {
+        window
+            .worktrees
+            .iter()
+            .any(|worktree| worktree.name == name)
+    });
+    path
+}
+
+/// Asks for the removal of a worktree of `app`, and agrees.
+fn remove_a_worktree(harness: &mut Harness, name: &str) {
+    let remove = Action::RemoveWorktree {
+        repository: "app".to_owned(),
+        worktree: name.to_owned(),
+    };
+    harness.act(|window, w, cx| window.choose(remove, w, cx));
+    harness.draw();
+    harness.press("enter");
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn the_line_of_a_worktree_that_is_removed_falls_and_is_eaten() {
+    let mut harness = Harness::start("printf one; cat");
+    harness.resize(1000., 600.);
+    harness.wait_until("the first session", |snapshot| {
+        snapshot.row_text(0) == "one"
+    });
+    let app = add_a_repository(&mut harness, "app");
+    let old = add_a_worktree(&mut harness, &app, "old");
+    add_a_worktree(&mut harness, &app, "other");
+    harness.wait_for_marble();
+    let list = |harness: &mut Harness| {
+        let image = harness.picture("list_of_bones");
+        let (wide, high) = (image.width() * 28 / 100, image.height());
+        image::imageops::crop_imm(&image, 0, 0, wide, high).to_image()
+    };
+
+    // It is not removed: nothing falls.
+    std::fs::write(old.join("notes"), "to do").expect("write a file");
+    remove_a_worktree(&mut harness, "old");
+    harness.wait_for_window("the refusal is said", |window| {
+        matches!(window.said, Some(Said::Refusal { .. }))
+    });
+    harness.act(|window, _, _| assert!(!window.has_bones() && !window.is_turning()));
+    std::fs::remove_file(old.join("notes")).expect("delete it");
+    harness.press("escape");
+
+    // It is: its line falls once it left the list, and the window is drawn
+    // again meanwhile.
+    remove_a_worktree(&mut harness, "old");
+    harness.wait_for_window("its line falls", |window| {
+        window.has_bones() && window.worktrees.len() == 2
+    });
+    harness.act(|window, _, _| assert!(window.is_turning()));
+    let mut before = list(&mut harness);
+    let mut moved = 0;
+    for step in 0..36 {
+        harness.cx.advance_clock(Duration::from_millis(250));
+        harness.draw();
+        let image = harness.picture(&format!("bones_{step:02}"));
+        assert!(image.width() > 0);
+        let after = list(&mut harness);
+        moved += u32::from(after != before);
+        before = after;
+    }
+    assert!(moved > 20, "{moved}");
+
+    // What is under it is still there to be clicked on, and a second line
+    // falls while the bird is there.
+    harness.click_on("under-the-list");
+    harness.click_on(&place("app", ""));
+    harness.wait_for_window("the repository is shown", |window| {
+        window.place == Place::new("app", "")
+    });
+    remove_a_worktree(&mut harness, "other");
+    harness.wait_for_window("it is removed too", |window| window.worktrees.len() == 1);
+    harness.cx.advance_clock(Duration::from_millis(1500));
+    harness.draw();
+    harness.picture("bones_of_two");
+    harness.act(|window, _, _| assert!(window.has_bones()));
+
+    // Then all of it is over, and nothing is drawn again.
+    harness.cx.advance_clock(Duration::from_secs(120));
+    harness.draw();
+    harness.draw();
+    harness.act(|window, _, _| assert!(!window.has_bones() && !window.is_turning()));
+    let after = list(&mut harness);
+    harness.cx.advance_clock(Duration::from_secs(1));
+    harness.draw();
+    assert!(list(&mut harness) == after);
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_line_falls_in_a_folded_list_and_not_where_there_is_no_room() {
+    let mut harness = Harness::start("printf one; cat");
+    harness.resize(1000., 600.);
+    harness.wait_until("the first session", |snapshot| {
+        snapshot.row_text(0) == "one"
+    });
+    let app = add_a_repository(&mut harness, "app");
+    for name in ["one", "two", "three"] {
+        add_a_worktree(&mut harness, &app, name);
+    }
+    harness.click_on("eye");
+    harness.wait_for_marble();
+    remove_a_worktree(&mut harness, "one");
+    harness.wait_for_window("it falls", |window| window.has_bones());
+    for step in 0..30 {
+        harness.cx.advance_clock(Duration::from_millis(250));
+        harness.draw();
+        harness.picture(&format!("bones_folded_{step:02}"));
+    }
+    harness.act(|window, _, _| assert!(window.has_bones()));
+
+    // The bones are not where they were once the list is wide again.
+    harness.click_on("eye");
+    harness.draw();
+    harness.act(|window, _, _| assert!(!window.has_bones()));
+
+    // A low window has room for the bird, and a very low one has not.
+    harness.resize(1000., 200.);
+    harness.act(|window, _, cx| window.switch_theme(cx));
+    harness.wait_for_marble();
+    remove_a_worktree(&mut harness, "two");
+    harness.wait_for_window("it falls", |window| window.has_bones());
+    for step in 0..12 {
+        harness.cx.advance_clock(Duration::from_millis(500));
+        harness.draw();
+        harness.picture(&format!("bones_low_{step:02}"));
+    }
+    harness.cx.advance_clock(Duration::from_secs(120));
+    harness.resize(1000., 80.);
+    remove_a_worktree(&mut harness, "three");
+    harness.wait_for_window("it is removed", |window| window.worktrees.len() == 1);
+    harness.draw();
+    harness.act(|window, _, _| assert!(!window.has_bones()));
+}

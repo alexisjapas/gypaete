@@ -13,6 +13,7 @@ use gpui::{
 };
 use gypaete_client::{AgentInfo, Comparison, SessionId, SessionInfo, Status, WorktreeInfo};
 
+use super::bones::GROUND;
 use super::{
     Compared, DaemonBuild, Divider, DraggedTab, End, ListEdge, Said, Selection, Workspace,
 };
@@ -69,12 +70,14 @@ const PROMPT_CHARACTERS: usize = 44;
 
 /// What every part of the window is drawn with.
 #[derive(Clone, Copy)]
-struct Look {
-    theme: Theme,
-    colors: Colors,
+pub(super) struct Look {
+    pub(super) theme: Theme,
+    pub(super) colors: Colors,
     compact: bool,
     /// The list only has its marks.
-    folded: bool,
+    pub(super) folded: bool,
+    /// Something may move without being asked to. Nothing says no yet.
+    pub(super) moves: bool,
     /// How far what turns is, from 0 to 1.
     turn: f32,
 }
@@ -255,7 +258,7 @@ fn button(id: impl Into<ElementId>, words: &'static str, main: bool, look: Look)
 }
 
 /// Words that are said besides others.
-fn small(words: impl Into<SharedString>) -> Div {
+pub(super) fn small(words: impl Into<SharedString>) -> Div {
     div().text_size(SMALL_TEXT_SIZE).child(words.into())
 }
 
@@ -859,6 +862,7 @@ impl Workspace {
         let mark = self.mark_of(place, &tabs);
         let selected = self.place == *place;
         let on = Ground::of(selected, mark == Some(Mark::Waiting), &colors);
+        let noted = self.note_line(place, &name, None, mark);
         let tip = match self.words_of_place(place, &tabs) {
             Some(words) => format!("{name}: {words}"),
             None => name,
@@ -896,11 +900,12 @@ impl Workspace {
                 }),
             )
             .child(self.mark_of_line(mark, selected, on.dim, look))
+            .children(noted)
     }
 
     /// The mark of a place on its line. A place without a tab has a ring as
     /// large as the others: the names are in one column.
-    fn mark_of_line(
+    pub(super) fn mark_of_line(
         &self,
         mark: Option<Mark>,
         selected: bool,
@@ -1120,12 +1125,13 @@ impl Workspace {
             text,
             dim,
         } = Ground::of(selected, waiting, &colors);
+        let badge = self.words_of_place(place, &tabs);
+        let noted = self.note_line(place, &name, badge.as_deref(), mark);
         // In the middle of the first line, whatever follows.
         let mark = div()
             .flex_shrink_0()
             .pt(px(2.))
             .child(self.mark_of_line(mark, selected, dim, look));
-        let badge = self.words_of_place(place, &tabs);
         let end = self.end_button(
             ("end", index),
             format!("end:{}", name_of_part(place)),
@@ -1201,6 +1207,7 @@ impl Workspace {
                 )
             })
             .children(end)
+            .children(noted)
             // A terminal outside of the repositories is opened from its
             // line.
             .when(place.is_loose(), |row| {
@@ -1265,8 +1272,6 @@ impl Workspace {
                 .items_center()
                 .gap(px(6.))
                 .py(if look.compact { px(4.) } else { px(10.) })
-                .border_t_1()
-                .border_color(colors.line_on_stone)
                 .text_color(colors.dim_on_stone)
                 .children(said)
                 .child(
@@ -1313,8 +1318,6 @@ impl Workspace {
             .pl(px(18.))
             .pr(px(12.))
             .py(if look.compact { px(4.) } else { px(10.) })
-            .border_t_1()
-            .border_color(colors.line_on_stone)
             .text_color(colors.dim_on_stone)
             .children(build)
             .child(
@@ -2734,6 +2737,7 @@ impl Workspace {
             colors: theme.colors(),
             compact: window.viewport_size().height < COMPACT_HEIGHT,
             folded: self.panel.folded,
+            moves: true,
             turn: self.turn(),
         }
     }
@@ -2753,6 +2757,7 @@ impl Render for Workspace {
         }
         let look = self.look(window, cx);
         let colors = look.colors;
+        self.drop_what_left(look, cx);
 
         let list_width = self.panel.width(window.viewport_size().width);
         let list = div()
@@ -2781,7 +2786,19 @@ impl Render for Workspace {
                     .when(!look.compact || look.folded, |list| {
                         list.child(self.brand(list_width, look, cx))
                     })
-                    .child(self.list(look, cx))
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_h_0()
+                            .flex()
+                            .flex_col()
+                            .child(self.list(look, cx))
+                            // What parts it from what is under it. What falls
+                            // lies on it.
+                            .child(div().flex_shrink_0().h(GROUND).bg(colors.line_on_stone))
+                            .child(self.draw_bones(look, cx)),
+                    )
                     .child(self.footer(look, cx)),
             );
 

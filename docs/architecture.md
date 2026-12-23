@@ -962,6 +962,19 @@ while such a mark is on the screen, each step asking for the next one, and
 nothing wakes up otherwise. What it costs is in
 [performance.md](performance.md#an-agent-at-work).
 
+When a worktree is merged or removed from the window, its line falls to the
+bottom of the list and breaks into small bones, and a bearded vulture, the
+bird Gypaete is named after, comes to eat the few that stay, then leaves.
+It is only a drawing. It starts once the daemon has said that the worktree is
+gone and the line has left the list, so nothing waits for it and a refusal
+shows none of it; a click goes to what is under it. Several worktrees removed
+in a row fall in the same scene. It ends when the list is folded or unfolded,
+and there is none where the list has less than 48 pixels of height. What is
+seen is computed from the time alone (`crates/gypaete-desktop/src/feast.rs`),
+without any UI type, and the window is drawn again as it is for an agent at
+work, until the bird has left. What it costs is in
+[performance.md](performance.md#a-line-that-falls).
+
 The name of the window is a drawing, in the capitals of the font of titles
 with an A that has no bar. It goes away where the list is too narrow for it,
 rather than being cut.

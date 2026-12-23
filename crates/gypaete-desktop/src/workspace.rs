@@ -6,6 +6,7 @@
 //! opening it again finds them as they are. If the daemon itself goes away,
 //! the window connects to the next one, which has found the same sessions.
 
+mod bones;
 mod look;
 
 use std::cell::Cell;
@@ -40,6 +41,8 @@ use crate::task_prompt::{
 use crate::terminal_view::{Open, SharedMetrics, TerminalView, ViewEvent, pick_font};
 use crate::theme;
 use crate::{Failure, describe};
+
+use self::bones::Bones;
 
 pub(crate) const WINDOW_TITLE: &str = "Gypaete";
 
@@ -401,6 +404,8 @@ pub(crate) struct Workspace {
     focus_handle: FocusHandle,
     /// The font of terminals, for what is typed for one.
     font_family: SharedString,
+    /// What happens to the lines of the worktrees that leave the list.
+    bones: Bones,
     /// Which stones this window is made of: no two windows have the same.
     stone: u32,
     /// The marble behind the list, and that of a page that shows no
@@ -487,6 +492,7 @@ impl Workspace {
             selection: Selection::Nothing,
             focus_handle: cx.focus_handle(),
             font_family: pick_font(cx).family,
+            bones: Bones::default(),
             stone: RandomState::new().hash_one(WINDOW_TITLE) as u32,
             list_surface,
             page_surface,
@@ -1508,6 +1514,8 @@ impl Workspace {
                 for session in active.iter().chain(&inactive) {
                     self.close(session, cx);
                 }
+                let place = Place::new(&repository, &worktree);
+                self.bones.left(place, true);
             }
             None => {}
         }
@@ -1981,7 +1989,9 @@ impl Workspace {
         } else {
             "removed"
         };
-        let place = places::heading(&repository, &worktree);
+        let heading = places::heading(&repository, &worktree);
+        let place = Place::new(&repository, &worktree);
+        self.bones.leaves(place.clone());
         // Those the user was told of. The daemon refuses if there are more.
         let (mut close, inactive) = self.inside(&repository, &worktree);
         close.extend(inactive);
@@ -1996,10 +2006,14 @@ impl Workspace {
             let _ = this.update_in(cx, |this, window, cx| match removed {
                 // The daemon says that its worktrees changed, unless it is
                 // older than this window: asked without waiting to be told.
-                Ok(()) => this.list_worktrees(window, cx),
+                Ok(()) => {
+                    this.bones.left(place, true);
+                    this.list_worktrees(window, cx);
+                }
                 Err(error) => {
+                    this.bones.left(place, false);
                     let refusal = Said::Refusal {
-                        what: format!("{place} was not {done}."),
+                        what: format!("{heading} was not {done}."),
                         why: describe(&error),
                     };
                     this.say(refusal, window, cx);

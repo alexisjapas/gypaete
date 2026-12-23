@@ -1,0 +1,315 @@
+//! Where the line of a worktree that was merged or removed falls: over the
+//! list, down to the line that is above what adds a repository. What is
+//! seen there is in [`crate::feast`].
+//!
+//! Nothing waits for it. It is drawn over the list and is nothing to the
+//! pointer: a click there is for what is under it. The window is drawn
+//! again while it plays, as it is while an agent works, and nothing wakes
+//! up once it is over.
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::hash::{BuildHasher as _, RandomState};
+use std::rc::Rc;
+use std::time::Instant;
+
+use gpui::{
+    AnyElement, App, Bounds, FontWeight, Hsla, Pixels, SharedString, canvas, div, fill, point,
+    prelude::*, px, size,
+};
+use gypaete_term::Rgb;
+
+use super::Workspace;
+use super::look::{Look, small};
+use crate::feast::{Dot, Fallen, Paint, Scene};
+use crate::places::Place;
+use crate::status::Mark;
+use crate::terminal_element::to_hsla;
+use crate::theme::{Colors, Theme};
+
+/// With less room than this under the top of the list, the head of the bird
+/// would be cut: nothing falls.
+const LEAST_ROOM: Pixels = px(48.);
+/// How high the line under the list is. What lies there covers it: the line
+/// around the bones and the feet of the bird is one pixel lower than they
+/// are.
+pub(super) const GROUND: Pixels = px(1.);
+
+/// What the line of a worktree says.
+#[derive(Clone)]
+struct Words {
+    name: SharedString,
+    badge: Option<SharedString>,
+    mark: Option<Mark>,
+}
+
+/// Where a line is, and what it says.
+type Line = (Bounds<Pixels>, Words);
+
+/// The lines of the worktrees where they were last drawn, and what plays.
+#[derive(Default)]
+pub(super) struct Bones {
+    seen: Rc<RefCell<HashMap<Place, Line>>>,
+    /// The room under the top of the list.
+    room: Rc<Cell<Bounds<Pixels>>>,
+    /// The worktrees that are being merged or removed, and whether that is
+    /// done: their lines fall once they are not in the list any more.
+    leaving: HashMap<Place, bool>,
+    playing: Option<Playing>,
+}
+
+struct Playing {
+    scene: Scene,
+    since: Instant,
+    /// What the lines that fell said, in the order they did.
+    words: Vec<Words>,
+    folded: bool,
+}
+
+impl Bones {
+    /// A worktree is being merged or removed.
+    pub(super) fn leaves(&mut self, place: Place) {
+        self.leaving.insert(place, false);
+    }
+
+    /// It was, or it could not be.
+    pub(super) fn left(&mut self, place: Place, done: bool) {
+        if done {
+            self.leaving.insert(place, true);
+        } else {
+            self.leaving.remove(&place);
+        }
+    }
+
+    /// Records where a line is drawn: over it, of its size, and drawing
+    /// nothing.
+    fn note(&self, place: &Place, words: Words) -> impl IntoElement + use<> {
+        let (seen, place) = (self.seen.clone(), place.clone());
+        canvas(
+            move |bounds, _, _| {
+                seen.borrow_mut().insert(place, (bounds, words));
+            },
+            |_, (), _, _| {},
+        )
+        .absolute()
+        .inset_0()
+        .size_full()
+    }
+
+    /// Makes a line fall from where it was last drawn.
+    fn fall(&mut self, (line, words): Line, folded: bool, now: Instant) {
+        let mut room = self.room.get();
+        room.size.height -= GROUND;
+        if room.size.height < LEAST_ROOM || room.size.width <= px(0.) {
+            return;
+        }
+        let playing = self.playing.get_or_insert_with(|| {
+            let (wide, high) = (room.size.width, room.size.height);
+            // No two visits are the same.
+            let seed = RandomState::new().hash_one(now) as u16;
+            Playing {
+                scene: Scene::new(seed, wide.as_f32().into(), high.as_f32().into()),
+                since: now,
+                words: Vec::new(),
+                folded,
+            }
+        });
+        let whole = |length: Pixels| f64::from(length.as_f32().round());
+        // Counted from the ground: the window may have had another height when
+        // the first one fell. A line that was out of sight falls from the edge
+        // it was behind.
+        let (_, high) = playing.scene.size();
+        let up = whole(room.bottom() - line.top());
+        let (least, most) = (whole(line.size.height), high + whole(line.size.height));
+        let line = Fallen {
+            left: whole(line.left() - room.left()),
+            top: high - up.clamp(least, most.max(least)),
+            wide: whole(line.size.width),
+            high: least,
+        };
+        let at = now.duration_since(playing.since).as_secs_f64();
+        playing.scene.fall(line, at);
+        playing.words.push(words);
+    }
+}
+
+impl Workspace {
+    /// Records where the line of a worktree is drawn and what it says, for
+    /// it to fall from there.
+    pub(super) fn note_line(
+        &self,
+        place: &Place,
+        name: &str,
+        badge: Option<&str>,
+        mark: Option<Mark>,
+    ) -> Option<impl IntoElement + use<>> {
+        let words = place.is_attached().then(|| Words {
+            name: SharedString::from(name.to_owned()),
+            badge: badge.map(|badge| SharedString::from(badge.to_owned())),
+            mark,
+        })?;
+        Some(self.bones.note(place, words))
+    }
+
+    /// Whether the line of a place is in the list.
+    fn is_listed(&self, place: &Place) -> bool {
+        self.worktree(place).is_some() || self.sessions.iter().any(|tab| place.holds(tab))
+    }
+
+    /// Makes the lines fall of the worktrees that were merged or removed and
+    /// that left the list since the last frame, and forgets what is over.
+    pub(super) fn drop_what_left(&mut self, look: Look, cx: &App) {
+        let now = cx.background_executor().now();
+        let mut bones = std::mem::take(&mut self.bones);
+        // The bones are not where they were in a list of another shape.
+        bones.playing = bones.playing.filter(|playing| {
+            let at = now.duration_since(playing.since).as_secs_f64();
+            look.moves && playing.folded == look.folded && !playing.scene.is_over(at)
+        });
+        let fallen: Vec<Place> = bones
+            .leaving
+            .iter()
+            .filter(|(place, done)| **done && !self.is_listed(place))
+            .map(|(place, _)| place.clone())
+            .collect();
+        for place in fallen {
+            bones.leaving.remove(&place);
+            let line = bones.seen.borrow_mut().remove(&place);
+            if let Some(line) = line.filter(|_| look.moves) {
+                bones.fall(line, look.folded, now);
+            }
+        }
+        bones
+            .seen
+            .borrow_mut()
+            .retain(|place, _| bones.leaving.contains_key(place) || self.is_listed(place));
+        self.bones = bones;
+    }
+
+    /// What falls, over the list. It is drawn again for its next picture,
+    /// as what turns is.
+    pub(super) fn draw_bones(&self, look: Look, cx: &App) -> impl IntoElement + use<> {
+        let room = self.bones.room.clone();
+        let over = div().absolute().inset_0().overflow_hidden();
+        let Some(playing) = &self.bones.playing else {
+            let nothing = canvas(move |bounds, _, _| room.set(bounds), |_, (), _, _| {});
+            return over.child(nothing.size_full());
+        };
+        self.turns.set(true);
+        let now = cx.background_executor().now();
+        let at = now.duration_since(playing.since).as_secs_f64();
+        let falling = playing.scene.falling(at).filter_map(|(index, line)| {
+            let words = playing.words.get(index)?;
+            // One that has no tab has a ring, as in the list.
+            let mark = self.mark_of_line(words.mark, true, look.colors.on_accent, look);
+            Some(falling_line(line, words, mark, look))
+        });
+        let falling: Vec<_> = falling.collect();
+        let picture = playing.scene.picture(at);
+        let (theme, colors) = (look.theme, look.colors);
+        let bones = canvas(
+            move |bounds, _, _| room.set(bounds),
+            move |bounds, (), window, _| {
+                let ground = point(bounds.left(), bounds.bottom() - GROUND);
+                for dot in picture {
+                    let Dot {
+                        left,
+                        top,
+                        wide,
+                        high,
+                        paint,
+                    } = dot;
+                    let at = ground + point(px(left as f32), px(top as f32));
+                    let bounds = Bounds::new(at, size(px(wide as f32), px(high as f32)));
+                    window.paint_quad(fill(bounds, color_of(paint, theme, &colors)));
+                }
+            },
+        );
+        over.child(bones.size_full()).children(falling)
+    }
+
+    /// Whether something falls, or is being eaten.
+    #[cfg(test)]
+    pub(crate) fn has_bones(&self) -> bool {
+        self.bones.playing.is_some()
+    }
+}
+
+/// A line on its way down: what it was, in the color of what is chosen.
+fn falling_line(line: Fallen, words: &Words, mark: AnyElement, look: Look) -> AnyElement {
+    let colors = look.colors;
+    let line = div()
+        .absolute()
+        .left(px(line.left as f32))
+        .top(px(line.top as f32))
+        .w(px(line.wide as f32))
+        .h(px(line.high as f32))
+        .overflow_hidden()
+        .flex()
+        .rounded(px(6.))
+        .bg(colors.accent)
+        .text_color(colors.on_accent);
+    if look.folded {
+        return line
+            .items_center()
+            .justify_center()
+            .child(mark)
+            .into_any_element();
+    }
+    let name = div()
+        .truncate()
+        .font_weight(FontWeight::BOLD)
+        .child(words.name.clone());
+    let badge = words.badge.clone().map(|badge| small(badge).truncate());
+    line.items_start()
+        .gap(px(9.))
+        .px(px(10.))
+        .py(px(5.))
+        .child(div().flex_shrink_0().pt(px(2.)).child(mark))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(name)
+                .children(badge),
+        )
+        .into_any_element()
+}
+
+/// The colors of the bird are its own, in both themes. The dark one has a
+/// pale line around it, and nothing in it as dark as the stone.
+fn color_of(paint: Paint, theme: Theme, colors: &Colors) -> Hsla {
+    let is_dark = theme == Theme::Dark;
+    to_hsla(Rgb::from_hex(match paint {
+        Paint::Piece => return colors.accent,
+        Paint::Outline if is_dark => 0x8a_73_7c,
+        Paint::Outline => 0x24_16_20,
+        Paint::Dust if is_dark => 0x7b_66_70,
+        Paint::Dust => 0xa8_97_8f,
+        Paint::Mask if is_dark => 0x34_22_2d,
+        Paint::Mask => 0x1c_10_17,
+        Paint::Line if is_dark => 0x2a_1a_24,
+        Paint::Line => 0x24_16_20,
+        Paint::Cream => 0xf0_dd_b8,
+        Paint::CreamShade => 0xd9_b9_8a,
+        Paint::Rust => 0xcf_7a_3d,
+        Paint::RustShade => 0xa9_57_2a,
+        Paint::RustLight => 0xe3_9a_58,
+        Paint::Breast => 0xea_c5_92,
+        Paint::BreastShade => 0xcf_9d_61,
+        Paint::Slate => 0x45_3b_4a,
+        Paint::SlateDark => 0x2f_26_34,
+        Paint::SlateLight => 0xa3_9a_a8,
+        Paint::Horn => 0xa7_9c_a3,
+        Paint::HornShade => 0x6d_63_6b,
+        Paint::Ring => 0xe3_20_2f,
+        Paint::RingShade => 0x8c_18_26,
+        Paint::RingKeen => 0xff_4a_3d,
+        Paint::Iris => 0xff_e9_a8,
+        Paint::Bone => 0xfb_f1_dc,
+        Paint::BoneShade => 0xd8_c4_a0,
+        Paint::Mouth => 0x8d_3a_4a,
+    }))
+}
