@@ -1,0 +1,77 @@
+//! The terminal `gypaete` is run in: raw mode, its size, and the signals
+//! that concern it. The system calls and the signal handling come from
+//! `rustix` and `signal-hook`, which nothing else in the program names.
+
+use std::io::{self, IsTerminal as _};
+use std::thread;
+
+use gypaete_term::GridSize;
+use rustix::termios::{self, OptionalActions, Termios};
+use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM, SIGWINCH};
+use signal_hook::iterator::Signals;
+
+/// Whether both ends of the conversation with the user are a terminal.
+pub(crate) fn is_interactive() -> bool {
+    io::stdin().is_terminal() && io::stdout().is_terminal()
+}
+
+/// The size of the terminal, in cells, and of one cell in pixels where the
+/// terminal tells; `None` when standard output is not a terminal.
+pub(crate) fn size() -> Option<(GridSize, (u16, u16))> {
+    let size = termios::tcgetwinsize(io::stdout()).ok()?;
+    if size.ws_col == 0 || size.ws_row == 0 {
+        return None;
+    }
+    let cell = (size.ws_xpixel / size.ws_col, size.ws_ypixel / size.ws_row);
+    Some((GridSize::new(size.ws_col, size.ws_row), cell))
+}
+
+/// The terminal in raw mode: keys arrive as they are typed, unechoed, and
+/// none of them is turned into a signal. Dropping it restores the terminal.
+pub(crate) struct RawMode {
+    original: Termios,
+}
+
+impl RawMode {
+    pub(crate) fn enter() -> io::Result<Self> {
+        let original = termios::tcgetattr(io::stdin())?;
+        let mut raw = original.clone();
+        raw.make_raw();
+        termios::tcsetattr(io::stdin(), OptionalActions::Flush, &raw)?;
+        Ok(Self { original })
+    }
+}
+
+impl Drop for RawMode {
+    fn drop(&mut self) {
+        let _ = termios::tcsetattr(io::stdin(), OptionalActions::Drain, &self.original);
+    }
+}
+
+/// What the system tells a program about its terminal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Signal {
+    /// The terminal has a new size.
+    Resized,
+    /// The program is asked to end, or its terminal is gone.
+    Terminate,
+}
+
+/// Calls `on_signal` on a thread of its own, from now on, each time one of
+/// these signals arrives. Asked to end, the program no longer ends by
+/// itself: whoever listens has a terminal to restore first.
+pub(crate) fn watch_signals(on_signal: impl Fn(Signal) + Send + 'static) -> io::Result<()> {
+    let mut signals = Signals::new([SIGWINCH, SIGTERM, SIGHUP, SIGINT])?;
+    thread::Builder::new()
+        .name("gypaete-signals".to_owned())
+        .spawn(move || {
+            for signal in signals.forever() {
+                on_signal(if signal == SIGWINCH {
+                    Signal::Resized
+                } else {
+                    Signal::Terminate
+                });
+            }
+        })?;
+    Ok(())
+}

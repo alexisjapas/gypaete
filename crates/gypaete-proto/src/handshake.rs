@@ -1,0 +1,281 @@
+//! Opening a connection: both sides agree on a protocol version, or part
+//! ways with a reason.
+//!
+//! The two ends of a connection are upgraded independently, so each says
+//! which versions it speaks and they use the highest one they share. This
+//! exchange is the only part of the protocols that can never change.
+
+use std::fmt;
+use std::io::{Read, Write};
+
+use crate::framing::{ProtocolError, read_proto, write_proto};
+use crate::wire;
+
+/// Which of the two protocols a connection speaks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Protocol {
+    /// Between a client and the daemon.
+    Client,
+    /// Between the daemon and the host process of a session.
+    Host,
+}
+
+impl Protocol {
+    /// The versions of this protocol that this build speaks.
+    pub const fn versions(self) -> Versions {
+        match self {
+            Protocol::Client => Versions { min: 1, max: 1 },
+            Protocol::Host => Versions { min: 1, max: 1 },
+        }
+    }
+
+    fn to_wire(self) -> wire::Protocol {
+        match self {
+            Protocol::Client => wire::Protocol::Client,
+            Protocol::Host => wire::Protocol::Host,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Protocol::Client => "client",
+            Protocol::Host => "host",
+        }
+    }
+}
+
+/// A range of protocol versions, both ends included.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Versions {
+    pub min: u32,
+    pub max: u32,
+}
+
+impl Versions {
+    /// The highest version in both ranges.
+    fn highest_shared(self, other: Versions) -> Option<u32> {
+        let version = self.max.min(other.max);
+        (version >= self.min && version >= other.min).then_some(version)
+    }
+}
+
+impl fmt::Display for Versions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.min == self.max {
+            write!(f, "version {}", self.min)
+        } else {
+            write!(f, "versions {} to {}", self.min, self.max)
+        }
+    }
+}
+
+/// What a handshake established.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Peer {
+    /// The protocol version both sides speak from now on.
+    pub version: u32,
+    /// Name and version of the program at the other end, for logs.
+    pub software: String,
+}
+
+/// Opens a connection from the side that connected.
+pub fn connect<S: Read + Write>(
+    stream: &mut S,
+    protocol: Protocol,
+    software: &str,
+) -> Result<Peer, ProtocolError> {
+    connect_with(stream, protocol, protocol.versions(), software)
+}
+
+/// Opens a connection from the side that accepted it.
+pub fn accept<S: Read + Write>(
+    stream: &mut S,
+    protocol: Protocol,
+    software: &str,
+) -> Result<Peer, ProtocolError> {
+    accept_with(stream, protocol, protocol.versions(), software)
+}
+
+fn connect_with<S: Read + Write>(
+    stream: &mut S,
+    protocol: Protocol,
+    versions: Versions,
+    software: &str,
+) -> Result<Peer, ProtocolError> {
+    let mut buffer = Vec::new();
+    let hello = wire::Hello {
+        protocol: protocol.to_wire() as i32,
+        min_version: versions.min,
+        max_version: versions.max,
+        software: software.to_owned(),
+    };
+    write_proto(stream, &mut buffer, &hello)?;
+
+    let reply: wire::HelloReply = read_proto(stream, &mut buffer)?;
+    match reply.result {
+        Some(wire::hello_reply::Result::Version(version))
+            if version >= versions.min && version <= versions.max =>
+        {
+            Ok(Peer {
+                version,
+                software: reply.software,
+            })
+        }
+        Some(wire::hello_reply::Result::Version(version)) => Err(ProtocolError::malformed(
+            format!("the other side chose version {version}, which was not offered"),
+        )),
+        Some(wire::hello_reply::Result::Refused(reason)) => Err(ProtocolError::Refused(reason)),
+        None => Err(ProtocolError::malformed("empty answer to the handshake")),
+    }
+}
+
+fn accept_with<S: Read + Write>(
+    stream: &mut S,
+    protocol: Protocol,
+    versions: Versions,
+    software: &str,
+) -> Result<Peer, ProtocolError> {
+    let mut buffer = Vec::new();
+    let hello: wire::Hello = read_proto(stream, &mut buffer)?;
+
+    let refusal = if hello.protocol != protocol.to_wire() as i32 {
+        Some(format!(
+            "this is the {} protocol of {software}, and {} speaks another one",
+            protocol.name(),
+            describe(&hello.software),
+        ))
+    } else {
+        let theirs = Versions {
+            min: hello.min_version,
+            max: hello.max_version,
+        };
+        match versions.highest_shared(theirs) {
+            Some(version) => {
+                let reply = wire::HelloReply {
+                    result: Some(wire::hello_reply::Result::Version(version)),
+                    software: software.to_owned(),
+                };
+                write_proto(stream, &mut buffer, &reply)?;
+                return Ok(Peer {
+                    version,
+                    software: hello.software,
+                });
+            }
+            None => Some(format!(
+                "{software} speaks {versions} of the {} protocol, and {} speaks {theirs}: \
+                 one of the two has to be upgraded",
+                protocol.name(),
+                describe(&hello.software),
+            )),
+        }
+    };
+
+    let reason = refusal.unwrap_or_default();
+    let reply = wire::HelloReply {
+        result: Some(wire::hello_reply::Result::Refused(reason.clone())),
+        software: software.to_owned(),
+    };
+    write_proto(stream, &mut buffer, &reply)?;
+    Err(ProtocolError::Refused(reason))
+}
+
+fn describe(software: &str) -> &str {
+    if software.is_empty() {
+        "the other program"
+    } else {
+        software
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::net::UnixStream;
+    use std::thread;
+
+    use super::*;
+
+    /// Runs both sides of a handshake over a real socket pair.
+    fn handshake(
+        connecting: (Protocol, Versions),
+        accepting: (Protocol, Versions),
+    ) -> (Result<Peer, ProtocolError>, Result<Peer, ProtocolError>) {
+        let (mut near, mut far) = UnixStream::pair().expect("socket pair");
+        let acceptor =
+            thread::spawn(move || accept_with(&mut far, accepting.0, accepting.1, "daemon 2.0"));
+        let connected = connect_with(&mut near, connecting.0, connecting.1, "client 1.0");
+        (connected, acceptor.join().expect("acceptor thread"))
+    }
+
+    const fn versions(min: u32, max: u32) -> Versions {
+        Versions { min, max }
+    }
+
+    #[test]
+    fn both_sides_settle_on_the_highest_shared_version() {
+        let (connected, accepted) = handshake(
+            (Protocol::Client, versions(1, 3)),
+            (Protocol::Client, versions(2, 5)),
+        );
+        assert_eq!(
+            connected.expect("connect"),
+            Peer {
+                version: 3,
+                software: "daemon 2.0".to_owned()
+            }
+        );
+        assert_eq!(
+            accepted.expect("accept"),
+            Peer {
+                version: 3,
+                software: "client 1.0".to_owned()
+            }
+        );
+    }
+
+    #[test]
+    fn this_build_can_talk_to_itself() {
+        for protocol in [Protocol::Client, Protocol::Host] {
+            let (connected, accepted) = handshake(
+                (protocol, protocol.versions()),
+                (protocol, protocol.versions()),
+            );
+            assert_eq!(connected.expect("connect").version, protocol.versions().max);
+            assert_eq!(accepted.expect("accept").version, protocol.versions().max);
+        }
+    }
+
+    #[test]
+    fn versions_that_do_not_overlap_are_refused_with_a_reason() {
+        let (connected, accepted) = handshake(
+            (Protocol::Client, versions(1, 2)),
+            (Protocol::Client, versions(3, 4)),
+        );
+        let Err(ProtocolError::Refused(reason)) = connected else {
+            panic!("expected a refusal, got {connected:?}");
+        };
+        assert_eq!(
+            reason,
+            "daemon 2.0 speaks versions 3 to 4 of the client protocol, and client 1.0 speaks \
+             versions 1 to 2: one of the two has to be upgraded"
+        );
+        assert!(matches!(accepted, Err(ProtocolError::Refused(_))));
+    }
+
+    #[test]
+    fn the_wrong_protocol_is_refused() {
+        let (connected, accepted) = handshake(
+            (Protocol::Client, versions(1, 1)),
+            (Protocol::Host, versions(1, 1)),
+        );
+        assert!(matches!(connected, Err(ProtocolError::Refused(_))));
+        assert!(matches!(accepted, Err(ProtocolError::Refused(_))));
+    }
+
+    #[test]
+    fn a_side_that_hangs_up_is_reported_as_closed() {
+        let (mut near, far) = UnixStream::pair().expect("socket pair");
+        drop(far);
+        let result = accept(&mut near, Protocol::Client, "daemon");
+        assert!(matches!(result, Err(ProtocolError::Closed)));
+    }
+}

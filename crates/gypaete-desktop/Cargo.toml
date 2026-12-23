@@ -12,6 +12,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+gypaete-client.workspace = true
 gypaete-term.workspace = true
 
 anyhow.workspace = true
@@ -21,6 +22,8 @@ gpui_platform = { workspace = true, features = ["wayland", "x11"] }
 log.workspace = true
 
 [dev-dependencies]
+# The daemon in the test process, with session hosts on threads.
+gypaete-daemon.workspace = true
 # Headless windows with real text shaping and GPU rendering, for the
 # window tests (see src/window_tests.rs).
 gpui = { workspace = true, features = ["test-support"] }

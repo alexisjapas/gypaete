@@ -189,11 +189,11 @@ roadmap's last milestone lists the ones already expected.
 - **Worktree**: an additional working directory attached to the same git
   repository, on its own branch, sharing the repository's object store. See
   [ADR-0010](adr/0010-worktree-model.md).
-- **Daemon** (`gypaeted`): the background process, one per machine, that owns
-  sessions, worktrees and state, and that every client talks to.
-- **Host process** (`gypaete-host`): a small process, one per session, that
-  holds the pseudo-terminal so that the agent keeps running when the daemon
-  restarts.
+- **Daemon** (`gypaete daemon`): the background process, one per machine, that
+  owns sessions, worktrees and state, and that every client talks to.
+- **Host process** (`gypaete host`): a process, one per session, that holds
+  the pseudo-terminal and the state of its terminal, so that the agent keeps
+  running when the daemon restarts.
 - **Client**: a program that talks to a daemon: the desktop application, the
   Android application, the CLI.
 - **Hook**: a command an agent runs at defined points of its life cycle (for

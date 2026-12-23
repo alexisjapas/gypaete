@@ -1,0 +1,260 @@
+//! The terminal of a session one is attached to.
+
+use std::fmt;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use gypaete_proto::{ClientRequest, Exit, Input, Resize, ServerReply, SessionId, SessionInfo};
+use gypaete_term::{GridSize, Modes, Snapshot};
+use parking_lot::Mutex;
+
+use crate::Inner;
+
+/// Something that happened to a session one is attached to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RemoteEvent {
+    /// The copy of the screen changed: take a new snapshot.
+    Screen,
+    /// The program set the window title; empty when it reset it.
+    Title(String),
+    Bell,
+    /// The program asked to copy this text to the clipboard.
+    ClipboardStore(String),
+    /// The program exited. The session stays, with its last screen, until it
+    /// is closed.
+    Exited(Exit),
+    /// The session no longer exists.
+    Closed,
+    /// The connection to the daemon was lost. The session may well be
+    /// running still.
+    Disconnected,
+}
+
+type EventCallback = Box<dyn Fn(RemoteEvent) + Send + Sync>;
+
+struct State {
+    /// The screen as of the last frame received.
+    screen: Snapshot,
+    /// Whether a frame was received at all.
+    has_screen: bool,
+    info: SessionInfo,
+    /// The last size asked for, to skip asking for it again.
+    requested: Option<Resize>,
+}
+
+pub(crate) struct Shared {
+    client: Arc<Inner>,
+    session: SessionId,
+    state: Mutex<State>,
+    /// A frame was asked for and has not arrived. Stays set for good when no
+    /// frame can come any more.
+    in_flight: AtomicBool,
+    on_event: EventCallback,
+}
+
+impl Shared {
+    pub(crate) fn emit(&self, event: RemoteEvent) {
+        (self.on_event)(event);
+    }
+
+    /// Asks for the next frame, unless one is already on its way.
+    fn request_frame(self: &Arc<Self>) {
+        if self.in_flight.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let request = ClientRequest::NextFrame(self.session.clone());
+        // On failure the connection is lost, which is reported on its own.
+        let _ = self
+            .client
+            .request_for_terminal(request, Arc::downgrade(self));
+    }
+
+    pub(crate) fn frame_arrived(&self, reply: ServerReply) {
+        match reply {
+            ServerReply::Frame(frame) => {
+                let applied = {
+                    let mut state = self.state.lock();
+                    let applied = frame.apply(&mut state.screen);
+                    state.has_screen |= applied.is_ok();
+                    applied
+                };
+                match applied {
+                    Ok(()) => {
+                        self.in_flight.store(false, Ordering::Release);
+                        self.emit(RemoteEvent::Screen);
+                    }
+                    // Asking again would bring the same nonsense: the screen
+                    // stays as it is.
+                    Err(error) => {
+                        log::warn!("session {}: a frame was refused: {error}", self.session);
+                    }
+                }
+            }
+            // The session ended, or another terminal took this one's place:
+            // no frame will come, and what happened is reported as an event.
+            other => log::debug!("session {}: no frame: {other:?}", self.session),
+        }
+    }
+
+    /// The daemon described the session again: reports what is new.
+    pub(crate) fn session_changed(&self, info: &SessionInfo) {
+        let (title, exit) = {
+            let mut state = self.state.lock();
+            let title = (state.info.title != info.title).then(|| info.title.clone());
+            let exit = info.exit.filter(|_| state.info.exit.is_none());
+            state.info = info.clone();
+            (title, exit)
+        };
+        if let Some(title) = title {
+            self.emit(RemoteEvent::Title(title));
+        }
+        if let Some(exit) = exit {
+            self.emit(RemoteEvent::Exited(exit));
+        }
+    }
+}
+
+/// The terminal of a session one is attached to.
+///
+/// It holds a copy of the session's screen and brings it up to date one
+/// frame at a time: each [`RemoteTerminal::snapshot`] asks for the frame
+/// after the one just read. A terminal that nobody draws asks for nothing.
+///
+/// Dropping it detaches from the session, which keeps running.
+pub struct RemoteTerminal {
+    shared: Arc<Shared>,
+}
+
+impl fmt::Debug for RemoteTerminal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RemoteTerminal")
+            .field("session", &self.shared.session)
+            .finish_non_exhaustive()
+    }
+}
+
+impl RemoteTerminal {
+    /// A terminal for the session the daemon just said this client is
+    /// attached to. From here on it is told what the daemon reports of the
+    /// session.
+    pub(crate) fn new(client: &Arc<Inner>, info: SessionInfo, on_event: EventCallback) -> Self {
+        let shared = Arc::new(Shared {
+            client: Arc::clone(client),
+            session: info.id.clone(),
+            state: Mutex::new(State {
+                screen: Snapshot::default(),
+                has_screen: false,
+                info,
+                requested: None,
+            }),
+            in_flight: AtomicBool::new(false),
+            on_event,
+        });
+        shared.client.register(shared.session.clone(), &shared);
+        Self { shared }
+    }
+
+    /// Asks for the next frame, unless one is already on its way.
+    pub(crate) fn request_frame(&self) {
+        self.shared.request_frame();
+    }
+
+    pub fn session(&self) -> &SessionId {
+        &self.shared.session
+    }
+
+    /// The session as the daemon last described it.
+    pub fn info(&self) -> SessionInfo {
+        self.shared.state.lock().info.clone()
+    }
+
+    /// Fills `out` with the screen as of the last frame received, reusing its
+    /// allocations, and asks the daemon for the next frame.
+    ///
+    /// Until the first frame arrives there is no screen to show, and `out`
+    /// is left as it is: whatever the caller showed before stays.
+    pub fn snapshot(&self, out: &mut Snapshot) {
+        {
+            let state = self.shared.state.lock();
+            if state.has_screen {
+                out.clone_from(&state.screen);
+            }
+        }
+        self.shared.request_frame();
+    }
+
+    /// The input modes as of the last frame received.
+    pub fn modes(&self) -> Modes {
+        self.shared.state.lock().screen.modes
+    }
+
+    /// The size of the session's grid, which is the last size any client
+    /// gave it.
+    pub fn size(&self) -> GridSize {
+        self.shared.state.lock().info.size
+    }
+
+    /// Sends user input to the program. The view returns to the bottom of
+    /// the history, as terminals do when typing while scrolled back.
+    pub fn send_input(&self, bytes: Vec<u8>) {
+        self.input(bytes, false);
+    }
+
+    /// Sends the program a report it asked for, such as a mouse event.
+    /// Unlike typing, it leaves the view where it is.
+    pub fn send_report(&self, bytes: Vec<u8>) {
+        self.input(bytes, true);
+    }
+
+    fn input(&self, bytes: Vec<u8>, report: bool) {
+        if bytes.is_empty() {
+            return;
+        }
+        self.shared.client.notify(ClientRequest::Input {
+            session: self.shared.session.clone(),
+            input: Input { bytes, report },
+        });
+    }
+
+    /// Gives the session a new size, unless it is the one this terminal last
+    /// asked for. The size of a session is the last one it was given, by
+    /// whichever client.
+    pub fn resize(&self, size: GridSize, cell_pixels: (u16, u16)) {
+        let resize = Resize {
+            size: size.at_least_min(),
+            cell_pixels,
+        };
+        if self.shared.state.lock().requested.replace(resize) == Some(resize) {
+            return;
+        }
+        self.shared.client.notify(ClientRequest::Resize {
+            session: self.shared.session.clone(),
+            resize,
+        });
+    }
+
+    /// Scrolls the view by `lines`: positive moves back into history. Every
+    /// client attached to the session sees it move.
+    pub fn scroll(&self, lines: i32) {
+        if lines == 0 {
+            return;
+        }
+        self.shared.client.notify(ClientRequest::Scroll {
+            session: self.shared.session.clone(),
+            lines,
+        });
+    }
+}
+
+impl Drop for RemoteTerminal {
+    fn drop(&mut self) {
+        let shared = &self.shared;
+        // Not when another terminal took this one's place: the daemon then
+        // knows this client as attached through that one.
+        if shared.client.unregister(&shared.session, shared) {
+            shared
+                .client
+                .notify(ClientRequest::Detach(shared.session.clone()));
+        }
+    }
+}

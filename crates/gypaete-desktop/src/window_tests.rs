@@ -1,69 +1,138 @@
-//! End-to-end tests of the window: a real program, in a real pseudo-terminal,
-//! receiving key presses through GPUI and drawn by the real renderer into an
-//! image instead of onto a screen.
+//! End-to-end tests of the window: a daemon in the test process, real
+//! programs in real pseudo-terminals, key presses going through GPUI, and
+//! the real renderer drawing into an image instead of onto a screen.
 //!
 //! They need a graphics adapter (a software one is enough) and at least one
 //! installed font, which a build sandbox does not have: they are ignored by
 //! default and run with `cargo test -p gypaete-desktop -- --ignored`.
 //! Set `GYPAETE_SCREENSHOT_DIR` to keep the rendered images.
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AppContext as _, ClipboardItem, HeadlessAppContext, Keystroke, Modifiers, MouseButton,
+    AppContext as _, ClipboardItem, Entity, HeadlessAppContext, Keystroke, Modifiers, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta,
     ScrollEvent, WindowHandle, point, px, size,
 };
 use gpui_renderer_wgpu::CosmicTextSystem;
-use gypaete_term::pty::Command;
-use gypaete_term::{Palette, Rgb, Snapshot};
+use gypaete_client::{Client, Exit, RuntimeDir};
+use gypaete_daemon::{Daemon, DaemonConfig, ThreadLauncher};
+use gypaete_term::{Modes, Palette, Rgb, Snapshot};
 
+use crate::Failure;
 use crate::cli::Options;
+use crate::metrics::Metrics;
 use crate::terminal_element::{CellSize, measure_cell};
-use crate::terminal_view::{PADDING, StartFailure, TerminalView};
+use crate::terminal_view::TerminalView;
+use crate::workspace::{Connector, Workspace, session_to_create};
 
 const TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Colors go through the GPU and back: allow rounding differences.
 const COLOR_TOLERANCE: i32 = 3;
 
-/// A headless window running a shell script in a terminal.
+/// A headless window on the sessions of a daemon that runs in the test
+/// process, with the hosts of its sessions on threads.
 struct Harness {
     cx: HeadlessAppContext,
-    window: WindowHandle<TerminalView>,
-    start_failure: StartFailure,
+    window: WindowHandle<Workspace>,
+    connector: Connector,
+    daemon: Option<Daemon>,
 }
 
 impl Harness {
-    /// Opens the window and starts `script` with `sh`.
+    /// Opens the window on a new session running `script` with `sh`.
     fn start(script: &str) -> Self {
+        Self::with_program(&["sh", "-c", script])
+    }
+
+    /// Opens the window on a new session running `program`.
+    fn with_program(program: &[&str]) -> Self {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        // Short on purpose: the path of a socket is limited to about a
+        // hundred bytes.
+        let directory = std::env::temp_dir().join(format!(
+            "gyp-w-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let connector = Connector {
+            runtime_dir: RuntimeDir::new(directory),
+            // The daemon of a test is started by the test.
+            daemon_program: None,
+        };
+        let daemon = start_daemon(&connector);
+
         let text_system = Arc::new(CosmicTextSystem::new("DejaVu Sans Mono"));
         let mut cx = HeadlessAppContext::with_platform(
             text_system,
             Arc::new(()),
             gpui_platform::current_headless_renderer,
         );
-        // The program's output comes from another thread: waiting for it is
+        // What sessions report comes from other threads: waiting for it is
         // expected, not a deadlock.
         cx.allow_parking();
 
         let options = Options {
-            command: Command::new("sh").args(["-c", script]),
+            program: program.iter().map(|word| (*word).to_owned()).collect(),
             ..Options::default()
         };
-        let start_failure = StartFailure::default();
-        let view_start_failure = start_failure.clone();
-        let window = cx
-            .open_window(size(px(640.), px(160.)), |window, cx| {
-                cx.new(|cx| TerminalView::new(&options, view_start_failure, window, cx))
-            })
-            .expect("window opens");
+        let window = open_window(&mut cx, &connector, &options);
         Self {
             cx,
             window,
-            start_failure,
+            connector,
+            daemon: Some(daemon),
         }
+    }
+
+    /// Closes the window, as its user would, and opens another one: with no
+    /// program to start, on whatever sessions the daemon has.
+    fn reopen_window(&mut self) {
+        self.cx
+            .update_window(self.window.into(), |_, window, _| window.remove_window())
+            .expect("window is open");
+        self.cx.run_until_parked();
+        self.window = open_window(&mut self.cx, &self.connector, &Options::default());
+    }
+
+    /// Stops the daemon. The sessions and their hosts go on.
+    fn stop_daemon(&mut self) {
+        self.daemon = None;
+    }
+
+    fn start_daemon(&mut self) {
+        self.daemon = Some(start_daemon(&self.connector));
+    }
+
+    /// Starts `script` in one more session, which the window then shows.
+    fn start_session(&mut self, script: &str) {
+        let create = session_to_create(&["sh".to_owned(), "-c".to_owned(), script.to_owned()]);
+        self.window
+            .update(&mut self.cx, |workspace, window, cx| {
+                workspace.start(create, None, window, cx);
+            })
+            .expect("window is open");
+    }
+
+    /// The terminal view the window shows.
+    fn view(&mut self) -> Entity<TerminalView> {
+        self.window
+            .update(&mut self.cx, |workspace, _, _| {
+                workspace.shown_view().cloned()
+            })
+            .expect("window is open")
+            .expect("the window shows a session")
+    }
+
+    /// The screen of the session shown, as of the last frame drawn.
+    fn screen(&mut self) -> Snapshot {
+        let view = self.view();
+        self.cx.update(|cx| view.read(cx).snapshot.clone())
     }
 
     /// Draws one frame, as the platform would after a change.
@@ -76,34 +145,49 @@ impl Harness {
             .expect("window is open");
     }
 
-    /// Draws frames until the screen satisfies `done`.
-    fn wait_until(&mut self, what: &str, done: impl Fn(&Snapshot) -> bool) {
+    /// Draws frames until the window satisfies `done`.
+    fn wait_for_window(&mut self, what: &str, done: impl Fn(&Workspace) -> bool) {
         let deadline = Instant::now() + TIMEOUT;
         loop {
             self.draw();
-            let (reached, text) = self
+            let reached = self
                 .window
-                .update(&mut self.cx, |view, _, _| {
-                    (done(&view.snapshot), view.snapshot.text())
-                })
+                .update(&mut self.cx, |workspace, _, _| done(workspace))
                 .expect("window is open");
             if reached {
                 return;
             }
-            if let Some(error) = self
-                .start_failure
-                .lock()
-                .expect("no panic holds the lock")
-                .as_ref()
-            {
-                panic!("the program did not start: {error}");
+            assert!(Instant::now() < deadline, "never reached: {what}");
+            // A real window is woken by what its sessions report; this loop
+            // drives the frames itself and has nothing to wait on.
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Draws frames until the screen of the session shown satisfies `done`.
+    fn wait_until(&mut self, what: &str, done: impl Fn(&Snapshot) -> bool) {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            self.draw();
+            let view = self.view();
+            let (reached, text, failure) = self.cx.update(|cx| {
+                let view = view.read(cx);
+                (
+                    done(&view.snapshot),
+                    view.snapshot.text(),
+                    view.failure().map(str::to_owned),
+                )
+            });
+            if reached {
+                return;
+            }
+            if let Some(reason) = failure {
+                panic!("the session could not be shown: {reason}");
             }
             assert!(
                 Instant::now() < deadline,
                 "never reached: {what}; screen:\n{text}"
             );
-            // A real window is woken by the terminal's events; this loop
-            // drives the frames itself and has nothing to wait on.
             std::thread::sleep(Duration::from_millis(10));
         }
     }
@@ -138,10 +222,10 @@ impl Harness {
 
     /// Window position of the middle of the cell at `(col, row)`.
     fn middle_of(&mut self, col: u16, row: u16) -> Point<Pixels> {
+        let view = self.view();
         let layout = self
-            .window
-            .update(&mut self.cx, |view, _, _| view.layout)
-            .expect("window is open")
+            .cx
+            .update(|cx| view.read(cx).layout)
             .expect("a frame was drawn");
         point(
             layout.origin.x + layout.cell.width * (f32::from(col) + 0.5),
@@ -159,8 +243,7 @@ impl Harness {
         }));
     }
 
-    fn press_button(&mut self, col: u16, row: u16) {
-        let position = self.middle_of(col, row);
+    fn press_button_at(&mut self, position: Point<Pixels>) {
         self.dispatch(PlatformInput::MouseDown(MouseDownEvent {
             button: MouseButton::Left,
             position,
@@ -170,14 +253,23 @@ impl Harness {
         }));
     }
 
-    fn release_button(&mut self, col: u16, row: u16) {
-        let position = self.middle_of(col, row);
+    fn release_button_at(&mut self, position: Point<Pixels>) {
         self.dispatch(PlatformInput::MouseUp(MouseUpEvent {
             button: MouseButton::Left,
             position,
             modifiers: Modifiers::default(),
             click_count: 1,
         }));
+    }
+
+    fn press_button(&mut self, col: u16, row: u16) {
+        let position = self.middle_of(col, row);
+        self.press_button_at(position);
+    }
+
+    fn release_button(&mut self, col: u16, row: u16) {
+        let position = self.middle_of(col, row);
+        self.release_button_at(position);
     }
 
     /// Moves the pointer to a cell, with the left button held or not.
@@ -196,16 +288,28 @@ impl Harness {
         self.release_button(col, row);
     }
 
+    /// Presses and releases the left button somewhere in the window.
+    fn click_at(&mut self, position: Point<Pixels>) {
+        self.press_button_at(position);
+        self.release_button_at(position);
+    }
+
     /// Renders the current frame to an image.
     fn render(&mut self, name: &str) -> Rendering {
         let scale = self
             .cx
             .update_window(self.window.into(), |_, window, _| window.scale_factor())
             .expect("window is open");
-        let cell = self
-            .window
-            .update(&mut self.cx, |view, window, _| {
-                measure_cell(&view.font, view.font_size, window)
+        let view = self.view();
+        let (cell, origin) = self
+            .cx
+            .update_window(self.window.into(), |_, window, cx| {
+                let view = view.read(cx);
+                let layout = view.layout.expect("a frame was drawn");
+                (
+                    measure_cell(&view.font, view.font_size, window),
+                    layout.origin,
+                )
             })
             .expect("window is open");
         let image = self
@@ -216,14 +320,70 @@ impl Harness {
             let path = std::path::Path::new(&directory).join(format!("{name}.png"));
             image.save(&path).expect("screenshot is saved");
         }
-        Rendering { image, cell, scale }
+        Rendering {
+            image,
+            cell,
+            origin,
+            scale,
+        }
     }
 }
 
-/// A rendered terminal window and what is needed to find cells in it.
+impl Drop for Harness {
+    fn drop(&mut self) {
+        // The sessions would otherwise run for as long as the tests do.
+        if self.daemon.is_none() {
+            self.start_daemon();
+        }
+        let socket = self.connector.runtime_dir.daemon_socket();
+        if let Ok(client) = Client::connect(&socket, "test cleanup", |_| {}) {
+            for session in client.list_sessions().unwrap_or_default() {
+                let _ = client.close_session(&session.id);
+            }
+        }
+        self.daemon = None;
+        let _ = std::fs::remove_dir_all(self.connector.runtime_dir.path());
+    }
+}
+
+fn start_daemon(connector: &Connector) -> Daemon {
+    Daemon::start(DaemonConfig {
+        runtime_dir: connector.runtime_dir.clone(),
+        launcher: Arc::new(ThreadLauncher),
+    })
+    .expect("the daemon starts")
+}
+
+fn open_window(
+    cx: &mut HeadlessAppContext,
+    connector: &Connector,
+    options: &Options,
+) -> WindowHandle<Workspace> {
+    let connection = connector.connect().expect("connect to the daemon");
+    let connector = connector.clone();
+    cx.open_window(size(px(840.), px(160.)), |window, cx| {
+        let metrics = Rc::new(RefCell::new(Metrics::new(Instant::now())));
+        cx.new(|cx| {
+            Workspace::new(
+                connector,
+                connection,
+                options,
+                metrics,
+                Failure::default(),
+                window,
+                cx,
+            )
+        })
+    })
+    .expect("window opens")
+}
+
+/// A rendered window and what is needed to find the cells of its terminal.
 struct Rendering {
     image: image::RgbaImage,
     cell: CellSize,
+    /// Where the grid starts in the window.
+    origin: Point<Pixels>,
     /// Image pixels per window pixel.
     scale: f32,
 }
@@ -234,8 +394,8 @@ impl Rendering {
     fn at(&self, col: f32, row: f32) -> (u32, u32) {
         let to_image = |window_pixels: Pixels| (window_pixels.as_f32() * self.scale) as u32;
         (
-            to_image(PADDING + self.cell.width * col),
-            to_image(PADDING + self.cell.height * row),
+            to_image(self.origin.x + self.cell.width * col),
+            to_image(self.origin.y + self.cell.height * row),
         )
     }
 
@@ -367,12 +527,8 @@ fn key_presses_reach_the_program() {
     harness.wait_until("the program echoes the line", |snapshot| {
         snapshot.row_text(1) == "[hi You]"
     });
-    let text = harness
-        .window
-        .update(&mut harness.cx, |view, _, _| view.snapshot.row_text(0))
-        .expect("window is open");
     // What the terminal echoed while the line was typed.
-    assert_eq!(text, "> hi You");
+    assert_eq!(harness.screen().row_text(0), "> hi You");
 }
 
 #[test]
@@ -381,11 +537,13 @@ fn control_keys_reach_the_program() {
     // Ctrl+C interrupts everything running in the terminal: `cat`, which
     // ends, and the shell, which says so instead of ending because it traps
     // the signal.
-    let mut harness = Harness::start(r#"trap 'printf "interrupted\r\n"' INT; cat; read -r _"#);
-    // Nothing shows that `cat` is ready: a key typed too early is echoed by
-    // the terminal all the same, so wait for that echo.
+    let mut harness = Harness::start(
+        r#"trap 'printf "interrupted\r\n"' INT; printf 'ready\r\n'; cat; read -r _"#,
+    );
+    // Not before the shell listens for the signal: it would end with `cat`.
+    harness.wait_for_cursor(0, 1);
     harness.press("a");
-    harness.wait_for_cursor(1, 0);
+    harness.wait_for_cursor(1, 1);
 
     harness.press("ctrl-c");
 
@@ -437,8 +595,13 @@ fn paste_reaches_the_program() {
 #[test]
 #[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
 fn a_program_can_copy_to_the_clipboard() {
-    // OSC 52 carries the text in base64: this is "gypaete".
-    let mut harness = Harness::start(r"printf '\033]52;c;Z3lwYWV0ZQ==\007done\r\n'; read -r _");
+    // OSC 52 carries the text in base64: this is "gypaete". The program
+    // waits for a key first: a copy is passed on to the clients attached to
+    // the session when it is made, and a window attaches a moment after it
+    // asked for the session.
+    let mut harness =
+        Harness::start(r"read -r _; printf '\033]52;c;Z3lwYWV0ZQ==\007done\r\n'; read -r _");
+    harness.press("enter");
     harness.wait_until("the program is done", |snapshot| {
         snapshot.text().contains("done")
     });
@@ -544,5 +707,216 @@ fn the_wheel_sends_cursor_keys_to_a_full_screen_program_without_mouse() {
     harness.press("x");
     harness.wait_until("only the key arrives", |snapshot| {
         snapshot.row_text(1) == "^[[A^[[Ax"
+    });
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn several_sessions_run_side_by_side() {
+    let mut harness = Harness::start("printf one; read -r _");
+    harness.wait_until("the first session", |snapshot| {
+        snapshot.row_text(0) == "one"
+    });
+
+    harness.start_session("printf two; cat");
+    harness.wait_until("the second session", |snapshot| {
+        snapshot.row_text(0) == "two"
+    });
+    harness.wait_for_window("both sessions are listed", |window| {
+        window.sessions.len() == 2 && window.selected() == Some(&window.sessions[1].id)
+    });
+
+    // What is typed goes to the session shown, and to no other.
+    harness.press("x");
+    harness.wait_until("the key reaches the second session", |snapshot| {
+        snapshot.row_text(0) == "twox"
+    });
+    harness.press("ctrl-tab");
+    harness.wait_until("the first session is shown again", |snapshot| {
+        snapshot.row_text(0) == "one"
+    });
+    harness.press("ctrl-shift-tab");
+    harness.wait_until("then the second", |snapshot| snapshot.row_text(0) == "twox");
+
+    // A click on the first line of the list shows the first session.
+    harness.click_at(point(px(40.), px(12.)));
+    harness.wait_until("the session that was clicked", |snapshot| {
+        snapshot.row_text(0) == "one"
+    });
+    harness.wait_for_window("the first session is selected", |window| {
+        window.selected() == Some(&window.sessions[0].id)
+    });
+
+    // The list is drawn beside the terminal, which starts further right.
+    let rendering = harness.render("several_sessions_run_side_by_side");
+    let background = Palette::default().background;
+    assert!(rendering.origin.x > px(200.));
+    assert!(rendering.ink(0, 0, 2, background) > 20, "the terminal");
+    let list = (0..rendering.at(0., 0.).0)
+        .flat_map(|x| (0..40).map(move |y| (x, y)))
+        .filter(|&(x, y)| !close(rendering.image.get_pixel(x, y).0, background))
+        .count();
+    assert!(list > 100, "the list of sessions");
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn closing_the_window_leaves_the_sessions_running() {
+    let mut harness = Harness::start(concat!(
+        r"printf '\033[?1049h\033[?1000h\033[1;31mred\033[0m and plain\r\n> '; ",
+        r#"read -r line; printf 'got %s' "$line"; read -r _"#,
+    ));
+    harness.wait_for_cursor(2, 1);
+    let before = harness.screen();
+    assert_eq!(before.row_text(0), "red and plain");
+
+    // The window goes; another one opens on the same daemon.
+    harness.reopen_window();
+    harness.wait_until("the session is shown again", |snapshot| {
+        !snapshot.cells.is_empty()
+    });
+    assert_eq!(
+        harness.screen(),
+        before,
+        "the screen is exactly what it was"
+    );
+    assert!(
+        before
+            .modes
+            .contains(Modes::ALT_SCREEN | Modes::MOUSE_CLICK)
+    );
+
+    // And the program is still there to answer.
+    harness.press("o k enter");
+    harness.wait_until("the program answers", |snapshot| {
+        snapshot.row_text(1) == "> ok" && snapshot.row_text(2) == "got ok"
+    });
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn the_window_finds_its_sessions_again_when_the_daemon_restarts() {
+    let mut harness = Harness::start(concat!(
+        r"printf '\033[?1049hbefore\r\n> '; ",
+        r#"read -r line; printf 'got %s' "$line"; read -r _"#,
+    ));
+    harness.wait_for_cursor(2, 1);
+    let before = harness.screen();
+
+    // No daemon, and this window is not allowed to start one: it says so,
+    // and keeps showing the last screen it had.
+    harness.stop_daemon();
+    harness.wait_for_window("the window knows it is disconnected", |window| {
+        window.disconnected().is_some()
+    });
+    assert_eq!(harness.screen(), before);
+    // What is typed meanwhile goes nowhere.
+    harness.press("x");
+
+    harness.start_daemon();
+    // Any key asks to try again.
+    harness.press("y");
+    harness.wait_for_window("the window is connected again", |window| {
+        window.disconnected().is_none() && window.sessions.len() == 1
+    });
+
+    harness.press("o k enter");
+    harness.wait_until("the program answers", |snapshot| {
+        snapshot.row_text(1) == "> ok" && snapshot.row_text(2) == "got ok"
+    });
+    assert_eq!(harness.screen().row_text(0), "before");
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_session_whose_program_ended_stays_until_it_is_closed() {
+    let mut harness = Harness::start("printf bye; exit 3");
+    harness.wait_for_window("the exit is known", |window| {
+        window
+            .sessions
+            .first()
+            .is_some_and(|session| session.exit == Some(Exit { code: Some(3) }))
+    });
+    harness.wait_until("the last screen is still shown", |snapshot| {
+        snapshot.row_text(0) == "bye"
+    });
+
+    harness.press("ctrl-shift-w");
+    harness.wait_for_window("the session is gone", |window| {
+        window.sessions.is_empty() && window.shown_view().is_none()
+    });
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_program_that_cannot_be_started_says_why() {
+    let mut harness = Harness::with_program(&["gypaete-no-such-program"]);
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        harness.draw();
+        let view = harness.view();
+        let failure = harness
+            .cx
+            .update(|cx| view.read(cx).failure().map(str::to_owned));
+        if let Some(reason) = failure {
+            assert_eq!(reason, "program not found: \"gypaete-no-such-program\"");
+            break;
+        }
+        assert!(Instant::now() < deadline, "the failure was never shown");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    harness.wait_for_window("no session was left behind", |window| {
+        window.sessions.is_empty()
+    });
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_session_closed_while_the_window_was_away_is_no_longer_shown() {
+    let mut harness = Harness::start("printf one; read -r _");
+    harness.wait_until("the first session", |snapshot| {
+        snapshot.row_text(0) == "one"
+    });
+    harness.start_session("printf two; read -r _");
+    harness.wait_until("the second session", |snapshot| {
+        snapshot.row_text(0) == "two"
+    });
+    harness.wait_for_window("the second session is selected", |window| {
+        window.sessions.len() == 2 && window.selected() == Some(&window.sessions[1].id)
+    });
+    let shown = harness
+        .window
+        .update(&mut harness.cx, |window, _, _| window.selected().cloned())
+        .expect("window is open")
+        .expect("a session is selected");
+
+    harness.stop_daemon();
+    harness.wait_for_window("the window knows it is disconnected", |window| {
+        window.disconnected().is_some()
+    });
+    // Someone else closes the session shown, through the next daemon.
+    harness.start_daemon();
+    let socket = harness.connector.runtime_dir.daemon_socket();
+    let other = Client::connect(&socket, "another client", |_| {}).expect("connect to the daemon");
+    other.close_session(&shown).expect("the session closes");
+
+    harness.press("y");
+    harness.wait_for_window("the window is connected again", |window| {
+        window.disconnected().is_none() && window.sessions.len() == 1
+    });
+    harness.wait_until("the session that is left is shown", |snapshot| {
+        snapshot.row_text(0) == "one"
+    });
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn what_is_typed_while_a_session_opens_is_not_lost() {
+    let mut harness = Harness::start(r#"read -r line; printf 'got %s' "$line"; read -r _"#);
+    // Without waiting for anything: the daemon has not answered yet. Text
+    // and keys take different paths, and both must be kept, in order.
+    harness.press("o x backspace k enter");
+    harness.wait_until("the program got the whole line", |snapshot| {
+        snapshot.text().contains("got ok")
     });
 }

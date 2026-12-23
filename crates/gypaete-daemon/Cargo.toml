@@ -1,0 +1,20 @@
+[package]
+name = "gypaete-daemon"
+description = "The Gypaete daemon: knows the sessions of one machine, starts and finds their hosts, and relays between clients and hosts"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+gypaete-host.workspace = true
+gypaete-proto.workspace = true
+gypaete-term.workspace = true
+
+log.workspace = true
+thiserror.workspace = true

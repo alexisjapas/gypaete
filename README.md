@@ -4,10 +4,12 @@ A native, open-source cockpit for running and supervising a handful of coding
 agents in parallel, each in its own git worktree, from the desktop or from a
 phone. Written in Rust, with NixOS as a first-class platform.
 
-> **Status: pre-alpha, milestone 0.** Today the repository contains a
-> prototype: a single GPUI window that runs a command, for example a coding
-> agent, in an embedded terminal. Everything else on this page is planned, not
-> implemented. The [roadmap](docs/roadmap.md) says what comes when.
+> **Status: pre-alpha, milestone 1.** Today Gypaete runs programs, for example
+> coding agents, in terminal sessions that belong to a background daemon: a
+> desktop window and a command-line client show them, and closing either one
+> stops nothing. It knows nothing about agents, worktrees or git yet.
+> Everything else on this page is planned, not implemented. The
+> [roadmap](docs/roadmap.md) says what comes when.
 
 The name comes from *gypaète barbu*, the French name of the bearded vulture.
 
@@ -47,7 +49,7 @@ including the closest existing project, OxiMux.
 | Feature | Milestone | Status |
 |---|---|---|
 | Cargo workspace, Nix flake, CI, GPUI terminal prototype | 0 | Done |
-| Daemon, session host processes, attach and detach, CLI | 1 | Planned |
+| Daemon, session host processes, attach and detach, CLI | 1 | Implemented, not proven in daily work yet |
 | Worktrees, setup scripts, agent status, dashboard, notifications | 2 | Planned |
 | Diff review, line comments sent back to the agent, commit and push | 3 | Planned |
 | Remote access over iroh, QR pairing, Android client | 4 | Planned |
@@ -55,7 +57,7 @@ including the closest existing project, OxiMux.
 | GitHub pull requests and CI status | 6 | Planned |
 | macOS, push notifications, Windows, structured (ACP) mode, minimal editor, plugins | 7 | Planned |
 
-## Try the prototype
+## Try it
 
 The development environment is a Nix flake. It provides the pinned Rust
 toolchain and the native libraries GPUI needs. A setup without Nix is not
@@ -64,8 +66,13 @@ documented yet.
 ```sh
 nix develop path:.                       # or: direnv allow
 
-cargo run -p gypaete-desktop             # a window running your shell
-cargo run -p gypaete-desktop -- claude   # a window running the given command
+cargo build --workspace                  # both programs: the window needs `gypaete`
+cargo run -p gypaete-desktop             # the window on your sessions, or on your shell in a first one
+cargo run -p gypaete-desktop -- claude   # the window, with the given command in a new session
+
+cargo run -p gypaete-cli -- list         # the sessions, from any terminal
+cargo run -p gypaete-cli -- attach 1     # session 1 in this terminal; Ctrl+\ detaches
+cargo run -p gypaete-cli -- --help       # the other commands
 ```
 
 Without entering the shell:
@@ -87,11 +94,21 @@ usual `nix run github:alexisjapas/gypaete` only works with Nix 2.37, which is
 not released yet. [CONTRIBUTING.md](CONTRIBUTING.md#why-path) explains what
 that changes.
 
-What the prototype does and does not do:
+What it does and does not do:
 
-- It runs one program in one terminal, at the size of the window, and closes
-  when the program exits.
-- Covered by automated tests that drive a real window off screen: colors and
+- Sessions belong to a daemon that the first client starts and that keeps
+  running afterwards. Closing the window ends no session: the next window
+  lists them all. Each session has a process of its own that holds its
+  terminal, so a session also survives the daemon being stopped or killed,
+  and comes back with the exact screen it had.
+- The window lists the sessions beside the terminal of the selected one.
+  Ctrl+Shift+T starts a session, Ctrl+Shift+W closes the one shown, Ctrl+Tab
+  and Ctrl+Shift+Tab go from one to the next. A session whose program ended
+  stays, with its last screen, until it is closed.
+- `gypaete` does the same from a terminal: `list`, `new`, `attach` and
+  `close`. Two clients can show the same session at once.
+- Covered by automated tests: the daemon killed under running sessions, with
+  real processes; and, driving a real window off screen: colors and
   text styles, wide and combining characters, box drawing, typing, control
   keys, scrollback with the wheel and with Shift+PageUp and Shift+PageDown,
   paste with Ctrl+Shift+V, copies requested by the program (OSC 52), and the
@@ -102,20 +119,29 @@ What the prototype does and does not do:
   an input method composes it, the kitty keyboard protocol, settings. The
   font is the first installed one from a built-in list; `GYPAETE_FONT`
   chooses another.
+- Not there yet either: scrolling back in `gypaete attach`, a command to stop
+  the daemon, and the rest of
+  [the known gaps](docs/architecture.md#known-gaps).
 - `--metrics` prints timing and memory statistics at exit, and
   `--bench-typing` types by itself to measure input latency. The results and
   the budgets derived from them are in
   [docs/performance.md](docs/performance.md).
 
-It has been exercised on NixOS under Wayland only: by tests and benchmarks,
-and by one working session of Claude Code so far. The X11 backend is compiled
-in but has not been tried.
+It has been exercised on NixOS under Wayland only, by tests and benchmarks.
+The milestone 0 prototype ran one working session of Claude Code; nobody has
+worked in the daemon-based version yet. The X11 backend is compiled in but
+has not been tried.
 
 ## Repository layout
 
 ```
 crates/
   gypaete-term/      terminal core: PTY + emulation, no UI dependency
+  gypaete-proto/     protocol between clients, daemon and session hosts
+  gypaete-host/      session host: one process per session, holds its terminal
+  gypaete-daemon/    daemon: the registry of sessions
+  gypaete-client/    client library shared by every client
+  gypaete-cli/       command-line client, daemon and host (binary: gypaete)
   gypaete-desktop/   GPUI application (binary: gypaete-desktop)
 docs/
   product.md         vision, positioning, scope, glossary
@@ -135,8 +161,8 @@ The crates planned for later milestones are listed in
 - [Architecture](docs/architecture.md): processes, protocol, sessions, agent
   status, worktrees, rooms, security.
 - [Roadmap](docs/roadmap.md): milestones 0 to 7 with their exit criteria.
-- [Performance](docs/performance.md): what was measured on the prototype, and
-  the budgets later work has to respect.
+- [Performance](docs/performance.md): what was measured, and the budgets
+  later work has to respect.
 - [Architecture decision records](docs/adr/README.md): one short document per
   structuring decision, with the alternatives that were rejected.
 - [Contributing](CONTRIBUTING.md): setup, commands, conventions.

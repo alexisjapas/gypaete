@@ -291,6 +291,7 @@ impl Element for TerminalElement {
         self.view.update(cx, |view, _| {
             let now = Instant::now();
             view.metrics
+                .borrow_mut()
                 .frame_built(now.saturating_duration_since(started), now);
         });
     }

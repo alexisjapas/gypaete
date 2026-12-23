@@ -1,0 +1,485 @@
+//! The client side of Gypaete, shared by every client: the connection to a
+//! daemon, the sessions it knows, and the terminal of a session.
+//!
+//! A [`Client`] is a connection to one daemon. Requests block the caller
+//! until the daemon answers; what the daemon says on its own arrives as
+//! [`ClientEvent`]s on a background thread. A [`RemoteTerminal`] is a session
+//! one is attached to: it keeps a copy of the screen up to date, frame by
+//! frame (ADR 0015), and offers what an in-process terminal offers.
+
+mod start;
+mod terminal;
+
+use std::collections::HashMap;
+use std::fmt;
+use std::io::{self, BufReader};
+use std::net::Shutdown;
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, SyncSender};
+use std::sync::{Arc, Weak};
+use std::thread;
+
+use gypaete_proto::handshake::{self, Protocol};
+use gypaete_proto::{
+    ClientMessage, ClientRequest, ErrorReply, ProtocolError, Receiver, Sender, ServerEvent,
+    ServerMessage, ServerReply,
+};
+use parking_lot::Mutex;
+
+use crate::terminal::Shared;
+
+pub use gypaete_proto::local::RuntimeDir;
+pub use gypaete_proto::{CreateSession, ErrorCode, Exit, SessionId, SessionInfo};
+
+pub use crate::start::{PROGRAM_VARIABLE, daemon_program, start_daemon};
+pub use crate::terminal::{RemoteEvent, RemoteTerminal};
+
+#[derive(Debug, thiserror::Error)]
+pub enum ClientError {
+    #[error("failed to connect to the daemon on {path}")]
+    Connect {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error("failed to start the daemon with {program}: {reason}")]
+    Start { program: PathBuf, reason: String },
+    /// The connection to the daemon was lost, or closed with [`Client::close`].
+    #[error("the connection to the daemon was lost")]
+    Disconnected,
+    #[error(transparent)]
+    Protocol(#[from] ProtocolError),
+    /// The daemon answered that it could not do what was asked.
+    #[error(transparent)]
+    Refused(#[from] ErrorReply),
+    #[error("the daemon gave an answer that does not fit the question")]
+    UnexpectedReply,
+}
+
+impl ClientError {
+    /// No daemon listens on the socket: it has to be started.
+    pub fn is_not_running(&self) -> bool {
+        matches!(
+            self,
+            Self::Connect { source, .. } if matches!(
+                source.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+            )
+        )
+    }
+}
+
+/// Something the daemon reported without being asked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ClientEvent {
+    /// Only after [`Client::subscribe`].
+    SessionAdded(SessionInfo),
+    /// The title, the size or the exit of a session changed. After
+    /// [`Client::subscribe`] for every session, before it for the sessions
+    /// this client is attached to.
+    SessionChanged(SessionInfo),
+    /// A session no longer exists. For the same sessions as
+    /// [`ClientEvent::SessionChanged`].
+    SessionRemoved(SessionId),
+    /// The connection is gone. Nothing follows, and every request fails.
+    Disconnected,
+}
+
+type EventCallback = Box<dyn Fn(ClientEvent) + Send + Sync>;
+
+/// A connection to a daemon. Cloning it gives another handle on the same
+/// connection, which closes when the last handle and the last terminal are
+/// dropped.
+#[derive(Clone)]
+pub struct Client {
+    inner: Arc<Inner>,
+}
+
+impl fmt::Debug for Client {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Client")
+            .field("daemon", &self.inner.daemon)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Who waits for the reply to a request.
+/// Something to do with a reply on the thread that reads the connection,
+/// before the caller that waits for it is woken: it is done before anything
+/// the daemon sent after the reply is looked at.
+type ReplyHook = Box<dyn FnOnce(&Arc<Inner>, &ServerReply) + Send>;
+
+enum Waiter {
+    /// A caller blocked in a request.
+    Caller(
+        SyncSender<Result<ServerReply, ClientError>>,
+        Option<ReplyHook>,
+    ),
+    /// A terminal that asked for its next frame.
+    Terminal(Weak<Shared>),
+}
+
+pub(crate) struct Inner {
+    sender: Mutex<Sender<UnixStream, ClientMessage>>,
+    stream: UnixStream,
+    /// Name and version of the daemon, from the handshake.
+    daemon: String,
+    next_id: AtomicU64,
+    /// `None` once the connection is lost: nothing more can be waited for.
+    waiting: Mutex<Option<HashMap<u64, Waiter>>>,
+    terminals: Mutex<HashMap<SessionId, Weak<Shared>>>,
+    on_event: EventCallback,
+}
+
+impl Client {
+    /// Connects to the daemon listening on `socket`. `software` names the
+    /// connecting program in the daemon's logs. `on_event` is called on a
+    /// background thread: it must return quickly.
+    pub fn connect(
+        socket: &Path,
+        software: &str,
+        on_event: impl Fn(ClientEvent) + Send + Sync + 'static,
+    ) -> Result<Client, ClientError> {
+        let connect = |source| ClientError::Connect {
+            path: socket.to_owned(),
+            source,
+        };
+        let mut stream = UnixStream::connect(socket).map_err(connect)?;
+        let daemon = handshake::connect(&mut stream, Protocol::Client, software)?;
+
+        let reading = stream.try_clone().map_err(connect)?;
+        let writing = stream.try_clone().map_err(connect)?;
+        let inner = Arc::new(Inner {
+            sender: Mutex::new(Sender::new(writing)),
+            stream,
+            daemon: daemon.software,
+            next_id: AtomicU64::new(1),
+            waiting: Mutex::new(Some(HashMap::new())),
+            terminals: Mutex::new(HashMap::new()),
+            on_event: Box::new(on_event),
+        });
+
+        // The reading thread must not keep the connection alive by itself:
+        // it holds a weak reference, and ends when the socket is shut down.
+        let weak = Arc::downgrade(&inner);
+        thread::Builder::new()
+            .name("gypaete-client-reader".to_owned())
+            .spawn(move || read_loop(reading, &weak))
+            .map_err(connect)?;
+        Ok(Client { inner })
+    }
+
+    /// Connects to the daemon of `directory`, starting it with `program` if
+    /// none is running.
+    pub fn connect_or_start(
+        directory: &RuntimeDir,
+        program: &Path,
+        software: &str,
+        on_event: impl Fn(ClientEvent) + Send + Sync + 'static,
+    ) -> Result<Client, ClientError> {
+        let socket = directory.daemon_socket();
+        // Probed with a throwaway connection, so that the callback is only
+        // handed over once.
+        match UnixStream::connect(&socket) {
+            Ok(_) => {}
+            Err(source) => {
+                let error = ClientError::Connect {
+                    path: socket.clone(),
+                    source,
+                };
+                if !error.is_not_running() {
+                    return Err(error);
+                }
+                start_daemon(program, directory)?;
+            }
+        }
+        Client::connect(&socket, software, on_event)
+    }
+
+    /// Name and version of the daemon at the other end.
+    pub fn daemon(&self) -> &str {
+        &self.inner.daemon
+    }
+
+    pub fn list_sessions(&self) -> Result<Vec<SessionInfo>, ClientError> {
+        match self.inner.request(ClientRequest::ListSessions)? {
+            ServerReply::Sessions(sessions) => Ok(sessions),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// Asks to be told when a session appears, changes or goes away.
+    pub fn subscribe(&self) -> Result<(), ClientError> {
+        self.inner.request_ok(ClientRequest::Subscribe)
+    }
+
+    /// Starts a program in a new session.
+    pub fn create_session(&self, create: CreateSession) -> Result<SessionInfo, ClientError> {
+        match self.inner.request(ClientRequest::CreateSession(create))? {
+            ServerReply::Session(session) => Ok(session),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// Hangs up on the program of a session if it still runs, and forgets
+    /// the session. Returns once it no longer exists.
+    pub fn close_session(&self, session: &SessionId) -> Result<(), ClientError> {
+        self.inner
+            .request_ok(ClientRequest::CloseSession(session.clone()))
+    }
+
+    /// Starts following the terminal of a session. `on_event` is called on a
+    /// background thread: it must return quickly.
+    ///
+    /// A client has one terminal per session: attaching again to a session
+    /// replaces the previous terminal, which stops receiving anything.
+    pub fn attach(
+        &self,
+        session: &SessionId,
+        on_event: impl Fn(RemoteEvent) + Send + Sync + 'static,
+    ) -> Result<RemoteTerminal, ClientError> {
+        // The terminal is made where the reply is read, not here once this
+        // thread is woken: what the daemon says of the session right after
+        // the reply, that its program exited for one, must find a terminal
+        // to tell.
+        let made = Arc::new(Mutex::new(None));
+        let hook: ReplyHook = {
+            let made = Arc::clone(&made);
+            let on_event: Box<dyn Fn(RemoteEvent) + Send + Sync> = Box::new(on_event);
+            Box::new(move |client, reply| {
+                if let ServerReply::Session(info) = reply {
+                    *made.lock() = Some(RemoteTerminal::new(client, info.clone(), on_event));
+                }
+            })
+        };
+        let reply = self
+            .inner
+            .request_with(ClientRequest::Attach(session.clone()), Some(hook))?;
+        let terminal = made.lock().take();
+        match terminal {
+            Some(terminal) => {
+                // The first frame is on its way before anyone draws.
+                terminal.request_frame();
+                Ok(terminal)
+            }
+            None => Err(unexpected(reply)),
+        }
+    }
+
+    /// Closes the connection. Sessions keep running; terminals stop.
+    pub fn close(&self) {
+        let _ = self.inner.stream.shutdown(Shutdown::Both);
+    }
+}
+
+impl Inner {
+    fn next_id(&self) -> u64 {
+        self.next_id.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// Sends a request and waits for its reply.
+    fn request(&self, request: ClientRequest) -> Result<ServerReply, ClientError> {
+        self.request_with(request, None)
+    }
+
+    /// Sends a request and waits for its reply, which `hook` sees first.
+    fn request_with(
+        &self,
+        request: ClientRequest,
+        hook: Option<ReplyHook>,
+    ) -> Result<ServerReply, ClientError> {
+        let id = self.next_id();
+        let (reply, replied) = mpsc::sync_channel(1);
+        self.wait_for(id, Waiter::Caller(reply, hook))?;
+        if let Err(error) = self.send(id, request) {
+            self.forget(id);
+            return Err(error);
+        }
+        match replied.recv() {
+            Ok(Ok(ServerReply::Error(error))) => Err(ClientError::Refused(error)),
+            Ok(reply) => reply,
+            // The reading thread ended without answering.
+            Err(_) => Err(ClientError::Disconnected),
+        }
+    }
+
+    fn request_ok(&self, request: ClientRequest) -> Result<(), ClientError> {
+        match self.request(request)? {
+            ServerReply::Ok => Ok(()),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// Sends a request whose reply goes to `waiter`.
+    pub(crate) fn request_for_terminal(
+        &self,
+        request: ClientRequest,
+        terminal: Weak<Shared>,
+    ) -> Result<(), ClientError> {
+        let id = self.next_id();
+        self.wait_for(id, Waiter::Terminal(terminal))?;
+        self.send(id, request).inspect_err(|_| self.forget(id))
+    }
+
+    /// Sends a request that expects no reply.
+    pub(crate) fn notify(&self, request: ClientRequest) {
+        // A failure means the connection is lost, which is reported as such.
+        let _ = self.send(0, request);
+    }
+
+    fn send(&self, id: u64, request: ClientRequest) -> Result<(), ClientError> {
+        self.sender
+            .lock()
+            .send(&ClientMessage { id, request })
+            .map_err(|_| ClientError::Disconnected)
+    }
+
+    fn wait_for(&self, id: u64, waiter: Waiter) -> Result<(), ClientError> {
+        match &mut *self.waiting.lock() {
+            Some(waiting) => {
+                waiting.insert(id, waiter);
+                Ok(())
+            }
+            None => Err(ClientError::Disconnected),
+        }
+    }
+
+    fn forget(&self, id: u64) {
+        if let Some(waiting) = &mut *self.waiting.lock() {
+            waiting.remove(&id);
+        }
+    }
+
+    pub(crate) fn register(&self, session: SessionId, terminal: &Arc<Shared>) {
+        self.terminals
+            .lock()
+            .insert(session, Arc::downgrade(terminal));
+    }
+
+    /// Forgets a terminal, unless another one took its place meanwhile.
+    pub(crate) fn unregister(&self, session: &SessionId, terminal: &Arc<Shared>) -> bool {
+        let mut terminals = self.terminals.lock();
+        let is_current = terminals
+            .get(session)
+            .is_some_and(|current| std::ptr::eq(current.as_ptr(), Arc::as_ptr(terminal)));
+        if is_current {
+            terminals.remove(session);
+        }
+        is_current
+    }
+
+    fn terminal(&self, session: &SessionId) -> Option<Arc<Shared>> {
+        self.terminals.lock().get(session)?.upgrade()
+    }
+
+    fn handle(self: &Arc<Self>, message: ServerMessage) {
+        match message {
+            ServerMessage::Reply { to, reply } => {
+                let waiter = match &mut *self.waiting.lock() {
+                    Some(waiting) => waiting.remove(&to),
+                    None => None,
+                };
+                match waiter {
+                    Some(Waiter::Caller(caller, hook)) => {
+                        if let Some(hook) = hook {
+                            hook(self, &reply);
+                        }
+                        let _ = caller.send(Ok(reply));
+                    }
+                    Some(Waiter::Terminal(terminal)) => {
+                        if let Some(terminal) = terminal.upgrade() {
+                            terminal.frame_arrived(reply);
+                        }
+                    }
+                    None => log::debug!("a reply to request {to}, which nobody waits for"),
+                }
+            }
+            ServerMessage::Event(event) => self.handle_event(event),
+            // From a newer daemon: nothing this version can do with it.
+            ServerMessage::Unknown => {}
+        }
+    }
+
+    fn handle_event(&self, event: ServerEvent) {
+        match event {
+            ServerEvent::SessionAdded(info) => (self.on_event)(ClientEvent::SessionAdded(info)),
+            ServerEvent::SessionChanged(info) => {
+                if let Some(terminal) = self.terminal(&info.id) {
+                    terminal.session_changed(&info);
+                }
+                (self.on_event)(ClientEvent::SessionChanged(info));
+            }
+            ServerEvent::SessionRemoved(session) => {
+                if let Some(terminal) = self.terminal(&session) {
+                    terminal.emit(RemoteEvent::Closed);
+                }
+                (self.on_event)(ClientEvent::SessionRemoved(session));
+            }
+            ServerEvent::Bell(session) => {
+                if let Some(terminal) = self.terminal(&session) {
+                    terminal.emit(RemoteEvent::Bell);
+                }
+            }
+            ServerEvent::ClipboardStore { session, text } => {
+                if let Some(terminal) = self.terminal(&session) {
+                    terminal.emit(RemoteEvent::ClipboardStore(text));
+                }
+            }
+        }
+    }
+
+    /// The connection is gone: nobody waits any longer, and everyone is told.
+    fn disconnected(&self) {
+        let waiting = self.waiting.lock().take().unwrap_or_default();
+        for waiter in waiting.into_values() {
+            if let Waiter::Caller(caller, _) = waiter {
+                let _ = caller.send(Err(ClientError::Disconnected));
+            }
+        }
+        let terminals: Vec<Arc<Shared>> = self
+            .terminals
+            .lock()
+            .values()
+            .filter_map(Weak::upgrade)
+            .collect();
+        for terminal in terminals {
+            terminal.emit(RemoteEvent::Disconnected);
+        }
+        (self.on_event)(ClientEvent::Disconnected);
+    }
+}
+
+impl Drop for Inner {
+    fn drop(&mut self) {
+        // Ends the reading thread.
+        let _ = self.stream.shutdown(Shutdown::Both);
+    }
+}
+
+fn unexpected(reply: ServerReply) -> ClientError {
+    log::warn!("unexpected reply from the daemon: {reply:?}");
+    ClientError::UnexpectedReply
+}
+
+/// Reads what the daemon sends until the connection ends.
+fn read_loop(stream: UnixStream, inner: &Weak<Inner>) {
+    let mut messages = Receiver::<_, ServerMessage>::new(BufReader::new(stream));
+    loop {
+        let message = messages.receive();
+        let Some(inner) = inner.upgrade() else {
+            return;
+        };
+        match message {
+            Ok(message) => inner.handle(message),
+            Err(error) => {
+                if !matches!(error, ProtocolError::Closed) {
+                    log::debug!("the connection to the daemon ended: {error}");
+                }
+                inner.disconnected();
+                return;
+            }
+        }
+    }
+}

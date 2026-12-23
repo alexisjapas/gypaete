@@ -2,26 +2,36 @@
 
 use std::ffi::OsString;
 
-use gypaete_term::pty::Command;
-
 pub(crate) const USAGE: &str = "\
 Usage: gypaete-desktop [OPTIONS] [--] [COMMAND [ARGS]...]
 
-Opens a terminal window running COMMAND, or your shell if none is given.
+Opens the Gypaete window on your sessions. Sessions belong to the daemon,
+which is started if none is running: they go on when the window is closed.
+
+With COMMAND, starts it in a new session. Without one, shows the sessions
+that exist, or starts your shell in a first one.
 
 Options:
       --metrics           Print frame and memory statistics on exit
-      --bench-typing[=N]  Type N characters (default 300) into `cat`, print
-                          the measured input latency, then exit
+      --bench-typing[=N]  Type N characters (default 300) into `cat` in a
+                          session of its own, print the measured input
+                          latency, then exit
   -h, --help              Print this help
-  -V, --version           Print the version";
+  -V, --version           Print the version
+
+Keys:
+  Ctrl+Shift+T            Start your shell in a new session
+  Ctrl+Shift+W            End the session shown
+  Ctrl+Tab                Show the next session; with Shift, the previous one";
 
 /// Number of characters typed by `--bench-typing` when no count is given.
 const DEFAULT_BENCH_KEYSTROKES: u32 = 300;
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Options {
-    pub(crate) command: Command,
+    /// The program to start in a new session, with its arguments; empty
+    /// for none.
+    pub(crate) program: Vec<String>,
     /// Print statistics when the application exits.
     pub(crate) metrics: bool,
     /// Type this many characters automatically, then exit.
@@ -78,10 +88,16 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Invocati
         }
         // `cat` leaves the terminal driver's echo on: each typed character
         // comes straight back, which isolates our own latency from a shell's.
-        options.command = Command::new("cat");
+        options.program = vec!["cat".to_owned()];
         options.metrics = true;
-    } else if let Some((program, args)) = command.split_first() {
-        options.command = Command::new(program).args(args.iter().cloned());
+    } else {
+        // A session is described to the daemon in text.
+        for word in command {
+            match word.into_string() {
+                Ok(word) => options.program.push(word),
+                Err(word) => return Err(format!("{} is not valid Unicode", word.display())),
+            }
+        }
     }
     Ok(Invocation::Run(options))
 }
@@ -100,7 +116,7 @@ mod tests {
     #[test]
     fn no_argument_runs_the_shell() {
         let options = run(&[]);
-        assert_eq!(options.command.program, None);
+        assert!(options.program.is_empty());
         assert!(!options.metrics);
         assert_eq!(options.bench_typing, None);
     }
@@ -109,15 +125,14 @@ mod tests {
     fn command_keeps_its_own_flags() {
         let options = run(&["--metrics", "claude", "--resume", "-h"]);
         assert!(options.metrics);
-        assert_eq!(options.command.program, Some(OsString::from("claude")));
-        assert_eq!(options.command.args, ["--resume", "-h"].map(OsString::from));
+        assert_eq!(options.program, ["claude", "--resume", "-h"]);
     }
 
     #[test]
     fn double_dash_ends_the_options() {
         let options = run(&["--", "--metrics"]);
         assert!(!options.metrics);
-        assert_eq!(options.command.program, Some(OsString::from("--metrics")));
+        assert_eq!(options.program, ["--metrics"]);
     }
 
     #[test]
@@ -125,7 +140,7 @@ mod tests {
         let options = run(&["--bench-typing=50"]);
         assert_eq!(options.bench_typing, Some(50));
         assert!(options.metrics);
-        assert_eq!(options.command.program, Some(OsString::from("cat")));
+        assert_eq!(options.program, ["cat"]);
 
         assert_eq!(
             run(&["--bench-typing"]).bench_typing,

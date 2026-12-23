@@ -70,6 +70,7 @@ pub struct Terminal {
     input: Sender<Vec<u8>>,
     /// Last size sent to the program, to skip redundant resizes.
     size: Mutex<(GridSize, (u16, u16))>,
+    process_id: Option<u32>,
 }
 
 impl fmt::Debug for Terminal {
@@ -94,6 +95,7 @@ impl Terminal {
         let writer = pty.take_writer()?;
         let killer = pty.killer();
         let (master, child) = pty.into_parts();
+        let process_id = child.process_id();
 
         let mut emulator = Emulator::new(size, config.emulator);
         emulator.resize(size, config.cell_pixels);
@@ -133,6 +135,7 @@ impl Terminal {
             killer: Mutex::new(killer),
             input,
             size: Mutex::new((size, config.cell_pixels)),
+            process_id,
         })
     }
 
@@ -175,6 +178,11 @@ impl Terminal {
 
     pub fn size(&self) -> GridSize {
         self.size.lock().0
+    }
+
+    /// Process identifier of the program, where the platform has one.
+    pub fn process_id(&self) -> Option<u32> {
+        self.process_id
     }
 
     /// Fills `out` with the visible screen, reusing its allocations.

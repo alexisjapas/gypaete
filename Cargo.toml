@@ -11,7 +11,15 @@ repository = "https://github.com/alexisjapas/gypaete"
 publish = false
 
 [workspace.dependencies]
+gypaete-client = { path = "crates/gypaete-client" }
+gypaete-daemon = { path = "crates/gypaete-daemon" }
+gypaete-host = { path = "crates/gypaete-host" }
+gypaete-proto = { path = "crates/gypaete-proto" }
 gypaete-term = { path = "crates/gypaete-term" }
+
+# Wire format (ADR 0014). The two crates must be upgraded together.
+prost = "0.14"
+prost-build = "0.14"
 
 # Terminal emulation and pseudo-terminals (ADR 0005).
 alacritty_terminal = { version = "0.26", default-features = false }

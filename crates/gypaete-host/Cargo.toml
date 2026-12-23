@@ -1,0 +1,19 @@
+[package]
+name = "gypaete-host"
+description = "The session host of Gypaete: keeps one program, its pseudo-terminal and its terminal state alive"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+gypaete-proto.workspace = true
+gypaete-term.workspace = true
+
+parking_lot.workspace = true
+thiserror.workspace = true

@@ -4,7 +4,8 @@ Milestones are ordered so that each one ends with something usable every day,
 and so that the riskiest technical assumptions are tested first. A milestone is
 finished when its exit criterion is met, not when its list is ticked.
 
-**Current status: milestone 0 done.** Nothing beyond milestone 0 is
+**Current status: milestone 0 done; milestone 1 implemented, its decisions
+accepted, not proven in daily work yet.** Nothing beyond milestone 1 is
 implemented.
 
 | # | Milestone | Exit criterion |
@@ -54,20 +55,50 @@ What came out of it:
 
 ## 1. Daemon and sessions
 
+**Status: implemented on 2026-12-23, and the three decisions it rests on
+accepted the same day. Whether it holds up in daily work is still to be
+seen.**
+
 Introduces the process architecture everything else depends on. See
 [ADR-0002](adr/0002-daemon-per-machine-with-thin-clients.md) and
 [ADR-0006](adr/0006-session-host-process.md).
 
-- The daemon (`gypaeted`) and the versioned client protocol over a local
-  socket.
+- The daemon (`gypaete daemon`) and the versioned client protocol over a
+  local socket.
 - Session host processes that keep agents alive across daemon restarts.
 - Attach and detach from the desktop client; several sessions at once.
-- The CLI (`gypaete`): list, create, attach.
+- The CLI (`gypaete`): list, create, attach, close.
 - Open decisions to settle here, each with an ADR: the wire format, and whether
   clients receive raw terminal output or grid updates.
 
 **Exit criterion:** you close the UI, and restart the daemon, and the agents
 keep running; reattaching shows the exact screen.
+
+What came out of it:
+
+- The exit criterion is checked by tests rather than by hand. One closes the
+  window and opens another on the same session. Another kills the daemon
+  outright and compares the screen and the input modes a client gets from the
+  next daemon with what it had before. See
+  [architecture.md](architecture.md#testing-strategy).
+- The two open decisions are settled by
+  [ADR-0014](adr/0014-protocol-buffers-in-length-prefixed-frames.md)
+  (Protocol Buffers) and [ADR-0015](adr/0015-clients-pull-grid-updates.md)
+  (grid updates, which the client asks for). The owner accepted the second
+  one on a condition: the clients of a session share one scroll position
+  today, and each must be able to get its own later.
+- An unplanned decision: the exact screen cannot be rebuilt from a bounded
+  buffer of recent output, as ADR-0006 planned, so the host keeps the terminal
+  state itself.
+  [ADR-0016](adr/0016-the-session-host-owns-the-terminal-state.md) records
+  that and supersedes ADR-0006.
+- The daemon is not a program of its own: `gypaete daemon` and `gypaete host`
+  are commands of the one `gypaete` program. Clients start the daemon when
+  none runs.
+- Typing through the daemon costs about 0.6 ms more than in the prototype and
+  stays within the budgets; see [performance.md](performance.md).
+- What it leaves out is listed in
+  [architecture.md](architecture.md#known-gaps).
 
 ## 2. Worktrees and status
 
@@ -154,6 +185,11 @@ platform modules from the start so that these ports stay cheap.
 
 Also expected, but not placed on the roadmap yet:
 
+- A scroll position for each client attached to a session, required by the
+  owner on 2026-12-23 when accepting
+  [ADR-0015](adr/0015-clients-pull-grid-updates.md). Today the clients of a
+  session share one. The protocol needs no change; the work is in the session
+  host.
 - Gemini CLI and OpenCode adapters. They come after Codex; where exactly
   depends on how cheap the second adapter turns out to be in milestone 2.
 - An iOS client, reusing the shared client core built for Android.

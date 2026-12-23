@@ -48,10 +48,12 @@
           toolchain = pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml;
           craneLib = (crane.mkLib pkgs).overrideToolchain toolchain;
 
-          # Tools needed at build time.
+          # Tools needed at build time. `protobuf` provides `protoc`, which
+          # compiles the protocol schema of gypaete-proto (ADR 0014).
           nativeBuildInputs = with pkgs; [
             pkg-config
             makeWrapper
+            protobuf
           ];
 
           # Libraries linked at build time.
@@ -75,7 +77,12 @@
           ];
           runtimeLibraryPath = lib.makeLibraryPath runtimeLibs;
 
-          src = craneLib.cleanCargoSource ./.;
+          # The Rust sources, and the protocol schema gypaete-proto compiles.
+          src = lib.cleanSourceWith {
+            src = ./.;
+            name = "source";
+            filter = path: type: lib.hasSuffix ".proto" path || craneLib.filterCargoSources path type;
+          };
 
           commonArgs = {
             inherit src nativeBuildInputs buildInputs;
@@ -87,20 +94,21 @@
           # Dependencies are built once and reused by every derivation below.
           cargoArtifacts = craneLib.buildDepsOnly commonArgs;
 
-          desktop = craneLib.buildPackage (
+          # Both programs in one package: the desktop application starts the
+          # daemon with the `gypaete` it finds next to itself.
+          gypaete = craneLib.buildPackage (
             commonArgs
             // {
               inherit cargoArtifacts;
-              pname = "gypaete-desktop";
-              cargoExtraArgs = "--locked -p gypaete-desktop";
-              # The interactive tests run in `checks.test` below.
+              cargoExtraArgs = "--locked -p gypaete-cli -p gypaete-desktop";
+              # The tests run in `checks.test` below.
               doCheck = false;
               postFixup = ''
                 wrapProgram $out/bin/gypaete-desktop \
                   --prefix LD_LIBRARY_PATH : ${runtimeLibraryPath}
               '';
               meta = {
-                description = "Gypaete desktop application";
+                description = "Gypaete: a native cockpit for coding agents";
                 homepage = "https://github.com/alexisjapas/gypaete";
                 license = with lib.licenses; [
                   mit
@@ -118,7 +126,7 @@
             craneLib
             commonArgs
             cargoArtifacts
-            desktop
+            gypaete
             nativeBuildInputs
             buildInputs
             runtimeLibraryPath
@@ -133,8 +141,8 @@
           project = mkProject pkgs;
         in
         {
-          default = project.desktop;
-          gypaete-desktop = project.desktop;
+          default = project.gypaete;
+          gypaete = project.gypaete;
         }
       );
 
@@ -147,7 +155,7 @@
           inherit (project) craneLib commonArgs cargoArtifacts;
         in
         {
-          inherit (project) desktop;
+          inherit (project) gypaete;
 
           fmt = craneLib.cargoFmt {
             inherit (project) src;

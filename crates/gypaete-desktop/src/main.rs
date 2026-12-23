@@ -1,8 +1,8 @@
 //! Gypaete desktop application.
 //!
-//! Milestone 0 prototype: one window, one terminal, running a command (see
-//! `docs/roadmap.md`). The terminal runs in this process for now; from
-//! milestone 1 it lives in the daemon and this application only draws it.
+//! One window on the sessions of the daemon: their list, and the terminal
+//! of one of them. The sessions do not live here. This application draws
+//! them and passes on what is typed; closing it ends none of them.
 
 mod cli;
 mod metrics;
@@ -10,17 +10,40 @@ mod terminal_element;
 mod terminal_view;
 #[cfg(test)]
 mod window_tests;
+mod workspace;
 
+use std::cell::RefCell;
 use std::process::ExitCode;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
-use anyhow::Context as _;
+use anyhow::{Context as _, anyhow};
 use gpui::{App, AppContext as _, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};
+use gypaete_client::{ClientError, RuntimeDir, daemon_program};
 
 use crate::cli::{Invocation, Options};
-use crate::terminal_view::{StartFailure, TerminalView, WINDOW_TITLE};
+use crate::metrics::Metrics;
+use crate::workspace::{Connector, WINDOW_TITLE, Workspace};
 
 /// Application identifier: the Wayland app id and the X11 window class.
 const APP_ID: &str = "gypaete";
+
+/// Where the window leaves the reason it gave up, for whoever runs the
+/// event loop to report once the application has quit.
+pub(crate) type Failure = Arc<Mutex<Option<String>>>;
+
+/// An error with its causes, on one line: "this failed: because of that".
+pub(crate) fn describe(error: &dyn std::error::Error) -> String {
+    let mut description = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        description.push_str(": ");
+        description.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    description
+}
 
 fn main() -> ExitCode {
     let options = match cli::parse(std::env::args_os().skip(1)) {
@@ -50,11 +73,25 @@ fn main() -> ExitCode {
 }
 
 fn run(options: Options) -> anyhow::Result<()> {
-    // The program is started by the view once the window has a size. If that
-    // fails, the view quits the application and leaves the reason here.
-    let start_failure = StartFailure::default();
-    let view_start_failure = start_failure.clone();
+    // Before the window opens: without a daemon there is nothing to show,
+    // and the reason belongs where this was started from.
+    let connector = Connector {
+        runtime_dir: RuntimeDir::from_env(),
+        daemon_program: Some(daemon_program()),
+    };
+    let connection = connector.connect().map_err(|error| {
+        let hint = match &error {
+            ClientError::Start { .. } => {
+                "; the `gypaete` program must be next to this one, on the PATH, \
+                 or named by GYPAETE_BIN"
+            }
+            _ => "",
+        };
+        anyhow!("{}{hint}", describe(&error))
+    })?;
 
+    let failure = Failure::default();
+    let window_failure = failure.clone();
     gpui_platform::application().run(move |cx: &mut App| {
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
@@ -66,7 +103,7 @@ fn run(options: Options) -> anyhow::Result<()> {
         let window_options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                 None,
-                size(px(960.), px(600.)),
+                size(px(1180.), px(660.)),
                 cx,
             ))),
             titlebar: Some(TitlebarOptions {
@@ -74,11 +111,22 @@ fn run(options: Options) -> anyhow::Result<()> {
                 ..TitlebarOptions::default()
             }),
             app_id: Some(APP_ID.to_owned()),
-            window_min_size: Some(size(px(240.), px(120.))),
+            window_min_size: Some(size(px(480.), px(160.))),
             ..WindowOptions::default()
         };
         let window = cx.open_window(window_options, move |window, cx| {
-            cx.new(|cx| TerminalView::new(&options, view_start_failure, window, cx))
+            let metrics = Rc::new(RefCell::new(Metrics::new(Instant::now())));
+            cx.new(|cx| {
+                Workspace::new(
+                    connector,
+                    connection,
+                    &options,
+                    metrics,
+                    window_failure,
+                    window,
+                    cx,
+                )
+            })
         });
         cx.spawn(async move |cx| {
             if let Err(error) = window.await {
@@ -91,12 +139,9 @@ fn run(options: Options) -> anyhow::Result<()> {
     });
 
     // The event loop has ended: the application has quit.
-    let failure = start_failure
-        .lock()
-        .ok()
-        .and_then(|mut failure| failure.take());
+    let failure = failure.lock().ok().and_then(|mut failure| failure.take());
     match failure {
-        Some(error) => Err(error).context("failed to start the terminal"),
+        Some(reason) => Err(anyhow!(reason)).context("failed to start the session"),
         None => Ok(()),
     }
 }

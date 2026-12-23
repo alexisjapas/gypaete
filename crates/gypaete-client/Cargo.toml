@@ -1,0 +1,23 @@
+[package]
+name = "gypaete-client"
+description = "Shared client core of Gypaete: the connection to a daemon, its sessions, and their terminals"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+gypaete-proto.workspace = true
+gypaete-term.workspace = true
+
+log.workspace = true
+parking_lot.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+gypaete-daemon.workspace = true

@@ -5,13 +5,22 @@ choice has an [architecture decision record](adr/README.md) with the
 alternatives that were rejected; this document links to them rather than
 repeating them.
 
-**Read this first:** Gypaete is at milestone 0. What exists today is a
-prototype with two crates, `gypaete-term` and `gypaete-desktop`, where the
-desktop application runs the terminal core in its own process. There is no
-daemon, no protocol, no host process, no worktree management yet. Everything
-below describes the target architecture unless it is explicitly marked
-**exists today**. Names of commands and environment variables that do not exist
-yet are provisional.
+**Read this first:** Gypaete is at milestone 1. What exists today is the
+skeleton of the target architecture, for plain terminal sessions on one Linux
+machine: a daemon, one host process per session, a protocol over a local
+socket, a command-line client and a desktop client. There is no agent
+integration, no worktree management, no database, no remote access yet.
+Everything below describes the target architecture unless it is explicitly
+marked **exists today**. Names of commands and environment variables that do
+not exist yet are provisional.
+
+Milestone 1 rests on three decisions accepted on 2026-12-23:
+[ADR-0014](adr/0014-protocol-buffers-in-length-prefixed-frames.md),
+[ADR-0015](adr/0015-clients-pull-grid-updates.md) and
+[ADR-0016](adr/0016-the-session-host-owns-the-terminal-state.md), which
+supersedes [ADR-0006](adr/0006-session-host-process.md). ADR-0015 was accepted
+on one condition: the scroll position that the clients of a session share
+today must be able to become each client's own.
 
 ## Overview
 
@@ -25,10 +34,10 @@ over iroh from anywhere else.
 ```mermaid
 flowchart LR
   subgraph machine["One machine (workstation or VPS)"]
-    daemon["gypaeted<br/>daemon"]
-    db[("SQLite")]
-    h1["gypaete-host<br/>session 1"]
-    h2["gypaete-host<br/>session 2"]
+    daemon["gypaete daemon"]
+    db[("SQLite<br/>planned")]
+    h1["gypaete host<br/>session 1"]
+    h2["gypaete host<br/>session 2"]
     a1["claude<br/>in a PTY"]
     a2["codex<br/>in a PTY"]
     daemon --- db
@@ -52,92 +61,178 @@ without consequence.
 
 ## Processes
 
-### Daemon (`gypaeted`), planned
+There are two programs. `gypaete` is the command-line client, and also runs
+the daemon (`gypaete daemon`) and the session hosts (`gypaete host`, which only
+the daemon starts). `gypaete-desktop` is the desktop application. One program
+for the daemon, the hosts and the CLI means one file to install, and a daemon
+that can always start hosts of its own version.
 
-One per machine and per user. It owns the session registry, the worktrees it
-created, the room router, the endpoint that agent hooks report to, and the
-SQLite database. It has no UI. On NixOS it is meant to run as a systemd user
-service, installed by a home-manager module shipped in the flake.
+### Daemon (`gypaete daemon`)
 
-A desktop client can connect to several daemons at once, for example the one on
-the workstation and the one on a VPS.
+One per machine and per user. In the target architecture it owns the session
+registry, the worktrees it created, the room router, the endpoint that agent
+hooks report to, and the SQLite database. It has no UI.
 
-### Session host (`gypaete-host`), planned
+**Exists today:** the session registry. The daemon starts a host for each new
+session, relays requests and events between clients and hosts, and tells
+clients which sessions exist. It keeps nothing on disk except the number of
+the next session: when it starts, it finds the sessions that are running by
+connecting to the host sockets in its runtime directory.
 
-One small process per session. It creates the pseudo-terminal, starts the agent
-in it, and then does only three things: forward bytes in both directions,
-remember a bounded amount of recent output, and report when the child exits.
-([ADR-0006](adr/0006-session-host-process.md))
+A client that finds no daemon starts one, which then outlives it. Running it
+as a systemd user service, installed by a home-manager module shipped in the
+flake, is planned.
+
+A desktop client connecting to several daemons at once, for example the one on
+the workstation and the one on a VPS, is planned.
+
+### Session host (`gypaete host`)
+
+**Exists today.** One process per session. It creates the pseudo-terminal,
+starts the program in it, and keeps the state of its terminal: the screen, the
+scrollback, the input modes. It answers one daemon at a time.
+([ADR-0016](adr/0016-the-session-host-owns-the-terminal-state.md), which
+superseded [ADR-0006](adr/0006-session-host-process.md))
 
 It exists because of a property of pseudo-terminals: when the process holding
 the controlling end goes away, the program running inside receives a hang-up
 and normally dies. If the daemon held the pseudo-terminals itself, every daemon
-crash or upgrade would kill every agent. The host is kept deliberately small
-and dull so that it almost never needs to be replaced, and its protocol with
-the daemon is versioned separately because a host started by an old daemon must
-keep working with a newer one.
+crash or upgrade would kill every agent.
+
+ADR-0006 planned a host that only forwards bytes and remembers a bounded
+amount of recent output, from which a new daemon would rebuild the screen.
+That cannot give back the exact screen: a mode a program set once at startup
+is gone as soon as the buffer has wrapped. The host therefore runs the
+terminal emulator itself, and a new daemon simply asks it for the screen. The
+cost is a host that is less small and dull than planned: an emulator bug now
+lives in the process that must not die. Its protocol with the daemon is
+versioned separately from the client protocol, because a host started by an
+old daemon must keep working with a newer one.
 
 ### Clients
 
-- **Desktop** (`gypaete-desktop`, **exists today** as a prototype): a GPUI
-  application ([ADR-0004](adr/0004-gpui-for-the-desktop-ui.md)). In the target
-  architecture it holds no state of its own beyond view state.
+- **Desktop** (`gypaete-desktop`, **exists today**): a GPUI application
+  ([ADR-0004](adr/0004-gpui-for-the-desktop-ui.md)) showing the list of
+  sessions and the terminal of the selected one. It holds no state of its own
+  beyond view state: closing the window ends no session, and the next window
+  finds them all.
 - **Android**, planned: a Kotlin and Jetpack Compose application on top of the
   shared Rust client core
   ([ADR-0008](adr/0008-android-client-on-shared-rust-core.md)).
-- **CLI** (`gypaete`), planned: for humans (list, create, attach) and for
-  agents (hooks reporting status, replies in rooms).
+- **CLI** (`gypaete`, **exists today** for humans): `list`, `new`, `attach`
+  and `close`. `gypaete attach` shows a session in the terminal it is run
+  from and leaves it running when detached. Commands for agents (hooks
+  reporting status, replies in rooms) are planned.
 
 All three use `gypaete-client`, a Rust library that implements the connection,
-the protocol and the synchronization of state. Writing that logic once is the
-reason the Android application is a thin UI over Rust rather than a separate
-implementation.
+the protocol and the synchronization of state (**exists today**). Writing that
+logic once is the reason the Android application is a thin UI over Rust rather
+than a separate implementation.
+
+### Files of a running daemon
+
+**Exists today.** A daemon is identified by its runtime directory:
+`$GYPAETE_RUNTIME_DIR` if set, else `$XDG_RUNTIME_DIR/gypaete`, else
+`$XDG_STATE_HOME/gypaete/run`, else `~/.local/state/gypaete/run`. Gypaete
+creates it readable by its owner only.
+
+| File | What it is |
+|---|---|
+| `daemon.sock` | The socket clients connect to. |
+| `daemon.lock` | Locked by the daemon for as long as it runs, which is what makes it one per directory. Holds its process identifier. |
+| `daemon.starting` | Locked by a daemon while it starts, so that a client waiting for one knows when it is ready. |
+| `daemon.log` | What a daemon started by a client logs, and its hosts with it. Nothing trims it yet. |
+| `next-session` | The number of the next session. Sessions are numbered from 1 and a number is never used twice. |
+| `hosts/<session>.sock` | The socket of a session's host. The host removes it when it ends; a daemon that finds nobody listening on one at startup removes it too. |
+
+### Threads
+
+**Exists today.** The daemon, the hosts and the client library use plain
+threads and blocking input and output, with no asynchronous runtime. In each
+process one thread owns the state and handles events one at a time, taken
+from a bounded queue: a request, a message from a host, a connection that
+ended. Each connection has a thread that reads and a thread that writes.
+Nothing polls and nothing wakes up on a timer.
+
+A peer that stops reading is never waited for. What is sent to it goes to a
+bounded queue, and a peer whose queue is full is disconnected: a stuck client
+cannot slow down the daemon or the other clients, and it gets the current
+screen again when it reconnects.
 
 ## Protocol and transports
 
-Planned for milestone 1.
-
 There is one protocol, defined in `gypaete-proto`, and two transports:
 
-- **Local:** a Unix domain socket in the user's runtime directory (a named pipe
-  on Windows), readable and writable by the owner only.
-- **Remote:** an iroh connection
+- **Local, exists today:** a Unix domain socket in the daemon's runtime
+  directory, which only its owner can enter. A named pipe on Windows is
+  planned.
+- **Remote, planned:** an iroh connection
   ([ADR-0007](adr/0007-iroh-for-remote-transport-and-pairing.md)).
 
 The messages are the same on both. A feature that works locally works remotely
 without extra code, and remote access cannot become a second-class path that
 rots.
 
-The protocol version is negotiated in a handshake at connection time, because
-clients and daemons are upgraded independently: a phone application updates on
-its own schedule, and a daemon on a VPS may lag behind the desktop. The
-protocol offers requests with responses, and subscriptions that deliver events
-(session status changes, terminal output, room messages) without the client
-asking repeatedly.
+**Exists today:**
 
-Not decided yet, to be settled by ADRs in milestone 1:
+- **Wire format**
+  ([ADR-0014](adr/0014-protocol-buffers-in-length-prefixed-frames.md)).
+  Messages are Protocol Buffers, each preceded by its length on four bytes,
+  and limited to 16 MiB. The schema is
+  `crates/gypaete-proto/proto/gypaete.proto`; the rest of the code base sees
+  Rust types of our own, not the generated ones. A connection opens with a
+  handshake in which each side names the protocol versions it speaks, because
+  clients and daemons are upgraded independently: a phone application updates
+  on its own schedule, and a daemon on a VPS may lag behind the desktop. The
+  schema grows by adding fields and messages, which an older peer ignores.
+- **What a client receives of a terminal**
+  ([ADR-0015](adr/0015-clients-pull-grid-updates.md)). Not the bytes the
+  program wrote, but the screen: the rows that changed since the last frame
+  that client got, with the cursor and the input modes. A client asks for its
+  next frame and is answered when the screen differs from what it has. A
+  client that draws slowly therefore skips states instead of falling behind,
+  and one that connects late gets the exact current screen. Keys and mouse
+  events are turned into bytes by the client, with the input modes it was
+  sent.
 
-- the wire format;
-- whether a client attached to a session receives the raw byte stream and runs
-  its own terminal emulator, or receives grid updates computed by the daemon.
+Besides requests with replies, a client can subscribe to the list of
+sessions, and is then told when one appears, changes or goes away. A client
+attached to a session is also told when the program rings the bell or copies
+to the clipboard.
+
+The protocol between the daemon and a host has the same framing and
+handshake, and its own version number.
 
 ## Sessions and survival
 
 A session is one agent (or plain shell) running in a pseudo-terminal, with a
-status, attached to a worktree.
+status, attached to a worktree. **Today** a session is a program in a
+pseudo-terminal and nothing more: statuses and worktrees come with milestone 2.
 
-| Event | Effect on a running agent |
-|---|---|
-| The desktop window is closed, or the UI crashes | None. The daemon keeps tracking the session. |
-| A client loses its connection (phone goes offline) | None. On reconnection the client gets the current screen, then live updates. |
-| The daemon crashes or is upgraded | None. Hosts keep the agents alive; the new daemon finds the hosts, reattaches, and rebuilds terminal state from each host's output buffer. |
-| A host process crashes | That session's process is lost. Other sessions are unaffected. The conversation can be resumed as after a reboot. |
-| The machine reboots | Processes are gone. The daemon restores the list of sessions from the database and relaunches them using the agent's own session resume (for example `claude --resume`), where the agent has one. |
+| Event | Effect on a running agent | |
+|---|---|---|
+| The desktop window is closed, or the UI crashes | None. The daemon keeps tracking the session. | Exists today |
+| A client loses its connection (phone goes offline) | None. On reconnection the client gets the current screen, then live updates. | Exists today, for local clients |
+| The daemon crashes or is upgraded | None. Hosts keep the agents alive; the new daemon finds the hosts and asks each one for its screen. | Exists today |
+| A host process crashes | That session's process is lost. Other sessions are unaffected. The conversation can be resumed as after a reboot. | Exists today, without the resume |
+| The machine reboots | Processes are gone. The daemon restores the list of sessions from the database and relaunches them using the agent's own session resume (for example `claude --resume`), where the agent has one. | Planned |
 
 The last row is a deliberate limit. Gypaete does not try to checkpoint
-processes. It records enough (agent kind, working directory, the agent's own
-session identifier) to restart the conversation where the agent's native
+processes. It will record enough (agent kind, working directory, the agent's
+own session identifier) to restart the conversation where the agent's native
 resume allows it.
+
+A session whose program ended stays in the list, with its last screen and its
+exit status, until it is closed. A session can be watched by several clients
+at once; they share one size, the last one asked for. They also share one
+scroll position, which is a limitation to lift, not a choice: see
+[Known gaps](#known-gaps).
+
+While no daemon runs, the hosts keep their programs running and nothing is
+lost, but nobody can reach them. A client that needs a daemon starts one: the
+command-line client when it is next used, the desktop application as soon as
+it loses its connection. If that fails, the desktop application says why and
+tries again when asked to, not on a timer.
 
 ## Agent integration
 
@@ -215,18 +310,24 @@ How it is organized:
   wheel goes: to the program if it asked for the mouse, as cursor keys to a
   full-screen program that did not, to the terminal's own history otherwise.
 
-The prototype's desktop application uses the crate in-process: its terminal
-view asks for a snapshot when an event says the screen changed, and draws it
-with GPUI. The program is started at the first layout, when the size of the
-grid is known, so that it never draws for a size that was only a guess.
+**Exists today:** the session host is what runs a `Terminal`. When the screen
+changed and a client is waiting for a frame, the host takes a snapshot and
+sends the rows that differ from the last frame that client got. The client
+library applies frames to a snapshot of its own, which the desktop
+application draws with GPUI and `gypaete attach` redraws in the terminal it
+runs in. The same pure functions encode the input on the client side.
 
-The crate has no UI dependency on purpose. In the target architecture the
-terminal state lives on the daemon side, so that:
+The desktop application asks for a session at the first layout of its view,
+when the size of the grid is known, so that the program never draws for a
+size that was only a guess.
+
+The crate has no UI dependency on purpose. The terminal state lives on the
+daemon's side of the protocol, in the host, so that:
 
 - a client that connects or reconnects, including a phone, gets the exact
   current screen instead of a blank terminal;
 - several clients can watch the same session;
-- the daemon can observe the fallback status signals.
+- the fallback status signals can be observed without any client attached.
 
 Both third-party crates are wrapped: the rest of the code base sees
 `gypaete-term`'s own types. If one of them has to be replaced, only this crate
@@ -346,10 +447,11 @@ permission system stays in force.
 
 ## Storage
 
-The daemon keeps durable state in one SQLite database: repositories, worktrees,
-sessions (agent kind, working directory, the agent's own session identifier for
-resume, status history), rooms and their messages, paired devices. One file, no
-server, transactional, easy to back up and to inspect.
+Planned: the daemon keeps durable state in one SQLite database: repositories,
+worktrees, sessions (agent kind, working directory, the agent's own session
+identifier for resume, status history), rooms and their messages, paired
+devices. One file, no server, transactional, easy to back up and to inspect.
+Today there is no database: the running hosts are the list of sessions.
 
 User configuration lives in text files, so it can be versioned and managed
 declaratively, which matters on NixOS.
@@ -359,9 +461,11 @@ scrollback limit, and do not survive a reboot.
 
 ## Security model
 
-- **Local clients.** The local socket is restricted to its owner. Any process
-  running as the same user can control the daemon, which is the same trust
-  level as that user's shell.
+- **Local clients.** The local sockets are in a directory that Gypaete creates
+  for its owner only (**exists today**). Any process running as the same user
+  can control the daemon, which is the same trust level as that user's shell.
+  A program in a session can copy to the clipboard of the clients attached to
+  it; nothing lets it read a clipboard.
 - **Remote access is off by default** and enabled explicitly.
 - **Identity is a key, not an account.** The daemon and each device have a key
   pair. Connections are authenticated by key and encrypted end to end. When a
@@ -387,18 +491,19 @@ scrollback limit, and do not survive a reboot.
 | Crate | Role | Status |
 |---|---|---|
 | `gypaete-term` | Terminal core: pseudo-terminal (`portable-pty`) and emulation (`alacritty_terminal`). No UI dependency. | Exists today |
-| `gypaete-desktop` | GPUI application, binary `gypaete-desktop`. | Exists today (prototype) |
-| `gypaete-proto` | Wire protocol: messages, versioning, handshake. | Planned, milestone 1 |
-| `gypaete-host` | Session host process. | Planned, milestone 1 |
-| `gypaete-daemon` | The daemon, binary `gypaeted`. | Planned, milestone 1 |
-| `gypaete-client` | Shared client core: connection, protocol, state sync. Also exported to Kotlin through UniFFI. | Planned, milestone 1; UniFFI in milestone 4 |
-| `gypaete-cli` | Command-line client, binary `gypaete`. | Planned, milestone 1 |
+| `gypaete-proto` | Wire protocol: messages, framing, handshake, frames of a screen, and where a daemon keeps its files. | Exists today |
+| `gypaete-host` | The session host, as a library. | Exists today |
+| `gypaete-daemon` | The daemon, as a library. | Exists today (session registry) |
+| `gypaete-client` | Shared client core: connection, protocol, state sync. Also exported to Kotlin through UniFFI. | Exists today; UniFFI in milestone 4 |
+| `gypaete-cli` | Binary `gypaete`: the command-line client, `gypaete daemon` and `gypaete host`. | Exists today |
+| `gypaete-desktop` | GPUI application, binary `gypaete-desktop`. | Exists today |
 | `gypaete-agents` | Agent adapters and hook installers. | Planned, milestone 2 |
 | `gypaete-git` | Git and GitHub layer. | Planned, milestones 2, 3 and 6 |
 
 Dependency direction: UI crates depend on `gypaete-client`; `gypaete-client`
 and `gypaete-daemon` depend on `gypaete-proto`; nothing below the UI depends on
-GPUI. A crate is created when it has code to hold, not before.
+GPUI. The daemon and the host are libraries so that tests can run them inside
+the test process. A crate is created when it has code to hold, not before.
 
 ## Performance principles
 
@@ -426,15 +531,50 @@ is meant to be achieved. The measurements and the budgets are in
   encoding, and tests that spawn a real program in a pseudo-terminal and
   assert on the resulting grid. No window is involved, so they run anywhere,
   including in the Nix build sandbox and in CI.
-- **Desktop window, exists today:** tests that run a real program in a real
-  GPUI window rendered off screen. They press keys and check both the grid and
-  the pixels of the rendered image. They need a graphics adapter and fonts,
-  which the build sandbox does not have, so `nix flake check` and CI skip
-  them; they are run by hand.
-- **Daemon and protocol, planned:** integration tests against a fake agent, a
-  small scripted program that draws a known interface and fires hooks, so tests
+- **Protocol, host, daemon and client library, exist today:** each crate is
+  tested through its public interface, with real programs in real
+  pseudo-terminals. The daemon's tests start a daemon inside the test process
+  and speak the protocol to it; they stop it and start another one to check
+  that sessions come back with the same screen.
+- **Command line, exists today:** end-to-end tests that run the real `gypaete`
+  program: a daemon and hosts as separate processes, the daemon killed
+  outright, and `gypaete attach` running in a pseudo-terminal whose screen the
+  test reads.
+- **Desktop window, exists today:** tests that run real programs in a real
+  GPUI window rendered off screen, on a daemon started inside the test
+  process. They press keys and check both the grid and the pixels of the
+  rendered image. They need a graphics adapter and fonts, which the build
+  sandbox does not have, so `nix flake check` and CI skip them; they are run
+  by hand.
+- **Agents, planned:** integration tests against a fake agent, a small
+  scripted program that draws a known interface and fires hooks, so tests
   need neither a real agent, nor a subscription, nor the network.
 - **UI:** kept thin so that little logic is only testable through a window.
+
+Tests wait for what they expect to appear, with a deadline, rather than for a
+fixed time. That is the one place where the code base polls: a test has
+nothing to be woken by.
+
+## Known gaps
+
+What milestone 1 leaves out, short of what a terminal user would expect:
+
+- `gypaete attach` cannot scroll the history of a session, and the wheel there
+  does whatever the outer terminal does with it. The desktop application
+  scrolls.
+- The clients attached to a session share one scroll position: one that
+  scrolls moves the others. Each client is to get its own. The protocol
+  already allows it and the work is in the session host
+  ([ADR-0015](adr/0015-clients-pull-grid-updates.md)).
+- No selection of text with the mouse, in either client.
+- Programs are not told when the window gains or loses focus.
+- The daemon's log file is never trimmed.
+- A session started from the desktop application gets that application's
+  environment. Packaged with Nix, it includes the `LD_LIBRARY_PATH` the
+  package sets for GPUI.
+- Nothing stops the daemon when its last session is closed: it stays, idle.
+  There is no command to stop it either; ending its process does, and leaves
+  the sessions running.
 
 ## Platforms
 

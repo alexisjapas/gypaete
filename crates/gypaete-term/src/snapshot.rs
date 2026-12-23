@@ -116,7 +116,7 @@ bitflags! {
 ///
 /// A snapshot is refilled in place (see [`crate::Emulator::snapshot`]) so a
 /// client that redraws every frame allocates nothing once warmed up.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub struct Snapshot {
     pub size: GridSize,
     /// `size.rows` rows of `size.cols` cells, row by row.
@@ -131,6 +131,38 @@ pub struct Snapshot {
     pub foreground: Rgb,
     pub background: Rgb,
     pub modes: Modes,
+}
+
+// Written out so that `clone_from` reuses the allocations of the snapshot it
+// overwrites: a process that keeps the last screen it sent copies one
+// snapshot over another at every frame.
+impl Clone for Snapshot {
+    fn clone(&self) -> Self {
+        let mut copy = Snapshot::default();
+        copy.clone_from(self);
+        copy
+    }
+
+    fn clone_from(&mut self, source: &Self) {
+        let Snapshot {
+            size,
+            cells,
+            combining,
+            cursor,
+            display_offset,
+            foreground,
+            background,
+            modes,
+        } = source;
+        self.size = *size;
+        self.cells.clone_from(cells);
+        self.combining.clone_from(combining);
+        self.cursor = *cursor;
+        self.display_offset = *display_offset;
+        self.foreground = *foreground;
+        self.background = *background;
+        self.modes = *modes;
+    }
 }
 
 impl Snapshot {

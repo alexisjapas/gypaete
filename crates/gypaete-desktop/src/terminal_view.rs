@@ -1,26 +1,29 @@
-//! The terminal view: owns a terminal and turns window input into bytes.
+//! The terminal view: shows the terminal of one session and turns window
+//! input into bytes for its program.
+//!
+//! The terminal itself is elsewhere, in the host of the session. The view
+//! has a copy of its screen, kept up to date by the client library, and
+//! never waits for the daemon on the UI thread.
 
+use std::cell::RefCell;
 use std::ops::Range;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, Bounds, ClipboardItem, Context, EntityInputHandler, FocusHandle, Focusable, Font,
-    KeyDownEvent, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    Point, ScrollEvent, SharedString, Task, UTF16Selection, Window, div, font, prelude::*, px,
+    App, Bounds, ClipboardItem, Context, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
+    Font, KeyDownEvent, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    Pixels, Point, ScrollEvent, SharedString, Task, UTF16Selection, Window, div, font, prelude::*,
+    px,
+};
+use gypaete_client::{
+    Client, ClientError, CreateSession, RemoteEvent, RemoteTerminal, SessionId, SessionInfo,
 };
 use gypaete_term::input::{self, Key, Modifiers, MouseAction, Wheel};
-use gypaete_term::pty::Command;
-use gypaete_term::{
-    GridSize, Modes, Palette, Snapshot, Terminal, TerminalConfig, TerminalError, TerminalEvent,
-};
+use gypaete_term::{GridSize, Modes, Palette, Snapshot};
 
-use crate::cli::Options;
 use crate::metrics::Metrics;
-use crate::terminal_element::{GridLayout, TerminalElement};
-
-pub(crate) const WINDOW_TITLE: &str = "Gypaete";
+use crate::terminal_element::{GridLayout, TerminalElement, to_hsla};
 
 /// Monospace fonts tried in order when `GYPAETE_FONT` is not set. A bundled
 /// font will replace this guesswork once there is a settings file.
@@ -38,7 +41,7 @@ const FONT_CANDIDATES: &[&str] = &[
 ];
 
 const FONT_SIZE: Pixels = px(14.);
-/// Space between the window edge and the grid.
+/// Space between the edge of the view and the grid.
 pub(crate) const PADDING: Pixels = px(6.);
 
 /// Delay between two characters typed by `--bench-typing`: long enough for
@@ -49,26 +52,52 @@ const BENCH_SETTLE: Duration = Duration::from_millis(500);
 /// A new line is typed after this many characters, so the screen scrolls.
 const BENCH_LINE_LENGTH: u32 = 60;
 
-/// Where the view leaves the reason the program could not be started, for
-/// whoever runs the event loop to report once the application has quit.
-pub(crate) type StartFailure = Arc<Mutex<Option<TerminalError>>>;
+/// The measurements of the application, taken by whichever view is shown.
+pub(crate) type SharedMetrics = Rc<RefCell<Metrics>>;
 
-/// A running terminal and the tasks that serve it.
-struct Session {
-    terminal: Terminal,
-    _event_task: Task<()>,
-    _bench_task: Option<Task<()>>,
+/// What a view is asked to show.
+#[derive(Clone, Debug)]
+pub(crate) enum Open {
+    /// A session that does not exist yet.
+    Create(CreateSession),
+    /// A session that runs already.
+    Attach(SessionId),
+}
+
+/// What a view tells whoever holds it.
+#[derive(Clone, Debug)]
+pub(crate) enum ViewEvent {
+    /// The session the view was asked to create exists.
+    Created(SessionInfo),
+    /// The view cannot show its session; it shows why instead.
+    Failed(String),
+    /// `--bench-typing` has typed its last character.
+    BenchDone,
+}
+
+enum State {
+    /// The session is created at the first layout, when the size of its
+    /// grid is known: created any earlier, its program would draw a first
+    /// screen for a size that is only a guess.
+    Unstarted(CreateSession),
+    /// The daemon was asked for the session and has not answered yet.
+    Opening,
+    Attached(RemoteTerminal),
+    Failed(String),
 }
 
 pub(crate) struct TerminalView {
-    /// `None` until the first layout. The program is started when the size
-    /// of the grid is known: started any earlier, it would draw its first
-    /// screen for a size that is only a guess.
-    session: Option<Session>,
-    /// The program to start, taken at the first layout.
-    command: Option<Command>,
+    client: Client,
+    state: State,
+    /// Asks the daemon for the session, then hands over what the session
+    /// reports for as long as the view exists.
+    session_task: Option<Task<()>>,
     bench_typing: Option<u32>,
-    start_failure: StartFailure,
+    bench_task: Option<Task<()>>,
+    /// What was typed while the session was being opened, sent once it is.
+    typed_ahead: Vec<u8>,
+    /// The size of the grid that fits in the view, once it was laid out.
+    grid: Option<(GridSize, (u16, u16))>,
     /// Reused from frame to frame: refilled in place by the terminal.
     pub(crate) snapshot: Snapshot,
     pub(crate) focus_handle: FocusHandle,
@@ -81,46 +110,83 @@ pub(crate) struct TerminalView {
     /// The cell the pointer was last seen on: programs are told about
     /// movement from cell to cell, not from pixel to pixel.
     pointer_cell: Option<(u16, u16)>,
-    pub(crate) metrics: Metrics,
-    print_metrics: bool,
+    pub(crate) metrics: SharedMetrics,
     /// Wheel movement not yet turned into whole lines.
     scroll_remainder: Pixels,
 }
 
+impl EventEmitter<ViewEvent> for TerminalView {}
+
 impl TerminalView {
+    /// A view on the session `open` describes. `bench_typing` makes it type
+    /// that many characters into the session once it is attached.
     pub(crate) fn new(
-        options: &Options,
-        start_failure: StartFailure,
+        client: Client,
+        open: Open,
+        bench_typing: Option<u32>,
+        metrics: SharedMetrics,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let focus_handle = cx.focus_handle();
-        window.focus(&focus_handle, cx);
-
-        Self {
-            session: None,
-            command: Some(options.command.clone()),
-            bench_typing: options.bench_typing,
-            start_failure,
+        let mut view = Self {
+            client,
+            state: State::Opening,
+            session_task: None,
+            bench_typing,
+            bench_task: None,
+            typed_ahead: Vec::new(),
+            grid: None,
             snapshot: Snapshot {
                 // Until the first frame, so the window does not flash black.
                 background: Palette::default().background,
                 ..Snapshot::default()
             },
-            focus_handle,
+            focus_handle: cx.focus_handle(),
             font: pick_font(cx),
             font_size: FONT_SIZE,
             cursor_bounds: None,
             layout: None,
             pointer_cell: None,
-            metrics: Metrics::new(Instant::now()),
-            print_metrics: options.metrics,
+            metrics,
             scroll_remainder: px(0.),
+        };
+        match open {
+            Open::Create(create) => view.state = State::Unstarted(create),
+            Open::Attach(session) => view.open(Open::Attach(session), window, cx),
+        }
+        view
+    }
+
+    /// The session shown, once the view is attached to it.
+    pub(crate) fn session(&self) -> Option<&SessionId> {
+        self.terminal().map(RemoteTerminal::session)
+    }
+
+    /// Why the view shows no session, if it cannot.
+    #[cfg(test)]
+    pub(crate) fn failure(&self) -> Option<&str> {
+        match &self.state {
+            State::Failed(reason) => Some(reason),
+            _ => None,
         }
     }
 
-    /// Gives the terminal the size of the grid that fits in the view, and
-    /// starts the program the first time that size is known.
+    /// Follows the session through another connection, after the previous
+    /// one was lost: the session went on without us.
+    pub(crate) fn reconnect(
+        &mut self,
+        client: Client,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.client = client;
+        if let Some(session) = self.session().cloned() {
+            self.open(Open::Attach(session), window, cx);
+        }
+    }
+
+    /// Gives the session the size of the grid that fits in the view, and
+    /// creates the session the first time that size is known.
     pub(crate) fn layout(
         &mut self,
         grid: GridSize,
@@ -128,10 +194,18 @@ impl TerminalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(session) = &self.session {
-            session.terminal.resize(grid, cell_pixels);
-        } else if let Some(command) = self.command.take() {
-            self.start(command, grid, cell_pixels, window, cx);
+        self.grid = Some((grid, cell_pixels));
+        match &self.state {
+            State::Attached(terminal) => terminal.resize(grid, cell_pixels),
+            State::Unstarted(create) => {
+                let create = CreateSession {
+                    size: grid,
+                    cell_pixels,
+                    ..create.clone()
+                };
+                self.open(Open::Create(create), window, cx);
+            }
+            State::Opening | State::Failed(_) => {}
         }
     }
 
@@ -140,145 +214,159 @@ impl TerminalView {
     /// are reused from frame to frame.
     pub(crate) fn take_snapshot(&mut self) -> Snapshot {
         let mut snapshot = std::mem::take(&mut self.snapshot);
-        if let Some(session) = &self.session {
-            session.terminal.snapshot(&mut snapshot);
+        if let State::Attached(terminal) = &self.state {
+            // Also asks for the next frame: a view that is drawn follows
+            // its session, a view that is hidden costs nothing.
+            terminal.snapshot(&mut snapshot);
         }
         snapshot
     }
 
-    fn start(
+    /// Asks the daemon for the session, away from the UI thread, and comes
+    /// back with a terminal or with the reason there is none.
+    fn open(&mut self, open: Open, window: &mut Window, cx: &mut Context<Self>) {
+        // The session reports on a thread of the client library; the view
+        // listens on the UI thread.
+        let (sender, events) = async_channel::unbounded();
+        let client = self.client.clone();
+        let opening = cx.background_spawn(async move {
+            let (created, session) = match open {
+                Open::Create(create) => {
+                    let info = client.create_session(create)?;
+                    (Some(info.clone()), info.id)
+                }
+                Open::Attach(session) => (None, session),
+            };
+            let terminal = client.attach(&session, move |event| {
+                // Fails only when the view is gone.
+                let _ = sender.try_send(event);
+            })?;
+            Ok::<_, ClientError>((created, terminal))
+        });
+
+        self.state = State::Opening;
+        self.session_task = Some(cx.spawn_in(window, async move |this, cx| {
+            match opening.await {
+                Ok((created, terminal)) => {
+                    let opened = this.update_in(cx, |this, window, cx| {
+                        this.opened(created, terminal, window, cx);
+                    });
+                    if opened.is_err() {
+                        return;
+                    }
+                }
+                Err(error) => {
+                    let _ = this.update(cx, |this, cx| this.failed(&error, cx));
+                    return;
+                }
+            }
+            while let Ok(event) = events.recv().await {
+                let alive = this.update(cx, |this, cx| this.handle_event(event, cx));
+                if alive.is_err() {
+                    return;
+                }
+            }
+        }));
+    }
+
+    fn opened(
         &mut self,
-        command: Command,
-        size: GridSize,
-        cell_pixels: (u16, u16),
+        created: Option<SessionInfo>,
+        terminal: RemoteTerminal,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // The terminal produces its events on background threads; the view
-        // consumes them on the UI thread.
-        let (sender, events) = async_channel::unbounded();
-        // Output can arrive in thousands of chunks per second while a frame
-        // is drawn at most once per display refresh: one pending wake-up is
-        // enough.
-        let wake_pending = Arc::new(AtomicBool::new(false));
+        if let Some((grid, cell_pixels)) = self.grid {
+            terminal.resize(grid, cell_pixels);
+        }
+        let typed_ahead = std::mem::take(&mut self.typed_ahead);
+        terminal.send_input(typed_ahead);
+        self.state = State::Attached(terminal);
+        if let Some(info) = created {
+            cx.emit(ViewEvent::Created(info));
+        }
+        if let Some(keystrokes) = self.bench_typing.take() {
+            self.bench_task = Some(Self::bench(keystrokes, window, cx));
+        }
+        cx.notify();
+    }
 
-        let config = TerminalConfig {
-            command,
-            size,
-            cell_pixels,
-            ..TerminalConfig::default()
-        };
-        let spawned = Terminal::spawn(config, {
-            let wake_pending = Arc::clone(&wake_pending);
-            move |event| {
-                if event == TerminalEvent::Wakeup && wake_pending.swap(true, Ordering::AcqRel) {
+    fn failed(&mut self, error: &ClientError, cx: &mut Context<Self>) {
+        let reason = crate::describe(error);
+        self.state = State::Failed(reason.clone());
+        cx.emit(ViewEvent::Failed(reason));
+        cx.notify();
+    }
+
+    /// Types `keystrokes` characters into the session, one at a time.
+    fn bench(keystrokes: u32, window: &mut Window, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn_in(window, async move |this, cx| {
+            let executor = cx.background_executor().clone();
+            let timer = |duration| executor.timer(duration);
+            timer(BENCH_SETTLE).await;
+            for index in 0..keystrokes {
+                let byte = if (index + 1) % BENCH_LINE_LENGTH == 0 {
+                    b'\r'
+                } else {
+                    b'a' + (index % 26) as u8
+                };
+                if this
+                    .update(cx, |this, _| this.send_input(vec![byte]))
+                    .is_err()
+                {
                     return;
                 }
-                // Fails only when the view is gone, at shutdown.
-                let _ = sender.try_send(event);
+                timer(BENCH_KEYSTROKE_INTERVAL).await;
             }
-        });
-        let terminal = match spawned {
-            Ok(terminal) => terminal,
-            Err(error) => {
-                if let Ok(mut failure) = self.start_failure.lock() {
-                    *failure = Some(error);
-                }
-                cx.quit();
-                return;
-            }
-        };
-
-        let event_task = cx.spawn_in(window, async move |this, cx| {
-            while let Ok(event) = events.recv().await {
-                if event == TerminalEvent::Wakeup {
-                    // Cleared before redrawing: output arriving from now on
-                    // must schedule another frame.
-                    wake_pending.store(false, Ordering::Release);
-                }
-                let alive = this.update_in(cx, |this, window, cx| {
-                    this.handle_event(event, window, cx);
-                });
-                if alive.is_err() {
-                    break;
-                }
-            }
-        });
-
-        let bench_task = self.bench_typing.map(|keystrokes| {
-            cx.spawn_in(window, async move |this, cx| {
-                let executor = cx.background_executor().clone();
-                let timer = |duration| executor.timer(duration);
-                timer(BENCH_SETTLE).await;
-                for index in 0..keystrokes {
-                    let byte = if (index + 1) % BENCH_LINE_LENGTH == 0 {
-                        b'\r'
-                    } else {
-                        b'a' + (index % 26) as u8
-                    };
-                    if this
-                        .update(cx, |this, _| this.send_input(vec![byte]))
-                        .is_err()
-                    {
-                        return;
-                    }
-                    timer(BENCH_KEYSTROKE_INTERVAL).await;
-                }
-                timer(BENCH_SETTLE).await;
-                let _ = this.update(cx, |this, cx| this.quit(cx));
-            })
-        });
-
-        self.session = Some(Session {
-            terminal,
-            _event_task: event_task,
-            _bench_task: bench_task,
-        });
+            timer(BENCH_SETTLE).await;
+            let _ = this.update(cx, |_, cx| cx.emit(ViewEvent::BenchDone));
+        })
     }
 
-    fn terminal(&self) -> Option<&Terminal> {
-        self.session.as_ref().map(|session| &session.terminal)
+    fn terminal(&self) -> Option<&RemoteTerminal> {
+        match &self.state {
+            State::Attached(terminal) => Some(terminal),
+            _ => None,
+        }
     }
 
-    fn handle_event(&mut self, event: TerminalEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn handle_event(&mut self, event: RemoteEvent, cx: &mut Context<Self>) {
         match event {
-            TerminalEvent::Wakeup => {
-                self.metrics.output_received();
+            RemoteEvent::Screen => {
+                self.metrics.borrow_mut().output_received();
                 cx.notify();
             }
-            TerminalEvent::Title(title) => {
-                window.set_window_title(title.as_deref().unwrap_or(WINDOW_TITLE));
-            }
-            TerminalEvent::Bell => {}
-            TerminalEvent::ClipboardStore(text) => {
+            RemoteEvent::ClipboardStore(text) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
             }
-            // The window is the program: it closes with it.
-            TerminalEvent::Exited { .. } => self.quit(cx),
+            // The list of sessions says the same, and whoever shows it is
+            // told by the daemon: nothing to add here.
+            RemoteEvent::Title(_)
+            | RemoteEvent::Bell
+            | RemoteEvent::Exited(_)
+            | RemoteEvent::Closed
+            | RemoteEvent::Disconnected => {}
         }
-    }
-
-    fn quit(&mut self, cx: &mut Context<Self>) {
-        if self.print_metrics {
-            eprint!("{}", self.metrics.report(Instant::now()));
-            // The application can be asked to quit more than once.
-            self.print_metrics = false;
-        }
-        cx.quit();
     }
 
     fn send_input(&mut self, bytes: Vec<u8>) {
-        let Some(session) = &self.session else {
-            return;
-        };
-        self.metrics.input_sent(Instant::now());
-        session.terminal.send_input(bytes);
+        match &self.state {
+            State::Attached(terminal) => {
+                terminal.send_input(bytes);
+                self.metrics.borrow_mut().input_sent(Instant::now());
+            }
+            // Opening a session takes a moment, and nobody waits for it
+            // before typing.
+            State::Unstarted(_) | State::Opening => self.typed_ahead.extend(bytes),
+            State::Failed(_) => {}
+        }
     }
 
     fn paste(&mut self, text: &str) {
-        if let Some(modes) = self.terminal().map(Terminal::modes) {
-            self.send_input(input::encode_paste(text, modes));
-        }
+        let modes = self
+            .terminal()
+            .map_or_else(Modes::default, RemoteTerminal::modes);
+        self.send_input(input::encode_paste(text, modes));
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -298,11 +386,16 @@ impl TerminalView {
             return;
         }
 
-        let Some(terminal) = self.terminal() else {
-            return;
-        };
-        let modes = terminal.modes();
-        if held.shift && !modes.contains(Modes::ALT_SCREEN) {
+        // While the session is being opened its modes are not known yet.
+        // Keys typed then are kept like text is, encoded as for a program
+        // that asked for nothing, which is what one that just started is.
+        let modes = self
+            .terminal()
+            .map_or_else(Modes::default, RemoteTerminal::modes);
+        if let Some(terminal) = self.terminal()
+            && held.shift
+            && !modes.contains(Modes::ALT_SCREEN)
+        {
             let page = i32::from(terminal.size().rows.saturating_sub(1).max(1));
             let lines = match keystroke.key.as_str() {
                 "pageup" => Some(page),
@@ -332,7 +425,7 @@ impl TerminalView {
 
     fn on_scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
         // No frame yet means nothing to scroll.
-        let (Some(layout), Some(modes)) = (self.layout, self.terminal().map(Terminal::modes))
+        let (Some(layout), Some(modes)) = (self.layout, self.terminal().map(RemoteTerminal::modes))
         else {
             return;
         };
@@ -374,7 +467,7 @@ impl TerminalView {
         position: Point<Pixels>,
         held: gpui::Modifiers,
     ) {
-        let (Some(layout), Some(modes)) = (self.layout, self.terminal().map(Terminal::modes))
+        let (Some(layout), Some(modes)) = (self.layout, self.terminal().map(RemoteTerminal::modes))
         else {
             return;
         };
@@ -422,10 +515,22 @@ impl TerminalView {
 
 impl Render for TerminalView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let State::Failed(reason) = &self.state {
+            // In place of the session, the reason there is none to show.
+            let palette = Palette::default();
+            return div()
+                .size_full()
+                .p(PADDING)
+                .bg(to_hsla(palette.background))
+                .text_color(to_hsla(palette.foreground))
+                .track_focus(&self.focus_handle)
+                .child(SharedString::from(reason.clone()));
+        }
+
         let mut root = div()
             .size_full()
             .p(PADDING)
-            .bg(crate::terminal_element::to_hsla(self.snapshot.background))
+            .bg(to_hsla(self.snapshot.background))
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::on_key_down))
             .on_scroll(cx.listener(Self::on_scroll))
@@ -591,7 +696,7 @@ fn translate_key(keystroke: &Keystroke, prefer_character_input: bool) -> Option<
 
 /// Picks the terminal font: `GYPAETE_FONT` if set, else the first installed
 /// candidate, else the platform's generic monospace font.
-fn pick_font(cx: &App) -> Font {
+pub(crate) fn pick_font(cx: &App) -> Font {
     if let Some(family) = std::env::var("GYPAETE_FONT")
         .ok()
         .filter(|family| !family.is_empty())

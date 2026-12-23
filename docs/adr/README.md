@@ -44,7 +44,7 @@ changed in an afternoon does not need one.
 | [0003](0003-pty-first-agent-integration-with-hook-based-status.md) | PTY-first agent integration with hook-based status | Accepted |
 | [0004](0004-gpui-for-the-desktop-ui.md) | GPUI for the desktop UI | Accepted |
 | [0005](0005-alacritty-terminal-and-portable-pty.md) | `alacritty_terminal` and `portable-pty` for the terminal core | Accepted |
-| [0006](0006-session-host-process.md) | A host process per session for agent survival | Accepted |
+| [0006](0006-session-host-process.md) | A host process per session for agent survival | Superseded by ADR-0016 |
 | [0007](0007-iroh-for-remote-transport-and-pairing.md) | iroh for remote transport and QR pairing | Accepted |
 | [0008](0008-android-client-on-shared-rust-core.md) | Android client in Kotlin on a shared Rust core | Accepted |
 | [0009](0009-git-and-github-through-clis-behind-traits.md) | Git and GitHub through their CLIs, behind traits | Accepted |
@@ -52,3 +52,6 @@ changed in an afternoon does not need one.
 | [0011](0011-mediated-rooms-for-inter-agent-communication.md) | Mediated rooms for inter-agent communication | Accepted |
 | [0012](0012-dual-license-mit-or-apache-2.0.md) | Dual license, MIT or Apache-2.0 | Accepted |
 | [0013](0013-sha-256-repository-format.md) | Keep the repository in git's SHA-256 object format | Accepted |
+| [0014](0014-protocol-buffers-in-length-prefixed-frames.md) | Protocol Buffers messages in length-prefixed frames | Accepted |
+| [0015](0015-clients-pull-grid-updates.md) | Clients pull grid updates, one frame at a time | Accepted |
+| [0016](0016-the-session-host-owns-the-terminal-state.md) | The session host owns the terminal state (supersedes 0006) | Accepted |

@@ -1,7 +1,7 @@
 # ADR-0006: A host process per session for agent survival
 
-- Status: Accepted
-- Date: 2026-12-22
+- Status: Superseded by [ADR-0016](0016-the-session-host-owns-the-terminal-state.md)
+- Date: 2026-12-22, superseded on 2026-12-23
 
 ## Context
 

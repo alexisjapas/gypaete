@@ -60,8 +60,10 @@ Run these inside the development shell.
 
 | Command | What it does |
 |---|---|
-| `cargo run -p gypaete-desktop` | Opens the prototype window running your shell |
-| `cargo run -p gypaete-desktop -- claude` | Same, running the given command |
+| `cargo build --workspace` | Builds both programs; the window needs `gypaete` next to it |
+| `cargo run -p gypaete-desktop` | Opens the window on your sessions, or on your shell in a first one |
+| `cargo run -p gypaete-desktop -- claude` | Same, with the given command in a new session |
+| `cargo run -p gypaete-cli -- list` | Runs the command-line client; `--help` lists its commands |
 | `cargo test --workspace` | Runs the tests that need neither a display nor a graphics adapter |
 | `cargo test -p gypaete-desktop -- --ignored` | Runs the window tests (see below) |
 | `cargo fmt --all` | Formats the code |
@@ -79,6 +81,28 @@ on every push: see [Tags and CI](#tags-and-ci).
 
 `GYPAETE_LOG=info` (or `debug`, `trace`) makes the application print what GPUI
 and its dependencies log, for example which graphics adapter was selected.
+
+### The daemon while you develop
+
+The daemon and its sessions outlive the window and the command that started
+them. After a rebuild, the daemon that answers is still the one an earlier
+build started, running the earlier code.
+
+Give your experiments a daemon of their own by setting `GYPAETE_RUNTIME_DIR`
+to an empty directory: your real sessions are then out of reach of your
+mistakes. What that daemon and its session hosts log goes to `daemon.log` in
+that directory; `GYPAETE_LOG`, set when the daemon is started, chooses how
+much.
+
+There is no command to stop a daemon yet. Close its sessions with
+`gypaete close`, then end the process whose identifier is in `daemon.lock`:
+
+```sh
+kill "$(cat "$GYPAETE_RUNTIME_DIR/daemon.lock")"
+```
+
+Ending the daemon alone ends no session: the hosts keep running, and the next
+daemon for that directory finds them.
 
 ## Conventions
 
@@ -151,12 +175,18 @@ it superseded.
 
 ### Tests
 
-There are three kinds, from the cheapest to the most complete:
+There are five kinds, from the cheapest to the most complete:
 
 - **Unit tests**, next to the code: escape sequences in, grid out; keys in,
   bytes out.
 - **Terminal tests** (`crates/gypaete-term/tests/`): a real program in a real
   pseudo-terminal, with assertions on the grid a client would draw. No window.
+- **Host, daemon and client tests** (`tests/` of each of those crates): a
+  session host or a daemon inside the test process, real programs in real
+  pseudo-terminals, and the protocol spoken over real sockets.
+- **Command-line tests** (`crates/gypaete-cli/tests/`): the real `gypaete`
+  program, with its daemon and its hosts as separate processes, in a
+  directory of their own that the test cleans up.
 - **Window tests** (`crates/gypaete-desktop/src/window_tests.rs`): the same,
   through a real GPUI window that is rendered to an image instead of a screen.
   They press keys and look at pixels. They need a graphics adapter (a software

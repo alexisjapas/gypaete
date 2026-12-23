@@ -1,0 +1,29 @@
+[package]
+name = "gypaete-cli"
+description = "The gypaete command: the daemon, the session hosts, and a terminal client"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "gypaete"
+path = "src/main.rs"
+
+[dependencies]
+gypaete-client.workspace = true
+gypaete-daemon.workspace = true
+gypaete-host.workspace = true
+gypaete-proto.workspace = true
+gypaete-term.workspace = true
+
+log.workspace = true
+# Raw mode and the size of the terminal `gypaete attach` runs in.
+rustix = { version = "1", features = ["termios"] }
+# Tells when that terminal is resized, without a handler written by hand.
+signal-hook = "0.4"

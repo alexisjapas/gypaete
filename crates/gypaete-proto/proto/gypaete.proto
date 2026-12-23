@@ -1,0 +1,356 @@
+// The protocols of Gypaete (ADR 0014).
+//
+// There are two of them, numbered separately:
+//
+// - the client protocol, between a client (desktop, CLI, phone) and the
+//   daemon;
+// - the host protocol, between the daemon and the host process of one
+//   session.
+//
+// On a stream, every message is preceded by its length as four bytes, little
+// endian. A connection starts with `Hello` from the side that connects and
+// `HelloReply` from the side that accepted; after that, a client connection
+// carries `ClientMessage` one way and `ServerMessage` the other, and a host
+// connection carries `ToHost` and `FromHost`.
+//
+// Rules for changing this file:
+//
+// - a field number is never reused and never changes meaning; a removed field
+//   is marked `reserved`;
+// - within a protocol version, only add: fields, messages, enum values;
+// - a receiver ignores what it does not know, and answers a request it does
+//   not know with `Error.UNSUPPORTED`;
+// - anything else needs a new protocol version.
+//
+// `Hello` and `HelloReply` never change at all: they are what lets two
+// versions find out that they cannot talk to each other.
+
+syntax = "proto3";
+
+package gypaete;
+
+// ---------------------------------------------------------------- Handshake
+
+enum Protocol {
+  PROTOCOL_UNSPECIFIED = 0;
+  PROTOCOL_CLIENT = 1;
+  PROTOCOL_HOST = 2;
+}
+
+// First message on a connection, sent by the side that connected.
+message Hello {
+  Protocol protocol = 1;
+  // The versions of that protocol the sender speaks, both included.
+  uint32 min_version = 2;
+  uint32 max_version = 3;
+  // Name and version of the program, for logs and error messages only.
+  string software = 4;
+}
+
+// Answer to `Hello`. After a refusal the connection is closed.
+message HelloReply {
+  oneof result {
+    // The version both sides will speak: the highest one they share.
+    uint32 version = 1;
+    // Why the connection is refused, in words meant for the user.
+    string refused = 2;
+  }
+  string software = 3;
+}
+
+// ------------------------------------------------------------- Shared types
+
+message GridSize {
+  uint32 cols = 1;
+  uint32 rows = 2;
+}
+
+// A session: one program running in a pseudo-terminal.
+message Session {
+  string id = 1;
+  // Label chosen when the session was created; may be empty.
+  string name = 2;
+  string program = 3;
+  repeated string args = 4;
+  string cwd = 5;
+  // When the program was started, in milliseconds since the Unix epoch.
+  uint64 created_unix_ms = 6;
+  GridSize size = 7;
+  // Window title set by the program; empty when it set none.
+  string title = 8;
+  // The program has exited. The session stays, with its last screen, until
+  // it is closed.
+  bool exited = 9;
+  // Exit code of the program; absent while it runs and when the code could
+  // not be read.
+  optional uint32 exit_code = 10;
+  // Process identifier of the program on the daemon's machine; 0 if unknown.
+  uint32 pid = 11;
+}
+
+enum ErrorCode {
+  ERROR_CODE_UNSPECIFIED = 0;
+  // The receiver does not know this request.
+  ERROR_CODE_UNSUPPORTED = 1;
+  // No such session.
+  ERROR_CODE_NOT_FOUND = 2;
+  // The request was understood and could not be carried out.
+  ERROR_CODE_FAILED = 3;
+  // The request is malformed.
+  ERROR_CODE_INVALID = 4;
+}
+
+message Error {
+  ErrorCode code = 1;
+  // In words meant for the user.
+  string message = 2;
+}
+
+message Ok {}
+
+// ------------------------------------------------------------ The terminal
+
+// What a client needs to draw a terminal, or what changed since the previous
+// frame the same client received (ADR 0015).
+message Frame {
+  // `rows` holds every row: forget the previous content. Always set in the
+  // first frame of a subscription and when `size` changes.
+  bool full = 1;
+  GridSize size = 2;
+  // The rows that changed, in any order.
+  repeated Row rows = 3;
+  // Absent when the cursor is hidden or scrolled out of view.
+  Cursor cursor = 4;
+  // Number of lines the view is scrolled back into the history.
+  uint32 display_offset = 5;
+  // Default colors, as 0x00RRGGBB.
+  fixed32 foreground = 6;
+  fixed32 background = 7;
+  // Input modes the program asked for, as a set of bits:
+  //   1    cursor keys send application sequences
+  //   2    pasted text is wrapped in bracketed-paste markers
+  //   4    the alternate screen is active
+  //   8    on the alternate screen, the wheel sends cursor keys
+  //   16   mouse: presses and releases are reported
+  //   32   mouse: movement with a button held is reported
+  //   64   mouse: every movement is reported
+  //   128  mouse: SGR encoding
+  //   256  mouse: UTF-8 encoding of large coordinates
+  // A receiver ignores the bits it does not know.
+  uint32 modes = 8;
+}
+
+message Row {
+  // Counted from the top of the view, from zero.
+  uint32 index = 1;
+  // The cells of the row from the left, 12 bytes each:
+  //   bytes 0-3   the character, a Unicode scalar value, little endian
+  //   bytes 4-6   foreground: red, green, blue
+  //   bytes 7-9   background: red, green, blue
+  //   bytes 10-11 flags, little endian:
+  //                 1 bold, 2 italic, 4 underline, 8 strikeout,
+  //                 16 wide character (the next cell is its second half),
+  //                 32 second half of a wide character (nothing to draw)
+  // There is at least one cell. When there are fewer cells than columns,
+  // the last one is repeated to the end of the row.
+  bytes cells = 2;
+  // Combining characters, in the order they apply.
+  repeated Combining combining = 3;
+}
+
+message Combining {
+  uint32 col = 1;
+  // A Unicode scalar value.
+  uint32 character = 2;
+}
+
+enum CursorShape {
+  CURSOR_SHAPE_UNSPECIFIED = 0;
+  CURSOR_SHAPE_BLOCK = 1;
+  CURSOR_SHAPE_HOLLOW_BLOCK = 2;
+  CURSOR_SHAPE_BEAM = 3;
+  CURSOR_SHAPE_UNDERLINE = 4;
+}
+
+message Cursor {
+  uint32 col = 1;
+  uint32 row = 2;
+  CursorShape shape = 3;
+  // As 0x00RRGGBB.
+  fixed32 color = 4;
+}
+
+// Asks for the next frame. The answer comes when the screen differs from the
+// previous frame sent for the same subscription, which can be much later.
+// At most one such request is pending per subscription.
+message NextFrame {}
+
+// Bytes for the program: typed text, encoded keys, pasted text.
+message Input {
+  bytes data = 1;
+  // The bytes are a report the program asked for, such as a mouse event:
+  // unlike typing, it does not bring the view back to the bottom of the
+  // history.
+  bool report = 2;
+}
+
+message Resize {
+  GridSize size = 1;
+  // Size of one cell in pixels, for programs that ask; 0 when unknown.
+  uint32 cell_width = 2;
+  uint32 cell_height = 3;
+}
+
+// Scrolls the view through the history. Today every client attached to a
+// session shares one position. That is a limitation, not a promise: each
+// client is meant to get a position of its own (ADR 0015), and none may rely
+// on seeing what another one scrolled to.
+message Scroll {
+  // Positive goes back in time.
+  sint32 lines = 1;
+}
+
+message Bell {}
+
+// ------------------------------------------------------ The client protocol
+
+// Client to daemon.
+message ClientMessage {
+  // Echoed in the reply. 0 for a message that expects no reply.
+  uint64 id = 1;
+  // The session the request is about, for the requests that concern one.
+  string session = 2;
+
+  oneof body {
+    // Reply: `SessionList`.
+    ListSessions list_sessions = 10;
+    // From now on, send a `SessionEvent` whenever the list of sessions or
+    // one of them changes. Reply: `Ok`.
+    Subscribe subscribe = 11;
+    // Reply: `Session`.
+    CreateSession create_session = 12;
+    // Start receiving this session's terminal: its frames on request, its
+    // `TerminalEvent`s as they happen. Reply: `Session`.
+    Attach attach = 13;
+    // Reply: `Ok`.
+    Detach detach = 14;
+    // Only when attached. Reply: `Frame`.
+    NextFrame next_frame = 15;
+    // No reply.
+    Input input = 16;
+    // No reply. The size of a session is the last one it was given.
+    Resize resize = 17;
+    // No reply.
+    Scroll scroll = 18;
+    // Hang up on the program if it still runs, and forget the session.
+    // Reply: `Ok`.
+    CloseSession close_session = 19;
+  }
+}
+
+message ListSessions {}
+message Subscribe {}
+message Attach {}
+message Detach {}
+message CloseSession {}
+
+message EnvVar {
+  string name = 1;
+  string value = 2;
+}
+
+message CreateSession {
+  // Empty: the shell of the daemon's user.
+  string program = 1;
+  repeated string args = 2;
+  // Empty: the home directory of the daemon's user.
+  string cwd = 3;
+  // The complete environment of the program. Empty: the daemon's own.
+  repeated EnvVar env = 4;
+  GridSize size = 5;
+  uint32 cell_width = 6;
+  uint32 cell_height = 7;
+  string name = 8;
+}
+
+// Daemon to client.
+message ServerMessage {
+  // The `id` of the request this answers. 0 for an event.
+  uint64 reply_to = 1;
+
+  oneof body {
+    Ok ok = 10;
+    Error error = 11;
+    SessionList sessions = 12;
+    Session session = 13;
+    Frame frame = 14;
+
+    SessionEvent session_event = 20;
+    TerminalEvent terminal_event = 21;
+  }
+}
+
+message SessionList {
+  repeated Session sessions = 1;
+}
+
+// Sent to the clients that subscribed. `changed` and `removed` are also sent
+// to the clients attached to the session, subscribed or not.
+message SessionEvent {
+  oneof event {
+    Session added = 1;
+    // Title, size, exit.
+    Session changed = 2;
+    // The identifier of a session that was closed.
+    string removed = 3;
+  }
+}
+
+// Sent to the clients attached to the session.
+message TerminalEvent {
+  string session = 1;
+  oneof event {
+    Bell bell = 2;
+    // The program asked to copy this text to the clipboard.
+    string clipboard_store = 3;
+  }
+}
+
+// -------------------------------------------------------- The host protocol
+
+// Daemon to host.
+message ToHost {
+  // For `next_frame` and `unsubscribe`: which of the daemon's clients this
+  // is about. The host keeps, for each subscription, what it last sent.
+  uint64 subscription = 1;
+
+  oneof body {
+    // An unknown subscription is created, and its first frame is full.
+    // Answered with `FromHost.frame`.
+    NextFrame next_frame = 10;
+    Unsubscribe unsubscribe = 11;
+    Input input = 12;
+    Resize resize = 13;
+    Scroll scroll = 14;
+    // Hang up on the program if it still runs, then exit.
+    Close close = 15;
+  }
+}
+
+message Unsubscribe {}
+message Close {}
+
+// Host to daemon.
+message FromHost {
+  // For `frame`: the subscription that asked.
+  uint64 subscription = 1;
+
+  oneof body {
+    // Sent first, then again whenever the title, the size or the exit status
+    // changes.
+    Session info = 10;
+    Frame frame = 11;
+    Bell bell = 12;
+    string clipboard_store = 13;
+  }
+}

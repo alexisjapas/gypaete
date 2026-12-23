@@ -1,0 +1,41 @@
+//! The protocols of Gypaete.
+//!
+//! Two protocols share this crate (see `docs/architecture.md`): the one
+//! between a client and the daemon, and the one between the daemon and the
+//! host process of a session. Their schema is `proto/gypaete.proto`, which is
+//! the reference; why it is written that way is in ADR 0014.
+//!
+//! Nothing generated from the schema leaves this crate. The rest of the code
+//! base uses the types defined here, which are checked when they are decoded:
+//! what arrives from another process is never trusted to be well formed.
+//!
+//! - [`handshake`] opens a connection and agrees on a protocol version.
+//! - [`Sender`] and [`Receiver`] carry typed messages over a byte stream.
+//! - [`ClientMessage`] and [`ServerMessage`] are the client protocol,
+//!   [`HostRequest`] and [`HostMessage`] the host protocol.
+//! - [`Frame`] describes a terminal screen, or what changed on it (ADR 0015).
+//! - [`local`] says where the processes of one machine find each other.
+
+mod frame;
+mod framing;
+pub mod handshake;
+pub mod local;
+mod message;
+
+/// The types `prost` generates from `proto/gypaete.proto`.
+#[allow(
+    unreachable_pub,
+    missing_debug_implementations,
+    clippy::all,
+    clippy::pedantic
+)]
+mod wire {
+    include!(concat!(env!("OUT_DIR"), "/gypaete.rs"));
+}
+
+pub use frame::{Frame, FrameError};
+pub use framing::{MAX_MESSAGE_BYTES, ProtocolError, Receiver, Sender, WireMessage};
+pub use message::{
+    ClientMessage, ClientRequest, CreateSession, ErrorCode, ErrorReply, Exit, HostMessage,
+    HostRequest, Input, Resize, ServerEvent, ServerMessage, ServerReply, SessionId, SessionInfo,
+};
