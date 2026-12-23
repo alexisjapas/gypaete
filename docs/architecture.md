@@ -476,12 +476,14 @@ nothing runs in it, and there is nothing to attach to.
   user agreed to that.
 
 A session whose program ended stays in the list, with its last screen and its
-exit status, until it is closed. The shell of the user is the exception: when
+exit status, until it is closed. The shell of the user is an exception: when
 it is left, by `exit` or by the end of its input, the daemon closes its
-session, and clients only hear that it is gone. A shell that a signal ended
-was not left: its session stays, and so does that of a shell that never ran
-because its worktree could not be set up, for what was said to be read. A
-session can be watched by several clients
+session, and clients only hear that it is gone. Claude Code and Codex are
+the other one, when they end with the exit code 0 and were not asked to
+print an answer and end. A shell or an agent that a signal ended was not
+left: its session stays, and so does that of an agent that failed, and that
+of one that never ran because its worktree could not be set up, for what was
+said to be read. A session can be watched by several clients
 at once; they share one size, the last one asked for. Each has its own place
 in the history: one that scrolls back does not move the others, and what a
 client types brings its own view back to the bottom, and no other
@@ -1384,8 +1386,9 @@ What the tabs of the window leave out so far:
 - No key puts tabs side by side, nor gives one more
   room. While several share the screen, a tab that is not on it is only
   reached with the mouse.
-- Only the shell of the user takes its tab along when it is left. The tab of
-  an agent or of another program stays. Zsh told to hang up ends with the
+- The shell of the user, Claude Code and Codex take their tab along when they
+  are left. The tab of another program stays, that of OpenCode and of Mistral
+  Vibe among them. Zsh told to hang up ends with the
   exit code 1, as `exit 1` does: its session is closed then, where that of
   bash is kept.
 - A worktree keeps the name of the directory it was made with when its

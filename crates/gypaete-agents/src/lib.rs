@@ -167,6 +167,29 @@ impl Agent {
         }
     }
 
+    /// Whether the agent, started with `args`, talks with its user until
+    /// they leave it. Otherwise it prints something and ends, as `claude
+    /// --print` and `codex exec` do, and what it printed is to be read.
+    ///
+    /// A first argument that is one word is taken for a command, which may
+    /// be a request of one word: what is not sure is said to be read.
+    pub fn talks_until_left(self, args: &[String]) -> bool {
+        let (prints, talking): (&[&str], &[&str]) = match self {
+            Agent::Claude => (&["-p", "--print", "-v", "--version", "-h", "--help"], &[]),
+            Agent::Codex => (&["-V", "--version", "-h", "--help"], &["resume", "fork"]),
+        };
+        let command = args.first().is_some_and(|first| {
+            !first.starts_with('-')
+                && !first.contains(char::is_whitespace)
+                && !talking.contains(&first.as_str())
+        });
+        !command
+            && !args
+                .iter()
+                .take_while(|arg| *arg != "--")
+                .any(|arg| prints.contains(&arg.as_str()))
+    }
+
     /// Makes what the agent needs to report its status, and returns the
     /// arguments to start it with instead of `start.args`.
     pub fn prepare(self, start: Start<'_>) -> Result<Vec<String>, PrepareError> {
@@ -350,6 +373,32 @@ mod tests {
             assert_eq!(Agent::from_name(agent.name()), Some(*agent));
             assert_ne!(agent.name(), NO_AGENT);
         }
+    }
+
+    #[test]
+    fn an_agent_that_prints_and_ends_is_told_from_one_that_is_left() {
+        let talks = |agent: Agent, args: &[&str]| {
+            let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+            agent.talks_until_left(&args)
+        };
+        for agent in Agent::ALL {
+            assert!(talks(*agent, &[]));
+            assert!(talks(*agent, &["--model", "some", "Fix the parser."]));
+            assert!(talks(*agent, &["Fix the parser."]));
+            // After `--` comes the request, whatever it looks like.
+            assert!(talks(*agent, &["--", "--help"]));
+            assert!(!talks(*agent, &["--version"]));
+            assert!(!talks(*agent, &["mcp", "list"]));
+        }
+        assert!(!talks(Agent::Claude, &["-p", "What is this?"]));
+        assert!(!talks(
+            Agent::Claude,
+            &["--model", "opus", "--print", "Why?"]
+        ));
+        // For Codex, that one names a profile.
+        assert!(talks(Agent::Codex, &["-p", "work"]));
+        assert!(talks(Agent::Codex, &["resume", "--last"]));
+        assert!(!talks(Agent::Codex, &["exec", "Fix the parser."]));
     }
 
     #[test]

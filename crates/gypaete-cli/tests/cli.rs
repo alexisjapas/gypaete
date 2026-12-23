@@ -1218,7 +1218,7 @@ fn wait_for_status(
             .into_iter()
             .find(|info| info.id.as_str() == session)
             .expect("the session exists");
-        if info.status == status && (status != Status::None || info.exit.is_some()) {
+        if info.status == status {
             return info;
         }
         events.recv_timeout(PATIENCE).unwrap_or_else(|_| {
@@ -1271,15 +1271,20 @@ fn an_agent_reports_its_status_through_its_hooks() {
     let done = wait_for_status(&client, &events, "1", Status::Done);
     assert_eq!(done.status_detail, "All tests pass.");
 
-    // An agent that leaves says so, and the session is then one whose
-    // program ended.
-    say("end");
-    let ended = wait_for_status(&client, &events, "1", Status::None);
-    assert_eq!(ended.exit.map(|exit| exit.code), Some(Some(0)));
     watched.screen_until(|screen| {
         let text = screen.text();
         text.contains("started with: --resume") && !text.contains("the hook failed")
     });
+
+    // An agent that is left takes its session along.
+    watched.terminal.send_input(b"end\r".to_vec());
+    loop {
+        let event = events.recv_timeout(PATIENCE).expect("the session goes");
+        if matches!(event, ClientEvent::SessionRemoved(id) if id.as_str() == "1") {
+            break;
+        }
+    }
+    assert_eq!(sandbox.run(&["list"]), Run::ok("", "No session.\n"));
 }
 
 #[test]

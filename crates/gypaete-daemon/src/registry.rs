@@ -1499,8 +1499,8 @@ impl Registry {
                     described(info, &session.host.build, &self.build, self.records.get(id));
                 info.proposals = self.proposals.of(id);
                 session.info = info.clone();
-                // A shell that was left takes its session along: that it is
-                // gone is all there is to tell.
+                // A shell or an agent that was left takes its session along:
+                // that it is gone is all there is to tell.
                 if self.close_if_left(id) {
                     return;
                 }
@@ -1567,26 +1567,34 @@ impl Registry {
         }
     }
 
-    /// Closes a session whose shell was left, by `exit` or by the end of
-    /// its input, and returns whether it was: a terminal goes away with its
-    /// shell. Any other program that ends leaves its last screen to read,
-    /// and its session stays until it is closed.
+    /// Closes a session whose shell or whose agent was left, by `exit` or
+    /// by the end of its input, and returns whether it was: a terminal goes
+    /// away with what it was opened for. Any other program that ends leaves
+    /// its last screen to read, and its session stays until it is closed.
     ///
-    /// Not so for a shell that a signal ended, as when the machine shuts
-    /// down: the user did not leave it, and it is to come back. Nor for one
-    /// that never ran, because its worktree could not be set up.
+    /// Not so for one that a signal ended, as when the machine shuts down:
+    /// the user did not leave it, and it is to come back. An agent can turn
+    /// that signal into an exit code, and says why when it fails: it was
+    /// left when it ends with 0, and only then. Nor for one that never ran,
+    /// because its worktree could not be set up.
     fn close_if_left(&mut self, id: &SessionId) -> bool {
         // Everything was asked to stop, which is not to be forgotten.
         if self.quitting.is_some() {
             return false;
         }
-        let ended = self
+        let code = self
             .sessions
             .get(id)
             .and_then(|session| session.info.exit)
-            .is_some_and(|exit| exit.code.is_some());
-        let left = ended
-            && self.records.get(id).is_some_and(|record| record.shell)
+            .and_then(|exit| exit.code);
+        let left = code
+            .zip(self.records.get(id))
+            .is_some_and(|(code, record)| {
+                record.shell
+                    || code == 0
+                        && Agent::from_name(&record.agent)
+                            .is_some_and(|agent| agent.talks_until_left(&record.args))
+            })
             && !self
                 .directory
                 .setup_failed(id)

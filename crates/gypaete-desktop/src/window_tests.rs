@@ -4096,6 +4096,23 @@ fn a_terminal_that_is_left_takes_its_tab_along() {
     });
     harness.act(|window, _, _| assert_eq!(window.tabs().count(), 1));
 
+    // So does an agent. It was the last tab of its place: what can be
+    // opened there is offered again.
+    harness.install_agent("claude");
+    add_a_repository(&mut harness, "app");
+    harness.act(|window, w, cx| window.select_place(Place::new("app", ""), w, cx));
+    harness.click_on("first:Claude Code");
+    harness.wait_until("the agent runs", |snapshot| {
+        snapshot.row_text(0).starts_with("agent claude in ")
+    });
+    harness.press("ctrl-d");
+    harness.wait_for_window("its tab is gone", |window| {
+        window.sessions.len() == 1
+            && window.place == Place::new("app", "")
+            && window.selected().is_none()
+    });
+    harness.click_on(TERMINALS);
+
     // Any other program leaves its last screen to read.
     harness.start_session("printf 'last words'");
     harness.wait_until("what it said", |snapshot| {

@@ -219,7 +219,8 @@ What came out of it so far:
 - The owner used the window by hand on 2026-12-23, and asked for what it got
   in the way of: a worktree is removed with its tabs, after a box is ticked
   when something runs there, and the question says whether its work is
-  merged; `exit` closes the tab of a terminal; a
+  merged; `exit` closes the tab of a terminal, and leaving Claude Code or
+  Codex closes theirs; a
   repository whose folder was moved is found again instead of offering a
   terminal that cannot start; a new worktree asks for its name; tabs are
   dragged to share the screen, and given more or less room; a click on the

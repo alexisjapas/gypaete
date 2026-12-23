@@ -3051,6 +3051,58 @@ fn a_shell_that_is_left_closes_its_session() {
 }
 
 #[test]
+fn an_agent_that_is_left_closes_its_session() {
+    let directory = TestDir::new();
+    let daemon = directory.start();
+    let mut watching = directory.client();
+    watching.expect_ok(ClientRequest::Subscribe);
+    let mut client = directory.client();
+    let agent = directory.fake_agent();
+    let left = client.create_agent(&agent, &[], "").expect("it starts");
+    client.screen(&left.id, |screen| {
+        screen.row_text(2).starts_with("directory: ")
+    });
+    client.type_text(&left.id, "\u{4}");
+    let told = watching.event(|event| match event {
+        ServerEvent::SessionRemoved(id) => *id == left.id,
+        ServerEvent::SessionChanged(info) => info.id == left.id && info.exit.is_some(),
+        _ => false,
+    });
+    assert_eq!(told, ServerEvent::SessionRemoved(left.id.clone()));
+
+    // What one that was asked to print said is there to be read.
+    let printed = client
+        .create_agent(&agent, &["-p", "What is this?"], "")
+        .expect("it starts");
+    client.type_text(&printed.id, "\u{4}");
+    assert_eq!(client.exit(&printed.id), Exit { code: Some(0) });
+
+    // So is what one that failed said. An agent that is told to terminate,
+    // as when the machine shuts down, ends with a code as well.
+    let failing = text(&write_program(
+        &directory.0.path().join("failing").join("claude"),
+        "#!/bin/sh\necho terminated\nexit 143\n",
+    ));
+    let failed = client.create_agent(&failing, &[], "").expect("it starts");
+    assert_eq!(client.exit(&failed.id), Exit { code: Some(143) });
+    let ids: Vec<SessionId> = client.list().into_iter().map(|kept| kept.id).collect();
+    assert_eq!(ids, [printed.id, failed.id]);
+
+    // One that runs when everything is stopped comes back.
+    let running = client.create_agent(&agent, &[], "").expect("it starts");
+    drop((client, watching));
+    directory.stop_everything(daemon);
+    let _daemon = directory.start();
+    let listed = directory.client().list();
+    assert!(
+        listed
+            .iter()
+            .any(|listed| listed.id == running.id && listed.stopped),
+        "{listed:?}"
+    );
+}
+
+#[test]
 fn a_shell_that_was_not_left_keeps_its_session() {
     let directory = TestDir::new();
     let daemon = directory.start();

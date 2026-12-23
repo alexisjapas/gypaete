@@ -72,6 +72,16 @@ ended was not left, which is how bash ends when the machine shuts down: it
 is kept, to come back. So is any other program that ends, whose last screen
 is what there is to read.
 
+**So does an agent that is left**, which the owner asked for the same day. An
+agent was left when it ends with the exit code 0. Claude Code 2.1.347 and
+Codex 0.177.4 were run for it on 2026-12-23: both end with 0 when they are
+left by their command or by Ctrl+C twice. Told to terminate or hung up on,
+Claude Code ends with 143 or 129 and Codex by the signal: their sessions are
+kept. So is one that failed, and one that was asked to print an answer and
+end, as `claude --print` and `codex exec` are. This is for the agents that
+have an adapter. The conversation is not lost with the session: it is the
+agent that keeps it.
+
 **A stopped session is started again when a client asks for it, and never
 by itself.** `StartSession` is the request. The window sends it for a click
 on the line of the session, or for Enter where its terminal would be;
