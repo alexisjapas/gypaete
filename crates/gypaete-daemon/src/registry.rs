@@ -268,14 +268,13 @@ impl Registry {
             self.forget_the_lost();
         }
 
-        // Clients are hung up on. Hosts are only let go of: their sessions
-        // keep running, for the next daemon to find.
-        for client in self.clients.values() {
-            client.link.close();
-        }
-        for session in self.sessions.values() {
-            session.host.close();
-        }
+        // Clients are hung up on, and hosts are let go of: their sessions
+        // keep running, for the next daemon to find. Each connection is
+        // closed by the thread that writes to it, once it has written what
+        // was already queued: the answer to a request to stop is among
+        // that, and so is what was typed just before.
+        self.clients.clear();
+        self.sessions.clear();
     }
 
     fn is_current(&self, session: &SessionId, link: u64) -> bool {

@@ -354,7 +354,8 @@ message ClientMessage {
     ListWorktrees list_worktrees = 24;
     // Reply: `Ok`.
     RemoveWorktree remove_worktree = 25;
-    // Reply: `Ok`, and then the daemon stops.
+    // Reply: `Ok`, and then the daemon stops. A client that is hung up on
+    // before it read the reply was answered all the same.
     StopDaemon stop_daemon = 26;
   }
 }

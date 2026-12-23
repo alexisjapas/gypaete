@@ -55,8 +55,11 @@ is answered and then obeyed. The daemon first stops taking clients in and
 removes its socket, then hangs up on the clients it has, and lets go of the
 hosts. In that order, so that a client that is hung up on and connects again
 finds no daemon, and starts the next one, instead of meeting the old one on
-its way out. The sessions are not touched: the next daemon finds their hosts,
-as after a crash.
+its way out. Each connection is closed once what was queued for it is
+written, the answer among it; the process of a daemon can still end before
+that, so a client that is hung up on while it waits for the answer takes the
+hang-up for it. The sessions are not touched: the next daemon finds their
+hosts, as after a crash.
 
 **Nothing replaces a daemon by itself.** A client that finds a daemon of
 another build says so and offers to replace it:
