@@ -1,6 +1,6 @@
 # ADR-0025: The daemon knows a list of agents, finds those that are installed, and keeps which are offered
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-23
 - Refines: [ADR-0003](0003-pty-first-agent-integration-with-hook-based-status.md),
   [ADR-0017](0017-agent-status-from-hooks-given-at-launch.md)

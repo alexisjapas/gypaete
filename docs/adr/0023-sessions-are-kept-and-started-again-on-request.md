@@ -1,6 +1,6 @@
 # ADR-0023: Sessions are kept on disk, and started again on request
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-23
 - Refines: [ADR-0002](0002-daemon-per-machine-with-thin-clients.md),
   [ADR-0016](0016-the-session-host-owns-the-terminal-state.md),
@@ -129,7 +129,14 @@ kept its terminal.
   program sets them again when it starts.
 - What a terminal showed is now on disk, readable by the user alone, until
   the session is closed. A secret that was printed in a terminal is in that
-  file.
+  file. The owner accepted it on 2026-12-23: their disk is encrypted, and
+  Claude Code keeps its conversations the same way. A setting that keeps the
+  sessions without what they showed can come later.
+- Keeping a terminal costs little. With a history that is full, 10,000 lines
+  of 80 coloured columns, the file is 1.3 MB; stopping the session took 36 ms
+  against 17 ms for one almost empty, and starting it again until it was seen
+  34 ms against 8 ms. A few trials on the machine of the owner, on
+  2026-12-23. Nothing is written while a session runs.
 - Only an end that is announced keeps the terminal. After a power cut, or a
   process that is killed outright, the session is still listed, and its
   terminal starts from what the stop before left, or from nothing.
@@ -164,6 +171,11 @@ kept its terminal.
 - **Write the terminal now and then, to survive a power cut.** It needs a
   timer, which this code base does not have, or a write at each change. An
   announced end is the common case; the other is left out.
+- **Encrypt what the terminals showed**, with a key in the keyring of the
+  desktop. It would protect a copy of the files, as in a backup. It would not
+  protect from a program of the same user, which can ask the keyring too, and
+  a machine without a desktop has no keyring. The encryption of the disk
+  covers the machine that is stolen.
 - **A database now.** It is where this state is planned to live. One list,
   read at startup and written on change, does not need it yet.
 - **Checkpointing the processes**, as CRIU does. The only way to bring a

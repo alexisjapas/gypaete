@@ -1,6 +1,6 @@
 # ADR-0019: The daemon is replaced on request, and tells which build it is
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-23
 - Refines: [ADR-0002](0002-daemon-per-machine-with-thin-clients.md),
   [ADR-0014](0014-protocol-buffers-in-length-prefixed-frames.md)

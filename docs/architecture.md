@@ -23,11 +23,10 @@ Milestone 1 rests on three decisions accepted on 2026-12-23:
 supersedes [ADR-0006](adr/0006-session-host-process.md). ADR-0015 was accepted
 on one condition: the scroll position that the clients of a session shared
 must be able to become each client's own. It has since 2026-12-23, by
-[ADR-0021](adr/0021-each-client-has-its-own-place-in-the-history.md), which
-is proposed and waits for the owner.
+[ADR-0021](adr/0021-each-client-has-its-own-place-in-the-history.md).
 
-What milestone 2 added rests on three decisions that are proposed and wait
-for the owner:
+What milestone 2 added rests on three more, which the owner accepted on
+2026-12-23 with the others up to ADR-0028:
 [ADR-0017](adr/0017-agent-status-from-hooks-given-at-launch.md),
 [ADR-0018](adr/0018-git-is-the-record-of-worktrees.md) and
 [ADR-0019](adr/0019-the-daemon-is-replaced-on-request.md). So does the
@@ -180,13 +179,13 @@ the program.
   ([ADR-0004](adr/0004-gpui-for-the-desktop-ui.md)) showing the working
   trees of the repositories the daemon knows, and the sessions of the one
   that is chosen as tabs above their terminal
-  ([ADR-0024](adr/0024-the-window-shows-worktrees-with-tabs.md), proposed).
+  ([ADR-0024](adr/0024-the-window-shows-worktrees-with-tabs.md)).
   A tab is an agent or a shell, and a working tree holds as many as are
   opened in it; several share the screen once they are dragged there. The
   `+` of a repository makes a worktree, for which a name is proposed, and
   starts the agent that is preferred in it
-  ([ADR-0025](adr/0025-the-daemon-knows-which-agents-are-offered.md),
-  proposed). A task can be asked for: a branch and a command, typed in the
+  ([ADR-0025](adr/0025-the-daemon-knows-which-agents-are-offered.md)).
+  A task can be asked for: a branch and a command, typed in the
   window, start the command in the worktree of that branch. A repository is
   added by choosing a folder, found again when that folder was moved, and
   forgotten from its line; the branch of a worktree is given another name,
@@ -304,7 +303,7 @@ whoever asked for it does.
 not the runtime directory: `$GYPAETE_DATA_DIR` if set, else
 `$XDG_DATA_HOME/gypaete`, else `~/.local/share/gypaete`. A relative
 `GYPAETE_DATA_DIR` is read from the directory the daemon is started in.
-([ADR-0018](adr/0018-git-is-the-record-of-worktrees.md), proposed)
+([ADR-0018](adr/0018-git-is-the-record-of-worktrees.md))
 
 | File | What it is |
 |---|---|
@@ -314,10 +313,10 @@ not the runtime directory: `$GYPAETE_DATA_DIR` if set, else
 | `settings` | Who draws the title and the buttons of the window (`frame desktop`, `own` or `bare`), and whether anything moves in it (`animations on` or `off`). Written by the window, not by the daemon, once a choice is made. |
 | `window.json` | How the last window was left: its size and whether it filled the screen, the tab it showed, the tabs that were looked at, how they shared the screen, and which turns of agents were read. Written by the window, not by the daemon, half a second after one of them changed and when it closes. Written beside itself and renamed. What cannot be read of it is as if it were not there. |
 | `repositories.lock` | Locked while that list is changed, so that two daemons sharing the directory do not lose each other's change. |
-| `agents.json` | Which agents the user wants offered where one is started, and which one is preferred ([ADR-0025](adr/0025-the-daemon-knows-which-agents-are-offered.md), proposed). Not there until a choice is made. Written beside itself and renamed. A file that cannot be read is left as it is: the agents are not listed until it is dealt with. |
-| `ready.json` | The worktrees that were said to be ready to be merged ([ADR-0028](adr/0028-the-agent-of-a-worktree-says-it-is-ready-to-merge.md), proposed): the path of each, the commit it was said of, what was done, and the session it was said from. Written beside itself and renamed, under the lock `ready.lock`. A file that cannot be read is left as it is: nothing is shown as ready until it is dealt with. |
+| `agents.json` | Which agents the user wants offered where one is started, and which one is preferred ([ADR-0025](adr/0025-the-daemon-knows-which-agents-are-offered.md)). Not there until a choice is made. Written beside itself and renamed. A file that cannot be read is left as it is: the agents are not listed until it is dealt with. |
+| `ready.json` | The worktrees that were said to be ready to be merged ([ADR-0028](adr/0028-the-agent-of-a-worktree-says-it-is-ready-to-merge.md)): the path of each, the commit it was said of, what was done, and the session it was said from. Written beside itself and renamed, under the lock `ready.lock`. A file that cannot be read is left as it is: nothing is shown as ready until it is dealt with. |
 | `worktrees/<repository>/<worktree>/` | The worktrees Gypaete created. They hold work that may not be committed, which is why they are not in the runtime directory. |
-| `sessions/<runtime directory>/sessions.json` | What it takes to start each session of that runtime directory again ([ADR-0023](adr/0023-sessions-are-kept-and-started-again-on-request.md), proposed): the command that was asked for, the directory, the agent and its conversation, the last title. The directory is named after the path of the runtime directory, with `%2F` for each `/`, so that two daemons that share a data directory keep their sessions apart. For the user alone, like its directory: the arguments of an agent hold what was asked of it. Written beside itself and renamed. A file that cannot be read is put aside as `sessions.json.unusable`, and the list starts empty. |
+| `sessions/<runtime directory>/sessions.json` | What it takes to start each session of that runtime directory again ([ADR-0023](adr/0023-sessions-are-kept-and-started-again-on-request.md)): the command that was asked for, the directory, the agent and its conversation, the last title. The directory is named after the path of the runtime directory, with `%2F` for each `/`, so that two daemons that share a data directory keep their sessions apart. For the user alone, like its directory: the arguments of an agent hold what was asked of it. Written beside itself and renamed. A file that cannot be read is put aside as `sessions.json.unusable`, and the list starts empty. |
 | `sessions/<runtime directory>/<session>.terminal` | What the terminal of a session held when its host ended on request: its history and its screen, as the bytes that print them again. For the user alone. Removed when the session is closed, and before a new session is given the same number. |
 
 ### Threads
@@ -407,8 +406,7 @@ The agents that can be started by their name are listed by `ListAgents`,
 for a `PATH` the client gives: which are installed, where, which the user
 wants offered and which one is preferred. `SetAgents` replaces that choice,
 and clients that subscribed are told that it changed
-([ADR-0025](adr/0025-the-daemon-knows-which-agents-are-offered.md),
-proposed).
+([ADR-0025](adr/0025-the-daemon-knows-which-agents-are-offered.md)).
 
 Two requests are about the daemon itself. `StopDaemon` stops it and leaves
 the sessions to the next one
@@ -446,8 +444,8 @@ and the agent's own session identifier, what the terminal showed) to start
 the session again where the agent's native resume allows it.
 
 **Stopped sessions, exist today**
-([ADR-0023](adr/0023-sessions-are-kept-and-started-again-on-request.md),
-proposed). The daemon keeps a record of each session from the moment it
+([ADR-0023](adr/0023-sessions-are-kept-and-started-again-on-request.md)).
+The daemon keeps a record of each session from the moment it
 knows it, in the data directory (see
 [Files that outlast a daemon](#files-that-outlast-a-daemon)). A session
 that has a record and no host is *stopped*: it is listed with the others,
@@ -524,9 +522,9 @@ fragile. Instead, Gypaete uses the hook systems the agents already provide:
 commands the agent runs at defined points of its life cycle.
 
 **Exists today, for Claude Code and Codex**
-([ADR-0017](adr/0017-agent-status-from-hooks-given-at-launch.md), proposed,
-and [ADR-0027](adr/0027-codex-is-given-its-hooks-and-their-trust-at-launch.md),
-accepted). What follows is said of Claude Code; what differs for Codex
+([ADR-0017](adr/0017-agent-status-from-hooks-given-at-launch.md) and
+[ADR-0027](adr/0027-codex-is-given-its-hooks-and-their-trust-at-launch.md)).
+What follows is said of Claude Code; what differs for Codex
 comes after:
 
 ```mermaid
@@ -629,8 +627,8 @@ the clients.
 ### The agents that are offered
 
 **Exists today**
-([ADR-0025](adr/0025-the-daemon-knows-which-agents-are-offered.md),
-proposed). `gypaete-agents` also holds the list of the agents that Gypaete
+([ADR-0025](adr/0025-the-daemon-knows-which-agents-are-offered.md)).
+`gypaete-agents` also holds the list of the agents that Gypaete
 can start by their name: Claude Code (`claude`), Codex (`codex`), OpenCode
 (`opencode`) and Mistral Vibe (`vibe`). Being in that list is not having an
 adapter: only Claude Code and Codex report their status and take their
@@ -729,10 +727,9 @@ one takes about as long as a checkout and no extra clone, and it lets several
 agents change code at once without touching each other's files.
 
 The model ([ADR-0010](adr/0010-worktree-model.md)): **one task = one worktree =
-one branch = one main agent.** Extra terminals can be opened in the same
-worktree. The window no longer holds to one agent
-([ADR-0024](adr/0024-the-window-shows-worktrees-with-tabs.md), proposed): a
-working tree has tabs, and as many of them as wanted are agents.
+one branch.** A working tree has tabs, and as many of them as wanted are agents
+or terminals ([ADR-0024](adr/0024-the-window-shows-worktrees-with-tabs.md),
+which replaces the one main agent of ADR-0010).
 
 A worktree isolates tracked files and nothing else. The design has to account
 for what it leaves shared or missing:
@@ -761,7 +758,7 @@ proposed). A shell loads it by itself, with the hook of its user.
 There is no container or VM isolation in v1.
 
 **Exists today**
-([ADR-0018](adr/0018-git-is-the-record-of-worktrees.md), proposed), from the
+([ADR-0018](adr/0018-git-is-the-record-of-worktrees.md)), from the
 command line, and from the window for what is said at the end:
 
 - **Repositories.** `gypaete repo add` makes the repository of a directory
@@ -784,7 +781,7 @@ command line, and from the window for what is said at the end:
   has checked out.
 - **A worktree that nobody named.** A client can ask for a session in a new
   worktree without a branch
-  ([ADR-0024](adr/0024-the-window-shows-worktrees-with-tabs.md), proposed).
+  ([ADR-0024](adr/0024-the-window-shows-worktrees-with-tabs.md)).
   The daemon then makes a new branch and a new worktree, and calls both by
   a word from a list of its own: `avens`, `tarn`, `chamois`. It takes the
   first one, from a place in the list that the clock chooses, that is
@@ -845,8 +842,8 @@ command line, and from the window for what is said at the end:
   (`git rev-list --count`), and names both branches. Only the window asks for
   it today, before a removal.
 - **What is ready to be merged**
-  ([ADR-0028](adr/0028-the-agent-of-a-worktree-says-it-is-ready-to-merge.md),
-  proposed). `gypaete ready "<what was done>"`, typed in a worktree by its
+  ([ADR-0028](adr/0028-the-agent-of-a-worktree-says-it-is-ready-to-merge.md)).
+  `gypaete ready "<what was done>"`, typed in a worktree by its
   agent or by the user, says so; `--undo` takes it back. The daemon refuses
   when something is not committed, when there is nothing to merge, and when
   the main working tree has commits that the worktree does not have: the
@@ -887,7 +884,7 @@ command line, and from the window for what is said at the end:
 ### In the window
 
 **Exists today**
-([ADR-0024](adr/0024-the-window-shows-worktrees-with-tabs.md), proposed).
+([ADR-0024](adr/0024-the-window-shows-worktrees-with-tabs.md)).
 The list of the desktop application is a tree. "Terminals" comes first: it
 holds what is in no repository. Then each repository the daemon knows has
 a line with its name, and under it its main working tree, then its
@@ -1085,8 +1082,7 @@ takes to start each session again
 files move into the database when there is one.
 ([ADR-0018](adr/0018-git-is-the-record-of-worktrees.md),
 [ADR-0023](adr/0023-sessions-are-kept-and-started-again-on-request.md) and
-[ADR-0025](adr/0025-the-daemon-knows-which-agents-are-offered.md),
-proposed)
+[ADR-0025](adr/0025-the-daemon-knows-which-agents-are-offered.md))
 
 User configuration lives in text files, so it can be versioned and managed
 declaratively, which matters on NixOS.

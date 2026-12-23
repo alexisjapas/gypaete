@@ -1,6 +1,6 @@
 # ADR-0021: Each client has its own place in the history, kept by the session host
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-23
 - Refines: [ADR-0015](0015-clients-pull-grid-updates.md),
   [ADR-0016](0016-the-session-host-owns-the-terminal-state.md)

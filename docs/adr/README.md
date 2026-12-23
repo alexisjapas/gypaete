@@ -55,18 +55,18 @@ changed in an afternoon does not need one.
 | [0014](0014-protocol-buffers-in-length-prefixed-frames.md) | Protocol Buffers messages in length-prefixed frames | Accepted |
 | [0015](0015-clients-pull-grid-updates.md) | Clients pull grid updates, one frame at a time | Accepted |
 | [0016](0016-the-session-host-owns-the-terminal-state.md) | The session host owns the terminal state (supersedes 0006) | Accepted |
-| [0017](0017-agent-status-from-hooks-given-at-launch.md) | Agent status from hooks given at launch, kept by the session host (refines 0003) | Proposed |
-| [0018](0018-git-is-the-record-of-worktrees.md) | Git is the record of worktrees, the daemon keeps a list of repositories (refines 0009 and 0010) | Proposed |
-| [0019](0019-the-daemon-is-replaced-on-request.md) | The daemon is replaced on request, and tells which build it is (refines 0002 and 0014) | Proposed |
-| [0020](0020-text-is-selected-by-each-client.md) | Text is selected by each client, on the screen it shows (refines 0015 and 0016) | Proposed |
-| [0021](0021-each-client-has-its-own-place-in-the-history.md) | Each client has its own place in the history, kept by the session host (refines 0015 and 0016) | Proposed |
-| [0022](0022-an-icon-in-the-notification-area-as-a-client-of-its-own.md) | An icon in the notification area, as a client of its own (refines 0002 and 0019) | Proposed |
-| [0023](0023-sessions-are-kept-and-started-again-on-request.md) | Sessions are kept on disk, and started again on request (refines 0002, 0016, 0017 and 0022) | Proposed |
-| [0024](0024-the-window-shows-worktrees-with-tabs.md) | The window shows working trees, each with tabs, and what is new is a worktree (refines 0010 and 0018) | Proposed |
-| [0025](0025-the-daemon-knows-which-agents-are-offered.md) | The daemon knows a list of agents, finds those that are installed, and keeps which are offered (refines 0003 and 0017) | Proposed |
-| [0026](0026-each-client-says-the-colors-of-its-terminals.md) | Each client says the colors its terminals are drawn with (refines 0015 and 0016) | Proposed |
+| [0017](0017-agent-status-from-hooks-given-at-launch.md) | Agent status from hooks given at launch, kept by the session host (refines 0003) | Accepted |
+| [0018](0018-git-is-the-record-of-worktrees.md) | Git is the record of worktrees, the daemon keeps a list of repositories (refines 0009 and 0010) | Accepted |
+| [0019](0019-the-daemon-is-replaced-on-request.md) | The daemon is replaced on request, and tells which build it is (refines 0002 and 0014) | Accepted |
+| [0020](0020-text-is-selected-by-each-client.md) | Text is selected by each client, on the screen it shows (refines 0015 and 0016) | Accepted |
+| [0021](0021-each-client-has-its-own-place-in-the-history.md) | Each client has its own place in the history, kept by the session host (refines 0015 and 0016) | Accepted |
+| [0022](0022-an-icon-in-the-notification-area-as-a-client-of-its-own.md) | An icon in the notification area, as a client of its own (refines 0002 and 0019) | Accepted |
+| [0023](0023-sessions-are-kept-and-started-again-on-request.md) | Sessions are kept on disk, and started again on request (refines 0002, 0016, 0017 and 0022) | Accepted |
+| [0024](0024-the-window-shows-worktrees-with-tabs.md) | The window shows working trees, each with tabs, and what is new is a worktree (refines 0010 and 0018) | Accepted |
+| [0025](0025-the-daemon-knows-which-agents-are-offered.md) | The daemon knows a list of agents, finds those that are installed, and keeps which are offered (refines 0003 and 0017) | Accepted |
+| [0026](0026-each-client-says-the-colors-of-its-terminals.md) | Each client says the colors its terminals are drawn with (refines 0015 and 0016) | Accepted |
 | [0027](0027-codex-is-given-its-hooks-and-their-trust-at-launch.md) | Codex is given its hooks, and the trust in them, on its command line (refines 0003 and 0017) | Accepted |
-| [0028](0028-the-agent-of-a-worktree-says-it-is-ready-to-merge.md) | The agent of a worktree says it is ready to merge, the user merges (refines 0010 and 0018) | Proposed |
+| [0028](0028-the-agent-of-a-worktree-says-it-is-ready-to-merge.md) | The agent of a worktree says it is ready to merge, the user merges (refines 0010 and 0018) | Accepted |
 | [0029](0029-the-window-merges-a-worktree-that-was-read.md) | The window merges a worktree that is ready, once its agent was read (refines 0017, 0024 and 0028) | Proposed |
 | [0030](0030-a-session-is-given-the-environment-of-its-project.md) | A session is given the environment of its project, by direnv (refines 0010 and 0018) | Proposed |
 | [0031](0031-an-agent-proposes-a-session-for-what-is-off-topic.md) | An agent proposes a session of its own for what is off topic, the user starts it (refines 0010, 0024 and 0028) | Proposed |

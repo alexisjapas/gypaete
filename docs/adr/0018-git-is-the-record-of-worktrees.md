@@ -1,6 +1,6 @@
 # ADR-0018: Git is the record of worktrees, the daemon keeps a list of repositories
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-23
 - Refines: [ADR-0009](0009-git-and-github-through-clis-behind-traits.md),
   [ADR-0010](0010-worktree-model.md)

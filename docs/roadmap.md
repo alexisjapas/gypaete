@@ -137,8 +137,8 @@ Makes Gypaete usable as the daily driver. See
   are offered chosen in the window. Not in the first plan of this
   milestone: the owner asked for it on 2026-12-23. **Exists** since that
   day ([ADR-0024](adr/0024-the-window-shows-worktrees-with-tabs.md) and
-  [ADR-0025](adr/0025-the-daemon-knows-which-agents-are-offered.md), both
-  proposed and not accepted yet). It was tried in the tests of the window,
+  [ADR-0025](adr/0025-the-daemon-knows-which-agents-are-offered.md)).
+  It was tried in the tests of the window,
   with programs that stand for the agents, and not yet by hand. OpenCode and
   Mistral Vibe are started as plain programs: their status is not shown.
 - An icon in the notification area of the desktop, to see that Gypaete runs
@@ -163,8 +163,8 @@ work.
 What came out of it so far:
 
 - How the status is obtained is recorded in
-  [ADR-0017](adr/0017-agent-status-from-hooks-given-at-launch.md), which is
-  proposed and not accepted yet. Claude Code is given its hooks on its
+  [ADR-0017](adr/0017-agent-status-from-hooks-given-at-launch.md).
+  Claude Code is given its hooks on its
   command line, so no file of the user is modified, and the session host
   keeps the status, so it survives the daemon.
 - A fifth state, *idle*, was added to the four of ADR-0003: an agent that
@@ -174,8 +174,8 @@ What came out of it so far:
   has not been used for real work.
 - One hook costs 1.6 ms; see [performance.md](performance.md).
 - How repositories and worktrees are kept is recorded in
-  [ADR-0018](adr/0018-git-is-the-record-of-worktrees.md), which is proposed
-  and not accepted yet. Git is the record of the worktrees, the daemon only
+  [ADR-0018](adr/0018-git-is-the-record-of-worktrees.md).
+  Git is the record of the worktrees, the daemon only
   stores a list of repositories, and that list is a JSON file: SQLite was
   planned for it and is put off until something needs it.
 - Worktrees hold work that is not committed, so they go in a data directory
@@ -192,15 +192,15 @@ What came out of it so far:
 - Using it showed that a program that was just built finds the daemon of
   the build before, and that nothing said so. The daemon now tells which
   build it is and is replaced on request, without ending a session:
-  [ADR-0019](adr/0019-the-daemon-is-replaced-on-request.md), which is
-  proposed and not accepted yet. The daemon that replaces another takes the
+  [ADR-0019](adr/0019-the-daemon-is-replaced-on-request.md).
+  The daemon that replaces another takes the
   place itself, so that a window of the build before cannot bring the old
   one back; a window whose build was replaced says so, and the list says
   which sessions run in a host of another build than the daemon.
 - The same day also closed gaps that using it meets first. Text is selected
   with the mouse in the terminal and copied
-  ([ADR-0020](adr/0020-text-is-selected-by-each-client.md), which is
-  proposed and not accepted yet). A program is told when its terminal gains
+  ([ADR-0020](adr/0020-text-is-selected-by-each-client.md)).
+  A program is told when its terminal gains
   and loses the focus. The prompt for a task is edited where its cursor is,
   pasted into, and takes an argument in quotes. A repository whose directory
   has a name no repository can have, such as `.nixos-config`, could not be
@@ -211,8 +211,8 @@ What came out of it so far:
   [ADR-0015](adr/0015-clients-pull-grid-updates.md): one that scrolls back
   no longer moves the others, and what one types brings only its own view
   back. It is the session host that keeps the places
-  ([ADR-0021](adr/0021-each-client-has-its-own-place-in-the-history.md),
-  which is proposed and not accepted yet). It is covered by tests with two
+  ([ADR-0021](adr/0021-each-client-has-its-own-place-in-the-history.md)).
+  It is covered by tests with two
   clients; it was not tried with two windows by hand.
 - A repository is forgotten from the window, which only the command line
   did.
@@ -247,8 +247,8 @@ What came out of it so far:
   and whether an agent waits; its menu opens the window on a session that
   waits, restarts Gypaete as the build that is installed, and stops
   everything
-  ([ADR-0022](adr/0022-an-icon-in-the-notification-area-as-a-client-of-its-own.md),
-  which is proposed and not accepted yet). A window whose build was replaced
+  ([ADR-0022](adr/0022-an-icon-in-the-notification-area-as-a-client-of-its-own.md)).
+  A window whose build was replaced
   opens the next one by itself when it can. It is covered by tests on a
   session bus of their own, and was tried by hand the same way with the
   real daemon. The owner saw it in the panel of COSMIC the same day: the
@@ -259,8 +259,8 @@ What came out of it so far:
   the list of the sessions was the list of the hosts that ran. The daemon
   now keeps what it takes to start each session again, and a session
   without a host is listed as stopped
-  ([ADR-0023](adr/0023-sessions-are-kept-and-started-again-on-request.md),
-  which is proposed and not accepted yet). The owner chose that nothing
+  ([ADR-0023](adr/0023-sessions-are-kept-and-started-again-on-request.md)).
+  The owner chose that nothing
   starts by itself: a click on a stopped session starts it, and so does
   `gypaete attach`. An agent goes on with its conversation, a shell is a
   new shell in the same directory, and any other program waits for Enter in
@@ -293,8 +293,8 @@ What came out of it so far:
 ## 3. Review
 
 - Merging the work of a worktree, which the owner asked for on 2026-12-23
-  ([ADR-0028](adr/0028-the-agent-of-a-worktree-says-it-is-ready-to-merge.md),
-  proposed and not accepted yet). In this order:
+  ([ADR-0028](adr/0028-the-agent-of-a-worktree-says-it-is-ready-to-merge.md)).
+  In this order:
   - `gypaete ready`, with which the agent of a worktree says that it can be
     merged, once Gypaete has checked it against git; shown in the window and
     in the list. **Exists** since that day. It was tried by hand on a
@@ -302,8 +302,8 @@ What came out of it so far:
   - The merge itself, on this machine, from the line of a worktree that is
     ready, with its removal, once what its agent said last was read
     ([ADR-0029](adr/0029-the-window-merges-a-worktree-that-was-read.md),
-    proposed and not accepted yet). **Exists** since that day. It was tried
-    in tests only.
+    proposed and not accepted yet). **Exists** since that day. The
+    owner merged a first worktree with it the same day.
   - Several that are ready, merged one at a time: after each merge the agent
     of the next one is asked to take it in and to run the tests again.
     Planned.
