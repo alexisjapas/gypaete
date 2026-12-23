@@ -54,7 +54,7 @@ including the closest existing project, OxiMux.
 | Agent status for Claude Code, shown in the list of sessions, with desktop notifications | 2 | Implemented, tried in one short session |
 | Repositories, a worktree and a branch per task, setup scripts; tasks started from the window | 2 | Implemented, tried on a throwaway repository |
 | Adding a repository, opening and removing a worktree from the window | 2 | Implemented, tried in tests only |
-| Replacing the daemon without ending a session; a client says when the daemon is another build | 2 | Implemented, tried from the command line |
+| Replacing the daemon without ending a session; a client says when the daemon is another build, when its own build was replaced, and which sessions run in a host of another build | 2 | Implemented, tried from the command line |
 | Codex as a second agent | 2 | Planned |
 | Diff review, line comments sent back to the agent, commit and push | 3 | Planned |
 | Remote access over iroh, QR pairing, Android client | 4 | Planned |
@@ -110,7 +110,8 @@ What it does and does not do:
   and comes back with the exact screen it had. `gypaete daemon restart`
   replaces the daemon by the one of the program that is installed now, as
   after an upgrade; the window and `gypaete list` say when the daemon is
-  another build than they are.
+  another build than they are, and which sessions still run in a host of
+  another build than the daemon.
 - The window lists the sessions beside the terminal of the selected one.
   Ctrl+Shift+T starts a session, Ctrl+Shift+W closes the one shown, Ctrl+Tab
   and Ctrl+Shift+Tab go from one to the next. A session whose program ended

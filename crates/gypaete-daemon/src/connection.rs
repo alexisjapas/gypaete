@@ -15,7 +15,7 @@ use std::sync::mpsc::{self, Receiver as Queue, SyncSender};
 use std::thread;
 use std::time::Duration;
 
-use gypaete_proto::handshake::{self, Protocol};
+use gypaete_proto::handshake::{self, Protocol, Told};
 use gypaete_proto::{
     ClientMessage, HostMessage, HostRequest, ProtocolError, Receiver, Sender, ServerMessage,
     SessionId, SessionInfo, WireMessage,
@@ -61,6 +61,9 @@ pub(crate) type ClientLink = Link<ServerMessage>;
 /// described it when the daemon connected.
 pub(crate) struct HostLink {
     pub(crate) info: SessionInfo,
+    /// Which build of its program the host said it is; empty when it said
+    /// none.
+    pub(crate) build: String,
     link: Link<HostRequest>,
 }
 
@@ -78,13 +81,22 @@ impl HostLink {
     }
 }
 
+/// What the daemon tells each client of itself when a connection opens.
+pub(crate) struct Identity {
+    /// Which build of its program the daemon is; empty when it could not
+    /// look at it.
+    pub(crate) build: String,
+    /// The builds whose place it took, the last one first.
+    pub(crate) replaced: Vec<String>,
+}
+
 /// Hands each client to a thread of its own, so that one that connects and
 /// says nothing does not keep the others out.
 pub(crate) fn accept_clients(
     listener: &UnixListener,
     events: &SyncSender<Event>,
     closing: &AtomicBool,
-    build: &Arc<str>,
+    identity: &Arc<Identity>,
 ) {
     let mut next_id = 1;
     for stream in listener.incoming() {
@@ -97,16 +109,21 @@ pub(crate) fn accept_clients(
         let id = next_id;
         next_id += 1;
         let events = events.clone();
-        let build = Arc::clone(build);
+        let identity = Arc::clone(identity);
         // Without a thread the connection is dropped, which the client sees.
         let _ = thread::Builder::new()
             .name("gypaete-client".to_owned())
-            .spawn(move || serve_client(stream, id, &events, &build));
+            .spawn(move || serve_client(stream, id, &events, &identity));
     }
 }
 
-fn serve_client(mut stream: UnixStream, id: u64, events: &SyncSender<Event>, build: &str) {
-    if handshake::accept(&mut stream, Protocol::Client, SOFTWARE, build).is_err() {
+fn serve_client(mut stream: UnixStream, id: u64, events: &SyncSender<Event>, identity: &Identity) {
+    let told = Told {
+        software: SOFTWARE,
+        build: &identity.build,
+        replaced: &identity.replaced,
+    };
+    if handshake::accept(&mut stream, Protocol::Client, told).is_err() {
         return;
     }
     let Some(link) = start_writer(&stream, id, CLIENT_OUTBOX, "gypaete-client-writer") else {
@@ -207,7 +224,7 @@ pub(crate) fn connect_host(
     stream
         .set_read_timeout(Some(HOST_HANDSHAKE))
         .map_err(connect)?;
-    handshake::connect(&mut stream, Protocol::Host, SOFTWARE)?;
+    let host = handshake::connect(&mut stream, Protocol::Host, SOFTWARE)?;
 
     // A host introduces its session before anything else.
     let mut messages =
@@ -225,7 +242,12 @@ pub(crate) fn connect_host(
         link: id,
         session: info.id.clone(),
     };
-    Ok((HostLink { info, link }, reader))
+    let host = HostLink {
+        info,
+        build: host.build,
+        link,
+    };
+    Ok((host, reader))
 }
 
 /// Starts the thread that writes to `stream` and returns the queue it drains.

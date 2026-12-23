@@ -153,6 +153,7 @@ mod tests {
             status_unix_ms: 0,
             repository: repository.to_owned(),
             worktree: worktree.to_owned(),
+            host_is_another_build: false,
         }
     }
 

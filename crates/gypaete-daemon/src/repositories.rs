@@ -961,6 +961,7 @@ mod tests {
             status_unix_ms: 0,
             repository: String::new(),
             worktree: String::new(),
+            host_is_another_build: false,
         };
         assert_eq!(
             refused(Some(Running {

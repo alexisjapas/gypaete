@@ -7,12 +7,16 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
 
-use gypaete_proto::local::{READY_LINE, RUNTIME_DIR_VARIABLE, RuntimeDir};
+use gypaete_proto::local::{READY_LINE, RUNTIME_DIR_VARIABLE, RuntimeDir, TOO_OLD_LINE};
 
 use crate::ClientError;
 
 /// Names the `gypaete` program, for when it is not next to the client.
 pub const PROGRAM_VARIABLE: &str = "GYPAETE_BIN";
+
+/// What `gypaete daemon` is given to take the place of the daemon that
+/// runs, instead of leaving it alone.
+pub const REPLACE_OPTION: &str = "--replace";
 
 /// A log larger than this, in bytes, is put aside when a daemon is started.
 const LOG_LIMIT: u64 = 1 << 20;
@@ -37,6 +41,25 @@ pub fn daemon_program() -> PathBuf {
 /// The daemon outlives the program that started it. What it logs goes to
 /// `daemon.log` in the directory, and so does what the hosts it starts log.
 pub fn start_daemon(program: &Path, directory: &RuntimeDir) -> Result<(), ClientError> {
+    run_daemon(program, directory, false)
+}
+
+/// Starts a daemon for `directory` that takes the place of the one that
+/// runs there, and returns once it is ready. With none to replace, one is
+/// started as [`start_daemon`] does.
+///
+/// It is the new daemon that asks the other one to stop, while it holds the
+/// lock on starting: the clients that are hung up on, this one among them
+/// if it is connected, find the new daemon when they connect again, and
+/// not a daemon that one of them started first. The sessions go on.
+///
+/// [`ClientError::TooOldToStop`] when the daemon that runs does not know
+/// how to stop: it is left as it is.
+pub fn replace_daemon(program: &Path, directory: &RuntimeDir) -> Result<(), ClientError> {
+    run_daemon(program, directory, true)
+}
+
+fn run_daemon(program: &Path, directory: &RuntimeDir, replace: bool) -> Result<(), ClientError> {
     let failed = |reason: String| ClientError::Start {
         program: program.to_owned(),
         reason,
@@ -53,6 +76,7 @@ pub fn start_daemon(program: &Path, directory: &RuntimeDir) -> Result<(), Client
 
     let mut child = Command::new(program)
         .arg("daemon")
+        .args(replace.then_some(REPLACE_OPTION))
         .env(RUNTIME_DIR_VARIABLE, directory.path())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -75,13 +99,15 @@ pub fn start_daemon(program: &Path, directory: &RuntimeDir) -> Result<(), Client
             let _ = child.wait();
         });
 
-    if line.trim_end() == READY_LINE {
-        Ok(())
-    } else {
-        Err(failed(format!(
+    match line.trim_end() {
+        READY_LINE => Ok(()),
+        TOO_OLD_LINE if replace => Err(ClientError::TooOldToStop),
+        "" => Err(failed(format!(
             "it stopped before it was ready; see {}",
             directory.path().join("daemon.log").display()
-        )))
+        ))),
+        // Why it could not take the place of the other one, in its words.
+        reason => Err(failed(reason.to_owned())),
     }
 }
 
@@ -92,7 +118,9 @@ pub fn start_daemon(program: &Path, directory: &RuntimeDir) -> Result<(), Client
 ///
 /// The hosts of the sessions that go on wrote to that log and keep it open:
 /// what they write from then on goes to the file that was put aside. Nothing
-/// is put aside while a daemon runs.
+/// is put aside while a daemon runs, but when another one is started to
+/// take its place: the last lines of the daemon that stops then go to that
+/// file as well.
 fn open_log(log: &Path, limit: u64) -> io::Result<File> {
     if std::fs::metadata(log).is_ok_and(|log| log.len() > limit) {
         let mut aside = log.as_os_str().to_owned();

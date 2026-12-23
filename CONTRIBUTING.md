@@ -110,8 +110,10 @@ gypaete daemon stop
 
 Stopping the daemon alone ends no session: the hosts keep running, and the
 next daemon for that directory finds them. That is also how a daemon is
-replaced after a build: `gypaete daemon restart` stops the one that runs and
-starts the one of the program it is typed with.
+replaced after a build: `gypaete daemon restart` puts the daemon of the
+program it is typed with in the place of the one that runs. A session that
+was there keeps its host, which is the build before: `gypaete list` names
+those.
 
 ### The development version, without a terminal
 

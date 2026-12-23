@@ -130,6 +130,7 @@ impl HostConfig {
             size,
             cell_pixels,
             emulator,
+            build: String::new(),
         })
     }
 }
@@ -170,6 +171,8 @@ mod tests {
                 scrollback_lines: 2_000,
                 ..EmulatorConfig::default()
             },
+            // Not an argument: a host is not told which build it is.
+            build: String::new(),
         }
     }
 

@@ -29,7 +29,7 @@ use crate::metrics::Metrics;
 use crate::places::{self, Heading, Row};
 use crate::terminal_element::{CellSize, measure_cell};
 use crate::terminal_view::TerminalView;
-use crate::workspace::{Connector, Said, Workspace, session_to_create};
+use crate::workspace::{Connector, DaemonBuild, Said, Workspace, session_to_create};
 
 const TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -459,7 +459,12 @@ impl Drop for Harness {
 }
 
 fn start_daemon(connector: &Connector) -> Daemon {
-    Daemon::start(DaemonConfig {
+    Daemon::start(daemon_config(connector)).expect("the daemon starts")
+}
+
+/// What the daemon of a test is started with.
+fn daemon_config(connector: &Connector) -> DaemonConfig {
+    DaemonConfig {
         runtime_dir: connector.runtime_dir.clone(),
         launcher: Arc::new(ThreadLauncher),
         // The program that goes with the window, when a test wrote one: the
@@ -475,8 +480,7 @@ fn start_daemon(connector: &Connector) -> Daemon {
                 .env("GIT_CONFIG_NOSYSTEM", "1"),
         ),
         data_dir: connector.runtime_dir.path().join("data"),
-    })
-    .expect("the daemon starts")
+    }
 }
 
 fn open_window(
@@ -1907,7 +1911,9 @@ fn a_daemon_of_another_build_is_said_and_restarted_from_the_window() {
     let mut harness = Harness::start("printf one; cat");
     harness.wait_until("the session", |snapshot| snapshot.row_text(0) == "one");
     // A window that has no program to compare the daemon with says nothing.
-    harness.wait_for_window("nothing is said", |window| !window.other_build);
+    harness.wait_for_window("nothing is said", |window| {
+        window.daemon == DaemonBuild::Same
+    });
 
     // The program that goes with the window. The daemon that runs did not
     // say which build it is, as one from before builds were told: it is
@@ -1916,7 +1922,9 @@ fn a_daemon_of_another_build_is_said_and_restarted_from_the_window() {
     std::fs::write(&program, "one build").expect("write the program");
     harness.connector.daemon_program = Some(program.clone());
     harness.reopen_window();
-    harness.wait_for_window("the other build is said", |window| window.other_build);
+    harness.wait_for_window("the other build is said", |window| {
+        window.daemon == DaemonBuild::Other
+    });
     harness.wait_until("the session", |snapshot| snapshot.row_text(0) == "one");
     harness.render("daemon_of_another_build");
 
@@ -1928,7 +1936,7 @@ fn a_daemon_of_another_build_is_said_and_restarted_from_the_window() {
     // The window of a test starts no daemon: it finds none, and says so.
     // The session is still shown as it was.
     harness.wait_for_window("the window knows it is disconnected", |window| {
-        window.disconnected().is_some() && !window.other_build
+        window.disconnected().is_some() && window.daemon == DaemonBuild::Same
     });
     serving.join().expect("the daemon stopped");
     assert_eq!(harness.screen().row_text(0), "one");
@@ -1940,7 +1948,9 @@ fn a_daemon_of_another_build_is_said_and_restarted_from_the_window() {
     harness.wait_for_window("the window is connected again", |window| {
         window.disconnected().is_none() && window.sessions.len() == 1
     });
-    harness.wait_for_window("nothing is said", |window| !window.other_build);
+    harness.wait_for_window("nothing is said", |window| {
+        window.daemon == DaemonBuild::Same
+    });
     harness.press("o k enter");
     harness.wait_until("the program answers", |snapshot| {
         snapshot.row_text(1) == "ok"
@@ -1950,7 +1960,70 @@ fn a_daemon_of_another_build_is_said_and_restarted_from_the_window() {
     // then finds a daemon of the build before.
     std::fs::write(&program, "another build").expect("write the program");
     harness.reopen_window();
-    harness.wait_for_window("the other build is said", |window| window.other_build);
+    harness.wait_for_window("the other build is said", |window| {
+        window.daemon == DaemonBuild::Other
+    });
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_window_whose_build_was_replaced_says_so() {
+    let mut harness = Harness::start("printf one; cat");
+    harness.wait_until("the session", |snapshot| snapshot.row_text(0) == "one");
+
+    // The program that goes with the window, and a daemon of that build.
+    let directory = harness.connector.runtime_dir.path().to_owned();
+    let program = directory.join("gypaete");
+    std::fs::write(&program, "one build").expect("write the program");
+    harness.connector.daemon_program = Some(program);
+    harness.stop_daemon();
+    harness.start_daemon();
+    harness.reopen_window();
+    harness.wait_for_window("nothing is said of the daemon", |window| {
+        window.daemon == DaemonBuild::Same && window.sessions.len() == 1
+    });
+    // The host of the session told no build, as one from before hosts told
+    // theirs: the list says that it is another build than the daemon.
+    harness.wait_for_window("the host is said to be another build", |window| {
+        window.sessions[0].host_is_another_build
+    });
+    harness.wait_until("the session", |snapshot| snapshot.row_text(0) == "one");
+    harness.render("host_of_another_build");
+
+    // Another build of the program, installed elsewhere, takes the place
+    // of the daemon: what "Restart the daemon" does in a window of that
+    // build.
+    let newer = directory.join("newer").join("gypaete");
+    std::fs::create_dir_all(newer.parent().expect("a directory")).expect("create");
+    std::fs::write(&newer, "another build").expect("write the program");
+    let daemon = harness.daemon.take().expect("a daemon runs");
+    let serving = std::thread::spawn(move || daemon.wait());
+    let of_the_newer = Connector {
+        daemon_program: Some(newer),
+        ..harness.connector.clone()
+    };
+    harness.daemon =
+        Some(Daemon::replace(daemon_config(&of_the_newer)).expect("the daemon is replaced"));
+    serving.join().expect("the first daemon stopped");
+
+    // The window was hung up on. The window of a test starts no daemon
+    // and waits for none: it can have looked for the next one before it
+    // was there, and then looks again when asked to.
+    harness.wait_for_window("the window noticed", |window| {
+        window.disconnected().is_some() || window.daemon == DaemonBuild::Successor
+    });
+    let mut lost = false;
+    harness.act(|window, _, _| lost = window.disconnected().is_some());
+    if lost {
+        harness.press("y");
+    }
+    // It is this window that is out of date: it says so, and does not
+    // offer to bring back the daemon that was replaced.
+    harness.wait_for_window("the window says it was replaced", |window| {
+        window.daemon == DaemonBuild::Successor && window.sessions.len() == 1
+    });
+    assert_eq!(harness.screen().row_text(0), "one");
+    harness.render("window_of_a_replaced_build");
 }
 
 #[test]

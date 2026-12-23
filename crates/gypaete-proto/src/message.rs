@@ -164,6 +164,14 @@ pub struct SessionInfo {
     /// The worktree of that repository it was started in, by its name;
     /// empty in the main working tree.
     pub worktree: String,
+    /// The host of the session is another build of its program than the
+    /// daemon, or told the daemon none: it is then too old to tell. A host
+    /// stays the build it was started as until its session ends, so what
+    /// was changed in the host since is not in that session.
+    ///
+    /// Said by the daemon, which knows both builds. Always `false` from a
+    /// daemon that has no build of its own to compare with.
+    pub host_is_another_build: bool,
 }
 
 /// A git repository the daemon was told about: it can create worktrees of
@@ -934,6 +942,7 @@ fn session_to_wire(session: &SessionInfo) -> wire::Session {
         agent: session.agent.clone(),
         repository: session.repository.clone(),
         worktree: session.worktree.clone(),
+        host_is_another_build: session.host_is_another_build,
     }
 }
 
@@ -978,6 +987,7 @@ fn session_from_wire(session: wire::Session) -> Result<SessionInfo, ProtocolErro
         status_unix_ms: session.status_unix_ms,
         repository: session.repository,
         worktree: session.worktree,
+        host_is_another_build: session.host_is_another_build,
     })
 }
 
@@ -1105,6 +1115,7 @@ mod tests {
             status_unix_ms: 0,
             repository: String::new(),
             worktree: String::new(),
+            host_is_another_build: false,
         }
     }
 
@@ -1112,6 +1123,7 @@ mod tests {
         SessionInfo {
             repository: "gypaete".to_owned(),
             worktree: "fix-scroll".to_owned(),
+            host_is_another_build: true,
             ..session(id)
         }
     }

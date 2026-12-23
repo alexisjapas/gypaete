@@ -38,7 +38,9 @@ pub use gypaete_proto::{
 };
 
 pub use crate::report::report;
-pub use crate::start::{PROGRAM_VARIABLE, daemon_program, start_daemon};
+pub use crate::start::{
+    PROGRAM_VARIABLE, REPLACE_OPTION, daemon_program, replace_daemon, start_daemon,
+};
 pub use crate::terminal::{RemoteEvent, RemoteTerminal};
 
 #[derive(Debug, thiserror::Error)]
@@ -51,6 +53,11 @@ pub enum ClientError {
     },
     #[error("failed to start the daemon with {program}: {reason}")]
     Start { program: PathBuf, reason: String },
+    /// The daemon that runs was to be replaced, and it does not know the
+    /// request to stop: it is older than the request. Only ending its
+    /// process stops it.
+    #[error("the daemon that runs is too old to be asked to stop")]
+    TooOldToStop,
     /// The connection to the daemon was lost, or closed with [`Client::close`].
     #[error("the connection to the daemon was lost")]
     Disconnected,
@@ -78,7 +85,11 @@ impl ClientError {
     /// The daemon does not know what it was asked: it is older than the
     /// request.
     pub fn is_unsupported(&self) -> bool {
-        matches!(self, Self::Refused(reply) if reply.code == ErrorCode::Unsupported)
+        match self {
+            Self::Refused(reply) => reply.code == ErrorCode::Unsupported,
+            Self::TooOldToStop => true,
+            _ => false,
+        }
     }
 }
 
@@ -146,6 +157,8 @@ pub(crate) struct Inner {
     /// Which build of its program the daemon said it is; empty when it did
     /// not say.
     daemon_build: String,
+    /// The builds whose place the daemon said it took.
+    daemon_replaced: Vec<String>,
     next_id: AtomicU64,
     /// `None` once the connection is lost: nothing more can be waited for.
     waiting: Mutex<Option<HashMap<u64, Waiter>>>,
@@ -176,6 +189,7 @@ impl Client {
             stream,
             daemon: daemon.software,
             daemon_build: daemon.build,
+            daemon_replaced: daemon.replaced,
             next_id: AtomicU64::new(1),
             waiting: Mutex::new(Some(HashMap::new())),
             terminals: Mutex::new(HashMap::new()),
@@ -234,6 +248,17 @@ impl Client {
     pub fn daemon_is_build_of(&self, program: &Path) -> Option<bool> {
         let build = build_of(program)?;
         Some(self.inner.daemon_build == build)
+    }
+
+    /// Whether the daemon at the other end took the place of the build of
+    /// `program` that is there now: it was asked to replace a daemon of
+    /// that build, or one that had replaced it. The program is then the
+    /// one that is out of date, and a daemon started with it would bring
+    /// back what was replaced. `None` when [`Client::daemon_is_build_of`]
+    /// gives none.
+    pub fn daemon_replaced_build_of(&self, program: &Path) -> Option<bool> {
+        let build = build_of(program)?;
+        Some(self.inner.daemon_replaced.contains(&build))
     }
 
     /// Stops the daemon. It hangs up on its clients, this one included, and

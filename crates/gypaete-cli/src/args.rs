@@ -3,7 +3,7 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use gypaete_client::SessionId;
+use gypaete_client::{REPLACE_OPTION, SessionId};
 
 pub(crate) const USAGE: &str = "\
 Usage: gypaete <command>
@@ -53,6 +53,8 @@ Repositories and worktrees:
 
   daemon                    Run the daemon in the foreground; the other
                             commands start one when none is running
+      --replace                 In the place of the daemon that runs, which
+                                is asked to stop first
   daemon stop               Stop the daemon. Its sessions keep running, and
                             the next command starts a daemon that finds
                             them
@@ -103,7 +105,11 @@ pub(crate) enum Command {
         force: bool,
         worktrees: Vec<String>,
     },
-    Daemon,
+    Daemon {
+        /// In the place of the daemon that runs, instead of leaving it
+        /// alone.
+        replace: bool,
+    },
     DaemonStop,
     DaemonRestart,
     /// Runs the host of one session. Started by the daemon, not by hand:
@@ -172,10 +178,11 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command,
         "-V" | "--version" => Ok(Command::Version),
         "list" | "ls" => no_arguments(&command, &rest).map(|()| Command::List),
         "daemon" => match rest.as_slice() {
-            [] => Ok(Command::Daemon),
+            [] => Ok(Command::Daemon { replace: false }),
+            [option] if option == REPLACE_OPTION => Ok(Command::Daemon { replace: true }),
             [what] if what == "stop" => Ok(Command::DaemonStop),
             [what] if what == "restart" => Ok(Command::DaemonRestart),
-            _ => Err("daemon expects stop, restart or nothing".to_owned()),
+            _ => Err("daemon expects stop, restart, --replace or nothing".to_owned()),
         },
         "new" => parse_new(rest).map(Command::New),
         "attach" => match rest.as_slice() {
@@ -407,7 +414,14 @@ mod tests {
     fn commands_are_recognised() {
         assert_eq!(parse_words(&["list"]), Ok(Command::List));
         assert_eq!(parse_words(&["ls"]), Ok(Command::List));
-        assert_eq!(parse_words(&["daemon"]), Ok(Command::Daemon));
+        assert_eq!(
+            parse_words(&["daemon"]),
+            Ok(Command::Daemon { replace: false })
+        );
+        assert_eq!(
+            parse_words(&["daemon", "--replace"]),
+            Ok(Command::Daemon { replace: true })
+        );
         assert_eq!(parse_words(&["daemon", "stop"]), Ok(Command::DaemonStop));
         assert_eq!(
             parse_words(&["daemon", "restart"]),
@@ -415,11 +429,11 @@ mod tests {
         );
         assert_eq!(
             parse_words(&["daemon", "pause"]),
-            Err("daemon expects stop, restart or nothing".to_owned())
+            Err("daemon expects stop, restart, --replace or nothing".to_owned())
         );
         assert_eq!(
             parse_words(&["daemon", "stop", "now"]),
-            Err("daemon expects stop, restart or nothing".to_owned())
+            Err("daemon expects stop, restart, --replace or nothing".to_owned())
         );
         assert_eq!(parse_words(&["--help"]), Ok(Command::Help));
         assert_eq!(parse_words(&["-V"]), Ok(Command::Version));

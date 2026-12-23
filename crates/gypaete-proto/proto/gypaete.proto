@@ -61,6 +61,11 @@ message HelloReply {
   // machine compares it with the build of the program it would start, to
   // tell whether the daemon is that program. Empty when it is not told.
   string build = 4;
+  // The builds whose place this one took, as each told it in `build`: the
+  // daemon it was asked to replace, then those that one had replaced. A
+  // client whose program is one of them knows which of the two is out of
+  // date. Empty when it replaced none, or does not tell.
+  repeated string replaced = 5;
 }
 
 // ------------------------------------------------------------- Shared types
@@ -121,6 +126,12 @@ message Session {
   // The worktree of that repository it was started in, by its name; empty
   // in the main working tree.
   string worktree = 17;
+  // The host of the session is another build of its program than the
+  // daemon, or told the daemon none. A host stays the build it was started
+  // as until its session ends, so what was changed in the host since is not
+  // in that session. Set by the daemon, which knows both builds from the
+  // two handshakes; a host leaves it unset.
+  bool host_is_another_build = 18;
 }
 
 // A git repository the daemon was told about: it can create worktrees of

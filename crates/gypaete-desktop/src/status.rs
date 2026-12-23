@@ -50,6 +50,19 @@ pub(crate) fn badge(session: &SessionInfo) -> Option<Badge> {
     Some(Badge { tone, text })
 }
 
+/// What a row of the list says of a session whose host is another build of
+/// Gypaete than the daemon.
+pub(crate) const ANOTHER_HOST: &str = "host of another build";
+
+/// Whether a row of the list says that the session is kept by a host of
+/// another build than the daemon: what was changed in the host since the
+/// session was started is not in it, and only a new session has it. Not
+/// said of a session whose program has ended, which has nothing left to
+/// gain from another host.
+pub(crate) fn has_another_host(session: &SessionInfo) -> bool {
+    session.exit.is_none() && session.host_is_another_build
+}
+
 /// Something worth telling a user who is not looking at the session.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Notice {
@@ -137,7 +150,25 @@ mod tests {
             status_unix_ms: 0,
             repository: String::new(),
             worktree: String::new(),
+            host_is_another_build: false,
         }
+    }
+
+    #[test]
+    fn a_row_says_that_the_host_is_another_build_while_the_program_runs() {
+        let hosted = |another, exit| SessionInfo {
+            host_is_another_build: another,
+            exit,
+            ..session(Status::None, "")
+        };
+        assert!(!has_another_host(&hosted(false, None)));
+        assert!(has_another_host(&hosted(true, None)));
+        // A session whose program has ended gains nothing from another
+        // host.
+        assert!(!has_another_host(&hosted(
+            true,
+            Some(Exit { code: Some(0) })
+        )));
     }
 
     #[test]

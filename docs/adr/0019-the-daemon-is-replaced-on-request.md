@@ -54,43 +54,84 @@ compares nothing.
 is answered and then obeyed. The daemon first stops taking clients in and
 removes its socket, then hangs up on the clients it has, and lets go of the
 hosts. In that order, so that a client that is hung up on and connects again
-finds no daemon, and starts the next one, instead of meeting the old one on
-its way out. Each connection is closed once what was queued for it is
-written, the answer among it; the process of a daemon can still end before
-that, so a client that is hung up on while it waits for the answer takes the
-hang-up for it. The sessions are not touched: the next daemon finds their
-hosts, as after a crash.
+finds no daemon, instead of meeting the old one on its way out. Each
+connection is closed once what was queued for it is written, the answer
+among it; the process of a daemon can still end before that, so a client
+that is hung up on while it waits for the answer takes the hang-up for it.
+The sessions are not touched: the next daemon finds their hosts, as after a
+crash.
 
-**Nothing replaces a daemon by itself.** A client that finds a daemon of
-another build says so and offers to replace it:
+**The daemon that replaces another takes the place itself.** `gypaete daemon
+--replace` first takes the lock that serializes the start of daemons. Then
+it asks the daemon that runs to stop, waits for it to hang up and to let go
+of the lock of the directory, and starts. A client that is hung up on
+connects again and, finding no daemon, starts the one of its own program,
+as a client always did. That one waits on the first lock, finds the place
+taken and ends, and the client connects to the daemon that was asked for.
+Which daemon comes next is decided by whoever asked for it, not by the
+first client to connect again. With no daemon to replace, `--replace`
+starts one.
 
-- The window shows it where its buttons are, with "Restart the daemon".
-- `gypaete list` adds a note.
-- `gypaete daemon stop` stops the daemon, and `gypaete daemon restart` stops
-  it and starts the one of that program.
+**A daemon tells which builds it took the place of**, in the same answer to
+the handshake: the build of the daemon it replaced, then those that daemon
+had replaced itself, the last one first. Its own build is never among them:
+the same program started again replaced nothing, and a build that comes back
+is the daemon again. A client whose program is one of those builds knows
+which of the two is out of date: itself.
 
-Replacing is stopping: whoever connects next starts a daemon, as whoever
-connects first always did.
+**A host tells the daemon which build it is**, in its own answer to the
+handshake, and the daemon says of each session whether its host is another
+build than the daemon. A host that tells no build is another build: it is
+too old to tell. A daemon that could not look at its own program says it of
+no session.
+
+**Nothing replaces a daemon by itself.** A client says what it found:
+
+- The window shows that the daemon is another build where its buttons are,
+  with "Restart the daemon". When that daemon replaced the build of the
+  window, the window says that its build was replaced, to close it and to
+  open Gypaete again, and offers nothing: restarting would bring back what
+  was replaced. In its list, a session whose host is another build than the
+  daemon says so.
+- `gypaete list` adds a note for either case, and one that names the
+  sessions whose host is another build than the daemon.
+- `gypaete daemon stop` stops the daemon. `gypaete daemon restart` replaces
+  it by the daemon of that program, whichever replaced the other before:
+  typed, it is a request.
 
 ## Consequences
 
 - An upgrade is one click or one command, and no session ends. Tried on
-  2026-12-23 with a debug build and one idle session: `gypaete daemon
-  restart` returned in 5 ms, and the session took input afterwards.
+  2026-12-23 with a debug build, two copies of it standing for two builds,
+  and two idle sessions: `gypaete daemon restart` returned in 20 to 23 ms
+  each of eight times, typed with one copy or the other, and both sessions
+  were listed afterwards, each with the host it was started with.
 - The other clients of the daemon are hung up on. A window connects again by
-  itself; a `gypaete attach` ends, saying that the connection was lost, and
-  has to be run again.
+  itself, to the daemon that was asked for; a `gypaete attach` ends, saying
+  that the connection was lost, and has to be run again.
 - What the hook of an agent reports while no daemon runs is lost: a hook
   starts no daemon. The status of that session is right again at its next
   report.
 - A host stays the build that started it until its session ends. The
   protocol between daemon and hosts has to stay compatible across builds,
-  which ADR-0016 already asks.
-- "Another build" says neither older nor newer. Two installations that share
-  a runtime directory, such as a released Gypaete and a development build,
-  each find the daemon of the other to be another build, and would each
-  replace it if asked. Giving them separate runtime directories is the
+  which ADR-0016 already asks. What changed in the host since is not in
+  that session: the list says which sessions those are, and only a session
+  started again has the new host. Nothing starts one again for the user.
+- "Another build" says neither older nor newer, until one replaced the
+  other. Two installations that share a runtime directory, such as a
+  released Gypaete and a development build, each find the daemon of the
+  other to be another build. The one that was replaced is told so, and its
+  window no longer offers to replace the daemon; its `gypaete daemon
+  restart` still does. Giving them separate runtime directories is the
   answer; nothing does it yet.
+- What a daemon replaced is known to that daemon alone, which hands it to
+  the daemon that replaces it: at most 16 builds, and nothing is written. A
+  daemon that starts after the one before was stopped, ended or lost
+  replaced nothing, and a client of an older build is then offered to
+  restart it, as before.
+- A client built before this was decided does not read what the daemon
+  replaced. Its window still offers to restart the daemon, which brings its
+  own build back.
 - The build is told by the file, not by its contents: the same program
   installed in two places is two builds. That errs towards saying it, which
   costs a notice.
@@ -110,6 +151,17 @@ connects first always did.
   asking, two installations sharing a runtime directory would replace each
   other's daemon in turn, and an older program would silently take the place
   of a newer daemon.
+- **Stop the daemon, and let whoever connects next start one.** What this
+  record first said, and what was built first: replacing was stopping. But
+  every client that is hung up on starts the daemon of its own program.
+  After an upgrade, a window of the build before can be the first to do it,
+  and then brings back the daemon that was just replaced.
+- **Tell which of two builds is the newer one from their dates.** Every file
+  of the Nix store has the same modification time, and a program that is
+  installed again can be an older one. What is known for certain is which
+  build was asked to take the place of which.
+- **Give clients the build of each host, for them to compare.** The daemon
+  knows both builds, and what a client shows is only whether they differ.
 - **Compare version numbers.** Already in the handshake. Every build between
   two releases has the same one, which is the case that was met.
 - **Stamp an identifier in the program when it is built**, a revision or a

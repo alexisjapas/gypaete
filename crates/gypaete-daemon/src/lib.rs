@@ -17,7 +17,7 @@ mod registry;
 mod repositories;
 
 use std::fs::{File, TryLockError};
-use std::io::{self, Write as _};
+use std::io::{self, BufReader, ErrorKind, Write as _};
 use std::net::Shutdown;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
@@ -25,10 +25,16 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
+use gypaete_proto::handshake::{self, Protocol};
 use gypaete_proto::local::{RuntimeDir, build_of};
+use gypaete_proto::{
+    ClientMessage, ClientRequest, ErrorCode, ProtocolError, Receiver as Messages, Sender,
+    ServerMessage, ServerReply,
+};
 
-use crate::connection::{accept_clients, connect_host};
+use crate::connection::{Identity, accept_clients, connect_host};
 use crate::registry::{Event, Registry};
 use crate::repositories::Repositories;
 
@@ -42,6 +48,17 @@ pub const SOFTWARE: &str = concat!("gypaete ", env!("CARGO_PKG_VERSION"));
 /// Events waiting for the thread that owns the state. Whoever produces them
 /// faster than they are handled is slowed down.
 const INBOX_EVENTS: usize = 1024;
+
+/// How long the daemon that runs is given to answer a request to stop, and
+/// then to hang up. The daemon that takes its place holds the lock on
+/// starting meanwhile, and whoever waits for a daemon waits with it: one
+/// that is stuck must not keep them for ever.
+const STOP_PATIENCE: Duration = Duration::from_secs(10);
+
+/// How many builds a daemon tells it took the place of. Each daemon hands
+/// those it knows to the next, and a list that only grows would be told in
+/// every handshake.
+const REPLACED_BUILDS: usize = 16;
 
 /// Overrides where the daemon keeps what must outlast it; used by tests and
 /// by anyone who wants a second, separate daemon.
@@ -112,6 +129,13 @@ pub enum DaemonError {
     },
     #[error("failed to start a daemon thread")]
     Thread(#[source] io::Error),
+    /// The daemon that runs does not know the request to stop: it is older
+    /// than the request, and only ending its process stops it.
+    #[error("the daemon that runs is too old to be asked to stop")]
+    TooOldToStop,
+    /// The daemon that runs was asked to stop, and did not.
+    #[error("the daemon that runs did not stop: {0}")]
+    NotStopped(String),
 }
 
 /// A running daemon. Dropping it stops serving clients; the sessions and
@@ -137,6 +161,28 @@ impl Daemon {
     /// starting is serialized with a lock, so a second daemon started while a
     /// first one is still starting waits for it.
     pub fn start(config: DaemonConfig) -> Result<Daemon, DaemonError> {
+        Self::start_or_replace(config, false)
+    }
+
+    /// Starts a daemon on `config.runtime_dir` in the place of the one that
+    /// runs there, which is asked to stop; with none to replace, as
+    /// [`Daemon::start`] does.
+    ///
+    /// The lock that serializes starting is held from before the other
+    /// daemon is asked to stop until this one is ready. The clients that
+    /// daemon hangs up on connect again, and each starts a daemon of its
+    /// own program when it finds none: they wait on that lock, and then
+    /// find this daemon. So which daemon comes next is decided by whoever
+    /// asked for it, not by the first client to connect again.
+    ///
+    /// The sessions are not touched: this daemon finds their hosts, as one
+    /// that starts after a crash does. It tells its clients which builds
+    /// it took the place of.
+    pub fn replace(config: DaemonConfig) -> Result<Daemon, DaemonError> {
+        Self::start_or_replace(config, true)
+    }
+
+    fn start_or_replace(config: DaemonConfig, replace: bool) -> Result<Daemon, DaemonError> {
         let directory = config.runtime_dir;
         let io_error = |path: PathBuf| move |source| DaemonError::Io { path, source };
         directory
@@ -147,6 +193,8 @@ impl Daemon {
         startup.lock().map_err(io_error(directory.startup_lock()))?;
         let socket = directory.daemon_socket();
         let lock = open_lock(directory.daemon_lock())?;
+        // The builds this daemon takes the place of, when it replaces one.
+        let mut replaced = Vec::new();
         match lock.try_lock() {
             Ok(()) => {}
             Err(TryLockError::WouldBlock) => {
@@ -155,8 +203,12 @@ impl Daemon {
                 // out. A daemon that just ended can leave it for an instant
                 // to a child it was starting, which holds a copy of the lock
                 // until the program of the session replaces it.
-                if UnixStream::connect(&socket).is_ok() {
-                    return Err(DaemonError::AlreadyRunning);
+                match UnixStream::connect(&socket) {
+                    // It has hung up when this returns, and lets go of the
+                    // lock as its process ends.
+                    Ok(running) if replace => replaced = ask_to_stop(running)?,
+                    Ok(_) => return Err(DaemonError::AlreadyRunning),
+                    Err(_) => {}
                 }
                 lock.lock().map_err(io_error(directory.daemon_lock()))?;
             }
@@ -180,13 +232,29 @@ impl Daemon {
 
         // Which build of the program this is, as of now: the file can be
         // replaced by another build while this daemon runs.
-        let build: Arc<str> = build_of(&config.program).unwrap_or_default().into();
+        let build = build_of(&config.program).unwrap_or_default();
+        // A build did not take its own place: the same program started
+        // again replaced nothing, and a build that comes back after another
+        // one is the daemon again, not one of those that were.
+        replaced.retain(|other| !other.is_empty() && *other != build);
+        let mut seen = Vec::new();
+        replaced.retain(|other| {
+            let first = !seen.contains(other);
+            seen.push(other.clone());
+            first
+        });
+        replaced.truncate(REPLACED_BUILDS);
+        if let Some(last) = replaced.first() {
+            log::info!("took the place of the daemon of build {last}");
+        }
+        let identity = Arc::new(Identity { build, replaced });
         let (events, inbox) = mpsc::sync_channel(INBOX_EVENTS);
         let (ask_to_stop, stop_asked) = mpsc::sync_channel(1);
         let mut registry = Registry::new(
             directory.clone(),
             config.launcher,
             config.program,
+            identity.build.clone(),
             Repositories::new(config.git, config.data_dir),
             events.clone(),
             ask_to_stop,
@@ -224,7 +292,7 @@ impl Daemon {
             let events = events.clone();
             let closing = Arc::clone(&closing);
             spawn_thread("gypaete-accept", move || {
-                accept_clients(&listener, &events, &closing, &build);
+                accept_clients(&listener, &events, &closing, &identity);
             })?
         };
 
@@ -273,6 +341,70 @@ impl Drop for Daemon {
         if let Some(registry) = self.registry.take() {
             let _ = registry.join();
         }
+    }
+}
+
+/// Asks the daemon at the other end of `stream` to stop, as a client does,
+/// and returns once it has hung up: it then takes no client in any more.
+/// Returns the builds it leaves behind, its own first and then those it had
+/// taken the place of.
+fn ask_to_stop(mut stream: UnixStream) -> Result<Vec<String>, DaemonError> {
+    fn failed(error: &dyn std::error::Error) -> DaemonError {
+        DaemonError::NotStopped(Report(error).to_string())
+    }
+    stream
+        .set_read_timeout(Some(STOP_PATIENCE))
+        .map_err(|error| failed(&error))?;
+    let running = handshake::connect(&mut stream, Protocol::Client, SOFTWARE)
+        .map_err(|error| failed(&error))?;
+    let writing = stream.try_clone().map_err(|error| failed(&error))?;
+    let request = ClientMessage {
+        id: 1,
+        request: ClientRequest::StopDaemon,
+    };
+    Sender::new(writing)
+        .send(&request)
+        .map_err(|error| failed(&error))?;
+
+    let mut messages = Messages::<_, ServerMessage>::new(BufReader::new(stream));
+    loop {
+        match messages.receive() {
+            Ok(ServerMessage::Reply {
+                reply: ServerReply::Error(error),
+                ..
+            }) if error.code == ErrorCode::Unsupported => return Err(DaemonError::TooOldToStop),
+            Ok(ServerMessage::Reply {
+                reply: ServerReply::Error(error),
+                ..
+            }) => return Err(DaemonError::NotStopped(error.message)),
+            // It agreed, and hangs up next. Nothing else was asked for.
+            Ok(_) => {}
+            // It hung up, which it can do before its answer was read: its
+            // process can end with the answer still on its way.
+            Err(ProtocolError::Closed) => break,
+            Err(ProtocolError::Io(error)) if error.kind() == ErrorKind::ConnectionReset => break,
+            Err(ProtocolError::Io(error))
+                if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
+            {
+                return Err(DaemonError::NotStopped(format!(
+                    "{} neither refused nor hung up",
+                    describe(&running.software)
+                )));
+            }
+            Err(error) => return Err(failed(&error)),
+        }
+    }
+
+    let mut builds = vec![running.build];
+    builds.extend(running.replaced);
+    Ok(builds)
+}
+
+fn describe(software: &str) -> &str {
+    if software.is_empty() {
+        "the daemon that runs"
+    } else {
+        software
     }
 }
 

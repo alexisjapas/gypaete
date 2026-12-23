@@ -6,7 +6,7 @@
 //! the window connects to the next one, which has found the same sessions.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use gpui::{
@@ -16,7 +16,7 @@ use gpui::{
 };
 use gypaete_client::{
     Client, ClientError, ClientEvent, CreateSession, RuntimeDir, SessionId, SessionInfo,
-    WorktreeInfo,
+    WorktreeInfo, replace_daemon,
 };
 use gypaete_term::Palette;
 
@@ -63,8 +63,25 @@ pub(crate) struct Connection {
     events: async_channel::Receiver<ClientEvent>,
     sessions: Vec<SessionInfo>,
     worktrees: Vec<WorktreeInfo>,
-    /// The daemon is another build than the program of this window.
-    other_build: bool,
+    daemon: DaemonBuild,
+}
+
+/// How the daemon compares with the `gypaete` program that goes with this
+/// window.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum DaemonBuild {
+    /// It is the build of that program, or there is nothing to compare it
+    /// with.
+    #[default]
+    Same,
+    /// It is another build: it can be older, and not know what the window
+    /// asks. Said where the buttons are, with the way to replace it.
+    Other,
+    /// It is another build, which took the place of the one of this
+    /// window: the window is the one that is out of date. Said where the
+    /// buttons are, without the way to replace the daemon, which would
+    /// bring back what was replaced.
+    Successor,
 }
 
 /// What the window says or asks where its buttons are, until the next key.
@@ -100,11 +117,18 @@ impl Connector {
             }
             _ => Client::connect(&self.runtime_dir.daemon_socket(), SOFTWARE, on_event),
         }?;
-        let other_build = self
-            .daemon_program
-            .as_deref()
-            .and_then(|program| client.daemon_is_build_of(program))
-            == Some(false);
+        let told = |told: fn(&Client, &Path) -> Option<bool>| {
+            self.daemon_program
+                .as_deref()
+                .and_then(|program| told(&client, program))
+        };
+        let daemon = if told(Client::daemon_replaced_build_of) == Some(true) {
+            DaemonBuild::Successor
+        } else if told(Client::daemon_is_build_of) == Some(false) {
+            DaemonBuild::Other
+        } else {
+            DaemonBuild::Same
+        };
         // In this order: a session that appears in between is in both the
         // list and the events, which is harmless; the other way round it
         // would be in neither.
@@ -118,7 +142,7 @@ impl Connector {
             events,
             sessions,
             worktrees,
-            other_build,
+            daemon,
         })
     }
 }
@@ -173,10 +197,8 @@ pub(crate) struct Workspace {
     asking: bool,
     /// What the window says or asks, until the next key.
     pub(crate) said: Option<Said>,
-    /// The daemon is another build of Gypaete than this window: it can be
-    /// older, and not know what the window asks. Said where the buttons
-    /// are, with the way to replace it.
-    pub(crate) other_build: bool,
+    /// How the daemon compares with the program of this window.
+    pub(crate) daemon: DaemonBuild,
     /// The sessions looked at since the window opened. A session that is
     /// not shown asks the daemon for nothing.
     views: HashMap<SessionId, Shown>,
@@ -222,7 +244,7 @@ impl Workspace {
             prompt: None,
             asking: false,
             said: None,
-            other_build: false,
+            daemon: DaemonBuild::Same,
             views: HashMap::new(),
             selection: Selection::Nothing,
             focus_handle: cx.focus_handle(),
@@ -286,11 +308,11 @@ impl Workspace {
             events,
             sessions,
             worktrees,
-            other_build,
+            daemon,
         } = connection;
         self.sessions = sessions;
         self.worktrees = worktrees;
-        self.other_build = other_build;
+        self.daemon = daemon;
         places::arrange(&mut self.sessions, &self.worktrees);
         self.disconnected = None;
 
@@ -369,7 +391,7 @@ impl Workspace {
                 self.prompt = None;
                 self.said = None;
                 self.listing_again = false;
-                self.other_build = false;
+                self.daemon = DaemonBuild::Same;
                 self.reconnect(window, cx);
                 cx.notify();
             }
@@ -401,16 +423,31 @@ impl Workspace {
         .detach();
     }
 
-    /// Asks the daemon to stop, for the daemon of this window to take its
-    /// place. The sessions keep running. The daemon hangs up, and the
-    /// window connects again as after any loss of the connection: that is
-    /// what starts the next daemon, which finds the sessions.
+    /// Has the daemon of this window take the place of the one that runs.
+    /// The sessions keep running.
+    ///
+    /// It is the next daemon that asks the other one to stop, and it holds
+    /// the lock on starting meanwhile. The daemon that stops hangs up, and
+    /// the window connects again as after any loss of the connection; so do
+    /// the other clients, which would each start the daemon of their own
+    /// program if they found none: they all wait for the next daemon, and
+    /// find the sessions there.
+    ///
+    /// A window that starts no daemon only asks the one that runs to stop.
     pub(crate) fn restart_daemon(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(client) = self.client.clone() else {
             return;
         };
         let process = self.connector.runtime_dir.daemon_pid();
-        let stopping = cx.background_spawn(async move { client.stop_daemon() });
+        let connector = self.connector.clone();
+        let stopping = cx.background_spawn(async move {
+            match &connector.daemon_program {
+                Some(program) if connector.starts_daemon => {
+                    replace_daemon(program, &connector.runtime_dir)
+                }
+                _ => client.stop_daemon(),
+            }
+        });
         cx.spawn_in(window, async move |this, cx| {
             if let Err(error) = stopping.await {
                 let _ = this.update_in(cx, |this, window, cx| {
@@ -1181,6 +1218,15 @@ impl Render for Workspace {
                         .child(SharedString::from(badge.text)),
                 );
             }
+            if status::has_another_host(session) {
+                name = name.child(
+                    div()
+                        .truncate()
+                        .text_size(BADGE_TEXT_SIZE)
+                        .text_color(dim)
+                        .child(status::ANOTHER_HOST),
+                );
+            }
 
             let (to_select, to_close) = (session.id.clone(), session.id.clone());
             let mut row = div()
@@ -1351,7 +1397,14 @@ impl Render for Workspace {
                 )
                 // Last, and only when there is something to say: the
                 // daemon is not the one this window would have started.
-                .when(self.other_build, |footer| {
+                .when(self.daemon == DaemonBuild::Successor, |footer| {
+                    footer
+                        .child(small("This build of Gypaete was replaced.".to_owned()))
+                        .child(small(
+                            "Close this window and open Gypaete again.".to_owned(),
+                        ))
+                })
+                .when(self.daemon == DaemonBuild::Other, |footer| {
                     footer
                         .child(small(
                             "The daemon is another build of Gypaete than this window.".to_owned(),

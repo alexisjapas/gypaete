@@ -428,3 +428,44 @@ fn without_a_daemon_the_error_says_so() {
     assert!(matches!(error, ClientError::Start { .. }));
     assert!(error.to_string().contains("stopped before it was ready"));
 }
+
+#[test]
+fn a_client_is_told_which_of_its_program_and_the_daemon_replaced_the_other() {
+    let directory = TestDir::new();
+    // Two builds of the program: the same file in two places.
+    let program = |place: &str| {
+        let path = directory.0.path().join(place).join("gypaete");
+        std::fs::create_dir_all(path.parent().expect("a directory")).expect("create");
+        std::fs::write(&path, "a program").expect("write the program");
+        path
+    };
+    let (old, new) = (program("old"), program("new"));
+    let config = |program: &Path| DaemonConfig {
+        runtime_dir: directory.0.clone(),
+        launcher: Arc::new(ThreadLauncher),
+        program: program.to_owned(),
+        git: Arc::new(GitCli::default()),
+        data_dir: directory.0.path().join("data"),
+    };
+
+    let daemon = Daemon::start(config(&old)).expect("the daemon starts");
+    let serving = std::thread::spawn(move || daemon.wait());
+    let (client, events) = directory.client();
+    assert_eq!(client.daemon_is_build_of(&old), Some(true));
+    assert_eq!(client.daemon_is_build_of(&new), Some(false));
+    // Another build is neither older nor newer, until one took the place
+    // of the other.
+    assert_eq!(client.daemon_replaced_build_of(&old), Some(false));
+    assert_eq!(client.daemon_replaced_build_of(&new), Some(false));
+
+    let _daemon = Daemon::replace(config(&new)).expect("the daemon is replaced");
+    serving.join().expect("the first daemon stopped");
+    assert_eq!(next(&events), ClientEvent::Disconnected);
+    let (client, _events) = directory.client();
+    assert_eq!(client.daemon_is_build_of(&new), Some(true));
+    assert_eq!(client.daemon_replaced_build_of(&new), Some(false));
+    assert_eq!(client.daemon_is_build_of(&old), Some(false));
+    assert_eq!(client.daemon_replaced_build_of(&old), Some(true));
+    // A program that is only a name to look for has no build to compare.
+    assert_eq!(client.daemon_replaced_build_of(Path::new("gypaete")), None);
+}

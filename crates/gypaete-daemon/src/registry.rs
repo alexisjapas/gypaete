@@ -67,6 +67,16 @@ pub(crate) enum Event {
     Stop,
 }
 
+/// A session as its host describes it, with what only the daemon can say of
+/// it: whether that host, which told `host_build` of itself, is another
+/// build than the daemon, which is `daemon_build`. A host that told none is
+/// too old to tell, and is another build. A daemon that has none of its own
+/// has nothing to compare with, and says it of no session.
+fn described(mut info: SessionInfo, host_build: &str, daemon_build: &str) -> SessionInfo {
+    info.host_is_another_build = !daemon_build.is_empty() && host_build != daemon_build;
+    info
+}
+
 /// What a request about repositories does to them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Work {
@@ -127,6 +137,10 @@ pub(crate) struct Registry {
     /// The `gypaete` program: what the hooks of agents run, and what sets a
     /// new worktree up before the program of its session.
     program: PathBuf,
+    /// Which build of that program this daemon is; empty when it could not
+    /// look at it. The host of a session that told another one, or none,
+    /// is said to be another build.
+    build: String,
     repositories: Arc<Repositories>,
     events: SyncSender<Event>,
     /// Told when a client asks the daemon to stop: stopping is for whoever
@@ -154,6 +168,7 @@ impl Registry {
         directory: RuntimeDir,
         launcher: Arc<dyn HostLauncher>,
         program: PathBuf,
+        build: String,
         repositories: Repositories,
         events: SyncSender<Event>,
         stop_asked: SyncSender<()>,
@@ -162,6 +177,7 @@ impl Registry {
             directory,
             launcher,
             program,
+            build,
             repositories: Arc::new(repositories),
             events,
             stop_asked,
@@ -186,7 +202,7 @@ impl Registry {
     }
 
     fn insert(&mut self, host: HostLink) -> SessionInfo {
-        let info = host.info.clone();
+        let info = described(host.info.clone(), &host.build, &self.build);
         let session = Session {
             info: info.clone(),
             host,
@@ -501,6 +517,9 @@ impl Registry {
                     size: create.size,
                     cell_pixels: create.cell_pixels,
                     emulator: EmulatorConfig::default(),
+                    // The host says which build it is: it can be
+                    // another than this daemon.
+                    build: String::new(),
                 },
                 env: (!create.env.is_empty()).then(|| {
                     create
@@ -800,6 +819,7 @@ impl Registry {
                 if info.id != *id {
                     return;
                 }
+                let info = described(info, &session.host.build, &self.build);
                 session.info = info.clone();
                 let attached = session.attached();
                 self.announce(&ServerEvent::SessionChanged(info), attached);

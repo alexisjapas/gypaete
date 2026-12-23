@@ -11,18 +11,19 @@ mod tty;
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::io::{self, Read as _, Write as _};
+use std::os::unix::net::UnixStream;
 use std::process::ExitCode;
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use gypaete_agents::Agent;
 use gypaete_client::{
-    Client, ClientError, ClientEvent, CreateSession, InWorktree, SessionId, SessionInfo, Status,
-    WorktreeInfo, daemon_program,
+    Client, ClientEvent, CreateSession, InWorktree, SessionId, SessionInfo, Status, WorktreeInfo,
+    build_of, daemon_program, replace_daemon,
 };
 use gypaete_daemon::{Daemon, DaemonConfig, DaemonError, GitCli, ProcessLauncher, Report};
 use gypaete_host::HostConfig;
-use gypaete_proto::local::{READY_LINE, RuntimeDir, SESSION_VARIABLE};
+use gypaete_proto::local::{READY_LINE, RuntimeDir, SESSION_VARIABLE, TOO_OLD_LINE};
 
 use crate::args::{Command, New};
 use crate::attach::Ending;
@@ -64,7 +65,7 @@ fn run(command: Command) -> Result<ExitCode, String> {
     match command {
         Command::Help => print(args::USAGE.trim_end()),
         Command::Version => print(SOFTWARE),
-        Command::Daemon => return daemon(),
+        Command::Daemon { replace } => return daemon(replace),
         Command::DaemonStop => {
             if stop_daemon(&RuntimeDir::from_env())? {
                 say("The daemon stopped. Its sessions keep running.");
@@ -73,18 +74,31 @@ fn run(command: Command) -> Result<ExitCode, String> {
             }
         }
         Command::DaemonRestart => {
-            let stopped = stop_daemon(&RuntimeDir::from_env())?;
+            let directory = RuntimeDir::from_env();
             let program = daemon_program();
+            // Only for what is said afterwards: a daemon that ends or
+            // starts in between changes the words, not what is done.
+            let running = UnixStream::connect(directory.daemon_socket()).is_ok();
+            // The daemon of this program takes the place itself: the other
+            // clients, which are hung up on and connect again, find it
+            // rather than each start the daemon of their own program.
+            replace_daemon(&program, &directory).map_err(|error| {
+                if error.is_unsupported() {
+                    too_old_to_stop(&directory)
+                } else {
+                    explain(error)
+                }
+            })?;
             let client = connect()?;
-            // Whoever asks for a daemon starts one: another program can
-            // have been first.
+            // It is told by whoever comes next, which can be another
+            // program that was asked the same.
             if client.daemon_is_build_of(&program) == Some(false) {
                 return Err(
-                    "another program started a daemon first, and it is not of this build"
+                    "another program replaced the daemon since, and it is not of this build"
                         .to_owned(),
                 );
             }
-            say(if stopped {
+            say(if running {
                 "The daemon was replaced. Its sessions keep running."
             } else {
                 "No daemon was running: one was started."
@@ -102,13 +116,24 @@ fn run(command: Command) -> Result<ExitCode, String> {
                 let home = std::env::var("HOME").unwrap_or_default();
                 print(table(&sessions, &home).trim_end());
             }
-            // What this program can do and the daemon cannot is refused
-            // when it is asked for: better known before.
-            if client.daemon_is_build_of(&daemon_program()) == Some(false) {
+            let program = daemon_program();
+            if client.daemon_replaced_build_of(&program) == Some(true) {
+                // It is this program that is out of date, and the daemon
+                // that was put in its place.
+                say(
+                    "note: the daemon is a build of gypaete that replaced the build of this \
+                     program; `gypaete daemon restart` would bring that build back",
+                );
+            } else if client.daemon_is_build_of(&program) == Some(false) {
+                // What this program can do and the daemon cannot is refused
+                // when it is asked for: better known before.
                 say(
                     "note: the daemon is another build of gypaete than this program; \
                      `gypaete daemon restart` replaces it, and its sessions keep running",
                 );
+            }
+            if let Some(note) = other_hosts(&sessions) {
+                say(&note);
             }
         }
         Command::New(new) => return create(&connect()?, new),
@@ -242,9 +267,13 @@ fn stop_daemon(directory: &RuntimeDir) -> Result<bool, String> {
         Err(error) if error.is_not_running() => return Ok(false),
         Err(error) => return Err(explain(error)),
     };
-    client
-        .stop_daemon()
-        .map_err(|error| why_not_stopped(&error, directory))?;
+    client.stop_daemon().map_err(|error| {
+        if error.is_unsupported() {
+            too_old_to_stop(directory)
+        } else {
+            explain(error)
+        }
+    })?;
     match gone.recv_timeout(STOP_PATIENCE) {
         Ok(()) => Ok(true),
         Err(_) => Err(format!(
@@ -254,12 +283,9 @@ fn stop_daemon(directory: &RuntimeDir) -> Result<bool, String> {
     }
 }
 
-/// Why a daemon did not stop. One that does not know the request is older
-/// than the request: what is left is to end its process.
-fn why_not_stopped(error: &ClientError, directory: &RuntimeDir) -> String {
-    if !error.is_unsupported() {
-        return explain(error);
-    }
+/// Why a daemon that does not know the request to stop did not: it is older
+/// than the request, and what is left is to end its process.
+fn too_old_to_stop(directory: &RuntimeDir) -> String {
     let how = match directory.daemon_pid() {
         Some(pid) => format!("`kill {pid}`"),
         None => format!("the identifier in {}", directory.daemon_lock().display()),
@@ -273,18 +299,28 @@ fn why_not_stopped(error: &ClientError, directory: &RuntimeDir) -> String {
 /// Runs the daemon until it is asked to stop, or killed. Whoever started
 /// it reads one line on its standard output, which says that a daemon is
 /// ready: this one, or the one that was there before.
-fn daemon() -> Result<ExitCode, String> {
+///
+/// With `replace` it takes the place of the daemon that runs, which it asks
+/// to stop. If that one does not stop, the line says why no daemon of this
+/// program is ready: [`TOO_OLD_LINE`], or the reason in words.
+fn daemon(replace: bool) -> Result<ExitCode, String> {
     let program = std::env::current_exe()
         .map_err(|error| format!("cannot tell where this program is: {error}"))?;
-    let started = Daemon::start(DaemonConfig {
-        runtime_dir: RuntimeDir::from_env(),
+    let directory = RuntimeDir::from_env();
+    let config = DaemonConfig {
+        runtime_dir: directory.clone(),
         launcher: Arc::new(ProcessLauncher {
             program: program.clone(),
         }),
         program,
         git: Arc::new(GitCli::default()),
         data_dir: gypaete_daemon::data_dir_from_env(),
-    });
+    };
+    let started = if replace {
+        Daemon::replace(config)
+    } else {
+        Daemon::start(config)
+    };
     match started {
         Ok(daemon) => {
             print(READY_LINE);
@@ -294,7 +330,17 @@ fn daemon() -> Result<ExitCode, String> {
             print(READY_LINE);
             say("gypaete: a daemon is already running");
         }
-        Err(error) => return Err(explain(error)),
+        Err(DaemonError::TooOldToStop) => {
+            print(TOO_OLD_LINE);
+            return Err(too_old_to_stop(&directory));
+        }
+        Err(error) => {
+            let reason = explain(error);
+            if replace {
+                print(&reason.replace('\n', " "));
+            }
+            return Err(reason);
+        }
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -303,8 +349,15 @@ fn daemon() -> Result<ExitCode, String> {
 /// that started it reads one line on its standard output: that the host is
 /// ready, or why it cannot be.
 fn host(args: Vec<OsString>) -> Result<ExitCode, String> {
-    let served = HostConfig::from_args(args)
-        .and_then(|config| gypaete_host::serve(config, || print(READY_LINE)).map_err(explain));
+    let served = HostConfig::from_args(args).and_then(|mut config| {
+        // Which build this host is, for its session to tell: it stays that
+        // build until the session ends, whatever daemon serves it by then.
+        config.build = std::env::current_exe()
+            .ok()
+            .and_then(|program| build_of(&program))
+            .unwrap_or_default();
+        gypaete_host::serve(config, || print(READY_LINE)).map_err(explain)
+    });
     match served {
         Ok(()) => Ok(ExitCode::SUCCESS),
         Err(reason) => {
@@ -431,6 +484,32 @@ fn attach_to(client: &Client, session: &SessionId) -> Result<ExitCode, String> {
         Ending::Terminated => return Ok(ExitCode::FAILURE),
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// What to say of the sessions whose host is another build than the
+/// daemon: what was changed in the host since they were started is not in
+/// them. `None` when there is none to name. A session whose program has
+/// ended has nothing left to gain from another host.
+fn other_hosts(sessions: &[SessionInfo]) -> Option<String> {
+    let others: Vec<String> = sessions
+        .iter()
+        .filter(|session| session.exit.is_none() && session.host_is_another_build)
+        .map(|session| session.id.to_string())
+        .collect();
+    let (which, what) = match others.as_slice() {
+        [] => return None,
+        [one] => (
+            format!("session {one} runs in a host"),
+            "keeps it until it ends",
+        ),
+        [first @ .., last] => (
+            format!("sessions {} and {last} run in hosts", first.join(", ")),
+            "keep them until they end",
+        ),
+    };
+    Some(format!(
+        "note: {which} of another build of gypaete than the daemon, and {what}"
+    ))
 }
 
 /// The sessions, one per line, in columns. The last column, what the agents
@@ -735,7 +814,37 @@ mod tests {
             status_unix_ms: 0,
             repository: String::new(),
             worktree: String::new(),
+            host_is_another_build: false,
         }
+    }
+
+    #[test]
+    fn the_sessions_kept_by_a_host_of_another_build_are_named() {
+        let hosted = |id: &str, another: bool| SessionInfo {
+            host_is_another_build: another,
+            ..session(id, "cat", "/")
+        };
+        assert_eq!(other_hosts(&[hosted("1", false), hosted("2", false)]), None);
+        assert_eq!(
+            other_hosts(&[hosted("1", false), hosted("2", true)]).as_deref(),
+            Some(
+                "note: session 2 runs in a host of another build of gypaete than the daemon, \
+                 and keeps it until it ends"
+            )
+        );
+        assert_eq!(
+            other_hosts(&[hosted("1", true), hosted("2", true), hosted("5", true)]).as_deref(),
+            Some(
+                "note: sessions 1, 2 and 5 run in hosts of another build of gypaete than the \
+                 daemon, and keep them until they end"
+            )
+        );
+        // A session whose program has ended is not worth starting again.
+        let ended = SessionInfo {
+            exit: Some(Exit { code: Some(0) }),
+            ..hosted("3", true)
+        };
+        assert_eq!(other_hosts(&[ended]), None);
     }
 
     #[test]

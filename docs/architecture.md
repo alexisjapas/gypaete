@@ -106,13 +106,27 @@ clients are new and the daemon is not.
   on the same machine compares that with the `gypaete` it would start a
   daemon with, and says when they differ: the window where its buttons are,
   `gypaete list` in a note.
-- A client asks the daemon to stop: `gypaete daemon stop`, or "Restart the
-  daemon" in the window. The daemon stops taking clients in, removes its
-  socket, hangs up on the clients it has and lets go of the hosts. The
-  sessions go on.
-- The next daemon is started the way the first one was, by whoever connects
-  and finds none: the window that was hung up on, or `gypaete daemon
-  restart`, which does both. It finds the hosts and their sessions.
+- A client asks the daemon to stop: `gypaete daemon stop`. The daemon stops
+  taking clients in, removes its socket, hangs up on the clients it has and
+  lets go of the hosts. The sessions go on, and the next daemon finds their
+  hosts.
+- A daemon is replaced by the one that takes its place: `gypaete daemon
+  --replace`, which is what `gypaete daemon restart` and "Restart the
+  daemon" in the window run. It takes the lock that serializes the start of
+  daemons, asks the daemon that runs to stop, waits for it to be gone, and
+  starts. A client that is hung up on starts the daemon of its own program
+  when it finds none: that one waits on the lock and finds the place taken,
+  so the client ends up on the daemon that was asked for, whatever build
+  the client is.
+- A daemon tells each client which builds it took the place of: the one it
+  replaced, and those that one had replaced, at most 16. A client whose
+  program is one of them says that it is the one out of date, not the
+  daemon. The window then asks to be closed and opened again, and does not
+  offer to restart the daemon, which would bring back what was replaced.
+- A host tells the daemon which build it is, and the daemon says of each
+  session whether its host is another build than itself: a host stays the
+  build that started it until its session ends. The window says so in the
+  line of the session, `gypaete list` in a note.
 
 A desktop client connecting to several daemons at once, for example the one on
 the workstation and the one on a VPS, is planned.
@@ -150,8 +164,10 @@ old daemon must keep working with a newer one.
   window, start the command in the worktree of that branch. A repository is
   added by choosing a folder and forgotten from its line, a terminal is
   opened in a worktree, and a worktree is removed. When the daemon is
-  another build than the window, the
-  window says so and offers to restart it. Text is selected in the terminal
+  another build than the window, the window says so and offers to restart
+  it, unless that daemon replaced the build of the window: the window then
+  says that it is the one to open again. A session whose host is another
+  build than the daemon says so in its line. Text is selected in the terminal
   with the mouse and copied
   ([ADR-0020](adr/0020-text-is-selected-by-each-client.md)): what is
   selected is view state, of this window alone. It holds no state of its own
@@ -251,7 +267,9 @@ rots.
   clients and daemons are upgraded independently: a phone application updates
   on its own schedule, and a daemon on a VPS may lag behind the desktop. The
   schema grows by adding fields and messages, which an older peer ignores.
-  In its answer the daemon also tells which build of its program it is.
+  In its answer the daemon also tells which build of its program it is, and
+  which builds it took the place of. A host tells the daemon which build it
+  is the same way.
 - **What a client receives of a terminal**
   ([ADR-0015](adr/0015-clients-pull-grid-updates.md)). Not the bytes the
   program wrote, but the screen: the rows that changed since the last frame
@@ -763,14 +781,23 @@ What milestone 1 leaves out, short of what a terminal user would expect:
   again, and what the hook of an agent reports while no daemon runs is
   lost: the status of that session is right again at its next report.
 - A daemon built before 2026-12-23 does not know how to stop: its process
-  has to be ended, once. The window and `gypaete daemon stop` say so, with
-  its number.
+  has to be ended, once. The window and the command line say so, with its
+  number.
 - Two installations that share a runtime directory, such as a development
   build and a released one, each find the daemon of the other to be another
   build. Nothing gives them separate directories.
-- "Restart the daemon" was tried in the tests of the window, where the
-  daemon runs inside the test, and `gypaete daemon restart` with real
-  processes. A real window restarting a real daemon was not tried.
+- What a daemon replaced is not written anywhere: a daemon that starts
+  after the one before was stopped, ended or lost replaced nothing, and a
+  window of an older build then offers to restart it. A window built before
+  the daemon told what it replaced always offers it.
+- A session whose host is another build than the daemon keeps that host
+  until it ends. The list says so; nothing starts the session again in a
+  host of the build that is installed.
+- Replacing the daemon was tried in the tests, with daemons that run inside
+  the test and with real processes, and by hand with `gypaete daemon
+  restart` between two copies of the program. A real window restarting a
+  real daemon was not tried, nor a real window whose build was replaced:
+  the tests of the window draw both with a daemon inside the test.
 
 What the status of agents leaves out so far:
 

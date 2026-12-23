@@ -13,6 +13,12 @@ use crate::message::SessionId;
 /// accepts connections: whoever started it waits for this line.
 pub const READY_LINE: &str = "ready";
 
+/// What a daemon that was to take the place of another prints instead of
+/// [`READY_LINE`] when that one does not know the request to stop: it is
+/// older than the request, and whoever asked has to say how to end it. Any
+/// other line is the reason why no daemon is ready, in words.
+pub const TOO_OLD_LINE: &str = "too old to stop";
+
 /// Overrides where the runtime directory is; used by tests and by anyone who
 /// wants a second, separate set of sessions.
 pub const RUNTIME_DIR_VARIABLE: &str = "GYPAETE_RUNTIME_DIR";

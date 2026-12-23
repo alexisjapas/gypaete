@@ -75,6 +75,7 @@ impl TestHost {
             size: GridSize::new(40, 6),
             cell_pixels: (8, 16),
             emulator: EmulatorConfig::default(),
+            build: String::new(),
         };
         edit(&mut config);
         let (ready, is_ready) = mpsc::channel();
@@ -293,6 +294,29 @@ fn a_session_is_described_by_what_was_asked_and_where() {
     assert_ne!(info.program, "sh");
     assert!(!info.program.is_empty());
     assert!(info.args.is_empty());
+}
+
+#[test]
+fn a_host_tells_the_daemon_which_build_it_is() {
+    let command = Command::new("sh").args(["-c", "exec cat"]);
+    let host = TestHost::start_with(command.clone(), |config| {
+        config.build = "build 7".to_owned();
+    })
+    .expect("the host starts");
+    let mut stream = UnixStream::connect(host.socket()).expect("connect");
+    let told = handshake::connect(&mut stream, Protocol::Host, "test daemon").expect("handshake");
+    assert_eq!(told.build, "build 7");
+    assert!(told.replaced.is_empty());
+    // Whether that is another build than the daemon is for the daemon to
+    // say: the host leaves it unsaid.
+    let daemon = TestDaemon::connect(host.socket());
+    assert!(!daemon.info().host_is_another_build);
+
+    // A host that was not told which build it is tells none.
+    let host = TestHost::start_with(command, |_| {}).expect("the host starts");
+    let mut stream = UnixStream::connect(host.socket()).expect("connect");
+    let told = handshake::connect(&mut stream, Protocol::Host, "test daemon").expect("handshake");
+    assert_eq!(told.build, "");
 }
 
 #[test]

@@ -81,6 +81,32 @@ pub struct Peer {
     /// was not told: by a program that tells none, by one too old to, and
     /// always for the side that connected.
     pub build: String,
+    /// The builds whose place that build took, as it told them: the one it
+    /// replaced, then those that one had replaced, the last one first.
+    /// Empty like `build`.
+    pub replaced: Vec<String>,
+}
+
+/// What the side that accepts a connection says of itself.
+#[derive(Clone, Copy, Debug)]
+pub struct Told<'a> {
+    /// Name and version of the program, for logs and error messages.
+    pub software: &'a str,
+    /// Which build of that program it is; empty to tell none.
+    pub build: &'a str,
+    /// The builds whose place it took.
+    pub replaced: &'a [String],
+}
+
+impl<'a> Told<'a> {
+    /// A program that tells no build.
+    pub const fn software(software: &'a str) -> Self {
+        Self {
+            software,
+            build: "",
+            replaced: &[],
+        }
+    }
 }
 
 /// Opens a connection from the side that connected.
@@ -92,15 +118,14 @@ pub fn connect<S: Read + Write>(
     connect_with(stream, protocol, protocol.versions(), software)
 }
 
-/// Opens a connection from the side that accepted it. `build` tells the
-/// other side which build of `software` this is; empty to tell none.
+/// Opens a connection from the side that accepted it, which tells the
+/// other side what `told` says of it.
 pub fn accept<S: Read + Write>(
     stream: &mut S,
     protocol: Protocol,
-    software: &str,
-    build: &str,
+    told: Told<'_>,
 ) -> Result<Peer, ProtocolError> {
-    accept_with(stream, protocol, protocol.versions(), software, build)
+    accept_with(stream, protocol, protocol.versions(), told)
 }
 
 fn connect_with<S: Read + Write>(
@@ -127,6 +152,7 @@ fn connect_with<S: Read + Write>(
                 version,
                 software: reply.software,
                 build: reply.build,
+                replaced: reply.replaced,
             })
         }
         Some(wire::hello_reply::Result::Version(version)) => Err(ProtocolError::malformed(
@@ -141,9 +167,13 @@ fn accept_with<S: Read + Write>(
     stream: &mut S,
     protocol: Protocol,
     versions: Versions,
-    software: &str,
-    build: &str,
+    told: Told<'_>,
 ) -> Result<Peer, ProtocolError> {
+    let Told {
+        software,
+        build,
+        replaced,
+    } = told;
     let mut buffer = Vec::new();
     let hello: wire::Hello = read_proto(stream, &mut buffer)?;
 
@@ -164,12 +194,14 @@ fn accept_with<S: Read + Write>(
                     result: Some(wire::hello_reply::Result::Version(version)),
                     software: software.to_owned(),
                     build: build.to_owned(),
+                    replaced: replaced.to_vec(),
                 };
                 write_proto(stream, &mut buffer, &reply)?;
                 return Ok(Peer {
                     version,
                     software: hello.software,
                     build: String::new(),
+                    replaced: Vec::new(),
                 });
             }
             None => Some(format!(
@@ -186,6 +218,7 @@ fn accept_with<S: Read + Write>(
         result: Some(wire::hello_reply::Result::Refused(reason.clone())),
         software: software.to_owned(),
         build: build.to_owned(),
+        replaced: replaced.to_vec(),
     };
     write_proto(stream, &mut buffer, &reply)?;
     Err(ProtocolError::Refused(reason))
@@ -213,7 +246,12 @@ mod tests {
     ) -> (Result<Peer, ProtocolError>, Result<Peer, ProtocolError>) {
         let (mut near, mut far) = UnixStream::pair().expect("socket pair");
         let acceptor = thread::spawn(move || {
-            accept_with(&mut far, accepting.0, accepting.1, "daemon 2.0", "build 7")
+            let told = Told {
+                software: "daemon 2.0",
+                build: "build 7",
+                replaced: &["build 6".to_owned(), "build 4".to_owned()],
+            };
+            accept_with(&mut far, accepting.0, accepting.1, told)
         });
         let connected = connect_with(&mut near, connecting.0, connecting.1, "client 1.0");
         (connected, acceptor.join().expect("acceptor thread"))
@@ -236,6 +274,7 @@ mod tests {
                 software: "daemon 2.0".to_owned(),
                 // Told by the side that accepted, and only by it.
                 build: "build 7".to_owned(),
+                replaced: vec!["build 6".to_owned(), "build 4".to_owned()],
             }
         );
         assert_eq!(
@@ -244,6 +283,7 @@ mod tests {
                 version: 3,
                 software: "client 1.0".to_owned(),
                 build: String::new(),
+                replaced: Vec::new(),
             }
         );
     }
@@ -291,7 +331,7 @@ mod tests {
     fn a_side_that_hangs_up_is_reported_as_closed() {
         let (mut near, far) = UnixStream::pair().expect("socket pair");
         drop(far);
-        let result = accept(&mut near, Protocol::Client, "daemon", "");
+        let result = accept(&mut near, Protocol::Client, Told::software("daemon"));
         assert!(matches!(result, Err(ProtocolError::Closed)));
     }
 }

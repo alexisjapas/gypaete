@@ -165,7 +165,10 @@ What came out of it so far:
   the build before, and that nothing said so. The daemon now tells which
   build it is and is replaced on request, without ending a session:
   [ADR-0019](adr/0019-the-daemon-is-replaced-on-request.md), which is
-  proposed and not accepted yet.
+  proposed and not accepted yet. The daemon that replaces another takes the
+  place itself, so that a window of the build before cannot bring the old
+  one back; a window whose build was replaced says so, and the list says
+  which sessions run in a host of another build than the daemon.
 - The same day also closed gaps that using it meets first. Text is selected
   with the mouse in the terminal and copied
   ([ADR-0020](adr/0020-text-is-selected-by-each-client.md), which is

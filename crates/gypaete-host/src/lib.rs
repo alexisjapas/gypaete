@@ -30,7 +30,7 @@ use std::sync::mpsc::{self, Receiver as Inbox, SyncSender, TrySendError};
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use gypaete_proto::handshake::{self, Protocol};
+use gypaete_proto::handshake::{self, Protocol, Told};
 use gypaete_proto::{
     Exit, Frame, HostMessage, HostRequest, Receiver, Sender, SessionId, SessionInfo, Status,
 };
@@ -85,6 +85,12 @@ pub struct HostConfig {
     /// Size of one cell in pixels, `(0, 0)` when unknown.
     pub cell_pixels: (u16, u16),
     pub emulator: EmulatorConfig,
+    /// Which build of its program the host is (see
+    /// [`gypaete_proto::local::build_of`]), which it tells each daemon that
+    /// connects; empty when that is not known. It is not among the
+    /// arguments of a host: the daemon that starts it can be another build,
+    /// so whoever runs the host looks at the program it runs.
+    pub build: String,
 }
 
 /// What a session was asked to run.
@@ -145,8 +151,9 @@ pub fn serve(config: HostConfig, ready: impl FnOnce()) -> Result<(), HostError> 
     let closing = Arc::new(AtomicBool::new(false));
     let acceptor = {
         let closing = Arc::clone(&closing);
+        let build: Arc<str> = config.build.as_str().into();
         spawn_thread("gypaete-host-accept", move || {
-            accept_loop(&listener, &events, &closing);
+            accept_loop(&listener, &events, &closing, &build);
         })
         .map_err(HostError::Thread)?
     };
@@ -215,6 +222,8 @@ fn session_info(config: &HostConfig, terminal: &Terminal) -> SessionInfo {
         status_unix_ms: 0,
         repository: config.repository.clone(),
         worktree: config.worktree.clone(),
+        // For the daemon to say: it knows which build it is itself.
+        host_is_another_build: false,
     }
 }
 
@@ -667,7 +676,12 @@ fn spawn_thread(
 
 /// Hands each connection to a thread of its own, so that a peer that connects
 /// and says nothing cannot keep the next daemon out.
-fn accept_loop(listener: &UnixListener, events: &SyncSender<Event>, closing: &AtomicBool) {
+fn accept_loop(
+    listener: &UnixListener,
+    events: &SyncSender<Event>,
+    closing: &AtomicBool,
+    build: &Arc<str>,
+) {
     let mut next_id = 1;
     for stream in listener.incoming() {
         if closing.load(Ordering::Acquire) {
@@ -679,17 +693,24 @@ fn accept_loop(listener: &UnixListener, events: &SyncSender<Event>, closing: &At
         let id = next_id;
         next_id += 1;
         let events = events.clone();
+        let build = Arc::clone(build);
         // Without a thread the connection is dropped, which the daemon sees.
         let _ = spawn_thread("gypaete-host-daemon", move || {
-            serve_connection(stream, id, &events);
+            serve_connection(stream, id, &events, &build);
         });
     }
 }
 
 /// Reads the daemon's requests until the connection ends.
-fn serve_connection(mut stream: UnixStream, id: u64, events: &SyncSender<Event>) {
-    // A host tells no build: nothing asks which one runs a session.
-    if handshake::accept(&mut stream, Protocol::Host, SOFTWARE, "").is_err() {
+fn serve_connection(mut stream: UnixStream, id: u64, events: &SyncSender<Event>, build: &str) {
+    // The daemon is told which build this host is: it can be another one,
+    // which then says so of the session.
+    let told = Told {
+        software: SOFTWARE,
+        build,
+        replaced: &[],
+    };
+    if handshake::accept(&mut stream, Protocol::Host, told).is_err() {
         return;
     }
     let (Ok(for_writer), Ok(for_host)) = (stream.try_clone(), stream.try_clone()) else {

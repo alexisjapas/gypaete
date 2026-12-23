@@ -17,7 +17,7 @@ use gypaete_client::{
     Client, ClientEvent, RemoteEvent, RemoteTerminal, SessionId, SessionInfo, Status,
 };
 use gypaete_daemon::DATA_DIR_VARIABLE;
-use gypaete_proto::handshake::{self, Protocol};
+use gypaete_proto::handshake::{self, Protocol, Told};
 use gypaete_proto::local::{RUNTIME_DIR_VARIABLE, RuntimeDir, SESSION_VARIABLE};
 use gypaete_proto::{ClientMessage, ErrorCode, ErrorReply, ServerMessage, ServerReply};
 use gypaete_term::pty;
@@ -204,6 +204,23 @@ impl Sandbox {
         })
         .expect("connect to the daemon");
         (client, events)
+    }
+
+    /// The same program installed elsewhere: another build of it. Returns
+    /// where it is.
+    fn another_build(&self) -> PathBuf {
+        let other = self.programs().join("other").join("gypaete");
+        std::fs::create_dir_all(other.parent().expect("a directory")).expect("create");
+        // Copied by another process: a file this one wrote could still be
+        // open in a child that another test is starting, and a program that
+        // is open for writing cannot be run.
+        let copied = Command::new("cp")
+            .arg(GYPAETE)
+            .arg(&other)
+            .status()
+            .expect("cp runs");
+        assert!(copied.success(), "the program could not be copied");
+        other
     }
 
     fn daemon_pid(&self) -> u32 {
@@ -767,27 +784,22 @@ fn the_log_of_the_daemon_is_put_aside_when_it_grew_too_large() {
 #[test]
 fn a_daemon_of_another_build_is_told_and_replaced() {
     let sandbox = Sandbox::new();
-    // The same program installed elsewhere: another build of it.
-    let other = sandbox.programs().join("other").join("gypaete");
-    std::fs::create_dir_all(other.parent().expect("a directory")).expect("create");
-    // Copied by another process: a file this one wrote could still be open
-    // in a child that another test is starting, and a program that is open
-    // for writing cannot be run.
-    let copied = Command::new("cp")
-        .arg(GYPAETE)
-        .arg(&other)
-        .status()
-        .expect("cp runs");
-    assert!(copied.success(), "the program could not be copied");
-    let started = Command::new(&other)
-        .args(["new", "-d", "-C", "/", "--", "cat"])
-        .envs(sandbox.env())
-        .env_remove("GYPAETE_BIN")
-        .env_remove("GYPAETE_LOG")
-        .stdin(Stdio::null())
-        .output()
-        .expect("the other gypaete runs");
-    assert_eq!(Run::from(started), Run::ok("1\n", ""));
+    let other = sandbox.another_build();
+    let run_other = |args: &[&str]| {
+        let output = Command::new(&other)
+            .args(args)
+            .envs(sandbox.env())
+            .env_remove("GYPAETE_BIN")
+            .env_remove("GYPAETE_LOG")
+            .stdin(Stdio::null())
+            .output()
+            .expect("the other gypaete runs");
+        Run::from(output)
+    };
+    assert_eq!(
+        run_other(&["new", "-d", "-C", "/", "--", "cat"]),
+        Run::ok("1\n", "")
+    );
     let its_daemon = sandbox.daemon_pid();
 
     // This program lists what that daemon has, and says what it found.
@@ -800,13 +812,111 @@ fn a_daemon_of_another_build_is_told_and_replaced() {
     );
     assert_eq!(sandbox.daemon_pid(), its_daemon);
 
-    // Replaced by a daemon of this program, there is nothing to say.
+    // Replaced by a daemon of this program, there is nothing to say of the
+    // daemon. The session keeps the host it was started with, which is
+    // the other build.
     assert_eq!(
         sandbox.run(&["daemon", "restart"]),
         Run::ok("", "The daemon was replaced. Its sessions keep running.\n")
     );
+    let replacement = sandbox.daemon_pid();
+    assert_ne!(replacement, its_daemon);
+    let other_host = "note: session 1 runs in a host of another build of gypaete than the \
+                      daemon, and keeps it until it ends\n";
+    assert_eq!(sandbox.run(&["list"]), Run::ok(&listed.stdout, other_host));
+
+    // The other program is now the one that is out of date, and is told
+    // so: the daemon it finds took the place of its own. It starts none.
+    let from_the_other = run_other(&["list"]);
+    assert_eq!(from_the_other.stdout, listed.stdout);
+    assert_eq!(
+        from_the_other.stderr,
+        format!(
+            "note: the daemon is a build of gypaete that replaced the build of this program; \
+             `gypaete daemon restart` would bring that build back\n{other_host}"
+        )
+    );
+    assert_eq!(sandbox.daemon_pid(), replacement);
+
+    // A session started now has a host of the build of the daemon: only
+    // the first one is named.
+    assert_eq!(
+        sandbox.run(&["new", "-d", "-C", "/", "--", "cat"]),
+        Run::ok("2\n", "")
+    );
+    assert_eq!(sandbox.run(&["list"]).stderr, other_host);
+
+    // Asked for, the build that was replaced comes back, and it is this
+    // program that is told so. Both sessions go on, each with its host.
+    assert_eq!(
+        run_other(&["daemon", "restart"]),
+        Run::ok("", "The daemon was replaced. Its sessions keep running.\n")
+    );
+    let listed = sandbox.run(&["list"]);
+    assert!(listed.stdout.contains("1   running"), "{listed:?}");
+    assert!(listed.stdout.contains("2   running"), "{listed:?}");
+    assert_eq!(
+        listed.stderr,
+        "note: the daemon is a build of gypaete that replaced the build of this program; \
+         `gypaete daemon restart` would bring that build back\n\
+         note: session 2 runs in a host of another build of gypaete than the daemon, and \
+         keeps it until it ends\n"
+    );
+}
+
+#[test]
+fn a_client_of_the_build_that_is_replaced_finds_the_daemon_that_was_asked_for() {
+    let sandbox = Sandbox::new();
+    let other = sandbox.another_build();
+    // What a client of that build starts its daemon with. Through a script,
+    // for that daemon to get the directories of the test and not those of
+    // whoever runs it.
+    let mut script = String::from("#!/bin/sh\n");
+    for (name, value) in sandbox.env() {
+        let (name, value) = (name.to_string_lossy(), value.to_string_lossy());
+        script.push_str(&format!("export {name}='{value}'\n"));
+    }
+    script.push_str(&format!("exec '{}' \"$@\"\n", other.display()));
+    let starter = write_program(&sandbox.programs().join("start-other"), &script);
+
+    let (sender, events) = mpsc::channel();
+    let client = Client::connect_or_start(&sandbox.0, &starter, "test window", move |event| {
+        let _ = sender.send(event);
+    })
+    .expect("the client starts the daemon of its build");
+    assert_eq!(client.daemon_is_build_of(&other), Some(true));
+    let its_daemon = sandbox.daemon_pid();
+
+    // Hung up on, it connects again at once, and starts the daemon of its
+    // build if it finds none: what a window does.
+    let directory = sandbox.0.clone();
+    let window = thread::spawn(move || {
+        let event = events.recv_timeout(PATIENCE).expect("an event");
+        assert_eq!(event, ClientEvent::Disconnected);
+        let client = Client::connect_or_start(&directory, &starter, "test window", |_| {})
+            .expect("the client connects again");
+        (
+            client.daemon_is_build_of(&other),
+            client.daemon_replaced_build_of(&other),
+        )
+    });
+
+    // The daemon that was asked for is the one it finds, which tells it
+    // that its build was replaced: the daemon of that build did not come
+    // back because its client was the first to look for a daemon.
+    assert_eq!(
+        sandbox.run(&["daemon", "restart"]),
+        Run::ok("", "The daemon was replaced. Its sessions keep running.\n")
+    );
+    assert_eq!(
+        window.join().expect("the client ended"),
+        (Some(false), Some(true))
+    );
     assert_ne!(sandbox.daemon_pid(), its_daemon);
-    assert_eq!(sandbox.run(&["list"]), Run::ok(&listed.stdout, ""));
+    // The daemon that runs is the one of this program: nothing is said
+    // of it.
+    assert_eq!(sandbox.run(&["list"]), Run::ok("", "No session.\n"));
+    drop(client);
 }
 
 #[test]
@@ -820,6 +930,13 @@ fn a_daemon_too_old_to_be_asked_to_stop_is_said_to_be() {
         .spawn()
         .expect("sleep runs");
     std::fs::write(sandbox.0.daemon_lock(), format!("{}\n", process.id())).expect("write");
+    // A daemon holds the lock of its directory for as long as it runs: it
+    // is what tells a daemon that is to take its place that it is there.
+    let lock = File::options()
+        .write(true)
+        .open(sandbox.0.daemon_lock())
+        .expect("open the lock");
+    lock.lock().expect("lock");
 
     // A daemon from before the request existed: it shakes hands, tells no
     // build, and does not know what it is asked.
@@ -827,7 +944,13 @@ fn a_daemon_too_old_to_be_asked_to_stop_is_said_to_be() {
     thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { return };
-            if handshake::accept(&mut stream, Protocol::Client, "gypaete 0.0.0", "").is_err() {
+            if handshake::accept(
+                &mut stream,
+                Protocol::Client,
+                Told::software("gypaete 0.0.0"),
+            )
+            .is_err()
+            {
                 continue;
             }
             let Ok(writing) = stream.try_clone() else {
@@ -864,6 +987,7 @@ fn a_daemon_too_old_to_be_asked_to_stop_is_said_to_be() {
 
     let _ = process.kill();
     let _ = process.wait();
+    drop(lock);
     // Nothing of the test is left under that number.
     std::fs::remove_file(sandbox.0.daemon_lock()).expect("remove the lock");
 }

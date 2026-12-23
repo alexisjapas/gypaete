@@ -10,8 +10,10 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use gypaete_daemon::{Daemon, DaemonConfig, DaemonError, GitCli, ThreadLauncher};
-use gypaete_proto::handshake::{self, Protocol};
+use gypaete_daemon::{
+    Daemon, DaemonConfig, DaemonError, GitCli, HostLauncher, Launch, ThreadLauncher,
+};
+use gypaete_proto::handshake::{self, Peer, Protocol};
 use gypaete_proto::local::{REPOSITORY_VARIABLE, RuntimeDir, WORKTREE_VARIABLE, build_of};
 use gypaete_proto::{
     AgentEvent, AgentEventKind, ClientMessage, ClientRequest, CreateSession, ErrorCode, ErrorReply,
@@ -95,13 +97,24 @@ impl TestDir {
     }
 
     fn try_start(&self) -> Result<Daemon, DaemonError> {
-        Daemon::start(DaemonConfig {
+        Daemon::start(self.config())
+    }
+
+    /// Starts a daemon in the place of the one that runs, which has to be
+    /// served as the process of a daemon serves it: until it is asked to
+    /// stop.
+    fn replace(&self) -> Daemon {
+        Daemon::replace(self.config()).expect("the daemon takes the place of the other")
+    }
+
+    fn config(&self) -> DaemonConfig {
+        DaemonConfig {
             runtime_dir: self.0.clone(),
             launcher: Arc::new(ThreadLauncher),
             program: self.program(),
             git: Arc::new(self.git()),
             data_dir: self.data_dir(),
-        })
+        }
     }
 
     fn client(&self) -> TestClient {
@@ -576,13 +589,28 @@ fn the_sessions_survive_the_daemon() {
     assert_eq!(client.create("cat").id, SessionId::new("3"));
 }
 
-/// Which build the daemon of `directory` says it is, in the handshake.
-fn build_told(directory: &TestDir) -> String {
+/// What the daemon of `directory` says of itself in the handshake.
+fn told(directory: &TestDir) -> Peer {
     let mut stream =
         UnixStream::connect(directory.0.daemon_socket()).expect("connect to the daemon");
-    handshake::connect(&mut stream, Protocol::Client, "test client")
-        .expect("handshake")
-        .build
+    handshake::connect(&mut stream, Protocol::Client, "test client").expect("handshake")
+}
+
+/// Which build the daemon of `directory` says it is, in the handshake.
+fn build_told(directory: &TestDir) -> String {
+    told(directory).build
+}
+
+/// Starts hosts that tell the daemon they are a given build, as the hosts
+/// of a `gypaete` of that build do. Those of [`ThreadLauncher`] tell none.
+#[derive(Debug)]
+struct HostsOfBuild(String);
+
+impl HostLauncher for HostsOfBuild {
+    fn launch(&self, mut launch: Launch) -> Result<(), String> {
+        launch.config.build.clone_from(&self.0);
+        ThreadLauncher.launch(launch)
+    }
 }
 
 #[test]
@@ -639,6 +667,181 @@ fn a_daemon_tells_which_build_of_its_program_it_is() {
     let directory = TestDir::new();
     let _daemon = directory.start();
     assert_eq!(build_told(&directory), "");
+}
+
+#[test]
+fn a_daemon_takes_the_place_of_the_one_that_runs() {
+    let directory = TestDir::new();
+    let program = write_program(&directory.fake_gypaete(), FAKE_GYPAETE);
+    let first_build = build_of(&program).expect("a file has a build");
+    let daemon = directory.start();
+    let serving = thread::spawn(move || daemon.wait());
+    assert_eq!(told(&directory).replaced, [""; 0]);
+
+    let mut client = directory.client();
+    let session = client.create("printf 'here'; cat");
+    client.attach(&session.id);
+    let mut before = Snapshot::default();
+    client.frames_until(&session.id, &mut before, |screen| {
+        screen.row_text(0) == "here"
+    });
+
+    // The program is built again, and a daemon of that build takes the
+    // place: it is the one that asks the other to stop, and it is ready
+    // when it is returned.
+    std::fs::write(&program, format!("{FAKE_GYPAETE}# built again\n")).expect("write");
+    let second_build = build_of(&program).expect("a file has a build");
+    let second = directory.replace();
+    assert!(client.messages.receive().is_err());
+    serving.join().expect("the first daemon stopped");
+    let peer = told(&directory);
+    assert_eq!(peer.build, second_build);
+    assert_eq!(peer.replaced, [first_build.as_str()]);
+
+    // It has the session as it was.
+    let mut client = directory.client();
+    assert_eq!(client.list(), std::slice::from_ref(&session));
+    client.attach(&session.id);
+    let mut after = Snapshot::default();
+    assert!(client.frame(&session.id, &mut after));
+    assert_eq!(after, before);
+
+    // The same build started again replaced nothing more than the one
+    // before it did.
+    let serving = thread::spawn(move || second.wait());
+    let third = directory.replace();
+    serving.join().expect("the second daemon stopped");
+    let peer = told(&directory);
+    assert_eq!(peer.build, second_build);
+    assert_eq!(peer.replaced, [first_build.as_str()]);
+
+    // A daemon hands what it replaced to the next: the last one first.
+    std::fs::write(&program, format!("{FAKE_GYPAETE}# and built again\n")).expect("write");
+    let third_build = build_of(&program).expect("a file has a build");
+    let serving = thread::spawn(move || third.wait());
+    let _fourth = directory.replace();
+    serving.join().expect("the third daemon stopped");
+    let peer = told(&directory);
+    assert_eq!(peer.build, third_build);
+    assert_eq!(peer.replaced, [second_build.as_str(), first_build.as_str()]);
+    assert_eq!(directory.client().list(), [session]);
+
+    // With no daemon to replace, one is started, which replaced none.
+    let directory = TestDir::new();
+    write_program(&directory.fake_gypaete(), FAKE_GYPAETE);
+    let _daemon = directory.replace();
+    assert_eq!(told(&directory).replaced, [""; 0]);
+}
+
+#[test]
+fn a_client_that_is_hung_up_on_starts_no_daemon_before_the_one_that_was_asked_for() {
+    let directory = TestDir::new();
+    let program = write_program(&directory.fake_gypaete(), FAKE_GYPAETE);
+    let daemon = directory.start();
+    let serving = thread::spawn(move || daemon.wait());
+
+    // A client of another program. When it is hung up on, it starts the
+    // daemon of its own program, as a client that finds no daemon does.
+    let mut client = directory.client();
+    let other = write_program(
+        &directory.0.path().join("other").join("gypaete"),
+        FAKE_GYPAETE,
+    );
+    let its_daemon = DaemonConfig {
+        program: other,
+        ..directory.config()
+    };
+    let hung_up = thread::spawn(move || {
+        assert!(client.messages.receive().is_err());
+        Daemon::start(its_daemon).map(|_| ())
+    });
+
+    // The daemon that takes the place holds the lock on starting from
+    // before the other one is asked to stop: the daemon of that client
+    // waits for it, and then finds it ready.
+    let _replacement = directory.replace();
+    serving.join().expect("the first daemon stopped");
+    assert!(matches!(
+        hung_up.join().expect("the client ended"),
+        Err(DaemonError::AlreadyRunning)
+    ));
+    assert_eq!(
+        build_told(&directory),
+        build_of(&program).expect("a file has a build")
+    );
+}
+
+#[test]
+fn a_daemon_says_which_sessions_have_a_host_of_another_build() {
+    // A daemon that cannot look at its program has no build of its own to
+    // compare the host of a session with.
+    let directory = TestDir::new();
+    let _daemon = directory.start();
+    assert!(!directory.client().create("cat").host_is_another_build);
+
+    let directory = TestDir::new();
+    let program = write_program(&directory.fake_gypaete(), FAKE_GYPAETE);
+    let hosts_of = |build: String| DaemonConfig {
+        launcher: Arc::new(HostsOfBuild(build)),
+        ..directory.config()
+    };
+    let first_build = build_of(&program).expect("a file has a build");
+    let daemon = Daemon::start(hosts_of(first_build)).expect("the daemon starts");
+    let serving = thread::spawn(move || daemon.wait());
+    let mut client = directory.client();
+    let first = client.create("cat");
+    assert!(!first.host_is_another_build);
+
+    // The program is built again and its daemon replaced. The session
+    // keeps its host, which is the build before; one that is started now
+    // gets a host of the build of the daemon.
+    std::fs::write(&program, format!("{FAKE_GYPAETE}# built again\n")).expect("write");
+    let second_build = build_of(&program).expect("a file has a build");
+    let daemon = Daemon::replace(hosts_of(second_build)).expect("the daemon is replaced");
+    serving.join().expect("the first daemon stopped");
+    let mut client = directory.client();
+    let second = client.create("cat");
+    assert!(!second.host_is_another_build);
+    let others = |client: &mut TestClient| -> Vec<(SessionId, bool)> {
+        client
+            .list()
+            .into_iter()
+            .map(|session| (session.id, session.host_is_another_build))
+            .collect()
+    };
+    assert_eq!(
+        others(&mut client),
+        [(first.id.clone(), true), (second.id.clone(), false)]
+    );
+
+    // It is still said of what that host reports afterwards.
+    client.attach(&first.id);
+    client.send(ClientRequest::Resize {
+        session: first.id.clone(),
+        resize: Resize {
+            size: GridSize::new(50, 10),
+            cell_pixels: (0, 0),
+        },
+    });
+    let changed = client.event(|event| {
+        matches!(event, ServerEvent::SessionChanged(info) if info.size == GridSize::new(50, 10))
+    });
+    let ServerEvent::SessionChanged(info) = changed else {
+        unreachable!("the event that was waited for");
+    };
+    assert!(info.host_is_another_build);
+
+    // A host that tells no build is too old to tell: it is another one.
+    let serving = thread::spawn(move || daemon.wait());
+    let _daemon = directory.replace();
+    serving.join().expect("the second daemon stopped");
+    let mut client = directory.client();
+    let third = client.create("cat");
+    assert!(third.host_is_another_build);
+    assert_eq!(
+        others(&mut client),
+        [(first.id, true), (second.id, false), (third.id, true)]
+    );
 }
 
 #[test]
