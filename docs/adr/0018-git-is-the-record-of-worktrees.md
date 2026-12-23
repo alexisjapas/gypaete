@@ -58,7 +58,7 @@ carries a version number. It is written beside itself and then renamed, under
 a file lock, so that a reader never sees half of it and two daemons that share
 the directory do not lose each other's change. A file of another version is
 refused and left as it is. SQLite remains the plan for state that needs it
-(history, rooms, the tracker of the backlog): a list of a few lines does not.
+(history, the tracker of the backlog): a list of a few lines does not.
 
 **The data directory is not the runtime directory.** It is
 `$GYPAETE_DATA_DIR`, else `$XDG_DATA_HOME/gypaete`, else

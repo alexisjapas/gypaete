@@ -109,18 +109,19 @@ good evidence that the stack works.
 
 According to the same README, it targets macOS and Windows only, its phone
 client is built with React Native, and it does not mention messaging between
-agents. Gypaete targets Linux and NixOS first, a native Android client, and
-mediated rooms. Contributing Linux support to OxiMux instead of starting a new
-project was a real alternative; a separate project was chosen because it is
-also meant as a place to practice building such a system from the ground up.
+agents. Gypaete targets Linux and NixOS first, and a native Android client.
+Contributing Linux support to OxiMux instead of starting a new project was a
+real alternative; a separate project was chosen because it is also meant as a
+place to practice building such a system from the ground up.
 OxiMux remains a useful reference to read (it is Apache-2.0).
 
 ### Other prior art
 
 - [hcom](https://github.com/aannoo/hcom) connects independent coding agents
   through hooks and a local database so they can message each other. Its README
-  does not describe a mechanism that bounds a conversation, which is the part
-  Gypaete's rooms add.
+  does not describe a mechanism that bounds a conversation. Gypaete plans
+  nothing of the kind for now: conversations between agents are among the
+  [ideas for later](ideas.md), where bounding them is the point.
 
 ## Scope of v1
 
@@ -138,8 +139,6 @@ OxiMux remains a useful reference to read (it is Apache-2.0).
   push.
 - An Android client for supervision: status, the agent's terminal, sending a
   prompt, answering a permission request. Paired by QR code.
-- Rooms: a bounded, mediated conversation between existing sessions that ends
-  with a consolidated summary.
 - GitHub: pull requests, CI status, sending failures back to an agent.
 - Linux, with Nix packaging.
 
@@ -199,9 +198,5 @@ roadmap's last milestone lists the ones already expected.
 - **Hook**: a command an agent runs at defined points of its life cycle (for
   example when it starts waiting for input). Gypaete uses hooks to learn an
   agent's status.
-- **Room**: a conversation between existing sessions, routed and bounded by the
-  daemon, that ends with a summary. See
-  [ADR-0011](adr/0011-mediated-rooms-for-inter-agent-communication.md).
-- **Rapporteur**: the room participant designated to write the final summary.
 - **Pairing**: the one-time exchange, by QR code, that authorizes a phone to
   connect to a daemon.

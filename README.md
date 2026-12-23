@@ -34,8 +34,6 @@ review their diffs and merge their work.
   crashing the UI or upgrading the daemon does not kill a running agent.
 - **Reachable from a phone, without an account.** An Android client pairs with
   the daemon by QR code and connects peer to peer, end-to-end encrypted.
-- **Agents that confer.** Ask two existing sessions to reach an agreement and
-  write a consolidated summary, with hard limits so they cannot loop.
 - **Native and light.** GPU-rendered UI, no web engine, event-driven all the
   way down.
 
@@ -58,7 +56,6 @@ including the closest existing project, OxiMux.
 | Managing repositories and worktrees from the window, Codex | 2 | Planned |
 | Diff review, line comments sent back to the agent, commit and push | 3 | Planned |
 | Remote access over iroh, QR pairing, Android client | 4 | Planned |
-| Rooms: mediated conversations between agents | 5 | Planned |
 | GitHub pull requests and CI status | 6 | Planned |
 | macOS, push notifications, Windows, structured (ACP) mode, minimal editor, plugins | 7 | Planned |
 
@@ -193,8 +190,11 @@ The crates planned for later milestones are listed in
 - [Product](docs/product.md): the need, the positioning, what is in and out of
   scope.
 - [Architecture](docs/architecture.md): processes, protocol, sessions, agent
-  status, worktrees, rooms, security.
-- [Roadmap](docs/roadmap.md): milestones 0 to 7 with their exit criteria.
+  status, worktrees, security.
+- [Roadmap](docs/roadmap.md): the milestones, 0 to 7, with their exit
+  criteria.
+- [Ideas for later](docs/ideas.md): what is not planned, and kept so that it
+  is not lost.
 - [Performance](docs/performance.md): what was measured, and the budgets
   later work has to respect.
 - [Architecture decision records](docs/adr/README.md): one short document per

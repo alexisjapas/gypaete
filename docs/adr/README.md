@@ -49,7 +49,7 @@ changed in an afternoon does not need one.
 | [0008](0008-android-client-on-shared-rust-core.md) | Android client in Kotlin on a shared Rust core | Accepted |
 | [0009](0009-git-and-github-through-clis-behind-traits.md) | Git and GitHub through their CLIs, behind traits | Accepted |
 | [0010](0010-worktree-model.md) | Worktree model | Accepted |
-| [0011](0011-mediated-rooms-for-inter-agent-communication.md) | Mediated rooms for inter-agent communication | Accepted |
+| [0011](0011-mediated-rooms-for-inter-agent-communication.md) | Mediated rooms for inter-agent communication (off the roadmap since 2026-12-23, see [ideas](../ideas.md)) | Accepted |
 | [0012](0012-dual-license-mit-or-apache-2.0.md) | Dual license, MIT or Apache-2.0 | Accepted |
 | [0013](0013-sha-256-repository-format.md) | Keep the repository in git's SHA-256 object format | Accepted |
 | [0014](0014-protocol-buffers-in-length-prefixed-frames.md) | Protocol Buffers messages in length-prefixed frames | Accepted |

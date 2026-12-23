@@ -10,7 +10,7 @@ skeleton of the target architecture on one Linux machine: a daemon, one host
 process per session, a protocol over a local socket, a command-line client
 and a desktop client; the status of Claude Code sessions; repositories and
 worktrees, with a task started from either client. There is no view of git,
-no room, no database and no remote access yet. Everything below describes
+no database and no remote access yet. Everything below describes
 the target architecture unless it is explicitly marked **exists today**.
 Names of commands and environment variables that do not exist yet are
 provisional.
@@ -30,7 +30,7 @@ and [ADR-0018](adr/0018-git-is-the-record-of-worktrees.md).
 ## Overview
 
 One daemon per machine owns everything that must outlive a window: agent
-sessions, worktrees, git state, rooms, and the database. The desktop
+sessions, worktrees, git state, and the database. The desktop
 application, the Android application and the CLI are clients of that daemon and
 speak the same versioned protocol, over a local socket on the same machine or
 over iroh from anywhere else.
@@ -75,8 +75,8 @@ that can always start hosts of its own version.
 ### Daemon (`gypaete daemon`)
 
 One per machine and per user. In the target architecture it owns the session
-registry, the worktrees it created, the room router, the endpoint that agent
-hooks report to, and the SQLite database. It has no UI.
+registry, the worktrees it created, the endpoint that agent hooks report to,
+and the SQLite database. It has no UI.
 
 **Exists today:** the session registry, and the repositories. The daemon
 starts a host for each new session, relays requests and events between
@@ -132,8 +132,7 @@ old daemon must keep working with a newer one.
   for sessions, `repo` and `worktree` for repositories and their worktrees.
   `gypaete attach` shows a session in the terminal it is run from and leaves
   it running when detached. For agents, `gypaete hook` is what their hooks
-  run to report what they do (see [Status from hooks](#status-from-hooks));
-  replies in rooms are planned.
+  run to report what they do (see [Status from hooks](#status-from-hooks)).
 
 All three use `gypaete-client`, a Rust library that implements the connection,
 the protocol and the synchronization of state (**exists today**). Writing that
@@ -524,75 +523,11 @@ a worktree are to be detected through filesystem notifications, not by running
 The traits are there so that a faster read path (for example a pure-Rust git
 library) or another forge can be added later without touching callers.
 
-## Rooms
-
-A room is a bounded conversation between sessions that already exist, routed by
-the daemon, ending with a summary.
-([ADR-0011](adr/0011-mediated-rooms-for-inter-agent-communication.md))
-
-The motivating scenario: you discussed a design separately with two agents,
-they reached different conclusions, and you want them to settle it and give you
-one consolidated answer. Each agent keeps the full context of its own
-conversation with you, which is the point of using existing sessions rather
-than starting new ones.
-
-```mermaid
-sequenceDiagram
-  participant U as User
-  participant D as Daemon
-  participant A as Agent A (rapporteur)
-  participant B as Agent B
-  U->>D: open room: A and B, instruction, round budget
-  D->>A: instruction and reply instructions, typed into A's terminal when A is idle
-  A->>D: reply, through the CLI
-  D->>B: A's message, typed into B's terminal when B is idle
-  B->>D: reply, through the CLI
-  Note over D: one round used
-  loop until both agree or the budget is used up
-    D->>A: B's message
-    A->>D: reply
-    D->>B: A's message
-    B->>D: reply
-  end
-  D->>A: write the summary, remaining disagreements included
-  A->>D: summary
-  D->>U: summary and full log
-```
-
-How it works:
-
-- **Delivery.** The daemon types the message into the recipient's terminal, as
-  a clearly labelled prompt, when the recipient's hooks report it idle. This
-  works with any agent that runs in a terminal.
-- **Reply.** The agent answers by running a CLI command. Every coding agent can
-  run a command, which is why the CLI comes before an MCP server.
-- **No direct link.** Agents never address each other. Every message goes
-  through the daemon.
-
-What prevents loops:
-
-- **Turn-taking.** The daemon delivers one message to one participant at a time
-  and waits for the reply.
-- **A round budget.** Each room has a maximum number of rounds. Since the
-  daemon is the only router and counts every delivery, the number of exchanges
-  is bounded by construction, whatever the agents say.
-- **A time limit per turn.** If a participant does not reply, the room pauses
-  and the user is asked what to do.
-- **A defined end.** When all participants declare agreement, or when the
-  budget is used up, the designated rapporteur writes the summary. If they did
-  not agree, the summary lists what remains open.
-- **The human.** The user can watch the exchange live, pause it, stop it, or
-  step in.
-
-Messages from another agent are untrusted input for the agent that receives
-them. They are labelled as such when delivered, and the receiving agent's own
-permission system stays in force.
-
 ## Storage
 
 Planned: the daemon keeps durable state in one SQLite database: sessions
 (agent kind, working directory, the agent's own session identifier for
-resume, status history), rooms and their messages, paired devices. One file,
+resume, status history), paired devices. One file,
 no server, transactional, easy to back up and to inspect.
 
 **Today** there is no database. The running hosts are the list of sessions,

@@ -15,9 +15,13 @@ beyond milestone 2 is implemented.
 | 2 | Worktrees and status | Gypaete replaces your current setup |
 | 3 | Review | You review without leaving the tool |
 | 4 | Remote and Android | You unblock an agent from your phone |
-| 5 | Inter-agent rooms | The summary scenario works and stops by itself |
 | 6 | GitHub and CI | The loop closes without a browser |
 | 7 | Afterwards | Not a single milestone; see below |
+
+There is no milestone 5. It was the rooms in which agents talk to each other,
+which the owner took off the roadmap on 2026-12-23 to keep to the base of the
+tool first; it is now among the [ideas for later](ideas.md). The other
+milestones kept their numbers, so that what refers to them still does.
 
 ## 0. Foundations
 
@@ -182,18 +186,6 @@ See [ADR-0007](adr/0007-iroh-for-remote-transport-and-pairing.md) and
 **Exit criterion:** you unblock a waiting agent from your phone, away from your
 network.
 
-## 5. Inter-agent rooms
-
-See [ADR-0011](adr/0011-mediated-rooms-for-inter-agent-communication.md).
-
-- Rooms: select existing sessions, give an instruction, a round budget and a
-  rapporteur.
-- Daemon-routed turn-taking, with live view, pause and stop.
-- The CLI commands agents use to reply.
-
-**Exit criterion:** two sessions that each discussed a problem with you reach a
-consolidated summary, and the room stops by itself, whether they agree or not.
-
 ## 6. GitHub and CI
 
 See [ADR-0009](adr/0009-git-and-github-through-clis-behind-traits.md).
@@ -240,3 +232,6 @@ Also expected, but not placed on the roadmap yet:
   its worktree, its session and its pull request. Its scope is not defined
   yet, in particular whether tasks live only in Gypaete or mirror GitHub
   issues.
+
+What is neither planned nor expected, and only kept so that it is not lost,
+is in [ideas.md](ideas.md).

@@ -11,7 +11,8 @@ progress.
 - [docs/adr/](docs/adr/README.md) for the decisions already taken and the
   alternatives already rejected. Do not re-open one without new information.
 - [docs/roadmap.md](docs/roadmap.md) for what the current milestone covers.
-  Do not build features from later milestones unless asked.
+  Do not build features from later milestones unless asked, and nothing from
+  [docs/ideas.md](docs/ideas.md): what is there is not planned.
 - [docs/performance.md](docs/performance.md) for the performance budgets. A
   change that crosses one needs a fix or a recorded decision.
 
