@@ -221,8 +221,8 @@ the program.
 - **Icon of the notification area** (`gypaete-tray`, **exists today**, on
   Linux): an eye that is open while the daemon runs, and closed when none
   does. Its red globe is larger while agents work, larger still from three,
-  and fills the eye while one waits for the user. The window has the same
-  eye next to its name
+  and largest while one waits for the user, when its two lids are no more
+  than lines around it. The window has the same eye next to its name
   ([ADR-0022](adr/0022-an-icon-in-the-notification-area-as-a-client-of-its-own.md)).
   A click opens its menu, and no window. The menu has a line for each
   session whose agent waits, which opens the window on that session, then
@@ -299,6 +299,7 @@ not the runtime directory: `$GYPAETE_DATA_DIR` if set, else
 |---|---|
 | `repositories.json` | The repositories the daemon was told about: a name and the path of the main working tree, for each. Written beside itself and renamed, so that it is never read half written. |
 | `theme` | The theme the window was left in, `light` or `dark`. Written by the window, not by the daemon. |
+| `list` | The width the user gave the list of the window, in pixels, and `folded` when it was left folded. Written by the window, not by the daemon. |
 | `repositories.lock` | Locked while that list is changed, so that two daemons sharing the directory do not lose each other's change. |
 | `agents.json` | Which agents the user wants offered where one is started, and which one is preferred ([ADR-0025](adr/0025-the-daemon-knows-which-agents-are-offered.md), proposed). Not there until a choice is made. Written beside itself and renamed. A file that cannot be read is left as it is: the agents are not listed until it is dealt with. |
 | `worktrees/<repository>/<worktree>/` | The worktrees Gypaete created. They hold work that may not be committed, which is why they are not in the runtime directory. |
@@ -851,6 +852,10 @@ last there. From the list and the tabs:
   edge it goes on that side, left, right, above or below, and in the middle
   it takes the place of what is there; where it would go is shown before it
   is let go. A tab that is on the screen already is moved the same way.
+  Dragged to a side of its own terminal, the tab that is shown goes on that
+  side, and another one has the rest: the one that was looked at last among
+  those that are not on the screen, or else the nearest among the tabs. It
+  is named there before the tab is let go.
   What is between two terminals is dragged to give one more room, and a
   double click there gives all those of the row or column the same. A line
   along the top marks the terminal that has the keys, and its tab. A click
@@ -885,14 +890,29 @@ last there. From the list and the tabs:
   that Enter answers. Nothing is deleted: its folder, its worktrees and its
   branches stay, and what runs there goes on.
 
-A click on the eye above the list makes the list as narrow as the marks of
-its places, each with the first two letters of its name and the rest under
-the pointer, and a click on it again makes the list wide.
+The edge of the list is dragged to give it another width. Two clicks there,
+or on the marble under its last line, make it as wide as what is written in
+it, and two more give it back its standard width, which follows that of the
+window. A click on the eye above the list folds it, and so does dragging its
+edge near the side of the window: each repository then has its name written
+from bottom to top, with the marks of its working trees beside it, and what
+they are called under the pointer. A click on the eye again, or dragging the
+edge back, unfolds it. The width is kept in the file `list` of the data
+directory, for the next window. GPUI writes from left to right only: the
+names of a folded list are drawn from the outlines of the font of titles,
+and one that font cannot write has its first two letters.
 
-The mark of an agent at work turns, in the list and on its tab. It is drawn
-twenty times a second while such a mark is on the screen, each step asking
-for the next one, and nothing wakes up otherwise. What it costs is in
+The mark of an agent at work is that eye in one color, whose lids go half
+way round it, rest, and go on. It is in the list and on its tab, on the tab
+of a session that starts, and large in the place of the terminal when a
+worktree takes more than 0.4 s to be made. It is drawn twenty times a second
+while such a mark is on the screen, each step asking for the next one, and
+nothing wakes up otherwise. What it costs is in
 [performance.md](performance.md#an-agent-at-work).
+
+The name of the window is a drawing, in the capitals of the font of titles
+with an A that has no bar. It goes away where the list is too narrow for it,
+rather than being cut.
 
 Ctrl+Tab and Ctrl+Shift+Tab go through the tabs of the place that is shown,
 and Ctrl+Shift+PageDown and Ctrl+Shift+PageUp through the places of the
@@ -1242,8 +1262,7 @@ What the tabs of the window leave out so far:
 - Tabs are in the order their sessions were created in. A tab is not moved,
   nor given a name from the window: it is called by the title its program
   set, or by its program.
-- How tabs share the screen, and whether the list is narrow, is forgotten
-  when the window closes. No key puts tabs side by side, nor gives one more
+- How tabs share the screen is forgotten when the window closes. No key puts tabs side by side, nor gives one more
   room. While several share the screen, a tab that is not on it is only
   reached with the mouse.
 - Only the shell of the user takes its tab along when it is left. The tab of

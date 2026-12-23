@@ -296,7 +296,7 @@ known.
 
 ## An agent at work
 
-The mark of an agent that works turns: the window is drawn again twenty times
+The mark of an agent that works moves: the window is drawn again twenty times
 a second for as long as one works. Measured on 2026-12-23 on the same
 machine, with a release build, the window at its default size on one session,
 a stand-in for the agent that prints nothing, over ten seconds, twice for the
@@ -312,6 +312,11 @@ That is 3.4% of one core, on top of what an agent that prints costs. What the
 graphics adapter and the compositor do for it was not measured, nor a window
 with several terminals on the screen. The budget for an idle window is for
 one in which nothing works, and is held.
+
+The mark was a ring that turned when this was measured. It is the lids of the
+eye since then, drawn as often. A release build took 350 to 400 ms per 10 s
+with them the same day, in a window that was also being used meanwhile: this
+says that the cost is of the same order, and not by how much it changed.
 
 ## Not measured yet
 

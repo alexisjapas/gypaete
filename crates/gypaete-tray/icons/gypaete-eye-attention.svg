@@ -1,5 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
-  <circle cx="32" cy="32" r="31" fill="#e3182f"/>
-  <circle cx="32" cy="32" r="14" fill="#ffefcb"/>
+  <path d="M1.30 36.31A31 31 0 0 1 59.37 17.45A32.27 32.27 0 0 0 1.30 36.31Z" transform="rotate(0 32 32)" fill="#a02e5b"/>
+  <path d="M1.30 36.31A31 31 0 0 1 59.37 17.45A32.27 32.27 0 0 0 1.30 36.31Z" transform="rotate(180 32 32)" fill="#a02e5b"/>
+  <circle cx="32" cy="32" r="24" fill="#e0182d"/>
+  <circle cx="32" cy="32" r="14" fill="#ffeecb"/>
   <circle cx="32" cy="32" r="7" fill="#1a0d13"/>
 </svg>

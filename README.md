@@ -124,7 +124,7 @@ What it does and does not do:
 - The window starts an icon in the notification area of the desktop, which
   stays when the window is closed: the eye of a bearded vulture, open while
   the daemon runs and closed when nothing does. Its red globe grows with
-  the number of agents that work, and fills it when one waits for you. A
+  the number of agents that work, and is largest when one waits for you. A
   click opens its menu, which opens the
   window, on a session that waits when one does, restarts Gypaete as the
   build that is installed (the daemon, the icon and the windows; the
@@ -141,8 +141,10 @@ What it does and does not do:
   Ctrl+Shift+PageDown and Ctrl+Shift+PageUp from one working tree to the
   next. `exit` in a terminal closes its tab. Any other session whose
   program ended stays, with its last screen, until it is closed. Closing one
-  whose program still runs is asked first. A click on the eye makes the list
-  narrow, and wide again.
+  whose program still runs is asked first. Drag the edge of the list to give
+  it another width, and double-click it to fit the list to its words, or to
+  give it back its standard width. A click on the eye folds the list to the
+  names of the repositories, written upwards, and unfolds it.
 - The `+` of a repository makes a worktree on a new branch and starts your
   preferred agent in it. It asks for a name, and proposes one, such as
   `tarn`: Enter takes it, and typing replaces it. "Rename branch…" in the
@@ -153,7 +155,9 @@ What it does and does not do:
   programs, and were not tried.
 - Several tabs of a working tree share the screen: drag a tab onto a
   terminal, near an edge to put it on that side, in the middle to put it in
-  its place. Drag what is between two terminals to give one more room, and
+  its place. The tab that is shown can be dragged to a side of its own
+  terminal: the one you looked at before it takes the rest. Drag what is
+  between two terminals to give one more room, and
   double-click it to make them even again. "Show alone" in the menu of a tab
   goes back to one. It is forgotten when the window closes.
 - Sessions come back after everything was stopped, and after a restart of

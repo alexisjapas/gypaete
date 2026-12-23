@@ -123,7 +123,8 @@ one another. A tab is dragged onto a terminal to be put at its left, at its
 right, above it, below it, or in its place, and what is between two
 terminals is dragged to share the room otherwise. One of them has the keys,
 and is marked. A tab that is selected while it is not on the screen takes
-the place of the one that had the keys. All of it is view state: the window
+the place of the one that had the keys. A tab dropped on a side of its own
+terminal leaves the rest to the tab that was looked at before it. All of it is view state: the window
 keeps it, and no other client hears of it.
 
 ## Consequences

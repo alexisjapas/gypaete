@@ -11,7 +11,7 @@
 
 use std::path::Path;
 
-use gypaete_client::{SessionInfo, WorktreeInfo};
+use gypaete_client::{SessionId, SessionInfo, WorktreeInfo};
 
 /// Where sessions are: one working tree of a repository, or outside of
 /// every repository.
@@ -152,6 +152,26 @@ pub(crate) fn latest_in<'a>(sessions: &'a [SessionInfo], place: &Place) -> Optio
         .max_by_key(|session| (!session.stopped, session.created_unix_ms))
 }
 
+/// The tab that shares the room with one that is dropped on a side of its
+/// own terminal: among those that are not `shown` already, the one that was
+/// looked at last. When none was, the one that is nearest among `tabs`, the
+/// one after it first.
+pub(crate) fn to_share_with(
+    dragged: &SessionId,
+    tabs: &[&SessionId],
+    looked_at: &[SessionId],
+    shown: impl Fn(&SessionId) -> bool,
+) -> Option<SessionId> {
+    let free = |tab: &SessionId| tab != dragged && tabs.contains(&tab) && !shown(tab);
+    let last = looked_at.iter().rev().find(|tab| free(tab));
+    let nearest = || {
+        let at = tabs.iter().position(|tab| *tab == dragged)?;
+        let (before, after) = (tabs[..at].iter().rev(), tabs[at + 1..].iter());
+        after.chain(before).copied().find(|tab| free(tab))
+    };
+    last.or_else(nearest).cloned()
+}
+
 /// The lines of the list. A place the daemon did not list, which only a
 /// session tells of, comes after the worktrees of its repository, and a
 /// repository the daemon did not list after the others.
@@ -285,7 +305,7 @@ pub(crate) fn heading(repository: &str, worktree: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use gypaete_client::{SessionId, Status};
+    use gypaete_client::Status;
     use gypaete_term::GridSize;
 
     use super::*;
@@ -319,6 +339,30 @@ mod tests {
             name: name.to_owned(),
             ..WorktreeInfo::default()
         }
+    }
+
+    #[test]
+    fn the_last_tab_that_was_looked_at_shares_the_room_or_else_the_nearest() {
+        let ids = ["a", "b", "c", "d"].map(SessionId::new);
+        let tabs: Vec<&SessionId> = ids.iter().collect();
+        let share = |dragged: &str, looked_at: &[&str], shown: &[&str]| {
+            let looked_at: Vec<SessionId> =
+                looked_at.iter().map(|tab| SessionId::new(*tab)).collect();
+            to_share_with(&SessionId::new(dragged), &tabs, &looked_at, |tab| {
+                shown.contains(&tab.as_str())
+            })
+            .map(|tab| tab.to_string())
+        };
+        // The one before it in time, wherever its tab is. One of another
+        // place does not count.
+        assert_eq!(share("b", &["c", "d", "x", "b"], &[]), Some("d".to_owned()));
+        assert_eq!(share("b", &["d", "a", "b"], &["a"]), Some("d".to_owned()));
+        // None was looked at: the one after it, or else before it.
+        assert_eq!(share("b", &["b"], &[]), Some("c".to_owned()));
+        assert_eq!(share("d", &[], &[]), Some("c".to_owned()));
+        assert_eq!(share("d", &[], &["b", "c"]), Some("a".to_owned()));
+        // Nothing is left to share with.
+        assert_eq!(share("d", &["a"], &["a", "b", "c"]), None);
     }
 
     fn ids<'a>(sessions: impl IntoIterator<Item = &'a SessionInfo>) -> Vec<&'a str> {

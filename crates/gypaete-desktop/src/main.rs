@@ -11,7 +11,9 @@ mod marble;
 mod marks;
 mod menu;
 mod metrics;
+mod panel;
 mod places;
+mod spine;
 mod split;
 mod status;
 mod task_prompt;
@@ -171,6 +173,7 @@ fn run(options: Options) -> anyhow::Result<()> {
         // Before any window or notification: it is who they come from.
         cx.set_app_identity(APP_ID, APP_NAME);
         theme::install(Some(data_dir_from_env().join("theme")), cx);
+        panel::install(data_dir_from_env().join("list"), cx);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();

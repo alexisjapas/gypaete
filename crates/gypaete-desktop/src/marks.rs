@@ -1,12 +1,13 @@
 //! The small drawings of the window: the mark of the state of a session,
 //! which is told by its shape as much as by its color, the sign of the
-//! theme, and the eye.
+//! theme, the eye, and the name of the window.
 
+use std::f32::consts::{PI, TAU};
 use std::sync::Arc;
 
 use gpui::{
     Bounds, Hsla, Image, ImageFormat, IntoElement, LineCap, PathBuilder, PathStyle, Pixels, Point,
-    StrokeOptions, Window, canvas, point, prelude::*, px,
+    Rgba, Size, StrokeOptions, Window, canvas, point, prelude::*, px, size,
 };
 
 use crate::status::Mark;
@@ -78,8 +79,64 @@ fn drawing(side: Pixels, draw: impl FnOnce(&mut Pen<'_>) + 'static) -> impl Into
     .size(side)
 }
 
-/// The mark of the state of a session. `pupil` is for the one that has an
-/// eye, and `turn` for the one that turns: how far it is, from 0 to 1.
+/// Slow, then fast, then slow again: from 0 to 1.
+fn ease(part: f32) -> f32 {
+    if part < 0.5 {
+        4. * part.powi(3)
+    } else {
+        1. - (2. - 2. * part).powi(3) / 2.
+    }
+}
+
+/// How far around the eye its lids are, as an angle, and how large its
+/// pupil is, at this point of a turn. The lids go half way round, which is
+/// where they look the same again, and rest there. The pupil narrows
+/// meanwhile, and opens again when they rest.
+fn lids_at(turn: f32) -> (f32, f32) {
+    const REST: f32 = 0.7;
+    let angle = PI * ease((turn / REST).min(1.));
+    // From one size to the next, each reached at its point of the turn.
+    let sizes = [(0., 1.), (0.4, 0.55), (0.78, 1.15), (1., 1.)];
+    let pupil = sizes
+        .windows(2)
+        .find(|pair| turn <= pair[1].0)
+        .map_or(1., |pair| {
+            let ((from, small), (to, large)) = (pair[0], pair[1]);
+            small + (large - small) * ease((turn - from) / (to - from))
+        });
+    (angle, pupil)
+}
+
+/// The two lids of the eye, which go round its pupil.
+fn draw_lids(pen: &mut Pen<'_>, color: Hsla, turn: f32) {
+    /// The curves of a lid, outside and inside, and where its ends are.
+    const OUTSIDE: f32 = 7.4;
+    const INSIDE: f32 = 10.31;
+    const ENDS: [f32; 2] = [172., 332.];
+    let (angle, pupil) = lids_at(turn);
+    let radii = |pen: &Pen<'_>, radius: f32| point(px(radius * pen.unit), px(radius * pen.unit));
+    pen.fill(color, |pen, path| {
+        for lid in [0., PI] {
+            let [from, to] = ENDS.map(|end| {
+                let (sin, cos) = (end.to_radians() + angle + lid).sin_cos();
+                pen.at(8. + OUTSIDE * cos, 8. + OUTSIDE * sin)
+            });
+            path.move_to(from);
+            path.arc_to(radii(pen, OUTSIDE), px(0.), false, true, to);
+            path.arc_to(radii(pen, INSIDE), px(0.), false, false, from);
+            path.close();
+        }
+    });
+    pen.fill(color, |pen, path| pen.circle(path, (8., 8.), 2.5 * pupil));
+}
+
+/// The mark of what works, as large as `side`: for what takes a while.
+pub(crate) fn lids(side: Pixels, color: Hsla, turn: f32) -> impl IntoElement {
+    drawing(side, move |pen| draw_lids(pen, color, turn))
+}
+
+/// The mark of the state of a session. `pupil` is for the one that waits,
+/// and `turn` for the one that moves: how far it is, from 0 to 1.
 pub(crate) fn mark(mark: Mark, color: Hsla, pupil: Hsla, turn: f32) -> impl IntoElement {
     drawing(px(SIDE), move |pen| match mark {
         // An open eye: it looks at whoever it waits for.
@@ -87,17 +144,8 @@ pub(crate) fn mark(mark: Mark, color: Hsla, pupil: Hsla, turn: f32) -> impl Into
             pen.fill(color, |pen, path| pen.circle(path, (8., 8.), 6.75));
             pen.fill(pupil, |pen, path| pen.circle(path, (8., 8.), 2.5));
         }
-        // A ring that is not closed yet, and turns.
-        Mark::Working => pen.line(2., color, |pen, path| {
-            let radii = point(px(5.5 * pen.unit), px(5.5 * pen.unit));
-            // Three quarters of the ring, from the top when it is at rest.
-            let end = |turn: f32| {
-                let (sin, cos) = (turn * std::f32::consts::TAU).sin_cos();
-                pen.at(8. + 5.5 * sin, 8. - 5.5 * cos)
-            };
-            path.move_to(end(turn));
-            path.arc_to(radii, px(0.), true, true, end(turn + 0.75));
-        }),
+        // The lids of the eye, which go round it.
+        Mark::Working => draw_lids(pen, color, turn),
         Mark::Done => pen.line(2.2, color, |pen, path| {
             path.move_to(pen.at(2.75, 8.5));
             path.line_to(pen.at(6.25, 12.));
@@ -134,7 +182,7 @@ pub(crate) fn sign(theme: Theme, color: Hsla) -> impl IntoElement {
             pen.line(1.4, color, |pen, path| pen.circle(path, (8., 8.), 3.));
             pen.line(1.4, color, |pen, path| {
                 for ray in 0..8 {
-                    let (sin, cos) = (ray as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
+                    let (sin, cos) = (ray as f32 * TAU / 8.).sin_cos();
                     path.move_to(pen.at(8. + 5.2 * cos, 8. + 5.2 * sin));
                     path.line_to(pen.at(8. + 6.9 * cos, 8. + 6.9 * sin));
                 }
@@ -182,6 +230,38 @@ impl Eye {
 pub(crate) const SMALL_EYE: Pixels = px(32.);
 pub(crate) const LARGE_EYE: Pixels = px(96.);
 
+/// The name of the window, in the capitals of the font of titles, whose A
+/// has no bar. How large the drawing is, and the drawing in the color of
+/// each theme.
+pub(crate) const WORDMARK: Size<Pixels> = size(px(104.9), px(17.));
+
+pub(crate) struct Wordmark {
+    light: Arc<Image>,
+    dark: Arc<Image>,
+}
+
+impl Wordmark {
+    pub(crate) fn new() -> Self {
+        let drawn = |theme: Theme| {
+            let color = u32::from(Rgba::from(theme.colors().text)) >> 8;
+            let drawing =
+                include_str!("wordmark.svg").replacen("currentColor", &format!("#{color:06x}"), 1);
+            Arc::new(Image::from_bytes(ImageFormat::Svg, drawing.into_bytes()))
+        };
+        Self {
+            light: drawn(Theme::Light),
+            dark: drawn(Theme::Dark),
+        }
+    }
+
+    pub(crate) fn of(&self, theme: Theme) -> Arc<Image> {
+        match theme {
+            Theme::Light => self.light.clone(),
+            Theme::Dark => self.dark.clone(),
+        }
+    }
+}
+
 /// The drawings of the eye, for the sizes the window has them at. An image
 /// is known by its content: they are made once.
 pub(crate) struct Eyes([(Arc<Image>, Arc<Image>); 5]);
@@ -228,6 +308,46 @@ impl Eyes {
             Eye::Busy => busy,
             Eye::Attention => attention,
             Eye::Asleep => asleep,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_lids_go_half_way_round_and_rest() {
+        assert_eq!(lids_at(0.), (0., 1.));
+        let (angle, narrow) = lids_at(0.4);
+        assert!(angle > 0. && angle < PI, "{angle}");
+        assert!(narrow < 0.6, "{narrow}");
+        // They rest, and end where they look as they did at the start.
+        for turn in [0.7, 0.85, 0.999] {
+            assert!((lids_at(turn).0 - PI).abs() < 1e-3, "{turn}");
+        }
+        assert!((lids_at(0.999).1 - 1.).abs() < 1e-3);
+        // Nothing jumps from one step to the next.
+        let steps: Vec<_> = (0..=100_u8)
+            .map(|step| lids_at(f32::from(step) / 100.))
+            .collect();
+        for pair in steps.windows(2) {
+            assert!(pair[1].0 >= pair[0].0 && pair[1].0 - pair[0].0 < 0.2);
+            assert!((pair[1].1 - pair[0].1).abs() < 0.1);
+        }
+    }
+
+    #[test]
+    fn the_name_is_as_large_as_it_is_said_to_be() {
+        let Size { width, height } = WORDMARK;
+        let drawing = include_str!("wordmark.svg");
+        let said = format!(r#"width="{}" height="{}""#, width.as_f32(), height.as_f32());
+        assert!(drawing.contains(&said), "{said}");
+        // Its color is that of the theme.
+        let wordmark = Wordmark::new();
+        for theme in [Theme::Light, Theme::Dark] {
+            let bytes = wordmark.of(theme).bytes.clone();
+            assert!(!String::from_utf8_lossy(&bytes).contains("currentColor"));
         }
     }
 }

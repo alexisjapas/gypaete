@@ -52,6 +52,17 @@ impl Zone {
         }
     }
 
+    /// What is left of the terminal when a tab is on this side.
+    pub(crate) fn opposite(self) -> Self {
+        match self {
+            Self::Left => Self::Right,
+            Self::Right => Self::Left,
+            Self::Above => Self::Below,
+            Self::Below => Self::Above,
+            Self::Middle => Self::Middle,
+        }
+    }
+
     /// The way a split has to go for a tab to be on that side, and whether
     /// the tab comes first in it. Nothing for the middle.
     fn side(self) -> Option<(Axis, bool)> {

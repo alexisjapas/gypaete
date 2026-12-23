@@ -155,33 +155,35 @@ mod tests {
         // the drawings.
         let largest = |eye: Eye| eye.pixels().pop().expect("the eye is drawn");
 
-        // Open: a dark pupil in a pale iris, in a red globe, between lids
-        // that go close to the sides: an eye with room around it looks
-        // smaller than the icons next to it.
-        for eye in [Eye::Awake, Eye::Working, Eye::Busy] {
+        // Open: a dark pupil in a pale iris, in a red globe, between two
+        // lids that go close to the sides: an eye with room around it looks
+        // smaller than the icons next to it. Between the lids and the globe
+        // is what the panel has there.
+        for eye in [Eye::Awake, Eye::Working, Eye::Busy, Eye::Attention] {
             let open = largest(eye);
             assert!(is_dark(open.at(32, 32)), "{eye:?}");
             assert!(is_pale(open.at(41, 32)), "{eye:?}");
-            assert!(is_red(open.at(48, 32)), "{eye:?}");
-            assert!(is_purple(open.at(4, 40)), "{eye:?}");
+            assert!(is_red(open.at(46, 32)), "{eye:?}");
+            assert!(is_purple(open.at(28, 2)), "{eye:?}");
+            assert!(is_purple(open.at(35, 61)), "{eye:?}");
+            assert_eq!(open.at(2, 40)[0], 0, "{eye:?}");
         }
 
-        // The globe grows with what there is to do, until nothing else is
-        // left.
+        // The globe grows with what there is to do, and the lids give way.
         let globe = |eye: Eye| {
             let drawn = largest(eye);
             (0..64).filter(|x| is_red(drawn.at(*x, 32))).count()
         };
         let sizes = [Eye::Awake, Eye::Working, Eye::Busy, Eye::Attention].map(globe);
         assert!(sizes.is_sorted_by(|one, next| one < next), "{sizes:?}");
-        let attention = largest(Eye::Attention);
-        assert!(is_red(attention.at(32, 3)), "{:?}", attention.at(32, 3));
 
-        // Asleep: the lids, and a pale line where they meet.
+        // Asleep: the lids, and what is between them.
         let asleep = largest(Eye::Asleep);
         assert_eq!(globe(Eye::Asleep), 0);
-        assert!(is_purple(asleep.at(32, 32)), "{:?}", asleep.at(32, 32));
-        assert!((32..52).any(|y| is_pale(asleep.at(32, y))));
+        assert_eq!(asleep.at(32, 32)[0], 0);
+        for y in [12, 52] {
+            assert!(is_purple(asleep.at(32, y)), "{:?}", asleep.at(32, y));
+        }
     }
 
     #[test]

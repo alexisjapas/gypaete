@@ -4,19 +4,22 @@
 //! What a click does is in the parent module. Here is where things are,
 //! and how they give way when the window is small.
 
-use gpui::{
-    AnyElement, AnyView, App, ClickEvent, Context, Div, DragMoveEvent, ElementId, EmptyView,
-    Entity, FontWeight, Hsla, MouseButton, MouseDownEvent, Pixels, SharedString, Stateful, Window,
-    anchored, deferred, div, img, prelude::*, px, relative,
-};
-use gypaete_client::{AgentInfo, Comparison, SessionId, SessionInfo, Status};
+use std::time::Duration;
 
-use super::{Compared, DaemonBuild, Divider, DraggedTab, Said, Selection, WINDOW_TITLE, Workspace};
+use gpui::{
+    AnyElement, AnyView, App, ClickEvent, Context, CursorStyle, Div, DragMoveEvent, ElementId,
+    EmptyView, Entity, FontWeight, Hsla, MouseButton, MouseDownEvent, Pixels, SharedString,
+    Stateful, TextRun, Window, anchored, deferred, div, font, img, prelude::*, px, relative,
+};
+use gypaete_client::{AgentInfo, Comparison, SessionId, SessionInfo, Status, WorktreeInfo};
+
+use super::{Compared, DaemonBuild, Divider, DraggedTab, ListEdge, Said, Selection, Workspace};
 use crate::drawn::Named as _;
 use crate::marble::{LIST, PAGE, marble};
-use crate::marks::{self, Eye, LARGE_EYE, SMALL_EYE};
+use crate::marks::{self, Eye, LARGE_EYE, SMALL_EYE, WORDMARK};
 use crate::menu::{self, Runs};
 use crate::places::{self, Line, Place, Row};
+use crate::spine;
 use crate::split::{Axis, Layout, Zone};
 use crate::status::{self, Mark};
 use crate::task_prompt::{self, Named, RenamePrompt, TaskPrompt, Unfinished, WorktreePrompt};
@@ -28,6 +31,18 @@ const TEXT_SIZE: Pixels = px(15.);
 const SMALL_TEXT_SIZE: Pixels = px(13.);
 const HEADING_SIZE: Pixels = px(16.);
 const TITLE_SIZE: Pixels = px(21.);
+/// The room the number of agents that wait takes next to the name of the
+/// window, with what is around it.
+const WAITING_WIDTH: Pixels = px(96.);
+/// What is being made is said in the place of its terminal from here on:
+/// most of the time it is there before.
+const LONG_START: Duration = Duration::from_millis(400);
+
+/// What the place of what is in no repository is called.
+const TERMINALS: &str = "Terminals";
+/// What is under the list.
+const ADD_A_REPOSITORY: &str = "+ Add a repository";
+const AGENTS: &str = "Agents…";
 
 /// The height of what is above the list and above the terminal: their lower
 /// edges are one line.
@@ -36,10 +51,8 @@ const HEADER_HEIGHT: Pixels = px(54.);
 /// terminal: its name is not above the list, and the tabs are less high.
 const COMPACT_HEIGHT: Pixels = px(360.);
 const COMPACT_TABS_HEIGHT: Pixels = px(32.);
-/// How wide the list is with only the marks of its places.
-const NARROW_LIST_WIDTH: Pixels = px(64.);
-/// How wide what is between two terminals is for the pointer. What is drawn
-/// is one line.
+/// How wide what is between two terminals is for the pointer, and between
+/// the list and them. What is drawn is one line.
 const DIVIDER_WIDTH: Pixels = px(7.);
 /// The widest a tab gets: the title a program sets can be long.
 const TAB_WIDTH: Pixels = px(210.);
@@ -48,13 +61,6 @@ const DIALOG_WIDTH: Pixels = px(460.);
 /// How many characters of what is typed for a task fit there.
 const PROMPT_CHARACTERS: usize = 44;
 
-/// How wide the list is in a window of this width: wide enough for what an
-/// agent waits for to be read without opening its session, and never at the
-/// expense of the terminal.
-fn list_width(window: Pixels) -> Pixels {
-    (window * 0.28).clamp(px(200.), px(292.)).round()
-}
-
 /// What every part of the window is drawn with.
 #[derive(Clone, Copy)]
 struct Look {
@@ -62,7 +68,7 @@ struct Look {
     colors: Colors,
     compact: bool,
     /// The list only has its marks.
-    narrow: bool,
+    folded: bool,
     /// How far what turns is, from 0 to 1.
     turn: f32,
 }
@@ -303,11 +309,77 @@ fn focus_mark(color: Hsla) -> impl IntoElement {
         .bg(color)
 }
 
+/// Lays something over the part of a terminal a tab that is dropped there
+/// would have.
+fn part_of(zone: Zone, over: Div) -> Div {
+    let over = over.absolute();
+    let half = relative(0.5);
+    match zone {
+        Zone::Left => over.left_0().top_0().h_full().w(half),
+        Zone::Right => over.right_0().top_0().h_full().w(half),
+        Zone::Above => over.left_0().top_0().w_full().h(half),
+        Zone::Below => over.left_0().bottom_0().w_full().h(half),
+        Zone::Middle => over.left_0().top_0().size_full(),
+    }
+}
+
 /// The stone of a page, by what the page is of.
 fn stone_of(name: &str) -> u32 {
     name.bytes().fold(2, |stone: u32, byte| {
         stone.wrapping_mul(31).wrapping_add(byte.into())
     })
+}
+
+/// What the line of a place is called.
+fn name_of_line(place: &Place, worktree: Option<&WorktreeInfo>) -> String {
+    if place.is_loose() {
+        return TERMINALS.to_owned();
+    }
+    let name = places::name(place, worktree);
+    match worktree {
+        Some(worktree) if worktree.missing => name + " (missing)",
+        _ => name,
+    }
+}
+
+/// How the tests ask for the line of a place.
+fn name_of_part(place: &Place) -> String {
+    format!("place:{}/{}", place.repository, place.worktree)
+}
+
+/// What the line of a place is drawn with: the one that is shown and those
+/// where an agent waits stand out from the stone.
+struct Ground {
+    background: Option<Hsla>,
+    border: Hsla,
+    text: Hsla,
+    /// What is said besides, and the mark of what has no color.
+    dim: Hsla,
+}
+
+impl Ground {
+    fn of(selected: bool, waiting: bool, colors: &Colors) -> Self {
+        match (selected, waiting) {
+            (true, _) => Self {
+                background: Some(colors.accent),
+                border: colors.accent,
+                text: colors.on_accent,
+                dim: colors.dim_on_accent,
+            },
+            (false, true) => Self {
+                background: Some(colors.wash),
+                border: colors.wash_line,
+                text: colors.text,
+                dim: colors.gold_text,
+            },
+            (false, false) => Self {
+                background: None,
+                border: colors.accent.opacity(0.),
+                text: colors.text,
+                dim: colors.dim_on_stone,
+            },
+        }
+    }
 }
 
 fn mark_color(mark: Mark, colors: &Colors, otherwise: Hsla) -> Hsla {
@@ -332,10 +404,18 @@ impl Workspace {
 
     // ---------------------------------------------------------------- List
 
+    /// How wide the list has to be for the eye, the name of the window and,
+    /// when an agent waits, how many do.
+    fn brand_width(waits: bool) -> Pixels {
+        let name = px(14.) + SMALL_EYE + px(10.) + WORDMARK.width + px(12.);
+        if waits { name + WAITING_WIDTH } else { name }
+    }
+
     /// The name of the window, with the eye that says at a glance how much
     /// goes on and whether an agent waits, and how many do. A click on the
-    /// eye makes the list narrow, and wide again.
-    fn brand(&self, look: Look, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// eye folds the list, and unfolds it. The name goes away where it would
+    /// be cut.
+    fn brand(&self, width: Pixels, look: Look, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let colors = look.colors;
         let with = |status: Status| {
             self.sessions
@@ -384,7 +464,7 @@ impl Workspace {
             .hover(move |style| style.bg(colors.accent.opacity(0.18)))
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_list(cx)))
             .child(img(self.eyes.small(eye)).size(SMALL_EYE));
-        if look.narrow {
+        if look.folded {
             return div()
                 .h(HEADER_HEIGHT)
                 .flex_shrink_0()
@@ -393,6 +473,12 @@ impl Workspace {
                 .justify_center()
                 .child(eye);
         }
+        let name = (Self::brand_width(pill.is_some()) <= width).then(|| {
+            img(self.wordmark.of(look.theme))
+                .flex_shrink_0()
+                .w(WORDMARK.width)
+                .h(WORDMARK.height)
+        });
         div()
             .h(HEADER_HEIGHT)
             .flex_shrink_0()
@@ -402,15 +488,7 @@ impl Workspace {
             .pl(px(14.))
             .pr(px(12.))
             .child(eye)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .font_family(TITLE_FONT)
-                    .text_size(px(22.))
-                    .child(WINDOW_TITLE),
-            )
+            .child(div().flex_1().min_w_0().flex().children(name))
             .children(pill)
     }
 
@@ -428,6 +506,11 @@ impl Workspace {
             .pt(if look.compact { px(6.) } else { px(2.) })
             .pb(px(8.));
         let rows = places::rows(&self.sessions, &self.worktrees);
+        if look.folded {
+            return list
+                .children(self.folded_list(rows, look, cx))
+                .child(self.empty_part_of_the_list(cx));
+        }
         for (index, row) in rows.into_iter().enumerate() {
             let line = match row {
                 // What is in no repository: a place like the others, which
@@ -454,7 +537,332 @@ impl Workspace {
             };
             list = list.child(line);
         }
-        list
+        list.child(self.empty_part_of_the_list(cx))
+    }
+
+    /// The marble under the last line: two clicks there do what they do on
+    /// the edge of the list.
+    fn empty_part_of_the_list(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        div()
+            .id("under-the-list")
+            .named(&self.drawn, || "under-the-list".to_owned())
+            .relative()
+            .flex_1()
+            .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
+                if event.click_count() == 2 {
+                    this.fit_list(window, cx);
+                }
+            }))
+    }
+
+    /// The list when it is folded: for each repository its name, written
+    /// from bottom to top, and beside it the marks of its working trees.
+    /// The rest of what they are called is under the pointer.
+    fn folded_list(&self, rows: Vec<Row>, look: Look, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        // The lines of each repository together.
+        let mut groups: Vec<(String, bool, Vec<Line>)> = Vec::new();
+        for row in rows {
+            match row {
+                Row::Terminals => {
+                    let line = Line {
+                        place: Place::default(),
+                        listed: None,
+                        last: true,
+                    };
+                    groups.push((TERMINALS.to_owned(), false, vec![line]));
+                }
+                Row::Separator => {}
+                Row::Repository { name, listed } => groups.push((name, listed, Vec::new())),
+                Row::Worktree(line) => {
+                    if let Some((_, _, lines)) = groups.last_mut() {
+                        lines.push(line);
+                    }
+                }
+            }
+        }
+        let mut drawn = Vec::new();
+        let mut cells = 0;
+        for (index, (name, listed, lines)) in groups.into_iter().enumerate() {
+            let first = lines.first().map(|line| line.place.clone());
+            let holds_shown = lines.iter().any(|line| line.place == self.place);
+            let mut marks = div().flex().flex_col().gap(px(2.));
+            for line in &lines {
+                marks = marks.child(self.place_cell(cells, line, look, cx));
+                cells += 1;
+            }
+            let loose = first.as_ref().is_some_and(Place::is_loose);
+            let spine = self.spine(index, &name, listed, loose, holds_shown, look);
+            let spine = spine.when_some(first, |spine, first| {
+                spine.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.visit(first.clone(), window, cx);
+                }))
+            });
+            let spine = if listed {
+                let missing = self.is_missing(&Place::new(&name, ""));
+                let actions = menu::of_repository(&name, missing, &self.agents);
+                spine.on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                        this.open_menu(event.position, actions.clone(), window, cx);
+                    }),
+                )
+            } else {
+                spine
+            };
+            drawn.push(
+                div()
+                    .flex_shrink_0()
+                    .mx(px(6.))
+                    .py(px(7.))
+                    .flex()
+                    .justify_between()
+                    .when(index > 0, |group| {
+                        group.border_t_1().border_color(look.colors.line_on_stone)
+                    })
+                    .child(spine)
+                    .child(marks)
+                    .into_any_element(),
+            );
+        }
+        drawn
+    }
+
+    /// The name of a repository from bottom to top. One the font of titles
+    /// cannot write has its first letters.
+    fn spine(
+        &self,
+        index: usize,
+        name: &str,
+        listed: bool,
+        loose: bool,
+        holds_shown: bool,
+        look: Look,
+    ) -> Stateful<Div> {
+        let colors = look.colors;
+        let color = if holds_shown {
+            colors.title_on_stone
+        } else {
+            colors.dim_on_stone
+        };
+        let spine = div()
+            .id(("spine", index))
+            .named(&self.drawn, || {
+                if loose {
+                    "spine".to_owned()
+                } else {
+                    format!("repository:{name}")
+                }
+            })
+            .relative()
+            .flex_shrink_0()
+            .w(px(20.))
+            .py(px(4.))
+            .flex()
+            .items_start()
+            .justify_center()
+            .rounded(px(5.))
+            .cursor_pointer()
+            .hover(move |style| style.bg(colors.accent.opacity(0.18)))
+            .when(listed, |spine| {
+                spine.tooltip(Tip::of(name.to_owned(), look))
+            });
+        match self.spines.of(name, color) {
+            Some(drawn) => spine.child(
+                img(drawn.image)
+                    .flex_shrink_0()
+                    .w(spine::WIDTH)
+                    .h(drawn.length),
+            ),
+            None => spine.text_color(color).child(small(places::initials(name))),
+        }
+    }
+
+    /// A place when the list is folded: its mark, with what it is called
+    /// and what its tabs say under the pointer.
+    fn place_cell(
+        &self,
+        index: usize,
+        line: &Line,
+        look: Look,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let colors = look.colors;
+        let place = &line.place;
+        let worktree = line.listed.and_then(|listed| self.worktrees.get(listed));
+        let name = name_of_line(place, worktree);
+        let tabs: Vec<&SessionInfo> = places::tabs(&self.sessions, place).collect();
+        let mark = status::mark_of_place(&tabs);
+        let selected = self.place == *place;
+        let on = Ground::of(selected, mark == Some(Mark::Waiting), &colors);
+        let tip = match status::of_place(tabs.iter().copied()) {
+            Some(badge) => format!("{name}: {}", badge.text),
+            None => name,
+        };
+        let actions = match worktree {
+            Some(worktree) => menu::of_worktree(worktree, &self.agents),
+            None => menu::to_start(place, &self.agents),
+        };
+        let to_show = place.clone();
+        div()
+            .id(("place", index))
+            .named(&self.drawn, || name_of_part(place))
+            .relative()
+            .flex_shrink_0()
+            .size(px(26.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(6.))
+            .border_1()
+            .border_color(on.border)
+            .when_some(on.background, |cell, background| cell.bg(background))
+            .cursor_pointer()
+            .when(!selected, |cell| {
+                cell.hover(move |style| style.border_color(colors.accent.opacity(0.45)))
+            })
+            .tooltip(Tip::of(tip, look))
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.visit(to_show.clone(), window, cx);
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    this.open_menu(event.position, actions.clone(), window, cx);
+                }),
+            )
+            .child(self.mark_of_line(mark, selected, on.dim, look))
+    }
+
+    /// The mark of a place on its line. A place without a tab has a ring as
+    /// large as the others: the names are in one column.
+    fn mark_of_line(
+        &self,
+        mark: Option<Mark>,
+        selected: bool,
+        dim: Hsla,
+        look: Look,
+    ) -> AnyElement {
+        let Some(mark) = mark else {
+            return div()
+                .flex_shrink_0()
+                .p(px(5.))
+                .child(
+                    div()
+                        .size(px(6.))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(dim),
+                )
+                .into_any_element();
+        };
+        let color = match mark {
+            // The eye keeps its gold wherever it is.
+            Mark::Waiting => look.colors.gold,
+            _ if selected => look.colors.on_accent,
+            _ => mark_color(mark, &look.colors, dim),
+        };
+        self.mark(mark, color, look).into_any_element()
+    }
+
+    /// How wide the list has to be for all that is written in it to be
+    /// read. What an agent says takes two lines when it is long.
+    fn width_of_words(&self, window: &Window) -> Pixels {
+        let wide = |words: &str, family: &'static str, weight: FontWeight, size: Pixels| {
+            let run = TextRun {
+                len: words.len(),
+                font: gpui::Font {
+                    weight,
+                    ..font(family)
+                },
+                color: gpui::black(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let words = SharedString::from(words.to_owned());
+            let line = window.text_system().shape_line(words, size, &[run], None);
+            line.width()
+        };
+        let text = |words: &str| wide(words, TEXT_FONT, FontWeight::NORMAL, TEXT_SIZE);
+        let small = |words: &str| wide(words, TEXT_FONT, FontWeight::NORMAL, SMALL_TEXT_SIZE);
+        // The line that is shown is bold: its width is that of any line, so
+        // that the list does not have to change when another one is.
+        let bold = |words: &str| wide(words, TEXT_FONT, FontWeight::BOLD, TEXT_SIZE);
+        let title = |words: &str, size| wide(words, TITLE_FONT, FontWeight::NORMAL, size);
+
+        // The numbers are the room around the words, as they are laid out
+        // above and below.
+        let waits = self
+            .sessions
+            .iter()
+            .any(|tab| tab.status == Status::Waiting);
+        let brand = Self::brand_width(waits);
+        let footer = text(ADD_A_REPOSITORY) + text(AGENTS) + px(18. + 30. + 24. + 12.);
+        let rows = places::rows(&self.sessions, &self.worktrees);
+        let lines = rows.iter().map(|row| {
+            let (place, listed) = match row {
+                Row::Separator => return Pixels::ZERO,
+                Row::Repository { name, .. } => {
+                    return title(name, HEADING_SIZE) + px(18. + 20. + 14.);
+                }
+                Row::Terminals => (Place::default(), None),
+                Row::Worktree(line) => (line.place.clone(), line.listed),
+            };
+            let worktree = listed.and_then(|listed| self.worktrees.get(listed));
+            let tabs: Vec<&SessionInfo> = places::tabs(&self.sessions, &place).collect();
+            let name = bold(&name_of_line(&place, worktree));
+            let badge = status::of_place(tabs.iter().copied()).map(|badge| small(&badge.text));
+            // Lines are cut between words: half of it is not enough.
+            let badge = badge.map_or(Pixels::ZERO, |wide| wide.min(wide / 2. + px(36.)));
+            let count = match tabs.len() {
+                0 | 1 => Pixels::ZERO,
+                count => small(&count.to_string()) + px(9.),
+            };
+            let tie = if place.is_attached() { px(28.) } else { px(0.) };
+            let plus = if place.is_loose() { px(29.) } else { px(0.) };
+            name.max(badge) + count + tie + plus + px(16. + 20. + 16. + 9.)
+        });
+        // The line between the list and the terminal, and what is lost by
+        // rounding.
+        lines.fold(brand.max(footer), Pixels::max) + px(3.)
+    }
+
+    /// Makes the list as wide as its words, or gives it back its standard
+    /// width when it is.
+    fn fit_list(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let words = self.width_of_words(window);
+        self.panel.fit(words, window.viewport_size().width);
+        self.panel.keep(cx);
+        cx.notify();
+    }
+
+    /// The edge of the list: it is dragged to give the list another width,
+    /// and two clicks fit it to its words. Laid over the line that is
+    /// `at` the right of the list.
+    fn list_edge(
+        &self,
+        at: Pixels,
+        look: Look,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let accent = look.colors.accent;
+        div()
+            .id("list-edge")
+            .named(&self.drawn, || "list-edge".to_owned())
+            .absolute()
+            .occlude()
+            .top_0()
+            .left(at - (DIVIDER_WIDTH / 2.).round())
+            .h_full()
+            .w(DIVIDER_WIDTH)
+            .cursor_col_resize()
+            .hover(move |style| style.bg(accent.opacity(0.35)))
+            .on_drag(ListEdge, |_, _, _, cx| cx.new(|_| EmptyView))
+            .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
+                if event.click_count() == 2 {
+                    this.fit_list(window, cx);
+                }
+            }))
     }
 
     /// The name of a repository, above its working trees. A worktree is
@@ -481,21 +889,15 @@ impl Workspace {
             .font_family(TITLE_FONT)
             .text_size(HEADING_SIZE)
             .text_color(look.colors.title_on_stone)
-            .map(|line| {
-                if look.narrow {
-                    line.justify_center()
-                        .child(SharedString::from(places::initials(&name)))
-                        .tooltip(Tip::of(name.clone(), look))
-                } else {
-                    line.pl(px(18.)).pr(px(14.)).child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .child(SharedString::from(name.clone())),
-                    )
-                }
-            });
+            .pl(px(18.))
+            .pr(px(14.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(SharedString::from(name.clone())),
+            );
         if !listed {
             return line;
         }
@@ -508,7 +910,7 @@ impl Workspace {
                 this.open_menu(event.position, actions.clone(), window, cx);
             }),
         );
-        if missing || look.narrow {
+        if missing {
             return line;
         }
         line.child(
@@ -534,83 +936,32 @@ impl Workspace {
         let colors = look.colors;
         let place = &line.place;
         let worktree = line.listed.and_then(|listed| self.worktrees.get(listed));
-        let mut name = if place.is_loose() {
-            "Terminals".to_owned()
-        } else {
-            places::name(place, worktree)
-        };
-        if worktree.is_some_and(|worktree| worktree.missing) {
-            name.push_str(" (missing)");
-        }
+        let name = name_of_line(place, worktree);
         let missing = worktree.is_some_and(|worktree| worktree.missing);
         let tabs: Vec<&SessionInfo> = places::tabs(&self.sessions, place).collect();
         let mark = status::mark_of_place(&tabs);
         let selected = self.place == *place;
         let waiting = mark == Some(Mark::Waiting);
-
-        // What is said besides, and the mark of what has no color.
-        let (background, border, text, dim) = match (selected, waiting) {
-            (true, _) => (
-                Some(colors.accent),
-                colors.accent,
-                colors.on_accent,
-                colors.dim_on_accent,
-            ),
-            (false, true) => (
-                Some(colors.wash),
-                colors.wash_line,
-                colors.text,
-                colors.gold_text,
-            ),
-            (false, false) => (
-                None,
-                colors.accent.opacity(0.),
-                colors.text,
-                colors.dim_on_stone,
-            ),
-        };
-        // The mark is in the middle of the first line, whatever follows. A
-        // place without a tab has a ring in its place: the names are in one
-        // column.
-        let mark = match mark {
-            Some(mark) => {
-                let color = match mark {
-                    // The eye keeps its gold wherever it is.
-                    Mark::Waiting => colors.gold,
-                    _ if selected => colors.on_accent,
-                    _ => mark_color(mark, &colors, dim),
-                };
-                div()
-                    .flex_shrink_0()
-                    .pt(px(2.))
-                    .child(self.mark(mark, color, look))
-            }
-            None => div().flex_shrink_0().p(px(5.)).pt(px(7.)).child(
-                div()
-                    .size(px(6.))
-                    .rounded_full()
-                    .border_1()
-                    .border_color(dim),
-            ),
-        };
+        let Ground {
+            background,
+            border,
+            text,
+            dim,
+        } = Ground::of(selected, waiting, &colors);
+        // In the middle of the first line, whatever follows.
+        let mark = div()
+            .flex_shrink_0()
+            .pt(px(2.))
+            .child(self.mark_of_line(mark, selected, dim, look));
         let badge = status::of_place(tabs.iter().copied());
         let bold = selected || waiting;
-        // The rest is in the tip, where there is only room for a start.
-        let tip = look.narrow.then(|| match &badge {
-            Some(badge) => format!("{name}: {}", badge.text),
-            None => name.clone(),
-        });
-        let mut words = if look.narrow {
-            small(places::initials(&name)).flex_shrink_0().pt(px(1.))
-        } else {
-            div().flex_1().min_w_0().flex().flex_col().child(
-                div()
-                    .truncate()
-                    .when(bold, |name| name.font_weight(FontWeight::BOLD))
-                    .child(SharedString::from(name)),
-            )
-        };
-        if let Some(badge) = badge.filter(|_| !look.narrow) {
+        let mut words = div().flex_1().min_w_0().flex().flex_col().child(
+            div()
+                .truncate()
+                .when(bold, |name| name.font_weight(FontWeight::BOLD))
+                .child(SharedString::from(name)),
+        );
+        if let Some(badge) = badge {
             words = words.child(
                 small(badge.text)
                     .overflow_hidden()
@@ -629,22 +980,14 @@ impl Workspace {
         let runs = tabs.iter().any(|tab| !tab.stopped);
         let row = div()
             .id(("place", index))
-            .named(&self.drawn, || {
-                format!("place:{}/{}", place.repository, place.worktree)
-            })
+            .named(&self.drawn, || name_of_part(place))
             .flex_1()
             .min_w_0()
             .mb(px(2.))
             .flex()
             .items_start()
-            .map(|row| {
-                if look.narrow {
-                    row.justify_center().gap(px(4.)).px(px(2.))
-                } else {
-                    row.gap(px(9.)).px(px(9.))
-                }
-            })
-            .when_some(tip, |row, tip| row.tooltip(Tip::of(tip, look)))
+            .gap(px(9.))
+            .px(px(9.))
             .py(px(4.))
             .rounded(px(6.))
             .border_1()
@@ -670,7 +1013,7 @@ impl Workspace {
             )
             .child(mark)
             .child(words)
-            .when(tabs.len() > 1 && !look.narrow, |row| {
+            .when(tabs.len() > 1, |row| {
                 row.child(
                     small(tabs.len().to_string())
                         .flex_shrink_0()
@@ -679,7 +1022,7 @@ impl Workspace {
             })
             // A terminal outside of the repositories is opened from its
             // line.
-            .when(place.is_loose() && !look.narrow, |row| {
+            .when(place.is_loose(), |row| {
                 row.child(
                     plus("new-terminal", look)
                         .named(&self.drawn, || "new-terminal".to_owned())
@@ -695,7 +1038,7 @@ impl Workspace {
             .flex_shrink_0()
             .flex()
             .px(px(8.))
-            .when(place.is_attached() && !look.narrow, |line_of_place| {
+            .when(place.is_attached(), |line_of_place| {
                 line_of_place.child(tie(line.last, colors.title_on_stone))
             })
             .child(row)
@@ -717,9 +1060,9 @@ impl Workspace {
                 this.switch_theme(cx);
             }))
             .child(marks::sign(look.theme, colors.dim_on_stone));
-        if look.narrow {
+        if look.folded {
             // What there is to say takes room: it is said once the list is
-            // wide again, which a click here makes it.
+            // unfolded, which a click here does.
             let said = (self.daemon != DaemonBuild::Same).then(|| {
                 div()
                     .id("daemon-differs")
@@ -809,7 +1152,7 @@ impl Workspace {
                             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                 this.ask_for_repository(window, cx);
                             }))
-                            .child("+ Add a repository"),
+                            .child(ADD_A_REPOSITORY),
                     )
                     .child(div().flex_1())
                     .child(
@@ -822,7 +1165,7 @@ impl Workspace {
                             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                 this.choose_agents(window, cx);
                             }))
-                            .child("Agents…"),
+                            .child(AGENTS),
                     )
                     .child(sign),
             )
@@ -964,8 +1307,13 @@ impl Workspace {
             bar = bar.child(
                 part()
                     .flex_shrink_0()
+                    .gap(px(8.))
                     .bg(colors.background)
                     .text_color(colors.dim)
+                    .children(
+                        self.is_starting(cx)
+                            .then(|| self.mark(Mark::Working, colors.working, look)),
+                    )
                     .child("starting…"),
             );
         }
@@ -1023,8 +1371,7 @@ impl Workspace {
             Selection::Starting(shown, None) => Panes {
                 starting: Some(&shown.view),
                 focused: Some(
-                    self.last_tabs
-                        .get(&self.place)
+                    self.last_look_at(&self.place)
                         .filter(|last| layout.holds(last))?,
                 ),
             },
@@ -1214,24 +1561,39 @@ impl Workspace {
             return None;
         }
         let accent = look.colors.accent;
-        let zone = self.dropping.as_ref();
-        let zone = zone.filter(|(over, _)| over == tab).map(|(_, zone)| *zone);
+        let dropping = self.dropping.as_ref();
+        let dropping = dropping.filter(|dropping| dropping.target == *tab);
         let target = tab.clone();
-        let there = zone.map(|zone| {
+        let there = dropping.map(|dropping| {
             let there = div()
-                .absolute()
                 .bg(accent.opacity(0.2))
                 .border_2()
                 .border_color(accent.opacity(0.6))
                 .rounded(px(4.));
-            let half = relative(0.5);
-            match zone {
-                Zone::Left => there.left_0().top_0().h_full().w(half),
-                Zone::Right => there.right_0().top_0().h_full().w(half),
-                Zone::Above => there.left_0().top_0().w_full().h(half),
-                Zone::Below => there.left_0().bottom_0().w_full().h(half),
-                Zone::Middle => there.left_0().top_0().size_full(),
-            }
+            part_of(dropping.zone, there)
+        });
+        // The tab that comes in beside it is not on the screen yet: it is
+        // named where it will be.
+        let beside = dropping.and_then(|dropping| {
+            let label = status::label(self.session(dropping.beside.as_ref()?)?).to_owned();
+            let name = div()
+                .max_w(relative(0.8))
+                .px(px(14.))
+                .py(px(6.))
+                .truncate()
+                .rounded(px(6.))
+                .border_1()
+                .border_color(look.colors.line)
+                .bg(look.colors.raised)
+                .text_color(look.colors.text)
+                .child(SharedString::from(label));
+            let rest = div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(look.colors.background.opacity(0.75))
+                .child(name);
+            Some(part_of(dropping.zone.opposite(), rest))
         });
         let layer = div()
             .id(SharedString::from(format!("drop-{tab}")))
@@ -1250,6 +1612,7 @@ impl Workspace {
             .on_drop(cx.listener(|this, dragged: &DraggedTab, window, cx| {
                 this.drop_tab(&dragged.0, window, cx);
             }))
+            .children(beside)
             .children(there);
         Some(layer)
     }
@@ -1465,13 +1828,50 @@ impl Workspace {
             .selected()
             .filter(|_| !self.choosing_agents && !self.layouts.contains_key(&self.place));
         let target = alone.and_then(|tab| self.drop_target(tab, look, cx));
+        // Over the terminal that is not there yet, which takes what is
+        // typed meanwhile.
+        let making = match &self.selection {
+            Selection::Starting(_, Some(_))
+                if !self.choosing_agents
+                    && self.is_starting(cx)
+                    && self.starting_since.elapsed() >= LONG_START =>
+            {
+                Some(self.making_a_worktree(look))
+            }
+            _ => None,
+        };
         div()
             .named(&self.drawn, || "shown".to_owned())
             .relative()
             .size_full()
             .child(content)
+            .children(making)
             .children(target)
             .into_any_element()
+    }
+
+    /// Says that a worktree is being made: git may have many files to write.
+    fn making_a_worktree(&self, look: Look) -> impl IntoElement + use<> {
+        self.turns.set(true);
+        div()
+            .named(&self.drawn, || "making-a-worktree".to_owned())
+            .absolute()
+            .inset_0()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(16.))
+            .when(!look.compact, |page| {
+                page.child(marks::lids(LARGE_EYE, look.colors.working, look.turn))
+            })
+            .child(
+                div()
+                    .font_family(TITLE_FONT)
+                    .text_size(px(26.))
+                    .text_color(look.colors.text)
+                    .child("Creating the worktree"),
+            )
     }
 
     /// The place that is shown when its directory is gone and nothing that
@@ -2118,7 +2518,7 @@ impl Workspace {
             theme,
             colors: theme.colors(),
             compact: window.viewport_size().height < COMPACT_HEIGHT,
-            narrow: self.narrow,
+            folded: self.panel.folded,
             turn: self.turn(),
         }
     }
@@ -2131,17 +2531,17 @@ impl Render for Workspace {
         // Let go of where it goes nowhere: it is no longer over anything.
         if !cx.has_active_drag() {
             self.dropping = None;
+            if std::mem::take(&mut self.resizing) {
+                self.panel.keep(cx);
+            }
         }
         let look = self.look(window, cx);
         let colors = look.colors;
 
+        let list_width = self.panel.width(window.viewport_size().width);
         let list = div()
             .relative()
-            .w(if look.narrow {
-                NARROW_LIST_WIDTH
-            } else {
-                list_width(window.viewport_size().width)
-            })
+            .w(list_width)
             .h_full()
             .flex_shrink_0()
             .overflow_hidden()
@@ -2160,10 +2560,10 @@ impl Render for Workspace {
                     .size_full()
                     .flex()
                     .flex_col()
-                    // Narrow, the eye is there whatever the room: it is what
-                    // makes the list wide again.
-                    .when(!look.compact || look.narrow, |list| {
-                        list.child(self.brand(look, cx))
+                    // Folded, the eye is there whatever the room: it is what
+                    // unfolds the list.
+                    .when(!look.compact || look.folded, |list| {
+                        list.child(self.brand(list_width, look, cx))
                     })
                     .child(self.list(look, cx))
                     .child(self.footer(look, cx)),
@@ -2229,8 +2629,18 @@ impl Render for Workspace {
             .font_family(TEXT_FONT)
             .track_focus(&self.focus_handle)
             .capture_key_down(cx.listener(Self::on_key_down))
+            .on_drag_move(
+                cx.listener(|this, event: &DragMoveEvent<ListEdge>, window, cx| {
+                    let at = event.event.position.x - event.bounds.left();
+                    this.panel.drag(at, window.viewport_size().width);
+                    this.resizing = true;
+                    cx.set_active_drag_cursor_style(CursorStyle::ResizeColumn, window);
+                    cx.notify();
+                }),
+            )
             .child(list)
             .child(main)
+            .child(self.list_edge(list_width, look, cx))
             .children(asked)
             .children(menu)
     }
@@ -2263,13 +2673,5 @@ mod tests {
         );
         assert!(words("", "main", 0).starts_with("It is on no branch. "));
         assert!(words("", "main", 2).ends_with("what no branch has would be lost."));
-    }
-
-    #[test]
-    fn the_list_gives_way_to_the_terminal_in_a_narrow_window() {
-        assert_eq!(list_width(px(480.)), px(200.));
-        assert_eq!(list_width(px(900.)), px(252.));
-        assert_eq!(list_width(px(1240.)), px(292.));
-        assert_eq!(list_width(px(3840.)), px(292.));
     }
 }

@@ -25,10 +25,11 @@ pub(crate) const TITLE_FONT: &str = "Marcellus";
 
 /// The fonts above, which are part of the program: nothing says that they
 /// are installed. Their licenses are next to them.
+pub(crate) const TITLE_FONT_FILE: &[u8] = include_bytes!("../fonts/Marcellus-Regular.ttf");
 const FONTS: [&[u8]; 3] = [
     include_bytes!("../fonts/AlegreyaSans-Regular.ttf"),
     include_bytes!("../fonts/AlegreyaSans-Bold.ttf"),
-    include_bytes!("../fonts/Marcellus-Regular.ttf"),
+    TITLE_FONT_FILE,
 ];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

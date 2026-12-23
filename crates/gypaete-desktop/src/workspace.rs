@@ -27,9 +27,11 @@ use gypaete_client::{
 use crate::cli::Options;
 use crate::drawn::Drawn;
 use crate::marble::Surface;
-use crate::marks::Eyes;
+use crate::marks::{Eyes, Wordmark};
 use crate::menu::{Action, Runs};
+use crate::panel::Panel;
 use crate::places::{self, Place};
+use crate::spine::Spines;
 use crate::split::{Axis, Layout, Zone};
 use crate::status::{self, Notice};
 use crate::task_prompt::{
@@ -44,10 +46,10 @@ pub(crate) const WINDOW_TITLE: &str = "Gypaete";
 /// How this program names itself to a daemon.
 const SOFTWARE: &str = concat!("gypaete-desktop ", env!("CARGO_PKG_VERSION"));
 
-/// How long the mark of what works takes to go round, and how often it is
-/// drawn meanwhile: often enough to be seen turning, and far less than the
-/// display could.
-const TURN: Duration = Duration::from_millis(1200);
+/// How long the mark of what works takes to go round and rest, and how often
+/// it is drawn meanwhile: often enough to be seen moving, and far less than
+/// the display could.
+const TURN: Duration = Duration::from_millis(1900);
 const TURN_STEP: Duration = Duration::from_millis(50);
 
 /// The least room a terminal is given by moving what is next to it.
@@ -176,6 +178,21 @@ pub(crate) struct Divider {
     index: usize,
 }
 
+/// Where the tab that is being dragged would go.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Dropping {
+    /// The tab of the terminal it is over.
+    target: SessionId,
+    zone: Zone,
+    /// When that terminal is its own: the tab that has the rest of its
+    /// room, which was not on the screen.
+    beside: Option<SessionId>,
+}
+
+/// The edge of the list, while it is dragged.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ListEdge;
+
 /// A menu that is open on a line of the list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Menu {
@@ -291,20 +308,22 @@ pub(crate) struct Workspace {
     pub(crate) choosing_agents: bool,
     /// The place whose tabs are shown.
     pub(crate) place: Place,
-    /// The tab that was last looked at in each place: the one shown when
-    /// the place is returned to.
-    last_tabs: HashMap<Place, SessionId>,
+    /// The tabs that were looked at, the last one at the end. The last one
+    /// of a place is shown when the place is returned to.
+    looked_at: Vec<SessionId>,
     /// How the tabs share the room in the places that show several. A
     /// place that is not here shows one tab at a time. Kept by the window:
     /// another window, or this one opened again, starts with one tab at a
     /// time.
     layouts: HashMap<Place, Layout>,
-    /// Where the tab that is being dragged would go: the terminal it is
-    /// over, and the part of it.
-    dropping: Option<(SessionId, Zone)>,
-    /// The list only has the marks of its places, to leave its room to the
-    /// terminals.
-    pub(crate) narrow: bool,
+    /// Where the tab that is being dragged would go.
+    dropping: Option<Dropping>,
+    /// How wide the list is.
+    pub(crate) panel: Panel,
+    /// Its edge is being dragged: its width is kept once it is let go.
+    resizing: bool,
+    /// The names of the repositories, for when the list is folded.
+    spines: Spines,
     /// The sessions the daemon said are gone. A program can end while its
     /// session is still being opened here: it is not to come back as a tab.
     removed: HashSet<SessionId>,
@@ -351,6 +370,9 @@ pub(crate) struct Workspace {
     list_surface: Entity<Surface>,
     page_surface: Entity<Surface>,
     eyes: Eyes,
+    wordmark: Wordmark,
+    /// Since when what is being started is.
+    starting_since: Instant,
     metrics: SharedMetrics,
     print_metrics: bool,
     /// `--bench-typing`: the window closes when the typing is done.
@@ -402,10 +424,12 @@ impl Workspace {
             listing_agents_again: false,
             choosing_agents: false,
             place: Place::default(),
-            last_tabs: HashMap::new(),
+            looked_at: Vec::new(),
             layouts: HashMap::new(),
             dropping: None,
-            narrow: false,
+            panel: Panel::kept(cx),
+            resizing: false,
+            spines: Spines::default(),
             removed: HashSet::new(),
             opened: Instant::now(),
             turns: Cell::new(false),
@@ -427,6 +451,8 @@ impl Workspace {
             list_surface,
             page_surface,
             eyes: Eyes::new(),
+            wordmark: Wordmark::new(),
+            starting_since: Instant::now(),
             metrics,
             print_metrics: options.metrics,
             bench: options.bench_typing.is_some(),
@@ -552,22 +578,28 @@ impl Workspace {
             return;
         };
         self.place = Place::of(session);
+        let last = self.last_look_at(&self.place).cloned();
         // Where several tabs share the screen, one that was not among them
         // takes the place of the one that was looked at last: what is
         // selected is on the screen.
         if let Some(layout) = self.layouts.get_mut(&self.place)
             && !layout.holds(selected)
         {
-            let last = self.last_tabs.get(&self.place);
             let leaving = last
                 .filter(|last| layout.holds(last))
-                .or_else(|| layout.tabs().first().copied())
-                .cloned();
+                .or_else(|| layout.tabs().first().copied().cloned());
             if let Some(leaving) = leaving {
                 layout.put_in_place_of(&leaving, selected);
             }
         }
-        self.last_tabs.insert(self.place.clone(), selected.clone());
+        self.looked_at.retain(|tab| tab != selected);
+        self.looked_at.push(selected.clone());
+    }
+
+    /// The tab of a place that was looked at last, if one was.
+    fn last_look_at(&self, place: &Place) -> Option<&SessionId> {
+        let mut looked_at = self.looked_at.iter().rev();
+        looked_at.find(|tab| self.session(tab).is_some_and(|tab| place.holds(tab)))
     }
 
     /// Leaves a place that is no longer in the list: a worktree that was
@@ -1101,7 +1133,7 @@ impl Workspace {
     /// place that has no tab left shows none.
     fn forget(&mut self, session: &SessionId) -> Option<SessionId> {
         self.views.remove(session);
-        self.last_tabs.retain(|_, tab| tab != session);
+        self.looked_at.retain(|tab| tab != session);
         // What shared the screen with it stays there: the one that comes
         // after it, or else before it, is looked at next.
         let beside_it = self.session(session).map(Place::of).and_then(|place| {
@@ -1169,6 +1201,7 @@ impl Workspace {
             _subscription: subscription,
         };
         self.selection = Selection::Starting(shown, making);
+        self.starting_since = Instant::now();
         self.show_selection(window, cx);
     }
 
@@ -1868,8 +1901,19 @@ impl Workspace {
         self.show_selection(window, cx);
     }
 
+    /// The tab that takes the rest of the room when one is dropped on a side
+    /// of its own terminal.
+    fn to_share_with(&self, dragged: &SessionId) -> Option<SessionId> {
+        let tabs: Vec<&SessionId> = self.tabs().map(|tab| &tab.id).collect();
+        let panes = self.panes();
+        places::to_share_with(dragged, &tabs, &self.looked_at, |tab| {
+            panes.iter().any(|pane| pane.id == *tab)
+        })
+    }
+
     /// Takes note of where the tab that is dragged is, over the terminal of
-    /// `target`: what it would do there is shown.
+    /// `target`: what it would do there is shown. Over its own, it goes on
+    /// a side if there is another tab to leave the rest to.
     fn drag_over(
         &mut self,
         target: &SessionId,
@@ -1878,12 +1922,24 @@ impl Workspace {
         at: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
-        let dropping = if terminal.contains(&at) && target != dragged {
-            Some((target.clone(), Zone::at(terminal, at)))
+        let dropping = if terminal.contains(&at) {
+            let zone = Zone::at(terminal, at);
+            let own = target == dragged;
+            let beside = if own {
+                self.to_share_with(dragged)
+            } else {
+                None
+            };
+            let goes_there = !own || (zone != Zone::Middle && beside.is_some());
+            goes_there.then(|| Dropping {
+                target: target.clone(),
+                zone,
+                beside,
+            })
         } else if self
             .dropping
             .as_ref()
-            .is_some_and(|(over, _)| over == target)
+            .is_some_and(|dropping| dropping.target == *target)
         {
             None
         } else {
@@ -1896,20 +1952,35 @@ impl Workspace {
     }
 
     /// Puts a tab where it was dropped, on the terminal it is over: on the
-    /// side it is near, or in its place. It has the keys from then on.
+    /// side it is near, or in its place. On a side of its own terminal, the
+    /// tab that was looked at before it has the rest. It has the keys from
+    /// then on.
     fn drop_tab(&mut self, dragged: &SessionId, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((target, zone)) = self.dropping.take() else {
+        let Some(dropping) = self.dropping.take() else {
             return;
         };
+        let Dropping {
+            target,
+            zone,
+            beside,
+        } = dropping;
         let here = |id: &SessionId| self.session(id).is_some_and(|tab| self.place.holds(tab));
-        if !here(dragged) || !here(&target) {
+        if !here(dragged) || !here(&target) || !beside.as_ref().is_none_or(here) {
             return;
         }
-        let layout = self
+        let mut layout = self
             .layouts
             .remove(&self.place)
-            .unwrap_or_else(|| Layout::Tab(target.clone()))
-            .drop_on(&target, zone, dragged);
+            .unwrap_or_else(|| Layout::Tab(target.clone()));
+        // It leaves its place to the other one, and is dropped on that.
+        let target = match beside {
+            Some(beside) => {
+                layout.put_in_place_of(&target, &beside);
+                beside
+            }
+            None => target,
+        };
+        let layout = layout.drop_on(&target, zone, dragged);
         if layout.is_split() {
             self.layouts.insert(self.place.clone(), layout);
         }
@@ -1946,9 +2017,10 @@ impl Workspace {
         }
     }
 
-    /// Makes the list as narrow as its marks, or as wide as its words.
+    /// Folds the list to the marks of its places, or unfolds it.
     pub(crate) fn toggle_list(&mut self, cx: &mut Context<Self>) {
-        self.narrow = !self.narrow;
+        self.panel.folded = !self.panel.folded;
+        self.panel.keep(cx);
         cx.notify();
     }
 
@@ -1956,6 +2028,12 @@ impl Workspace {
     fn turn(&self) -> f32 {
         let turns = self.opened.elapsed().as_secs_f64() / TURN.as_secs_f64();
         turns.fract() as f32
+    }
+
+    /// Something is being started, and did not fail.
+    fn is_starting(&self, cx: &App) -> bool {
+        matches!(&self.selection, Selection::Starting(shown, _)
+            if shown.view.read(cx).failure().is_none())
     }
 
     /// Has the next step of what turns drawn, if something does. Each step
@@ -2016,11 +2094,8 @@ impl Workspace {
     /// What to show of a place: the tab that was last looked at there, or
     /// else the one started last, or nothing where there is no tab.
     fn tab_to_show(&self, place: &Place) -> Selection {
-        let last = self.last_tabs.get(place).filter(|tab| {
-            self.session(tab)
-                .is_some_and(|session| place.holds(session))
-        });
-        let tab = last
+        let tab = self
+            .last_look_at(place)
             .cloned()
             .or_else(|| places::latest_in(&self.sessions, place).map(|tab| tab.id.clone()));
         match tab {

@@ -58,9 +58,9 @@ like the other dependencies that are hard to replace. `deny.toml` allows the
 Unlicense for that crate alone.
 
 **Each state is a drawing with a name of its own.** The eye of a bearded
-vulture is open while the daemon runs, is all red while an agent
-waits for the user, and is closed when no daemon runs. Its red globe has
-three sizes in between, for no agent that works, one or two, and more. They
+vulture is open while the daemon runs, and is closed when no daemon runs.
+Its red globe has four sizes, for no agent that works, one or two, more, and
+the largest while an agent waits for the user. They
 are SVG files kept in the program. At start it writes them in `icons/` of the
 runtime directory and names that directory to the area, which draws them at
 the size and the scale of its panel. The same drawings are also given as

@@ -216,6 +216,27 @@ impl Harness {
         self.click_at(position);
     }
 
+    /// Clicks twice in a row on a part of the window.
+    fn click_twice_on(&mut self, name: &str) {
+        let position = self.middle_of_part(name);
+        for click_count in [1, 2] {
+            self.dispatch(PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position,
+                modifiers: Modifiers::default(),
+                click_count,
+                first_mouse: false,
+            }));
+            self.dispatch(PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left,
+                position,
+                modifiers: Modifiers::default(),
+                click_count,
+            }));
+            self.draw();
+        }
+    }
+
     /// Where a part of the window is drawn.
     fn part(&mut self, name: &str) -> Bounds<Pixels> {
         self.draw();
@@ -352,6 +373,12 @@ impl Harness {
     /// Draws one frame, as the platform would after a change.
     fn draw(&mut self) {
         self.cx.run_until_parked();
+        self.draw_meanwhile();
+    }
+
+    /// Draws a frame, and leaves what is done away from the UI thread where
+    /// it is.
+    fn draw_meanwhile(&mut self) {
         self.cx
             .update_window(self.window.into(), |_, window, cx| {
                 window.draw(cx).clear(cx);
@@ -3037,6 +3064,44 @@ fn add_a_repository(harness: &mut Harness, name: &str) -> std::path::PathBuf {
 
 #[test]
 #[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_worktree_that_takes_a_while_is_said_to_be_made() {
+    let mut harness = Harness::start("printf one; cat");
+    harness.wait_until("the first session", |snapshot| {
+        snapshot.row_text(0) == "one"
+    });
+    add_a_repository(&mut harness, "app");
+    harness.resize(900., 520.);
+    harness.click_on("new-worktree:app");
+    harness.agree_to_the_name();
+    let is_said = |harness: &mut Harness| {
+        harness
+            .window
+            .update(&mut harness.cx, |window, _, _| {
+                window.drawn.at("making-a-worktree").is_some()
+            })
+            .expect("window is open")
+    };
+    // What git does is done away from the UI thread, which here is when
+    // this test lets it: the window is drawn meanwhile.
+    let deadline = Instant::now() + TIMEOUT;
+    while !is_said(&mut harness) {
+        assert!(Instant::now() < deadline, "it is never said");
+        std::thread::sleep(Duration::from_millis(50));
+        harness.draw_meanwhile();
+    }
+    harness.act(|window, _, _| assert!(window.is_turning()));
+    harness.picture("worktree_being_made");
+
+    harness.wait_for_window("the worktree is there", |window| {
+        window.worktrees.len() == 2 && window.selected().is_some()
+    });
+    harness.draw();
+    assert!(!is_said(&mut harness));
+    harness.act(|window, _, _| assert!(!window.is_turning()));
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
 fn a_worktree_is_made_from_the_line_of_its_repository_and_its_branch_is_renamed() {
     let mut harness = Harness::start("printf one; cat");
     harness.wait_until("the first session", |snapshot| {
@@ -3514,23 +3579,7 @@ fn tabs_are_dragged_to_share_the_screen() {
     assert!(least > px(80.) && least < px(100.), "{least:?}");
 
     // Two clicks put it back in the middle, and only that one.
-    let at = harness.middle_of_part(divider);
-    for click_count in [1, 2] {
-        harness.dispatch(PlatformInput::MouseDown(MouseDownEvent {
-            button: MouseButton::Left,
-            position: at,
-            modifiers: Modifiers::default(),
-            click_count,
-            first_mouse: false,
-        }));
-        harness.dispatch(PlatformInput::MouseUp(MouseUpEvent {
-            button: MouseButton::Left,
-            position: at,
-            modifiers: Modifiers::default(),
-            click_count,
-        }));
-        harness.draw();
-    }
+    harness.click_twice_on(divider);
     assert!(near(harness.part(&pane(one)).size.width, first.size.width));
     assert!(near(
         harness.part(&pane(three)).size.height,
@@ -3584,6 +3633,137 @@ fn tabs_are_dragged_to_share_the_screen() {
 
 #[test]
 #[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn the_tab_that_is_shown_is_dragged_beside_the_one_before_it() {
+    let mut harness = Harness::start("printf one; cat");
+    harness.resize(1100., 700.);
+    harness.wait_until("the first session", |snapshot| {
+        snapshot.row_text(0) == "one"
+    });
+    let ids = |harness: &mut Harness| -> Vec<SessionId> {
+        harness
+            .window
+            .update(&mut harness.cx, |window, _, _| {
+                window.sessions.iter().map(|tab| tab.id.clone()).collect()
+            })
+            .expect("window is open")
+    };
+    let panes = |window: &Workspace| -> Vec<SessionId> {
+        window.panes().iter().map(|pane| pane.id.clone()).collect()
+    };
+
+    // Alone in its place, it has nothing to share the room with.
+    let one = ids(&mut harness).remove(0);
+    harness.drag_tab(&one, "shown", (0.05, 0.5));
+    harness.act(|window, _, _| assert!(window.panes().is_empty()));
+
+    for (script, text) in [("printf two; cat", "two"), ("printf three; cat", "three")] {
+        harness.start_session(script);
+        harness.wait_until("the session", |snapshot| snapshot.row_text(0) == text);
+    }
+    harness.wait_for_window("the three are tabs", |window| window.sessions.len() == 3);
+    let ids = ids(&mut harness);
+    let [one, two, three] = [&ids[0], &ids[1], &ids[2]];
+    // The first was looked at before the third, whose neighbour is the
+    // second.
+    harness.click_on(&format!("tab:{one}"));
+    harness.click_on(&format!("tab:{three}"));
+    harness.wait_for_window("the third is shown", |window| {
+        window.selected() == Some(three)
+    });
+
+    // In the middle of its own terminal it goes nowhere.
+    harness.drag_tab(three, "shown", (0.5, 0.5));
+    harness.act(|window, _, _| assert!(window.panes().is_empty()));
+
+    let from = harness.middle_of_part(&format!("tab:{three}"));
+    let shown = harness.part("shown");
+    let right = point(shown.right() - px(30.), shown.center().y);
+    harness.hold(from, right);
+    harness.picture("the_tab_shown_held_over_its_terminal");
+    harness.release_button_at(right);
+    harness.wait_for_window("the first has the rest", |window| {
+        panes(window) == [one.clone(), three.clone()] && window.selected() == Some(three)
+    });
+    harness.press("x");
+    harness.wait_until("the keys go to the one that was dragged", |snapshot| {
+        snapshot.row_text(0) == "threex"
+    });
+
+    // The same where the screen is shared already: the second is the only
+    // one left.
+    harness.drag_tab(three, &format!("pane:{three}"), (0.5, 0.05));
+    harness.wait_for_window("the second is under it", |window| {
+        panes(window) == [one.clone(), three.clone(), two.clone()]
+    });
+    // None is left.
+    harness.drag_tab(three, &format!("pane:{three}"), (0.05, 0.5));
+    harness.act(|window, _, _| {
+        assert_eq!(panes(window), [one.clone(), three.clone(), two.clone()]);
+    });
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn the_edge_of_the_list_is_dragged_and_fits_its_words() {
+    let mut harness = Harness::start("printf one; cat");
+    harness.resize(1100., 640.);
+    harness.wait_until("the first session", |snapshot| {
+        snapshot.row_text(0) == "one"
+    });
+    add_a_repository(&mut harness, "app");
+    add_a_repository(&mut harness, "a-repository-with-a-very-long-name");
+    for _ in 0..2 {
+        harness.click_on("new-worktree:app");
+        harness.agree_to_the_name();
+        harness.wait_for_window("the worktree is there", |window| {
+            window.selected().is_some() && window.place.is_attached()
+        });
+    }
+    let left = |harness: &mut Harness| harness.part("shown").left();
+    let standard = left(&mut harness);
+
+    // Two clicks make room for the longest name, and two more give the
+    // width it had, on the edge as on the marble under the list.
+    harness.click_twice_on("list-edge");
+    let fits = left(&mut harness);
+    assert!(fits > standard, "{fits:?} {standard:?}");
+    harness.wait_for_marble();
+    harness.picture("list_that_fits_its_words");
+    harness.click_twice_on("under-the-list");
+    assert_eq!(left(&mut harness), standard);
+
+    // It follows the pointer, and the terminal has the rest.
+    let from = harness.middle_of_part("list-edge");
+    let to = point(px(420.), from.y);
+    harness.hold(from, to);
+    harness.release_button_at(to);
+    assert_eq!(left(&mut harness), px(420.));
+
+    // Near the side it folds, and it unfolds when it is dragged back.
+    let from = harness.middle_of_part("list-edge");
+    let to = point(px(30.), from.y);
+    harness.hold(from, to);
+    harness.release_button_at(to);
+    harness.wait_for_window("the list is folded", |window| window.panel.folded);
+    harness.wait_for_marble();
+    harness.picture("folded_list_with_worktrees");
+    // The name of a repository leads to its main working tree.
+    harness.click_on("repository:app");
+    harness.wait_for_window("the repository is shown", |window| {
+        window.place == Place::new("app", "")
+    });
+    harness.act(|window, _, cx| window.switch_theme(cx));
+    harness.wait_for_marble();
+    harness.picture("folded_list_in_the_dark");
+    let from = harness.middle_of_part("list-edge");
+    let to = point(px(300.), from.y);
+    harness.hold(from, to);
+    harness.release_button_at(to);
+    assert_eq!(left(&mut harness), px(300.));
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
 fn the_eye_makes_the_list_narrow_and_wide_again() {
     let mut harness = Harness::start("printf one; cat");
     harness.resize(1000., 600.);
@@ -3595,7 +3775,7 @@ fn the_eye_makes_the_list_narrow_and_wide_again() {
     let wide = left(&mut harness);
 
     harness.click_on("eye");
-    harness.wait_for_window("the list is narrow", |window| window.narrow);
+    harness.wait_for_window("the list is narrow", |window| window.panel.folded);
     let narrow = left(&mut harness);
     assert!(narrow < px(80.) && wide > px(200.), "{narrow:?} {wide:?}");
     harness.wait_for_marble();
@@ -3609,7 +3789,7 @@ fn the_eye_makes_the_list_narrow_and_wide_again() {
     // be made wide again.
     harness.resize(1000., 200.);
     harness.click_on("eye");
-    harness.wait_for_window("the list is wide", |window| !window.narrow);
+    harness.wait_for_window("the list is wide", |window| !window.panel.folded);
     harness.resize(1000., 600.);
     assert_eq!(left(&mut harness), wide);
 }
@@ -3821,9 +4001,12 @@ fn the_mark_of_an_agent_that_works_turns() {
         window.sessions[1].status == Status::Working && window.is_turning()
     });
     let before = mark(&mut harness);
-    // A part of a turn.
-    std::thread::sleep(Duration::from_millis(400));
-    assert!(mark(&mut harness) != before, "the mark did not move");
+    // It rests for a part of its turn.
+    let moved = (0..20).any(|_| {
+        std::thread::sleep(Duration::from_millis(100));
+        mark(&mut harness) != before
+    });
+    assert!(moved, "the mark did not move");
 }
 
 #[test]

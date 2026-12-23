@@ -224,6 +224,15 @@ What came out of it so far:
   dragged to share the screen, and given more or less room; a click on the
   eye makes the list narrow; and the mark of an agent at work turns. All of
   it was tried in tests only.
+- The owner then asked for the list to be given any width by its edge, and
+  the one its words need by a double click; for the names of the
+  repositories to be written upwards when it is folded, instead of cut to
+  two letters; and for the tab that is shown to be dragged beside another
+  one. This was tried in tests only too.
+- The owner chose, among drawings, another eye, whose two lids are the
+  crescents around its globe; the name of the window in capitals, with an A
+  that has no bar; and the lids that go round the eye as the mark of an
+  agent at work, in the place of a ring.
 - The window had an `×` on each line of its list, to close a session, remove
   a worktree or forget a repository. The owner found them dangerous: they
   are now in the menu of a right click, and closing a session whose program
