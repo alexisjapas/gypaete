@@ -125,7 +125,8 @@ What it does and does not do:
 - The window lists the sessions beside the terminal of the selected one.
   Ctrl+Shift+T starts a session, Ctrl+Shift+W closes the one shown, Ctrl+Tab
   and Ctrl+Shift+Tab go from one to the next. A session whose program ended
-  stays, with its last screen, until it is closed.
+  stays, with its last screen, until it is closed. Closing one whose program
+  still runs is asked first.
 - `gypaete` does the same from a terminal: `list`, `new`, `attach` and
   `close`. Two clients can show the same session at once, and each scrolls
   back through its history without moving the other.
@@ -151,9 +152,10 @@ What it does and does not do:
   for a branch and a command and starts the same task; quotes keep an
   argument with blanks together, as in
   `fix/wheel claude "the wheel scrolls the wrong way"`. Every worktree has
-  its line in the list of the window, with its sessions under it; from
-  there a repository is added or forgotten, a terminal is opened in a
-  worktree, and a worktree is removed.
+  its line in the list of the window, with its sessions under it. The `+`
+  of a line starts a session there and, on the line of a repository, a task
+  in a worktree. A right click opens a menu that also closes a session,
+  removes a worktree or forgets a repository.
   [docs/architecture.md](docs/architecture.md#worktrees) has the details.
 - Covered by automated tests: the daemon killed under running sessions, with
   real processes; and, driving a real window off screen: colors and

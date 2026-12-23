@@ -3,18 +3,23 @@
 //! A task is a worktree, and its sessions are its agent and the terminals
 //! opened beside it: they are listed together, under the name of their
 //! worktree. A worktree the daemon knows is listed even when it has no
-//! session, so that it can be returned to or removed. Nothing changes for
-//! whoever told the daemon of no repository.
+//! session, so that it can be returned to or removed. The sessions of no
+//! repository have a line of their own, which is always there: it is where
+//! one is started.
 
 use gypaete_client::{SessionInfo, WorktreeInfo};
 
 /// One line of the list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Row {
+    /// What is above the sessions of no repository. Always the first line.
+    Terminals,
     /// What the sessions below it have in common: where they are.
     Heading(Heading),
     /// The session at this index.
     Session(usize),
+    /// What parts the sessions of no repository from the repositories.
+    Separator,
 }
 
 /// The line of one place.
@@ -23,8 +28,7 @@ pub(crate) struct Heading {
     pub(crate) text: String,
     /// The index of the worktree this is, among those the daemon listed:
     /// what a session can be started in, and what can be removed. `None`
-    /// for sessions that are in no repository, and for a place the daemon
-    /// did not list.
+    /// for a place the daemon did not list.
     pub(crate) worktree: Option<usize>,
 }
 
@@ -65,22 +69,19 @@ pub(crate) fn latest(sessions: &[SessionInfo]) -> Option<&SessionInfo> {
 }
 
 /// The lines of the list, for sessions in the order [`arrange`] gave them
-/// with the same worktrees. There are headings only when the daemon knows a
-/// repository.
+/// with the same worktrees. The sessions of no repository are set apart from
+/// the repositories, when there are any.
 pub(crate) fn rows(sessions: &[SessionInfo], worktrees: &[WorktreeInfo]) -> Vec<Row> {
-    let mut rows = Vec::with_capacity(sessions.len() + worktrees.len() + 1);
+    let mut rows = Vec::with_capacity(sessions.len() + worktrees.len() + 2);
     let unplaced = sessions
         .iter()
         .take_while(|session| session.repository.is_empty())
         .count();
-    let placed = !worktrees.is_empty() || unplaced < sessions.len();
-    if placed && unplaced > 0 {
-        rows.push(Row::Heading(Heading {
-            text: "No repository".to_owned(),
-            worktree: None,
-        }));
-    }
+    rows.push(Row::Terminals);
     rows.extend((0..unplaced).map(Row::Session));
+    if !worktrees.is_empty() || unplaced < sessions.len() {
+        rows.push(Row::Separator);
+    }
 
     let mut next = unplaced;
     for (index, worktree) in worktrees.iter().enumerate() {
@@ -119,12 +120,12 @@ pub(crate) fn is_listed(session: &SessionInfo, worktrees: &[WorktreeInfo]) -> bo
     session.repository.is_empty() || worktrees.iter().any(|worktree| is_in(session, worktree))
 }
 
-/// What is written above the sessions of one place.
+/// What is written above the sessions of one place of a repository.
 pub(crate) fn heading(repository: &str, worktree: &str) -> String {
-    match (repository, worktree) {
-        ("", _) => "No repository".to_owned(),
-        (repository, "") => repository.to_owned(),
-        (repository, worktree) => format!("{repository} / {worktree}"),
+    if worktree.is_empty() {
+        repository.to_owned()
+    } else {
+        format!("{repository} / {worktree}")
     }
 }
 
@@ -187,9 +188,15 @@ mod tests {
         assert_eq!(ids(&sessions), ["1", "2", "3"]);
         assert_eq!(
             rows(&sessions, &[]),
-            [Row::Session(0), Row::Session(1), Row::Session(2)]
+            [
+                Row::Terminals,
+                Row::Session(0),
+                Row::Session(1),
+                Row::Session(2)
+            ]
         );
-        assert_eq!(rows(&[], &[]), []);
+        // The line stays without a session: one is started from it.
+        assert_eq!(rows(&[], &[]), [Row::Terminals]);
     }
 
     #[test]
@@ -236,9 +243,10 @@ mod tests {
         assert_eq!(
             rows(&sessions, &worktrees),
             [
-                place_of("No repository", None),
+                Row::Terminals,
                 Row::Session(0),
                 Row::Session(1),
+                Row::Separator,
                 place_of("app", Some(0)),
                 Row::Session(2),
                 place_of("app / fix", Some(1)),
@@ -255,8 +263,10 @@ mod tests {
                 .all(|session| is_listed(session, &worktrees))
         );
 
-        // Without a session of no repository, there is no line for them.
-        assert_eq!(rows(&[], &worktrees[..1]), [place_of("app", Some(0))]);
+        assert_eq!(
+            rows(&[], &worktrees[..1]),
+            [Row::Terminals, Row::Separator, place_of("app", Some(0))]
+        );
     }
 
     #[test]
@@ -274,8 +284,9 @@ mod tests {
         assert_eq!(
             rows(&sessions, &worktrees),
             [
-                place_of("No repository", None),
+                Row::Terminals,
                 Row::Session(0),
+                Row::Separator,
                 place_of("app", Some(0)),
                 Row::Session(1),
                 place_of("app / new", None),
@@ -294,8 +305,9 @@ mod tests {
         assert_eq!(
             rows(&sessions, &[]),
             [
-                place_of("No repository", None),
+                Row::Terminals,
                 Row::Session(0),
+                Row::Separator,
                 place_of("app", None),
                 Row::Session(1),
                 place_of("app / new", None),

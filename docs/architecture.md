@@ -607,11 +607,14 @@ command line, and from the window for what is said at the end:
 
 The desktop application lists every worktree of the repositories the daemon
 knows, with or without a session, under `repository / worktree`, and the
-sessions of each under it. From that list:
+sessions of each under it. The sessions of no repository come first, under
+"Terminals", and are set apart from the repositories. From that list:
 
-- **A task is started.** Ctrl+Shift+N asks for a branch and a command, for
-  one of the repositories the daemon knows. A branch that has a worktree
-  is joined, and the branch of the main working tree is one: `main claude`
+- **A task is started** with the `+` of the line of a repository, whose menu
+  offers a session or a task, or with Ctrl+Shift+N. Either asks for a branch
+  and a command, for one of the repositories the daemon knows. A branch
+  that has a worktree is joined, and the branch of the main working tree is
+  one: `main claude`
   starts Claude Code there, as an agent, without a new worktree. The line
   is edited where its cursor is, and the clipboard is pasted into it with
   Ctrl+V. The command is split into words as a shell would for the simple
@@ -619,15 +622,25 @@ sessions of each under it. From that list:
   agent is told what to do.
 - **A repository is added**, with the folder dialog of the desktop: any
   folder inside the repository will do.
-- **A terminal is opened in a worktree** with the `+` of its line: a task
-  whose sessions ended is returned to, or a shell is opened beside an agent.
-- **A worktree is removed** with the `×` of its line, after a question that
+- **A terminal is opened in a worktree** with the `+` of its line, the main
+  working tree included: a task whose sessions ended is returned to, or a
+  shell is opened beside an agent.
+- **A session is started outside of the repositories** with the `+` of the
+  line of the terminals, in the home directory. There is no worktree to make
+  there.
+- **A session is closed** from the menu that a right click on its line
+  opens, or with Ctrl+Shift+W for the one shown. When its program still runs
+  this is asked first, and Enter answers.
+- **A worktree is removed** from the menu of its line, after a question that
   Enter answers. It is never forced from the window: git refuses a worktree
   that holds modified or untracked files, and the reason is shown.
-- **A repository is forgotten** with the `×` of the line of its main
+- **A repository is forgotten** from the menu of the line of its main
   working tree, which is not a worktree that can be removed, after a
   question that Enter answers. Nothing is deleted: its folder, its
   worktrees and its branches stay, and what runs there goes on.
+
+What ends or removes something has no button in the list, only an entry in
+the menu of a right click: a button there is one stray click away.
 
 The list follows the daemon: clients that subscribed are told when the
 daemon adds or forgets a repository, or makes or removes a worktree, and ask

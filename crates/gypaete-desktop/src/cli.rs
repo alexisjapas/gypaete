@@ -27,7 +27,9 @@ Options:
 
 Keys:
   Ctrl+Shift+T            Start your shell in a new session
-  Ctrl+Shift+W            End the session shown
+  Ctrl+Shift+N            Ask for a branch and start a task in its worktree
+  Ctrl+Shift+W            Close the session shown; asks first if its program
+                          still runs
   Ctrl+Tab                Show the next session; with Shift, the previous one";
 
 /// Number of characters typed by `--bench-typing` when no count is given.

@@ -6,6 +6,7 @@
 
 mod cli;
 mod environment;
+mod menu;
 mod metrics;
 mod places;
 mod status;

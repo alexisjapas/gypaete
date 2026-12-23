@@ -11,9 +11,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, FocusHandle, Focusable, KeyDownEvent,
-    MouseDownEvent, PathPromptOptions, Pixels, SharedString, Subscription, SystemNotification,
-    Task, Window, div, prelude::*, px,
+    AnyElement, App, ClickEvent, Context, ElementId, Entity, FocusHandle, Focusable, KeyDownEvent,
+    MouseButton, MouseDownEvent, PathPromptOptions, Pixels, Point, SharedString, Subscription,
+    SystemNotification, Task, Window, anchored, deferred, div, prelude::*, px,
 };
 use gypaete_client::{
     Client, ClientError, ClientEvent, CreateSession, RuntimeDir, SessionId, SessionInfo,
@@ -22,6 +22,7 @@ use gypaete_client::{
 use gypaete_term::Palette;
 
 use crate::cli::Options;
+use crate::menu::{self, Action};
 use crate::places::{self, Heading, Row};
 use crate::status::{self, Notice, Tone};
 use crate::task_prompt::{self, Outcome, Task as AskedTask, TaskPrompt, Unfinished};
@@ -124,6 +125,17 @@ pub(crate) enum Said {
     /// A repository is about to be forgotten: Enter does it, any other key
     /// does not.
     Forgetting { repository: String },
+    /// A session whose program still runs is about to be closed: Enter does
+    /// it, any other key does not.
+    Closing(SessionId),
+}
+
+/// A menu that is open on a line of the list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Menu {
+    /// Where the click that opened it was.
+    at: Point<Pixels>,
+    pub(crate) actions: Vec<Action>,
 }
 
 impl Connector {
@@ -223,6 +235,9 @@ pub(crate) struct Workspace {
     asking: bool,
     /// What the window says or asks, until the next key.
     pub(crate) said: Option<Said>,
+    /// The menu that is open, until something is chosen in it, a key is
+    /// pressed or a click is made elsewhere.
+    pub(crate) menu: Option<Menu>,
     /// How the daemon compares with the program of this window.
     pub(crate) daemon: DaemonBuild,
     /// Another window was opened in the place of this one, which is on its
@@ -276,6 +291,7 @@ impl Workspace {
             prompt: None,
             asking: false,
             said: None,
+            menu: None,
             daemon: DaemonBuild::Same,
             reopened: false,
             quitting: false,
@@ -442,6 +458,12 @@ impl Workspace {
             }
             ClientEvent::SessionRemoved(session) => {
                 let neighbour = self.forget(&session);
+                // Nothing is left to ask about it.
+                let asked = Said::Closing(session.clone());
+                if self.said.as_ref() == Some(&asked) {
+                    self.said = None;
+                    self.show_selection(window, cx);
+                }
                 if self.selected() == Some(&session) {
                     self.selection = match neighbour {
                         Some(next) => Selection::Session(next),
@@ -462,6 +484,7 @@ impl Workspace {
                 self.client = None;
                 self.prompt = None;
                 self.said = None;
+                self.menu = None;
                 self.listing_again = false;
                 self.daemon = DaemonBuild::Same;
                 if !self.quitting {
@@ -664,8 +687,14 @@ impl Workspace {
 
     /// Opens the prompt for a task: a branch, in whose worktree a program
     /// is started. The repositories are asked for first, away from the UI
-    /// thread.
-    pub(crate) fn ask_for_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// thread. The prompt opens on `repository`, or else on that of what is
+    /// being looked at.
+    pub(crate) fn ask_for_task(
+        &mut self,
+        repository: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(client) = self.client.clone() else {
             return;
         };
@@ -679,15 +708,15 @@ impl Workspace {
             let _ = this.update_in(cx, |this, window, cx| {
                 this.asking = false;
                 this.said = None;
+                this.menu = None;
                 match listed {
                     Ok(repositories) => {
-                        // The repository of what is being looked at.
-                        let preferred = this
-                            .selected()
-                            .and_then(|selected| {
-                                this.sessions.iter().find(|known| known.id == *selected)
+                        let preferred = repository
+                            .or_else(|| {
+                                let selected = this.selected()?;
+                                let session = this.session(selected)?;
+                                Some(session.repository.clone())
                             })
-                            .map(|session| session.repository.clone())
                             .unwrap_or_default();
                         this.prompt = Some(TaskPrompt::new(repositories, &preferred));
                         // What is typed is for the prompt, not for the
@@ -714,11 +743,76 @@ impl Workspace {
     /// key answers it, and is for nothing else.
     fn say(&mut self, said: Said, window: &mut Window, cx: &mut Context<Self>) {
         self.prompt = None;
+        self.menu = None;
         self.said = Some(said);
         // Whatever the key and however it is typed, it is not for the
         // terminal.
         window.focus(&self.focus_handle, cx);
         cx.notify();
+    }
+
+    /// Opens a menu where a line of the list was clicked.
+    fn open_menu(
+        &mut self,
+        at: Point<Pixels>,
+        actions: Vec<Action>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.prompt = None;
+        self.said = None;
+        self.menu = Some(Menu { at, actions });
+        // The next key closes it, and is not for the terminal.
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    /// Does what was chosen in a menu. What takes something away that
+    /// cannot be brought back is asked first.
+    pub(crate) fn choose(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu = None;
+        // What is shown has the keys again, unless what follows takes them.
+        self.show_selection(window, cx);
+        match action {
+            Action::NewSession => self.start_terminal(window, cx),
+            Action::NewSessionIn {
+                repository,
+                worktree,
+            } => {
+                let index = self
+                    .worktrees
+                    .iter()
+                    .position(|known| known.repository == repository && known.name == worktree);
+                if let Some(index) = index {
+                    self.open_worktree(index, window, cx);
+                }
+            }
+            Action::NewTask { repository } => self.ask_for_task(Some(repository), window, cx),
+            Action::CloseSession(session) => self.ask_to_close(session, window, cx),
+            Action::RemoveWorktree {
+                repository,
+                worktree,
+            } => {
+                let removal = Said::Removal {
+                    repository,
+                    worktree,
+                };
+                self.say(removal, window, cx);
+            }
+            Action::ForgetRepository { repository } => {
+                self.say(Said::Forgetting { repository }, window, cx);
+            }
+        }
+    }
+
+    /// Starts a shell outside of the repositories: in the home directory of
+    /// the user, since where the window was started from can be in one.
+    fn start_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let create = CreateSession {
+            cwd: String::new(),
+            ..session_to_create(&[])
+        };
+        self.start(create, None, window, cx);
     }
 
     /// Starts a shell in a worktree the daemon listed: a task is returned
@@ -737,30 +831,6 @@ impl Workspace {
             ..session_to_create(&[])
         };
         self.start(create, None, window, cx);
-    }
-
-    /// Asks whether to remove a worktree the daemon listed. The main
-    /// working tree of a repository is not one that is removed: what is
-    /// asked there is whether to forget the repository.
-    pub(crate) fn ask_to_remove(
-        &mut self,
-        index: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(worktree) = self.worktrees.get(index) else {
-            return;
-        };
-        let repository = worktree.repository.clone();
-        let asked = if worktree.name.is_empty() {
-            Said::Forgetting { repository }
-        } else {
-            Said::Removal {
-                repository,
-                worktree: worktree.name.clone(),
-            }
-        };
-        self.say(asked, window, cx);
     }
 
     /// Makes the daemon forget a repository, away from the UI thread, and
@@ -951,6 +1021,21 @@ impl Workspace {
         self.select(session, window, cx);
     }
 
+    /// What the daemon said of a session, if it is still there.
+    fn session(&self, session: &SessionId) -> Option<&SessionInfo> {
+        self.sessions.iter().find(|known| known.id == *session)
+    }
+
+    /// Closes a session whose program has ended, and asks first for one
+    /// whose program still runs: closing ends it.
+    fn ask_to_close(&mut self, session: SessionId, window: &mut Window, cx: &mut Context<Self>) {
+        match self.session(&session).map(|known| known.exit.is_some()) {
+            Some(true) => self.close(&session, cx),
+            Some(false) => self.say(Said::Closing(session), window, cx),
+            None => {}
+        }
+    }
+
     /// Ends a session. It leaves the list when the daemon says it is gone.
     fn close(&mut self, session: &SessionId, cx: &mut Context<Self>) {
         let Some(client) = self.client.clone() else {
@@ -976,7 +1061,7 @@ impl Workspace {
             }
             Selection::Session(session) => {
                 let session = session.clone();
-                self.close(&session, cx);
+                self.ask_to_close(session, window, cx);
             }
         }
     }
@@ -1003,7 +1088,7 @@ impl Workspace {
         // What is typed goes to what is shown, unless the window is asking
         // something: the answer has the keys until it is given.
         let focus = match self.shown_view() {
-            Some(view) if self.prompt.is_none() && self.said.is_none() => {
+            Some(view) if self.prompt.is_none() && self.said.is_none() && self.menu.is_none() => {
                 view.read(cx).focus_handle.clone()
             }
             _ => self.focus_handle.clone(),
@@ -1091,6 +1176,13 @@ impl Workspace {
             cx.stop_propagation();
             return;
         }
+        // A menu is for the mouse: any key closes it, and is for nothing
+        // else.
+        if self.menu.take().is_some() {
+            self.show_selection(window, cx);
+            cx.stop_propagation();
+            return;
+        }
         // What the window said or asked is answered by the next key: Enter
         // for what was asked to be done, any key for the rest to go away.
         if let Some(said) = self.said.take() {
@@ -1104,6 +1196,7 @@ impl Workspace {
                 Said::Forgetting { repository } if agreed => {
                     self.forget_repository(repository, window, cx);
                 }
+                Said::Closing(session) if agreed => self.close(&session, cx),
                 _ => {}
             }
             self.show_selection(window, cx);
@@ -1144,7 +1237,7 @@ impl Workspace {
         }
         match (event.keystroke.key.as_str(), held.shift) {
             ("t", true) => self.start(session_to_create(&[]), None, window, cx),
-            ("n", true) => self.ask_for_task(window, cx),
+            ("n", true) => self.ask_for_task(None, window, cx),
             ("w", true) => self.close_selected(window, cx),
             ("tab", false) => self.select_neighbour(1, window, cx),
             ("tab", true) => self.select_neighbour(-1, window, cx),
@@ -1189,6 +1282,38 @@ impl Render for Workspace {
         let dim = to_hsla(foreground.mix(background, 0.45));
         let text = to_hsla(foreground);
 
+        // The line above the sessions of one place.
+        let heading = |name: String| {
+            div()
+                // The list scrolls when it is too long: its lines are not
+                // squeezed.
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .px_2()
+                .pt_2()
+                .text_size(BADGE_TEXT_SIZE)
+                .text_color(dim)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(SharedString::from(name)),
+                )
+        };
+        // The button that starts something there.
+        let plus = |id: ElementId| {
+            div()
+                .id(id)
+                .flex_shrink_0()
+                .px_1()
+                .text_size(TEXT_SIZE)
+                .cursor_pointer()
+                .hover(move |style| style.text_color(text))
+                .child("+")
+        };
+
         let selected = self.selected().cloned();
         let mut list = div()
             .id("sessions")
@@ -1200,6 +1325,43 @@ impl Render for Workspace {
         for row in places::rows(&self.sessions, &self.worktrees) {
             let index = match row {
                 Row::Session(index) => index,
+                // The sessions below are in no repository, and one is
+                // started from here: a session only, there is nothing to
+                // make a worktree of.
+                Row::Terminals => {
+                    let line = heading("Terminals".to_owned())
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                                this.open_menu(
+                                    event.position,
+                                    vec![Action::NewSession],
+                                    window,
+                                    cx,
+                                );
+                            }),
+                        )
+                        .child(plus("new-session".into()).on_click(cx.listener(
+                            |this, _: &ClickEvent, window, cx| {
+                                this.start_terminal(window, cx);
+                            },
+                        )));
+                    list = list.child(line);
+                    continue;
+                }
+                // The sessions above are in no repository.
+                Row::Separator => {
+                    list = list.child(
+                        div()
+                            .flex_shrink_0()
+                            .mx_2()
+                            .mt_3()
+                            .mb_1()
+                            .border_t_1()
+                            .border_color(border),
+                    );
+                    continue;
+                }
                 // Where the sessions below are.
                 Row::Heading(Heading {
                     text: place,
@@ -1211,52 +1373,34 @@ impl Render for Workspace {
                     if listed.is_some_and(|(_, worktree)| worktree.missing) {
                         name.push_str(" (missing)");
                     }
-                    let mut line = div()
-                        // The list scrolls when it is too long: its lines
-                        // are not squeezed.
-                        .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .px_2()
-                        .pt_2()
-                        .text_size(BADGE_TEXT_SIZE)
-                        .text_color(dim)
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .child(SharedString::from(name)),
-                        );
-                    // What can be done with a worktree the daemon listed: a
-                    // terminal there, and its removal. For the main working
-                    // tree of a repository, which is not removed, it is the
-                    // repository that is forgotten.
-                    if let Some((index, _)) = listed {
-                        line = line.child(
-                            div()
-                                .id(("open-worktree", index))
-                                .flex_shrink_0()
-                                .px_1()
-                                .cursor_pointer()
-                                .hover(move |style| style.text_color(text))
-                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                    this.open_worktree(index, window, cx);
-                                }))
-                                .child("+"),
-                        );
-                        line = line.child(
-                            div()
-                                .id(("remove-worktree", index))
-                                .flex_shrink_0()
-                                .px_1()
-                                .cursor_pointer()
-                                .hover(move |style| style.text_color(text))
-                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                    this.ask_to_remove(index, window, cx);
-                                }))
-                                .child("×"),
-                        );
+                    let mut line = heading(name);
+                    // What is started from here has a button. What ends or
+                    // removes something is only in the menu of a right
+                    // click: it would be one stray click away.
+                    if let Some((index, worktree)) = listed {
+                        let to_start = menu::to_start(worktree);
+                        let actions = menu::of_worktree(worktree);
+                        line = line
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                                    this.open_menu(event.position, actions.clone(), window, cx);
+                                }),
+                            )
+                            .child(plus(("start-in", index).into()).on_click(cx.listener(
+                                move |this, event: &ClickEvent, window, cx| {
+                                    // One thing to start needs no menu.
+                                    match to_start.as_slice() {
+                                        [only] => this.choose(only.clone(), window, cx),
+                                        several => this.open_menu(
+                                            event.position(),
+                                            several.to_vec(),
+                                            window,
+                                            cx,
+                                        ),
+                                    }
+                                },
+                            )));
                     }
                     list = list.child(line);
                     continue;
@@ -1316,25 +1460,18 @@ impl Render for Workspace {
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     this.select(to_select.clone(), window, cx);
                 }))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                        let actions = vec![Action::CloseSession(to_close.clone())];
+                        this.open_menu(event.position, actions, window, cx);
+                    }),
+                )
                 .child(marker)
                 .child(name);
             if selected.as_ref() == Some(&session.id) {
                 row = row.bg(chosen);
             }
-            row = row.child(
-                div()
-                    .id(("close", index))
-                    .flex_shrink_0()
-                    .px_1()
-                    .text_color(dim)
-                    .hover(move |style| style.text_color(text))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.close(&to_close, cx);
-                        // Closing a session is not selecting it.
-                        cx.stop_propagation();
-                    }))
-                    .child("×"),
-            );
             list = list.child(row);
         }
 
@@ -1391,6 +1528,22 @@ impl Render for Workspace {
                      what runs there goes on. Enter forgets it, any other key keeps it."
                         .to_owned(),
                 )),
+            // A session to close while its program runs, or not.
+            (Some(Said::Closing(session)), _) => {
+                let session = self.session(session);
+                let label = session.map_or("", SessionInfo::label);
+                let state = session.map_or("", status::before_closing);
+                footer
+                    .child(
+                        div()
+                            .truncate()
+                            .child(SharedString::from(format!("Close {label}?"))),
+                    )
+                    .child(small(format!(
+                        "{state} Closing the session ends it. Enter closes it, any other key \
+                         keeps it."
+                    )))
+            }
             // A task is being asked for: what is typed, and for which
             // repository.
             (None, Some(prompt)) => match prompt.repository() {
@@ -1439,26 +1592,6 @@ impl Render for Workspace {
                 )),
             },
             (None, None) => footer
-                .child(
-                    div()
-                        .id("new-session")
-                        .cursor_pointer()
-                        .hover(move |style| style.text_color(text))
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                            this.start(session_to_create(&[]), None, window, cx);
-                        }))
-                        .child("+ New session"),
-                )
-                .child(
-                    div()
-                        .id("new-task")
-                        .cursor_pointer()
-                        .hover(move |style| style.text_color(text))
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                            this.ask_for_task(window, cx);
-                        }))
-                        .child("+ New task in a worktree"),
-                )
                 .child(
                     div()
                         .id("add-repository")
@@ -1547,6 +1680,50 @@ impl Render for Workspace {
                 .child(shown),
         );
 
+        // Drawn last, over everything else, and kept inside the window.
+        let menu = self.menu.as_ref().map(|menu| {
+            let mut items = div()
+                .id("menu")
+                .occlude()
+                .flex()
+                .flex_col()
+                .py_1()
+                .bg(hovered)
+                .border_1()
+                .border_color(border)
+                .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                    this.menu = None;
+                    this.show_selection(window, cx);
+                    // The terminal keeps the focus it was just given, even
+                    // when the click is on nothing.
+                    window.prevent_default();
+                }));
+            for (index, action) in menu.actions.iter().enumerate() {
+                if index > 0 && action.takes_away() {
+                    items = items.child(div().my_1().border_t_1().border_color(border));
+                }
+                let to_do = action.clone();
+                items = items.child(
+                    div()
+                        .id(("menu-item", index))
+                        .px_3()
+                        .py_1()
+                        .cursor_pointer()
+                        .hover(move |style| style.bg(chosen))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            this.choose(to_do.clone(), window, cx);
+                        }))
+                        .child(action.label()),
+                );
+            }
+            deferred(
+                anchored()
+                    .position(menu.at)
+                    .snap_to_window_with_margin(px(4.))
+                    .child(items),
+            )
+        });
+
         div()
             .size_full()
             .flex()
@@ -1558,5 +1735,6 @@ impl Render for Workspace {
             .capture_key_down(cx.listener(Self::on_key_down))
             .child(sidebar)
             .child(main)
+            .children(menu)
     }
 }

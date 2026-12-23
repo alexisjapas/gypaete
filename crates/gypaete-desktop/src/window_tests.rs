@@ -25,11 +25,18 @@ use gypaete_term::{Modes, Palette, Rgb, Snapshot};
 
 use crate::Failure;
 use crate::cli::Options;
+use crate::menu::Action;
 use crate::metrics::Metrics;
 use crate::places::{self, Heading, Row};
 use crate::terminal_element::{CellSize, measure_cell};
 use crate::terminal_view::TerminalView;
 use crate::workspace::{Connector, DaemonBuild, Reopen, Said, Workspace, session_to_create};
+
+/// Where the line of the first session is, under that of the terminals.
+const FIRST_SESSION: Point<Pixels> = point(px(40.), px(40.));
+
+/// The `+` of the line of the terminals.
+const NEW_TERMINAL: Point<Pixels> = point(px(245.), px(17.));
 
 const TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -273,6 +280,18 @@ impl Harness {
             delta: ScrollDelta::Lines(point(0., lines)),
             ..ScrollEvent::default()
         }));
+    }
+
+    /// Presses the right button somewhere in the window.
+    fn right_click_at(&mut self, position: Point<Pixels>) {
+        self.dispatch(PlatformInput::MouseDown(MouseDownEvent {
+            button: MouseButton::Right,
+            position,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+            first_mouse: false,
+        }));
+        self.draw();
     }
 
     fn press_button_at(&mut self, position: Point<Pixels>) {
@@ -1196,8 +1215,8 @@ fn several_sessions_run_side_by_side() {
     harness.press("ctrl-shift-tab");
     harness.wait_until("then the second", |snapshot| snapshot.row_text(0) == "twox");
 
-    // A click on the first line of the list shows the first session.
-    harness.click_at(point(px(40.), px(12.)));
+    // A click on its line in the list shows the first session.
+    harness.click_at(FIRST_SESSION);
     harness.wait_until("the session that was clicked", |snapshot| {
         snapshot.row_text(0) == "one"
     });
@@ -1307,6 +1326,90 @@ fn a_session_whose_program_ended_stays_until_it_is_closed() {
 
 #[test]
 #[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_session_is_closed_from_its_menu_and_asked_about_while_its_program_runs() {
+    let mut harness = Harness::start("printf one; cat");
+    harness.wait_until("the first session", |snapshot| {
+        snapshot.row_text(0) == "one"
+    });
+    let first = harness
+        .window
+        .update(&mut harness.cx, |window, _, _| {
+            window.sessions[0].id.clone()
+        })
+        .expect("window is open");
+    let question = Said::Closing(first.clone());
+
+    // A right click opens a menu, and a key closes it without reaching the
+    // program.
+    harness.right_click_at(FIRST_SESSION);
+    harness.wait_for_window("the menu of the session is open", |window| {
+        window
+            .menu
+            .as_ref()
+            .is_some_and(|menu| menu.actions == [Action::CloseSession(first.clone())])
+    });
+    harness.render("session_menu");
+    harness.press("x");
+    harness.wait_for_window("a key closes the menu", |window| window.menu.is_none());
+
+    // So does a click elsewhere, and what is typed next is for the program,
+    // even when there was nothing under that click.
+    harness.right_click_at(FIRST_SESSION);
+    harness.wait_for_window("the menu is open again", |window| window.menu.is_some());
+    harness.click_at(point(px(40.), px(100.)));
+    harness.wait_for_window("a click closes the menu", |window| window.menu.is_none());
+    harness.press("y");
+    harness.wait_until("only the second key reached the program", |snapshot| {
+        snapshot.row_text(0) == "oney"
+    });
+
+    // The program runs: closing its session is asked first, from the menu
+    // as with the keys, and a key that is not Enter keeps it.
+    harness.right_click_at(FIRST_SESSION);
+    harness.wait_for_window("the menu is open once more", |window| window.menu.is_some());
+    harness.click_at(FIRST_SESSION + point(px(20.), px(18.)));
+    harness.wait_for_window("the menu asks", |window| {
+        window.menu.is_none() && window.said.as_ref() == Some(&question)
+    });
+    harness.render("session_closing_asked");
+    harness.press("x");
+    harness.wait_for_window("the question is closed", |window| window.said.is_none());
+    harness.press("ctrl-shift-w");
+    harness.wait_for_window("the keys ask", |window| {
+        window.said.as_ref() == Some(&question)
+    });
+    harness.press("x z");
+    harness.wait_until("the program is still there", |snapshot| {
+        snapshot.row_text(0) == "oneyz"
+    });
+
+    // Enter closes it. The line of the terminals stays, and starts another.
+    harness.press("ctrl-shift-w enter");
+    harness.wait_for_window("the session is closed", |window| window.sessions.is_empty());
+    assert_eq!(harness.rows(), [Row::Terminals]);
+    harness.click_at(NEW_TERMINAL);
+    harness.wait_for_window("another session is started", |window| {
+        window.sessions.len() == 1 && window.selected() == Some(&window.sessions[0].id)
+    });
+
+    // A question about a session that someone else closes goes away.
+    harness.press("ctrl-shift-w");
+    harness.wait_for_window("closing it is asked", |window| {
+        matches!(window.said, Some(Said::Closing(_)))
+    });
+    let socket = harness.connector.runtime_dir.daemon_socket();
+    let other = Client::connect(&socket, "test", |_| {}).expect("connect to the daemon");
+    let shown = other.list_sessions().expect("list the sessions")[0]
+        .id
+        .clone();
+    other.close_session(&shown).expect("the session closes");
+    harness.wait_for_window("nothing is asked any more", |window| {
+        window.sessions.is_empty() && window.said.is_none()
+    });
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
 fn a_program_that_cannot_be_started_says_why() {
     let mut harness = Harness::with_program(&["gypaete-no-such-program"]);
     let deadline = Instant::now() + TIMEOUT;
@@ -1407,7 +1510,7 @@ fn the_list_follows_what_agents_report() {
         let rendering = harness.render(name);
         let left = rendering.at(0., 0.).0;
         (0..left.min(40))
-            .flat_map(|x| (0..60).map(move |y| (x, y)))
+            .flat_map(|x| (0..120).map(move |y| (x, y)))
             .filter(|&(x, y)| close(rendering.image.get_pixel(x, y).0, color))
             .count()
     };
@@ -1577,8 +1680,9 @@ fn a_task_is_asked_for_in_the_window_and_listed_under_its_worktree() {
     assert_eq!(
         harness.rows(),
         [
-            place("No repository", None),
+            Row::Terminals,
             Row::Session(0),
+            Row::Separator,
             // The main working tree has no session, and its line all the
             // same.
             place("app", Some(0)),
@@ -1766,7 +1870,7 @@ fn repositories_and_worktrees_are_managed_from_the_window() {
     harness.press("x");
     harness.wait_for_window("the refusal is closed", |window| window.said.is_none());
     assert_eq!(harness.screen().row_text(0), "one");
-    assert_eq!(harness.rows(), [Row::Session(0)]);
+    assert_eq!(harness.rows(), [Row::Terminals, Row::Session(0)]);
 
     // A repository with a worktree that was made behind the daemon. From
     // anywhere inside it: the folder that is chosen need not be its top.
@@ -1787,13 +1891,43 @@ fn repositories_and_worktrees_are_managed_from_the_window() {
     assert_eq!(
         harness.rows(),
         [
-            place("No repository", None),
+            Row::Terminals,
             Row::Session(0),
+            Row::Separator,
             place("app", Some(0)),
             place("app / old", Some(1)),
         ]
     );
     harness.render("worktrees_listed");
+
+    // The `+` of the repository offers a session or a task, and the task is
+    // asked for in that repository. Its line is under that of the first
+    // session and what sets the terminals apart.
+    let plus = harness
+        .window
+        .update(&mut harness.cx, |window, _, _| {
+            crate::menu::to_start(&window.worktrees[0])
+        })
+        .expect("window is open");
+    harness.click_at(point(px(245.), px(89.)));
+    harness.wait_for_window("the menu of the repository is open", |window| {
+        window
+            .menu
+            .as_ref()
+            .is_some_and(|menu| menu.actions == plus)
+    });
+    harness.render("repository_menu");
+    let task = plus[1].clone();
+    harness.act(|window, w, cx| window.choose(task, w, cx));
+    harness.wait_for_window("a task is asked for", |window| {
+        window
+            .prompt
+            .as_ref()
+            .and_then(|prompt| prompt.repository())
+            .is_some_and(|repository| repository.name == "app")
+    });
+    harness.press("escape");
+    harness.wait_for_window("the prompt is closed", |window| window.prompt.is_none());
 
     // A terminal is opened in the worktree that had no session.
     harness.act(|window, w, cx| window.open_worktree(1, w, cx));
@@ -1812,8 +1946,9 @@ fn repositories_and_worktrees_are_managed_from_the_window() {
     assert_eq!(
         harness.rows(),
         [
-            place("No repository", None),
+            Row::Terminals,
             Row::Session(0),
+            Row::Separator,
             place("app", Some(0)),
             place("app / old", Some(1)),
             Row::Session(1),
@@ -1822,11 +1957,15 @@ fn repositories_and_worktrees_are_managed_from_the_window() {
 
     // A removal is asked first, and a key that is not Enter keeps the
     // worktree.
+    let remove = Action::RemoveWorktree {
+        repository: "app".to_owned(),
+        worktree: "old".to_owned(),
+    };
     let removal = Said::Removal {
         repository: "app".to_owned(),
         worktree: "old".to_owned(),
     };
-    harness.act(|window, w, cx| window.ask_to_remove(1, w, cx));
+    harness.act(|window, w, cx| window.choose(remove.clone(), w, cx));
     harness.wait_for_window("the removal is asked", |window| {
         window.said.as_ref() == Some(&removal)
     });
@@ -1836,7 +1975,7 @@ fn repositories_and_worktrees_are_managed_from_the_window() {
     assert!(old.is_dir());
 
     // Enter asks the daemon, which refuses while a session runs there.
-    harness.act(|window, w, cx| window.ask_to_remove(1, w, cx));
+    harness.act(|window, w, cx| window.choose(remove.clone(), w, cx));
     harness.press("enter");
     harness.wait_for_window("the refusal is said", |window| {
         said(
@@ -1851,9 +1990,9 @@ fn repositories_and_worktrees_are_managed_from_the_window() {
 
     // Once its session is closed, the worktree is removed and leaves the
     // list. Its branch stays.
-    harness.press("ctrl-shift-w");
+    harness.press("ctrl-shift-w enter");
     harness.wait_for_window("the session is closed", |window| window.sessions.len() == 1);
-    harness.act(|window, w, cx| window.ask_to_remove(1, w, cx));
+    harness.act(|window, w, cx| window.choose(remove.clone(), w, cx));
     harness.press("enter");
     harness.wait_for_window("the worktree left the list", |window| {
         window.worktrees.len() == 1
@@ -1862,8 +2001,9 @@ fn repositories_and_worktrees_are_managed_from_the_window() {
     assert_eq!(
         harness.rows(),
         [
-            place("No repository", None),
+            Row::Terminals,
             Row::Session(0),
+            Row::Separator,
             place("app", Some(0)),
         ]
     );
@@ -1879,10 +2019,13 @@ fn repositories_and_worktrees_are_managed_from_the_window() {
     harness.wait_for_window("a session runs in the repository", |window| {
         window.sessions.len() == 2
     });
+    let forget = Action::ForgetRepository {
+        repository: "app".to_owned(),
+    };
     let forgetting = Said::Forgetting {
         repository: "app".to_owned(),
     };
-    harness.act(|window, w, cx| window.ask_to_remove(0, w, cx));
+    harness.act(|window, w, cx| window.choose(forget.clone(), w, cx));
     harness.wait_for_window("forgetting is asked", |window| {
         window.said.as_ref() == Some(&forgetting)
     });
@@ -1898,13 +2041,13 @@ fn repositories_and_worktrees_are_managed_from_the_window() {
     });
 
     // Enter forgets it. Nothing is deleted, and what runs there goes on.
-    harness.act(|window, w, cx| window.ask_to_remove(0, w, cx));
+    harness.act(|window, w, cx| window.choose(forget.clone(), w, cx));
     harness.press("enter");
     harness.wait_for_window("the repository left the list", |window| {
         window.worktrees.is_empty()
     });
     assert!(app.join("README").is_file());
-    assert_eq!(harness.rows().len(), 2 + 2, "{:?}", harness.rows());
+    assert_eq!(harness.rows().len(), 2 + 1 + 2, "{:?}", harness.rows());
     harness.press("y");
     harness.wait_until("the session in the repository still answers", |snapshot| {
         snapshot.text().contains('y')
@@ -2173,8 +2316,9 @@ fn a_folder_with_a_name_no_repository_can_have_is_added_from_the_window() {
     assert_eq!(
         harness.rows(),
         [
-            place("No repository", None),
+            Row::Terminals,
             Row::Session(0),
+            Row::Separator,
             place("nixos-config", Some(0)),
         ]
     );

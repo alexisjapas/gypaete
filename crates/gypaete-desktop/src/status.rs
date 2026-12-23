@@ -63,6 +63,18 @@ pub(crate) fn has_another_host(session: &SessionInfo) -> bool {
     session.exit.is_none() && session.host_is_another_build
 }
 
+/// What is said of a session when it is asked whether to close it.
+pub(crate) fn before_closing(session: &SessionInfo) -> &'static str {
+    if session.exit.is_some() {
+        return "Its program has ended.";
+    }
+    match session.status {
+        Status::Working => "It is still working.",
+        Status::Waiting => "It is waiting for you.",
+        Status::None | Status::Idle | Status::Done => "Its program still runs.",
+    }
+}
+
 /// Something worth telling a user who is not looking at the session.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Notice {

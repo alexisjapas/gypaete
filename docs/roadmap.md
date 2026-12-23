@@ -192,6 +192,12 @@ What came out of it so far:
   clients; it was not tried with two windows by hand.
 - A repository is forgotten from the window, which only the command line
   did.
+- The window had an `×` on each line of its list, to close a session, remove
+  a worktree or forget a repository. The owner found them dangerous: they
+  are now in the menu of a right click, and closing a session whose program
+  still runs is asked first, with Ctrl+Shift+W too. Sessions and tasks are
+  started from the line of the place they are for, no longer from the bottom
+  of the list, where only adding a repository is left.
 - Once its windows were closed, nothing on the desktop showed that Gypaete
   ran, and an upgrade left the daemon and the windows to be replaced one by
   one. An icon in the notification area now shows whether the daemon runs
