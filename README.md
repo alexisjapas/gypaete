@@ -14,7 +14,14 @@ phone. Written in Rust, with NixOS as a first-class platform.
 > on this page is planned, not implemented. The [roadmap](docs/roadmap.md)
 > says what comes when.
 
-The name comes from *gypaète barbu*, the French name of the bearded vulture.
+> *Last to the carcass, first to the marrow.*
+
+Gypaete (say "zhee-pah-ett") is named after the *gypaète barbu*, the French
+name of the bearded vulture. It rarely hunts: it comes after the others, drops
+the bones they leave onto rocks, and eats the marrow. That is the place this
+project wants for you: agents do the work, and what reaches you is the marrow,
+the few decisions that are yours to take. The bird also colours its feathers
+with iron oxide, which is to say rust.
 
 ## What it is meant to be
 
