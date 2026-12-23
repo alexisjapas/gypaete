@@ -199,6 +199,7 @@ message Frame {
   //   64   mouse: every movement is reported
   //   128  mouse: SGR encoding
   //   256  mouse: UTF-8 encoding of large coordinates
+  //   512  gaining and losing the focus is reported
   // A receiver ignores the bits it does not know.
   uint32 modes = 8;
 }

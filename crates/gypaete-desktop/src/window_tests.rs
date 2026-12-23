@@ -486,21 +486,32 @@ fn open_window(
 ) -> WindowHandle<Workspace> {
     let connection = connector.connect().expect("connect to the daemon");
     let connector = connector.clone();
-    cx.open_window(size(px(900.), px(160.)), |window, cx| {
-        let metrics = Rc::new(RefCell::new(Metrics::new(Instant::now())));
-        cx.new(|cx| {
-            Workspace::new(
-                connector,
-                connection,
-                options,
-                metrics,
-                Failure::default(),
-                window,
-                cx,
-            )
+    let window = cx
+        .open_window(size(px(900.), px(160.)), |window, cx| {
+            let metrics = Rc::new(RefCell::new(Metrics::new(Instant::now())));
+            cx.new(|cx| {
+                Workspace::new(
+                    connector,
+                    connection,
+                    options,
+                    metrics,
+                    Failure::default(),
+                    window,
+                    cx,
+                )
+            })
         })
-    })
-    .expect("window opens")
+        .expect("window opens");
+    activate(cx, window);
+    window
+}
+
+/// Gives a window the focus of the desktop, which a headless one does not
+/// have by itself, and takes it from the window that had it.
+fn activate(cx: &mut HeadlessAppContext, window: WindowHandle<Workspace>) {
+    cx.update_window(window.into(), |_, window, _| window.activate_window())
+        .expect("window is open");
+    cx.run_until_parked();
 }
 
 /// A rendered window and what is needed to find the cells of its terminal.
@@ -991,6 +1002,106 @@ fn the_key_that_copies_never_interrupts_the_program() {
     });
     assert!(!harness.screen().text().contains("interrupted"));
     assert_eq!(harness.clipboard(), None);
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_program_is_told_when_its_terminal_gains_and_loses_the_focus() {
+    // The program asks to be told once a key was pressed, so that what it
+    // asked for is not in the first screen the window gets. What the
+    // terminal sends it is echoed on the third row.
+    let mut harness =
+        Harness::start(r"printf '> '; read -r _; printf '\033[?1004hready\r\n'; read -r _");
+    harness.wait_for_cursor(2, 0);
+    harness.press("enter");
+    harness.wait_for_cursor(0, 2);
+    let first = harness.view();
+    let focused = |harness: &mut Harness, view: &Entity<TerminalView>| {
+        harness.draw();
+        harness.cx.update(|cx| view.read(cx).focused)
+    };
+    assert!(focused(&mut harness, &first));
+    // Asking to be told is not a change of the focus: nothing is sent.
+    assert_eq!(harness.screen().row_text(2), "");
+
+    // Another session is shown: the keys are for it now.
+    harness.start_session("printf two; cat");
+    harness.wait_until("the second session is shown", |snapshot| {
+        snapshot.row_text(0) == "two"
+    });
+    assert!(!focused(&mut harness, &first));
+    harness.press("ctrl-shift-tab");
+    harness.wait_until(
+        "the first session lost the focus and has it again",
+        |snapshot| snapshot.row_text(2) == "^[[O^[[I",
+    );
+    assert!(focused(&mut harness, &first));
+
+    // A prompt of the window takes the keys, and gives them back.
+    harness.press("ctrl-shift-n");
+    harness.wait_for_window("the prompt is open", |window| window.prompt.is_some());
+    harness.wait_until("the prompt took the focus", |snapshot| {
+        snapshot.row_text(2) == "^[[O^[[I^[[O"
+    });
+    harness.press("escape");
+    harness.wait_until("the terminal has the focus again", |snapshot| {
+        snapshot.row_text(2) == "^[[O^[[I^[[O^[[I"
+    });
+
+    // Another window of the desktop becomes the one that is typed in, and
+    // then this one again.
+    let other = open_window(&mut harness.cx, &harness.connector, &Options::default());
+    harness.wait_until("the window lost the focus", |snapshot| {
+        snapshot.row_text(2) == "^[[O^[[I^[[O^[[I^[[O"
+    });
+    assert!(!focused(&mut harness, &first));
+    harness
+        .cx
+        .update_window(other.into(), |_, window, _| window.remove_window())
+        .expect("the other window is open");
+    let window = harness.window;
+    activate(&mut harness.cx, window);
+    harness.wait_until("the window has the focus again", |snapshot| {
+        snapshot.row_text(2) == "^[[O^[[I^[[O^[[I^[[O^[[I"
+    });
+
+    // The cursor of a terminal without the focus is hollow: its middle is
+    // the background.
+    let screen = harness.screen();
+    let cursor = screen.cursor.expect("the cursor is shown");
+    let with = harness.render("focus_with");
+    assert!(with.cell_is(cursor.col, cursor.row, cursor.color));
+    harness.press("ctrl-shift-n");
+    harness.wait_for_window("the prompt is open again", |window| window.prompt.is_some());
+    harness.wait_until("the prompt took the focus again", |snapshot| {
+        snapshot.row_text(2).ends_with("^[[O")
+    });
+    let screen = harness.screen();
+    let cursor = screen.cursor.expect("the cursor is shown");
+    let without = harness.render("focus_without");
+    assert!(without.cell_is(cursor.col, cursor.row, screen.background));
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_program_that_listens_for_the_focus_is_told_by_a_window_that_opens_on_it() {
+    // The program asks once a key was pressed: the window that is open then
+    // has nothing to tell it, the focus does not move.
+    let mut harness =
+        Harness::start(r"printf '> '; read -r _; printf '\033[?1004hready\r\n'; read -r _");
+    harness.wait_for_cursor(2, 0);
+    harness.press("enter");
+    harness.wait_for_cursor(0, 2);
+
+    // The window goes without a word. The one that opens on the session
+    // says that the terminal has the focus, once: the last the program
+    // heard from a window could be that it lost it.
+    harness.reopen_window();
+    harness.wait_until("the program is told that it has the focus", |snapshot| {
+        snapshot.row_text(2) == "^[[I"
+    });
+    harness.press("x");
+    harness.wait_until("and only once", |snapshot| snapshot.row_text(2) == "^[[Ix");
 }
 
 #[test]

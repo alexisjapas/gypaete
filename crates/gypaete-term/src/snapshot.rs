@@ -111,6 +111,9 @@ bitflags! {
         const MOUSE_SGR = 1 << 7;
         /// Without SGR, large coordinates are sent as UTF-8 characters.
         const MOUSE_UTF8 = 1 << 8;
+        /// The program asked to be told when the terminal gains and loses
+        /// the focus.
+        const FOCUS = 1 << 9;
         /// The program asked for mouse events of some kind.
         const MOUSE = Self::MOUSE_CLICK.bits() | Self::MOUSE_DRAG.bits() | Self::MOUSE_MOTION.bits();
     }

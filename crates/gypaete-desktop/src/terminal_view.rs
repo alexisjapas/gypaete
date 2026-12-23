@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 use gpui::{
     App, Bounds, ClipboardItem, Context, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
     Font, KeyDownEvent, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, Point, ScrollEvent, SharedString, Task, UTF16Selection, Window, div, font, prelude::*,
-    px,
+    Pixels, Point, ScrollEvent, SharedString, Subscription, Task, UTF16Selection, Window, div,
+    font, prelude::*, px,
 };
 use gypaete_client::{
     Client, ClientError, CreateSession, RemoteEvent, RemoteTerminal, SessionId, SessionInfo,
@@ -122,6 +122,14 @@ pub(crate) struct TerminalView {
     selected: Option<Selected>,
     /// The left button went down to select and was not released yet.
     selecting: bool,
+    /// Keys typed in the window go to this terminal: it has the focus in
+    /// the window, and the window has that of the desktop.
+    pub(crate) focused: bool,
+    /// The program was told where the focus is since the view attached to
+    /// its session, if it asked to be.
+    told_focus: bool,
+    /// What tells the view that the focus moved.
+    _focus: [Subscription; 3],
     pub(crate) metrics: SharedMetrics,
     /// Wheel movement not yet turned into whole lines.
     scroll_remainder: Pixels,
@@ -140,6 +148,12 @@ impl TerminalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let focus_handle = cx.focus_handle();
+        let focus = [
+            cx.on_focus(&focus_handle, window, Self::focus_moved),
+            cx.on_blur(&focus_handle, window, Self::focus_moved),
+            cx.observe_window_activation(window, Self::focus_moved),
+        ];
         let mut view = Self {
             client,
             state: State::Opening,
@@ -153,7 +167,7 @@ impl TerminalView {
                 background: Palette::default().background,
                 ..Snapshot::default()
             },
-            focus_handle: cx.focus_handle(),
+            focus_handle,
             font: pick_font(cx),
             font_size: FONT_SIZE,
             cursor_bounds: None,
@@ -161,6 +175,9 @@ impl TerminalView {
             pointer_cell: None,
             selected: None,
             selecting: false,
+            focused: false,
+            told_focus: false,
+            _focus: focus,
             metrics,
             scroll_remainder: px(0.),
         };
@@ -391,6 +408,7 @@ impl TerminalView {
         let typed_ahead = std::mem::take(&mut self.typed_ahead);
         terminal.send_input(typed_ahead);
         self.state = State::Attached(terminal);
+        self.told_focus = false;
         if let Some(info) = created {
             cx.emit(ViewEvent::Created(Box::new(info)));
         }
@@ -443,6 +461,15 @@ impl TerminalView {
         match event {
             RemoteEvent::Screen => {
                 self.metrics.borrow_mut().output_received();
+                // The first screen since the view attached: what the
+                // program asked for is known. One that listens for the
+                // focus may have last heard that it lost it, from a window
+                // that was closed since; it is told that it has it. A view
+                // without the focus says nothing: that is what a program
+                // that was told nothing assumes.
+                if !std::mem::replace(&mut self.told_focus, true) && self.focused {
+                    self.report_focus();
+                }
                 cx.notify();
             }
             RemoteEvent::ClipboardStore(text) => {
@@ -573,6 +600,29 @@ impl TerminalView {
     fn send_report(&mut self, bytes: Vec<u8>) {
         if let Some(terminal) = self.terminal() {
             terminal.send_report(bytes);
+        }
+    }
+
+    /// The focus moved, in the window or to and from the window.
+    fn focus_moved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let focused = self.focus_handle.is_focused(window) && window.is_window_active();
+        if std::mem::replace(&mut self.focused, focused) == focused {
+            return;
+        }
+        self.report_focus();
+        // The cursor is not drawn the same with and without the focus.
+        cx.notify();
+    }
+
+    /// Tells the program whether its terminal has the focus, if it asked
+    /// to be told.
+    fn report_focus(&mut self) {
+        let Some(modes) = self.terminal().map(RemoteTerminal::modes) else {
+            return;
+        };
+        if let Some(bytes) = input::encode_focus(self.focused, modes) {
+            self.told_focus = true;
+            self.send_report(bytes);
         }
     }
 

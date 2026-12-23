@@ -142,11 +142,7 @@ impl Element for TerminalElement {
 
         let (font, font_size, focused) = {
             let view = self.view.read(cx);
-            (
-                view.font.clone(),
-                view.font_size,
-                view.focus_handle.is_focused(window),
-            )
+            (view.font.clone(), view.font_size, view.focused)
         };
         let cell = measure_cell(&font, font_size, window);
         let grid = GridSize::new(

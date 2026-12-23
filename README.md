@@ -147,19 +147,19 @@ What it does and does not do:
   real processes; and, driving a real window off screen: colors and
   text styles, wide and combining characters, box drawing, typing, control
   keys, scrollback with the wheel and with Shift+PageUp and Shift+PageDown,
-  paste with Ctrl+Shift+V, copies requested by the program (OSC 52), and the
-  mouse events a program asks for: wheel, clicks and drags. Holding Shift
-  keeps the wheel for the terminal's own scrollback.
+  paste with Ctrl+Shift+V, copies requested by the program (OSC 52), the
+  mouse events a program asks for: wheel, clicks and drags, and the focus
+  gained and lost, for a program that asks to be told. Holding Shift keeps
+  the wheel for the terminal's own scrollback.
 - Text is selected with the mouse in the terminal: a drag, a double click
   for a word, a triple click for a line. Releasing the button makes it the
   primary selection, which a middle click pastes, and Ctrl+Shift+C copies it
   to the clipboard. Under a program that asked for the mouse, holding Shift
   selects. A selection holds no more than the screen shows. Covered by the
   same tests.
-- Not there yet: telling a program when the window gains or loses focus,
-  showing text while an input method composes it, the kitty keyboard
-  protocol, settings. The font is the first installed one from a built-in
-  list; `GYPAETE_FONT` chooses another.
+- Not there yet: showing text while an input method composes it, the kitty
+  keyboard protocol, settings. The font is the first installed one from a
+  built-in list; `GYPAETE_FONT` chooses another.
 - Not there yet either: scrolling back in `gypaete attach`, and the rest of
   [the known gaps](docs/architecture.md#known-gaps).
 - `--metrics` prints timing and memory statistics at exit, and

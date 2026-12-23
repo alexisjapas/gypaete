@@ -39,6 +39,7 @@ const _: () = {
     assert!(Modes::MOUSE_MOTION.bits() == 64);
     assert!(Modes::MOUSE_SGR.bits() == 128);
     assert!(Modes::MOUSE_UTF8.bits() == 256);
+    assert!(Modes::FOCUS.bits() == 512);
 };
 
 /// Why a frame received from another process cannot be applied.
@@ -448,7 +449,8 @@ mod tests {
     #[test]
     fn modes_hidden_cursor_and_scroll_position_travel() {
         let mut emulator = emulator(20, 3);
-        emulator.advance(b"1\r\n2\r\n3\r\n4\r\n5\x1b[?1h\x1b[?2004h\x1b[?1000h\x1b[?1006h");
+        emulator
+            .advance(b"1\r\n2\r\n3\r\n4\r\n5\x1b[?1h\x1b[?2004h\x1b[?1000h\x1b[?1006h\x1b[?1004h");
         emulator.scroll(2);
         let screen = snapshot_of(&emulator);
         assert_eq!(screen.display_offset, 2);
@@ -458,7 +460,11 @@ mod tests {
         sync(&mut client, None, &screen);
         assert_eq!(client, screen);
         assert!(client.modes.contains(
-            Modes::APP_CURSOR | Modes::BRACKETED_PASTE | Modes::MOUSE_CLICK | Modes::MOUSE_SGR
+            Modes::APP_CURSOR
+                | Modes::BRACKETED_PASTE
+                | Modes::MOUSE_CLICK
+                | Modes::MOUSE_SGR
+                | Modes::FOCUS
         ));
     }
 

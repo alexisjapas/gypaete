@@ -429,6 +429,12 @@ How it is organized:
   given the input modes of the snapshot. The same functions decide where the
   wheel goes: to the program if it asked for the mouse, as cursor keys to a
   full-screen program that did not, to the terminal's own history otherwise.
+  A program that asked is told the same way when its terminal gains and
+  loses the focus. In the desktop application that is when the keys typed
+  in the window start and stop being for that terminal: another session is
+  shown, a prompt of the window is open, or another window of the desktop
+  is typed in. A window that opens on a session whose program listens tells
+  it once that it has the focus.
 - What a user selected on a snapshot is a `Selection`: two positions and
   what it is made of, cells, words or lines. Pure functions give the cells
   it covers and the text to copy, with a line that the screen cut as one
@@ -721,7 +727,9 @@ What milestone 1 leaves out, short of what a terminal user would expect:
   is no rectangular selection
   ([ADR-0020](adr/0020-text-is-selected-by-each-client.md)). `gypaete
   attach` has no selection of its own.
-- Programs are not told when the window gains or loses focus.
+- A program that listens for the focus is told by the desktop application
+  only. Several clients on one session each tell it about their own, and it
+  hears the last one.
 - The daemon's log file is never trimmed.
 - A session started from the desktop application gets that application's
   environment. Packaged with Nix, it includes the `LD_LIBRARY_PATH` the

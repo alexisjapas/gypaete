@@ -395,6 +395,7 @@ fn convert_modes(mode: TermMode) -> Modes {
     modes.set(Modes::MOUSE_MOTION, mode.contains(TermMode::MOUSE_MOTION));
     modes.set(Modes::MOUSE_SGR, mode.contains(TermMode::SGR_MOUSE));
     modes.set(Modes::MOUSE_UTF8, mode.contains(TermMode::UTF8_MOUSE));
+    modes.set(Modes::FOCUS, mode.contains(TermMode::FOCUS_IN_OUT));
     modes
 }
 
@@ -562,6 +563,13 @@ mod tests {
         assert!(emulator.modes().contains(Modes::MOUSE_DRAG));
         emulator.advance(b"\x1b[?1000l\x1b[?1002l");
         assert!(!emulator.modes().intersects(Modes::MOUSE));
+
+        // Being told about the focus.
+        assert!(!emulator.modes().contains(Modes::FOCUS));
+        emulator.advance(b"\x1b[?1004h");
+        assert!(emulator.modes().contains(Modes::FOCUS));
+        emulator.advance(b"\x1b[?1004l");
+        assert!(!emulator.modes().contains(Modes::FOCUS));
     }
 
     #[test]

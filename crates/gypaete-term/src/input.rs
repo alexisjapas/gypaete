@@ -109,6 +109,18 @@ pub fn encode_paste(text: &str, modes: Modes) -> Vec<u8> {
     }
 }
 
+/// Encodes the terminal gaining or losing the focus, for a program that
+/// asked to be told. `None` for one that did not.
+pub fn encode_focus(focused: bool, modes: Modes) -> Option<Vec<u8>> {
+    modes.contains(Modes::FOCUS).then(|| {
+        if focused {
+            b"\x1b[I".to_vec()
+        } else {
+            b"\x1b[O".to_vec()
+        }
+    })
+}
+
 /// A mouse button. Terminals report the wheel as buttons too: one press per
 /// notch, never a release.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -466,6 +478,14 @@ mod tests {
             encode_paste(hostile, Modes::BRACKETED_PASTE),
             b"\x1b[200~safe[201~rm -rf /\n\x1b[201~"
         );
+    }
+
+    #[test]
+    fn the_focus_is_told_to_a_program_that_asked() {
+        assert_eq!(encode_focus(true, Modes::FOCUS), Some(b"\x1b[I".to_vec()));
+        assert_eq!(encode_focus(false, Modes::FOCUS), Some(b"\x1b[O".to_vec()));
+        assert_eq!(encode_focus(true, Modes::empty()), None);
+        assert_eq!(encode_focus(false, Modes::MOUSE), None);
     }
 
     const NO_MODIFIERS: Modifiers = Modifiers::NONE;
