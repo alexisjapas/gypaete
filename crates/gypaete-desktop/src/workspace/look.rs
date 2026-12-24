@@ -25,7 +25,7 @@ use super::{
 use crate::drawn::Named as _;
 use crate::gaze::Gaze;
 use crate::marble::{LIST, PAGE, marble};
-use crate::marks::{self, Eye, LARGE_EYE, MARK, SMALL_EYE, WORDMARK};
+use crate::marks::{self, EDGE, Eye, LARGE_EYE, MARK, SMALL_EYE, WORDMARK};
 use crate::menu::{self, Action, Runs};
 use crate::places::{self, Line, Place, Row, Stack};
 use crate::settings::{self, Frame};
@@ -96,6 +96,7 @@ const FOLDED_FOOTER_GAP: Pixels = px(6.);
 pub(super) const DIVIDER_WIDTH: Pixels = px(7.);
 /// The widest a tab gets: the title a program sets can be long.
 const TAB_WIDTH: Pixels = px(210.);
+const TAB_RADIUS: Pixels = px(6.);
 /// What the list has besides its words: the line between it and the
 /// terminal, and what is lost by rounding.
 const AROUND_WORDS: Pixels = px(3.);
@@ -704,17 +705,22 @@ fn focus_mark(color: Hsla) -> impl IntoElement {
         .bg(color)
 }
 
+/// The room on both sides of what is written on a tab.
+fn beside_name(narrow: bool) -> Pixels {
+    px(if narrow { 5. } else { 11. })
+}
+
 /// What is drawn of a tab: a card on the stone, as a place is in the list.
 pub(super) fn tab_face(ground: &Ground, narrow: bool, look: Look) -> Div {
     div()
         .h(if look.compact { px(26.) } else { px(34.) })
         .min_w_0()
         .overflow_hidden()
-        .px(px(if narrow { 5. } else { 11. }))
+        .px(beside_name(narrow))
         .flex()
         .items_center()
         .gap(px(8.))
-        .rounded(px(6.))
+        .rounded(TAB_RADIUS)
         .border_1()
         .border_color(ground.border)
         .when_some(ground.background, |face, color| face.bg(color))
@@ -2152,12 +2158,29 @@ impl Workspace {
             let on_screen =
                 is_selected || !is_covered && panes.iter().any(|pane| pane.id == tab.id);
             let actions = menu::of_tab(&tab.id, !panes.is_empty());
-            let label = SharedString::from(status::label(tab).to_owned());
+            // Its mark is the only one: that of the title says the same.
+            let label = SharedString::from(status::label_without_sign(tab).to_owned());
             let dragged = label.clone();
             let group = SharedString::from(format!("tab-{index}"));
             // What a place looks like in the list, a tab does here.
             let waiting = mark == Mark::Waiting;
             let mut ground = Ground::of(is_selected, waiting, &colors);
+            // Its agent is told by its color: under its name where nothing
+            // else has to be said there, and along its edge always.
+            let agent = colors.agent(status::agent(tab));
+            let on = match agent {
+                Some(agent) if ground.background.is_none() => {
+                    ground.background = Some(agent.tint);
+                    colors.on_tint()
+                }
+                _ => colors,
+            };
+            // What its edge takes, its name does not have.
+            let aside = if agent.is_some() {
+                EDGE - px(1.)
+            } else {
+                px(0.)
+            };
             if on_screen {
                 // Those that share the screen with the one that has the keys.
                 ground.border = colors.accent;
@@ -2171,7 +2194,7 @@ impl Workspace {
                     // reached at the very top of the screen too.
                     .h_full()
                     // Its mark at least, with as much room on both sides.
-                    .min_w(MARK + px(if narrow { 16. } else { 28. }))
+                    .min_w(MARK + aside + px(if narrow { 16. } else { 28. }))
                     .max_w(TAB_WIDTH)
                     .px(px(2.))
                     .flex()
@@ -2195,6 +2218,11 @@ impl Workspace {
                         tab_face(&ground, narrow, look)
                             // Nothing runs in it: it stands back.
                             .when(tab.stopped && !waiting, |face| face.text_color(ground.dim))
+                            .when_some(agent, |face, agent| {
+                                face.relative()
+                                    .pl(beside_name(narrow) + aside)
+                                    .child(marks::edge(agent.edge, TAB_RADIUS - px(1.)))
+                            })
                             .when(!on_screen, |face| {
                                 face.group_hover(group, move |style| {
                                     style.border_color(colors.accent.opacity(0.45))
@@ -2205,7 +2233,7 @@ impl Workspace {
                                 Some(mark),
                                 is_selected,
                                 ground.dim,
-                                look,
+                                Look { colors: on, ..look },
                             ))
                             .child(tab_label(label, is_selected || waiting)),
                     ),

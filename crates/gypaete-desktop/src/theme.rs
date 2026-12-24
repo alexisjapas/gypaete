@@ -5,7 +5,8 @@
 //! agent waits for them, blue that one works, green that one is done.
 //! Nothing else is drawn in those colors, but for the changes of a worktree:
 //! there, green is what came and red what went, as everywhere, always with a
-//! sign beside it.
+//! sign beside it. The tabs of agents have colors too, those their makers
+//! gave them: a light one under the name, and a thin edge.
 //!
 //! The theme is one for the application. It is kept in a file, so that the
 //! next window opens with it.
@@ -80,6 +81,66 @@ pub(crate) struct Colors {
     pub(crate) title_on_stone: Hsla,
     pub(crate) dim_on_stone: Hsla,
     pub(crate) line_on_stone: Hsla,
+    /// What works, is done or failed, on the tint of an agent.
+    working_on_tint: Hsla,
+    done_on_tint: Hsla,
+    failed_on_tint: Hsla,
+    codex: Hsla,
+}
+
+/// How much of the color of an agent is in what is under the name of its tab.
+const TINT: f32 = 0.18;
+
+/// What the tab of an agent is drawn with, besides its state.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct AgentColors {
+    /// Laid on the stone, under the name.
+    pub(crate) tint: Hsla,
+    /// The edge of the tab, from its top to its bottom.
+    pub(crate) edge: [Hsla; 3],
+}
+
+impl Colors {
+    /// The colors of an agent, by its name; none for another program.
+    ///
+    /// - Claude Code: the orange of the brand guidelines Anthropic publishes
+    ///   (`brand-guidelines`, in its repository `skills`).
+    /// - Mistral Vibe: the orange of the logos on <https://mistral.ai/brand>.
+    ///   It has the hue of the one before: the bands of the logo, from yellow
+    ///   to red, tell them apart.
+    /// - Codex: its logo is black or white, but the style guide of its
+    ///   terminal interface keeps magenta for it. It is the one terminals
+    ///   have here.
+    /// - `OpenCode`: its brand has only greys, which it keeps for its logo.
+    ///   This one is ours.
+    pub(crate) fn agent(&self, name: &str) -> Option<AgentColors> {
+        let hex = |value| to_hsla(Rgb::from_hex(value));
+        let (color, edge) = match name {
+            "claude" => (hex(0xd9_77_57), None),
+            "codex" => (self.codex, None),
+            "opencode" => (hex(0x80_80_80), None),
+            "vibe" => (
+                hex(0xfa_50_0f),
+                Some([0xff_af_01, 0xfa_50_0f, 0xe6_13_00].map(hex)),
+            ),
+            _ => return None,
+        };
+        Some(AgentColors {
+            tint: color.alpha(TINT),
+            edge: edge.unwrap_or([color; 3]),
+        })
+    }
+
+    /// The same colors for what is written on the tint of an agent, which is
+    /// darker than the marble.
+    pub(crate) fn on_tint(self) -> Self {
+        Self {
+            working: self.working_on_tint,
+            done: self.done_on_tint,
+            failed: self.failed_on_tint,
+            ..self
+        }
+    }
 }
 
 impl Theme {
@@ -133,6 +194,10 @@ impl Theme {
                 title_on_stone: hex(0x7a_1e_40),
                 dim_on_stone: hex(0x4a_38_41),
                 line_on_stone: hex(0xcf_c2_bd),
+                working_on_tint: hex(0x2b_4d_76),
+                done_on_tint: hex(0x26_5a_48),
+                failed_on_tint: hex(0x8f_25_22),
+                codex: to_hsla(self.palette().ansi[5]),
             },
             Self::Dark => Colors {
                 background: hex(0x1b1116),
@@ -159,6 +224,10 @@ impl Theme {
                 title_on_stone: hex(0xe3_a3_b6),
                 dim_on_stone: hex(0xd9_cb_d0),
                 line_on_stone: hex(0x4a_34_3f),
+                working_on_tint: hex(0x8f_b2_dc),
+                done_on_tint: hex(0x82_bf_a8),
+                failed_on_tint: hex(0xe5_8a_80),
+                codex: to_hsla(self.palette().ansi[5]),
             },
         }
     }
@@ -295,6 +364,44 @@ mod tests {
                 let contrast = contrast(text, under);
                 assert!(contrast >= 4.5, "{what} in {theme:?}: {contrast}");
             }
+        }
+    }
+
+    #[test]
+    fn what_is_written_on_the_tint_of_an_agent_can_be_read() {
+        for theme in [Theme::Light, Theme::Dark] {
+            let (colors, stone) = (theme.colors(), theme.stone());
+            let on_tint = colors.on_tint();
+            for agent in ["claude", "codex", "opencode", "vibe"] {
+                let tint = colors.agent(agent).expect("it is known").tint;
+                for stone in [stone.clear, stone.cloudy] {
+                    let under = Hsla::from(to_hsla(stone).to_rgb().blend(tint.to_rgb()));
+                    for (what, text) in [
+                        ("text", colors.text),
+                        ("dim", colors.dim_on_stone),
+                        ("working", on_tint.working),
+                        ("done", on_tint.done),
+                        ("failed", on_tint.failed),
+                    ] {
+                        let contrast = contrast(text, under);
+                        assert!(
+                            contrast >= 4.5,
+                            "{what} on {agent} in {theme:?}: {contrast}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn agents_have_colors_and_other_programs_have_none() {
+        let colors = Theme::Light.colors();
+        let of = |name| colors.agent(name).expect("it is known");
+        // The two oranges are told apart by the edge.
+        assert_ne!(of("claude").edge, of("vibe").edge);
+        for name in ["", "sh", "Claude"] {
+            assert_eq!(colors.agent(name), None);
         }
     }
 }

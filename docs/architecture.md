@@ -1008,9 +1008,21 @@ many tabs it has when there are several, and the most pressing of what they
 say. A click on the line shows the place, with the tab that was looked at
 last there. A tab is drawn as a place of the list is: purple where the user
 is, gold where an agent waits, and with a purple edge when it shares the
-screen with the one that has the keys. Tabs that are too many for the bar
-have only their mark, then scroll, and the one that is shown is brought into
-sight. From the list and the tabs:
+screen with the one that has the keys. Its mark is the only one on it: the
+sign an agent puts before the title of its terminal, as Claude Code does, is
+left out.
+
+The tab of an agent also has the colour of that agent: a light tint under its
+name, and an edge on its left, which stays when the tab is purple or gold.
+Claude Code is orange and Mistral Vibe has the bands of its logo, from yellow
+to red, both as their makers publish them. Codex and OpenCode have no colour
+of their own in their brands: Codex has the magenta that its terminal
+interface keeps for it, OpenCode a grey chosen here. The agent is known by
+what the session was started with: one that is typed in a shell leaves the
+tab as that of a shell.
+
+Tabs that are too many for the bar have only their mark, then scroll, and the
+one that is shown is brought into sight. From the list and the tabs:
 
 - **A worktree is made** with the `+` of the line of a repository. Its name
   is asked, with one that the daemon proposes already in the line: Enter

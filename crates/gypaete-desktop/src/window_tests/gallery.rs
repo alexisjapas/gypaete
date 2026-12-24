@@ -208,9 +208,16 @@ fn a_tour_of_the_list_and_of_what_is_asked() {
     add_a_repository(&mut harness, "website");
 
     // One place for each state its line can tell.
-    let agent = "Claude Code";
+    // The signs are those of Claude Code, which no tab shows.
+    let agent = "✳ Claude Code";
     let scroll = tab_in(&mut harness, "gypaete", "scroll-wheel", agent, "> done");
-    let tabs = tab_in(&mut harness, "gypaete", "fix-tabs", "Fix the tabs", "> ...");
+    let tabs = tab_in(
+        &mut harness,
+        "gypaete",
+        "fix-tabs",
+        "◐ Fix the tabs",
+        "> ...",
+    );
     let beside = tab_in(&mut harness, "gypaete", "fix-tabs", "cargo test", "ok");
     let notes = tab_in(&mut harness, "gypaete", "release-notes", agent, "> ?");
     let idea = tab_in(&mut harness, "gypaete", "old-idea", agent, "> done");
@@ -523,7 +530,7 @@ fn a_tour_of_what_is_gone_stopped_or_out_of_reach() {
         window.sessions.len() == 1 && window.sessions[0].title == "~"
     });
     let app = add_a_repository(&mut harness, "gypaete");
-    let fix = tab_in(&mut harness, "gypaete", "fix-tabs", "Claude Code", "> hi");
+    let fix = tab_in(&mut harness, "gypaete", "fix-tabs", "◐ Claude Code", "> hi");
     let beside = tab_in(&mut harness, "gypaete", "fix-tabs", "cargo test", "ok");
 
     // One that is merged: its work is in the main working tree.
@@ -619,4 +626,58 @@ fn a_tour_of_what_is_gone_stopped_or_out_of_reach() {
         window.disconnected().is_some()
     });
     show(&mut harness, "disconnected", WIDE_AND_NARROW);
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_tour_of_the_tabs_of_agents() {
+    let mut harness = Harness::start(r"printf '\033]0;cargo test\007$ \r\n'; cat");
+    let (width, height) = Size::Wide.of();
+    harness.resize(width, height);
+    harness.wait_for_window("the terminal has its title", |window| {
+        window.sessions.len() == 1 && window.sessions[0].title == "cargo test"
+    });
+
+    // Programs that stand for the agents, each under the name of one: it is
+    // what tells the window which color a tab has.
+    let directory = harness.connector.runtime_dir.path().join("agents");
+    let mut tabs = Vec::new();
+    for (name, title) in [
+        ("claude", "✳ Review the parser"),
+        ("claude", "◐ Fix the tabs"),
+        ("claude", "✳ Release notes"),
+        ("codex", "Port the daemon"),
+        ("opencode", "OpenCode"),
+        ("vibe", "Mistral Vibe"),
+    ] {
+        harness.install_program(name, &format!("printf '\\033]0;{title}\\007'"));
+        let program = directory.join(name).to_string_lossy().into_owned();
+        harness.act(|window, w, cx| {
+            window.start(session_to_create(&[program]), None, w, cx);
+        });
+        let count = tabs.len() + 2;
+        harness.wait_for_window("the tab is there", |window| {
+            window.sessions.len() == count
+                && window.selected().is_some_and(|shown| {
+                    let tab = window.sessions.iter().find(|tab| tab.id == *shown);
+                    tab.is_some_and(|tab| tab.title == title)
+                })
+        });
+        tabs.push(harness.act_for(|window| window.selected().cloned().expect("a tab is shown")));
+    }
+    let ended = Some((AgentEventKind::TurnEnded, "It is read."));
+    turn(&mut harness, &tabs[0], ended);
+    turn(&mut harness, &tabs[1], None);
+    let asks = Some((AgentEventKind::Blocked, "Bash"));
+    turn(&mut harness, &tabs[2], asks);
+    turn(&mut harness, &tabs[3], None);
+    let waits = tabs[2].clone();
+    harness.wait_for_window("one waits", move |window| {
+        let tab = window.sessions.iter().find(|tab| tab.id == waits);
+        tab.is_some_and(|tab| tab.status == Status::Waiting)
+    });
+    harness.click_on(&format!("tab:{}", tabs[1]));
+    show(&mut harness, "tabs-of-agents", ALL);
+    harness.click_on(&format!("tab:{}", tabs[5]));
+    show(&mut harness, "tabs-of-agents-vibe", WIDE);
 }
