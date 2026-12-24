@@ -314,6 +314,8 @@ The crates planned for later milestones are listed in
   status, worktrees, security.
 - [Roadmap](docs/roadmap.md): the milestones, 0 to 7, with their exit
   criteria.
+- [Backlog](docs/backlog.md): small things that are wanted, thought through
+  and put off.
 - [Ideas for later](docs/ideas.md): what is not planned, and kept so that it
   is not lost.
 - [Performance](docs/performance.md): what was measured, and the budgets
