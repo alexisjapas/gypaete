@@ -1005,6 +1005,12 @@ impl Workspace {
         }
     }
 
+    /// Whether the list of all that waits is unfolded.
+    #[cfg(test)]
+    pub(crate) fn is_overview_open(&self) -> bool {
+        self.questions.overview
+    }
+
     /// The question the panel shows, if it is there.
     #[cfg(test)]
     pub(crate) fn question_shown(&self) -> Option<u64> {
