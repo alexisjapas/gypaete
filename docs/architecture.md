@@ -247,7 +247,7 @@ the program.
   says which session is looked at and whose questions are shown. The icon sends
   the notifications of the desktop that are about a session, whether a window is open or not, takes them back once they are of
   no use, and opens the session of the one that is clicked on
-  ([ADR-0045](adr/0045-the-icon-sends-the-notifications.md), proposed).
+  ([ADR-0045](adr/0045-the-icon-sends-the-notifications.md)).
   Restarting runs
   the program of
   the icon again, as the build that is installed where it was started from;

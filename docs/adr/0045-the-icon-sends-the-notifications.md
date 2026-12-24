@@ -1,6 +1,6 @@
 # ADR-0045: The icon sends the notifications, and a window says what is looked at
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-24
 - Refines: [ADR-0017](0017-agent-status-from-hooks-on-the-command-line.md),
   [ADR-0022](0022-an-icon-in-the-notification-area-as-a-client-of-its-own.md),
