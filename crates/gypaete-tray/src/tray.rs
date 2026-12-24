@@ -443,7 +443,9 @@ impl Tray {
                     daemon.sessions.retain(|known| known.id != session);
                 }
             }
-            ClientEvent::WorktreesChanged | ClientEvent::AgentsChanged => {}
+            ClientEvent::WorktreesChanged
+            | ClientEvent::AgentsChanged
+            | ClientEvent::MergedTogether(_) => {}
             ClientEvent::Quitting => self.leaving = true,
             ClientEvent::Disconnected => {
                 if self.leaving {

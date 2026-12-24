@@ -13,6 +13,7 @@
 
 mod agents;
 mod changes;
+mod combine;
 mod connection;
 mod environment;
 mod files;
@@ -26,6 +27,7 @@ mod records;
 mod registry;
 mod remotes;
 mod repositories;
+mod together;
 mod updates;
 
 use std::fs::{File, TryLockError};

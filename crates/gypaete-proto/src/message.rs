@@ -19,6 +19,11 @@ use crate::changes::{
 use crate::frame::Frame;
 use crate::framing::{ProtocolError, WireMessage};
 use crate::lines::{self, ReadLines};
+use crate::together::{
+    Combination, MergedTogether, Together, TogetherRequest, combination_from_wire,
+    combination_to_wire, merged_from_wire, merged_to_wire, request_from_wire, request_to_wire,
+    together_from_wire, together_to_wire,
+};
 use crate::wire;
 
 /// Identifies a session on one daemon.
@@ -356,6 +361,9 @@ pub struct WorktreeInfo {
     /// The branch it is pushed to. `None` when it is on no branch, and when
     /// nothing says which remote its branch goes to.
     pub remote: Option<RemoteBranch>,
+    /// Set for the folder where worktrees are put together before they are
+    /// merged at once, which is the work of nobody.
+    pub together: Option<Together>,
 }
 
 /// The branch of a remote that has the name of a local one, as of the last
@@ -790,6 +798,12 @@ pub enum ClientRequest {
         /// As in [`Self::RemoveWorktree`].
         delete_branch: bool,
     },
+    /// Merging worktrees of a repository at once.
+    Together {
+        /// The name of the repository.
+        repository: String,
+        request: TogetherRequest,
+    },
     /// Gives the branch a worktree has checked out another name. The
     /// worktree stays where it is and keeps its own name. Refused for the
     /// main working tree, for a worktree that is on no branch, and when a
@@ -852,6 +866,7 @@ pub enum ServerReply {
     Comparison(Comparison),
     Changes(WorktreeChanges),
     ChangedLines(ChangedLines),
+    Combination(Combination),
     /// The lines from the first one asked for on; none when the terminal
     /// does not hold it.
     Lines(Vec<LineText>),
@@ -876,6 +891,8 @@ pub enum ServerEvent {
     /// The agents that are offered, or the one that is preferred, changed:
     /// a list that was asked for is out of date.
     AgentsChanged,
+    /// Worktrees were merged at once.
+    MergedTogether(MergedTogether),
     /// The daemon was asked to stop every session and to stop, and does it
     /// next. A client that starts a daemon when it finds none must not do
     /// it when this one hangs up.
@@ -1155,6 +1172,10 @@ impl WireMessage for ClientMessage {
                     delete_branch: *delete_branch,
                 }),
             ),
+            ClientRequest::Together {
+                repository,
+                request,
+            } => (None, Body::Together(request_to_wire(repository, request))),
             ClientRequest::Propose { session, proposal } => {
                 (Some(session), Body::Propose(proposal_to_wire(proposal)))
             }
@@ -1227,16 +1248,9 @@ impl WireMessage for ClientMessage {
             ),
             ClientRequest::StopDaemon => (None, Body::StopDaemon(wire::StopDaemon {})),
             ClientRequest::Quit => (None, Body::Quit(wire::Quit {})),
-            ClientRequest::StartSession { session, start } => (
-                Some(session),
-                Body::StartSession(wire::StartSession {
-                    env: env_to_wire(&start.env),
-                    size: Some(size_to_wire(start.size)),
-                    cell_width: u32::from(start.cell_pixels.0),
-                    cell_height: u32::from(start.cell_pixels.1),
-                    palette: start.palette.as_ref().map(palette_to_wire),
-                }),
-            ),
+            ClientRequest::StartSession { session, start } => {
+                (Some(session), Body::StartSession(start_to_wire(start)))
+            }
             ClientRequest::Unknown => {
                 return wire::ClientMessage {
                     id: self.id,
@@ -1379,6 +1393,13 @@ impl WireMessage for ClientMessage {
                 close: merge.close.into_iter().map(SessionId::new).collect(),
                 delete_branch: merge.delete_branch,
             },
+            Some(Body::Together(together)) => {
+                let (repository, request) = request_from_wire(together)?;
+                ClientRequest::Together {
+                    repository,
+                    request,
+                }
+            }
             Some(Body::Propose(proposal)) => ClientRequest::Propose {
                 session: session()?,
                 proposal: proposal_from_wire(proposal),
@@ -1419,17 +1440,7 @@ impl WireMessage for ClientMessage {
             Some(Body::Quit(wire::Quit {})) => ClientRequest::Quit,
             Some(Body::StartSession(start)) => ClientRequest::StartSession {
                 session: session()?,
-                start: StartSession {
-                    env: env_from_wire(start.env),
-                    // A client that does not know its size yet gets the
-                    // default.
-                    size: match start.size {
-                        Some(size) => size_from_wire(Some(size))?,
-                        None => GridSize::default(),
-                    },
-                    cell_pixels: cell_pixels_from_wire(start.cell_width, start.cell_height),
-                    palette: start.palette.map(palette_from_wire).transpose()?,
-                },
+                start: start_from_wire(start)?,
             },
             None => ClientRequest::Unknown,
         };
@@ -1484,6 +1495,9 @@ impl WireMessage for ServerMessage {
                     }),
                     ServerReply::Changes(changes) => Body::Changes(changes_to_wire(changes)),
                     ServerReply::ChangedLines(lines) => Body::ChangedLines(lines_to_wire(lines)),
+                    ServerReply::Combination(combination) => {
+                        Body::Combination(combination_to_wire(combination))
+                    }
                     ServerReply::Lines(lines) => Body::Lines(lines::to_wire(lines)),
                     ServerReply::Worktrees(worktrees) => Body::Worktrees(wire::WorktreeList {
                         worktrees: worktrees
@@ -1512,6 +1526,7 @@ impl WireMessage for ServerMessage {
                                     behind: remote.behind,
                                     trouble: remote.trouble.clone(),
                                 }),
+                                together: worktree.together.as_ref().map(together_to_wire),
                             })
                             .collect(),
                     }),
@@ -1562,6 +1577,9 @@ impl WireMessage for ServerMessage {
                         Body::WorktreesChanged(wire::WorktreesChanged {})
                     }
                     ServerEvent::AgentsChanged => Body::AgentsChanged(wire::AgentsChanged {}),
+                    ServerEvent::MergedTogether(merged) => {
+                        Body::MergedTogether(merged_to_wire(merged))
+                    }
                     ServerEvent::Quitting => Body::Quitting(wire::Quitting {}),
                 },
             ),
@@ -1621,6 +1639,9 @@ impl WireMessage for ServerMessage {
             Some(Body::ChangedLines(lines)) => {
                 reply(ServerReply::ChangedLines(lines_from_wire(lines)))
             }
+            Some(Body::Combination(combination)) => {
+                reply(ServerReply::Combination(combination_from_wire(combination)))
+            }
             Some(Body::Lines(lines)) => reply(ServerReply::Lines(lines::from_wire(lines))),
             Some(Body::Worktrees(list)) => reply(ServerReply::Worktrees(
                 list.worktrees
@@ -1647,6 +1668,7 @@ impl WireMessage for ServerMessage {
                             behind: remote.behind,
                             trouble: remote.trouble,
                         }),
+                        together: worktree.together.map(together_from_wire),
                     })
                     .collect(),
             )),
@@ -1691,6 +1713,9 @@ impl WireMessage for ServerMessage {
             }
             Some(Body::WorktreesChanged(_)) => ServerMessage::Event(ServerEvent::WorktreesChanged),
             Some(Body::AgentsChanged(_)) => ServerMessage::Event(ServerEvent::AgentsChanged),
+            Some(Body::MergedTogether(merged)) => {
+                ServerMessage::Event(ServerEvent::MergedTogether(merged_from_wire(merged)))
+            }
             Some(Body::Quitting(_)) => ServerMessage::Event(ServerEvent::Quitting),
             None => ServerMessage::Unknown,
         })
@@ -1905,6 +1930,29 @@ fn proposal_from_wire(proposal: wire::Proposal) -> Proposal {
         model: proposal.model,
         worktree: proposal.worktree,
     }
+}
+
+pub(crate) fn start_to_wire(start: &StartSession) -> wire::StartSession {
+    wire::StartSession {
+        env: env_to_wire(&start.env),
+        size: Some(size_to_wire(start.size)),
+        cell_width: u32::from(start.cell_pixels.0),
+        cell_height: u32::from(start.cell_pixels.1),
+        palette: start.palette.as_ref().map(palette_to_wire),
+    }
+}
+
+pub(crate) fn start_from_wire(start: wire::StartSession) -> Result<StartSession, ProtocolError> {
+    Ok(StartSession {
+        env: env_from_wire(start.env),
+        // A client that does not know its size yet gets the default.
+        size: match start.size {
+            Some(size) => size_from_wire(Some(size))?,
+            None => GridSize::default(),
+        },
+        cell_pixels: cell_pixels_from_wire(start.cell_width, start.cell_height),
+        palette: start.palette.map(palette_from_wire).transpose()?,
+    })
 }
 
 fn env_to_wire(env: &[(String, String)]) -> Vec<wire::EnvVar> {
@@ -2151,6 +2199,9 @@ mod tests {
     use super::*;
     use crate::changes::{ChangedFile, ChangedLine, FileChange, FileExtent, LineChange};
     use crate::framing::{Receiver, Sender};
+    use crate::together::{
+        Candidate, CombinedMember, Conflict, MergeTogether, TogetherMember, TogetherStep,
+    };
 
     fn session(id: &str) -> SessionInfo {
         SessionInfo {
@@ -2489,6 +2540,20 @@ mod tests {
             ClientRequest::UnmarkReady {
                 directory: "/data/worktrees/gypaete/tarn".to_owned(),
             },
+            together(TogetherRequest::Try(candidates())),
+            together(TogetherRequest::Merge(MergeTogether {
+                worktrees: candidates(),
+                close: vec![SessionId::new("s7")],
+                delete_branches: true,
+                start: start(),
+            })),
+            together(TogetherRequest::Cancel),
+            together(TogetherRequest::Repair(start())),
+            together(TogetherRequest::Agree {
+                head: "16e6af1".to_owned(),
+            }),
+            together(TogetherRequest::WriteCheck(StartSession::default())),
+            together(TogetherRequest::Unknown),
             ClientRequest::RenameBranch {
                 repository: "gypaete".to_owned(),
                 worktree: "marmot".to_owned(),
@@ -2512,12 +2577,7 @@ mod tests {
             ClientRequest::Quit,
             ClientRequest::StartSession {
                 session: SessionId::new("s1"),
-                start: StartSession {
-                    env: vec![("TERM".to_owned(), "xterm-256color".to_owned())],
-                    size: GridSize::new(132, 43),
-                    cell_pixels: (9, 18),
-                    palette: Some(Palette::porphyry()),
-                },
+                start: start(),
             },
             ClientRequest::StartSession {
                 session: SessionId::new("s2"),
@@ -2532,6 +2592,61 @@ mod tests {
                 .map(|(request, id)| ClientMessage { id, request })
                 .collect(),
         );
+    }
+
+    fn start() -> StartSession {
+        StartSession {
+            env: vec![("TERM".to_owned(), "xterm-256color".to_owned())],
+            size: GridSize::new(132, 43),
+            cell_pixels: (9, 18),
+            palette: Some(Palette::porphyry()),
+        }
+    }
+
+    fn together(request: TogetherRequest) -> ClientRequest {
+        ClientRequest::Together {
+            repository: "gypaete".to_owned(),
+            request,
+        }
+    }
+
+    fn candidates() -> Vec<Candidate> {
+        let one = |name: &str, head: &str| Candidate {
+            name: name.to_owned(),
+            head: head.to_owned(),
+        };
+        vec![one("tarn", "16e6af1"), one("ibex", "1090fda")]
+    }
+
+    /// Worktrees that are being merged, at one step after the other.
+    fn being_merged() -> Vec<WorktreeInfo> {
+        let steps = [
+            TogetherStep::Unknown,
+            TogetherStep::Testing,
+            TogetherStep::Merging,
+            TogetherStep::Failed("exit code 1".to_owned()),
+            TogetherStep::Repairing,
+            TogetherStep::Passed(String::new()),
+            TogetherStep::Stopped("main has another branch".to_owned()),
+        ];
+        let at = |step| WorktreeInfo {
+            repository: "gypaete".to_owned(),
+            together: Some(Together {
+                step,
+                base: "main".to_owned(),
+                members: vec![TogetherMember {
+                    name: "tarn".to_owned(),
+                    branch: "tarn".to_owned(),
+                    summary: "the wheel scrolls".to_owned(),
+                    commits: 3,
+                }],
+                tests: Some(SessionId::new("s9")),
+                agent: None,
+                repairs: 1,
+            }),
+            ..WorktreeInfo::default()
+        };
+        steps.map(at).into()
     }
 
     /// One of each kind.
@@ -2661,6 +2776,7 @@ mod tests {
                         behind: 1,
                         trouble: "no route to host".to_owned(),
                     }),
+                    together: None,
                 },
                 WorktreeInfo {
                     repository: "gypaete".to_owned(),
@@ -2691,9 +2807,32 @@ mod tests {
                         session: None,
                     }),
                     remote: None,
+                    together: None,
                 },
             ]),
             ServerReply::Worktrees(Vec::new()),
+            ServerReply::Worktrees(being_merged()),
+            ServerReply::Combination(Combination {
+                base: "main".to_owned(),
+                has_check: true,
+                members: vec![
+                    CombinedMember {
+                        name: "tarn".to_owned(),
+                        conflict: None,
+                    },
+                    CombinedMember {
+                        name: "ibex".to_owned(),
+                        conflict: Some(Conflict {
+                            with: vec!["tarn".to_owned()],
+                            files: vec!["src/lib.rs".to_owned()],
+                        }),
+                    },
+                    CombinedMember {
+                        name: "fix".to_owned(),
+                        conflict: Some(Conflict::default()),
+                    },
+                ],
+            }),
             ServerReply::Agents(vec![
                 AgentInfo {
                     name: "claude".to_owned(),
@@ -2732,6 +2871,12 @@ mod tests {
                 },
                 ServerEvent::WorktreesChanged,
                 ServerEvent::AgentsChanged,
+                ServerEvent::MergedTogether(MergedTogether {
+                    repository: "gypaete".to_owned(),
+                    base: "main".to_owned(),
+                    names: vec!["tarn".to_owned(), "ibex".to_owned()],
+                    left: vec!["ibex has 1 commit since".to_owned()],
+                }),
                 ServerEvent::Quitting,
             ]
             .map(ServerMessage::Event),

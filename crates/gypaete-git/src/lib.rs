@@ -13,6 +13,7 @@
 
 mod changes;
 mod cli;
+mod combine;
 mod porcelain;
 mod remote;
 
@@ -27,12 +28,11 @@ pub use crate::changes::{
 pub use crate::cli::GitCli;
 pub use crate::remote::Published;
 
-/// The oldest git this crate works with: the first one whose
-/// `worktree list` can end its lines with a zero byte, which is what makes
-/// any path readable without guessing.
+/// The oldest git this crate works with: the first one that merges two commits
+/// without a working tree, with `merge-tree --write-tree`.
 pub const MINIMUM_VERSION: Version = Version {
     major: 2,
-    minor: 36,
+    minor: 38,
 };
 
 /// A version of git, as far as this crate looks at it.
@@ -78,14 +78,31 @@ pub enum Checkout<'a> {
         name: &'a str,
         base: Option<&'a str>,
     },
+    /// This commit, and no branch.
+    Detached(&'a str),
 }
 
-impl Checkout<'_> {
-    pub fn branch(&self) -> &str {
-        match self {
-            Checkout::Branch(name) | Checkout::NewBranch { name, .. } => name,
-        }
-    }
+/// What two commits make together.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Combined {
+    /// They go together, and these are the files, as git names a tree.
+    Clean { tree: String },
+    /// Both changed the same lines of these files, or as good as.
+    Conflict { files: Vec<String> },
+}
+
+/// A merge commit to make, of what [`Git::combine`] found.
+#[derive(Clone, Copy, Debug)]
+pub struct MergeCommit<'a> {
+    pub tree: &'a str,
+    /// What is merged into: its first parent.
+    pub onto: &'a str,
+    /// What is merged: its second one.
+    pub merged: &'a str,
+    pub message: &'a str,
+    /// Only to know what comes next: it is not the user's, and the same trial
+    /// makes the same commit.
+    pub trial: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -116,6 +133,18 @@ pub enum GitError {
         if files.len() == 1 { "it" } else { "them" }
     )]
     InTheWay {
+        directory: PathBuf,
+        files: Vec<String>,
+    },
+    /// Files that were changed and not committed are among those a commit
+    /// changes too.
+    #[error(
+        "{} has changes in {} that are not committed, and that are to be merged into: commit \
+         them or put them aside first",
+        directory.display(),
+        named(files)
+    )]
+    NotCommitted {
         directory: PathBuf,
         files: Vec<String>,
     },
@@ -199,6 +228,25 @@ pub trait Git: Send + Sync + fmt::Debug + 'static {
     /// changes that are not committed there are in the way. So does a file it
     /// does not keep, even one it ignores: [`GitError::InTheWay`].
     fn fast_forward(&self, path: &Path, commit: &str) -> Result<(), GitError>;
+
+    /// Has the working tree at `path`, which nobody works in, check out
+    /// `commit` and no branch. What was changed there is lost; files git does
+    /// not keep stay.
+    fn move_to(&self, path: &Path, commit: &str) -> Result<(), GitError>;
+
+    /// Whether [`Git::fast_forward`] would find something in its way at
+    /// `path`: files that git does not keep, or changes that are not
+    /// committed. Nothing is changed.
+    fn in_the_way(&self, path: &Path, commit: &str) -> Result<(), GitError>;
+
+    /// What two commits make together, without touching any working tree. The
+    /// attributes that say how files are merged are those of `directory`.
+    fn combine(&self, directory: &Path, one: &str, other: &str) -> Result<Combined, GitError>;
+
+    /// Makes a merge commit that no branch has yet, and answers with its
+    /// name. It is of the user, and signed if they have their commits signed.
+    /// Git refuses when it does not know who they are.
+    fn commit_merge(&self, directory: &Path, merge: MergeCommit<'_>) -> Result<String, GitError>;
 
     /// Ties a repository whose main working tree was moved to `directory`
     /// to its worktrees again: those that stayed where they were, and those

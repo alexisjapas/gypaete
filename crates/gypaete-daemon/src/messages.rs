@@ -29,6 +29,9 @@ pub(crate) enum Topic {
     /// A request that the agent of another session passes on, by its number
     /// (ADR 0038).
     Handover(u64),
+    /// The tests of worktrees that are merged at once failed again, and it is
+    /// to repair (ADR 0044).
+    Repair,
 }
 
 impl Topic {
@@ -37,7 +40,7 @@ impl Topic {
     /// them can be a server, which never ends.
     fn waits_for_the_end(self) -> bool {
         match self {
-            Topic::Update => true,
+            Topic::Update | Topic::Repair => true,
             Topic::Handover(_) => false,
         }
     }

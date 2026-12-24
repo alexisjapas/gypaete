@@ -245,6 +245,10 @@ message Worktree {
   // Absent when it is on no branch, and when nothing says which remote its
   // branch goes to.
   RemoteBranch remote = 10;
+  // Set for the folder where several worktrees are put together, and tested,
+  // before they are merged: it is not the work of anyone. At most one in a
+  // repository.
+  Together together = 80;
 }
 
 // The branch of a remote that has the name of a local one.
@@ -668,6 +672,8 @@ message ClientMessage {
     // Only when attached, and with a numbering that a frame of the session
     // gave: a host that gives none does not answer. Reply: `Lines`.
     ReadLines read_lines = 60;
+    // Merging several worktrees of a repository at once.
+    TogetherRequest together = 80;
   }
 }
 
@@ -970,6 +976,66 @@ message MergeWorktree {
   bool delete_branch = 5;
 }
 
+// Worktrees of a repository that are merged at once (ADR 0044). They are put
+// together in a folder apart, where the script `.gypaete/check` of the main
+// working tree is run, and what the main working tree has checked out is then
+// brought forward to exactly what was tested.
+message TogetherRequest {
+  // The name of the repository.
+  string repository = 1;
+  oneof body {
+    // Which of them go together. Nothing is changed. Reply: `Combination`.
+    Candidates try = 2;
+    // Put them together and test the result. Refused, with nothing done, when
+    // one is not ready any more or conflicts, when an agent works there, when
+    // there is no script, and while others are being merged. Reply: `Ok`, once
+    // the tests are about to start.
+    MergeTogether merge = 3;
+    // Give up: the folder apart goes away with what runs there, and nothing is
+    // merged. Reply: `Ok`, also when nothing is under way.
+    CancelTogether cancel = 4;
+    // The tests failed: have an agent repair, in the folder apart. Reply:
+    // `Ok`.
+    StartSession repair = 5;
+    // The tests succeeded, and the user agrees to what they have not seen
+    // before. Reply: `Ok`, once it is on its way.
+    AgreeTogether agree = 6;
+    // Have an agent write the script, in a worktree of its own. Reply:
+    // `Session`.
+    StartSession write_check = 7;
+  }
+}
+
+message Candidate {
+  // The name of the worktree.
+  string name = 1;
+  // The commit it was listed with.
+  string head = 2;
+}
+
+message Candidates {
+  // In the order they are to be merged.
+  repeated Candidate worktrees = 1;
+}
+
+message MergeTogether {
+  repeated Candidate worktrees = 1;
+  // The sessions in these worktrees that the user knows of: they are closed
+  // once it is merged.
+  repeated string close = 2;
+  // The branches are deleted too.
+  bool delete_branches = 3;
+  // What the session that runs the tests is given.
+  StartSession start = 4;
+}
+
+message CancelTogether {}
+
+message AgreeTogether {
+  // The commit the user agrees to: `Worktree.head` of the folder apart.
+  string head = 1;
+}
+
 // Gives the branch a worktree has checked out another name. The worktree
 // stays where it is and keeps its own name, and what runs in it goes on.
 // Refused for the main working tree, for a worktree that is on no branch,
@@ -1034,12 +1100,14 @@ message ServerMessage {
     WorktreeChanges changes = 26;
     ChangedLines changed_lines = 27;
     Lines lines = 60;
+    Combination combination = 80;
 
     SessionEvent session_event = 20;
     TerminalEvent terminal_event = 21;
     WorktreesChanged worktrees_changed = 22;
     Quitting quitting = 23;
     AgentsChanged agents_changed = 24;
+    MergedTogether merged_together = 81;
   }
 }
 
@@ -1051,6 +1119,84 @@ message AgentList {
 
 message ProposedName {
   string name = 1;
+}
+
+// Which worktrees can be merged at once.
+message Combination {
+  message Member {
+    // The name of the worktree.
+    string name = 1;
+    // It conflicts, and is left out.
+    bool conflicts = 2;
+    // What with: the names of worktrees that come before it. Several when it
+    // is only with all of them together, and none when it is with what the main
+    // working tree has.
+    repeated string with = 3;
+    // The files both changed, from the top of the worktree.
+    repeated string files = 4;
+  }
+  // The branch they would be merged into; empty when the main working tree is
+  // on none.
+  string base = 1;
+  // The repository has the script that runs its tests.
+  bool has_check = 2;
+  // In the order that was asked for. Those that do not exist, or have another
+  // commit, are not there.
+  repeated Member members = 3;
+}
+
+// Worktrees that are being merged at once.
+message Together {
+  enum Step {
+    // Never sent. From a newer daemon: a step this version does not know.
+    STEP_UNSPECIFIED = 0;
+    // The tests run.
+    STEP_TESTING = 1;
+    // The main working tree is brought forward, and the worktrees go.
+    STEP_MERGING = 2;
+    // The tests failed: `words` says how. An agent can be asked to repair.
+    STEP_FAILED = 3;
+    // An agent repairs.
+    STEP_REPAIRING = 4;
+    // The tests succeeded, and it goes on once the user agrees. `words` says
+    // why they are asked, when it is not for what an agent repaired.
+    STEP_PASSED = 5;
+    // Nothing goes on, and `words` says why. It can only be given up.
+    STEP_STOPPED = 6;
+  }
+  message Member {
+    // The worktree, and its branch.
+    string name = 1;
+    string branch = 2;
+    // What was said to be done there. Can be empty.
+    string summary = 3;
+    // How many commits it brings.
+    uint64 commits = 4;
+  }
+  Step step = 1;
+  string words = 2;
+  // The branch they are merged into.
+  string base = 3;
+  repeated Member members = 4;
+  // The session that runs the tests, or ran them; empty when there is none.
+  string tests = 5;
+  // The session of the agent that repairs, or did.
+  string agent = 6;
+  // How many commits that agent made, which the user did not have in front of
+  // them.
+  uint64 repairs = 7;
+}
+
+// Sent to the clients that subscribed: worktrees were merged at once.
+message MergedTogether {
+  // The name of the repository.
+  string repository = 1;
+  // The branch they were merged into.
+  string base = 2;
+  // The names of the worktrees that were merged.
+  repeated string names = 3;
+  // For each that is still there, a sentence that says why.
+  repeated string left = 4;
 }
 
 // A worktree next to the main working tree of its repository.

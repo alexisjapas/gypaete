@@ -20,22 +20,19 @@
 //! One daemon runs on a runtime directory at a time, and only the thread
 //! that owns its state comes here: nothing is locked. That thread is on
 //! the way of every key that is typed, so it does not wait for a disk: the
-//! list is written by a thread of its own, which is waited for when the
-//! records are dropped.
+//! list is written by a [`Keeper`].
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::fs::{DirBuilder, File};
-use std::io::{self, Write as _};
+use std::io;
 use std::os::unix::ffi::OsStrExt as _;
-use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Sender};
-use std::thread::{self, JoinHandle};
 
 use gypaete_proto::{SessionId, SessionInfo, Status};
 use gypaete_term::GridSize;
 use serde_json::{Value, json};
+
+use crate::files::Keeper;
 
 /// The version of the file. Another one is not read: it is put aside.
 const FILE_VERSION: u64 = 1;
@@ -137,20 +134,7 @@ impl Record {
 pub(crate) struct Records {
     directory: PathBuf,
     known: BTreeMap<SessionId, Record>,
-    /// Gives the list to the thread that writes it, and that thread.
-    /// `None` when it could not be started: the list is then written here.
-    writer: Option<(Sender<String>, JoinHandle<()>)>,
-}
-
-impl Drop for Records {
-    /// Returns once the list is written as it last was.
-    fn drop(&mut self) {
-        if let Some((lists, thread)) = self.writer.take() {
-            // The thread writes what it was given, then finds nothing more.
-            drop(lists);
-            let _ = thread.join();
-        }
-    }
+    file: Keeper,
 }
 
 impl Records {
@@ -178,28 +162,14 @@ impl Records {
                 Vec::new()
             }
         };
-        let (lists, to_write) = mpsc::channel::<String>();
-        let writer = {
-            let directory = directory.clone();
-            thread::Builder::new()
-                .name("gypaete-records".to_owned())
-                .spawn(move || {
-                    while let Ok(mut list) = to_write.recv() {
-                        // Only the last one is worth the disk.
-                        while let Ok(newer) = to_write.try_recv() {
-                            list = newer;
-                        }
-                        write(&directory, &list);
-                    }
-                })
-        };
+        let file = Keeper::new(&directory, FILE_NAME);
         Self {
             directory,
             known: known
                 .into_iter()
                 .map(|record| (record.id.clone(), record))
                 .collect(),
-            writer: writer.ok().map(|thread| (lists, thread)),
+            file,
         }
     }
 
@@ -281,42 +251,13 @@ impl Records {
 
     /// Has the list written as it is now, without waiting for it.
     fn write(&self) {
-        let list = render(self.known.values());
-        match &self.writer {
-            // Fails only when the thread is gone, which it is not before
-            // the records are.
-            Some((lists, _)) => drop(lists.send(list)),
-            None => write(&self.directory, &list),
-        }
+        self.file.write(render(self.known.values()));
     }
-}
 
-/// Writes the list in its directory. What prevents it is said and no more:
-/// the sessions run all the same, and are only not found again later.
-fn write(directory: &Path, list: &str) {
-    let file = directory.join(FILE_NAME);
-    // Written beside the file, then put in its place: a crash leaves the
-    // list as it was, never half of one.
-    let beside = directory.join(format!("{FILE_NAME}.new"));
-    let written = DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(directory)
-        .and_then(|()| {
-            // For the user alone: what was asked of an agent is in the
-            // arguments of its session.
-            let mut file = File::options()
-                .create(true)
-                .truncate(true)
-                .write(true)
-                .mode(0o600)
-                .open(&beside)?;
-            file.write_all(list.as_bytes())?;
-            file.sync_all()
-        })
-        .and_then(|()| std::fs::rename(&beside, &file));
-    if let Err(error) = written {
-        log::warn!("cannot write {}: {error}", file.display());
+    /// Where they are: what else is kept for the same runtime directory goes
+    /// there too.
+    pub(crate) fn directory(&self) -> &Path {
+        &self.directory
     }
 }
 

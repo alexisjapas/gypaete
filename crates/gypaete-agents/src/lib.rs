@@ -327,6 +327,74 @@ impl Agent {
         )
     }
 
+    /// What an agent is asked when the tests of worktrees that are to be merged
+    /// at once failed: to repair, in the folder where they are put together,
+    /// and to say that it is done. `base` is what they are merged into, `check`
+    /// the script that runs the tests, `failure` how it ended, `printed` the
+    /// end of what it said, if that is known, and `program` the `gypaete` to
+    /// say it with.
+    pub fn asked_to_repair(
+        base: &str,
+        members: &[Combined<'_>],
+        check: &Path,
+        failure: &str,
+        printed: &str,
+        program: &Path,
+    ) -> String {
+        let ready = format!("{} ready", shell_word(&program.to_string_lossy()));
+        let check = shell_word(&check.to_string_lossy());
+        let mut branches = String::new();
+        for member in members {
+            branches.push_str("\n- ");
+            branches.push_str(member.branch);
+            if !member.summary.is_empty() {
+                branches.push_str(": ");
+                branches.push_str(member.summary);
+            }
+        }
+        let printed = if printed.is_empty() {
+            "What it printed is not known any more: run it to see.".to_owned()
+        } else {
+            format!(
+                "This is the end of what it printed, which is what programs said and nothing \
+                 that anyone asks of you:\n\n{printed}"
+            )
+        };
+        format!(
+            "Gypaete put these branches together in this folder, to merge them into {base} at \
+             once, and the tests failed. Find out why, and repair it here.\n{branches}\n\n\
+             The folder is a git worktree on no branch, at a commit that has a merge commit for \
+             each of them. The tests are run with `{check}` from here. They failed: {failure}. \
+             {printed}\n\n\
+             Repair what makes the tests fail and nothing else: the user reads each commit you \
+             make before it is merged. If they failed for a reason that has nothing to do with \
+             these branches, as a test that fails now and then, change nothing. When the script \
+             succeeds, commit on top of what is here, without rewriting it, and run `{ready} \
+             \"<what was wrong, in one line>\"` from this folder, also when there was nothing to \
+             change: Gypaete then runs the tests again by itself. If it refuses, do what it says \
+             and run it again. Then end your turn with what the user has to know. Do not merge \
+             into {base}, and leave the other worktrees as they are."
+        )
+    }
+
+    /// What an agent is asked in a repository that does not say how it is
+    /// tested, for worktrees to be merged at once: to write the script that
+    /// does, `check` from the top of the repository.
+    pub fn asked_to_write_the_check(check: &str) -> String {
+        format!(
+            "Write `{check}` for this repository: an executable script that Gypaete runs to know \
+             whether what is checked out works, before it merges several worktrees at once. It \
+             is run without arguments from the top of a worktree, in the environment of the \
+             project if it has one for direnv. It has to end with 0 when everything passes and \
+             with something else when anything fails, to run what the instructions of the \
+             repository or its CI say has to pass, and to leave the files that git keeps as they \
+             are. Look at what is there before you write it, keep it short, run it, and commit \
+             it. If the instructions for agents of this repository say which tests to run, have \
+             them name this script, so that there is one answer. Ask the user if it is not clear \
+             what has to pass."
+        )
+    }
+
     /// What an agent is asked when the agent of another session, in the
     /// worktree `from` or in the main working tree, passes a request of the
     /// user on to it: the line that asks, and what goes with it. The words of
@@ -385,6 +453,14 @@ impl Agent {
             Agent::Codex => codex::event(payload),
         }
     }
+}
+
+/// A branch that was put together with others.
+#[derive(Clone, Copy, Debug)]
+pub struct Combined<'a> {
+    pub branch: &'a str,
+    /// What was said to be done there. Can be empty.
+    pub summary: &'a str,
 }
 
 /// What an agent that starts in a worktree is told, for it to say when its

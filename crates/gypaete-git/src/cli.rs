@@ -7,8 +7,8 @@ use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::{
-    Against, Change, Changes, Checkout, Git, GitError, Lines, MINIMUM_VERSION, Part, Published,
-    Worktree, porcelain,
+    Against, Change, Changes, Checkout, Combined, Git, GitError, Lines, MINIMUM_VERSION,
+    MergeCommit, Part, Published, Worktree, porcelain,
 };
 
 /// Variables that point git at a repository. Whoever started the daemon may
@@ -83,7 +83,7 @@ impl GitCli {
         command
     }
 
-    fn run(&self, mut command: Command) -> Result<Output, GitError> {
+    pub(crate) fn run(&self, mut command: Command) -> Result<Output, GitError> {
         command.output().map_err(|error| match error.kind() {
             io::ErrorKind::NotFound => GitError::Missing,
             _ => GitError::Run(error),
@@ -173,6 +173,10 @@ impl Git for GitCli {
             Checkout::NewBranch { name, base } => {
                 args.extend(["-b".as_ref(), OsStr::new(name)]);
                 base
+            }
+            Checkout::Detached(commit) => {
+                args.push("--detach".as_ref());
+                Some(commit)
             }
         };
         // What follows is a path and a commit, whatever they start with.
@@ -266,6 +270,24 @@ impl Git for GitCli {
             directory: path.to_owned(),
             files,
         })
+    }
+
+    fn move_to(&self, path: &Path, commit: &str) -> Result<(), GitError> {
+        let args = ["checkout", "--quiet", "--force", "--detach", commit, "--"];
+        let output = self.git(Some(path), args)?;
+        refusal(&output)
+    }
+
+    fn in_the_way(&self, path: &Path, commit: &str) -> Result<(), GitError> {
+        self.find_in_the_way(path, commit)
+    }
+
+    fn combine(&self, directory: &Path, one: &str, other: &str) -> Result<Combined, GitError> {
+        self.combine_commits(directory, one, other)
+    }
+
+    fn commit_merge(&self, directory: &Path, merge: MergeCommit<'_>) -> Result<String, GitError> {
+        self.write_merge(directory, merge)
     }
 
     fn repair_worktrees(&self, directory: &Path, moved: &[PathBuf]) -> Result<(), GitError> {

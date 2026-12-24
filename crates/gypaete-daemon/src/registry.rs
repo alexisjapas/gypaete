@@ -1,5 +1,7 @@
 //! The state of the daemon, and the one thread that owns it.
 
+mod together;
+
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -30,8 +32,11 @@ use crate::launcher::{HostLauncher, Launch, Report};
 use crate::messages::{Messages, Topic};
 use crate::proposals::{Proposals, Waiting};
 use crate::records::{Record, Records};
-use crate::repositories::{Pending, Relocated, Removal, Repositories, Running, moved};
-use crate::updates::Updates;
+use crate::repositories::{Closing, Pending, Relocated, Removal, Repositories, Running, moved};
+use crate::updates::{Merged, Updates};
+
+pub(crate) use self::together::Done;
+use self::together::Merges;
 
 /// How long a daemon that stops gives what it queued for its clients and
 /// its hosts to be written. One that does not read is not waited for
@@ -79,6 +84,12 @@ pub(crate) enum Event {
         ticket: u64,
         worktrees: Result<Vec<WorktreeInfo>, ErrorReply>,
         about: Listing,
+    },
+    /// A thread did something for the worktrees of a repository that are
+    /// merged at once.
+    Together {
+        repository: String,
+        done: Done,
     },
     /// A thread kept another choice of agents: whoever lists them is to be
     /// told.
@@ -138,20 +149,39 @@ fn remove_worktree(
     removal: Removal<'_>,
     events: &SyncSender<Event>,
 ) -> Result<ServerReply, ErrorReply> {
-    let running = || {
-        let (reply, answer) = mpsc::sync_channel(1);
-        events.send(Event::Running { reply }).ok()?;
-        answer.recv().ok()
-    };
-    let end = |sessions| {
-        let (closed, answer) = mpsc::sync_channel(1);
-        events
-            .send(Event::CloseSessions { sessions, closed })
-            .ok()?;
-        answer.recv().ok()
-    };
-    all.remove_worktree(removal, running, end)
-        .map(|()| ServerReply::Ok)
+    all.remove_worktree(
+        removal,
+        || what_runs(events),
+        |sessions| close_and_wait(events, sessions),
+    )
+    .map(|()| ServerReply::Ok)
+}
+
+/// Asks what runs, from another thread than the one that owns the state.
+/// `None` when that one is no more.
+fn what_runs(events: &SyncSender<Event>) -> Option<Running> {
+    let (reply, answer) = mpsc::sync_channel(1);
+    events.send(Event::Running { reply }).ok()?;
+    answer.recv().ok()
+}
+
+/// Has sessions closed, from another thread too, and waits until they are.
+fn close_and_wait(events: &SyncSender<Event>, sessions: Vec<SessionId>) -> Option<()> {
+    let (closed, answer) = mpsc::sync_channel(1);
+    events
+        .send(Event::CloseSessions { sessions, closed })
+        .ok()?;
+    answer.recv().ok()
+}
+
+/// The environment a client gives, as a program is given it. `None` for that
+/// of the daemon, when it gives none.
+fn environ(env: Vec<(String, String)>) -> Option<Vec<(OsString, OsString)>> {
+    let env = env.into_iter();
+    let env: Vec<_> = env
+        .map(|(name, value)| (name.into(), value.into()))
+        .collect();
+    (!env.is_empty()).then_some(env)
 }
 
 /// Why the worktrees of a repository were listed for the line of those to
@@ -161,6 +191,8 @@ pub(crate) enum Listing {
     Changed,
     /// A merge was asked for, of this one.
     Merged(String),
+    /// Several were merged at once.
+    MergedTogether,
     /// The user wants the agent of this one asked.
     Asked { request: Request, name: String },
     /// An agent proposes to start another one in a worktree that is there.
@@ -291,6 +323,8 @@ pub(crate) struct Registry {
     messages: Messages,
     /// The worktrees whose agents are asked to take in what was merged.
     updates: Updates,
+    /// The worktrees that are merged at once.
+    merges: Merges,
     /// Numbers the listings made for them, in the order they are begun.
     next_ticket: Arc<AtomicU64>,
     /// `Some` once the daemon was asked to stop every session and to stop,
@@ -338,6 +372,7 @@ impl Registry {
             events,
             stop_asked,
         } = parts;
+        let merges = Merges::open(records.directory());
         Self {
             directory,
             launcher,
@@ -358,6 +393,7 @@ impl Registry {
             accepted: Vec::new(),
             messages: Messages::default(),
             updates: Updates::default(),
+            merges,
             next_ticket: Arc::new(AtomicU64::new(1)),
             quitting: None,
             clearing: Vec::new(),
@@ -410,6 +446,7 @@ impl Registry {
     }
 
     pub(crate) fn run(mut self, inbox: &Inbox<Event>) {
+        self.take_merges_up();
         while let Ok(event) = inbox.recv() {
             match event {
                 Event::ClientConnected(link) => {
@@ -473,6 +510,7 @@ impl Registry {
                     // What was proposed is still there to be started.
                     self.answered(creator);
                     if let Some(id) = self.started(creator) {
+                        self.merge_session_failed(&id, &error.message);
                         for (request, _) in self.take_early(&id) {
                             self.not_running(request, &id);
                         }
@@ -490,9 +528,10 @@ impl Registry {
                 }
                 Event::Answer { request, mut reply } => {
                     if let ServerReply::Worktrees(worktrees) = &mut reply {
-                        for worktree in worktrees {
+                        for worktree in worktrees.iter_mut() {
                             worktree.update = self.updates.of(&worktree.repository, &worktree.name);
                         }
+                        self.merges.describe(worktrees);
                     }
                     self.reply(request, reply);
                 }
@@ -508,6 +547,7 @@ impl Registry {
                     worktrees,
                     about,
                 } => self.take_listing(&repository, ticket, worktrees, about),
+                Event::Together { repository, done } => self.take_together(&repository, done),
                 Event::AgentsChanged => {
                     self.announce(&ServerEvent::AgentsChanged, Vec::new());
                 }
@@ -548,6 +588,7 @@ impl Registry {
                 Event::Stop => break,
             }
             self.forget_the_lost();
+            self.look_at_merges();
             self.go_on_with_updates();
             self.tell_what_is_cleared();
             self.quit_once_nothing_runs();
@@ -778,8 +819,9 @@ impl Registry {
                         repository: &repository,
                         name: &name,
                         merge: None,
+                        was_merged: false,
                         force,
-                        close: &close,
+                        close: Closing::These(&close),
                         delete_branch,
                     };
                     remove_worktree(all, removal, &events)
@@ -792,6 +834,14 @@ impl Registry {
                 close,
                 delete_branch,
             } => {
+                if self.merges.has(&repository) {
+                    let why = format!(
+                        "worktrees of {repository} are being merged together: ask again once \
+                         they are"
+                    );
+                    self.fail(request, ErrorCode::Failed, why);
+                    return;
+                }
                 let events = self.events.clone();
                 let next_ticket = Arc::clone(&self.next_ticket);
                 self.work(request, Work::Merges, move |all| {
@@ -799,8 +849,9 @@ impl Registry {
                         repository: &repository,
                         name: &name,
                         merge: Some(&head),
+                        was_merged: false,
                         force: false,
-                        close: &close,
+                        close: Closing::These(&close),
                         delete_branch,
                     };
                     let done = remove_worktree(all, removal, &events);
@@ -836,8 +887,9 @@ impl Registry {
                 });
             }
             ClientRequest::ListChanges { repository, name } => {
+                let since = self.merges.read_from(&repository, &name);
                 self.work(request, Work::Reads, move |all| {
-                    all.list_changes(&repository, &name)
+                    all.list_changes(&repository, &name, since)
                         .map(ServerReply::Changes)
                 });
             }
@@ -876,6 +928,9 @@ impl Registry {
                 summary,
                 session,
             } => {
+                if self.said_repaired(request, &directory) {
+                    return;
+                }
                 self.work(request, Work::Changes, move |all| {
                     all.mark_ready(&directory, &summary, session)
                         .map(ServerReply::Comparison)
@@ -899,6 +954,10 @@ impl Registry {
                     }
                 }
             }
+            ClientRequest::Together {
+                repository,
+                request: asked,
+            } => self.together(request, repository, asked),
             ClientRequest::HandOver {
                 from,
                 to,
@@ -1262,17 +1321,12 @@ impl Registry {
                     build: String::new(),
                     terminal_file,
                 },
-                env: (!create.env.is_empty()).then(|| {
-                    create
-                        .env
-                        .into_iter()
-                        .map(|(name, value)| (name.into(), value.into()))
-                        .collect()
-                }),
+                env: environ(create.env),
             },
             agent,
             agent_dir,
             worktree: create.worktree,
+            setup: None,
             fresh,
             again: None,
             link: self.next_link(),
@@ -1369,18 +1423,13 @@ impl Registry {
                 },
                 // The environment is that of whoever starts the session
                 // now: the one it first had is not kept.
-                env: (!start.env.is_empty()).then(|| {
-                    start
-                        .env
-                        .into_iter()
-                        .map(|(name, value)| (name.into(), value.into()))
-                        .collect()
-                }),
+                env: environ(start.env),
             },
             agent,
             agent_dir,
             // Where it runs is there already, set up as it was.
             worktree: None,
+            setup: None,
             fresh: false,
             again: Some(Again {
                 record,
@@ -1576,9 +1625,13 @@ impl Registry {
         about: Listing,
     ) {
         match (worktrees, about) {
-            (Ok(worktrees), Listing::Changed) => self.updates.listed(ticket, worktrees, None),
+            (Ok(worktrees), Listing::Changed) => self.updates.listed(ticket, worktrees, Merged::No),
             (Ok(worktrees), Listing::Merged(name)) => {
-                self.updates.listed(ticket, worktrees, Some(&name));
+                self.updates
+                    .listed(ticket, worktrees, Merged::IfGone(&name));
+            }
+            (Ok(worktrees), Listing::MergedTogether) => {
+                self.updates.listed(ticket, worktrees, Merged::Yes);
             }
             (Ok(worktrees), Listing::Asked { request, name }) => {
                 let asked = self.updates.ask(ticket, worktrees, &name);
@@ -1611,6 +1664,7 @@ impl Registry {
     /// to be written to agents, after something happened.
     fn go_on_with_updates(&mut self) {
         let to_write = self.messages.sessions();
+        self.updates.hold(self.merges.repositories());
         if (self.updates.is_empty() && to_write.is_empty()) || self.quitting.is_some() {
             return;
         }
@@ -1633,6 +1687,7 @@ impl Registry {
             }
             match advance.written {
                 Some(Topic::Update) => self.updates.written(&id),
+                Some(Topic::Repair) => {}
                 Some(Topic::Handover(number)) => changed.extend(self.handovers.written(number)),
                 None => {}
             }
@@ -2013,6 +2068,8 @@ impl Registry {
                         },
                         ServerReply::Frame(frame),
                     );
+                } else {
+                    self.frame_of_tests(id, subscription, &frame);
                 }
             }
             HostMessage::Lines {
@@ -2025,6 +2082,8 @@ impl Registry {
                     .and_then(|state| Some((state.client, state.reading.pop_front()?)));
                 if let Some((client, id)) = reading {
                     self.reply(Request { client, id }, ServerReply::Lines(lines));
+                } else {
+                    self.lines_of_tests(subscription, &lines);
                 }
             }
             HostMessage::Bell => self.tell_attached(id, ServerEvent::Bell),
@@ -2125,7 +2184,12 @@ impl Registry {
     /// where it is now. What runs there goes on, and is followed too: it is
     /// started again one day.
     fn follow(&mut self, relocated: &Relocated) {
-        let Relocated { from, to, .. } = relocated;
+        let Relocated {
+            repository,
+            from,
+            to,
+        } = relocated;
+        self.merges.follow(&repository.name, to);
         let mut changed = Vec::new();
         self.records.change_each(|record| {
             if let Some(cwd) = moved(Path::new(&record.cwd), from, to) {
@@ -2264,6 +2328,9 @@ struct Starting {
     /// Where what the agent is started with is written.
     agent_dir: PathBuf,
     worktree: Option<InWorktree>,
+    /// The script that sets up the directory it starts in, when that was just
+    /// made for it.
+    setup: Option<PathBuf>,
     /// That worktree is to be a new one: it gets another name than the one
     /// that is asked for when something has it.
     fresh: bool,
@@ -2297,6 +2364,7 @@ impl Starting {
             agent,
             agent_dir,
             worktree,
+            mut setup,
             fresh,
             again,
             link,
@@ -2344,7 +2412,6 @@ impl Starting {
 
         // Where the session works: the worktree that was asked for, which
         // is created if need be, or wherever its directory happens to be.
-        let mut setup = None;
         let place = match &worktree {
             Some(wanted) => {
                 let entered = if fresh {

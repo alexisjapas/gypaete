@@ -1278,7 +1278,7 @@ listing them, telling whether a name can be a branch and whether a branch
 exists, adding and removing a worktree, telling whether one holds work that
 is not committed, counting the commits one has and another lacks, finding
 their common ancestor, telling which files changed and the lines of one of
-them, and repairing worktrees after a move. Git 2.36 or later is required, and
+them, and repairing worktrees after a move. Git 2.38 or later is required, and
 checked the first time git is needed: a machine without git still gets
 sessions, and whoever asks for a repository is told what is missing. Git is
 run without a terminal to ask anything on, and what it says when it refuses

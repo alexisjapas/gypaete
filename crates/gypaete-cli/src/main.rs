@@ -22,13 +22,14 @@ use std::time::Duration;
 use gypaete_agents::Agent;
 use gypaete_client::{
     Client, ClientEvent, Comparison, CreateSession, InWorktree, Proposal, Readiness, SessionId,
-    SessionInfo, StartSession, Status, Update, UpdateStep, WorktreeInfo, build_of, daemon_program,
-    replace_daemon,
+    SessionInfo, StartSession, Status, Together, TogetherStep, Update, UpdateStep, WorktreeInfo,
+    build_of, daemon_program, replace_daemon,
 };
 use gypaete_daemon::{Daemon, DaemonConfig, DaemonError, GitCli, ProcessLauncher, Report};
 use gypaete_host::HostConfig;
 use gypaete_proto::local::{
-    READY_LINE, REPOSITORY_VARIABLE, RuntimeDir, SESSION_VARIABLE, TOO_OLD_LINE, WORKTREE_VARIABLE,
+    MERGING_FOLDER, READY_LINE, REPOSITORY_VARIABLE, RuntimeDir, SESSION_VARIABLE, TOO_OLD_LINE,
+    WORKTREE_VARIABLE,
 };
 
 use crate::args::{Command, Destination, New};
@@ -312,6 +313,12 @@ fn proposing_session() -> Result<SessionId, String> {
 /// What was just said to be ready, and what happens next: an agent reads
 /// it, and must not take it for a request to merge.
 fn ready_in_words(ready: &Comparison) -> String {
+    // On no branch: where worktrees that are merged at once are put together.
+    if ready.branch.is_empty() {
+        return "Gypaete runs the tests again now. The merge is left to it and to the user: end \
+                your turn with what they have to know."
+            .to_owned();
+    }
     let base = if ready.base.is_empty() {
         "the main working tree"
     } else {
@@ -545,7 +552,11 @@ enum Unreported {
 /// in the main working tree of a repository. `None` outside of any.
 fn is_in_a_worktree() -> Option<bool> {
     let of = |name| std::env::var_os(name).filter(|path| !path.is_empty());
-    Some(of(REPOSITORY_VARIABLE)? != of(WORKTREE_VARIABLE)?)
+    let (repository, worktree) = (of(REPOSITORY_VARIABLE)?, of(WORKTREE_VARIABLE)?);
+    // Where worktrees are put together is not one to prepare for a merge:
+    // the agent that repairs there was told what to do.
+    let is_apart = std::path::Path::new(&worktree).ends_with(MERGING_FOLDER);
+    Some(repository != worktree && !is_apart)
 }
 
 fn report(args: &[OsString]) -> Result<(), Unreported> {
@@ -849,17 +860,17 @@ fn worktree_table(worktrees: &[WorktreeInfo], sessions: &[SessionInfo], home: &s
             or_dash(&there.join(", ")),
             directory,
             worktree
-                .update
+                .together
                 .as_ref()
-                .and_then(update_in_words)
+                .map(together_in_words)
+                .or_else(|| worktree.update.as_ref().and_then(update_in_words))
                 .or_else(|| worktree.readiness.as_ref().map(readiness_in_words))
                 .unwrap_or_default(),
         ]
     }));
-    if worktrees
-        .iter()
-        .any(|worktree| worktree.readiness.is_some() || worktree.update.is_some())
-    {
+    if worktrees.iter().any(|worktree| {
+        worktree.readiness.is_some() || worktree.update.is_some() || worktree.together.is_some()
+    }) {
         columns(&rows)
     } else {
         let rows: Vec<[String; 5]> = rows
@@ -870,6 +881,26 @@ fn worktree_table(worktrees: &[WorktreeInfo], sessions: &[SessionInfo], home: &s
             .collect();
         columns(&rows)
     }
+}
+
+/// How far the worktrees are that are put together there.
+fn together_in_words(together: &Together) -> String {
+    let base = &together.base;
+    let names: Vec<&str> = together
+        .members
+        .iter()
+        .map(|member| member.name.as_str())
+        .collect();
+    let step = match &together.step {
+        TogetherStep::Unknown => return format!("merging {} into {base}", names.join(", ")),
+        TogetherStep::Testing => "running the tests".to_owned(),
+        TogetherStep::Merging => "the tests passed".to_owned(),
+        TogetherStep::Failed(why) => format!("the tests failed, {why}"),
+        TogetherStep::Repairing => "an agent repairs".to_owned(),
+        TogetherStep::Passed(_) => "the tests pass, and it waits for you".to_owned(),
+        TogetherStep::Stopped(why) => format!("stopped, {why}"),
+    };
+    format!("merging {} into {base}: {step}", names.join(", "))
 }
 
 /// Where a worktree is in the line of those that a merge made late.
@@ -1208,7 +1239,7 @@ mod logger {
 
 #[cfg(test)]
 mod tests {
-    use gypaete_client::Exit;
+    use gypaete_client::{Exit, TogetherMember};
     use gypaete_term::GridSize;
 
     use super::*;
@@ -1469,6 +1500,45 @@ app         wren      wren    -         /data/wren   to update after ibex
         assert!(
             ready_in_words(&ready)
                 .starts_with("fix is ready: 2 commits to merge into the main working tree. ")
+        );
+    }
+
+    #[test]
+    fn worktrees_that_are_merged_at_once_say_how_far_they_are() {
+        let told = |step| {
+            let member = |name: &str| TogetherMember {
+                name: name.to_owned(),
+                ..TogetherMember::default()
+            };
+            let worktree = WorktreeInfo {
+                repository: "app".to_owned(),
+                name: "merging..together".to_owned(),
+                path: "/home/me/there".to_owned(),
+                together: Some(Together {
+                    step,
+                    base: "main".to_owned(),
+                    members: vec![member("a"), member("b")],
+                    ..Together::default()
+                }),
+                ..WorktreeInfo::default()
+            };
+            worktree_table(&[worktree], &[], "/home/me")
+        };
+        let table = told(TogetherStep::Testing);
+        assert!(
+            table.contains("merging a, b into main: running the tests"),
+            "{table}"
+        );
+        let table = told(TogetherStep::Failed("exit code 1".to_owned()));
+        assert!(
+            table.contains("into main: the tests failed, exit code 1"),
+            "{table}"
+        );
+        // An agent that repaired is not told of a branch.
+        let ready = ready_in_words(&Comparison::default());
+        assert!(
+            ready.starts_with("Gypaete runs the tests again now."),
+            "{ready}"
         );
     }
 

@@ -874,6 +874,7 @@ impl Workspace {
                 self.refresh_review(cx);
             }
             ClientEvent::AgentsChanged => self.list_agents(window, cx),
+            ClientEvent::MergedTogether(_) => {}
             ClientEvent::SessionAdded(info) | ClientEvent::SessionChanged(info) => {
                 // A session in a worktree the daemon did not list: one that
                 // was made with git itself, of which the daemon tells

@@ -37,10 +37,12 @@ use crate::terminal::Shared;
 
 pub use gypaete_proto::local::{RUNTIME_DIR_VARIABLE, RuntimeDir, build_of, data_dir_from_env};
 pub use gypaete_proto::{
-    AgentEvent, AgentEventKind, AgentInfo, ChangedFile, ChangedLine, ChangedLines, Comparison,
-    CreateSession, ErrorCode, Exit, FileChange, FileExtent, Handover, HandoverStep, InWorktree,
-    LineChange, Proposal, ReadChange, Readiness, RemoteBranch, RepositoryInfo, SessionId,
-    SessionInfo, StartSession, Status, Update, UpdateStep, WorktreeChanges, WorktreeInfo,
+    AgentEvent, AgentEventKind, AgentInfo, Candidate, ChangedFile, ChangedLine, ChangedLines,
+    Combination, CombinedMember, Comparison, Conflict, CreateSession, ErrorCode, Exit, FileChange,
+    FileExtent, Handover, HandoverStep, InWorktree, LineChange, MergeTogether, MergedTogether,
+    Proposal, ReadChange, Readiness, RemoteBranch, RepositoryInfo, SessionId, SessionInfo,
+    StartSession, Status, Together, TogetherMember, TogetherRequest, TogetherStep, Update,
+    UpdateStep, WorktreeChanges, WorktreeInfo,
 };
 
 pub use crate::report::report;
@@ -126,6 +128,8 @@ pub enum ClientEvent {
     /// longer what [`Client::list_agents`] answered. Only after
     /// [`Client::subscribe`].
     AgentsChanged,
+    /// Worktrees were merged at once. Only after [`Client::subscribe`].
+    MergedTogether(MergedTogether),
     /// The daemon was asked to stop every session and to stop, and does it
     /// next: [`ClientEvent::Disconnected`] follows. Whoever starts a daemon
     /// when it finds none must not do it then. Only after
@@ -670,6 +674,44 @@ impl Client {
         })
     }
 
+    /// Which of these worktrees of a repository, by its name, can be merged
+    /// at once, in this order (ADR 0044).
+    pub fn try_together(
+        &self,
+        repository: &str,
+        candidates: &[Candidate],
+    ) -> Result<Combination, ClientError> {
+        let asked = TogetherRequest::Try(candidates.to_vec());
+        match self.inner.request(together(repository, asked))? {
+            ServerReply::Combination(combination) => Ok(combination),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// Asks for something about the worktrees of a repository that are merged
+    /// at once, and returns once it is on its way: what comes of it is in
+    /// [`WorktreeInfo::together`].
+    pub fn together(&self, repository: &str, asked: TogetherRequest) -> Result<(), ClientError> {
+        match self.inner.request(together(repository, asked))? {
+            ServerReply::Ok | ServerReply::Session(_) => Ok(()),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// Has an agent write the script that runs the tests of a repository, in
+    /// a worktree of its own.
+    pub fn write_check(
+        &self,
+        repository: &str,
+        start: StartSession,
+    ) -> Result<SessionInfo, ClientError> {
+        let asked = TogetherRequest::WriteCheck(start);
+        match self.inner.request(together(repository, asked))? {
+            ServerReply::Session(session) => Ok(session),
+            other => Err(unexpected(other)),
+        }
+    }
+
     /// Takes back that the worktree `directory` is in is ready to be
     /// merged.
     pub fn unmark_ready(&self, directory: &str) -> Result<(), ClientError> {
@@ -944,6 +986,9 @@ impl Inner {
             }
             ServerEvent::WorktreesChanged => (self.on_event)(ClientEvent::WorktreesChanged),
             ServerEvent::AgentsChanged => (self.on_event)(ClientEvent::AgentsChanged),
+            ServerEvent::MergedTogether(merged) => {
+                (self.on_event)(ClientEvent::MergedTogether(merged));
+            }
             ServerEvent::Quitting => (self.on_event)(ClientEvent::Quitting),
         }
     }
@@ -999,5 +1044,12 @@ fn read_loop(stream: UnixStream, inner: &Weak<Inner>) {
                 return;
             }
         }
+    }
+}
+
+fn together(repository: &str, request: TogetherRequest) -> ClientRequest {
+    ClientRequest::Together {
+        repository: repository.to_owned(),
+        request,
     }
 }

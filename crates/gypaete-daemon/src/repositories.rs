@@ -17,11 +17,12 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use gypaete_git::{Checkout, Git, GitError, Worktree};
 use gypaete_proto::{
     Comparison, ErrorCode, ErrorReply, InWorktree, Readiness, RepositoryInfo, SessionId,
-    SessionInfo, Status, WorktreeInfo,
+    SessionInfo, Status, Together, WorktreeInfo,
     local::{REPOSITORY_VARIABLE, WORKTREE_VARIABLE},
 };
 use serde_json::{Value, json};
 
+use crate::combine::Answers;
 use crate::files;
 use crate::launcher::Report;
 use crate::names;
@@ -43,7 +44,7 @@ const NAME_CHARACTERS: usize = 64;
 const UNNAMED: &str = "repository";
 
 /// Where the setup script of a repository is, from its main working tree.
-const SETUP_SCRIPT: &str = ".gypaete/setup";
+pub(crate) const SETUP_SCRIPT: &str = ".gypaete/setup";
 /// And the one that clears what is kept for a worktree outside of it.
 const TEARDOWN_SCRIPT: &str = ".gypaete/teardown";
 
@@ -106,12 +107,32 @@ pub(crate) struct Removal<'a> {
     /// Merge it first, into what the main working tree has checked out, if
     /// it is ready and this is the commit it has.
     pub(crate) merge: Option<&'a str>,
+    /// It was merged with others: as when it is to be merged, it stays while an
+    /// agent works there.
+    pub(crate) was_merged: bool,
     /// Also when it holds work that is not committed.
     pub(crate) force: bool,
     /// The sessions that may be closed for it.
-    pub(crate) close: &'a [SessionId],
+    pub(crate) close: Closing<'a>,
     /// Delete its branch too, once it is gone and if it is merged.
     pub(crate) delete_branch: bool,
+}
+
+/// Which sessions of a worktree are closed for it to be removed.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Closing<'a> {
+    These(&'a [SessionId]),
+    /// All of them: nobody works there but for Gypaete.
+    All,
+}
+
+impl Closing<'_> {
+    fn has(self, session: &SessionId) -> bool {
+        match self {
+            Closing::These(sessions) => sessions.contains(session),
+            Closing::All => true,
+        }
+    }
 }
 
 /// A repository whose directory was moved.
@@ -161,6 +182,8 @@ pub(crate) struct Repositories {
     ready: Marks,
     /// When the remotes were asked last, and what came of it.
     pub(crate) remotes: Remotes,
+    /// Which commits go together, as far as git was asked.
+    answers: Mutex<Answers>,
     /// One change at a time: two requests for the same new worktree must
     /// not both create it.
     changing: Mutex<()>,
@@ -176,6 +199,7 @@ impl Repositories {
             git,
             ready: Marks::new(data_dir.clone()),
             remotes: Remotes::default(),
+            answers: Mutex::default(),
             data_dir,
             changing: Mutex::new(()),
         }
@@ -190,6 +214,21 @@ impl Repositories {
     /// repository, and one per worktree in it.
     fn worktrees_dir(&self) -> PathBuf {
         self.data_dir.join("worktrees")
+    }
+
+    /// Where worktrees are put together: a directory per repository, and one
+    /// folder in it.
+    pub(crate) fn together_dir(&self) -> PathBuf {
+        self.data_dir.join("together")
+    }
+
+    pub(crate) fn answers(&self) -> MutexGuard<'_, Answers> {
+        self.answers.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The worktrees that were said to be ready.
+    pub(crate) fn marks(&self) -> Result<Vec<Mark>, ErrorReply> {
+        self.ready.load()
     }
 
     // ------------------------------------------------------- Repositories
@@ -433,6 +472,11 @@ impl Repositories {
                             readiness,
                             update: None,
                             remote: self.remote_branch(&known, worktree, &published),
+                            // Whoever knows how far it is says so.
+                            together: worktree
+                                .path
+                                .starts_with(self.together_dir())
+                                .then(Together::default),
                         }
                     });
                     worktrees.extend(described);
@@ -454,7 +498,12 @@ impl Repositories {
     /// What is to be said of a worktree that was said to be ready to be
     /// merged into `main`, the main working tree. Nothing when it was not,
     /// or when it no longer is what was said to be ready.
-    fn readiness(&self, main: &Worktree, worktree: &Worktree, marks: &[Mark]) -> Option<Readiness> {
+    pub(crate) fn readiness(
+        &self,
+        main: &Worktree,
+        worktree: &Worktree,
+        marks: &[Mark],
+    ) -> Option<Readiness> {
         let mark = marks
             .iter()
             .find(|mark| mark.path == worktree.path && mark.head == worktree.head)?;
@@ -899,6 +948,7 @@ impl Repositories {
             repository,
             name,
             merge,
+            was_merged,
             force,
             close,
             delete_branch,
@@ -940,7 +990,7 @@ impl Repositories {
                     // not known yet says nothing of a worktree.
                     || real(Path::new(&session.cwd)).starts_with(&directory)
             })
-            .partition(|session| close.contains(&session.id));
+            .partition(|session| close.has(&session.id));
         let (stopped, running): (Vec<&SessionInfo>, Vec<&SessionInfo>) = others
             .into_iter()
             .filter(|session| session.exit.is_none())
@@ -988,7 +1038,7 @@ impl Repositories {
         let at_work = to_close.iter().any(|session| {
             session.exit.is_none() && matches!(session.status, Status::Working | Status::Waiting)
         });
-        if merge.is_some() && at_work {
+        if (merge.is_some() || was_merged) && at_work {
             return Err(failed(format!(
                 "an agent is at work in {name}, or waits for you there: what it does would not \
                  be merged"
@@ -1082,7 +1132,7 @@ impl Repositories {
         // The directory of the repository's worktrees goes with the last of
         // them. It is only removed when empty, and only when it is ours.
         if let Some(parent) = worktree.path.parent()
-            && parent.starts_with(self.worktrees_dir())
+            && (parent.starts_with(self.worktrees_dir()) || parent.starts_with(self.together_dir()))
         {
             let _ = std::fs::remove_dir(parent);
         }
@@ -1365,7 +1415,7 @@ pub(crate) fn git_error(error: GitError) -> ErrorReply {
 
 #[cfg(test)]
 mod tests {
-    use gypaete_git::{Against, Change, Changes, Lines, Part, Published};
+    use gypaete_git::{Against, Change, Changes, Combined, Lines, MergeCommit, Part, Published};
 
     use super::*;
 
@@ -1516,10 +1566,13 @@ mod tests {
         }
 
         fn add_worktree(&self, _: &Path, _: &Path, checkout: Checkout<'_>) -> Result<(), GitError> {
+            let (Checkout::Branch(name)
+            | Checkout::NewBranch { name, .. }
+            | Checkout::Detached(name)) = checkout;
             self.added
                 .lock()
                 .expect("not poisoned")
-                .push(checkout.branch().to_owned());
+                .push(name.to_owned());
             Ok(())
         }
 
@@ -1549,6 +1602,22 @@ mod tests {
 
         fn fast_forward(&self, _: &Path, _: &str) -> Result<(), GitError> {
             Ok(())
+        }
+
+        fn move_to(&self, _: &Path, _: &str) -> Result<(), GitError> {
+            Ok(())
+        }
+
+        fn in_the_way(&self, _: &Path, _: &str) -> Result<(), GitError> {
+            Ok(())
+        }
+
+        fn combine(&self, _: &Path, _: &str, _: &str) -> Result<Combined, GitError> {
+            Ok(Combined::Conflict { files: Vec::new() })
+        }
+
+        fn commit_merge(&self, _: &Path, _: MergeCommit<'_>) -> Result<String, GitError> {
+            Ok(String::new())
         }
 
         fn repair_worktrees(&self, _: &Path, _: &[PathBuf]) -> Result<(), GitError> {
@@ -1599,8 +1668,9 @@ mod tests {
             repository: "app",
             name,
             merge: None,
+            was_merged: false,
             force,
-            close,
+            close: Closing::These(close),
             delete_branch: false,
         }
     }

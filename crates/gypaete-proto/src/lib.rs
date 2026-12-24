@@ -23,6 +23,7 @@ pub mod handshake;
 mod lines;
 pub mod local;
 mod message;
+mod together;
 
 /// The types `prost` generates from `proto/gypaete.proto`.
 #[allow(
@@ -47,4 +48,8 @@ pub use message::{
     ErrorCode, ErrorReply, Exit, Handover, HandoverStep, HostMessage, HostRequest, InWorktree,
     Input, Proposal, Readiness, RemoteBranch, RepositoryInfo, Resize, ServerEvent, ServerMessage,
     ServerReply, SessionId, SessionInfo, StartSession, Status, Update, UpdateStep, WorktreeInfo,
+};
+pub use together::{
+    Candidate, Combination, CombinedMember, Conflict, MergeTogether, MergedTogether, Together,
+    TogetherMember, TogetherRequest, TogetherStep,
 };

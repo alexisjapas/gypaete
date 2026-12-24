@@ -17,11 +17,12 @@ use gypaete_daemon::{
 use gypaete_proto::handshake::{self, Peer, Protocol};
 use gypaete_proto::local::{REPOSITORY_VARIABLE, RuntimeDir, WORKTREE_VARIABLE, build_of};
 use gypaete_proto::{
-    AgentEvent, AgentEventKind, ChangedFile, ClientMessage, ClientRequest, Comparison,
-    CreateSession, ErrorCode, ErrorReply, Exit, FileExtent, HandoverStep, InWorktree, Input,
-    LineChange, Proposal, ReadChange, ReadLines, Readiness, Receiver, RemoteBranch, RepositoryInfo,
-    Resize, Sender, ServerEvent, ServerMessage, ServerReply, SessionId, SessionInfo, StartSession,
-    Status, UpdateStep, WorktreeInfo,
+    AgentEvent, AgentEventKind, Candidate, ChangedFile, ClientMessage, ClientRequest, Combination,
+    CombinedMember, Comparison, Conflict, CreateSession, ErrorCode, ErrorReply, Exit, FileExtent,
+    HandoverStep, InWorktree, Input, LineChange, MergeTogether, MergedTogether, Proposal,
+    ReadChange, ReadLines, Readiness, Receiver, RemoteBranch, RepositoryInfo, Resize, Sender,
+    ServerEvent, ServerMessage, ServerReply, SessionId, SessionInfo, StartSession, Status,
+    Together, TogetherRequest, TogetherStep, UpdateStep, WorktreeInfo,
 };
 use gypaete_term::{GridSize, Modes, Snapshot};
 
@@ -4541,4 +4542,542 @@ fn a_request_goes_to_the_agent_that_is_on_its_subject() {
     assert_eq!(started.cwd, text(&directory.worktree("app", "there")));
     assert_eq!(started.args, ["--", "Slowly."]);
     assert_eq!(client.worktrees("app").len(), 3);
+}
+
+/// A repository `app` whose worktrees are ready to be merged at once, each
+/// with one file of its own name.
+struct Group {
+    directory: TestDir,
+    daemon: Option<Daemon>,
+    client: TestClient,
+    app: PathBuf,
+}
+
+impl Group {
+    /// `check` is the script that runs the tests: its commands run in the
+    /// folder where the worktrees are put together, and `$OUT` is a directory
+    /// that is in no working tree.
+    fn new(names: &[&str], check: &str) -> Self {
+        let directory = TestDir::new();
+        let app = directory.repository("app");
+        git(&app, &["config", "user.name", "Someone"]);
+        git(&app, &["config", "user.email", "someone@example.invalid"]);
+        let out = directory.0.path().join("out");
+        std::fs::create_dir_all(&out).expect("create a directory");
+        let script = format!("#!/bin/sh\nOUT={}\n{check}\n", out.display());
+        write_program(&app.join(".gypaete/check"), &script);
+        git(&app, &["add", "."]);
+        git(&app, &["commit", "--quiet", "--message", "check"]);
+        let daemon = directory.start();
+        let mut client = directory.client();
+        client.add_repository(&app, "").expect("added");
+        client.expect_ok(ClientRequest::Subscribe);
+        let mut group = Self {
+            directory,
+            daemon: Some(daemon),
+            client,
+            app,
+        };
+        for name in names {
+            group.make(name, name, "work\n");
+        }
+        group
+    }
+
+    /// Makes the worktree `name` with a commit that writes a file, and says
+    /// that it is ready. It has no session.
+    fn make(&mut self, name: &str, file: &str, text: &str) {
+        let session = self
+            .client
+            .create_in_worktree(branch("app", name), "exec cat")
+            .expect("the session starts");
+        let path = self.directory.worktree("app", name);
+        std::fs::write(path.join(file), text).expect("write a file");
+        git(&path, &["add", file]);
+        git(&path, &["commit", "--quiet", "--message", name]);
+        self.ready(&path).expect("it is ready");
+        self.client
+            .expect_ok(ClientRequest::CloseSession(session.id));
+    }
+
+    fn ready(&mut self, directory: &Path) -> Result<gypaete_proto::Comparison, ErrorReply> {
+        let mark = ClientRequest::MarkReady {
+            directory: text(directory),
+            summary: "it works".to_owned(),
+            session: None,
+        };
+        match self.client.request(mark) {
+            ServerReply::Comparison(comparison) => Ok(comparison),
+            ServerReply::Error(error) => Err(error),
+            other => panic!("expected a comparison, got {other:?}"),
+        }
+    }
+
+    fn head(&self, name: &str) -> String {
+        let path = match name {
+            "" => self.app.clone(),
+            FOLDER => self.folder(),
+            name => self.directory.worktree("app", name),
+        };
+        git(&path, &["rev-parse", "HEAD"])
+    }
+
+    fn folder(&self) -> PathBuf {
+        let data = self.directory.data_dir();
+        let data = data.canonicalize().expect("a data directory");
+        data.join("together/app").join(FOLDER)
+    }
+
+    fn candidates(&self, names: &[&str]) -> Vec<Candidate> {
+        let one = |name: &&str| Candidate {
+            name: (*name).to_owned(),
+            head: self.head(name),
+        };
+        names.iter().map(one).collect()
+    }
+
+    fn asked(request: TogetherRequest) -> ClientRequest {
+        ClientRequest::Together {
+            repository: "app".to_owned(),
+            request,
+        }
+    }
+
+    fn merge(&self, names: &[&str]) -> ClientRequest {
+        Self::asked(TogetherRequest::Merge(MergeTogether {
+            worktrees: self.candidates(names),
+            delete_branches: true,
+            start: start(),
+            ..MergeTogether::default()
+        }))
+    }
+
+    /// What is said of the merge that is under way, if one is.
+    fn told(&mut self) -> Option<Together> {
+        let worktrees = self.client.worktrees("app");
+        worktrees.into_iter().find_map(|worktree| worktree.together)
+    }
+
+    fn wait_for(&mut self, step: &TogetherStep) -> Together {
+        loop {
+            let told = self.told();
+            if let Some(told) = told.clone().filter(|told| told.step == *step) {
+                return told;
+            }
+            // The next one that was not looked at yet.
+            self.client
+                .event(|event| *event == ServerEvent::WorktreesChanged);
+        }
+    }
+
+    fn wait_for_the_merge(&mut self) -> MergedTogether {
+        let is_it = |event: &ServerEvent| matches!(event, ServerEvent::MergedTogether(_));
+        match self.client.event(is_it) {
+            ServerEvent::MergedTogether(merged) => merged,
+            other => unreachable!("{other:?}"),
+        }
+    }
+
+    /// Lets the script go on that waits for this file.
+    fn let_go(&self, file: &str) {
+        std::fs::write(self.directory.0.path().join("out").join(file), "").expect("write a file");
+    }
+
+    fn names(&mut self) -> Vec<String> {
+        let worktrees = self.client.worktrees("app");
+        worktrees
+            .into_iter()
+            .map(|worktree| worktree.name)
+            .collect()
+    }
+}
+
+const FOLDER: &str = "merging..together";
+
+/// Waits until the test says so.
+const WAITS: &str = r#"while [ ! -e "$OUT/go" ]; do sleep 0.01; done"#;
+
+fn start() -> StartSession {
+    StartSession {
+        env: vec![("PATH".to_owned(), std::env::var("PATH").expect("a PATH"))],
+        size: GridSize::new(80, 8),
+        ..StartSession::default()
+    }
+}
+
+#[test]
+fn worktrees_that_go_together_are_tested_as_one_and_merged_at_once() {
+    let mut group = Group::new(&["a", "b"], "test -f a && test -f b && pwd >$OUT/where");
+    group.make("c", "a", "not the same\n");
+    let main = group.head("");
+    let heads = [group.head("a"), group.head("b")];
+
+    let asked = |group: &Group, names| Group::asked(TogetherRequest::Try(group.candidates(names)));
+    let request = asked(&group, &["a", "b", "c"]);
+    let member = |name: &str, conflict| CombinedMember {
+        name: name.to_owned(),
+        conflict,
+    };
+    let conflict = |with: &str| Conflict {
+        with: vec![with.to_owned()],
+        files: vec!["a".to_owned()],
+    };
+    let answer = |members| {
+        ServerReply::Combination(Combination {
+            base: "main".to_owned(),
+            has_check: true,
+            members,
+        })
+    };
+    assert_eq!(
+        group.client.request(request),
+        answer(vec![
+            member("a", None),
+            member("b", None),
+            member("c", Some(conflict("a"))),
+        ])
+    );
+    // Without the one it conflicts with, the third one can go.
+    let request = asked(&group, &["b", "c"]);
+    assert_eq!(
+        group.client.request(request),
+        answer(vec![member("b", None), member("c", None)])
+    );
+    let request = group.merge(&["a", "b", "c"]);
+    let refusal = group.client.expect_error(request).message;
+    assert!(
+        refusal.contains("c does not go with the others"),
+        "{refusal}"
+    );
+    assert_eq!(group.told(), None);
+    assert!(!group.folder().exists());
+
+    let request = group.merge(&["a", "b"]);
+    group.client.expect_ok(request);
+    let merged = group.wait_for_the_merge();
+    assert_eq!(
+        merged,
+        MergedTogether {
+            repository: "app".to_owned(),
+            base: "main".to_owned(),
+            names: vec!["a".to_owned(), "b".to_owned()],
+            left: Vec::new(),
+        }
+    );
+    // One merge commit for each, by the user, on what main had.
+    let log = ["log", "--first-parent", "--format=%s|%an|%P", "-3"];
+    let log = git(&group.app, &log);
+    let lines: Vec<&str> = log.lines().collect();
+    let first = git(&group.app, &["rev-parse", "HEAD^"]);
+    assert_eq!(
+        lines[..2],
+        [
+            format!("Merge branch 'b'|Someone|{first} {}", heads[1]),
+            format!("Merge branch 'a'|Someone|{main} {}", heads[0]),
+        ]
+    );
+    assert!(group.app.join("a").exists() && group.app.join("b").exists());
+    // They ran in the folder apart, which is gone with the worktrees, their
+    // branches and the session of the tests.
+    let ran = std::fs::read_to_string(group.directory.0.path().join("out/where"));
+    assert_eq!(ran.expect("the tests ran").trim(), text(&group.folder()));
+    assert!(!group.folder().exists());
+    assert_eq!(group.names(), ["", "c"]);
+    assert_eq!(git(&group.app, &["branch", "--list", "a", "b"]), "");
+    assert_eq!(group.client.list(), []);
+    // The one that was left out has to take it in.
+    let blocked = UpdateStep::Blocked("no agent has a session there".to_owned());
+    wait_for_update(&mut group.client, "c", Some(&blocked));
+}
+
+#[test]
+fn worktrees_are_not_put_together_when_something_is_in_the_way() {
+    let mut group = Group::new(&["a", "b"], "exit 0");
+    let main = group.head("");
+    let refused = |group: &mut Group, words: &str| {
+        let request = group.merge(&["a", "b"]);
+        let refusal = group.client.expect_error(request).message;
+        assert!(refusal.contains(words), "{refusal}");
+        assert_eq!(group.head(""), main);
+        assert_eq!(group.told(), None);
+        assert!(!group.folder().exists());
+    };
+    // Looked for before the tests, not after.
+    std::fs::write(group.app.join("a"), "mine\n").expect("write a file");
+    refused(&mut group, "holds a, which git does not keep");
+    std::fs::remove_file(group.app.join("a")).expect("delete it");
+    let session = group
+        .client
+        .create_in_worktree(branch("app", "b"), "exec cat")
+        .expect("the session starts");
+    refused(&mut group, "was opened in b since");
+    group
+        .client
+        .expect_ok(ClientRequest::CloseSession(session.id));
+    let check = group.app.join(".gypaete/check");
+    let aside = group.app.join(".gypaete/aside");
+    std::fs::rename(&check, &aside).expect("move it");
+    refused(&mut group, "is missing");
+    std::fs::rename(&aside, &check).expect("move it back");
+    git(&group.app, &["config", "user.useConfigOnly", "true"]);
+    git(&group.app, &["config", "--unset", "user.email"]);
+    refused(&mut group, "email");
+}
+
+#[test]
+fn a_worktree_that_moves_on_meanwhile_is_merged_as_it_was_and_stays() {
+    let mut group = Group::new(&["a", "b"], WAITS);
+    let agreed = group.head("b");
+    let request = group.merge(&["a", "b"]);
+    group.client.expect_ok(request);
+    let told = group.wait_for(&TogetherStep::Testing);
+    assert_eq!(told.base, "main");
+    let named: Vec<(&str, u64)> = (told.members.iter())
+        .map(|member| (member.name.as_str(), member.commits))
+        .collect();
+    assert_eq!(named, [("a", 1), ("b", 1)]);
+    // Nothing else moves main meanwhile.
+    let request = group.merge(&["a"]);
+    let refusal = group.client.expect_error(request).message;
+    assert!(refusal.contains("being merged already"), "{refusal}");
+    let refusal = group.client.expect_error(ClientRequest::MergeWorktree {
+        repository: "app".to_owned(),
+        name: "a".to_owned(),
+        head: group.head("a"),
+        close: Vec::new(),
+        delete_branch: false,
+    });
+    assert!(refusal.message.contains("being merged"), "{refusal:?}");
+
+    let path = group.directory.worktree("app", "b");
+    std::fs::write(path.join("more"), "work\n").expect("write a file");
+    git(&path, &["add", "more"]);
+    git(&path, &["commit", "--quiet", "--message", "more"]);
+    group.let_go("go");
+    let merged = group.wait_for_the_merge();
+    assert_eq!(
+        merged.left,
+        ["b stays: it got commits meanwhile, which are not merged"]
+    );
+    assert_eq!(git(&group.app, &["rev-parse", "HEAD^2"]), agreed);
+    assert_eq!(group.names(), ["", "b"]);
+}
+
+#[test]
+fn a_merge_is_given_up_with_all_that_runs_for_it() {
+    let mut group = Group::new(&["a", "b"], "sleep 1000");
+    let main = group.head("");
+    let request = group.merge(&["a", "b"]);
+    group.client.expect_ok(request);
+    group.wait_for(&TogetherStep::Testing);
+    assert_eq!(group.client.list().len(), 1);
+    group
+        .client
+        .expect_ok(Group::asked(TogetherRequest::Cancel));
+    assert_eq!(group.told(), None);
+    assert!(!group.folder().exists());
+    assert_eq!(group.client.list(), []);
+    assert_eq!(group.head(""), main);
+    assert_eq!(group.names(), ["", "a", "b"]);
+    // Nothing is left to give up, and they can be merged again.
+    group
+        .client
+        .expect_ok(Group::asked(TogetherRequest::Cancel));
+    let request = group.merge(&["a", "b"]);
+    group.client.expect_ok(request);
+}
+
+#[test]
+fn what_the_main_branch_got_meanwhile_is_tested_too() {
+    let mut group = Group::new(&["a", "b"], &format!("echo ran >>$OUT/ran\n{WAITS}"));
+    let request = group.merge(&["a", "b"]);
+    group.client.expect_ok(request);
+    group.wait_for(&TogetherStep::Testing);
+    git(
+        &group.app,
+        &["commit", "--quiet", "--allow-empty", "--message", "other"],
+    );
+    let other = group.head("");
+    group.let_go("go");
+    group.wait_for_the_merge();
+    assert_eq!(git(&group.app, &["rev-parse", "HEAD^^"]), other);
+    let ran = group.directory.0.path().join("out/ran");
+    let ran = std::fs::read_to_string(ran).expect("the tests ran");
+    assert_eq!(ran, "ran\nran\n");
+}
+
+#[test]
+fn tests_that_change_what_they_test_have_not_tested_it() {
+    let mut group = Group::new(&["a", "b"], "echo more >>README");
+    let main = group.head("");
+    let request = group.merge(&["a", "b"]);
+    group.client.expect_ok(request);
+    let failed = "the tests changed files that git keeps, README: what was tested is not what \
+                  would be merged";
+    group.wait_for(&TogetherStep::Failed(failed.to_owned()));
+    assert_eq!(group.head(""), main);
+}
+
+#[test]
+fn an_agent_repairs_what_does_not_work_together_and_the_user_reads_it() {
+    let check = "echo looking for fixed\ntest -f fixed || { echo it is not there; exit 3; }";
+    let mut group = Group::new(&["a", "b"], check);
+    let main = group.head("");
+    let claude = group.directory.fake_agent();
+    let bin = Path::new(&claude).parent().expect("a directory");
+    let request = group.merge(&["a", "b"]);
+    group.client.expect_ok(request);
+    let failed = TogetherStep::Failed("exit code 3".to_owned());
+    let told = group.wait_for(&failed);
+    assert_eq!(group.head(""), main);
+
+    // It is told what went wrong, and what each branch was for.
+    let path = std::env::var("PATH").expect("a PATH");
+    let repair = StartSession {
+        env: vec![("PATH".to_owned(), format!("{}:{path}", bin.display()))],
+        size: GridSize::new(200, 40),
+        ..StartSession::default()
+    };
+    let reply = group
+        .client
+        .request(Group::asked(TogetherRequest::Repair(repair)));
+    let ServerReply::Session(agent) = reply else {
+        panic!("expected the session of the agent, got {reply:?}");
+    };
+    assert_eq!(
+        (agent.agent.as_str(), agent.worktree.as_str()),
+        ("claude", FOLDER)
+    );
+    let asked = agent.args.last().expect("a message").clone();
+    for words in [
+        "\n- a: it works\n- b: it works\n",
+        "They failed: exit code 3.",
+        "looking for fixed\nit is not there",
+        " ready ",
+    ] {
+        assert!(asked.contains(words), "{words:?} is not in {asked}");
+    }
+    let repairing = group.wait_for(&TogetherStep::Repairing);
+    assert_eq!(repairing.agent, Some(agent.id.clone()));
+
+    // What is not committed is not a repair yet.
+    let folder = group.folder();
+    std::fs::write(folder.join("fixed"), "yes\n").expect("write a file");
+    let refusal = group.ready(&folder).expect_err("it is not committed");
+    assert!(refusal.message.contains("not committed"), "{refusal:?}");
+    git(&folder, &["add", "fixed"]);
+    git(&folder, &["commit", "--quiet", "--message", "fix"]);
+    let ready = group.ready(&folder).expect("it is ready");
+    assert_eq!((ready.branch.as_str(), ready.ahead), ("", 1));
+
+    // The tests are run again, and the user is asked.
+    let passed = group.wait_for(&TogetherStep::Passed(String::new()));
+    assert_eq!(passed.repairs, 1);
+    assert_ne!(passed.tests, told.tests);
+    assert_eq!(group.head(""), main);
+    // They read what the agent did, and only that.
+    let changes = group.client.request(ClientRequest::ListChanges {
+        repository: "app".to_owned(),
+        name: FOLDER.to_owned(),
+    });
+    let ServerReply::Changes(changes) = changes else {
+        panic!("expected the changes, got {changes:?}");
+    };
+    let paths: Vec<&str> = changes
+        .files
+        .iter()
+        .map(|file| file.path.as_str())
+        .collect();
+    assert_eq!((paths, changes.commits), (vec!["fixed"], 1));
+    let agree = |head: String| Group::asked(TogetherRequest::Agree { head });
+    group.client.expect_error(agree(main));
+    let fixed = group.head(FOLDER);
+    group.client.expect_ok(agree(fixed.clone()));
+    group.wait_for_the_merge();
+    assert_eq!(group.head(""), fixed);
+    assert_eq!(group.client.list(), []);
+}
+
+#[test]
+fn a_test_that_fails_now_and_then_needs_no_reading() {
+    let check = "if [ -e $OUT/once ]; then exit 0; fi\ntouch $OUT/once\nexit 1";
+    let mut group = Group::new(&["a", "b"], check);
+    let request = group.merge(&["a", "b"]);
+    group.client.expect_ok(request);
+    group.wait_for(&TogetherStep::Failed("exit code 1".to_owned()));
+    let tested = group.head(FOLDER);
+    let folder = group.folder();
+    let ready = group.ready(&folder).expect("it is ready");
+    assert_eq!(ready.ahead, 0);
+    group.wait_for_the_merge();
+    assert_eq!(group.head(""), tested);
+}
+
+#[test]
+fn a_daemon_that_starts_goes_on_with_a_merge_and_asks_before_main_moves() {
+    let mut group = Group::new(&["a", "b"], WAITS);
+    let main = group.head("");
+    let request = group.merge(&["a", "b"]);
+    group.client.expect_ok(request);
+    let tests = group.wait_for(&TogetherStep::Testing).tests;
+    let tests = tests.expect("the tests have a session");
+
+    // They end while no daemon runs.
+    drop(group.daemon.take());
+    group.let_go("go");
+    let restart = |group: &mut Group| {
+        group.daemon = Some(group.directory.start());
+        group.client = group.directory.client();
+        group.client.expect_ok(ClientRequest::Subscribe);
+    };
+    let deadline = Instant::now() + PATIENCE;
+    let host = group.directory.0.host_socket(&tests).expect("a socket");
+    loop {
+        // The host says that its program ended to whoever connects to it.
+        let mut stream = UnixStream::connect(&host).expect("connect to the host");
+        handshake::connect(&mut stream, Protocol::Host, "test").expect("handshake");
+        let mut messages = Receiver::<_, gypaete_proto::HostMessage>::new(BufReader::new(stream));
+        let said = messages.receive().expect("a message of the host");
+        if matches!(said, gypaete_proto::HostMessage::Info(info) if info.exit.is_some()) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the tests did not end");
+        thread::sleep(Duration::from_millis(5));
+    }
+    restart(&mut group);
+    let why = "they ended while Gypaete did not run";
+    group.wait_for(&TogetherStep::Passed(why.to_owned()));
+    assert_eq!(group.head(""), main);
+    // It is still known after another one.
+    drop(group.daemon.take());
+    restart(&mut group);
+    group.wait_for(&TogetherStep::Passed(why.to_owned()));
+    let agree = TogetherRequest::Agree {
+        head: group.head(FOLDER),
+    };
+    group.client.expect_ok(Group::asked(agree));
+    group.wait_for_the_merge();
+    assert_eq!(group.names(), [""]);
+}
+
+#[test]
+fn an_agent_is_asked_to_write_the_script_that_is_missing() {
+    let mut group = Group::new(&[], "exit 0");
+    let claude = group.directory.fake_agent();
+    let bin = Path::new(&claude).parent().expect("a directory");
+    let path = std::env::var("PATH").expect("a PATH");
+    let start = StartSession {
+        env: vec![("PATH".to_owned(), format!("{}:{path}", bin.display()))],
+        size: GridSize::new(200, 40),
+        ..StartSession::default()
+    };
+    let reply = group
+        .client
+        .request(Group::asked(TogetherRequest::WriteCheck(start)));
+    let ServerReply::Session(session) = reply else {
+        panic!("expected the session, got {reply:?}");
+    };
+    assert_eq!(session.worktree, "check-script");
+    let asked = session.args.last().expect("a message");
+    assert!(asked.contains("`.gypaete/check`"), "{asked}");
 }

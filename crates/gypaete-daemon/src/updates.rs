@@ -27,8 +27,20 @@ pub(crate) struct Updates {
     /// The worktrees the user took out of a line, with the commit each had.
     /// They stay out until another commit is said to be ready there.
     left: Vec<(String, String, String)>,
+    /// The repositories where worktrees are being merged at once: what an
+    /// agent took in now would be to take in again after.
+    held: Vec<String>,
     /// What was last told of each worktree in a line.
     told: Vec<(String, String, Update)>,
+}
+
+/// Whether a listing comes after a merge.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Merged<'a> {
+    No,
+    /// One was asked for, of this worktree. It is known by what became of it.
+    IfGone(&'a str),
+    Yes,
 }
 
 #[derive(Debug, Default)]
@@ -97,26 +109,22 @@ impl Updates {
 
     /// Takes in a listing of the worktrees of a repository, the main working
     /// tree first. `ticket` numbers listings in the order they were begun.
-    /// `merged` is the worktree a merge was just asked for, before the
-    /// listing: if it was merged, those it made late join the line.
-    pub(crate) fn listed(
-        &mut self,
-        ticket: u64,
-        worktrees: Vec<WorktreeInfo>,
-        merged: Option<&str>,
-    ) {
+    /// After something was `merged`, those it made late join the line.
+    pub(crate) fn listed(&mut self, ticket: u64, worktrees: Vec<WorktreeInfo>, merged: Merged<'_>) {
         let Some(repository) = worktrees.first().map(|main| main.repository.clone()) else {
             return;
         };
-        let was_merged = merged.is_some_and(|name| {
-            worktrees
+        let was_merged = match merged {
+            Merged::No => false,
+            Merged::Yes => true,
+            Merged::IfGone(name) => worktrees
                 .iter()
                 .find(|worktree| worktree.name == name)
                 .is_none_or(|worktree| {
                     let readiness = worktree.readiness.as_ref();
                     readiness.is_some_and(gypaete_proto::Readiness::is_merged)
-                })
-        });
+                }),
+        };
         if !was_merged && !self.lines.contains_key(&repository) {
             return;
         }
@@ -145,6 +153,12 @@ impl Updates {
         }
         line.end();
         self.lines.retain(|_, line| !line.entries.is_empty());
+    }
+
+    /// Nobody is asked anything in these repositories until told otherwise.
+    /// What was asked already goes on.
+    pub(crate) fn hold(&mut self, repositories: Vec<String>) {
+        self.held = repositories;
     }
 
     /// Forgets a repository that is not known any more.
@@ -280,7 +294,7 @@ impl Updates {
                     },
                 }
             }
-            if first.step == Step::Due {
+            if first.step == Step::Due && !self.held.contains(repository) {
                 let chosen = agent_of(worktree, first.session.as_ref(), sessions);
                 if chosen != first.session || !first.is_posted(messages) {
                     first.session = chosen;
@@ -313,6 +327,9 @@ impl Updates {
                         let branch = branch.filter(|branch| !branch.is_empty());
                         Some(UpdateStep::After(branch.unwrap_or_else(|| before.clone())))
                     }
+                    None if entry.step == Step::Due && self.held.contains(repository) => Some(
+                        UpdateStep::Held("after the merge that is under way".to_owned()),
+                    ),
                     None => entry.described(repository, sessions, messages),
                 };
                 if let Some(step) = step {
@@ -608,7 +625,7 @@ mod tests {
                 .expect("a session")
         }
 
-        fn listed(&mut self, merged: Option<&str>) {
+        fn listed(&mut self, merged: Merged<'_>) {
             self.ticket += 1;
             self.updates
                 .listed(self.ticket, self.worktrees.clone(), merged);
@@ -618,7 +635,7 @@ mod tests {
         fn merge(&mut self, name: &str) {
             self.worktrees.retain(|worktree| worktree.name != name);
             self.sessions.retain(|session| session.worktree != name);
-            self.listed(Some(name));
+            self.listed(Merged::IfGone(name));
         }
 
         fn ask(&mut self, name: &str) -> Result<(), ErrorReply> {
@@ -643,7 +660,7 @@ mod tests {
             }
             self.updates.describe(&self.sessions, &self.messages);
             if !to_list.is_empty() {
-                self.listed(None);
+                self.listed(Merged::No);
             }
         }
 
@@ -683,10 +700,10 @@ mod tests {
         // Its agent takes main in, and says that it is ready.
         bench.status("b", Status::Working);
         bench.is("b", "2", None);
-        bench.listed(None);
+        bench.listed(Merged::No);
         assert_eq!(bench.told()[0], ("b", UpdateStep::Asked));
         bench.is("b", "2", Some(0));
-        bench.listed(None);
+        bench.listed(Merged::No);
         bench.status("b", Status::Done);
         // The next one waits for it to be merged.
         assert_eq!(bench.told(), [("c", after("b"))]);
@@ -694,16 +711,16 @@ mod tests {
         assert_eq!(bench.told(), [("c", UpdateStep::Asked)]);
         bench.status("c", Status::Working);
         bench.is("c", "2", Some(0));
-        bench.listed(None);
+        bench.listed(Merged::No);
         assert!(bench.told().is_empty() && bench.updates.is_empty());
     }
 
     #[test]
     fn nothing_is_asked_when_nothing_was_merged() {
         let mut bench = Bench::new(&["a", "b"], &["b"]);
-        bench.listed(None);
+        bench.listed(Merged::No);
         // The merge was refused: the worktree is still there.
-        bench.listed(Some("a"));
+        bench.listed(Merged::IfGone("a"));
         assert!(bench.updates.is_empty());
     }
 
@@ -737,7 +754,7 @@ mod tests {
         assert!(bench.messages.holds(&id, Topic::Update));
         // Its agent took main in without being asked.
         bench.is("b", "2", Some(0));
-        bench.listed(None);
+        bench.listed(Merged::No);
         assert!(!bench.messages.holds(&id, Topic::Update));
         bench.status("b", Status::Done);
         assert!(bench.told().is_empty());
@@ -760,7 +777,7 @@ mod tests {
         bench.status("b", Status::Working);
         bench.is("b", "2", None);
         bench.session("b").stopped = true;
-        bench.listed(None);
+        bench.listed(Merged::No);
         assert_eq!(bench.told(), [("b", stopped)]);
         bench.session("b").stopped = false;
         bench.status("b", Status::Idle);
@@ -799,7 +816,7 @@ mod tests {
         assert!(bench.told().is_empty());
         // One that is ready anew is taken in again.
         bench.is("c", "2", Some(0));
-        bench.listed(None);
+        bench.listed(Merged::No);
         bench.worktrees.push(WorktreeInfo {
             repository: "app".to_owned(),
             name: "e".to_owned(),
@@ -819,11 +836,11 @@ mod tests {
         bench.merge("a");
         bench.status("b", Status::Working);
         bench.is("b", "2", Some(0));
-        bench.listed(None);
+        bench.listed(Merged::No);
         bench.status("b", Status::Done);
         assert_eq!(bench.told(), [("c", after("b"))]);
         bench.is("b", "2", Some(1));
-        bench.listed(None);
+        bench.listed(Merged::No);
         assert_eq!(bench.told(), [("b", UpdateStep::Asked), ("c", after("b"))]);
     }
 
@@ -845,12 +862,12 @@ mod tests {
         bench.merge("a");
         bench.status("b", Status::Working);
         bench.is("b", "2", Some(0));
-        bench.listed(None);
+        bench.listed(Merged::No);
         assert!(bench.updates.is_empty());
         bench.status("b", Status::Done);
         bench.is("b", "1", Some(1));
         bench.ask("b").expect("asked");
-        bench.updates.listed(0, before, None);
+        bench.updates.listed(0, before, Merged::No);
         bench.go_on();
         assert_eq!(bench.told(), [("b", UpdateStep::Asked)]);
     }
