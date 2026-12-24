@@ -20,8 +20,21 @@ pub(crate) fn for_a_session() -> Vec<(String, String)> {
     without_what_was_added(
         std::env::vars_os()
             .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
+            .filter(|(name, _)| !is_of_whoever_runs_the_tests(name))
             .collect(),
     )
+}
+
+/// Whether a variable tells of the shell the tests are run from, and is not
+/// for the sessions they start. `direnv` sets this one where it loaded an
+/// environment, as it does in the development shell: the daemon then has
+/// `gypaete` load that of the session before its program, which these tests
+/// have not built, and which says itself that a program is not found.
+///
+/// A test cannot take it out of its own environment: that is unsafe, which
+/// this project forbids.
+fn is_of_whoever_runs_the_tests(name: &str) -> bool {
+    cfg!(test) && name == "DIRENV_DIFF"
 }
 
 /// Takes out of `variables` what was added for the window alone: the

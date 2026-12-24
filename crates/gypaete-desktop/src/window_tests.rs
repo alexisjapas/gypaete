@@ -753,14 +753,11 @@ fn daemon_config(connector: &Connector) -> DaemonConfig {
         runtime_dir: connector.runtime_dir.clone(),
         launcher: Arc::new(ThreadLauncher),
         // The program that goes with the window, when a test wrote one: the
-        // daemon is then the build the window expects. Otherwise one that
-        // becomes the program at once: whoever runs the tests may do it in
-        // an environment direnv loaded, which is loaded again elsewhere.
-        program: connector.daemon_program.clone().unwrap_or_else(|| {
-            let program = connector.runtime_dir.path().join("gypaete-stand-in");
-            write_program(&program, "#!/bin/sh\nshift 2\nexec \"$@\"\n");
-            program
-        }),
+        // daemon is then the build the window expects.
+        program: connector
+            .daemon_program
+            .clone()
+            .unwrap_or_else(|| "gypaete".into()),
         // Without the configuration of whoever runs the tests.
         git: Arc::new(
             GitCli::default()
