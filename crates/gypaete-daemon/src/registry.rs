@@ -17,7 +17,7 @@ use gypaete_proto::local::{
 use gypaete_proto::{
     AgentEvent, AgentEventKind, ClientMessage, ClientRequest, CreateSession, ErrorCode, ErrorReply,
     HostMessage, HostRequest, InWorktree, Input, Proposal, ServerEvent, ServerMessage, ServerReply,
-    SessionId, SessionInfo, StartSession,
+    SessionId, SessionInfo, StartSession, WorktreeInfo,
 };
 use gypaete_term::pty::Command;
 use gypaete_term::{EmulatorConfig, Palette};
@@ -26,9 +26,11 @@ use crate::agents::Agents;
 use crate::connection::{ClientLink, HostLink, HostReader, connect_host};
 use crate::environment::About;
 use crate::launcher::{HostLauncher, Launch, Report};
+use crate::messages::Messages;
 use crate::proposals::Proposals;
 use crate::records::{Record, Records};
 use crate::repositories::{Pending, Relocated, Removal, Repositories, Running, moved};
+use crate::updates::Updates;
 
 /// How long a daemon that stops gives what it queued for its clients and
 /// its hosts to be written. One that does not read is not waited for
@@ -64,6 +66,15 @@ pub(crate) enum Event {
     /// A thread added or forgot a repository, or made or removed a
     /// worktree: whoever lists them is to be told.
     WorktreesChanged,
+    /// A thread listed the worktrees of a repository, for the line of those
+    /// to update there.
+    Listed {
+        /// As it was asked for.
+        repository: String,
+        ticket: u64,
+        worktrees: Result<Vec<WorktreeInfo>, ErrorReply>,
+        about: Listing,
+    },
     /// A thread kept another choice of agents: whoever lists them is to be
     /// told.
     AgentsChanged,
@@ -136,6 +147,17 @@ fn remove_worktree(
     };
     all.remove_worktree(removal, running, end)
         .map(|()| ServerReply::Ok)
+}
+
+/// Why the worktrees of a repository were listed for the line of those to
+/// update.
+pub(crate) enum Listing {
+    /// Something changed there.
+    Changed,
+    /// A merge was asked for, of this one.
+    Merged(String),
+    /// The user wants the agent of this one asked.
+    Asked { request: Request, name: String },
 }
 
 /// What a request about repositories does to them.
@@ -241,6 +263,12 @@ pub(crate) struct Registry {
     proposals: Proposals,
     /// Those that are being started, each with the request for it.
     accepted: Vec<(Request, u64)>,
+    /// What is to be written to the agents that run.
+    messages: Messages,
+    /// The worktrees whose agents are asked to take in what was merged.
+    updates: Updates,
+    /// Numbers the listings made for them, in the order they are begun.
+    next_ticket: Arc<AtomicU64>,
     /// `Some` once the daemon was asked to stop every session and to stop,
     /// with the requests for it that wait for the last host to be gone.
     /// From then on no session is started: the daemon is on its way out.
@@ -303,6 +331,9 @@ impl Registry {
             resuming: Vec::new(),
             proposals: Proposals::new(now_ms()),
             accepted: Vec::new(),
+            messages: Messages::default(),
+            updates: Updates::default(),
+            next_ticket: Arc::new(AtomicU64::new(1)),
             quitting: None,
             clearing: Vec::new(),
             next_link: Arc::new(AtomicU64::new(1)),
@@ -430,10 +461,26 @@ impl Registry {
                         None => self.reply(creator, ServerReply::Error(error)),
                     }
                 }
-                Event::Answer { request, reply } => self.reply(request, reply),
+                Event::Answer { request, mut reply } => {
+                    if let ServerReply::Worktrees(worktrees) = &mut reply {
+                        for worktree in worktrees {
+                            worktree.update = self.updates.of(&worktree.repository, &worktree.name);
+                        }
+                    }
+                    self.reply(request, reply);
+                }
                 Event::WorktreesChanged => {
                     self.announce(&ServerEvent::WorktreesChanged, Vec::new());
+                    for repository in self.updates.repositories() {
+                        self.list_to_update(repository, Listing::Changed);
+                    }
                 }
+                Event::Listed {
+                    repository,
+                    ticket,
+                    worktrees,
+                    about,
+                } => self.take_listing(&repository, ticket, worktrees, about),
                 Event::AgentsChanged => {
                     self.announce(&ServerEvent::AgentsChanged, Vec::new());
                 }
@@ -474,6 +521,7 @@ impl Registry {
                 Event::Stop => break,
             }
             self.forget_the_lost();
+            self.go_on_with_updates();
             self.tell_what_is_cleared();
             self.quit_once_nothing_runs();
         }
@@ -561,6 +609,9 @@ impl Registry {
                 // The host must hear of nobody rather than of everybody,
                 // which is what no subscription would mean to it.
                 let subscription = self.subscription(request.client, &session);
+                if !input.report {
+                    self.messages.typed(&session, &input.bytes);
+                }
                 let input = Input {
                     report: input.report || subscription.is_none(),
                     ..input
@@ -699,6 +750,7 @@ impl Registry {
                 delete_branch,
             } => {
                 let events = self.events.clone();
+                let next_ticket = Arc::clone(&self.next_ticket);
                 self.work(request, Work::Merges, move |all| {
                     let removal = Removal {
                         repository: &repository,
@@ -708,8 +760,27 @@ impl Registry {
                         close: &close,
                         delete_branch,
                     };
-                    remove_worktree(all, removal, &events)
+                    let done = remove_worktree(all, removal, &events);
+                    // Also when a step failed: it can be merged all the same.
+                    let not_there = |error: &ErrorReply| error.code == ErrorCode::NotFound;
+                    if !done.as_ref().is_err_and(not_there) {
+                        let ticket = next_ticket.fetch_add(1, Ordering::Relaxed);
+                        let _ = events.send(Event::Listed {
+                            ticket,
+                            worktrees: all.worktrees(&repository),
+                            repository,
+                            about: Listing::Merged(name),
+                        });
+                    }
+                    done
                 });
+            }
+            ClientRequest::UpdateWorktree { repository, name } => {
+                self.list_to_update(repository, Listing::Asked { request, name });
+            }
+            ClientRequest::LeaveWorktree { repository, name } => {
+                self.updates.leave(&repository, &name, &mut self.messages);
+                self.reply(request, ServerReply::Ok);
             }
             ClientRequest::ProposeWorktree { repository } => {
                 self.work(request, Work::Reads, move |all| {
@@ -1227,16 +1298,112 @@ impl Registry {
         // session has become. Answered at once, so that the hook that
         // reports does not hold its agent up.
         let turn_ended = event.kind == AgentEventKind::TurnEnded;
+        self.messages.reported(session, event.kind);
         self.send_to_host(session, HostRequest::AgentEvent(event));
         self.reply(request, ServerReply::Ok);
         // Nothing watches the repositories, and what an agent did there in
         // its turn can change what is said of its worktree: another commit,
         // another branch, work that is no longer ready to be merged.
-        let in_a_repository = self
+        let repository = self
             .sessions
             .get(session)
-            .is_some_and(|session| !session.info.repository.is_empty());
-        if turn_ended && in_a_repository {
+            .map(|session| session.info.repository.clone())
+            .filter(|repository| !repository.is_empty());
+        if let Some(repository) = repository.filter(|_| turn_ended) {
+            self.announce(&ServerEvent::WorktreesChanged, Vec::new());
+            if self.updates.repositories().contains(&repository) {
+                self.list_to_update(repository, Listing::Changed);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ Updates
+
+    /// Lists the worktrees of a repository on a thread, for the line of
+    /// those to update there.
+    fn list_to_update(&mut self, repository: String, about: Listing) {
+        let events = self.events.clone();
+        let repositories = Arc::clone(&self.repositories);
+        // Taken here: what this thread knows by now is in the listing.
+        let ticket = self.next_ticket.fetch_add(1, Ordering::Relaxed);
+        let request = match &about {
+            Listing::Asked { request, .. } => Some(*request),
+            _ => None,
+        };
+        let spawned = thread::Builder::new()
+            .name("gypaete-git".to_owned())
+            .spawn(move || {
+                let _ = events.send(Event::Listed {
+                    ticket,
+                    worktrees: repositories.worktrees(&repository),
+                    repository,
+                    about,
+                });
+            });
+        if let Err(error) = spawned {
+            let message = format!("failed to start a thread to list worktrees: {error}");
+            log::error!("{message}");
+            if let Some(request) = request {
+                self.fail(request, ErrorCode::Failed, message);
+            }
+        }
+    }
+
+    fn take_listing(
+        &mut self,
+        repository: &str,
+        ticket: u64,
+        worktrees: Result<Vec<WorktreeInfo>, ErrorReply>,
+        about: Listing,
+    ) {
+        match (worktrees, about) {
+            (Ok(worktrees), Listing::Changed) => self.updates.listed(ticket, worktrees, None),
+            (Ok(worktrees), Listing::Merged(name)) => {
+                self.updates.listed(ticket, worktrees, Some(&name));
+            }
+            (Ok(worktrees), Listing::Asked { request, name }) => {
+                let asked = self.updates.ask(ticket, worktrees, &name);
+                let reply = asked.map_or_else(ServerReply::Error, |()| ServerReply::Ok);
+                self.reply(request, reply);
+            }
+            (Err(error), Listing::Asked { request, .. }) => {
+                self.reply(request, ServerReply::Error(error));
+            }
+            (Err(error), _) if error.code == ErrorCode::NotFound => {
+                self.updates.forget(repository);
+            }
+            (Err(error), _) => log::warn!("{repository}: {}", error.message),
+        }
+    }
+
+    /// Goes as far as it can with the worktrees to update and with what is
+    /// to be written to agents, after something happened.
+    fn go_on_with_updates(&mut self) {
+        let to_write = self.messages.sessions();
+        if (self.updates.is_empty() && to_write.is_empty()) || self.quitting.is_some() {
+            return;
+        }
+        let sessions = self.listed();
+        let next_ticket = self.next_ticket.load(Ordering::Relaxed);
+        let to_list =
+            self.updates
+                .settle(&sessions, &mut self.messages, &self.program, next_ticket);
+        for repository in to_list {
+            self.list_to_update(repository, Listing::Changed);
+        }
+        for id in self.messages.sessions() {
+            let info = self.sessions.get(&id).map(|session| &session.info);
+            let advance = self
+                .messages
+                .advance(&id, info, &mut self.next_subscription);
+            for request in advance.requests {
+                self.send_to_host(&id, request);
+            }
+            if advance.written.is_some() {
+                self.updates.written(&id);
+            }
+        }
+        if self.updates.describe(&sessions, &self.messages) {
             self.announce(&ServerEvent::WorktreesChanged, Vec::new());
         }
     }
@@ -1524,6 +1691,7 @@ impl Registry {
                 subscription,
                 frame,
             } => {
+                self.messages.frame(id, subscription, &frame);
                 let waiting = session
                     .subscriptions
                     .get_mut(&subscription)
@@ -1573,6 +1741,7 @@ impl Registry {
             && !self.resuming.iter().any(|(resumed, _)| resumed == id)
         {
             self.records.forget(id);
+            self.messages.forget(id);
             self.announce(&ServerEvent::SessionRemoved(id.clone()), Vec::new());
         }
     }
@@ -1704,6 +1873,11 @@ impl Registry {
         self.proposals.forget(id);
         let attached = session.attached();
         let closed = session.closing;
+        if closed {
+            self.messages.forget(id);
+        } else {
+            self.messages.lost(id);
+        }
         if !closed {
             // What its program last called it is how it is told from the
             // other stopped sessions.
