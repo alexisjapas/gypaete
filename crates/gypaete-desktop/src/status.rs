@@ -333,6 +333,25 @@ pub(crate) fn label(session: &SessionInfo) -> &str {
         .map_or_else(|| program(session), String::as_str)
 }
 
+/// The same without the sign an agent puts before its title to say that it is
+/// at work, for where the mark of the session says so already. Claude Code
+/// does not always have it turn.
+pub(crate) fn label_without_sign(session: &SessionInfo) -> &str {
+    let label = label(session);
+    match label.split_once(' ') {
+        Some((sign, rest))
+            if sign.chars().count() == 1
+                && !sign
+                    .chars()
+                    .any(|sign| sign.is_alphanumeric() || sign.is_ascii())
+                && !rest.trim().is_empty() =>
+        {
+            rest.trim_start()
+        }
+        _ => label,
+    }
+}
+
 /// The program of a session, by the name of its file: an agent is started
 /// from where it was found, which says nothing to who reads a tab.
 fn program(session: &SessionInfo) -> &str {
@@ -390,6 +409,25 @@ mod tests {
             stopped: false,
             proposals: Vec::new(),
         }
+    }
+
+    #[test]
+    fn the_sign_an_agent_puts_before_its_title_is_left_out() {
+        let called = |title: &str| {
+            let session = SessionInfo {
+                title: title.to_owned(),
+                ..session(Status::Working, "")
+            };
+            label_without_sign(&session).to_owned()
+        };
+        assert_eq!(called("✳ Review the parser"), "Review the parser");
+        assert_eq!(called("◐ Review the parser"), "Review the parser");
+        // A word of one letter, what is typed in a shell, and a sign alone.
+        assert_eq!(called("À faire"), "À faire");
+        assert_eq!(called("à faire"), "à faire");
+        assert_eq!(called("~ sh"), "~ sh");
+        assert_eq!(called("✳ "), "✳ ");
+        assert_eq!(called(""), "claude");
     }
 
     #[test]
