@@ -199,14 +199,17 @@ message Proposal {
   string summary = 3;
   // What the new agent is asked: all it is told.
   string message = 4;
-  // The agent that is started, by its name. Chosen by the daemon: the one
-  // that proposes, or else the one that is preferred.
+  // The agent that is started, by its name. Empty in a request of a client
+  // that says none: the daemon takes the one that proposes, or else the one
+  // that is preferred.
   string agent = 5;
   // The model it is started with, as the agent calls it. Empty: its default.
   string model = 6;
   // The worktree to start it in, by its name, for one that is there already:
   // `name` is then not read, and is the same. Empty for a new one.
   string worktree = 7;
+  // The effort it is started with, as the agent calls it. Empty: its default.
+  string effort = 8;
 }
 
 // A git repository the daemon was told about: it can create worktrees of
@@ -322,6 +325,34 @@ message Agent {
   bool reports_status = 7;
   // It can be handed a message of the user with `TellAgent`.
   bool can_be_told = 8;
+  // The models to choose from where it is started on a first message. None
+  // when it is not known to take one, or when they are not known.
+  repeated AgentModel models = 9;
+  // It can be started on a first message: a session can be proposed for it.
+  bool takes_a_request = 10;
+}
+
+// A model of an agent.
+message AgentModel {
+  // What the agent calls it.
+  string name = 1;
+  // What it is called for a person to read.
+  string label = 2;
+  // What it is for, in a few words. Empty when it is not known.
+  string about = 3;
+  // Its efforts, from the least. Empty when it has none.
+  repeated string efforts = 4;
+  // The one it has where none is given.
+  string usual_effort = 5;
+}
+
+// What an agent runs with.
+message AgentChoice {
+  // `Agent.name`.
+  string agent = 1;
+  // Empty for its default.
+  string model = 2;
+  string effort = 3;
 }
 
 enum ErrorCode {
@@ -631,9 +662,9 @@ message ClientMessage {
     // Reply: `Ok`, once it is merged and removed.
     MergeWorktree merge_worktree = 38;
     // Propose to start a session, from the session this is about. One that has
-    // the name of another of its proposals takes its place. `id` and `agent`
-    // are not read. Refused for a worktree that has an agent which can be
-    // handed the request. Reply: `Ok`.
+    // the name of another of its proposals takes its place. `id` is not
+    // read. Refused for a worktree that has an agent which can be handed the
+    // request, and for an agent the user does not keep. Reply: `Ok`.
     Proposal propose = 39;
     // Reply: `Ok`, also when it is no longer there.
     DismissProposal dismiss_proposal = 40;
@@ -727,6 +758,9 @@ message CreateSession {
   // name; `args`, `cwd`, `agent` and `worktree` are not read. The proposal is
   // gone once the session is there. 0 for none.
   uint64 proposal = 12;
+  // What the user chose to start it with, in the place of what was proposed.
+  // Absent: what was proposed.
+  AgentChoice choice = 13;
 }
 
 // The worktree a new session starts in: the one a branch has, created if

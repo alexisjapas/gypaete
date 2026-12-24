@@ -3,7 +3,7 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use gypaete_client::{REPLACE_OPTION, SessionId};
+use gypaete_client::{AgentChoice, REPLACE_OPTION, SessionId};
 
 pub(crate) const USAGE: &str = "\
 Usage: gypaete <command>
@@ -76,8 +76,9 @@ Repositories and worktrees:
                                 which has none
       -n, --name <name>         Propose to start one in a new worktree, which
                                 is called this, with its branch
-      -m, --model <model>       The model of an agent to start, instead of
-                                the default one
+      -a, --agent <agent>       What it runs with. With --in and --name all
+      -m, --model <model>       three are needed: the user reads them before
+      -e, --effort <effort>     they start it, and can change them
   ask [--read <file>] <title>
                             Ask the user of the session this is typed in to
                             decide something: for its agent to type. What
@@ -169,8 +170,8 @@ pub(crate) enum Command {
     Elsewhere,
     Propose {
         destination: Destination,
-        /// Empty for the default one.
-        model: String,
+        /// Empty for a session that is there: its agent runs already.
+        choice: AgentChoice,
         summary: String,
     },
     AskHelp,
@@ -517,7 +518,7 @@ fn parse_propose(args: Vec<String>) -> Result<Command, String> {
         return Ok(Command::Elsewhere);
     }
     let mut destinations = Vec::new();
-    let mut model = String::new();
+    let mut choice = AgentChoice::default();
     let mut words = Vec::new();
     let mut args = Arguments::new("propose", args);
     while let Some(argument) = args.next() {
@@ -532,7 +533,9 @@ fn parse_propose(args: Vec<String>) -> Result<Command, String> {
                 "-n" | "--name" => {
                     destinations.push(Destination::New(args.value(&option, inline)?));
                 }
-                "-m" | "--model" => model = args.value(&option, inline)?,
+                "-a" | "--agent" => choice.agent = args.value(&option, inline)?,
+                "-m" | "--model" => choice.model = args.value(&option, inline)?,
+                "-e" | "--effort" => choice.effort = args.value(&option, inline)?,
                 _ => return Err(args.unknown(&option)),
             },
             Argument::Word(word) => words.push(word),
@@ -549,15 +552,29 @@ fn parse_propose(args: Vec<String>) -> Result<Command, String> {
             );
         }
     };
-    if !model.is_empty() && matches!(destination, Destination::Session(_)) {
-        return Err("propose takes no model with --to: that agent has one".to_owned());
+    if matches!(destination, Destination::Session(_)) {
+        if choice != AgentChoice::default() {
+            return Err(
+                "propose takes no --agent, --model or --effort with --to: that agent runs already"
+                    .to_owned(),
+            );
+        }
+    } else if [&choice.agent, &choice.model, &choice.effort]
+        .iter()
+        .any(|part| part.is_empty())
+    {
+        return Err(
+            "propose expects --agent, --model and --effort with --in and --name, for the user to \
+             know what they start: alone, it lists what there is to choose from"
+                .to_owned(),
+        );
     }
     if words.is_empty() {
         return Err("propose expects what it is about, in one line".to_owned());
     }
     Ok(Command::Propose {
         destination,
-        model,
+        choice,
         summary: words.join(" "),
     })
 }
@@ -908,25 +925,37 @@ mod tests {
     #[test]
     fn a_session_is_proposed() {
         assert_eq!(
-            parse_words(&["propose", "--name", "bones", "-m", "opus", "Draw", "bones"]),
+            parse_words(&["propose", "--to", "3", "Draw", "bones"]),
             Ok(Command::Propose {
-                destination: Destination::New("bones".to_owned()),
-                model: "opus".to_owned(),
+                destination: Destination::Session("3".to_owned()),
+                choice: AgentChoice::default(),
                 summary: "Draw bones".to_owned(),
             })
         );
+        let with = |option: &str, choice: &[&str]| {
+            parse_words(&[&["propose", option, "bones"], choice, &["Draw bones"]].concat())
+        };
+        let all = ["-a", "claude", "-m", "opus", "--effort=high"];
         for (option, destination) in [
-            ("--to", Destination::Session("bones".to_owned())),
+            ("--name", Destination::New("bones".to_owned())),
             ("--in", Destination::Worktree("bones".to_owned())),
         ] {
             assert_eq!(
-                parse_words(&["propose", option, "bones", "Draw bones"]),
+                with(option, &all),
                 Ok(Command::Propose {
                     destination,
-                    model: String::new(),
+                    choice: AgentChoice {
+                        agent: "claude".to_owned(),
+                        model: "opus".to_owned(),
+                        effort: "high".to_owned(),
+                    },
                     summary: "Draw bones".to_owned(),
                 })
             );
+            // The user is to know what they start.
+            assert!(with(option, &[]).is_err());
+            assert!(with(option, &all[..4]).is_err());
+            assert!(with(option, &all[2..]).is_err());
         }
         assert_eq!(parse_words(&["propose"]), Ok(Command::Elsewhere));
         assert!(parse_words(&["propose", "--to", "3", "--name", "bones", "Draw"]).is_err());

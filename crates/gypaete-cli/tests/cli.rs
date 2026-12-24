@@ -2031,11 +2031,27 @@ fn an_agent_proposes_a_session_that_only_the_user_starts() {
         drop(input);
         Run::from(child.wait_with_output().expect("it ends"))
     };
-    let about = ["--name", "bones", "--model", "opus", "Animate the bones"];
+    let runs = ["--agent", "claude", "--model", "opus", "--effort", "high"];
+    let about = [&runs[..], &["--name", "bones", "Animate the bones"]].concat();
     assert_eq!(propose(None, &about, "Draw it.").code, Some(1));
     assert_eq!(propose(Some("1"), &about, " \n").code, Some(1));
-    let odd = ["--name", "../bones", "Animate the bones"];
+    let odd = [&runs[..], &["--name", "../bones", "Animate the bones"]].concat();
     assert_eq!(propose(Some("1"), &odd, "Draw it.").code, Some(1));
+    // The user is told what it runs with, which can be had.
+    let said = propose(Some("1"), &["--name", "bones", "Animate"], "Draw it.");
+    assert!(
+        said.stderr.contains("--agent, --model and --effort"),
+        "{said:?}"
+    );
+    for (agent, effort, why) in [
+        ("vibe", "high", "the user keeps claude, codex"),
+        ("claude", "huge", "it has low, medium, high, xhigh, max"),
+    ] {
+        let runs = ["-a", agent, "-m", "opus", "-e", effort];
+        let about = [&runs[..], &["--name", "bones", "Animate"]].concat();
+        let said = propose(Some("1"), &about, "Draw it.");
+        assert!(said.stderr.contains(why), "{said:?}");
+    }
     let said = propose(Some("1"), &about, "--help\nDraw \"it\" first.\n");
     assert_eq!(said.code, Some(0), "{said:?}");
     assert!(said.stdout.contains("leave it to them"), "{said:?}");
@@ -2065,7 +2081,10 @@ fn an_agent_proposes_a_session_that_only_the_user_starts() {
         panic!("one is proposed: {sessions:?}");
     };
     assert_eq!(proposal.summary, "Animate the bones");
-    assert_eq!(proposal.agent, "claude");
+    assert_eq!(
+        (&*proposal.agent, &*proposal.model, &*proposal.effort),
+        ("claude", "opus", "high")
+    );
 
     // Something took the name meanwhile: what is there is left alone.
     git(&app, &["branch", "bones"]);
@@ -2083,7 +2102,14 @@ fn an_agent_proposes_a_session_that_only_the_user_starts() {
     );
     assert_eq!(
         started.args,
-        ["--model", "opus", "--", "--help\nDraw \"it\" first."]
+        [
+            "--model",
+            "opus",
+            "--effort",
+            "high",
+            "--",
+            "--help\nDraw \"it\" first."
+        ]
     );
     assert_eq!(
         git(&sandbox.worktree("app", "bones-2"), &["rev-parse", "HEAD"]),
@@ -2097,7 +2123,11 @@ fn an_agent_proposes_a_session_that_only_the_user_starts() {
     };
     assert_eq!(proposed(), []);
 
-    let said = propose(Some("1"), &["-n", "docs", "Write"], "Write it.");
+    let said = propose(
+        Some("1"),
+        &[&runs[..], &["-n", "docs", "Write"]].concat(),
+        "Write it.",
+    );
     assert_eq!(said.code, Some(0), "{said:?}");
     client
         .dismiss_proposal(proposed()[0].id)

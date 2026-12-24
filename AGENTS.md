@@ -13,6 +13,8 @@ progress.
 - [docs/roadmap.md](docs/roadmap.md) for what the current milestone covers.
   Do not build features from later milestones unless asked, and nothing from
   [docs/ideas.md](docs/ideas.md): what is there is not planned.
+  [docs/backlog.md](docs/backlog.md) has the small things that are wanted
+  later: start one only when asked, and take it out once it is done.
 - [docs/performance.md](docs/performance.md) for the performance budgets. A
   change that crosses one needs a fix or a recorded decision.
 

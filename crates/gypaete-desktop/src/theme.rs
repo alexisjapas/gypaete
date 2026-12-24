@@ -6,7 +6,9 @@
 //! Nothing else is drawn in those colors, but for the changes of a worktree:
 //! there, green is what came and red what went, as everywhere, always with a
 //! sign beside it. The tabs of agents have colors too, those their makers
-//! gave them: a light one under the name, and a thin edge.
+//! gave them: a light one under the name, and a thin edge. What starts an
+//! agent that was proposed is the one main action that is not purple: it is
+//! all of the color of that agent.
 //!
 //! The theme is one for the application. It is kept in a file, so that the
 //! next window opens with it.
@@ -86,18 +88,27 @@ pub(crate) struct Colors {
     done_on_tint: Hsla,
     failed_on_tint: Hsla,
     codex: Hsla,
+    /// What is written on the color of Codex.
+    on_codex: Hsla,
 }
+
+/// What is written on the colors of the other agents, in both themes.
+const ON_AGENT: u32 = 0x001b_1116;
 
 /// How much of the color of an agent is in what is under the name of its tab.
 const TINT: f32 = 0.18;
 
-/// What the tab of an agent is drawn with, besides its state.
+/// What the tab of an agent is drawn with, besides its state, and the button
+/// that starts one.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct AgentColors {
     /// Laid on the stone, under the name.
     pub(crate) tint: Hsla,
     /// The edge of the tab, from its top to its bottom.
     pub(crate) edge: [Hsla; 3],
+    /// Its color itself, and what is written on it.
+    pub(crate) full: Hsla,
+    pub(crate) on_full: Hsla,
 }
 
 impl Colors {
@@ -128,6 +139,12 @@ impl Colors {
         Some(AgentColors {
             tint: color.alpha(TINT),
             edge: edge.unwrap_or([color; 3]),
+            full: color,
+            on_full: if name == "codex" {
+                self.on_codex
+            } else {
+                hex(ON_AGENT)
+            },
         })
     }
 
@@ -198,6 +215,7 @@ impl Theme {
                 done_on_tint: hex(0x26_5a_48),
                 failed_on_tint: hex(0x8f_25_22),
                 codex: to_hsla(self.palette().ansi[5]),
+                on_codex: hex(0xfd_f4_ef),
             },
             Self::Dark => Colors {
                 background: hex(0x1b1116),
@@ -228,6 +246,7 @@ impl Theme {
                 done_on_tint: hex(0x82_bf_a8),
                 failed_on_tint: hex(0xe5_8a_80),
                 codex: to_hsla(self.palette().ansi[5]),
+                on_codex: hex(ON_AGENT),
             },
         }
     }
@@ -373,7 +392,10 @@ mod tests {
             let (colors, stone) = (theme.colors(), theme.stone());
             let on_tint = colors.on_tint();
             for agent in ["claude", "codex", "opencode", "vibe"] {
-                let tint = colors.agent(agent).expect("it is known").tint;
+                let of_agent = colors.agent(agent).expect("it is known");
+                let on_full = contrast(of_agent.on_full, of_agent.full);
+                assert!(on_full >= 4.5, "on {agent} in {theme:?}: {on_full}");
+                let tint = of_agent.tint;
                 for stone in [stone.clear, stone.cloudy] {
                     let under = Hsla::from(to_hsla(stone).to_rgb().blend(tint.to_rgb()));
                     for (what, text) in [

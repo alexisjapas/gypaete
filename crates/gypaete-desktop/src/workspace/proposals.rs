@@ -4,19 +4,30 @@
 //! terminal.
 
 use gpui::{
-    AnyElement, ClickEvent, Context, FontWeight, SharedString, Window, div, prelude::*, px,
+    Anchor, AnyElement, ClickEvent, Context, FontWeight, MouseButton, MouseDownEvent, Pixels,
+    SharedString, Window, anchored, deferred, div, point, prelude::*, px,
 };
-use gypaete_client::{CreateSession, Proposal, SessionInfo};
+use gypaete_client::{AgentChoice, CreateSession, Proposal, SessionInfo};
 
-use super::look::{Look, button, small};
-use super::{Said, Workspace, session_to_create};
+use super::look::{Look, button, menu_box, small};
+use super::{Menu, Said, Workspace, session_to_create};
+use crate::choice::{self, Part};
 use crate::describe;
 use crate::drawn::Named as _;
+use crate::marks;
 
 /// How much of what the new agent is asked is shown at first, in
 /// characters, and how high all of it can be before it is scrolled.
 const FIRST_CHARACTERS: usize = 160;
-const WHOLE_HEIGHT: gpui::Pixels = px(220.);
+const WHOLE_HEIGHT: Pixels = px(220.);
+/// The widest the button that starts one gets: the name of a model can be
+/// long.
+const START_WIDTH: Pixels = px(260.);
+/// What a proposal is about has at least this room beside its buttons.
+const SUMMARY_WIDTH: Pixels = px(200.);
+/// What is around the menu of what it is started with, from the edges of the
+/// window.
+const AROUND_THE_MENU: Pixels = px(4.);
 
 /// The beginning of a message, on one line. `None` when that would be all
 /// of it.
@@ -27,15 +38,21 @@ fn beginning(message: &str) -> Option<String> {
 }
 
 impl Workspace {
-    /// What is proposed in the place that is shown, if anything is.
-    pub(super) fn proposed(&self, look: Look, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// What is proposed in the place that is shown, if anything is, in a
+    /// window that is so high.
+    pub(super) fn proposed(
+        &self,
+        look: Look,
+        height: Pixels,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         if self.in_settings || self.client.is_none() {
             return None;
         }
         let proposals: Vec<AnyElement> = self
             .tabs()
             .flat_map(|tab| tab.proposals.iter().map(move |proposal| (tab, proposal)))
-            .map(|(tab, proposal)| self.proposal(tab, proposal, look, cx))
+            .map(|(tab, proposal)| self.proposal(tab, proposal, look, height, cx))
             .collect();
         (!proposals.is_empty()).then(|| {
             div()
@@ -53,30 +70,28 @@ impl Workspace {
         tab: &SessionInfo,
         proposal: &Proposal,
         look: Look,
+        height: Pixels,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let colors = look.colors;
         let id = proposal.id;
-        let agent = self
-            .agents
-            .iter()
-            .find(|agent| agent.name == proposal.agent);
-        let agent = agent.map_or(&proposal.agent, |agent| &agent.label);
-        let model = match proposal.model.as_str() {
-            "" => String::new(),
-            model => format!(", {model}"),
-        };
+        let (proposed, choice) = (choice::proposed(proposal), self.choice_for(proposal));
+        let agent = choice::agent_label(&self.agents, &choice);
         let what = if proposal.worktree.is_empty() {
             let name = &proposal.name;
-            format!("Proposed: {agent}{model} in a new worktree, {name}")
+            format!("Proposed: {agent} in a new worktree, {name}")
         } else {
             let name = &proposal.worktree;
-            format!("Proposed: {agent}{model} in the worktree {name}, which has no agent")
+            format!("Proposed: {agent} in the worktree {name}, which has no agent")
+        };
+        let what = if choice == proposed {
+            what
+        } else {
+            format!("{what}. You changed it from {}", self.in_words(&proposed))
         };
         let answers = if self.accepted.contains(&id) {
             small("Starting…").text_color(colors.dim)
         } else {
-            let (tab, wanted) = (tab.clone(), proposal.clone());
             div()
                 .flex()
                 .gap(px(8.))
@@ -88,14 +103,7 @@ impl Workspace {
                             this.dismiss_proposal(id, window, cx);
                         })),
                 )
-                .child(
-                    button(("start-proposal", id), "Start", true, look)
-                        .named(&self.drawn, || "start-proposal".to_owned())
-                        .relative()
-                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            this.start_proposal(&tab, &wanted, window, cx);
-                        })),
-                )
+                .child(self.start_button(tab, proposal, &choice, look, height, cx))
         };
         let key = ("message-of-proposal", id);
         div()
@@ -110,12 +118,15 @@ impl Workspace {
             .child(
                 div()
                     .flex()
+                    // The buttons go under it where there is little room.
+                    .flex_wrap()
                     .items_center()
-                    .gap(px(16.))
+                    .gap_x(px(16.))
+                    .gap_y(px(6.))
                     .child(
                         div()
                             .flex_1()
-                            .min_w_0()
+                            .min_w(SUMMARY_WIDTH)
                             .child(small(what).truncate().text_color(colors.dim))
                             .child(
                                 div()
@@ -124,10 +135,220 @@ impl Workspace {
                                     .child(SharedString::from(proposal.summary.clone())),
                             ),
                     )
-                    .child(answers.flex_shrink_0()),
+                    .child(answers.flex_shrink_0().ml_auto()),
             )
             .children(self.message_to_an_agent(key, &proposal.message, look, cx))
             .into_any_element()
+    }
+
+    /// What a proposal is started with: what the user chose, or else what was
+    /// proposed.
+    fn choice_for(&self, proposal: &Proposal) -> AgentChoice {
+        let chosen = self.chosen.get(&proposal.id).cloned();
+        chosen.unwrap_or_else(|| choice::proposed(proposal))
+    }
+
+    /// All of what is chosen, in words.
+    fn in_words(&self, choice: &AgentChoice) -> String {
+        let agent = choice::agent_label(&self.agents, choice);
+        match choice::model_and_effort(&self.agents, choice).as_str() {
+            "" => agent,
+            rest => format!("{agent}, {rest}"),
+        }
+    }
+
+    /// The button that starts a proposal, which says with what, in the color
+    /// of the agent. Beside it is what changes that: the machine will be
+    /// chosen there too (milestone 4).
+    fn start_button(
+        &self,
+        tab: &SessionInfo,
+        proposal: &Proposal,
+        choice: &AgentChoice,
+        look: Look,
+        height: Pixels,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = proposal.id;
+        let (ground, ink) = match look.colors.agent(&choice.agent) {
+            Some(agent) => (agent.full, agent.on_full),
+            None => (look.colors.accent, look.colors.on_accent),
+        };
+        let words = choice::model_and_effort(&self.agents, choice);
+        let words = format!("Start {words}").trim_end().to_owned();
+        let (tab, wanted) = (tab.clone(), proposal.clone());
+        let can_be_changed = choice::can_be_changed(&self.agents);
+        let is_open = self
+            .menu
+            .as_ref()
+            .is_some_and(|menu| menu.choice == Some(id));
+        div()
+            .relative()
+            .flex()
+            .rounded(px(6.))
+            .bg(ground)
+            .text_color(ink)
+            .child(
+                div()
+                    .id(("start-proposal", id))
+                    .named(&self.drawn, || "start-proposal".to_owned())
+                    .relative()
+                    .max_w(START_WIDTH)
+                    .truncate()
+                    .px(px(14.))
+                    .py(px(6.))
+                    .rounded_l(px(6.))
+                    .when(!can_be_changed, |start| start.rounded_r(px(6.)))
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(ink.opacity(0.12)))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.start_proposal(&tab, &wanted, window, cx);
+                    }))
+                    .child(SharedString::from(words)),
+            )
+            .when(can_be_changed, |start| {
+                start.child(
+                    div()
+                        .id(("change-proposal", id))
+                        .named(&self.drawn, || "change-proposal".to_owned())
+                        .relative()
+                        .flex()
+                        .items_center()
+                        .px(px(9.))
+                        .rounded_r(px(6.))
+                        .border_l_1()
+                        .border_color(ink.opacity(0.3))
+                        .cursor_pointer()
+                        .hover(move |style| style.bg(ink.opacity(0.12)))
+                        // As the button goes down: that closes the menu, if it is
+                        // open, and the click would find it closed.
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                                this.change_proposal(id, !is_open, event.position, window, cx);
+                                // What was just given the keys keeps them.
+                                window.prevent_default();
+                                cx.stop_propagation();
+                            }),
+                        )
+                        .child(marks::chevron(ink)),
+                )
+            })
+            .when(is_open, |start| {
+                start.child(self.choice_menu(proposal, choice, look, height, cx))
+            })
+            .into_any_element()
+    }
+
+    /// What a proposal can be started with, under its button. It stays open
+    /// while things are chosen: a click elsewhere closes it, and any key.
+    fn choice_menu(
+        &self,
+        proposal: &Proposal,
+        choice: &AgentChoice,
+        look: Look,
+        height: Pixels,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let colors = look.colors;
+        let id = proposal.id;
+        let proposed = choice::proposed(proposal);
+        let line = || div().my(px(4.)).border_t_1().border_color(colors.line);
+        let item = |name: String, words: String, then: AgentChoice, cx: &mut Context<Self>| {
+            div()
+                .id(SharedString::from(name.clone()))
+                .named(&self.drawn, || name)
+                .relative()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(28.))
+                .px(px(12.))
+                .py(px(3.))
+                .rounded(px(5.))
+                .cursor_pointer()
+                // Only the ground: it is still under the pointer once it is
+                // chosen, where words would keep the color they had.
+                .hover(move |style| style.bg(colors.accent.opacity(0.14)))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.chosen.insert(id, then.clone());
+                    cx.notify();
+                }))
+                .child(SharedString::from(words))
+        };
+        let mut items = menu_box(look, cx)
+            .min_w(px(220.))
+            // Not what is written on the button it is under.
+            .text_color(colors.text)
+            .max_h(height - AROUND_THE_MENU * 2.)
+            .overflow_y_scroll();
+        for (index, part) in Part::ALL.into_iter().enumerate() {
+            if index > 0 {
+                items = items.child(line());
+            }
+            let heading = small(part.label()).px(px(12.)).text_color(colors.dim);
+            items = items.child(heading);
+            for entry in choice::entries(part, &self.agents, choice, &proposed) {
+                let name = format!("choose-{}:{}", part.label(), entry.label);
+                let tick = entry.chosen.then_some("✓");
+                items = items.child(item(name, entry.label, entry.then, cx).children(tick));
+            }
+        }
+        if *choice != proposed {
+            let words = "Back to what was proposed".to_owned();
+            items =
+                items
+                    .child(line())
+                    .child(item("choose-proposed".to_owned(), words, proposed, cx));
+        }
+        let menu = anchored()
+            .anchor(Anchor::TopRight)
+            .offset(point(px(0.), px(6.)))
+            .snap_to_window_with_margin(AROUND_THE_MENU)
+            .child(items);
+        div()
+            .absolute()
+            .right_0()
+            .bottom_0()
+            .child(deferred(menu))
+            .into_any_element()
+    }
+
+    /// Opens the menu of what a proposal is started with, or closes it.
+    fn change_proposal(
+        &mut self,
+        id: u64,
+        open: bool,
+        at: gpui::Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if open {
+            self.menu = Some(Menu {
+                at,
+                actions: Vec::new(),
+                choice: Some(id),
+            });
+            // The next key closes it, and is not for the terminal.
+            window.focus(&self.focus_handle, cx);
+        } else {
+            self.menu = None;
+            self.show_selection(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Forgets what was chosen for proposals that are gone, and closes the
+    /// menu of one: the next key is for the terminal again.
+    pub(super) fn forget_choices(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let of_tabs = self.sessions.iter().flat_map(|tab| &tab.proposals);
+        let there: Vec<u64> = of_tabs.map(|proposal| proposal.id).collect();
+        self.chosen.retain(|id, _| there.contains(id));
+        let choosing = self.menu.as_ref().and_then(|menu| menu.choice);
+        if choosing.is_some_and(|id| !there.contains(&id)) {
+            self.menu = None;
+            self.show_selection(window, cx);
+        }
     }
 
     /// What an agent is asked: its beginning, and all of it on a click. All
@@ -197,12 +418,11 @@ impl Workspace {
             return;
         }
         cx.notify();
-        let agent = self
-            .agents
-            .iter()
-            .find(|agent| agent.name == proposal.agent);
+        let choice = self.choice_for(proposal);
+        let agent = self.agents.iter().find(|agent| agent.name == choice.agent);
         let create = CreateSession {
             proposal: id,
+            choice: Some(choice.clone()),
             program: agent.map(|agent| agent.program.clone()).unwrap_or_default(),
             // As that of the agent that proposed it, until it is shown.
             size: by.size,

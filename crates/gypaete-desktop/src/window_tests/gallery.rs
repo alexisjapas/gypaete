@@ -456,6 +456,8 @@ fn a_tour_of_the_list_and_of_what_is_asked() {
                   first, then wait for an answer.\nIt has to be possible to turn it off, in the \
                   settings of the window, and it is not to move when nothing happens."
             .to_owned(),
+        model: "opus".to_owned(),
+        effort: "high".to_owned(),
         ..Proposal::default()
     };
     client(&harness)
@@ -468,6 +470,12 @@ fn a_tour_of_the_list_and_of_what_is_asked() {
     show(&mut harness, "proposal", ALL);
     harness.click_on("message-of-proposal");
     show(&mut harness, "proposal-whole", WIDE);
+    harness.click_on("message-of-proposal");
+    harness.click_on("change-proposal");
+    show(&mut harness, "proposal-choice", ALL);
+    harness.click_on("choose-Agent:Codex");
+    show(&mut harness, "proposal-codex", WIDE);
+    escape(&mut harness);
     harness.click_on(TERMINALS);
     show(&mut harness, "proposal-elsewhere", WIDE);
     show_under_the_pointer(&mut harness, "hover-plus-selected", "new-terminal");

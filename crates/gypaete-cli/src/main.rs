@@ -224,12 +224,17 @@ fn run(command: Command) -> Result<ExitCode, String> {
             let here =
                 here.ok_or("this is not typed in a session of a repository Gypaete knows")?;
             let worktrees = client.list_worktrees(&here.repository).map_err(explain)?;
+            // Those that could be started from here.
+            let path = std::env::var("PATH").unwrap_or_default();
+            let agents = client.list_agents(&path).map_err(explain)?;
             let program = std::env::args().next().unwrap_or_default();
-            print(&elsewhere::told(here, &sessions, &worktrees, &program));
+            print(&elsewhere::told(
+                here, &sessions, &worktrees, &agents, &program,
+            ));
         }
         Command::Propose {
             destination,
-            model,
+            choice,
             summary,
         } => {
             let session = proposing_session()?;
@@ -259,7 +264,9 @@ fn run(command: Command) -> Result<ExitCode, String> {
                 name,
                 summary,
                 message,
-                model,
+                agent: choice.agent,
+                model: choice.model,
+                effort: choice.effort,
                 worktree,
                 ..Proposal::default()
             };

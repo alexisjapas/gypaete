@@ -37,11 +37,12 @@ use crate::terminal::Shared;
 
 pub use gypaete_proto::local::{RUNTIME_DIR_VARIABLE, RuntimeDir, build_of, data_dir_from_env};
 pub use gypaete_proto::{
-    AgentEvent, AgentEventKind, AgentInfo, Ask, ChangedFile, ChangedLine, ChangedLines, Comparison,
-    CreateSession, Document, ErrorCode, Exit, FileChange, FileExtent, FollowUp, Handover,
-    HandoverStep, InWorktree, LineChange, Proposal, Query, QueryAnswer, Question, QuestionChange,
-    QuestionList, QuestionStep, ReadChange, Readiness, RemoteBranch, RepositoryInfo, SessionId,
-    SessionInfo, StartSession, Status, Update, UpdateStep, WorktreeChanges, WorktreeInfo,
+    AgentChoice, AgentEvent, AgentEventKind, AgentInfo, AgentModel, Ask, ChangedFile, ChangedLine,
+    ChangedLines, Comparison, CreateSession, Document, ErrorCode, Exit, FileChange, FileExtent,
+    FollowUp, Handover, HandoverStep, InWorktree, LineChange, Proposal, Query, QueryAnswer,
+    Question, QuestionChange, QuestionList, QuestionStep, ReadChange, Readiness, RemoteBranch,
+    RepositoryInfo, SessionId, SessionInfo, StartSession, Status, Update, UpdateStep,
+    WorktreeChanges, WorktreeInfo,
 };
 
 pub use crate::report::report;
@@ -652,8 +653,7 @@ impl Client {
     }
 
     /// Proposes to the user to start a session in a worktree, from the
-    /// session `session`. The daemon gives the proposal its identifier and
-    /// its agent.
+    /// session `session`. The daemon gives the proposal its identifier.
     pub fn propose(&self, session: &SessionId, proposal: Proposal) -> Result<(), ClientError> {
         self.inner.request_ok(ClientRequest::Propose {
             session: session.clone(),

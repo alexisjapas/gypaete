@@ -7,7 +7,8 @@ and so that nobody builds it by mistake: an idea comes back when the owner
 puts it on the roadmap, not before.
 
 What is expected but not scheduled yet, such as an iOS client, is not an
-idea in this sense: it is listed at the end of the roadmap.
+idea in this sense: it is listed at the end of the roadmap. What is
+small and already thought through is in the [backlog](backlog.md).
 
 ## Conversations between agents
 
