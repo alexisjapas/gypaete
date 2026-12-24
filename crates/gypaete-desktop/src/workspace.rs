@@ -10,6 +10,7 @@ mod bones;
 mod frame;
 mod look;
 mod proposals;
+mod review;
 
 #[cfg(test)]
 pub(crate) use frame::NoFrame;
@@ -50,6 +51,7 @@ use crate::theme;
 use crate::{Failure, describe};
 
 use self::bones::Bones;
+use self::review::Reviews;
 
 pub(crate) const WINDOW_TITLE: &str = "Gypaete";
 
@@ -360,6 +362,9 @@ pub(crate) struct Workspace {
     /// The agents are shown in the place of a terminal, for the user to
     /// choose those that are offered.
     pub(crate) in_settings: bool,
+    /// The changes of a worktree, which are shown in the place of a
+    /// terminal too.
+    reviews: Reviews,
     /// The place whose tabs are shown.
     pub(crate) place: Place,
     /// The tabs that were looked at, the last one at the end. The last one
@@ -493,6 +498,7 @@ impl Workspace {
             listing_agents: false,
             listing_agents_again: false,
             in_settings: false,
+            reviews: Reviews::new(left.reviewed.clone()),
             place: Place::default(),
             looked_at: left.looked_at.clone(),
             layouts: left.layouts.clone(),
@@ -791,6 +797,7 @@ impl Workspace {
                 .update(cx, |view, cx| view.reconnect(client, window, cx));
         }
         self.client = Some(client);
+        self.reconnect_review(cx);
         self.show_selection(window, cx);
         self.list_agents(window, cx);
 
@@ -821,7 +828,10 @@ impl Workspace {
     fn handle_event(&mut self, event: ClientEvent, window: &mut Window, cx: &mut Context<Self>) {
         let added = matches!(&event, ClientEvent::SessionAdded(_));
         match event {
-            ClientEvent::WorktreesChanged => self.list_worktrees(window, cx),
+            ClientEvent::WorktreesChanged => {
+                self.list_worktrees(window, cx);
+                self.refresh_review(cx);
+            }
             ClientEvent::AgentsChanged => self.list_agents(window, cx),
             ClientEvent::SessionAdded(info) | ClientEvent::SessionChanged(info) => {
                 // A session in a worktree the daemon did not list: one that
@@ -854,7 +864,7 @@ impl Workspace {
                 self.withdraw_what_goes_on(window, cx);
                 // Whoever is looking at the session sees what it does.
                 if let Some(notice) = notice
-                    && !(selected && window.is_window_active())
+                    && !(selected && !self.is_covered() && window.is_window_active())
                 {
                     self.tell(notice, cx);
                 }
@@ -1046,6 +1056,7 @@ impl Workspace {
                 match listed {
                     Ok(worktrees) => {
                         this.worktrees = worktrees;
+                        this.forget_reviews();
                         places::arrange(&mut this.sessions, &this.worktrees);
                         // A session that came meanwhile can be in a worktree
                         // made since: the next answer tells.
@@ -1276,6 +1287,7 @@ impl Workspace {
             return;
         };
         self.in_settings = false;
+        self.reviews.close();
         let metrics = self.metrics.clone();
         let view = cx.new(|cx| {
             TerminalView::new(
@@ -1460,7 +1472,7 @@ impl Workspace {
     /// Notes that what the agents on the screen last said is read: their
     /// terminals are shown, in the window the user works in.
     fn note_what_is_read(&mut self, window: &Window) {
-        if self.in_settings || !window.is_window_active() {
+        if self.is_covered() || !window.is_window_active() {
             return;
         }
         let selected = self.selected().and_then(|id| self.session(id));
@@ -1479,14 +1491,19 @@ impl Workspace {
         self.read.extend(on_screen);
     }
 
-    /// Asks whether to do away with a worktree that came to its end. What
-    /// its agents said is read first: it is shown instead when it was not.
+    /// Asks whether to do away with a worktree that came to its end. Its
+    /// changes are opened first when it is to be merged, and then what its
+    /// agents said is read: each is shown instead when it was not.
     pub(crate) fn ask_to_end(
         &mut self,
         place: &Place,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.to_review(place) {
+            self.open_review(place, window, cx);
+            return;
+        }
         if let Some(session) = self.to_read(place) {
             self.select(session, window, cx);
             return;
@@ -1734,6 +1751,7 @@ impl Workspace {
             Action::NewWorktree { repository, runs } => {
                 self.ask_for_worktree(repository, runs, window, cx);
             }
+            Action::ShowChanges(place) => self.open_review(&place, window, cx),
             Action::NewTask { repository } => self.ask_for_task(Some(repository), window, cx),
             Action::MarkReady { name, path, ready } => {
                 self.mark_ready(name, path, ready, window, cx);
@@ -2269,6 +2287,7 @@ impl Workspace {
             return;
         }
         self.in_settings = false;
+        self.reviews.close();
         self.selection = Selection::Session(session);
         self.show_selection(window, cx);
     }
@@ -2663,10 +2682,11 @@ impl Workspace {
             || self.said.is_some()
             || self.menu.is_some()
             || self.in_settings;
-        let focus = match self.shown_view() {
-            Some(view) if !asking => view.read(cx).focus_handle.clone(),
-            _ => self.focus_handle.clone(),
-        };
+        let terminal = || Some(self.shown_view()?.read(cx).focus_handle.clone());
+        let focus = (!asking)
+            .then(|| self.focus_of_review(cx).or_else(terminal))
+            .flatten()
+            .unwrap_or_else(|| self.focus_handle.clone());
         window.focus(&focus, cx);
         self.show_title(window);
         cx.notify();
@@ -2772,6 +2792,7 @@ impl Workspace {
             self.left.read.retain(|id, _| is_there(id));
         }
         self.left.layouts = self.layouts.clone();
+        self.left.reviewed = self.reviews.reviewed.clone();
         self.left.note_bounds(window.inner_window_bounds());
         if self.left == self.written || self.writing.is_some() {
             return;
@@ -2918,7 +2939,7 @@ impl Workspace {
         // a click on its tab.
         if event.keystroke.key == "enter"
             && !held.modified()
-            && !self.in_settings
+            && !self.is_covered()
             && self.stopped_shown(cx).is_some()
         {
             self.start_shown(window, cx);
@@ -2934,6 +2955,9 @@ impl Workspace {
                 self.open_tab(&place, &Runs::Terminal, window, cx);
             }
             ("n", true) => self.ask_for_task(None, window, cx),
+            ("d", true) => self.toggle_review(window, cx),
+            // The changes are what is seen, and not the tab under them.
+            ("w", true) if self.review().is_some() => self.close_review(window, cx),
             ("w", true) => self.close_selected(window, cx),
             ("tab", false) => self.select_neighbour(1, window, cx),
             ("tab", true) => self.select_neighbour(-1, window, cx),

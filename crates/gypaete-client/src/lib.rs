@@ -34,9 +34,10 @@ use crate::terminal::Shared;
 
 pub use gypaete_proto::local::{RUNTIME_DIR_VARIABLE, RuntimeDir, build_of, data_dir_from_env};
 pub use gypaete_proto::{
-    AgentEvent, AgentEventKind, AgentInfo, Comparison, CreateSession, ErrorCode, Exit, InWorktree,
-    Proposal, Readiness, RepositoryInfo, SessionId, SessionInfo, StartSession, Status,
-    WorktreeInfo,
+    AgentEvent, AgentEventKind, AgentInfo, ChangedFile, ChangedLine, ChangedLines, Comparison,
+    CreateSession, ErrorCode, Exit, FileChange, FileExtent, InWorktree, LineChange, Proposal,
+    ReadChange, Readiness, RepositoryInfo, SessionId, SessionInfo, StartSession, Status,
+    WorktreeChanges, WorktreeInfo,
 };
 
 pub use crate::report::report;
@@ -482,6 +483,34 @@ impl Client {
         };
         match self.inner.request(request)? {
             ServerReply::Comparison(comparison) => Ok(comparison),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// The files that changed in a worktree: in what was committed there
+    /// since it left what the main working tree has checked out, and in what
+    /// is not committed. The worktree is given as for
+    /// [`Self::compare_worktree`], and the main working tree by no name.
+    pub fn list_changes(
+        &self,
+        repository: &str,
+        name: &str,
+    ) -> Result<WorktreeChanges, ClientError> {
+        let request = ClientRequest::ListChanges {
+            repository: repository.to_owned(),
+            name: name.to_owned(),
+        };
+        match self.inner.request(request)? {
+            ServerReply::Changes(changes) => Ok(changes),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// The lines of a file [`Self::list_changes`] told of, or as many as the
+    /// daemon sends at once.
+    pub fn read_change(&self, read: ReadChange) -> Result<ChangedLines, ClientError> {
+        match self.inner.request(ClientRequest::ReadChange(read))? {
+            ServerReply::ChangedLines(lines) => Ok(lines),
             other => Err(unexpected(other)),
         }
     }

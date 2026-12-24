@@ -721,6 +721,17 @@ impl Registry {
                     all.compare(&repository, &name).map(ServerReply::Comparison)
                 });
             }
+            ClientRequest::ListChanges { repository, name } => {
+                self.work(request, Work::Reads, move |all| {
+                    all.list_changes(&repository, &name)
+                        .map(ServerReply::Changes)
+                });
+            }
+            ClientRequest::ReadChange(read) => {
+                self.work(request, Work::Reads, move |all| {
+                    all.read_change(&read).map(ServerReply::ChangedLines)
+                });
+            }
             ClientRequest::MarkReady {
                 directory,
                 summary,

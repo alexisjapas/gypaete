@@ -16,6 +16,7 @@
 //! - [`Frame`] describes a terminal screen, or what changed on it (ADR 0015).
 //! - [`local`] says where the processes of one machine find each other.
 
+mod changes;
 mod frame;
 mod framing;
 pub mod handshake;
@@ -33,6 +34,10 @@ mod wire {
     include!(concat!(env!("OUT_DIR"), "/gypaete.rs"));
 }
 
+pub use changes::{
+    ChangedFile, ChangedLine, ChangedLines, FileChange, FileExtent, LineChange, ReadChange,
+    WorktreeChanges,
+};
 pub use frame::{Frame, FrameError};
 pub use framing::{MAX_MESSAGE_BYTES, ProtocolError, Receiver, Sender, WireMessage};
 pub use message::{

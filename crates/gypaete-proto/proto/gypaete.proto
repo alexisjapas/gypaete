@@ -494,6 +494,10 @@ message ClientMessage {
     Proposal propose = 39;
     // Reply: `Ok`, also when it is no longer there.
     DismissProposal dismiss_proposal = 40;
+    // Reply: `WorktreeChanges`.
+    ListChanges list_changes = 41;
+    // Reply: `ChangedLines`.
+    ReadChange read_change = 42;
   }
 }
 
@@ -641,6 +645,31 @@ message CompareWorktree {
   string name = 2;
 }
 
+// Asks which files changed in a worktree: in what was committed there since
+// it left what the main working tree of its repository has checked out, and
+// in what is not committed.
+message ListChanges {
+  // The repository: its name, or an absolute path anywhere inside it.
+  string repository = 1;
+  // The name of the worktree. Empty for the main working tree, which only
+  // has what is not committed.
+  string name = 2;
+}
+
+// Asks for the lines of a file `ListChanges` told of. The daemon answers with
+// as many as it finds reasonable: the next ones are asked for with `skip`.
+message ReadChange {
+  // As in `ListChanges`.
+  string repository = 1;
+  string name = 2;
+  // As in the `WorktreeChanges` the file is from.
+  string base = 3;
+  string head = 4;
+  ChangedFile file = 5;
+  // How many lines are passed over: those the client has.
+  uint64 skip = 6;
+}
+
 // Says that the work of a worktree is ready to be merged into what the main
 // working tree of its repository has checked out. It holds for the commit
 // that is checked out at this moment. Refused for the main working tree, for
@@ -751,6 +780,8 @@ message ServerMessage {
     ProposedName proposed_name = 19;
     // 20 to 24 are events.
     Comparison comparison = 25;
+    WorktreeChanges changes = 26;
+    ChangedLines changed_lines = 27;
 
     SessionEvent session_event = 20;
     TerminalEvent terminal_event = 21;
@@ -779,6 +810,100 @@ message Comparison {
   string base = 2;
   // How many commits the worktree has that the main working tree does not.
   uint64 ahead = 3;
+}
+
+// What a worktree holds that the main working tree of its repository does
+// not. A file that changed in what was committed and in what is not is there
+// twice.
+message WorktreeChanges {
+  // The branch the worktree has checked out; empty when it is on none.
+  string branch = 1;
+  // The branch the main working tree has checked out; empty when it is on
+  // none.
+  string base_branch = 2;
+  // The commit where the two parted: what was committed is told from it.
+  string base = 3;
+  // The commit the worktree has checked out: what is not committed is told
+  // from it.
+  string head = 4;
+  // How many commits the worktree has that the main working tree does not.
+  uint64 commits = 5;
+  // What was committed first, each part in the order of its paths.
+  repeated ChangedFile files = 6;
+  // How many files changed that are not in `files`: there were too many.
+  uint64 left_out = 7;
+}
+
+message ChangedFile {
+  // Where it is, or was, from the top of the worktree. What is not valid
+  // Unicode in it is replaced.
+  string path = 1;
+  // Where it was, when it was renamed; empty otherwise.
+  string old_path = 2;
+  FileChange kind = 3;
+  // How many lines came and went.
+  uint64 added = 4;
+  uint64 removed = 5;
+  // Set when it has no lines that can be read.
+  Unread unread = 6;
+  // It is told from the commit that is checked out.
+  bool uncommitted = 7;
+  // Git was not told of it.
+  bool untracked = 8;
+  // What it is for git, before and after, as in 0100644. 0 where there is
+  // none.
+  uint32 old_mode = 9;
+  uint32 new_mode = 10;
+}
+
+enum FileChange {
+  // It was modified.
+  FILE_CHANGE_UNSPECIFIED = 0;
+  FILE_CHANGE_ADDED = 1;
+  FILE_CHANGE_DELETED = 2;
+  // It is called otherwise, and may have been modified too.
+  FILE_CHANGE_RENAMED = 3;
+  // A merge left it with a conflict.
+  FILE_CHANGE_CONFLICTED = 4;
+}
+
+enum Unread {
+  // It is made of lines.
+  UNREAD_UNSPECIFIED = 0;
+  UNREAD_BINARY = 1;
+  UNREAD_LARGE = 2;
+}
+
+// Lines of a file that changed, with a few of those around them.
+message ChangedLines {
+  repeated ChangedLine lines = 1;
+  // There are more after them.
+  bool more = 2;
+}
+
+message ChangedLine {
+  LineChange kind = 1;
+  // Its number before and after, from 1; 0 where it is not. For a hunk,
+  // those of the line that follows.
+  uint32 old = 2;
+  uint32 new = 3;
+  // Without the end of the line. What is not valid Unicode in it is
+  // replaced.
+  string text = 4;
+  // It was longer.
+  bool cut = 5;
+}
+
+enum LineChange {
+  // It did not change.
+  LINE_CHANGE_UNSPECIFIED = 0;
+  LINE_CHANGE_ADDED = 1;
+  LINE_CHANGE_REMOVED = 2;
+  // Not a line of the file: what follows is further down in it. The text is
+  // what git says it is in.
+  LINE_CHANGE_HUNK = 3;
+  // Not a line of the file: something git says of the one before.
+  LINE_CHANGE_NOTE = 4;
 }
 
 message SessionList {

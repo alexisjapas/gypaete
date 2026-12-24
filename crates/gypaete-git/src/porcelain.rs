@@ -1,10 +1,11 @@
 //! Reading what git prints for programs.
 
+use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::PathBuf;
 
-use crate::{Version, Worktree};
+use crate::{Change, ChangeKind, Extent, Version, Worktree};
 
 /// Reads the answer of `git --version`, such as `git version 2.45.1` or
 /// `git version 2.39.3 (Apple Git-146)`.
@@ -78,9 +79,132 @@ pub(crate) fn worktrees(answer: &[u8]) -> Option<Vec<Worktree>> {
     Some(worktrees)
 }
 
+/// Reads the answer of `git diff --raw --numstat -z`: what became of each
+/// file, one record after the other, then how many lines of each changed.
+/// `None` for an answer that is not of that form.
+pub(crate) fn changes(answer: &[u8]) -> Option<Vec<Change>> {
+    let path = |bytes: &[u8]| PathBuf::from(OsStr::from_bytes(bytes));
+    let nothing = Extent::Lines {
+        added: 0,
+        removed: 0,
+    };
+    let mut files: Vec<Change> = Vec::new();
+    let mut extents: HashMap<PathBuf, Extent> = HashMap::new();
+    // Nothing follows the last zero byte.
+    let answer = match answer {
+        [] => return Some(files),
+        answer => answer.strip_suffix(b"\0")?,
+    };
+    let mut fields = answer.split(|byte| *byte == 0);
+    while let Some(field) = fields.next() {
+        if let Some(record) = field.strip_prefix(b":") {
+            // The modes, the names of what is in the file, then a letter.
+            let record = std::str::from_utf8(record).ok()?;
+            let mut record = record.split(' ');
+            let mut mode = || u32::from_str_radix(record.next()?, 8).ok();
+            let modes = (mode()?, mode()?);
+            let status = record.nth(2)?;
+            let first = path(fields.next()?);
+            let (kind, old_path, path) = match status.chars().next()? {
+                'A' => (ChangeKind::Added, None, first),
+                'D' => (ChangeKind::Deleted, None, first),
+                'R' => (ChangeKind::Renamed, Some(first), path(fields.next()?)),
+                'U' => (ChangeKind::Conflicted, None, first),
+                _ => (ChangeKind::Modified, None, first),
+            };
+            // One with a conflict is told of a second time, as modified.
+            if let Some(last) = files.last_mut().filter(|last| last.path == path) {
+                if last.kind == ChangeKind::Conflicted {
+                    last.modes = modes;
+                } else {
+                    last.kind = kind;
+                }
+                continue;
+            }
+            files.push(Change {
+                path,
+                old_path,
+                kind,
+                extent: nothing,
+                modes,
+                untracked: false,
+            });
+            continue;
+        }
+        let mut counts = field.splitn(3, |byte| *byte == b'\t');
+        let (came, went) = (counts.next()?, counts.next()?);
+        let name = match counts.next()? {
+            // The name it had, then the one it has.
+            [] => {
+                fields.next()?;
+                path(fields.next()?)
+            }
+            name => path(name),
+        };
+        let count = |digits: &[u8]| std::str::from_utf8(digits).ok()?.parse::<u64>().ok();
+        let extent = if came == b"-" && went == b"-" {
+            Extent::Binary
+        } else {
+            Extent::Lines {
+                added: count(came)?,
+                removed: count(went)?,
+            }
+        };
+        // Of one with a conflict, nothing is counted one of the two times.
+        if extent != nothing {
+            extents.insert(name, extent);
+        }
+    }
+    for file in &mut files {
+        if let Some(extent) = extents.get(&file.path) {
+            file.extent = *extent;
+        }
+    }
+    Some(files)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_became_of_each_file_is_read() {
+        let answer = b":100644 100644 11 22 M\0a\tb\0:000000 100755 00 33 A\0new\0\
+            :100644 100644 44 55 R087\0old name\0name\0:100644 000000 66 00 D\0gone\0\
+            :100644 000000 77 00 U\0both\0:100644 100644 77 00 M\0both\0\
+            3\t1\ta\tb\0-\t-\tnew\x002\t0\t\0old name\0name\x000\t9\tgone\x000\t0\tboth\x004\t4\tboth\0";
+        let read = changes(answer).expect("a readable answer");
+        let summary: Vec<_> = read
+            .iter()
+            .map(|change| {
+                let path = change.path.to_str().expect("text");
+                (path, change.kind, change.extent, change.modes)
+            })
+            .collect();
+        let lines = |added, removed| Extent::Lines { added, removed };
+        let file = 0o100_644;
+        assert_eq!(
+            summary,
+            [
+                ("a\tb", ChangeKind::Modified, lines(3, 1), (file, file)),
+                ("new", ChangeKind::Added, Extent::Binary, (0, 0o100_755)),
+                ("name", ChangeKind::Renamed, lines(2, 0), (file, file)),
+                ("gone", ChangeKind::Deleted, lines(0, 9), (file, 0)),
+                ("both", ChangeKind::Conflicted, lines(4, 4), (file, file)),
+            ]
+        );
+        assert_eq!(read[2].old_path.as_deref(), Some("old name".as_ref()));
+        assert_eq!(changes(b""), Some(Vec::new()));
+        for answer in [
+            &b":100644 100644 11 22 M\0a"[..],
+            b":100644 100644 11 22 M\0",
+            b":100644\0a\0",
+            b"3\tone\ta\0",
+            b"a file\0",
+        ] {
+            assert_eq!(changes(answer), None, "{:?}", answer.escape_ascii());
+        }
+    }
 
     #[test]
     fn versions_are_read() {

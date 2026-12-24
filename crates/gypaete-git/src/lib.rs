@@ -11,6 +11,7 @@
 //! such as the thread that owns the state of the daemon, call from another
 //! thread.
 
+mod changes;
 mod cli;
 mod porcelain;
 
@@ -18,6 +19,9 @@ use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 
+pub use crate::changes::{
+    Against, Change, ChangeKind, Changes, Extent, Line, LineKind, Lines, Part,
+};
 pub use crate::cli::GitCli;
 
 /// The oldest git this crate works with: the first one whose
@@ -100,6 +104,9 @@ pub enum GitError {
     /// Git ran and refused. The message is what it said.
     #[error("git refused: {0}")]
     Refused(String),
+    /// A file git does not track could not be read.
+    #[error("the file cannot be read")]
+    Read(#[source] io::Error),
     /// Git answered something this crate cannot read.
     #[error("git answered something unexpected to `git {command}`: {answer}")]
     Unexpected { command: String, answer: String },
@@ -166,4 +173,39 @@ pub trait Git: Send + Sync + fmt::Debug + 'static {
     /// to its worktrees again: those that stayed where they were, and those
     /// that were moved too, which are now at `moved`.
     fn repair_worktrees(&self, directory: &Path, moved: &[PathBuf]) -> Result<(), GitError>;
+
+    /// The last commit that both `one` and `other` come from, in the
+    /// repository `directory` is in. `None` when they have none in common.
+    fn common_ancestor(
+        &self,
+        directory: &Path,
+        one: &str,
+        other: &str,
+    ) -> Result<Option<String>, GitError>;
+
+    /// The files that changed since the commit `from` in the working tree at
+    /// `path`, and how much of each: no more than `most` of them.
+    fn changes(
+        &self,
+        path: &Path,
+        from: &str,
+        against: Against<'_>,
+        most: usize,
+    ) -> Result<Changes, GitError>;
+
+    /// The lines that changed in `file`, one of those [`Git::changes`] told
+    /// of for the same `from` and `against`, with a few of those around
+    /// them. There are none for a file that is not made of lines, and for one
+    /// that only has another name or another mode.
+    ///
+    /// No more is read than `part` asks for: the rest is asked for with
+    /// another part, which reads what is passed over again.
+    fn changed_lines(
+        &self,
+        path: &Path,
+        from: &str,
+        against: Against<'_>,
+        file: &Change,
+        part: Part,
+    ) -> Result<Lines, GitError>;
 }

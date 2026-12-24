@@ -49,6 +49,8 @@ pub(crate) enum Action {
     /// Asks what to call a new worktree of a repository, and opens a tab
     /// there.
     NewWorktree { repository: String, runs: Runs },
+    /// Shows what changed in a place.
+    ShowChanges(Place),
     /// Asks for a branch of a repository, and for what to start in its
     /// worktree.
     NewTask { repository: String },
@@ -97,6 +99,7 @@ impl Action {
                 Runs::Terminal => "New worktree with a terminal…".to_owned(),
                 Runs::Agent { label, .. } => format!("New worktree with {label}…"),
             },
+            Self::ShowChanges(_) => "Show changes".to_owned(),
             Self::NewTask { .. } => "New task in a worktree…".to_owned(),
             Self::MarkReady { ready: true, .. } => "Mark as ready to merge".to_owned(),
             Self::MarkReady { ready: false, .. } => "Mark as not ready".to_owned(),
@@ -133,6 +136,7 @@ impl Action {
             Self::NewTab { .. }
             | Self::NewWorktree { .. }
             | Self::NewTask { .. }
+            | Self::ShowChanges(_)
             | Self::MarkReady { .. }
             | Self::RenameBranch { .. }
             | Self::ShowAlone(_)
@@ -234,8 +238,8 @@ pub(crate) fn of_tab(tab: &SessionId, shared: bool) -> Vec<Action> {
     actions
 }
 
-/// Everything that can be done from the line of a worktree: a tab there
-/// and, for one that is attached to its repository, whether its work is
+/// Everything that can be done from the line of a worktree: a tab there,
+/// what changed in it and, for one that is attached to its repository, whether its work is
 /// ready to be merged, another name for its branch and its removal. The main working tree is not one that is
 /// removed: there, it is the repository that is forgotten, from its own
 /// line. Nothing is started in one that is missing.
@@ -248,6 +252,9 @@ pub(crate) fn of_worktree(worktree: &WorktreeInfo, agents: &[AgentInfo]) -> Vec<
             repository: worktree.repository.clone(),
         }],
     };
+    if !worktree.missing {
+        actions.push(Action::ShowChanges(place.clone()));
+    }
     if place.is_attached() {
         // On no branch, there is none to merge or to rename.
         if !worktree.branch.is_empty() && !worktree.missing {
@@ -461,12 +468,13 @@ mod tests {
         // The main working tree is neither renamed nor removed.
         assert_eq!(
             labels(&of_worktree(&main, &agents)),
-            ["Terminal", "Claude Code", "Mistral Vibe"]
+            ["Terminal", "Claude Code", "Mistral Vibe", "Show changes"]
         );
         assert_eq!(
             labels(&of_worktree(&fix, &[])),
             [
                 "Terminal",
+                "Show changes",
                 "Mark as ready to merge",
                 "Rename branch…",
                 "Remove worktree…"
@@ -484,13 +492,14 @@ mod tests {
             labels(&of_worktree(&ready, &[])),
             [
                 "Terminal",
+                "Show changes",
                 "Mark as not ready",
                 "Rename branch…",
                 "Remove worktree…"
             ]
         );
         assert_eq!(
-            of_worktree(&fix, &[])[2],
+            of_worktree(&fix, &[])[3],
             Action::RenameBranch {
                 repository: "app".to_owned(),
                 worktree: "marmot".to_owned(),
@@ -499,14 +508,14 @@ mod tests {
         );
         assert_eq!(
             labels(&of_worktree(&detached, &[])),
-            ["Terminal", "Remove worktree…"]
+            ["Terminal", "Show changes", "Remove worktree…"]
         );
         // Only what takes something away is set apart.
         let taking: Vec<bool> = of_worktree(&fix, &[])
             .iter()
             .map(Action::takes_away)
             .collect();
-        assert_eq!(taking, [false, false, false, true]);
+        assert_eq!(taking, [false, false, false, false, true]);
         assert!(Action::CloseSession(SessionId::new("1")).takes_away());
         assert_eq!(
             Action::CloseSession(SessionId::new("1")).label(),

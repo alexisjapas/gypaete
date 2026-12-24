@@ -4,6 +4,7 @@
 //! of one of them. The sessions do not live here. This application draws
 //! them and passes on what is typed; closing it ends none of them.
 
+mod changes;
 mod cli;
 mod drawn;
 mod environment;

@@ -12,6 +12,10 @@ use std::fmt;
 
 use gypaete_term::{GridSize, Palette, Rgb};
 
+use crate::changes::{
+    ChangedLines, ReadChange, WorktreeChanges, changes_from_wire, changes_to_wire, lines_from_wire,
+    lines_to_wire, read_from_wire, read_to_wire,
+};
 use crate::frame::Frame;
 use crate::framing::{ProtocolError, WireMessage};
 use crate::wire;
@@ -531,6 +535,13 @@ pub enum ClientRequest {
         /// The name of the worktree.
         name: String,
     },
+    /// Asks which files changed in a worktree. The main working tree, which
+    /// has no name, only has what is not committed. Answered with
+    /// [`ServerReply::Changes`].
+    ListChanges { repository: String, name: String },
+    /// Asks for the lines of one of those files. Answered with
+    /// [`ServerReply::ChangedLines`].
+    ReadChange(ReadChange),
     /// Says that the work of a worktree, as it is committed at this moment,
     /// is ready to be merged into what the main working tree has checked
     /// out. Refused when it cannot be. Answered with
@@ -616,10 +627,6 @@ pub struct ClientMessage {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "they are passed on one at a time, never kept in numbers"
-)]
 pub enum ServerReply {
     Ok,
     Error(ErrorReply),
@@ -636,6 +643,8 @@ pub enum ServerReply {
     Agents(Vec<AgentInfo>),
     ProposedName(String),
     Comparison(Comparison),
+    Changes(WorktreeChanges),
+    ChangedLines(ChangedLines),
 }
 
 /// Something the daemon tells a client without being asked.
@@ -849,6 +858,14 @@ impl WireMessage for ClientMessage {
                     name: name.clone(),
                 }),
             ),
+            ClientRequest::ListChanges { repository, name } => (
+                None,
+                Body::ListChanges(wire::ListChanges {
+                    repository: repository.clone(),
+                    name: name.clone(),
+                }),
+            ),
+            ClientRequest::ReadChange(read) => (None, Body::ReadChange(read_to_wire(read))),
             ClientRequest::MarkReady {
                 directory,
                 summary,
@@ -1025,6 +1042,11 @@ impl WireMessage for ClientMessage {
                 repository: compare.repository,
                 name: compare.name,
             },
+            Some(Body::ListChanges(list)) => ClientRequest::ListChanges {
+                repository: list.repository,
+                name: list.name,
+            },
+            Some(Body::ReadChange(read)) => ClientRequest::ReadChange(read_from_wire(read)),
             Some(Body::MarkReady(mark)) => ClientRequest::MarkReady {
                 directory: mark.directory,
                 summary: mark.summary,
@@ -1122,6 +1144,8 @@ impl WireMessage for ServerMessage {
                         base: comparison.base.clone(),
                         ahead: comparison.ahead,
                     }),
+                    ServerReply::Changes(changes) => Body::Changes(changes_to_wire(changes)),
+                    ServerReply::ChangedLines(lines) => Body::ChangedLines(lines_to_wire(lines)),
                     ServerReply::Worktrees(worktrees) => Body::Worktrees(wire::WorktreeList {
                         worktrees: worktrees
                             .iter()
@@ -1245,6 +1269,10 @@ impl WireMessage for ServerMessage {
                 base: comparison.base,
                 ahead: comparison.ahead,
             })),
+            Some(Body::Changes(changes)) => reply(ServerReply::Changes(changes_from_wire(changes))),
+            Some(Body::ChangedLines(lines)) => {
+                reply(ServerReply::ChangedLines(lines_from_wire(lines)))
+            }
             Some(Body::Worktrees(list)) => reply(ServerReply::Worktrees(
                 list.worktrees
                     .into_iter()
@@ -1664,6 +1692,7 @@ mod tests {
     use gypaete_term::{Emulator, EmulatorConfig, Snapshot};
 
     use super::*;
+    use crate::changes::{ChangedFile, ChangedLine, FileChange, FileExtent, LineChange};
     use crate::framing::{Receiver, Sender};
 
     fn session(id: &str) -> SessionInfo {
@@ -1896,6 +1925,18 @@ mod tests {
                 repository: "gypaete".to_owned(),
                 name: "tarn".to_owned(),
             },
+            ClientRequest::ListChanges {
+                repository: "gypaete".to_owned(),
+                name: "tarn".to_owned(),
+            },
+            ClientRequest::ReadChange(ReadChange {
+                repository: "gypaete".to_owned(),
+                name: "tarn".to_owned(),
+                base: "1090fda".to_owned(),
+                head: "16e6af1".to_owned(),
+                file: changed_files().remove(1),
+                skip: 2000,
+            }),
             ClientRequest::MarkReady {
                 directory: "/data/worktrees/gypaete/tarn".to_owned(),
                 summary: "the wheel scrolls the right way".to_owned(),
@@ -1961,6 +2002,49 @@ mod tests {
         );
     }
 
+    /// One of each kind.
+    fn changed_files() -> Vec<ChangedFile> {
+        let file = ChangedFile {
+            path: "src/lib.rs".to_owned(),
+            old_path: String::new(),
+            kind: FileChange::Modified,
+            extent: FileExtent::Lines {
+                added: 12,
+                removed: 3,
+            },
+            uncommitted: false,
+            untracked: false,
+            modes: (0o100_644, 0o100_755),
+        };
+        vec![
+            file.clone(),
+            ChangedFile {
+                old_path: "src/main.rs".to_owned(),
+                kind: FileChange::Renamed,
+                ..file.clone()
+            },
+            ChangedFile {
+                kind: FileChange::Deleted,
+                extent: FileExtent::Binary,
+                modes: (0o120_000, 0),
+                ..file.clone()
+            },
+            ChangedFile {
+                kind: FileChange::Added,
+                extent: FileExtent::Large,
+                uncommitted: true,
+                untracked: true,
+                ..file.clone()
+            },
+            ChangedFile {
+                kind: FileChange::Conflicted,
+                extent: FileExtent::default(),
+                uncommitted: true,
+                ..file
+            },
+        ]
+    }
+
     #[test]
     fn server_messages_round_trip() {
         let id = SessionId::new("s1");
@@ -1993,6 +2077,37 @@ mod tests {
                 branch: "tarn".to_owned(),
                 base: "main".to_owned(),
                 ahead: 3,
+            }),
+            ServerReply::Changes(WorktreeChanges::default()),
+            ServerReply::Changes(WorktreeChanges {
+                branch: "tarn".to_owned(),
+                base_branch: "main".to_owned(),
+                base: "1090fda".to_owned(),
+                head: "16e6af1".to_owned(),
+                commits: 3,
+                files: changed_files(),
+                left_out: 12,
+            }),
+            ServerReply::ChangedLines(ChangedLines::default()),
+            ServerReply::ChangedLines(ChangedLines {
+                lines: [
+                    LineChange::Hunk,
+                    LineChange::Context,
+                    LineChange::Removed,
+                    LineChange::Added,
+                    LineChange::Note,
+                ]
+                .into_iter()
+                .zip(7..)
+                .map(|(kind, number)| ChangedLine {
+                    kind,
+                    old: number,
+                    new: number + 1,
+                    text: "\tlet été = 1;".to_owned(),
+                    cut: number == 8,
+                })
+                .collect(),
+                more: true,
             }),
             ServerReply::Worktrees(vec![
                 WorktreeInfo {

@@ -49,7 +49,8 @@ const TERMINALS: &str = "Terminals";
 /// What is under the list.
 const ADD_A_REPOSITORY: &str = "+ Add a repository";
 const SETTINGS: &str = "Settings…";
-/// What leads to the last words of an agent whose worktree is ready.
+/// What leads to the changes of a worktree that is ready, and to the last
+/// words of its agent.
 const REVIEW: &str = "Review";
 /// What merges it once they were seen.
 const MERGE: &str = "Merge";
@@ -426,7 +427,7 @@ fn tie(last: bool, color: Hsla) -> impl IntoElement {
 /// What marks the tab that has the keys: a line along the top of it and,
 /// among several that share the screen, of its terminal. Laid over what it
 /// is the child of, which has to be `relative`.
-fn focus_mark(color: Hsla) -> impl IntoElement {
+pub(super) fn focus_mark(color: Hsla) -> impl IntoElement {
     div()
         .absolute()
         .top_0()
@@ -509,7 +510,7 @@ impl Ground {
     }
 }
 
-fn mark_color(mark: Mark, colors: &Colors, otherwise: Hsla) -> Hsla {
+pub(super) fn mark_color(mark: Mark, colors: &Colors, otherwise: Hsla) -> Hsla {
     match mark {
         Mark::Waiting => colors.gold,
         Mark::Working => colors.working,
@@ -522,7 +523,7 @@ fn mark_color(mark: Mark, colors: &Colors, otherwise: Hsla) -> Hsla {
 impl Workspace {
     /// The mark of a state. The one of what works turns: the window is then
     /// drawn again for its next step.
-    fn mark(&self, mark: Mark, color: Hsla, look: Look) -> impl IntoElement + use<> {
+    pub(super) fn mark(&self, mark: Mark, color: Hsla, look: Look) -> impl IntoElement + use<> {
         self.sized_mark(MARK, mark, color, look)
     }
 
@@ -554,7 +555,12 @@ impl Workspace {
         let end = self.end_of(place)?;
         // In words while there is something to go through first, and a bin
         // where nothing is left but to throw away.
-        let words = if self.to_read(place).is_some() {
+        let words = if self.to_review(place) {
+            Some((
+                REVIEW,
+                "Review what changed and what the agent said last, then merge",
+            ))
+        } else if self.to_read(place).is_some() {
             Some((REVIEW, "Review what the agent said last, then merge"))
         } else if end == End::Ready {
             Some((MERGE, "Ready: merge it and remove this worktree…"))
@@ -1621,12 +1627,18 @@ impl Workspace {
             .flex()
             .border_b_1()
             .border_color(colors.line_on_stone)
-            .child(heading);
+            .child(heading)
+            .children(match making {
+                Some(_) => None,
+                None => self.changes_tab(look, cx),
+            });
+        let is_covered = self.review().is_some();
         for (index, tab) in tabs.iter().enumerate() {
             let mark = status::mark(tab);
             let to_open = tab.id.clone();
-            let is_selected = selected == Some(&tab.id);
-            let on_screen = is_selected || panes.iter().any(|pane| pane.id == tab.id);
+            let is_selected = !is_covered && selected == Some(&tab.id);
+            let on_screen =
+                is_selected || !is_covered && panes.iter().any(|pane| pane.id == tab.id);
             let actions = menu::of_tab(&tab.id, !panes.is_empty());
             let label = SharedString::from(status::label(tab).to_owned());
             let dragged = label.clone();
@@ -2300,13 +2312,13 @@ impl Workspace {
         let content = self.shown_content(look, window, cx);
         let alone = self
             .selected()
-            .filter(|_| !self.in_settings && !self.layouts.contains_key(&self.place));
+            .filter(|_| !self.is_covered() && !self.layouts.contains_key(&self.place));
         let target = alone.and_then(|tab| self.drop_target(tab, look, cx));
         // Over the terminal that is not there yet, which takes what is
         // typed meanwhile.
         let making = match &self.selection {
             Selection::Starting(_, Some(_))
-                if !self.in_settings
+                if !self.is_covered()
                     && self.is_starting(cx)
                     && self.starting_since.elapsed() >= LONG_START =>
             {
@@ -2408,6 +2420,8 @@ impl Workspace {
         let without_marble = if self.in_settings {
             // In the place of the terminal, until the user has chosen.
             Some(self.settings_page(look, cx))
+        } else if let Some(changes) = self.review_page(look, window, cx) {
+            Some(changes)
         } else if gone.is_some() {
             None
         } else {
@@ -3058,7 +3072,7 @@ impl Workspace {
 
 impl Workspace {
     /// The colors and the room there is, for the window as it is now.
-    fn look(&self, window: &Window, cx: &App) -> Look {
+    pub(super) fn look(&self, window: &Window, cx: &App) -> Look {
         let theme = theme::current(cx);
         let settings = settings::current(cx);
         Look {
@@ -3078,6 +3092,7 @@ impl Render for Workspace {
         self.drawn.clear();
         self.turns.set(false);
         self.note_what_is_read(window);
+        self.note_what_is_reviewed(window, cx);
         // Let go of where it goes nowhere: it is no longer over anything.
         if !cx.has_active_drag() {
             self.dropping = None;
