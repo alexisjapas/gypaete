@@ -193,6 +193,32 @@ message Worktree {
   // Its work was said to be ready to be merged (`MarkReady`). Absent when it
   // was not, and when what it holds is no longer what was said to be ready.
   Readiness readiness = 8;
+  // Where it is in the line of those that were ready and that a merge made
+  // late. Absent when it is in none, and once it is ready again.
+  Update update = 9;
+}
+
+// What becomes of a worktree that was ready to be merged and that a merge
+// made late: its agent is asked to take in what the main working tree has,
+// one worktree of a repository at a time.
+message Update {
+  enum Step {
+    STEP_UNSPECIFIED = 0;
+    // Another one comes first: it has its turn once that one is merged.
+    STEP_IN_LINE = 1;
+    // It is its turn, and its agent was not asked yet.
+    STEP_HELD = 2;
+    // Its agent was asked, and has not said that it is ready.
+    STEP_ASKED = 3;
+    // Nothing goes on without the user.
+    STEP_BLOCKED = 4;
+  }
+  Step step = 1;
+  // In line, the branch of the one that comes just before. Held or blocked,
+  // the reason, in words that follow "because".
+  string words = 2;
+  // The session of the agent that is asked; empty when there is none.
+  string session = 3;
 }
 
 // Work that was said to be ready to be merged.
@@ -541,6 +567,10 @@ message ClientMessage {
     Proposal propose = 39;
     // Reply: `Ok`, also when it is no longer there.
     DismissProposal dismiss_proposal = 40;
+    // Reply: `Ok`, once it is in the line of those to update.
+    UpdateWorktree update_worktree = 45;
+    // Reply: `Ok`, also when it is in no line.
+    LeaveWorktree leave_worktree = 46;
     // Only when attached, and with a numbering that a frame of the session
     // gave: a host that gives none does not answer. Reply: `Lines`.
     ReadLines read_lines = 60;
@@ -716,6 +746,27 @@ message UnmarkReady {
 message DismissProposal {
   // `Proposal.id`.
   uint64 id = 1;
+}
+
+// Has the agent of a worktree that was ready, and that is late, asked to take
+// in what the main working tree has. It joins the line of those that a merge
+// made late; one whose agent was asked already is asked again. Refused for a
+// worktree that is not known to be late.
+message UpdateWorktree {
+  // The repository: its name, or an absolute path anywhere inside it.
+  string repository = 1;
+  // The name of the worktree.
+  string name = 2;
+}
+
+// Takes a worktree out of that line: its agent is not asked, not after the
+// next merges either, until it is said to be ready again. What was asked
+// already goes on.
+message LeaveWorktree {
+  // The name of the repository.
+  string repository = 1;
+  // The name of the worktree. Empty: all those of the repository.
+  string name = 2;
 }
 
 // Merges a worktree that is ready into what the main working tree has checked

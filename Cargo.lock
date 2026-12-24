@@ -2411,6 +2411,7 @@ name = "gypaete-agents"
 version = "0.0.0"
 dependencies = [
  "gypaete-proto",
+ "gypaete-term",
  "serde_json",
  "sha2",
  "thiserror 2.0.21",

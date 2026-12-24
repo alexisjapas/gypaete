@@ -269,6 +269,36 @@ pub struct WorktreeInfo {
     /// Its work was said to be ready to be merged. `None` when it was not,
     /// and when what it holds is no longer what was said to be ready.
     pub readiness: Option<Readiness>,
+    /// Where it is in the line of those that were ready and that a merge
+    /// made late. `None` when it is in none, and once it is ready again.
+    pub update: Option<Update>,
+}
+
+/// What becomes of a worktree that was ready to be merged and that a merge
+/// made late (ADR 0033): its agent is asked to take in what the main working
+/// tree has, one worktree of a repository at a time.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Update {
+    pub step: UpdateStep,
+    /// The session of the agent that is asked; `None` when there is none.
+    pub session: Option<SessionId>,
+}
+
+/// How far that is.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum UpdateStep {
+    /// From a newer daemon: this version cannot tell.
+    #[default]
+    Unknown,
+    /// Another one comes first, and is to be merged: this is the branch of
+    /// the one just before.
+    After(String),
+    /// It is its turn, and its agent was not asked yet, for this reason.
+    Held(String),
+    /// Its agent was asked, and has not said that it is ready.
+    Asked,
+    /// Nothing goes on without the user, for this reason.
+    Blocked(String),
 }
 
 /// Work that was said to be ready to be merged (ADR 0028).
@@ -563,6 +593,18 @@ pub enum ClientRequest {
     /// Forgets what an agent proposed, by its identifier. Answered with
     /// [`ServerReply::Ok`].
     DismissProposal(u64),
+    /// Has the agent of a worktree that was ready, and that is late, asked
+    /// to take in what the main working tree has. It joins the line of
+    /// those that a merge made late; one whose agent was asked already is
+    /// asked again.
+    UpdateWorktree {
+        /// Its name, or an absolute path anywhere inside it.
+        repository: String,
+        name: String,
+    },
+    /// Takes a worktree out of that line, or all those of the repository
+    /// when `name` is empty. What was asked already goes on.
+    LeaveWorktree { repository: String, name: String },
     /// Merges a worktree that is ready into what the main working tree has
     /// checked out, and removes it with its sessions. Refused with nothing
     /// merged when it cannot be. Answered with [`ServerReply::Ok`].
@@ -893,6 +935,20 @@ impl WireMessage for ClientMessage {
             ClientRequest::Propose { session, proposal } => {
                 (Some(session), Body::Propose(proposal_to_wire(proposal)))
             }
+            ClientRequest::UpdateWorktree { repository, name } => (
+                None,
+                Body::UpdateWorktree(wire::UpdateWorktree {
+                    repository: repository.clone(),
+                    name: name.clone(),
+                }),
+            ),
+            ClientRequest::LeaveWorktree { repository, name } => (
+                None,
+                Body::LeaveWorktree(wire::LeaveWorktree {
+                    repository: repository.clone(),
+                    name: name.clone(),
+                }),
+            ),
             ClientRequest::DismissProposal(id) => (
                 None,
                 Body::DismissProposal(wire::DismissProposal { id: *id }),
@@ -1059,6 +1115,14 @@ impl WireMessage for ClientMessage {
                 proposal: proposal_from_wire(proposal),
             },
             Some(Body::DismissProposal(dismiss)) => ClientRequest::DismissProposal(dismiss.id),
+            Some(Body::UpdateWorktree(update)) => ClientRequest::UpdateWorktree {
+                repository: update.repository,
+                name: update.name,
+            },
+            Some(Body::LeaveWorktree(leave)) => ClientRequest::LeaveWorktree {
+                repository: leave.repository,
+                name: leave.name,
+            },
             Some(Body::UnmarkReady(unmark)) => ClientRequest::UnmarkReady {
                 directory: unmark.directory,
             },
@@ -1159,6 +1223,7 @@ impl WireMessage for ServerMessage {
                                         session: name_of_session(readiness.session.as_ref()),
                                     }
                                 }),
+                                update: worktree.update.as_ref().map(update_to_wire),
                             })
                             .collect(),
                     }),
@@ -1281,6 +1346,7 @@ impl WireMessage for ServerMessage {
                             behind: readiness.behind,
                             session: session_named(readiness.session),
                         }),
+                        update: worktree.update.map(update_from_wire),
                     })
                     .collect(),
             )),
@@ -1693,6 +1759,37 @@ fn session_named(name: String) -> Option<SessionId> {
     (!name.is_empty()).then(|| SessionId::new(name))
 }
 
+fn update_to_wire(update: &Update) -> wire::Update {
+    use wire::update::Step;
+    let (step, words) = match &update.step {
+        UpdateStep::Unknown => (Step::Unspecified, ""),
+        UpdateStep::After(branch) => (Step::InLine, branch.as_str()),
+        UpdateStep::Held(why) => (Step::Held, why.as_str()),
+        UpdateStep::Asked => (Step::Asked, ""),
+        UpdateStep::Blocked(why) => (Step::Blocked, why.as_str()),
+    };
+    wire::Update {
+        step: step as i32,
+        words: words.to_owned(),
+        session: name_of_session(update.session.as_ref()),
+    }
+}
+
+fn update_from_wire(update: wire::Update) -> Update {
+    use wire::update::Step;
+    let step = match update.step() {
+        Step::Unspecified => UpdateStep::Unknown,
+        Step::InLine => UpdateStep::After(update.words),
+        Step::Held => UpdateStep::Held(update.words),
+        Step::Asked => UpdateStep::Asked,
+        Step::Blocked => UpdateStep::Blocked(update.words),
+    };
+    Update {
+        step,
+        session: session_named(update.session),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use gypaete_term::{Emulator, EmulatorConfig, Snapshot};
@@ -1902,6 +1999,14 @@ mod tests {
                 },
             },
             ClientRequest::DismissProposal(7),
+            ClientRequest::UpdateWorktree {
+                repository: "gypaete".to_owned(),
+                name: "tarn".to_owned(),
+            },
+            ClientRequest::LeaveWorktree {
+                repository: "gypaete".to_owned(),
+                name: String::new(),
+            },
             ClientRequest::ListRepositories,
             ClientRequest::ListWorktrees {
                 repository: String::new(),
@@ -2044,6 +2149,7 @@ mod tests {
                     locked: false,
                     missing: false,
                     readiness: None,
+                    update: None,
                 },
                 WorktreeInfo {
                     repository: "gypaete".to_owned(),
@@ -2052,6 +2158,10 @@ mod tests {
                         summary: "the wheel scrolls the right way".to_owned(),
                         ahead: 3,
                         behind: 1,
+                        session: Some(SessionId::new("s7")),
+                    }),
+                    update: Some(Update {
+                        step: UpdateStep::After("ibex".to_owned()),
                         session: Some(SessionId::new("s7")),
                     }),
                     ..WorktreeInfo::default()
@@ -2065,6 +2175,10 @@ mod tests {
                     locked: true,
                     missing: true,
                     readiness: None,
+                    update: Some(Update {
+                        step: UpdateStep::Asked,
+                        session: None,
+                    }),
                 },
             ]),
             ServerReply::Worktrees(Vec::new()),
