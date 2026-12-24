@@ -31,7 +31,7 @@ use gpui::{
 };
 use gypaete_client::{
     AgentInfo, Client, ClientError, ClientEvent, Comparison, CreateSession, InWorktree, RuntimeDir,
-    SessionId, SessionInfo, WorktreeInfo, replace_daemon,
+    SessionId, SessionInfo, WindowRequest, WorktreeInfo, replace_daemon,
 };
 
 use crate::cli::Options;
@@ -1035,6 +1035,27 @@ impl Workspace {
             body: notice.body.into(),
             actions: Vec::new(),
         });
+    }
+
+    /// The icon of the notification area asks something of this window.
+    pub(crate) fn asked(
+        &mut self,
+        request: WindowRequest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match request {
+            // As its own button does. What it shows is kept for the next.
+            WindowRequest::Hide => window.remove_window(),
+            WindowRequest::Show(session) => {
+                if let Some(session) = session
+                    && self.sessions.iter().any(|known| known.id == session)
+                {
+                    self.select(session, window, cx);
+                }
+                window.activate_window();
+            }
+        }
     }
 
     /// The user answered a notification: they want to see that session.

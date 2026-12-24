@@ -77,3 +77,4 @@ changed in an afternoon does not need one.
 | [0036](0036-the-changes-are-beside-the-terminal.md) | The changes are shown beside the terminal, or with all the room (refines 0032) | Accepted |
 | [0037](0037-the-daemon-keeps-the-order-of-the-repositories.md) | The daemon keeps the order of the repositories, which the window changes by dragging one (refines 0018 and 0024) | Accepted |
 | [0039](0039-tasks-in-the-background-keep-an-agent-at-work.md) | Tasks an agent left in the background keep it at work (refines 0017 and 0032) | Accepted |
+| [0040](0040-each-window-says-that-it-is-open.md) | Each window says that it is open, and the icon hides it (refines 0022) | Proposed |

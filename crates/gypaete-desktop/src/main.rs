@@ -40,8 +40,8 @@ use std::time::Instant;
 use anyhow::{Context as _, anyhow};
 use gpui::{App, AppContext as _, TitlebarOptions, WindowOptions, px, size};
 use gypaete_client::{
-    ClientError, OwnProgram, RuntimeDir, daemon_program, data_dir_from_env, settings_file,
-    start_tray, tray_program,
+    ClientError, OwnProgram, RuntimeDir, WindowSocket, daemon_program, data_dir_from_env,
+    settings_file, start_tray, tray_program,
 };
 
 use crate::cli::{Invocation, Options};
@@ -174,6 +174,15 @@ fn run(options: Options) -> anyhow::Result<()> {
         }
     }
 
+    // How the icon knows of this window, and asks it to hide or to show a
+    // session. It is no more once the application has quit: how the window
+    // was left is written by then, and the icon can open the next one.
+    let socket = Rc::new(RefCell::new(None));
+    let opened = Rc::clone(&socket);
+    // A measurement is not a window to hide.
+    let is_asked = options.bench_typing.is_none();
+    let directory = connector.runtime_dir.clone();
+
     let failure = Failure::default();
     let window_failure = failure.clone();
     gpui_platform::application().run(move |cx: &mut App| {
@@ -217,13 +226,35 @@ fn run(options: Options) -> anyhow::Result<()> {
         });
         cx.spawn(async move |cx| match window.await {
             // A click on a notification leads to the session it was about.
-            Ok(window) => cx.update(|cx| {
-                cx.on_system_notification_response(move |response, cx| {
-                    let _ = window.update(cx, |workspace, window, cx| {
-                        workspace.notification_clicked(&response.tag, window, cx);
+            Ok(window) => {
+                cx.update(|cx| {
+                    cx.on_system_notification_response(move |response, cx| {
+                        let _ = window.update(cx, |workspace, window, cx| {
+                            workspace.notification_clicked(&response.tag, window, cx);
+                        });
                     });
                 });
-            }),
+                if !is_asked {
+                    return;
+                }
+                let (sender, asked) = async_channel::unbounded();
+                match WindowSocket::open(&directory, move |request| {
+                    let _ = sender.send_blocking(request);
+                }) {
+                    Ok(socket) => *opened.borrow_mut() = Some(socket),
+                    Err(error) => {
+                        log::warn!("the icon does not know of this window: {error}");
+                    }
+                }
+                while let Ok(request) = asked.recv().await {
+                    let done = window.update(cx, |workspace, window, cx| {
+                        workspace.asked(request, window, cx);
+                    });
+                    if done.is_err() {
+                        break;
+                    }
+                }
+            }
             Err(error) => {
                 eprintln!("gypaete-desktop: failed to open a window: {error:#}");
                 cx.update(|cx| cx.quit());
@@ -234,6 +265,7 @@ fn run(options: Options) -> anyhow::Result<()> {
     });
 
     // The event loop has ended: the application has quit.
+    drop(socket.take());
     let failure = failure.lock().ok().and_then(|mut failure| failure.take());
     match failure {
         Some(reason) => Err(anyhow!(reason)).context("failed to start the session"),

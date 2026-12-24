@@ -133,7 +133,8 @@ What it does and does not do:
   the number of agents that work, and is largest when one waits for you. It
   blinks once in a while, unless the animations are off in the settings. A
   click makes it blink and opens its menu, which opens the
-  window, on a session that waits when one does, restarts Gypaete as the
+  window, on a session that waits when one does, or hides the one that is
+  open (it closes, and the next one opens as it was left), restarts Gypaete as the
   build that is installed (the daemon, the icon and the windows; the
   sessions keep running), and stops everything: the sessions are then
   stopped, and kept. `--no-tray` opens the window without it. It needs a desktop with a notification area that

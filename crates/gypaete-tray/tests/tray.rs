@@ -17,13 +17,20 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use gypaete_client::{AgentEvent, AgentEventKind, Client, CreateSession, RuntimeDir, SessionId};
+use gypaete_client::{
+    AgentEvent, AgentEventKind, Client, CreateSession, RuntimeDir, SessionId, WindowRequest,
+    WindowSocket,
+};
 use gypaete_daemon::{Daemon, DaemonConfig, GitCli, ThreadLauncher};
 use gypaete_term::GridSize;
 use zbus::zvariant::{OwnedValue, Value};
 
 /// How long a test waits for something before it is declared missing.
 const PATIENCE: Duration = Duration::from_secs(20);
+
+/// What the icon says once the program of a window it started is over, and
+/// it would start another one.
+const ENDED: &str = "the program of a window ended";
 
 const ITEM_PATH: &str = "/StatusNotifierItem";
 const ITEM: &str = "org.kde.StatusNotifierItem";
@@ -528,6 +535,17 @@ impl Desktop {
             .expect("a program started by the icon")
     }
 
+    /// Opens a window in the test process: it is there for the icon until
+    /// it is dropped, and what it is asked is received.
+    fn open_a_window(&self) -> (WindowSocket, Receiver<WindowRequest>) {
+        let (sender, asked) = mpsc::channel();
+        let window = WindowSocket::open(&self.runtime_dir, move |request| {
+            let _ = sender.send(request);
+        })
+        .expect("the window listens");
+        (window, asked)
+    }
+
     fn ran_nothing(&self) {
         if let Ok(line) = self.ran.try_recv() {
             panic!("nothing was to be started, and this was: {line}");
@@ -567,7 +585,12 @@ fn install(root: &Path, name: &str, tag: &str) -> PathBuf {
     let said = said.display();
     script(
         &bin.join("gypaete-desktop"),
-        &format!("echo \"{tag}window $GYPAETE_RUNTIME_DIR $*\" > {said}\n"),
+        // It ends at once, unless the test has it take its time.
+        &format!(
+            "echo \"{tag}window $GYPAETE_RUNTIME_DIR $*\" > {said}\n\
+             while [ -e {slow} ]; do sleep 0.05; done\n",
+            slow = root.join("slow").display()
+        ),
     );
     // `gypaete daemon --replace` says `ready` once the daemon it starts
     // is, or why it could not take the place of the other one.
@@ -657,7 +680,7 @@ impl Drop for Tray {
 #[test]
 fn the_eye_follows_the_daemon_and_its_agents() {
     let desktop = Desktop::new();
-    let _tray = desktop.run_tray(&[]);
+    let tray = desktop.run_tray(&[]);
     let item = desktop.registration();
 
     // No daemon: the eye is closed, and the icon started none.
@@ -768,6 +791,7 @@ fn the_eye_follows_the_daemon_and_its_agents() {
         desktop.ran(),
         desktop.says("window", &format!("--session {session}"))
     );
+    tray.said(ENDED);
     desktop.click(&item, "Open Gypaete");
     assert_eq!(desktop.ran(), desktop.says("window", ""));
 
@@ -937,6 +961,91 @@ fn restarting_goes_on_in_the_build_that_is_installed() {
 }
 
 #[test]
+fn the_menu_hides_the_window_that_is_open_and_opens_one_when_there_is_none() {
+    let desktop = Desktop::new();
+    // A window that crashed left its socket: it is not one that is open.
+    let crashed = desktop.runtime_dir.windows().join("1-0.sock");
+    drop(std::os::unix::net::UnixListener::bind(&crashed).expect("listen"));
+    // One that was there before the icon is.
+    let (first, asked) = desktop.open_a_window();
+    let daemon = desktop.start_daemon();
+    let session = desktop.start_session(&desktop.client());
+    let _tray = desktop.run_tray(&[]);
+    let item = desktop.registration();
+    let menu = |line: &'static str| {
+        [
+            line,
+            "Restart Gypaete",
+            "Stop everything",
+            "  Stop the session and Gypaete",
+        ]
+    };
+    desktop.wait_for_menu(&item, &menu("Hide Gypaete"));
+    assert!(!crashed.exists());
+
+    // It closes when it is asked, and the menu says so once it has.
+    desktop.click(&item, "Hide Gypaete");
+    assert_eq!(asked.recv_timeout(PATIENCE), Ok(WindowRequest::Hide));
+    drop(first);
+    desktop.wait_for_menu(&item, &menu("Open Gypaete"));
+    desktop.ran_nothing();
+
+    // While one is on its way, no other is started. What is asked for
+    // meanwhile is shown once it is there.
+    gypaete_client::report(
+        &desktop.runtime_dir.daemon_socket(),
+        "test hook",
+        &session,
+        AgentEvent::new(AgentEventKind::Blocked),
+        PATIENCE,
+    )
+    .expect("the daemon takes the report in");
+    desktop.wait_for_eye(&item, "gypaete-eye-attention");
+    std::fs::write(desktop.root.join("slow"), "").expect("write");
+    desktop.click(&item, "Open Gypaete");
+    assert_eq!(desktop.ran(), desktop.says("window", ""));
+    desktop.click(&item, "Open Gypaete");
+    desktop.click(&item, "fix__parser waits for you");
+    // Each click is taken in before the menu is read again.
+    desktop.menu(&item).expect("the menu");
+    let (second, asked) = desktop.open_a_window();
+    let show = WindowRequest::Show(Some(session));
+    assert_eq!(asked.recv_timeout(PATIENCE).as_ref(), Ok(&show));
+    let with_a_line = |line: &'static str| {
+        let mut lines = vec!["fix__parser waits for you", "---"];
+        lines.extend(menu(line));
+        lines
+    };
+    desktop.wait_for_menu(&item, &with_a_line("Hide Gypaete"));
+
+    // The line of a session leads the window that is open to it. With two,
+    // it is the one that was opened last, and both are hidden.
+    let (third, asked_third) = desktop.open_a_window();
+    desktop.wait_for("both windows are known", || {
+        desktop.click(&item, "fix__parser waits for you");
+        let _ = asked.recv_timeout(Duration::from_millis(100));
+        desktop.open_the_menu(&item);
+        asked_third.try_recv().ok()
+    });
+    desktop.click(&item, "Hide Gypaete");
+    for asked in [&asked, &asked_third] {
+        loop {
+            let request = asked.recv_timeout(PATIENCE).expect("asked to hide");
+            if request == WindowRequest::Hide {
+                break;
+            }
+            assert_eq!(request, show);
+        }
+    }
+    drop(second);
+    desktop.wait_for_menu(&item, &with_a_line("Hide Gypaete"));
+    drop(third);
+    desktop.wait_for_menu(&item, &with_a_line("Open Gypaete"));
+    desktop.ran_nothing();
+    drop(daemon);
+}
+
+#[test]
 fn one_icon_is_enough() {
     let desktop = Desktop::new();
     let _tray = desktop.run_tray(&[]);
@@ -978,6 +1087,7 @@ fn the_icon_is_the_build_of_the_window_opened_last() {
     desktop.wait_for_eye(&item, "gypaete-eye-asleep");
     desktop.click(&item, "Open Gypaete");
     assert_eq!(desktop.ran(), desktop.says("next window", ""));
+    tray.said(ENDED);
     assert!(tray.is_running());
     assert!(!desktop.runtime_dir.tray_next().exists());
 

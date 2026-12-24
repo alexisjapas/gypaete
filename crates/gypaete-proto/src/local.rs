@@ -128,6 +128,12 @@ impl RuntimeDir {
         self.0.join("tray.next")
     }
 
+    /// The directory where each window that is open has its socket, for the
+    /// icon of the notification area to know of it.
+    pub fn windows(&self) -> PathBuf {
+        self.0.join("windows")
+    }
+
     /// Where the daemon keeps the number of the next session.
     pub fn session_counter(&self) -> PathBuf {
         self.0.join("next-session")
@@ -176,10 +182,10 @@ impl RuntimeDir {
     /// Creates the directories, readable by their owner only: whoever can
     /// write to a socket here can type into the user's terminals.
     pub fn create(&self) -> io::Result<()> {
-        DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(self.hosts())
+        let mut private = DirBuilder::new();
+        private.recursive(true).mode(0o700);
+        private.create(self.hosts())?;
+        private.create(self.windows())
     }
 }
 
@@ -355,7 +361,11 @@ mod tests {
         directory.create().expect("create");
         // Creating them again is not an error.
         directory.create().expect("create again");
-        for path in [directory.path().to_owned(), directory.hosts()] {
+        for path in [
+            directory.path().to_owned(),
+            directory.hosts(),
+            directory.windows(),
+        ] {
             let mode = std::fs::metadata(&path)
                 .expect("metadata")
                 .permissions()

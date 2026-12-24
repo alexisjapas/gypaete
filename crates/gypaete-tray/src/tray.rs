@@ -2,22 +2,24 @@
 //! it finds there, and does what its menu is asked.
 //!
 //! Nothing is looked at again after a delay. The daemon reports what
-//! changes, the kernel tells when the socket of a daemon appears, and the
+//! changes, the kernel tells when the socket of a daemon or of a window
+//! appears and when a window is no more, and the
 //! desktop tells what the user clicks: each is an event of one loop. The
 //! one thing that comes with time is the eye that blinks.
 
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt as _;
 use std::os::unix::process::CommandExt as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gypaete_client::{
     Client, ClientEvent, OwnProgram, RUNTIME_DIR_VARIABLE, RuntimeDir, SessionId, SessionInfo,
-    animations_in, daemon_program, settings_file, wait_for_starting_daemon, window_program,
+    WindowLink, WindowRequest, animations_in, daemon_program, is_window_socket, settings_file,
+    wait_for_starting_daemon, window_program, window_sockets,
 };
 
 use crate::blinks::Blinks;
@@ -38,6 +40,10 @@ pub(crate) const RESTART_OPTION: &str = "--restart";
 /// those this program was started with are used up.
 const ACTIVATION_VARIABLES: [&str; 2] = ["XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"];
 
+/// How long a window that was started is taken to be on its way, when it
+/// neither says that it is open nor ends: another one can be opened then.
+const ON_ITS_WAY: Duration = Duration::from_secs(10);
+
 pub(crate) struct Config {
     pub(crate) directory: RuntimeDir,
     /// The program of this process as it was started, to start it again
@@ -57,6 +63,12 @@ enum Event {
     /// Another icon was started for the directory, and left the path of its
     /// program.
     Next,
+    /// The socket of a window appeared: the window is open.
+    WindowOpened(PathBuf),
+    /// The window of this number is no more.
+    WindowClosed(u64),
+    /// The program of the window that was started under this number ended.
+    WindowEnded(u64),
     /// The desktop told something of the icon.
     Desktop(Told),
     /// What the user asked for could not be done.
@@ -79,6 +91,22 @@ struct Connected {
     build: Build,
 }
 
+/// A window that is open.
+struct OpenWindow {
+    /// Tells it from the others, and from one that closed.
+    number: u64,
+    socket: PathBuf,
+    link: WindowLink,
+}
+
+/// A window that was started and is not open yet.
+struct Opening {
+    number: u64,
+    since: Instant,
+    /// The session that was asked for since, to show once it is open.
+    then: Option<SessionId>,
+}
+
 struct Tray {
     directory: RuntimeDir,
     own: Option<OwnProgram>,
@@ -88,6 +116,11 @@ struct Tray {
     /// How many connections were tried: what one of them still reports
     /// after it was given up is told apart by its number.
     connections: u64,
+    /// The windows that are open, the one opened last at the end.
+    windows: Vec<OpenWindow>,
+    opening: Option<Opening>,
+    /// How many windows were met or started.
+    numbered: u64,
     /// What the last thing the user asked for could not do.
     failure: Option<String>,
     /// The daemon said that everything was asked to end: when it hangs up,
@@ -135,12 +168,24 @@ pub(crate) fn run(config: Config) -> Result<(), String> {
     })
     .map_err(|error| format!("cannot watch {}: {error}", directory.path().display()))?;
 
+    let windows = directory.windows();
+    let (opened, appeared_in) = (events.clone(), windows.clone());
+    watch::appearances(&windows, move |name| {
+        if is_window_socket(name) {
+            let _ = opened.send(Event::WindowOpened(appeared_in.join(name)));
+        }
+    })
+    .map_err(|error| format!("cannot watch {}: {error}", windows.display()))?;
+
     let mut tray = Tray {
         directory,
         own,
         events: events.clone(),
         daemon: None,
         connections: 0,
+        windows: Vec::new(),
+        opening: None,
+        numbered: 0,
         failure,
         leaving: false,
         bus_gone: false,
@@ -149,6 +194,9 @@ pub(crate) fn run(config: Config) -> Result<(), String> {
     };
     tray.give_way();
     tray.connect();
+    for socket in window_sockets(&tray.directory) {
+        tray.window_opened(&socket);
+    }
 
     // Before the icon is there: once it is, the end of the bus is not
     // missed, and a bus that cannot be reached shows no icon at all.
@@ -239,7 +287,7 @@ impl Tray {
                 build: daemon.build,
             },
         };
-        shown::shown(daemon, self.failure.as_deref())
+        shown::shown(daemon, !self.windows.is_empty(), self.failure.as_deref())
     }
 
     /// Connects to the daemon that runs, if one does. The icon starts
@@ -354,6 +402,18 @@ impl Tray {
             }
             // From a connection that was given up.
             Event::Daemon(..) => {}
+            Event::WindowOpened(socket) => self.window_opened(&socket),
+            Event::WindowClosed(number) => self.window_closed(number),
+            Event::WindowEnded(number) => {
+                log::info!("the program of a window ended");
+                if self
+                    .opening
+                    .as_ref()
+                    .is_some_and(|opening| opening.number == number)
+                {
+                    self.opening = None;
+                }
+            }
             Event::Desktop(Told::Asked(action, token)) => return self.asked(action, token),
             Event::Desktop(Told::Opened) => self.blinks.clicked(may_move, Instant::now()),
             Event::Desktop(Told::Area(area)) => self.area = area,
@@ -397,13 +457,89 @@ impl Tray {
         Flow::Stay
     }
 
+    /// A window is open, or was: what one that crashed left is not one.
+    fn window_opened(&mut self, socket: &Path) {
+        // Both found there and told of, when it opened in between.
+        if self.windows.iter().any(|open| open.socket == socket) {
+            return;
+        }
+        self.numbered += 1;
+        let (number, events) = (self.numbered, self.events.clone());
+        let link = WindowLink::connect(socket, move || {
+            let _ = events.send(Event::WindowClosed(number));
+        });
+        let link = match link {
+            Ok(link) => link,
+            Err(error) => {
+                log::info!("no window on {}: {error}", socket.display());
+                return;
+            }
+        };
+        if let Some(session) = self.opening.take().and_then(|opening| opening.then)
+            && let Err(error) = link.ask(&WindowRequest::Show(Some(session)))
+        {
+            log::info!("the window that opened closed at once: {error}");
+        }
+        self.windows.push(OpenWindow {
+            number,
+            socket: socket.to_owned(),
+            link,
+        });
+    }
+
+    fn window_closed(&mut self, number: u64) {
+        let Some(at) = self.windows.iter().position(|open| open.number == number) else {
+            return;
+        };
+        // Only a window that did not end well left its socket.
+        let _ = std::fs::remove_file(self.windows.remove(at).socket);
+    }
+
+    /// Shows the window, on `session` if one is named: the one that is
+    /// open, the one on its way, or else a new one. There is never a second
+    /// one from here.
+    fn open(&mut self, session: Option<SessionId>, token: Option<String>) {
+        if let Some(window) = self.windows.last() {
+            match window.link.ask(&WindowRequest::Show(session.clone())) {
+                Ok(()) => return,
+                Err(error) => log::info!("the window is closing, another one opens: {error}"),
+            }
+        }
+        if let Some(opening) = &mut self.opening
+            && opening.since.elapsed() < ON_ITS_WAY
+        {
+            opening.then = session.or(opening.then.take());
+            return;
+        }
+
+        self.numbered += 1;
+        let (number, events) = (self.numbered, self.events.clone());
+        let ended = move || {
+            let _ = events.send(Event::WindowEnded(number));
+        };
+        match open_window(&self.directory, session.as_ref(), token, ended) {
+            Ok(()) => {
+                self.opening = Some(Opening {
+                    number,
+                    since: Instant::now(),
+                    then: None,
+                });
+            }
+            Err(reason) => self.failure = Some(format!("The window was not opened: {reason}")),
+        }
+    }
+
     /// What the user asked for in the menu.
     fn asked(&mut self, action: Action, token: Option<String>) -> Flow {
         self.failure = None;
         match action {
-            Action::Open(session) => {
-                if let Err(reason) = open_window(&self.directory, session.as_ref(), token) {
-                    self.failure = Some(format!("The window was not opened: {reason}"));
+            Action::Open(session) => self.open(session, token),
+            Action::Hide => {
+                for window in &self.windows {
+                    // One that cannot be asked is closing already.
+                    if let Err(error) = window.link.ask(&WindowRequest::Hide) {
+                        log::info!("a window was not asked to hide: {error}");
+                    }
                 }
             }
             Action::Restart => {
@@ -445,11 +581,13 @@ impl Tray {
 }
 
 /// Opens the window of the directory, on `session` if one is named. With
-/// `token` it may take the focus of the desktop.
+/// `token` it may take the focus of the desktop. Calls `ended` when the
+/// program of the window ends.
 fn open_window(
     directory: &RuntimeDir,
     session: Option<&SessionId>,
     token: Option<String>,
+    ended: impl FnOnce() + Send + 'static,
 ) -> Result<(), String> {
     let program = window_program();
     let mut command = Command::new(&program);
@@ -476,6 +614,7 @@ fn open_window(
         .name("gypaete-tray-window-reaper".to_owned())
         .spawn(move || {
             let _ = window.wait();
+            ended();
         });
     Ok(())
 }
