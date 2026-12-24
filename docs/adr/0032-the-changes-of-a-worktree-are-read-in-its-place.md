@@ -13,7 +13,11 @@ lines of one file at a time, when the window comes to them. The view compares
 again when an agent there ends its turn or the daemon changed something, and
 on request. "Review" on a worktree that is ready opens the changes, then the
 message of its agent if it was not read; "Merge" comes after both, and a new
-commit asks for the changes to be opened again.
+commit asks for the changes to be opened again. Comments are written on lines,
+kept by the window, and sent all at once to one agent of the worktree, as a
+message in its terminal. The daemon only hands it over while the agent is at
+rest, and refuses otherwise: nothing is queued. The window lets go of the
+comments once the agent is seen to work.
 
 ## Context
 
@@ -77,6 +81,37 @@ window keeps that commit with the rest of how it was left: another one is to
 be opened again. When the daemon cannot tell the changes, there is nothing to
 open, and that step is passed over.
 
+**Comments are on lines, and belong to the window.** A click on a line, or a
+drag over several, opens a box under them. A comment keeps its lines as they
+were when it was written, and is shown under them for as long as they are
+found: where they were, or else in the only place of the file that has the
+same ones. If not, it goes under the name of the file and says that its lines
+changed. The window keeps the comments in `window.json` until they are sent.
+A worktree that is ready has "Review" and not "Merge" while it has some.
+
+**They are sent as one message, in the terminal of the agent.** `TellAgent`
+gives the daemon what the user asks for, in one line, and what goes with it:
+for each comment the file, the lines, the code and the words. The adapter of
+the agent says how to write that in its terminal. For Claude Code, the
+request is typed, the rest is a bracketed paste, and Enter follows, in one
+write. Claude Code marks for its model what was pasted, as text its user may
+not have written: the typed line is what asks for it to be followed. Control
+characters are taken out, so that nothing in a line of code can end the paste
+or be read as a key.
+
+**Only to an agent at rest, and never later.** The daemon hands a message to
+an agent that is idle or done, by what its hooks said, and refuses one that
+works, that waits for an answer, or of which nothing is known. It checks when
+it is asked, whatever the window showed. The window says why it cannot send,
+and the button comes back when the agent is done.
+
+**The user says which agent.** With one agent there is one button; with
+several, one for each, with what it does.
+
+**The comments go once they are taken.** That the bytes were written does not
+tell that the agent took them. The window lets go of the comments when that
+agent is seen to work, and says until then that it has not started.
+
 ## Consequences
 
 - Nothing reaches the main branch without its changes having been opened.
@@ -93,6 +128,14 @@ open, and that step is passed over.
   settings of the user that would change that output are turned off.
 - The window holds the lines it read of one worktree, the last one that was
   opened, and lets go of them when another is.
+- What the user had typed in the prompt of the agent, and not sent, goes with
+  the message. Gypaete does not know of it, nor that a menu of the agent is
+  open: it can then take the message for itself. The comments stay, as the
+  agent does not start.
+- The way to write to Claude Code was observed, not documented: 2.1.347 took
+  34 KB of comments whole and started on them. Another version can change it.
+- Codex, OpenCode and Mistral Vibe cannot be sent comments yet: what their
+  terminals make of such a message has to be tried first.
 
 ## Alternatives considered
 
@@ -117,6 +160,22 @@ open, and that step is passed over.
 - **A library for the comparison** (`gix`, `similar`). No process to start.
   ADR-0009 keeps to the git of the user, which also knows their attributes
   and formats.
+
+- **Keeping the message until the agent is done**, and sending it then.
+  Nothing to come back for. The agent may have changed the very lines by
+  then, and a message that leaves on its own, while the user looks elsewhere,
+  can land on something they were typing.
+- **Letting Claude Code queue it**: it takes what is typed while it works.
+  It would then act on it in the middle of its turn, which is what the owner
+  asked not to do.
+- **Pasting all of it.** One rule less. The model is told that a paste may
+  not come from its user, and nothing would say that it does.
+- **A file with the comments**, and one line that points to it. No limit of
+  size and nothing to escape. It leaves a file in the worktree or outside of
+  what the agent may read, and the conversation no longer shows what was
+  asked.
+- **Comments kept by the daemon.** Every client would see them. There is one
+  client that has them today; they can move there with the Android client.
 
 ## References
 

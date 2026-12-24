@@ -85,6 +85,12 @@ impl Known {
         Agent::from_name(self.name).is_some()
     }
 
+    /// Whether it can be handed a message of the user while it runs
+    /// ([`Agent::told`]).
+    pub fn can_be_told(&self) -> bool {
+        Agent::from_name(self.name).is_some_and(|agent| agent.told("", "").is_some())
+    }
+
     /// Where its program is, if it is in one of the directories `path`
     /// lists, as `PATH` lists them: the first one, as a shell would find
     /// it, and as that directory names it. Only absolute directories are
@@ -258,6 +264,18 @@ impl Agent {
             },
         });
         Some(answer.to_string())
+    }
+
+    /// What to send to the terminal of the agent, while it is at rest, for
+    /// it to be handed a message of its user: `words`, which are what they
+    /// ask for, on one line, and what goes with them. `None` for an agent
+    /// that is not known to take it in whole.
+    pub fn told(self, words: &str, besides: &str) -> Option<Vec<u8>> {
+        match self {
+            Agent::Claude => Some(claude::told(words, besides)),
+            // Not tried yet.
+            Agent::Codex => None,
+        }
     }
 
     /// What the agent says of the environment of its project with one hook

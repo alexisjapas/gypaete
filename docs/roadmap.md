@@ -6,8 +6,8 @@ finished when its exit criterion is met, not when its list is ticked.
 
 **Current status: milestone 0 done; milestone 1 implemented, its decisions
 accepted, not proven in daily work yet; milestone 2 in progress.** Of what is
-beyond milestone 2, only the merge of a worktree and the view of its changes,
-of milestone 3, are implemented.
+beyond milestone 2, only the merge of a worktree, the view of its changes and
+the comments on them, of milestone 3, are implemented.
 
 | # | Milestone | Exit criterion |
 |---|---|---|
@@ -312,7 +312,10 @@ What came out of it so far:
   ([ADR-0032](adr/0032-the-changes-of-a-worktree-are-read-in-its-place.md),
   proposed and not accepted yet). **Exists** since 2026-12-24, tried in tests
   and not in daily work.
-- Comments on specific lines, sent back to the agent as feedback.
+- Comments on specific lines, sent back to the agent as feedback, all at once
+  and only while it is at rest (the same decision). **Exists** since
+  2026-12-24, for Claude Code only. The real one took such a message whole in
+  a throwaway repository; it was not used in daily work.
 - Commit and push from the tool.
 
 **Exit criterion:** you review an agent's work and send it corrections without

@@ -515,6 +515,25 @@ impl Client {
         }
     }
 
+    /// Hands a message of the user to the agent of a session, as if they had
+    /// typed it there: `words`, which say what they ask for on one line, and
+    /// what goes with them. Refused while the agent works or waits for an
+    /// answer, and for an agent that cannot be told
+    /// ([`AgentInfo::can_be_told`]). That it was sent does not tell that
+    /// the agent took it in: its status does.
+    pub fn tell_agent(
+        &self,
+        session: &SessionId,
+        words: &str,
+        besides: &str,
+    ) -> Result<(), ClientError> {
+        self.inner.request_ok(ClientRequest::TellAgent {
+            session: session.clone(),
+            words: words.to_owned(),
+            besides: besides.to_owned(),
+        })
+    }
+
     /// Says that the work of the worktree `directory` is in, as it is
     /// committed at this moment, is ready to be merged into what the main
     /// working tree has checked out. `summary` says what was done, or

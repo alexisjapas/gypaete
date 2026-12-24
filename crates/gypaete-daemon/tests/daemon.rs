@@ -2054,6 +2054,69 @@ fn what_an_agent_reports_reaches_the_clients_and_survives_the_daemon() {
 }
 
 #[test]
+fn an_agent_is_handed_a_message_only_while_it_is_at_rest() {
+    let directory = TestDir::new();
+    let _daemon = directory.start();
+    // It shows what it is sent, as it is sent.
+    let agent = text(&write_program(
+        &directory.0.path().join("bin").join("claude"),
+        "#!/bin/sh\nstty raw -echo\necho ready\nexec cat -v\n",
+    ));
+    let mut client = directory.client();
+    client.expect_ok(ClientRequest::Subscribe);
+    let session = client
+        .create_agent(&agent, &[], "")
+        .expect("the agent starts")
+        .id;
+    client.screen(&session, |screen| screen.row_text(0).starts_with("ready"));
+    let tell = |besides: &str| ClientRequest::TellAgent {
+        session: session.clone(),
+        words: "Rename it:".to_owned(),
+        besides: besides.to_owned(),
+    };
+
+    let refused = |client: &mut TestClient, why: &str| {
+        let error = client.expect_error(tell("a.rs"));
+        assert_eq!(error.code, ErrorCode::Failed);
+        assert!(error.message.ends_with(why), "{}", error.message);
+    };
+    refused(&mut client, ": nothing is known of what it does");
+    client.report(&session, AgentEvent::new(AgentEventKind::TurnStarted));
+    client.status(&session, Status::Working);
+    refused(&mut client, ": it is at work");
+    client.report(&session, AgentEvent::new(AgentEventKind::Blocked));
+    client.status(&session, Status::Waiting);
+    refused(&mut client, ": it waits for an answer");
+    client.report(&session, AgentEvent::new(AgentEventKind::TurnEnded));
+    client.status(&session, Status::Done);
+    let error = client.expect_error(tell(&"x".repeat(300 << 10)));
+    assert_eq!(error.code, ErrorCode::Invalid);
+
+    client.expect_ok(tell("a.rs, line 3\n+let x = 1;\n"));
+    let screen = client.screen(&session, |screen| {
+        (0..screen.size.rows).any(|row| screen.row_text(row).contains("^M"))
+    });
+    let shown: String = (0..screen.size.rows)
+        .map(|row| screen.row_text(row).trim().to_owned())
+        .collect();
+    // Nothing of what was refused was sent.
+    assert_eq!(
+        shown,
+        "readyRename it: ^[[200~a.rs, line 3+let x = 1;^[[201~^M"
+    );
+
+    let plain = client.create("cat").id;
+    client.report(&plain, AgentEvent::new(AgentEventKind::Started));
+    client.status(&plain, Status::Idle);
+    let error = client.expect_error(ClientRequest::TellAgent {
+        session: plain,
+        words: "Hello.".to_owned(),
+        besides: String::new(),
+    });
+    assert!(error.message.ends_with("cannot be handed a message yet"));
+}
+
+#[test]
 fn what_an_agent_was_started_with_goes_away_with_its_session() {
     let directory = TestDir::new();
     let daemon = directory.start();

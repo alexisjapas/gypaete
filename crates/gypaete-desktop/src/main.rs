@@ -6,6 +6,7 @@
 
 mod changes;
 mod cli;
+mod comments;
 mod drawn;
 mod environment;
 mod feast;
@@ -23,6 +24,7 @@ mod status;
 mod task_prompt;
 mod terminal_element;
 mod terminal_view;
+mod text_box;
 mod theme;
 #[cfg(test)]
 mod window_tests;

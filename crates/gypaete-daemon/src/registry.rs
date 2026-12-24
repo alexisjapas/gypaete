@@ -17,7 +17,7 @@ use gypaete_proto::local::{
 use gypaete_proto::{
     AgentEvent, AgentEventKind, ClientMessage, ClientRequest, CreateSession, ErrorCode, ErrorReply,
     HostMessage, HostRequest, InWorktree, Input, Proposal, ServerEvent, ServerMessage, ServerReply,
-    SessionId, SessionInfo, StartSession,
+    SessionId, SessionInfo, StartSession, Status,
 };
 use gypaete_term::pty::Command;
 use gypaete_term::{EmulatorConfig, Palette};
@@ -34,6 +34,10 @@ use crate::repositories::{Pending, Relocated, Removal, Repositories, Running, mo
 /// its hosts to be written. One that does not read is not waited for
 /// longer.
 const LAST_WORDS: Duration = Duration::from_secs(1);
+
+/// The longest message an agent is handed, in bytes. Claude Code took one of
+/// 110 KiB in whole; far more than a user writes.
+const LONGEST_MESSAGE: usize = 256 << 10;
 
 /// What reaches the thread that owns the state.
 pub(crate) enum Event {
@@ -634,6 +638,11 @@ impl Registry {
                     self.not_running(request, &session);
                 }
             }
+            ClientRequest::TellAgent {
+                session,
+                words,
+                besides,
+            } => self.tell_agent(request, &session, &words, &besides),
             ClientRequest::AddRepository { path, name } => {
                 self.work(request, Work::Changes, move |all| {
                     all.add(&path, &name).map(ServerReply::Repository)
@@ -1250,6 +1259,55 @@ impl Registry {
         if turn_ended && in_a_repository {
             self.announce(&ServerEvent::WorktreesChanged, Vec::new());
         }
+    }
+
+    /// Hands a message of the user to an agent that is at rest. One that
+    /// works would mix it with what it does, and one that waits would take
+    /// it for the answer: nothing is kept for later, whoever asks is told.
+    fn tell_agent(&mut self, request: Request, id: &SessionId, words: &str, besides: &str) {
+        let Some(session) = self.sessions.get(id) else {
+            self.not_running(request, id);
+            return;
+        };
+        let info = &session.info;
+        let refusal = match info.status {
+            _ if info.exit.is_some() => Some("its program has ended"),
+            Status::Idle | Status::Done => None,
+            Status::Working => Some("it is at work"),
+            Status::Waiting => Some("it waits for an answer"),
+            Status::None => Some("nothing is known of what it does"),
+        };
+        if let Some(refusal) = refusal {
+            let message = format!("the agent of session {id} cannot be told anything: {refusal}");
+            self.fail(request, ErrorCode::Failed, message);
+            return;
+        }
+        if words.len() + besides.len() > LONGEST_MESSAGE {
+            self.fail(
+                request,
+                ErrorCode::Invalid,
+                format!("the message is longer than {} KiB", LONGEST_MESSAGE >> 10),
+            );
+            return;
+        }
+        let told = Agent::from_name(&info.agent).and_then(|agent| agent.told(words, besides));
+        let Some(bytes) = told else {
+            let message = format!("the program of session {id} cannot be handed a message yet");
+            self.fail(request, ErrorCode::Failed, message);
+            return;
+        };
+        let input = Input {
+            bytes,
+            report: true,
+        };
+        self.send_to_host(
+            id,
+            HostRequest::Input {
+                subscription: 0,
+                input,
+            },
+        );
+        self.reply(request, ServerReply::Ok);
     }
 
     /// Does what takes time for a request about repositories on a thread of

@@ -311,7 +311,7 @@ not the runtime directory: `$GYPAETE_DATA_DIR` if set, else
 | `theme` | The theme the window was left in, `light` or `dark`. Written by the window, not by the daemon. |
 | `list` | The width the user gave the list of the window, in pixels, and `folded` when it was left folded. Written by the window, not by the daemon. |
 | `settings` | Who draws the title and the buttons of the window (`frame desktop`, `own` or `bare`), and whether anything moves in it (`animations on` or `off`). Written by the window, not by the daemon, once a choice is made. |
-| `window.json` | How the last window was left: its size and whether it filled the screen, the tab it showed, the tabs that were looked at, how they shared the screen, which turns of agents were read, and of which commits the changes were opened. Written by the window, not by the daemon, half a second after one of them changed and when it closes. Written beside itself and renamed. What cannot be read of it is as if it were not there. |
+| `window.json` | How the last window was left: its size and whether it filled the screen, the tab it showed, the tabs that were looked at, how they shared the screen, which turns of agents were read, of which commits the changes were opened, and the comments on them that were not sent. Written by the window, not by the daemon, half a second after one of them changed and when it closes. Written beside itself and renamed. What cannot be read of it is as if it were not there. |
 | `repositories.lock` | Locked while that list is changed, so that two daemons sharing the directory do not lose each other's change. |
 | `agents.json` | Which agents the user wants offered where one is started, and which one is preferred ([ADR-0025](adr/0025-the-daemon-knows-which-agents-are-offered.md)). Not there until a choice is made. Written beside itself and renamed. A file that cannot be read is left as it is: the agents are not listed until it is dealt with. |
 | `ready.json` | The worktrees that were said to be ready to be merged ([ADR-0028](adr/0028-the-agent-of-a-worktree-says-it-is-ready-to-merge.md)): the path of each, the commit it was said of, what was done, and the session it was said from. Written beside itself and renamed, under the lock `ready.lock`. A file that cannot be read is left as it is: nothing is shown as ready until it is dealt with. |
@@ -392,7 +392,8 @@ listed and removed, by requests with replies; a worktree is created by the
 request that starts a session in it, and that request can leave the branch
 for the daemon to name. `ProposeWorktree` asks for a name nothing has, to
 put to the user first. `ListChanges` tells which files changed in a worktree,
-and `ReadChange` the lines of one of them, part by part. The branch of a
+and `ReadChange` the lines of one of them, part by part. `TellAgent` hands
+the agent of a session a message of its user, if it is at rest. The branch of a
 worktree is given another name by
 `RenameBranch`, and `RelocateRepository` tells where a repository is now
 that its directory was moved. `MarkReady` says that a worktree can be
@@ -625,6 +626,23 @@ that it reports, what its reports mean, and how to start it again in the
 conversation it was in. Codex was the test of that boundary: it needed one
 module there, and nothing changed in the daemon, the host, the protocol or
 the clients.
+
+### What an agent is told
+
+**Exists today, for Claude Code**
+([ADR-0032](adr/0032-the-changes-of-a-worktree-are-read-in-its-place.md),
+proposed). `TellAgent` has two parts: what the user asks for, on one line,
+and what goes with it. The daemon refuses unless the status of the agent is
+*idle* or *done*, and keeps nothing for later; a message has 256 KiB at most.
+The adapter says what to write in the terminal. For Claude Code, the line is
+typed, the rest is a bracketed paste without control characters, and Enter
+ends it, all in one write. A line that is more than plain words is pasted as
+well, for it not to be read as a command.
+
+With Claude Code 2.1.347, on a throwaway repository, a message of 161
+comments and 34 KB, with accents, blank lines and blocks of code, was found
+whole in its conversation, and it started on it. Tabs become four spaces
+there. `ListAgents` tells which agents can be told something.
 
 ### The agents that are offered
 
@@ -968,13 +986,23 @@ last there. From the list and the tabs:
   Right fold and unfold, R compares again and Escape goes back to the
   terminals. Only the rows near the screen are drawn, and the lines of a file
   are asked for when it comes near.
+- **Lines are commented on.** A click on a line, a drag over several, or C or
+  Enter on those the arrows chose with Shift, opens a box under them. Enter
+  keeps what is written, Shift+Enter starts a line, Escape leaves it as it
+  was; a click on a comment opens it again, to change or delete it. The
+  comments of a worktree are counted under its changes, with a button that
+  sends them all to its agent, or one for each agent when there are several;
+  Ctrl+Enter does it when there is only one. While that agent works or waits,
+  the button is off and the reason is said. A comment leaves the page once
+  the agent it was sent to works; until it is sent it is kept, also when the
+  window closes, and follows its lines when the changes are compared again.
 - **It is read, then merged.** Once no agent there works or waits, its line
   has a button "Review", which opens its changes; then it leads to the tab of
   the agent that said it is ready, and to any other tab there whose agent
   ended its turn while nobody looked. The changes are those of the commit
   that is ready: another commit is to be opened again. What an agent said
   last is read when its terminal is on the screen of the window that is
-  active. The button is
+  active. Comments that were not sent keep it at "Review". The button is
   then "Merge", on the line and above the tabs. It asks one question, which
   Enter answers: the worktree is merged and removed with its tabs, and its
   branch is deleted, unless the box for it is unticked. Nothing has to be
@@ -1469,6 +1497,15 @@ What the changes of a worktree leave out so far
   a file larger than what is said above. A picture is only said to have
   changed.
 - The commits of a worktree are not listed, nor shown one by one.
+- Comments are only sent to Claude Code. Codex, OpenCode and Mistral Vibe
+  cannot be: what their terminals make of such a message was not tried.
+- What was typed in the prompt of the agent and not sent goes with the
+  comments. A menu that is open there, or its vim mode, is not known to
+  Gypaete: the message can end up there, and the window then says that the
+  agent has not started.
+- A comment is on lines: not on a whole file, nor on a binary one. More than
+  60 lines are not all quoted. The agent does not answer a comment in its
+  place, and what was sent is not kept in the window.
 - The command line shows no changes: `git diff` does.
 - They were tried in the tests of the window, drawn off screen, and not in a
   real window.

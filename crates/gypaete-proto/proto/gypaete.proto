@@ -231,6 +231,8 @@ message Agent {
   // Gypaete is told what it does: its status is shown, and it takes its
   // conversation up again in a session that was stopped.
   bool reports_status = 7;
+  // It can be handed a message of the user with `TellAgent`.
+  bool can_be_told = 8;
 }
 
 enum ErrorCode {
@@ -498,6 +500,11 @@ message ClientMessage {
     ListChanges list_changes = 41;
     // Reply: `ChangedLines`.
     ReadChange read_change = 42;
+    // Hand a message of the user to the agent of a session, as if they had
+    // typed it there. Reply: `Ok` once it is on its way. Refused while the
+    // agent works or waits for an answer, and for an agent the daemon does
+    // not know how to hand one to.
+    TellAgent tell_agent = 43;
   }
 }
 
@@ -668,6 +675,13 @@ message ReadChange {
   ChangedFile file = 5;
   // How many lines are passed over: those the client has.
   uint64 skip = 6;
+}
+
+message TellAgent {
+  // What the user asks for, on one line.
+  string words = 1;
+  // What goes with it, on as many lines as it takes. Can be empty.
+  string besides = 2;
 }
 
 // Says that the work of a worktree is ready to be merged into what the main

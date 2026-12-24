@@ -239,6 +239,9 @@ pub struct AgentInfo {
     /// Gypaete is told what it does: its status is shown, and it takes its
     /// conversation up again in a session that was stopped.
     pub reports_status: bool,
+    /// It can be handed a message of the user
+    /// ([`ClientRequest::TellAgent`]).
+    pub can_be_told: bool,
 }
 
 /// A git repository the daemon was told about: it can create worktrees of
@@ -542,6 +545,16 @@ pub enum ClientRequest {
     /// Asks for the lines of one of those files. Answered with
     /// [`ServerReply::ChangedLines`].
     ReadChange(ReadChange),
+    /// Hands a message of the user to the agent of a session, as if they had
+    /// typed it there. Refused unless the agent is at rest. Answered with
+    /// [`ServerReply::Ok`] once it is on its way.
+    TellAgent {
+        session: SessionId,
+        /// What the user asks for, on one line.
+        words: String,
+        /// What goes with it, on as many lines as it takes; may be empty.
+        besides: String,
+    },
     /// Says that the work of a worktree, as it is committed at this moment,
     /// is ready to be merged into what the main working tree has checked
     /// out. Refused when it cannot be. Answered with
@@ -866,6 +879,17 @@ impl WireMessage for ClientMessage {
                 }),
             ),
             ClientRequest::ReadChange(read) => (None, Body::ReadChange(read_to_wire(read))),
+            ClientRequest::TellAgent {
+                session,
+                words,
+                besides,
+            } => (
+                Some(session),
+                Body::TellAgent(wire::TellAgent {
+                    words: words.clone(),
+                    besides: besides.clone(),
+                }),
+            ),
             ClientRequest::MarkReady {
                 directory,
                 summary,
@@ -1047,6 +1071,11 @@ impl WireMessage for ClientMessage {
                 name: list.name,
             },
             Some(Body::ReadChange(read)) => ClientRequest::ReadChange(read_from_wire(read)),
+            Some(Body::TellAgent(tell)) => ClientRequest::TellAgent {
+                session: session()?,
+                words: tell.words,
+                besides: tell.besides,
+            },
             Some(Body::MarkReady(mark)) => ClientRequest::MarkReady {
                 directory: mark.directory,
                 summary: mark.summary,
@@ -1179,6 +1208,7 @@ impl WireMessage for ServerMessage {
                                 offered: agent.offered,
                                 preferred: agent.preferred,
                                 reports_status: agent.reports_status,
+                                can_be_told: agent.can_be_told,
                             })
                             .collect(),
                     }),
@@ -1304,6 +1334,7 @@ impl WireMessage for ServerMessage {
                         offered: agent.offered,
                         preferred: agent.preferred,
                         reports_status: agent.reports_status,
+                        can_be_told: agent.can_be_told,
                     })
                     .collect(),
             )),
@@ -1873,6 +1904,11 @@ mod tests {
                 session: id,
                 event: AgentEvent::new(AgentEventKind::Unknown),
             },
+            ClientRequest::TellAgent {
+                session: SessionId::new("3"),
+                words: "Rename it.".to_owned(),
+                besides: "src/a.rs, line 3\n+let x = 1;\n".to_owned(),
+            },
             ClientRequest::AddRepository {
                 path: "/home/someone/Code/gypaete/docs".to_owned(),
                 name: String::new(),
@@ -2152,6 +2188,7 @@ mod tests {
                     offered: true,
                     preferred: true,
                     reports_status: true,
+                    can_be_told: true,
                 },
                 AgentInfo {
                     name: "codex".to_owned(),

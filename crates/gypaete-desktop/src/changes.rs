@@ -3,15 +3,18 @@
 //!
 //! The files are all known at once; the lines of one are only asked for
 //! when they are about to be looked at, part by part. This holds what came,
-//! and what is folded, with nothing of the window in it.
+//! what is folded, and what the user has to say of it, with nothing of the
+//! window in it.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use gpui::SharedString;
 use gypaete_client::{
     ChangedFile, ChangedLine, ChangedLines, FileChange, FileExtent, LineChange, WorktreeChanges,
 };
+
+use crate::comments::{Comment, Quoted};
 
 /// A file with more changed lines than this is folded until it is asked
 /// for: most of the time a program wrote it.
@@ -38,6 +41,14 @@ pub(crate) enum Row {
         file: usize,
         line: usize,
     },
+    /// What the user says, under the last of the lines it is about. When
+    /// they are not there any more it is `lost`: it comes after the name of
+    /// the file, or before everything when the file is gone too.
+    Comment {
+        file: Option<usize>,
+        id: u64,
+        lost: bool,
+    },
     /// There is more of the file, which is to be asked for.
     Unread(usize),
     /// Why there is no line to show.
@@ -53,6 +64,7 @@ impl Row {
             Self::File(file) | Self::Line { file, .. } | Self::Unread(file) | Self::Note(file) => {
                 Some(file)
             }
+            Self::Comment { file, .. } => file,
             Self::Section { .. } | Self::LeftOut => None,
         }
     }
@@ -82,6 +94,8 @@ pub(crate) struct Line {
     /// What is drawn: with spaces for tabs, and what cannot be seen made
     /// visible.
     pub(crate) shown: SharedString,
+    /// What it is.
+    text: SharedString,
 }
 
 /// A file that changed, with what is known of its lines.
@@ -147,6 +161,28 @@ impl File {
         words.to_owned()
     }
 
+    /// The last of the lines a comment is about: where they were, or else
+    /// the only other place they are.
+    fn line_of(&self, comment: &Comment) -> Option<usize> {
+        let is =
+            |line: &Line, quoted: &Quoted| line.kind == quoted.kind && line.text == quoted.text;
+        let is_at = |line: &Line, quoted: &Quoted| line.old == quoted.old && line.new == quoted.new;
+        let mut found = None;
+        let mut many = false;
+        for (start, lines) in self.lines.windows(comment.lines.len().max(1)).enumerate() {
+            let mut both = lines.iter().zip(&comment.lines);
+            if !both.clone().all(|(line, quoted)| is(line, quoted)) {
+                continue;
+            }
+            let last = start + lines.len() - 1;
+            if both.all(|(line, quoted)| is_at(line, quoted)) {
+                return Some(last);
+            }
+            many |= found.replace(last).is_some();
+        }
+        found.filter(|_| !many)
+    }
+
     /// How many digits the largest number of its lines has.
     pub(crate) fn digits(&self) -> usize {
         // They only get larger.
@@ -204,6 +240,7 @@ pub(crate) struct Mark {
     path: String,
     uncommitted: bool,
     line: Option<usize>,
+    comment: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -214,6 +251,9 @@ pub(crate) struct Changes {
     rows: Vec<Row>,
     /// How many times the files were listed.
     listed: u64,
+    comments: Vec<Comment>,
+    /// The comment that is being written.
+    edited: Option<u64>,
 }
 
 impl Changes {
@@ -271,9 +311,54 @@ impl Changes {
         self.rows = self.lay_out();
     }
 
+    /// The files a comment can be on. What was not committed when it was
+    /// written can be by now, and the other way round.
+    fn files_of(&self, comment: &Comment) -> impl Iterator<Item = usize> + use<> {
+        let of = |uncommitted: bool| {
+            let mut files = self.files.iter();
+            files.position(|file| {
+                file.file.path == comment.path && file.file.uncommitted == uncommitted
+            })
+        };
+        let files = [of(comment.uncommitted), of(!comment.uncommitted)];
+        files.into_iter().flatten()
+    }
+
+    /// Where a comment goes: the file, and the line it is under. `None` for
+    /// one of a file that is folded, or whose lines are still to be read.
+    fn place(&self, comment: &Comment) -> Option<(Option<usize>, Option<usize>)> {
+        let mut files = self.files_of(comment).peekable();
+        let Some(&first) = files.peek() else {
+            return Some((None, None));
+        };
+        let found = files.find_map(|file| Some((file, self.files[file].line_of(comment)?)));
+        let (file, line) = match found {
+            Some((file, line)) => (file, Some(line)),
+            None => (first, None),
+        };
+        let is_read = line.is_some() || self.files[file].reading != Reading::Unread;
+        let is_there = is_read || self.edited == Some(comment.id);
+        (is_there && !self.files[file].folded).then_some((Some(file), line))
+    }
+
     fn lay_out(&self) -> Vec<Row> {
         let mut rows = Vec::new();
         let mut section = None;
+        let mut under: HashMap<(usize, Option<usize>), Vec<Row>> = HashMap::new();
+        for comment in &self.comments {
+            let Some((file, line)) = self.place(comment) else {
+                continue;
+            };
+            let row = Row::Comment {
+                file,
+                id: comment.id,
+                lost: line.is_none(),
+            };
+            match file {
+                Some(file) => under.entry((file, line)).or_default().push(row),
+                None => rows.push(row),
+            }
+        }
         for (index, file) in self.files.iter().enumerate() {
             let uncommitted = file.file.uncommitted;
             if section != Some(uncommitted) {
@@ -284,7 +369,15 @@ impl Changes {
             if file.folded {
                 continue;
             }
-            rows.extend((0..file.lines.len()).map(|line| Row::Line { file: index, line }));
+            rows.extend(under.remove(&(index, None)).unwrap_or_default());
+            if under.is_empty() {
+                rows.extend((0..file.lines.len()).map(|line| Row::Line { file: index, line }));
+            } else {
+                for line in 0..file.lines.len() {
+                    rows.push(Row::Line { file: index, line });
+                    rows.extend(under.remove(&(index, Some(line))).unwrap_or_default());
+                }
+            }
             match file.reading {
                 Reading::Unread => rows.push(Row::Unread(index)),
                 Reading::Refused(_) | Reading::Enough => rows.push(Row::Note(index)),
@@ -396,8 +489,91 @@ impl Changes {
         start..start + count
     }
 
+    pub(crate) fn comments(&self) -> &[Comment] {
+        &self.comments
+    }
+
+    pub(crate) fn comment(&self, id: u64) -> Option<&Comment> {
+        self.comments.iter().find(|comment| comment.id == id)
+    }
+
+    /// How many comments there are on a file.
+    pub(crate) fn comments_on(&self, file: usize) -> usize {
+        let on = |comment: &&Comment| self.files_of(comment).next() == Some(file);
+        self.comments.iter().filter(on).count()
+    }
+
+    /// The comments that say something, from top to bottom.
+    pub(crate) fn in_order(&self) -> Vec<Comment> {
+        let place = |comment: &Comment| {
+            let is_it = |row: &Row| matches!(row, Row::Comment { id, .. } if *id == comment.id);
+            let folded = || Some(self.rows_of(self.files_of(comment).next()?).start);
+            self.rows.iter().position(is_it).or_else(folded)
+        };
+        let mut comments = self.comments.clone();
+        comments.retain(|comment| !comment.words.is_empty());
+        comments.sort_by_cached_key(place);
+        comments
+    }
+
+    /// Takes the comments that were made before.
+    pub(crate) fn set_comments(&mut self, comments: Vec<Comment>) -> Replaced {
+        self.comments = comments;
+        self.edited = None;
+        self.lay_out_again()
+    }
+
+    /// Makes room for a comment on lines of a file, which is written next.
+    /// Returns what tells it from the others.
+    pub(crate) fn comment_on(&mut self, file: usize, lines: Range<usize>) -> (u64, Replaced) {
+        let id = self.comments.iter().map(|comment| comment.id).max();
+        let id = id.map_or(1, |last| last + 1);
+        let of = &self.files[file];
+        let quoted = of.lines[lines].iter().map(|line| Quoted {
+            kind: line.kind,
+            old: line.old,
+            new: line.new,
+            text: line.text.to_string(),
+        });
+        let comment = Comment {
+            id,
+            path: of.file.path.clone(),
+            uncommitted: of.file.uncommitted,
+            lines: quoted.collect(),
+            words: String::new(),
+        };
+        self.comments.push(comment);
+        self.edited = Some(id);
+        (id, self.lay_out_again())
+    }
+
+    /// Says which comment is being written, if one is.
+    pub(crate) fn edit(&mut self, id: Option<u64>) {
+        self.edited = id;
+    }
+
+    /// Takes what a comment says. One that says nothing is no comment.
+    pub(crate) fn write(&mut self, id: u64, words: &str) -> Replaced {
+        let words = words.trim();
+        self.comments
+            .retain(|comment| comment.id != id || !words.is_empty());
+        if let Some(comment) = self.comments.iter_mut().find(|comment| comment.id == id) {
+            words.clone_into(&mut comment.words);
+        }
+        self.lay_out_again()
+    }
+
     /// What tells a row from the others once the files are listed again.
     pub(crate) fn mark(&self, row: Row) -> Option<Mark> {
+        if let Row::Comment { id, .. } = row {
+            let comment = self.comment(id)?;
+            return Some(Mark {
+                path: comment.path.clone(),
+                uncommitted: comment.uncommitted,
+                line: None,
+                comment: Some(id),
+            });
+        }
         let file = &self.files.get(row.file()?)?.file;
         Some(Mark {
             path: file.path.clone(),
@@ -406,17 +582,28 @@ impl Changes {
                 Row::Line { line, .. } => Some(line),
                 _ => None,
             },
+            comment: None,
         })
     }
 
     /// Where a row is now, or the closest to it that is left of its file.
     pub(crate) fn find(&self, mark: &Mark) -> Option<usize> {
+        let is_it = |row: &Row| matches!(row, Row::Comment { id, .. } if Some(*id) == mark.comment);
+        if let Some(at) = self.rows.iter().position(is_it) {
+            return Some(at);
+        }
         let file = self.files.iter().position(|file| {
             file.file.path == mark.path && file.file.uncommitted == mark.uncommitted
         })?;
         let rows = self.rows_of(file);
-        let further = mark.line.map_or(0, |line| line + 1);
-        Some((rows.start + further).min(rows.end.saturating_sub(1)))
+        let Some(line) = mark.line else {
+            return Some(rows.start);
+        };
+        // The comments and the name of the file come before some of them.
+        let further = self.rows[rows.clone()]
+            .iter()
+            .rposition(|row| matches!(row, Row::Line { line: other, .. } if *other <= line));
+        Some(rows.start + further.unwrap_or(0))
     }
 
     /// How many files changed, and how many lines came and went in all.
@@ -452,11 +639,18 @@ fn line(line: ChangedLine) -> Line {
     if line.cut {
         shown.push('…');
     }
+    let shown = SharedString::from(shown);
     Line {
         kind: line.kind,
         old: line.old,
         new: line.new,
-        shown: shown.into(),
+        // Most of the time they are the same, and kept once.
+        text: if *shown == line.text {
+            shown.clone()
+        } else {
+            line.text.into()
+        },
+        shown,
     }
 }
 
@@ -676,6 +870,121 @@ mod tests {
         assert_eq!(changes.to_ask(0).map(|asked| asked.skip), Some(0));
         changes.update(told("3", vec![file("a", 2, false)]));
         assert_eq!(changes.find(&mark), None);
+    }
+
+    #[test]
+    fn a_comment_stays_under_its_lines() {
+        let mut changes = Changes::default();
+        let read = |changes: &mut Changes, index: usize, range: Range<u32>| {
+            let asked = changes.to_ask(index).expect("there is something to read");
+            changes.take(&asked, Ok(lines(range, false)));
+        };
+        let comment = |file, id, lost| Row::Comment { file, id, lost };
+        changes.update(told("2", vec![file("a", 5, true), file("b", 1, true)]));
+        read(&mut changes, 0, 1..6);
+        read(&mut changes, 1, 1..2);
+        let (id, replaced) = changes.comment_on(0, 1..3);
+        assert_eq!((id, replaced), (1, Replaced { rows: 5..5, by: 1 }));
+        let quoted = &changes.comment(1).expect("it is there").lines;
+        assert_eq!(quoted.len(), 2);
+        assert_eq!((quoted[1].new, &*quoted[1].text), (3, "line 3"));
+        // It says nothing yet, and then it does.
+        assert_eq!(changes.in_order(), []);
+        changes.edit(None);
+        changes.write(1, " Why?\n");
+        let (second, _) = changes.comment_on(0, 0..1);
+        changes.write(second, "First.");
+        let (nothing, _) = changes.comment_on(1, 0..1);
+        changes.write(nothing, "  ");
+        changes.edit(None);
+        let ids = |changes: &Changes| {
+            let comments = changes.in_order();
+            comments
+                .iter()
+                .map(|comment| comment.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&changes), [2, 1]);
+        assert_eq!(changes.comments_on(0), 2);
+        assert_eq!(changes.rows_of(0), 1..9);
+        let mark = changes.mark(comment(Some(0), 1, false)).expect("a row");
+        assert_eq!(changes.find(&mark), Some(6));
+
+        // It was committed meanwhile, and lines were added above.
+        changes.update(told("3", vec![file("a", 7, false)]));
+        assert_eq!(changes.rows()[2], Row::Unread(0));
+        let asked = changes.to_ask(0).expect("there is something to read");
+        let mut moved = lines(1..6, false);
+        moved.lines.insert(
+            0,
+            ChangedLine {
+                kind: LineChange::Added,
+                new: 1,
+                text: "above".to_owned(),
+                ..ChangedLine::default()
+            },
+        );
+        for (at, line) in moved.lines.iter_mut().enumerate() {
+            line.new = at as u32 + 1;
+        }
+        changes.take(&asked, Ok(moved));
+        assert_eq!(changes.rows()[4], comment(Some(0), 2, false));
+        assert_eq!(changes.rows()[7], comment(Some(0), 1, false));
+
+        // Its lines are gone, then the file is: it is still there.
+        changes.update(told("4", vec![file("a", 1, false)]));
+        read(&mut changes, 0, 1..2);
+        assert_eq!(
+            changes.rows()[1..],
+            [
+                Row::File(0),
+                comment(Some(0), 1, true),
+                row(0, 0),
+                comment(Some(0), 2, false),
+            ]
+        );
+        changes.fold(0, true);
+        assert_eq!(changes.rows()[1..], [Row::File(0)]);
+        assert_eq!(changes.in_order().len(), 2);
+        changes.update(told("5", Vec::new()));
+        assert_eq!(
+            changes.rows(),
+            [comment(None, 1, true), comment(None, 2, true)]
+        );
+        changes.write(1, "");
+        assert_eq!(ids(&changes), [2]);
+    }
+
+    #[test]
+    fn lines_that_are_there_twice_are_not_guessed() {
+        let mut changes = Changes::default();
+        let read = |changes: &mut Changes, numbers: [u32; 3]| {
+            let asked = changes.to_ask(0).expect("there is something to read");
+            let lines = numbers.map(|new| ChangedLine {
+                kind: LineChange::Added,
+                new,
+                text: "}".to_owned(),
+                ..ChangedLine::default()
+            });
+            let read = ChangedLines {
+                lines: lines.to_vec(),
+                more: false,
+            };
+            changes.take(&asked, Ok(read));
+        };
+        changes.update(told("2", vec![file("a", 3, true)]));
+        read(&mut changes, [3, 6, 9]);
+        let (id, _) = changes.comment_on(0, 1..2);
+        changes.write(id, "Why?");
+        changes.edit(None);
+        let lost = |changes: &Changes| {
+            let mut rows = changes.rows().iter();
+            rows.any(|row| matches!(row, Row::Comment { lost: true, .. }))
+        };
+        assert!(!lost(&changes));
+        changes.update(told("2", vec![file("a", 3, true)]));
+        read(&mut changes, [4, 7, 10]);
+        assert!(lost(&changes));
     }
 
     #[test]

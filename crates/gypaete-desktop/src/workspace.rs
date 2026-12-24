@@ -498,7 +498,7 @@ impl Workspace {
             listing_agents: false,
             listing_agents_again: false,
             in_settings: false,
-            reviews: Reviews::new(left.reviewed.clone()),
+            reviews: Reviews::new(left.reviewed.clone(), left.comments.clone()),
             place: Place::default(),
             looked_at: left.looked_at.clone(),
             layouts: left.layouts.clone(),
@@ -854,6 +854,7 @@ impl Workspace {
                 if stopped {
                     self.views.remove(&info.id);
                 }
+                self.note_what_was_taken(&info, cx);
                 self.remember(info);
                 self.follow();
                 if selected && stopped {
@@ -2793,6 +2794,7 @@ impl Workspace {
         }
         self.left.layouts = self.layouts.clone();
         self.left.reviewed = self.reviews.reviewed.clone();
+        self.left.comments = self.reviews.comments.clone();
         self.left.note_bounds(window.inner_window_bounds());
         if self.left == self.written || self.writing.is_some() {
             return;

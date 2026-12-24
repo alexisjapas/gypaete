@@ -2,19 +2,22 @@
 //! to do with the end of a worktree: it is merged once its changes were
 //! opened and the last words of its agent were seen (ADR 0032).
 
+mod send;
 mod view;
 
 use std::collections::HashMap;
 
 use gpui::{
-    AnyElement, ClickEvent, Context, Entity, FocusHandle, Focusable as _, Pixels, SharedString,
-    Subscription, Window, div, prelude::*, px,
+    AnyElement, ClickEvent, Context, Entity, FocusHandle, Pixels, SharedString, Subscription,
+    Window, div, prelude::*, px,
 };
 use gypaete_client::SessionInfo;
 
+use self::send::Sent;
 use self::view::{ReviewEvent, ReviewView};
 use super::look::{Look, Tip, button, focus_mark, mark_color, small};
 use super::{End, Workspace};
+use crate::comments::Comment;
 use crate::drawn::Named as _;
 use crate::places::{self, Place};
 use crate::status::{self, Mark};
@@ -32,12 +35,20 @@ pub(super) struct Reviews {
     open: bool,
     /// The commit whose changes were opened, by worktree.
     pub(super) reviewed: HashMap<Place, String>,
+    /// The comments that no agent took in yet.
+    pub(super) comments: HashMap<Place, Vec<Comment>>,
+    /// Those that were handed to an agent last.
+    sent: Option<Sent>,
 }
 
 impl Reviews {
-    pub(super) fn new(reviewed: HashMap<Place, String>) -> Self {
+    pub(super) fn new(
+        reviewed: HashMap<Place, String>,
+        comments: HashMap<Place, Vec<Comment>>,
+    ) -> Self {
         Self {
             reviewed,
+            comments,
             ..Self::default()
         }
     }
@@ -91,10 +102,25 @@ impl Workspace {
                 let (client, font) = (self.client.clone(), self.font_family.clone());
                 let (place, drawn) = (place.clone(), self.drawn.clone());
                 let of = place.clone();
-                let view = cx.new(|cx| ReviewView::new(of, client, font, look, drawn, cx));
+                let comments = self.reviews.comments.get(&place).cloned();
+                let view = cx.new(|cx| {
+                    let mut view = ReviewView::new(of, client, font, look, drawn, cx);
+                    view.set_comments(comments.unwrap_or_default(), cx);
+                    view
+                });
+                // What is being written elsewhere is kept with the rest.
+                if let Some((last, ..)) = &self.reviews.last {
+                    last.clone().update(cx, |last, cx| last.keep(cx));
+                    self.note_comments(cx);
+                }
                 let subscription =
                     cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
                         ReviewEvent::Left => this.close_review(window, cx),
+                        ReviewEvent::Commented => {
+                            this.note_comments(cx);
+                            cx.notify();
+                        }
+                        ReviewEvent::Send => this.send_to_the_only_one(cx),
                     });
                 self.reviews.last = Some((view, place, subscription));
             }
@@ -139,6 +165,10 @@ impl Workspace {
             let mut places = self.worktrees.iter().map(Place::of_worktree);
             places.any(|known| known == *place)
         };
+        self.reviews.comments = std::mem::take(&mut self.reviews.comments)
+            .into_iter()
+            .filter(|(place, _)| is_there(place))
+            .collect();
         let is_gone = matches!(&self.reviews.last, Some((_, place, _)) if !is_there(place));
         self.reviews.reviewed = std::mem::take(&mut self.reviews.reviewed)
             .into_iter()
@@ -152,14 +182,16 @@ impl Workspace {
 
     /// What has the keys while the changes are shown.
     pub(super) fn focus_of_review(&self, cx: &Context<Self>) -> Option<FocusHandle> {
-        self.review().map(|view| view.read(cx).focus_handle(cx))
+        self.review().map(|view| view.read(cx).focus(cx))
     }
 
     /// Whether the changes of a worktree that is ready are to be opened
-    /// before it is merged: they never were, or not since its last commit.
+    /// before it is merged: they never were, or not since its last commit,
+    /// or there are comments on them that no agent was handed.
     pub(crate) fn to_review(&self, place: &Place) -> bool {
         self.end_of(place) == Some(End::Ready)
-            && self.reviews.reviewed.get(place) != Some(&self.head_of(place))
+            && (self.reviews.comments.contains_key(place)
+                || self.reviews.reviewed.get(place) != Some(&self.head_of(place)))
     }
 
     /// Notes that the changes on the screen were opened, in the window the
@@ -248,6 +280,7 @@ impl Workspace {
                 .flex_col()
                 .children(self.last_words(look, cx))
                 .child(div().flex_1().min_h_0().child(view))
+                .children(self.comments_bar(look, cx))
                 .into_any_element(),
         )
     }

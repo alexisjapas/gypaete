@@ -8,19 +8,22 @@
 use std::ops::Range;
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, EventEmitter, FocusHandle, Focusable, FollowMode,
-    FontWeight, Hsla, KeyDownEvent, ListAlignment, ListOffset, ListState, Pixels, ScrollStrategy,
-    SharedString, Task, UniformListScrollHandle, Window, div, list, prelude::*, px, relative,
+    AnyElement, App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, FollowMode,
+    FontWeight, Hsla, KeyDownEvent, ListAlignment, ListOffset, ListState, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, ScrollStrategy, SharedString,
+    Subscription, Task, UniformListScrollHandle, Window, div, list, prelude::*, px, relative,
     uniform_list,
 };
 use gypaete_client::{Client, FileExtent, LineChange, ReadChange};
 
 use super::super::look::{Look, Tip, button, small};
-use crate::changes::{Changes, File, Line, Row, in_words};
+use crate::changes::{Changes, File, Line, Replaced, Row, in_words};
+use crate::comments::{self, Comment};
 use crate::describe;
 use crate::drawn::{Drawn, Named as _};
 use crate::places::Place;
 use crate::status;
+use crate::text_box::{Inks, TextBox, TextBoxEvent};
 use crate::theme::TITLE_FONT;
 
 /// The text of the lines, and how far apart they are.
@@ -46,6 +49,17 @@ const READ_AHEAD: usize = 150;
 pub(crate) enum ReviewEvent {
     /// The user is done with it for now.
     Left,
+    /// A comment was made, changed or taken back.
+    Commented,
+    /// The comments are to be handed to the agent, if there is only one.
+    Send,
+}
+
+/// A comment that is being written.
+struct Writing {
+    id: u64,
+    text: Entity<TextBox>,
+    _subscription: Subscription,
 }
 
 /// The page that shows the changes of one place.
@@ -66,6 +80,12 @@ pub(crate) struct ReviewView {
     reading: Option<Task<()>>,
     /// The row the keys are for, once one was pressed.
     pub(crate) cursor: Option<Row>,
+    /// The line of the same file from which lines are selected, up to that
+    /// of the cursor.
+    from: Option<usize>,
+    /// The mouse is held on them.
+    dragging: bool,
+    writing: Option<Writing>,
     rows: ListState,
     files: UniformListScrollHandle,
     /// The file that was marked in the list of files in the last frame.
@@ -106,6 +126,9 @@ impl ReviewView {
             listing_again: false,
             reading: None,
             cursor: None,
+            from: None,
+            dragging: false,
+            writing: None,
             rows: ListState::new(0, ListAlignment::Top, BEYOND),
             files: UniformListScrollHandle::new(),
             marked: None,
@@ -199,6 +222,9 @@ impl ReviewView {
         let cursor = self.cursor.and_then(|row| self.changes.mark(row));
         self.changes.update(told);
         self.rows.reset(self.changes.rows().len());
+        // The lines have other numbers, perhaps.
+        self.from = None;
+        self.dragging = false;
         if let Some(at) = top_mark.and_then(|mark| self.changes.find(&mark)) {
             self.rows.scroll_to(ListOffset {
                 item_ix: at,
@@ -238,7 +264,7 @@ impl ReviewView {
             let _ = this.update(cx, |this, cx| {
                 this.reading = None;
                 if let Some((file, replaced)) = this.changes.take(&asked, read) {
-                    this.rows.splice(replaced.rows, replaced.by);
+                    this.splice(replaced);
                     // Lines that are where others were can be longer.
                     if asked.skip == 0 {
                         this.rows.remeasure_items(this.changes.rows_of(file));
@@ -265,10 +291,19 @@ impl ReviewView {
 
     // ---------------------------------------------------------------- Moving
 
-    pub(super) fn fold(&mut self, file: usize, folded: bool, cx: &mut Context<Self>) {
-        self.rows.set_follow_mode(FollowMode::Normal);
-        let replaced = self.changes.fold(file, folded);
+    fn splice(&mut self, replaced: Replaced) {
         self.rows.splice(replaced.rows, replaced.by);
+    }
+
+    pub(super) fn fold(&mut self, file: usize, folded: bool, cx: &mut Context<Self>) {
+        // A box that is folded away could not be come back to.
+        if folded {
+            self.keep(cx);
+        }
+        self.rows.set_follow_mode(FollowMode::Normal);
+        self.from = None;
+        let replaced = self.changes.fold(file, folded);
+        self.splice(replaced);
         if folded && self.cursor.and_then(Row::file) == Some(file) {
             self.cursor = Some(Row::File(file));
         }
@@ -290,6 +325,7 @@ impl ReviewView {
 
     /// Goes to the start of a file.
     fn go_to_file(&mut self, file: usize, cx: &mut Context<Self>) {
+        self.from = None;
         self.go_to(self.changes.rows_of(file).start);
         self.cursor = Some(Row::File(file));
         cx.notify();
@@ -312,10 +348,20 @@ impl ReviewView {
     }
 
     /// Moves the cursor by `step` rows. From nowhere, or from what is no
-    /// longer on the screen, it goes to the first row that is.
-    fn move_cursor(&mut self, step: isize, cx: &mut Context<Self>) {
+    /// longer on the screen, it goes to the first row that is. When it is
+    /// `held`, the lines it goes over are selected: those of one file.
+    fn move_cursor(&mut self, step: isize, held: bool, cx: &mut Context<Self>) {
         let rows = self.changes.rows();
-        let can_be_on = |at: &usize| matches!(rows[*at], Row::File(_) | Row::Line { .. });
+        let line = |row: Option<Row>| match row {
+            Some(Row::Line { file, line }) => Some((file, line)),
+            _ => None,
+        };
+        let held = line(self.cursor).filter(|_| held);
+        let can_be_on = |at: &usize| match (held, rows[*at]) {
+            (Some((file, _)), Row::Line { file: other, .. }) => file == other,
+            (Some(_), _) => false,
+            (None, row) => matches!(row, Row::File(_) | Row::Line { .. } | Row::Comment { .. }),
+        };
         let next = match self.cursor_on_screen() {
             Some(at) if step < 0 => (0..at).rev().find(can_be_on),
             Some(at) => (at + 1..rows.len()).find(can_be_on),
@@ -326,6 +372,7 @@ impl ReviewView {
             }
         };
         if let Some(next) = next {
+            self.from = held.map(|(_, line)| self.from.unwrap_or(line));
             self.put_cursor(next, cx);
         }
     }
@@ -342,7 +389,168 @@ impl ReviewView {
         cx.notify();
     }
 
+    /// The lines a comment would be on: those that are selected, or that of
+    /// the cursor.
+    fn selected(&self) -> Option<(usize, Range<usize>)> {
+        let Some(Row::Line { file, line }) = self.cursor else {
+            return None;
+        };
+        let from = self.from.unwrap_or(line);
+        let lines = &self.changes.files.get(file)?.lines;
+        let mut selected = from.min(line)..(from.max(line) + 1).min(lines.len());
+        // What only says that lines are left out is nothing to comment on.
+        let is_line = |at: usize| !matches!(lines[at].kind, LineChange::Hunk | LineChange::Note);
+        while !selected.is_empty() && !is_line(selected.start) {
+            selected.start += 1;
+        }
+        while !selected.is_empty() && !is_line(selected.end - 1) {
+            selected.end -= 1;
+        }
+        (!selected.is_empty()).then_some((file, selected))
+    }
+
+    // ------------------------------------------------------------ Commenting
+
+    /// Takes the comments that were made here before.
+    pub(super) fn set_comments(&mut self, comments: Vec<Comment>, cx: &mut Context<Self>) {
+        self.writing = None;
+        let replaced = self.changes.set_comments(comments);
+        self.splice(replaced);
+        cx.notify();
+    }
+
+    /// Lets go of comments an agent took in, but for one that is being
+    /// written again.
+    pub(super) fn let_go_of(&mut self, taken: &[Comment], cx: &mut Context<Self>) {
+        let writing = self.writing.as_ref().map(|writing| writing.id);
+        let mut left = self.changes.comments().to_vec();
+        left.retain(|comment| !taken.contains(comment) || Some(comment.id) == writing);
+        let replaced = self.changes.set_comments(left);
+        self.changes.edit(writing);
+        self.splice(replaced);
+        if matches!(self.cursor, Some(row @ Row::Comment { .. }) if !self.changes.rows().contains(&row))
+        {
+            self.cursor = None;
+        }
+        cx.emit(ReviewEvent::Commented);
+        cx.notify();
+    }
+
+    /// What has the keys: the comment that is being written, if one is.
+    pub(super) fn focus(&self, cx: &App) -> FocusHandle {
+        match &self.writing {
+            Some(writing) => writing.text.focus_handle(cx),
+            None => self.focus_handle.clone(),
+        }
+    }
+
+    /// Opens a box under the lines that are selected.
+    fn comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.keep(cx);
+        let Some((file, lines)) = self.selected() else {
+            return;
+        };
+        let (id, replaced) = self.changes.comment_on(file, lines);
+        self.splice(replaced);
+        self.write(id, window, cx);
+    }
+
+    /// Opens the box of a comment.
+    pub(super) fn write(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .writing
+            .as_ref()
+            .is_some_and(|writing| writing.id != id)
+        {
+            self.keep(cx);
+        }
+        let Some(comment) = self.changes.comment(id) else {
+            return;
+        };
+        let words = comment.words.clone();
+        let inks = self.inks();
+        let text = cx.new(|cx| TextBox::new(&words, "What should be done here?", inks, cx));
+        let subscription =
+            cx.subscribe_in(&text, window, |this, _, event, window, cx| match event {
+                TextBoxEvent::Changed => {
+                    this.remeasure_comment();
+                    cx.notify();
+                }
+                TextBoxEvent::Done => {
+                    this.keep(cx);
+                    window.focus(&this.focus_handle, cx);
+                }
+                TextBoxEvent::Cancelled => {
+                    this.give_up(cx);
+                    window.focus(&this.focus_handle, cx);
+                }
+            });
+        window.focus(&text.focus_handle(cx), cx);
+        self.changes.edit(Some(id));
+        self.writing = Some(Writing {
+            id,
+            text,
+            _subscription: subscription,
+        });
+        self.remeasure_comment();
+        if let Some(at) = self.row_of_comment(id) {
+            self.rows.set_follow_mode(FollowMode::Normal);
+            self.rows.scroll_to_reveal_item(at);
+        }
+        cx.notify();
+    }
+
+    fn row_of_comment(&self, id: u64) -> Option<usize> {
+        let is_it = |row: &Row| matches!(row, Row::Comment { id: other, .. } if *other == id);
+        self.changes.rows().iter().position(is_it)
+    }
+
+    /// The comment that is written takes another height.
+    fn remeasure_comment(&mut self) {
+        let at = self.writing.as_ref().map(|writing| writing.id);
+        if let Some(at) = at.and_then(|id| self.row_of_comment(id)) {
+            self.rows.remeasure_items(at..at + 1);
+        }
+    }
+
+    /// Keeps the comment that is being written, as it is written so far.
+    pub(super) fn keep(&mut self, cx: &mut Context<Self>) {
+        if let Some(writing) = &self.writing {
+            let words = writing.text.read(cx).text().to_owned();
+            self.put_away(&words, cx);
+        }
+    }
+
+    /// Leaves the comment as it was, which is nothing for a new one.
+    fn give_up(&mut self, cx: &mut Context<Self>) {
+        let writing = self.writing.as_ref().map(|writing| writing.id);
+        if let Some(comment) = writing.and_then(|id| self.changes.comment(id)) {
+            let words = comment.words.clone();
+            self.put_away(&words, cx);
+        }
+    }
+
+    fn put_away(&mut self, words: &str, cx: &mut Context<Self>) {
+        self.remeasure_comment();
+        let Some(writing) = self.writing.take() else {
+            return;
+        };
+        let on_it = matches!(self.cursor, Some(Row::Comment { id, .. }) if id == writing.id);
+        let at = self.row_of_comment(writing.id);
+        self.changes.edit(None);
+        let replaced = self.changes.write(writing.id, words);
+        self.splice(replaced);
+        if on_it && self.changes.comment(writing.id).is_none() {
+            let above = at.and_then(|at| self.changes.rows().get(at.checked_sub(1)?));
+            self.cursor = above.copied();
+        }
+        self.from = None;
+        cx.emit(ReviewEvent::Commented);
+        cx.notify();
+    }
+
     fn page(&mut self, step: f32, cx: &mut Context<Self>) {
+        self.from = None;
         let height = self.rows.viewport_bounds().size.height - LINE_HEIGHT * 2. - FILE_HEIGHT;
         let height = height.clamp(LINE_HEIGHT, BEYOND - LINE_HEIGHT * 2.);
         self.rows.set_follow_mode(FollowMode::Normal);
@@ -379,16 +587,38 @@ impl ReviewView {
         }
     }
 
-    fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let held = event.keystroke.modifiers;
-        if held.modified() {
+    fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // What is typed in a comment is for it.
+        if !self.focus_handle.is_focused(window) {
             return;
         }
+        let held = event.keystroke.modifiers;
+        let key = event.keystroke.key.as_str();
+        let control = gpui::Modifiers::control();
+        let shift = gpui::Modifiers::shift();
+        match key {
+            "enter" if held == control => cx.emit(ReviewEvent::Send),
+            "up" if held == shift => self.move_cursor(-1, true, cx),
+            "down" if held == shift => self.move_cursor(1, true, cx),
+            _ if held.modified() => return,
+            _ => {
+                self.on_plain_key(key, window, cx);
+                return;
+            }
+        }
+        cx.stop_propagation();
+    }
+
+    fn on_plain_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         let current = self.cursor.and_then(Row::file);
-        match event.keystroke.key.as_str() {
+        match key {
+            "escape" if self.from.is_some() => {
+                self.from = None;
+                cx.notify();
+            }
             "escape" => cx.emit(ReviewEvent::Left),
-            "up" => self.move_cursor(-1, cx),
-            "down" => self.move_cursor(1, cx),
+            "up" => self.move_cursor(-1, false, cx),
+            "down" => self.move_cursor(1, false, cx),
             "pageup" => self.page(-1., cx),
             "pagedown" | "space" => self.page(1., cx),
             "home" => {
@@ -415,11 +645,14 @@ impl ReviewView {
                     self.fold(file, false, cx);
                 }
             }
-            "enter" => {
-                if let Some(Row::File(file)) = self.cursor {
+            "enter" => match self.cursor {
+                Some(Row::File(file)) => {
                     self.fold(file, !self.changes.files[file].folded, cx);
                 }
-            }
+                Some(Row::Comment { id, .. }) => self.write(id, window, cx),
+                _ => self.comment(window, cx),
+            },
+            "c" => self.comment(window, cx),
             _ => return,
         }
         cx.stop_propagation();
@@ -459,7 +692,16 @@ impl ReviewView {
             .when(files > 0, |header| {
                 header.child(counts(added, removed, look).flex_shrink_0())
             })
-            .child(div().flex_1())
+            .child(div().flex_1().min_w_0().when(
+                self.width >= WITH_FILES && files > 0 && self.changes.comments().is_empty(),
+                |room| {
+                    room.child(
+                        small("Click a line, or drag over several, to comment on them")
+                            .truncate()
+                            .text_color(colors.dim),
+                    )
+                },
+            ))
             .child(refresh)
     }
 
@@ -590,7 +832,11 @@ impl ReviewView {
             FileExtent::Binary => small("binary").text_color(colors.dim),
             FileExtent::Large => small("large").text_color(colors.dim),
         };
-        let words = in_words(&file.file);
+        let mut words = in_words(&file.file);
+        let count = self.changes.comments_on(index);
+        if count > 0 && folded {
+            words.push(comments::in_words(count));
+        }
         let is_current = self.cursor == Some(Row::File(index));
         let part = format!(
             "change:{}{}",
@@ -682,6 +928,7 @@ impl ReviewView {
                 self.file_row(file, !after_a_file, cx)
             }
             Row::Line { file, line } => self.line_row(file, line, cx),
+            Row::Comment { id, lost, .. } => self.comment_row(id, lost, cx),
             Row::Unread(_) => aside("Reading…".to_owned()),
             Row::Note(file) => aside(self.changes.files[file].note()),
             Row::LeftOut => aside(format!(
@@ -723,7 +970,11 @@ impl ReviewView {
             file: index,
             line: at,
         };
-        let is_current = self.cursor == Some(row);
+        let is_selected = match self.selected() {
+            Some((file, lines)) if self.from.is_some() => file == index && lines.contains(&at),
+            _ => false,
+        };
+        let is_current = is_selected || self.cursor == Some(row);
         let (sign, text, under) = match line.kind {
             LineChange::Added => ("+", colors.added, Some(colors.added_wash)),
             LineChange::Removed => ("−", colors.removed, Some(colors.removed_wash)),
@@ -732,19 +983,52 @@ impl ReviewView {
         };
         div()
             .id(("change-line", (index as u64) << 32 | at as u64))
+            .named(&self.drawn, || format!("change-line:{index}:{at}"))
             .relative()
+            .cursor_pointer()
+            .group("change-line")
             .w_full()
             .flex()
             .font_family(self.font_family.clone())
             .text_size(LINE_SIZE)
             .line_height(LINE_HEIGHT)
             .when_some(under, |row, under| row.bg(under))
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                window.focus(&this.focus_handle, cx);
-                this.cursor = Some(row);
-                cx.notify();
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    this.keep(cx);
+                    window.focus(&this.focus_handle, cx);
+                    let before = match this.cursor {
+                        Some(Row::Line { file, line }) if file == index => Some(line),
+                        _ => None,
+                    };
+                    let before = before.filter(|_| event.modifiers.shift);
+                    this.from = Some(before.map_or(at, |line| this.from.unwrap_or(line)));
+                    this.cursor = Some(row);
+                    this.dragging = true;
+                    cx.notify();
+                }),
+            )
+            .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
+                let same_file = this.cursor.and_then(Row::file) == Some(index);
+                let held = event.pressed_button == Some(MouseButton::Left);
+                if this.dragging && held && same_file && this.cursor != Some(row) {
+                    this.cursor = Some(row);
+                    cx.notify();
+                }
             }))
             .children(numbers(file, line, text))
+            .child(
+                // What a click does is said where the mouse is.
+                div()
+                    .absolute()
+                    .left(px(4.))
+                    .invisible()
+                    .group_hover("change-line", |mark| mark.visible())
+                    .text_color(colors.accent)
+                    .font_weight(FontWeight::BOLD)
+                    .child("+"),
+            )
             .child(
                 div()
                     .flex_shrink_0()
@@ -766,8 +1050,148 @@ impl ReviewView {
                         _ => line.shown.clone(),
                     }),
             )
+            .when(is_selected, |row| {
+                row.child(div().absolute().size_full().bg(colors.accent.opacity(0.12)))
+            })
             .when(is_current, |row| row.child(cursor_mark(colors.accent)))
             .into_any_element()
+    }
+
+    fn inks(&self) -> Inks {
+        let colors = self.look.colors;
+        Inks {
+            text: colors.text,
+            hint: colors.dim,
+            cursor: colors.accent,
+            selection: colors.accent.opacity(0.25),
+        }
+    }
+
+    /// A comment, or the box it is written in.
+    fn comment_row(&self, id: u64, lost: bool, cx: &mut Context<Self>) -> AnyElement {
+        let colors = self.look.colors;
+        let Some(comment) = self.changes.comment(id) else {
+            return div().into_any_element();
+        };
+        let written = self.writing.as_ref().filter(|writing| writing.id == id);
+        let is_current = matches!(self.cursor, Some(Row::Comment { id: at, .. }) if at == id);
+        let place = if lost {
+            format!(
+                "{}, {} · these lines are not there any more",
+                comment.path,
+                comment.where_it_is()
+            )
+        } else {
+            let mut place = comment.where_it_is();
+            place[..1].make_ascii_uppercase();
+            place
+        };
+        let card = div()
+            .id(("comment", id))
+            .named(&self.drawn, || format!("comment:{id}"))
+            .relative()
+            .max_w(px(760.))
+            .px(px(14.))
+            .py(px(8.))
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(if written.is_some() || is_current {
+                colors.accent
+            } else {
+                colors.line
+            })
+            .bg(colors.raised)
+            .child(small(place).text_color(colors.dim));
+        let card = match written {
+            Some(writing) => {
+                let inks = self.inks();
+                writing.text.update(cx, |text, _| text.fit(inks));
+                card.child(writing.text.clone())
+                    .child(self.under_the_box(!comment.words.is_empty(), cx))
+            }
+            None => card
+                .cursor_pointer()
+                .hover(move |style| style.border_color(colors.accent))
+                .tooltip(Tip::of("Change it, or delete it".to_owned(), self.look))
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.cursor = None;
+                    this.from = None;
+                    this.write(id, window, cx);
+                }))
+                .child(div().children(
+                    // An empty line takes the height of one.
+                    comment.words.lines().map(|line| {
+                        div()
+                            .min_h(px(18.))
+                            .child(SharedString::from(line.to_owned()))
+                    }),
+                )),
+        };
+        div()
+            .w_full()
+            .pl(px(32.))
+            .pr(px(18.))
+            .py(px(6.))
+            .child(card)
+            .into_any_element()
+    }
+
+    /// What the keys do in the box of a comment, and what the mouse can do.
+    fn under_the_box(&self, was_there: bool, cx: &mut Context<Self>) -> gpui::Div {
+        let look = self.look;
+        let act = |name: &'static str, words: &'static str, main: bool| {
+            button(name, words, main, look)
+                .named(&self.drawn, || name.to_owned())
+                .relative()
+                .py(px(2.))
+        };
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .pt(px(4.))
+            .child(
+                small("Enter adds it, Shift+Enter starts another line")
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(look.colors.dim),
+            )
+            .when(was_there, |row| {
+                row.child(act("delete-comment", "Delete", false).on_click(cx.listener(
+                    move |this, _: &ClickEvent, window, cx| {
+                        this.put_away("", cx);
+                        window.focus(&this.focus_handle, cx);
+                    },
+                )))
+            })
+            .child(act("leave-comment", "Cancel", false).on_click(cx.listener(
+                |this, _: &ClickEvent, window, cx| {
+                    this.give_up(cx);
+                    window.focus(&this.focus_handle, cx);
+                },
+            )))
+            .child(
+                act(
+                    "keep-comment",
+                    if was_there { "Change" } else { "Comment" },
+                    true,
+                )
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.keep(cx);
+                    window.focus(&this.focus_handle, cx);
+                })),
+            )
+    }
+
+    /// The mouse was let go: the lines it went over are commented on.
+    fn on_mouse_up(&mut self, _: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.dragging) {
+            self.comment(window, cx);
+        }
     }
 
     /// What is said where there is nothing to list.
@@ -942,6 +1366,8 @@ impl Render for ReviewView {
             .line_height(relative(1.3))
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::on_key_down))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .child(self.header(cx))
             .child(div().flex_1().min_h_0().child(content))
     }
