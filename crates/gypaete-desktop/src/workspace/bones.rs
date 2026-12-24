@@ -73,6 +73,11 @@ impl Bones {
         self.room.get()
     }
 
+    /// Where the line of a worktree was last drawn.
+    pub(super) fn line(&self, place: &Place) -> Option<Bounds<Pixels>> {
+        self.seen.borrow().get(place).map(|(bounds, _)| *bounds)
+    }
+
     /// A worktree is being merged or removed.
     pub(super) fn leaves(&mut self, place: Place) {
         self.leaving.insert(place, false);

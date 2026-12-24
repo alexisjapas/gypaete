@@ -325,7 +325,7 @@ not the runtime directory: `$GYPAETE_DATA_DIR` if set, else
 
 | File | What it is |
 |---|---|
-| `repositories.json` | The repositories the daemon was told about: a name and the path of the main working tree, for each, in the order of the list. Written beside itself and renamed, so that it is never read half written. |
+| `repositories.json` | The repositories the daemon was told about: a name and the path of the main working tree, for each, in the order of the list, and the names of its other worktrees in theirs. Written beside itself and renamed, so that it is never read half written. |
 | `theme` | The theme the window was left in, `light` or `dark`. Written by the window, not by the daemon. |
 | `list` | The width the user gave the list of the window, in pixels, and `folded` when it was left folded. Written by the window, not by the daemon. |
 | `settings` | Who draws the title and the buttons of the window (`frame desktop`, `own` or `bare`), and whether anything moves in it (`animations on` or `off`). Written by the window, not by the daemon, once a choice is made. |
@@ -420,7 +420,8 @@ the agent of a session a message of its user, if it is at rest. The branch of a
 worktree is given another name by
 `RenameBranch`, and `RelocateRepository` tells where a repository is now
 that its directory was moved. `MoveRepository` puts a repository before
-another one in the list, or last. `MarkReady` says that a worktree can be
+another one in the list, or last, and `MoveWorktree` does the same for a
+worktree among those of its repository. `MarkReady` says that a worktree can be
 merged, `UnmarkReady` takes it back, and `MergeWorktree` merges it and
 removes it. `PushBranch`, `PullBranch` and `FetchRemotes` are what goes on
 with the remotes. `UpdateWorktree` has the agent of a worktree that was ready, and
@@ -875,6 +876,13 @@ command line, and from the window for what is said at the end:
   `MoveRepository` gives it another place
   ([ADR-0037](adr/0037-the-daemon-keeps-the-order-of-the-repositories.md)).
   Only the window asks for it today.
+- **The order of the worktrees** of a repository is kept there too, by their
+  names; which there are is still asked of git. The main working tree is the
+  first. One that has no place yet goes last and is given it, when Gypaete
+  makes it or when it is first listed, and one that is gone leaves nothing.
+  `MoveWorktree` gives one another place
+  ([ADR-0041](adr/0041-the-daemon-keeps-the-order-of-the-worktrees.md),
+  proposed). Only the window asks for it today.
 - **Another name for a branch.** `RenameBranch` renames the branch that a
   worktree has checked out, with `git branch --move`. The directory of the
   worktree, and the name the daemon calls it by, stay as they were: programs
@@ -1189,6 +1197,12 @@ one that is shown is brought into sight. From the list and the tabs:
   folded one. Over another repository it takes its place, which a line shows
   before it is let go; above them all it goes first, and under them last. The
   daemon keeps the order, so every window has it.
+- **A worktree is moved** in the same way, by its line, or by its square in
+  the folded list, among those of its repository. Over the main working tree
+  or the name of the repository it goes first; it has no place in another
+  repository. In the folded list the line that shows where it goes is upright,
+  between two squares, and its name is shown beside them. A press that is let
+  go on the same line is a click, also when the pointer moved a little.
 
 The edge of the list is dragged to give it another width. Two clicks there,
 or on the marble under its last line, make it as wide as what is written in
