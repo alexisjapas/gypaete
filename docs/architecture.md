@@ -5,7 +5,7 @@ choice has an [architecture decision record](adr/README.md) with the
 alternatives that were rejected; this document links to them rather than
 repeating them.
 
-**Read this first:** Gypaete is in milestone 2. What exists today is the
+**Read this first:** Gypaete is in milestone 3. What exists today is the
 skeleton of the target architecture on one Linux machine: a daemon, one host
 process per session, a protocol over a local socket, a command-line client,
 a desktop client and an icon in the notification area; the status of Claude

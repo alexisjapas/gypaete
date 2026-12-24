@@ -4,10 +4,10 @@ Milestones are ordered so that each one ends with something usable every day,
 and so that the riskiest technical assumptions are tested first. A milestone is
 finished when its exit criterion is met, not when its list is ticked.
 
-**Current status: milestone 0 done; milestone 1 implemented, its decisions
-accepted, not proven in daily work yet; milestone 2 in progress.** Of what is
-beyond milestone 2, only the merge of a worktree, the view of its changes, the
-comments on them and the push of a branch, of milestone 3, are implemented.
+**Current status: milestones 0, 1 and 2 done; milestone 3 in progress.** Of
+milestone 3, the commit from the tool and the conflicts of worktrees merged
+together are left. Of milestone 4, the two computers come next, with a study
+first; none of it exists.
 
 | # | Milestone | Exit criterion |
 |---|---|---|
@@ -60,9 +60,8 @@ What came out of it:
 
 ## 1. Daemon and sessions
 
-**Status: implemented on 2026-12-23, and the three decisions it rests on
-accepted the same day. Whether it holds up in daily work is still to be
-seen.**
+**Status: done. Implemented on 2026-12-23, with the three decisions it rests on
+accepted the same day, and in use every day since: see milestone 2.**
 
 Introduces the process architecture everything else depends on. See
 [ADR-0002](adr/0002-daemon-per-machine-with-thin-clients.md) and
@@ -108,10 +107,10 @@ What came out of it:
 
 ## 2. Worktrees and status
 
-**Status: in progress. The status of Claude Code sessions, repositories and
-worktrees exist since 2026-12-23, from the command line and from the window,
-and Codex reports its status since the same day. The exit criterion, real
-work, is not met.**
+**Status: done. The owner said on 2026-12-25 that Gypaete is the tool they use
+every day, which is the exit criterion. The status of Claude Code sessions,
+repositories and worktrees exist since 2026-12-23, from the command line and
+from the window, and Codex reports its status since the same day.**
 
 Makes Gypaete usable as the daily driver. See
 [ADR-0003](adr/0003-pty-first-agent-integration-with-hook-based-status.md) and
@@ -161,7 +160,7 @@ Makes Gypaete usable as the daily driver. See
 **Exit criterion:** you use Gypaete instead of your current setup for real
 work.
 
-What came out of it so far:
+What came out of it:
 
 - How the status is obtained is recorded in
   [ADR-0017](adr/0017-agent-status-from-hooks-given-at-launch.md).
@@ -171,8 +170,8 @@ What came out of it so far:
 - A fifth state, *idle*, was added to the four of ADR-0003: an agent that
   was asked nothing yet is neither working nor done.
 - It was tried with the real Claude Code 2.1.347 in one short session with
-  one permission and one question, and each state showed when expected. It
-  has not been used for real work.
+  one permission and one question, and each state showed when expected,
+  before it was used every day.
 - One hook costs 1.6 ms; see [performance.md](performance.md).
 - An agent that ends its turn with tasks in the background was shown as done.
   It stays at work until they end, for Claude Code only
@@ -307,8 +306,8 @@ What came out of it so far:
     throwaway repository, in tests, and once by Claude Code.
   - The merge itself, on this machine, from the line of a worktree that is
     ready, with its removal, once what its agent said last was read
-    ([ADR-0029](adr/0029-the-window-merges-a-worktree-that-was-read.md),
-    proposed and not accepted yet). **Exists** since that day. The
+    ([ADR-0029](adr/0029-the-window-merges-a-worktree-that-was-read.md)).
+    **Exists** since that day. The
     owner merged a first worktree with it the same day.
   - Several that are ready, merged one at a time: after each merge the agent
     of the next one is asked to take it in and to run the tests again
@@ -397,6 +396,9 @@ platform modules from the start so that these ports stay cheap.
 
 Also expected, but not placed on the roadmap yet:
 
+- A package that is already compiled, so that installing Gypaete is a download:
+  the first installation took 37 minutes and 4.4 GB. The owner put it off on
+  2026-12-25: it is too early to distribute Gypaete.
 - What was built for Claude Code first, brought to Codex and to the agents that
   come after it. The owner chose that order on 2026-12-24: one agent done
   well, then the others once Gypaete is more finished.

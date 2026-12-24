@@ -1,7 +1,7 @@
 # Instructions for coding agents
 
 Gypaete is a native cockpit, written in Rust, for supervising coding agents
-that run in parallel in git worktrees. Status: pre-alpha, milestone 2 in
+that run in parallel in git worktrees. Status: pre-alpha, milestone 3 in
 progress.
 
 ## Read first

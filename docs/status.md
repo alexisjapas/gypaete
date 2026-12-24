@@ -8,9 +8,9 @@ the [user guide](guide.md).
 | Feature | Milestone | Status |
 |---|---|---|
 | Cargo workspace, Nix flake, CI, GPUI terminal prototype | 0 | Done |
-| Daemon, session host processes, attach and detach, CLI | 1 | Implemented, not proven in daily work yet |
-| Agent status for Claude Code, shown in the window and in the list of sessions, with desktop notifications | 2 | Implemented, tried in one short session |
-| Repositories, a worktree and a branch per task, setup scripts; tasks started from the window | 2 | Implemented, tried on a throwaway repository |
+| Daemon, session host processes, attach and detach, CLI | 1 | Used every day |
+| Agent status for Claude Code, shown in the window and in the list of sessions, with desktop notifications | 2 | Used every day |
+| Repositories, a worktree and a branch per task, setup scripts; tasks started from the window | 2 | Used every day |
 | Adding a repository, finding one that was moved, opening and removing a worktree from the window | 2 | Implemented, tried in tests only |
 | The window arranged by working tree, with tabs in each (agents and terminals), dragged beside or above one another; a worktree made under a name that is proposed; agents found on the machine and chosen in the window | 2 | Implemented, tried in tests only, with stand-ins for the agents |
 | Replacing the daemon without ending a session; a client says when the daemon is another build, when its own build was replaced, and which sessions run in a host of another build | 2 | Implemented, tried from the command line |
@@ -33,7 +33,7 @@ the [user guide](guide.md).
 
 ## How far it was tried
 
-Gypaete has been exercised on NixOS under Wayland only, by tests and benchmarks.
+Gypaete has been exercised on NixOS under Wayland only.
 The X11 backend is compiled in but has not been tried.
 
 - **By automated tests:** the daemon killed under running sessions, with real
@@ -52,5 +52,7 @@ The X11 backend is compiled in but has not been tried.
   stand-in for Claude Code, not with the real one.
 - **The icon of the notification area** is tested on a session bus of its own, and
   was seen in one panel only, that of COSMIC, before its last changes.
-- **In daily work:** the prototype of milestone 0 ran one working session of
-  Claude Code. The [roadmap](roadmap.md) says what came out of using it since.
+- **In daily work:** the owner said on 2026-12-25 that Gypaete is the tool they
+  use every day, with Claude Code on NixOS. That covers the daemon, the
+  sessions, the worktrees and the status of agents, not each thing listed above.
+  The [roadmap](roadmap.md) says what came out of using it.
