@@ -1,6 +1,6 @@
 # ADR-0034: A selection reaches into the history, by numbers the session host gives to lines
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-24
 - Refines: [ADR-0015](0015-clients-pull-grid-updates.md),
   [ADR-0020](0020-text-is-selected-by-each-client.md),
