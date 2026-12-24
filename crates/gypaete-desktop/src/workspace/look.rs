@@ -88,9 +88,10 @@ const AROUND_CELLS: Pixels = px(7.);
 const AROUND_SPINE: Pixels = px(4.);
 /// How high a `+` is.
 const PLUS: Pixels = px(20.);
-/// What is under a folded list: how high the buttons with a sign are, with
-/// the room around it, and what is between two of them.
-const FOLDED_BUTTON: Pixels = px(24.);
+/// What is under a folded list: how high the buttons of the settings and of
+/// the theme are together, with the room around their signs, and what is
+/// between two buttons.
+const FOLDED_BUTTONS: Pixels = px(24. + 26.);
 const FOLDED_FOOTER_GAP: Pixels = px(6.);
 /// How wide what is between two terminals is for the pointer, and between
 /// the list and them. What is drawn is one line.
@@ -557,7 +558,7 @@ fn width_of(
 /// numbers are the room around them, as it is laid out below.
 fn footer_in_words(window: &Window) -> Pixels {
     let text = |words: &str| width_of(words, TEXT_FONT, FontWeight::NORMAL, TEXT_SIZE, window);
-    text(ADD_A_REPOSITORY) + text(SETTINGS) + px(18. + 30. + 24. + 15.)
+    text(ADD_A_REPOSITORY) + text(SETTINGS) + marks::SIGN + px(18. + 30. + 6. + 15.)
 }
 
 /// What is in the box of what is asked, one thing under the other.
@@ -1281,7 +1282,7 @@ impl Workspace {
     /// scrolled: what the window has besides the eye and the buttons.
     fn room_when_folded(&self, look: Look, window: &Window) -> Pixels {
         let mut footer =
-            look.around_the_footer() * 2. + PLUS + FOLDED_BUTTON * 2. + FOLDED_FOOTER_GAP * 2.;
+            look.around_the_footer() * 2. + PLUS + FOLDED_BUTTONS + FOLDED_FOOTER_GAP * 2.;
         if self.daemon != DaemonBuild::Same {
             // What is said of it is a line of words.
             footer += TEXT_SIZE * 1.3 + FOLDED_FOOTER_GAP;
@@ -2036,7 +2037,7 @@ impl Workspace {
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 this.switch_theme(cx);
             }))
-            .child(marks::sign(look.theme, colors.dim_on_stone));
+            .child(marks::sign(look.theme, colors.title_on_stone));
         let settings = div()
             .id("settings")
             .named(&self.drawn, || "settings".to_owned())
