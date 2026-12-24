@@ -16,6 +16,7 @@ mod changes;
 mod connection;
 mod environment;
 mod files;
+mod handovers;
 mod launcher;
 mod messages;
 mod names;

@@ -26,6 +26,9 @@ use gypaete_term::{Modes, Snapshot};
 pub(crate) enum Topic {
     /// The worktree has to take in what the main working tree has.
     Update,
+    /// A request that the agent of another session passes on, by its number
+    /// (ADR 0038).
+    Handover(u64),
 }
 
 /// Why a message is not written yet.
@@ -65,7 +68,10 @@ impl Held {
 struct Message {
     session: SessionId,
     topic: Topic,
+    /// What is asked, and what goes with it: nothing, or what somebody else
+    /// wrote, which the agent is to tell from the rest.
     text: String,
+    besides: String,
 }
 
 /// What the terminal of a session shows, for as long as a message waits for
@@ -143,11 +149,24 @@ pub(crate) struct Advance {
 impl Messages {
     /// Holds a message for the agent of a session until it can be written.
     pub(crate) fn post(&mut self, session: &SessionId, topic: Topic, text: &str) {
+        self.post_with(session, topic, text, "");
+    }
+
+    /// The same, with what goes with it: `text` is then one line, which asks
+    /// for the rest to be dealt with.
+    pub(crate) fn post_with(
+        &mut self,
+        session: &SessionId,
+        topic: Topic,
+        text: &str,
+        besides: &str,
+    ) {
         self.withdraw(session, topic);
         self.held.push(Message {
             session: session.clone(),
             topic,
             text: as_a_request(text),
+            besides: besides.to_owned(),
         });
     }
 
@@ -297,8 +316,17 @@ impl Messages {
         {
             let message = self.held.remove(first);
             // In one piece: nothing the user types comes in between.
-            let mut bytes = encode_paste(&message.text, look.screen.modes);
-            bytes.push(b'\r');
+            let apart = info
+                .filter(|_| !message.besides.is_empty())
+                .and_then(|info| Agent::from_name(&info.agent))
+                .and_then(|agent| agent.told(&message.text, &message.besides));
+            let bytes = apart.unwrap_or_else(|| {
+                let Message { text, besides, .. } = &message;
+                let all = format!("{text}\n\n{besides}");
+                let mut bytes = encode_paste(all.trim_end(), look.screen.modes);
+                bytes.push(b'\r');
+                bytes
+            });
             advance.requests.extend([
                 HostRequest::Input {
                     subscription: look.subscription,
@@ -433,6 +461,7 @@ mod tests {
             host_is_another_build: false,
             stopped: false,
             proposals: Vec::new(),
+            handovers: Vec::new(),
         }
     }
 
@@ -505,6 +534,21 @@ mod tests {
         // Once.
         assert!(session.messages.sessions().is_empty());
         assert_eq!(session.advance(Status::Done), Advance::default());
+    }
+
+    #[test]
+    fn what_goes_with_a_message_is_told_apart() {
+        let mut session = Session::new("Do it.");
+        let id = session.id.clone();
+        session.messages.forget(&id);
+        let topic = Topic::Handover(3);
+        session.messages.post_with(&id, topic, "Do this:", "/clear");
+        session.advance(Status::Done);
+        session.shows("");
+        assert_eq!(
+            session.written(Status::Done).as_deref(),
+            Some("Do this: \x1b[200~/clear\x1b[201~\r")
+        );
     }
 
     #[test]

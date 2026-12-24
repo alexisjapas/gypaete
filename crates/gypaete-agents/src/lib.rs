@@ -315,6 +315,24 @@ impl Agent {
         )
     }
 
+    /// What an agent is asked when the agent of another session, in the
+    /// worktree `from` or in the main working tree, passes a request of the
+    /// user on to it: the line that asks, and what goes with it. The words of
+    /// the request are those of that agent, and the line says so.
+    pub fn handed_over(from: &str, summary: &str, message: &str) -> (String, String) {
+        let place = if from.is_empty() {
+            "the main working tree".to_owned()
+        } else {
+            format!("the worktree {from}")
+        };
+        let words = format!(
+            "The user asked for this in {place}, and the agent there passes it on to you because \
+             it is about your work here. Deal with it here as with a request of the user, or tell \
+             the user if it has nothing to do with your work, and do not pass it on again:"
+        );
+        (words, format!("{summary}\n\n{message}"))
+    }
+
     /// What the agent says of the environment of its project with one hook
     /// that is there for it. Only Claude Code has any.
     pub fn environment_event(self, payload: &[u8]) -> Option<EnvironmentEvent> {
@@ -379,8 +397,11 @@ fn about_the_worktree(program: &str) -> String {
     )
 }
 
-/// What an agent is told to do with what has nothing to do with its work
-/// (ADR 0031): propose a session of its own for it.
+/// What an agent is told to do with what has nothing to do with its work:
+/// pass it on to who is on that subject (ADR 0038), or propose a session of
+/// its own for it (ADR 0031). How is what the command answers, with who is
+/// there: an agent cannot pass a request on without having read it, and a
+/// conversation that never does is not told more than this.
 ///
 /// Most of it is about when not to: an agent that proposes for anything is
 /// one whose proposals are not read any more.
@@ -388,24 +409,19 @@ fn about_other_work(program: &str) -> String {
     let propose = format!("{} propose", shell_word(program));
     format!(
         "When the user asks for something that has nothing to do with the work of this \
-         conversation, do not start on it here: propose a new session for it, which gets an \
-         agent and a worktree of its own. Run\n\
-         {propose} --name <short-name> \"<what it is about, in one line>\" <<'END'\n\
-         <the first message of the new agent>\n\
-         END\n\
-         That message is all the new agent will know: give what the user asked for, in their \
-         words, and what you know that it needs. Add `--model <model>` only if the task clearly \
-         calls for another one than usual. The user sees the proposal in Gypaete and starts it \
-         or not; nothing starts without them. Say in one line that you proposed it, and go on \
-         with the work here.\n\
+         conversation, do not start on it here: it goes to the agent that is on that subject \
+         already, or else to a new one. Run `{propose}`, which lists the agents and the \
+         worktrees that are there, and do what it says. Run it again for each such request, and \
+         pass nothing on with another tool: the user follows in Gypaete what this one does. Then \
+         go on with the work here.\n\
          Do it each time both are true, and only then: the request is unrelated to what this \
          conversation is about, and someone who read none of it could start from the request \
          alone. Not for a part, a follow-up or a correction of the work here, not for a question \
          you can answer in passing, not for what the first request of a conversation asks for, \
-         and not when the user wants it done here. The new session starts from what the main \
-         working tree has checked out: do not propose what needs work that is not merged there. \
-         It does not replace your own subagents: use them as you always do for the work of this \
-         conversation."
+         not for what another agent passed on to you, and not when the user wants it done here. \
+         A new session starts from what the main working tree has checked out: do not propose \
+         one for what needs work that is not merged there. It does not replace your own \
+         subagents: use them as you always do for the work of this conversation."
     )
 }
 
@@ -571,7 +587,7 @@ mod tests {
             let answer = agent
                 .told_at_start(start, Path::new("/bin/gypaete"), false)
                 .expect("it is told");
-            assert!(answer.contains("/bin/gypaete propose --name "));
+            assert!(answer.contains("`/bin/gypaete propose`"));
             // There is nothing to merge from there.
             assert!(!answer.contains("gypaete ready"));
         }
@@ -592,7 +608,7 @@ mod tests {
                 assert_eq!(answer["hookEventName"], "SessionStart");
                 let context = answer["additionalContext"].as_str().expect("words");
                 assert!(context.contains("`'/opt/some where/gypaete' ready "));
-                assert!(context.contains("'/opt/some where/gypaete' propose "));
+                assert!(context.contains("`'/opt/some where/gypaete' propose`"));
             }
             assert_eq!(told(r#"{"hook_event_name":"Stop"}"#), None);
             assert_eq!(

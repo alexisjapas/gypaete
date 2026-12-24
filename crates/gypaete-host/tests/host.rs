@@ -153,7 +153,7 @@ impl TestDaemon {
         };
         // The host introduces the session before anything else.
         match daemon.messages.receive().expect("the first message") {
-            HostMessage::Info(info) => daemon.info = Some(info),
+            HostMessage::Info(info) => daemon.info = Some(*info),
             other => panic!("expected the session first, got {other:?}"),
         }
         daemon
@@ -209,7 +209,7 @@ impl TestDaemon {
                 Some(frame.is_full())
             }
             Ok(HostMessage::Info(info)) => {
-                self.info = Some(info);
+                self.info = Some(*info);
                 None
             }
             Ok(HostMessage::Bell) => {
@@ -244,7 +244,7 @@ impl TestDaemon {
                         .map(|line| line.cells.iter().collect())
                         .collect();
                 }
-                HostMessage::Info(info) => self.info = Some(info),
+                HostMessage::Info(info) => self.info = Some(*info),
                 other => panic!("expected lines, got {other:?}"),
             }
         }

@@ -197,11 +197,51 @@ pub struct SessionInfo {
     /// The sessions its agent proposed to start, which the user neither
     /// started nor dismissed. Said by the daemon.
     pub proposals: Vec<Proposal>,
+    /// The requests its agent passed on to that of another session, until
+    /// the user is done with them, and those that its own agent is still to
+    /// be given. Said by the daemon.
+    pub handovers: Vec<Handover>,
 }
 
-/// A session an agent proposes to start in a new worktree (ADR 0031), for
-/// something that has nothing to do with what it works on. Nothing starts
-/// until the user says so.
+/// A request of the user that the agent of one session passes on to that of
+/// another, which works on its subject already (ADR 0038).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Handover {
+    /// Given by the daemon: no two have the same.
+    pub id: u64,
+    /// The session it comes from.
+    pub from: SessionId,
+    /// The session of the agent it is for.
+    pub to: SessionId,
+    /// The worktree of [`Self::from`], as it was called then. Empty for the
+    /// main working tree.
+    pub from_worktree: String,
+    /// The same of [`Self::to`].
+    pub to_worktree: String,
+    /// What it is about, in one line.
+    pub summary: String,
+    /// What the other agent is asked.
+    pub message: String,
+    pub step: HandoverStep,
+}
+
+/// How far a [`Handover`] is.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum HandoverStep {
+    /// From a newer daemon: this version cannot tell.
+    #[default]
+    Unknown,
+    /// It is not written yet, for this reason.
+    Held(String),
+    /// It was written in the terminal of the agent it is for.
+    Given,
+    /// It never will be, for this reason.
+    Lost(String),
+}
+
+/// A session an agent proposes to start (ADR 0031), for something that has
+/// nothing to do with what it works on: in a new worktree, or in one that is
+/// there and has no agent (ADR 0038). Nothing starts until the user says so.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Proposal {
     /// Given by the daemon: no two have the same.
@@ -216,6 +256,9 @@ pub struct Proposal {
     pub agent: String,
     /// The model it is started with. Empty: the default of the agent.
     pub model: String,
+    /// The worktree to start it in, by its name, when it is there already:
+    /// [`Self::name`] is then the same. Empty for a new one.
+    pub worktree: String,
 }
 
 /// A coding agent that can be started by its name: one of the programs
@@ -404,7 +447,8 @@ pub struct CreateSession {
     /// The colors of the client: what the program is told when it asks for
     /// them as it starts. `None`: those of the host.
     pub palette: Option<Palette>,
-    /// Start what an agent proposed ([`Proposal::id`]), in a new worktree.
+    /// Start what an agent proposed ([`Proposal::id`]), in the worktree that
+    /// it names or in a new one.
     /// The arguments, the directory, the agent and the worktree are then
     /// those of the proposal, and the program is where the client found the
     /// agent, or empty for its name. 0 for none.
@@ -617,6 +661,25 @@ pub enum ClientRequest {
     /// Forgets what an agent proposed, by its identifier. Answered with
     /// [`ServerReply::Ok`].
     DismissProposal(u64),
+    /// Passes a request of the user on to the agent of another session of
+    /// the same repository, which is given it once it is at rest. Answered
+    /// with [`ServerReply::Ok`] once the daemon holds it.
+    HandOver {
+        /// The session it comes from.
+        from: SessionId,
+        to: SessionId,
+        /// What it is about, in one line.
+        summary: String,
+        /// What the agent is asked.
+        message: String,
+    },
+    /// Forgets a request that was handed over, by its identifier. Answered
+    /// with [`ServerReply::Ok`].
+    EndHandover {
+        id: u64,
+        /// Only if it was not written: refused otherwise.
+        withdraw: bool,
+    },
     /// Has the agent of a worktree that was ready, and that is late, asked
     /// to take in what the main working tree has. It joins the line of
     /// those that a merge made late; one whose agent was asked already is
@@ -802,7 +865,7 @@ pub enum HostRequest {
 pub enum HostMessage {
     /// Sent first, then again whenever the title, the size, the exit status
     /// or the status of the agent changes.
-    Info(SessionInfo),
+    Info(Box<SessionInfo>),
     Frame {
         subscription: u64,
         frame: Frame,
@@ -994,6 +1057,26 @@ impl WireMessage for ClientMessage {
                     name: name.clone(),
                 }),
             ),
+            ClientRequest::HandOver {
+                from,
+                to,
+                summary,
+                message,
+            } => (
+                Some(from),
+                Body::HandOver(wire::HandOver {
+                    to: to.0.clone(),
+                    summary: summary.clone(),
+                    message: message.clone(),
+                }),
+            ),
+            ClientRequest::EndHandover { id, withdraw } => (
+                None,
+                Body::EndHandover(wire::EndHandover {
+                    id: *id,
+                    withdraw: *withdraw,
+                }),
+            ),
             ClientRequest::DismissProposal(id) => (
                 None,
                 Body::DismissProposal(wire::DismissProposal { id: *id }),
@@ -1170,6 +1253,16 @@ impl WireMessage for ClientMessage {
                 proposal: proposal_from_wire(proposal),
             },
             Some(Body::DismissProposal(dismiss)) => ClientRequest::DismissProposal(dismiss.id),
+            Some(Body::HandOver(handed)) => ClientRequest::HandOver {
+                from: session()?,
+                to: session_id_from_wire(handed.to)?,
+                summary: handed.summary,
+                message: handed.message,
+            },
+            Some(Body::EndHandover(end)) => ClientRequest::EndHandover {
+                id: end.id,
+                withdraw: end.withdraw,
+            },
             Some(Body::UpdateWorktree(update)) => ClientRequest::UpdateWorktree {
                 repository: update.repository,
                 name: update.name,
@@ -1555,7 +1648,7 @@ impl WireMessage for HostMessage {
     fn from_proto(proto: wire::FromHost) -> Result<Self, ProtocolError> {
         use wire::from_host::Body;
         Ok(match proto.body {
-            Some(Body::Info(session)) => HostMessage::Info(session_from_wire(session)?),
+            Some(Body::Info(session)) => HostMessage::Info(Box::new(session_from_wire(session)?)),
             Some(Body::Frame(frame)) => HostMessage::Frame {
                 subscription: proto.subscription,
                 frame: Frame(frame),
@@ -1599,7 +1692,49 @@ fn session_to_wire(session: &SessionInfo) -> wire::Session {
         host_is_another_build: session.host_is_another_build,
         stopped: session.stopped,
         proposals: session.proposals.iter().map(proposal_to_wire).collect(),
+        handovers: session.handovers.iter().map(handover_to_wire).collect(),
     }
+}
+
+fn handover_to_wire(handover: &Handover) -> wire::Handover {
+    use wire::handover::Step;
+    let (step, words) = match &handover.step {
+        HandoverStep::Unknown => (Step::Unspecified, ""),
+        HandoverStep::Held(why) => (Step::Held, why.as_str()),
+        HandoverStep::Given => (Step::Given, ""),
+        HandoverStep::Lost(why) => (Step::Lost, why.as_str()),
+    };
+    wire::Handover {
+        id: handover.id,
+        from: handover.from.0.clone(),
+        to: handover.to.0.clone(),
+        from_worktree: handover.from_worktree.clone(),
+        to_worktree: handover.to_worktree.clone(),
+        summary: handover.summary.clone(),
+        message: handover.message.clone(),
+        step: step as i32,
+        words: words.to_owned(),
+    }
+}
+
+fn handover_from_wire(handover: wire::Handover) -> Result<Handover, ProtocolError> {
+    use wire::handover::Step;
+    let step = match handover.step() {
+        Step::Unspecified => HandoverStep::Unknown,
+        Step::Held => HandoverStep::Held(handover.words),
+        Step::Given => HandoverStep::Given,
+        Step::Lost => HandoverStep::Lost(handover.words),
+    };
+    Ok(Handover {
+        id: handover.id,
+        from: session_id_from_wire(handover.from)?,
+        to: session_id_from_wire(handover.to)?,
+        from_worktree: handover.from_worktree,
+        to_worktree: handover.to_worktree,
+        summary: handover.summary,
+        message: handover.message,
+        step,
+    })
 }
 
 fn proposal_to_wire(proposal: &Proposal) -> wire::Proposal {
@@ -1610,6 +1745,7 @@ fn proposal_to_wire(proposal: &Proposal) -> wire::Proposal {
         message: proposal.message.clone(),
         agent: proposal.agent.clone(),
         model: proposal.model.clone(),
+        worktree: proposal.worktree.clone(),
     }
 }
 
@@ -1621,6 +1757,7 @@ fn proposal_from_wire(proposal: wire::Proposal) -> Proposal {
         message: proposal.message,
         agent: proposal.agent,
         model: proposal.model,
+        worktree: proposal.worktree,
     }
 }
 
@@ -1687,6 +1824,11 @@ fn session_from_wire(session: wire::Session) -> Result<SessionInfo, ProtocolErro
             .into_iter()
             .map(proposal_from_wire)
             .collect(),
+        handovers: session
+            .handovers
+            .into_iter()
+            .map(handover_from_wire)
+            .collect::<Result<_, _>>()?,
     })
 }
 
@@ -1888,7 +2030,28 @@ mod tests {
                 message: "Draw it first.\nThen wait.".to_owned(),
                 agent: "claude".to_owned(),
                 model: "opus".to_owned(),
+                worktree: "falling-bones".to_owned(),
             }],
+            handovers: [
+                HandoverStep::Held("its agent is at work".to_owned()),
+                HandoverStep::Given,
+                HandoverStep::Lost("its session was closed".to_owned()),
+            ]
+            .map(handover)
+            .to_vec(),
+        }
+    }
+
+    fn handover(step: HandoverStep) -> Handover {
+        Handover {
+            id: 1_798_000_000_002,
+            from: SessionId::new("3"),
+            to: SessionId::new("4"),
+            from_worktree: String::new(),
+            to_worktree: "bones".to_owned(),
+            summary: "Turn the bones".to_owned(),
+            message: "Slowly.\nAnd once.".to_owned(),
+            step,
         }
     }
 
@@ -1930,6 +2093,7 @@ mod tests {
         SessionInfo {
             stopped: true,
             proposals: Vec::new(),
+            handovers: Vec::new(),
             pid: 0,
             size: GridSize::default(),
             ..session(id)
@@ -2068,6 +2232,16 @@ mod tests {
                 },
             },
             ClientRequest::DismissProposal(7),
+            ClientRequest::HandOver {
+                from: SessionId::new("3"),
+                to: SessionId::new("4"),
+                summary: "Turn the bones".to_owned(),
+                message: "Slowly.\nAnd once.".to_owned(),
+            },
+            ClientRequest::EndHandover {
+                id: 8,
+                withdraw: true,
+            },
             ClientRequest::UpdateWorktree {
                 repository: "gypaete".to_owned(),
                 name: "tarn".to_owned(),
@@ -2447,8 +2621,8 @@ mod tests {
             HostRequest::Unknown,
         ]);
         round_trip(vec![
-            HostMessage::Info(session("s1")),
-            HostMessage::Info(exited("s1", Some(130))),
+            HostMessage::Info(Box::new(session("s1"))),
+            HostMessage::Info(Box::new(exited("s1", Some(130)))),
             HostMessage::Frame {
                 subscription: 7,
                 frame: frame(),

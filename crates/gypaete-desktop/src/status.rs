@@ -389,6 +389,7 @@ mod tests {
             host_is_another_build: false,
             stopped: false,
             proposals: Vec::new(),
+            handovers: Vec::new(),
         }
     }
 
@@ -543,6 +544,7 @@ mod tests {
         let stopped = SessionInfo {
             stopped: true,
             proposals: Vec::new(),
+            handovers: Vec::new(),
             ..ended(Some(2))
         };
         assert_eq!(mark(&stopped), Mark::Stopped);
@@ -653,6 +655,7 @@ mod tests {
         let stopped = SessionInfo {
             stopped: true,
             proposals: Vec::new(),
+            handovers: Vec::new(),
             ..session(Status::None, "")
         };
         assert_eq!(
@@ -673,6 +676,7 @@ mod tests {
         let stopped = SessionInfo {
             stopped: true,
             proposals: Vec::new(),
+            handovers: Vec::new(),
             host_is_another_build: true,
             ..session(Status::None, "")
         };

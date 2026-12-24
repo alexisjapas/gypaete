@@ -142,11 +142,47 @@ message Session {
   // The sessions its agent proposed to start, which the user neither started
   // nor dismissed. Set by the daemon; a host leaves it empty.
   repeated Proposal proposals = 20;
+  // The requests of the user that go from this session to the agent of
+  // another one, and those that this one waits to be written. Set by the
+  // daemon; a host leaves it empty.
+  repeated Handover handovers = 21;
 }
 
-// A session an agent proposes to start in a new worktree, for something that
-// has nothing to do with what it works on. Nothing starts until the user
-// says so.
+// A request of the user that the agent of one session passes on to the agent
+// of another, which works on its subject already. The daemon writes it in the
+// terminal of that one once it can take it.
+message Handover {
+  enum Step {
+    // Never sent. From a newer daemon: a step this version does not know.
+    STEP_UNSPECIFIED = 0;
+    // Not written yet: `words` says why.
+    STEP_HELD = 1;
+    // Written in the terminal of the agent it is for.
+    STEP_GIVEN = 2;
+    // It never will be: `words` says why.
+    STEP_LOST = 3;
+  }
+  // Given by the daemon: no two have the same.
+  uint64 id = 1;
+  // `Session.id` of the one it comes from.
+  string from = 2;
+  // `Session.id` of the one it is for.
+  string to = 3;
+  // The worktrees of the two, as they were called when it was handed over.
+  // Empty for the main working tree.
+  string from_worktree = 4;
+  string to_worktree = 5;
+  // What it is about, in one line.
+  string summary = 6;
+  // What the other agent is asked.
+  string message = 7;
+  Step step = 8;
+  string words = 9;
+}
+
+// A session an agent proposes to start in a new worktree, or in one that is
+// there and has no agent, for something that has nothing to do with what it
+// works on. Nothing starts until the user says so.
 message Proposal {
   // Given by the daemon: no two have the same.
   uint64 id = 1;
@@ -162,6 +198,9 @@ message Proposal {
   string agent = 5;
   // The model it is started with, as the agent calls it. Empty: its default.
   string model = 6;
+  // The worktree to start it in, by its name, for one that is there already:
+  // `name` is then not read, and is the same. Empty for a new one.
+  string worktree = 7;
 }
 
 // A git repository the daemon was told about: it can create worktrees of
@@ -565,7 +604,8 @@ message ClientMessage {
     MergeWorktree merge_worktree = 38;
     // Propose to start a session, from the session this is about. One that has
     // the name of another of its proposals takes its place. `id` and `agent`
-    // are not read. Reply: `Ok`.
+    // are not read. Refused for a worktree that has an agent which can be
+    // handed the request. Reply: `Ok`.
     Proposal propose = 39;
     // Reply: `Ok`, also when it is no longer there.
     DismissProposal dismiss_proposal = 40;
@@ -582,6 +622,12 @@ message ClientMessage {
     UpdateWorktree update_worktree = 45;
     // Reply: `Ok`, also when it is in no line.
     LeaveWorktree leave_worktree = 46;
+    // Pass a request of the user on, from the session this is about to the
+    // agent of another one of the same repository. Reply: `Ok` once the
+    // daemon holds it.
+    HandOver hand_over = 51;
+    // Reply: `Ok`, also when it is no longer there.
+    EndHandover end_handover = 52;
     // Only when attached, and with a numbering that a frame of the session
     // gave: a host that gives none does not answer. Reply: `Lines`.
     ReadLines read_lines = 60;
@@ -633,9 +679,9 @@ message CreateSession {
   // it asks for them as it starts, before anyone is attached. Absent: those
   // of the host.
   Palette palette = 11;
-  // Start what an agent proposed (`Proposal.id`) in a new worktree of the
-  // repository of its session, from what the main working tree has checked
-  // out. `program` is where the client found the agent, or empty for its
+  // Start what an agent proposed (`Proposal.id`), in the worktree it names or
+  // else in a new one of the repository of its session, from what the main
+  // working tree has checked out. `program` is where the client found the agent, or empty for its
   // name; `args`, `cwd`, `agent` and `worktree` are not read. The proposal is
   // gone once the session is there. 0 for none.
   uint64 proposal = 12;
@@ -789,6 +835,23 @@ message UnmarkReady {
 message DismissProposal {
   // `Proposal.id`.
   uint64 id = 1;
+}
+
+message HandOver {
+  // `Session.id` of the agent it is for.
+  string to = 1;
+  // What it is about, in one line.
+  string summary = 2;
+  // What the agent is asked.
+  string message = 3;
+}
+
+// Forgets a request that was handed over.
+message EndHandover {
+  // `Handover.id`.
+  uint64 id = 1;
+  // Only if it was not written: refused otherwise.
+  bool withdraw = 2;
 }
 
 // Has the agent of a worktree that was ready, and that is late, asked to take

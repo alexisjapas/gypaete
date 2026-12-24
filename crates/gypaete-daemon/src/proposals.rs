@@ -1,6 +1,6 @@
 //! The sessions agents propose to start (ADR 0031): what is asked for
 //! besides what an agent works on, that a new one could do in a worktree of
-//! its own.
+//! its own, or in one that is there and has no agent (ADR 0038).
 //!
 //! They are held for as long as the session that proposed them runs, and
 //! no longer than the daemon: what was proposed is also said in the
@@ -26,7 +26,16 @@ const MESSAGE_BYTES: usize = 32 * 1024;
 #[derive(Debug)]
 pub(crate) struct Proposals {
     next: u64,
-    waiting: Vec<(SessionId, Proposal)>,
+    waiting: Vec<Waiting>,
+}
+
+#[derive(Debug)]
+pub(crate) struct Waiting {
+    /// The session that proposed it.
+    pub(crate) by: SessionId,
+    pub(crate) proposal: Proposal,
+    /// Where the worktree is that it is to start in. Empty for a new one.
+    pub(crate) directory: String,
 }
 
 impl Proposals {
@@ -39,23 +48,27 @@ impl Proposals {
         }
     }
 
-    /// Takes in what the agent of `session` proposes, for `agent` to do. It
-    /// takes the place of what the same session proposed under that name.
+    /// Takes in what the agent of `session` proposes, for `agent` to do, in
+    /// the `directory` of the worktree it names, if it names one. It takes
+    /// the place of what the same session proposed under that name.
     pub(crate) fn add(
         &mut self,
         session: &SessionId,
         agent: Agent,
         proposal: Proposal,
+        directory: &str,
     ) -> Result<(), ErrorReply> {
         let mut proposal = checked(proposal)?;
         agent.name().clone_into(&mut proposal.agent);
         proposal.id = self.next;
-        let same = self
-            .waiting
-            .iter_mut()
-            .find(|(by, known)| by == session && known.name == proposal.name);
-        if let Some((_, known)) = same {
-            *known = proposal;
+        let same = self.waiting.iter_mut().find(|known| {
+            known.by == *session
+                && (&known.proposal.name, &known.proposal.worktree)
+                    == (&proposal.name, &proposal.worktree)
+        });
+        if let Some(known) = same {
+            known.proposal = proposal;
+            directory.clone_into(&mut known.directory);
         } else if self.of(session).len() >= AT_MOST {
             return Err(ErrorReply::new(
                 ErrorCode::Failed,
@@ -65,7 +78,11 @@ impl Proposals {
                 ),
             ));
         } else {
-            self.waiting.push((session.clone(), proposal));
+            self.waiting.push(Waiting {
+                by: session.clone(),
+                proposal,
+                directory: directory.to_owned(),
+            });
         }
         self.next += 1;
         Ok(())
@@ -75,14 +92,14 @@ impl Proposals {
     pub(crate) fn of(&self, session: &SessionId) -> Vec<Proposal> {
         self.waiting
             .iter()
-            .filter(|(by, _)| by == session)
-            .map(|(_, proposal)| proposal.clone())
+            .filter(|known| known.by == *session)
+            .map(|known| known.proposal.clone())
             .collect()
     }
 
-    /// What has this identifier, with the session that proposed it.
-    pub(crate) fn get(&self, id: u64) -> Option<&(SessionId, Proposal)> {
-        self.waiting.iter().find(|(_, proposal)| proposal.id == id)
+    /// What has this identifier.
+    pub(crate) fn get(&self, id: u64) -> Option<&Waiting> {
+        self.waiting.iter().find(|known| known.proposal.id == id)
     }
 
     /// Forgets a proposal, and returns the session that made it.
@@ -90,13 +107,13 @@ impl Proposals {
         let index = self
             .waiting
             .iter()
-            .position(|(_, proposal)| proposal.id == id)?;
-        Some(self.waiting.remove(index).0)
+            .position(|known| known.proposal.id == id)?;
+        Some(self.waiting.remove(index).by)
     }
 
     /// Forgets what was proposed from a session that is gone.
     pub(crate) fn forget(&mut self, session: &SessionId) {
-        self.waiting.retain(|(by, _)| by != session);
+        self.waiting.retain(|known| known.by != *session);
     }
 }
 
@@ -109,45 +126,29 @@ fn checked(proposal: Proposal) -> Result<Proposal, ErrorReply> {
         summary,
         message,
         model,
+        worktree,
         ..
     } = proposal;
+    // One that is there is called as it is.
+    let name = if worktree.is_empty() {
+        name
+    } else {
+        worktree.clone()
+    };
     let is_name = name.len() <= NAME_CHARACTERS
         && name.starts_with(|first: char| first.is_ascii_alphanumeric())
         && name.ends_with(|last: char| last.is_ascii_alphanumeric())
         && name
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-');
-    if !is_name {
+    if worktree.is_empty() && !is_name {
         return refused(&format!(
             "{name:?} cannot be the name of the worktree: letters, digits and dashes, \
              {NAME_CHARACTERS} at most"
         ));
     }
-    let summary = summary.split_whitespace().collect::<Vec<_>>().join(" ");
-    if summary.is_empty() || summary.chars().count() > SUMMARY_CHARACTERS {
-        return refused(&format!(
-            "what it is about is to be said in one line, of {SUMMARY_CHARACTERS} characters at \
-             most"
-        ));
-    }
-    // What the user is shown is all that the new agent gets: nothing in it
-    // is there without being seen.
-    let message: String = message
-        .chars()
-        .filter(|character| matches!(character, '\n' | '\t') || !character.is_control())
-        .collect();
-    let message = message.trim();
-    if message.is_empty() {
-        return refused(
-            "nothing is asked of the new agent: what is given on the standard input is all it \
-             will know",
-        );
-    }
-    if message.len() > MESSAGE_BYTES {
-        return refused(&format!(
-            "what is asked of the new agent is too long: {MESSAGE_BYTES} bytes at most"
-        ));
-    }
+    let summary = checked_summary(&summary)?;
+    let message = checked_message(&message)?;
     let is_model = model.len() <= MODEL_CHARACTERS
         && !model.starts_with('-')
         && model
@@ -160,10 +161,52 @@ fn checked(proposal: Proposal) -> Result<Proposal, ErrorReply> {
         id: 0,
         name,
         summary,
-        message: message.to_owned(),
+        message,
         agent: String::new(),
         model,
+        worktree,
     })
+}
+
+/// What a request is about, as one line that can be shown, or what is wrong
+/// with it.
+pub(crate) fn checked_summary(summary: &str) -> Result<String, ErrorReply> {
+    let summary = summary.split_whitespace().collect::<Vec<_>>().join(" ");
+    if summary.is_empty() || summary.chars().count() > SUMMARY_CHARACTERS {
+        return Err(ErrorReply::new(
+            ErrorCode::Invalid,
+            format!(
+                "what it is about is to be said in one line, of {SUMMARY_CHARACTERS} characters \
+                 at most"
+            ),
+        ));
+    }
+    Ok(summary)
+}
+
+/// What another agent is asked, or what is wrong with it. What the user is
+/// shown is all that the agent gets: nothing in it is there without being
+/// seen.
+pub(crate) fn checked_message(message: &str) -> Result<String, ErrorReply> {
+    let message: String = message
+        .chars()
+        .filter(|character| matches!(character, '\n' | '\t') || !character.is_control())
+        .collect();
+    let message = message.trim();
+    let refused = |why: String| Err(ErrorReply::new(ErrorCode::Invalid, why));
+    if message.is_empty() {
+        return refused(
+            "nothing is asked of the other agent: what is given on the standard input is all it \
+             will know"
+                .to_owned(),
+        );
+    }
+    if message.len() > MESSAGE_BYTES {
+        return refused(format!(
+            "what is asked of the other agent is too long: {MESSAGE_BYTES} bytes at most"
+        ));
+    }
+    Ok(message.to_owned())
 }
 
 #[cfg(test)]
@@ -185,7 +228,7 @@ mod tests {
         let mut proposals = Proposals::new(100);
         let mut add = |session: &SessionId, name: &str, message: &str| {
             proposals
-                .add(session, Agent::Claude, proposal(name, message))
+                .add(session, Agent::Claude, proposal(name, message), "")
                 .expect("it is taken in");
         };
         add(&one, "bones", "Draw it.");
@@ -220,7 +263,8 @@ mod tests {
     fn an_agent_does_not_propose_without_end() {
         let session = SessionId::new("1");
         let mut proposals = Proposals::new(1);
-        let mut add = |name: String| proposals.add(&session, Agent::Codex, proposal(&name, "Do."));
+        let mut add =
+            |name: String| proposals.add(&session, Agent::Codex, proposal(&name, "Do."), "");
         for number in 0..AT_MOST {
             add(format!("task-{number}")).expect("it is taken in");
         }
@@ -234,6 +278,12 @@ mod tests {
         for name in ["", "-b", "a b", "../up", "a/b", "é", "a-", &"a".repeat(41)] {
             assert!(checked(proposal(name, "Do.")).is_err(), "{name:?}");
         }
+        // One that is there has the name it has.
+        let there = checked(Proposal {
+            worktree: "été_2".to_owned(),
+            ..proposal("", "Do.")
+        });
+        assert_eq!(there.expect("it can").name, "été_2");
         assert!(checked(proposal("fix-2", " \n\u{7}")).is_err());
         assert!(checked(proposal("fix", &"a".repeat(MESSAGE_BYTES + 1))).is_err());
         let with = |summary: &str, model: &str| {

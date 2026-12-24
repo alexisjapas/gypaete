@@ -1,0 +1,249 @@
+//! Where a request that is off topic can go (ADR 0038): what `gypaete
+//! propose` answers when it is not told. An agent reads it. It is told how
+//! to pass a request on here, and not when its conversation starts: the
+//! agents and the worktrees that are there come first in what it reads, and
+//! nothing of it is paid for by the conversations that never need it.
+
+use std::fmt::Write as _;
+
+use gypaete_agents::{Agent, shell_word};
+use gypaete_client::{SessionInfo, Status, WorktreeInfo};
+
+use crate::shorten;
+
+/// How much is said of what an agent does, in characters: enough to tell its
+/// subject.
+const ABOUT: usize = 160;
+
+/// What the agent of the session `here` is to know to pass a request on.
+/// `worktrees` are those of its repository, and `program` is what it typed
+/// to run this one.
+pub(crate) fn told(
+    here: &SessionInfo,
+    sessions: &[SessionInfo],
+    worktrees: &[WorktreeInfo],
+    program: &str,
+) -> String {
+    let there = places(here, sessions, worktrees);
+    let propose = format!("{} propose", shell_word(program));
+    let mut told = String::new();
+    if there.is_empty() {
+        let _ = writeln!(
+            told,
+            "No other agent and no other worktree is there in {}: propose a new one with --name.",
+            here.repository
+        );
+    } else {
+        let _ = writeln!(
+            told,
+            "The other agents and worktrees of {}, with what is known of their work:\n",
+            here.repository
+        );
+        for line in there {
+            let _ = writeln!(told, "- {line}");
+        }
+        let _ = writeln!(
+            told,
+            "\nLook for the one on the subject of the request: the same feature, or changes to \
+             the same code. The first of these that applies is what to do:\n\
+             1. An agent is on that subject: --to <session> hands the request over to it. It is \
+             given it when it is at rest, without the user having to do anything.\n\
+             2. A worktree is on that subject and has no agent: --in <worktree> proposes to the \
+             user to start one there.\n\
+             3. None is: --name <short-name> proposes to the user to start one in a new worktree, \
+             made from what the main working tree has checked out."
+        );
+    }
+    let _ = write!(
+        told,
+        "\n{propose} <one of these> \"<what it is about, in one line>\" <<'END'\n\
+         <the message for the other agent>\n\
+         END\n\n\
+         That message is all the other agent will know of this conversation: give what the user \
+         asked for, in their words, and what you know that it needs. With --in and --name, add \
+         --model <model> only if the task clearly calls for another one than usual. Then tell \
+         the user in one line where the request went, and go on with the work here."
+    );
+    told
+}
+
+/// One line for each agent of the repository but the one `here`, and for
+/// each worktree that has none.
+fn places(here: &SessionInfo, sessions: &[SessionInfo], worktrees: &[WorktreeInfo]) -> Vec<String> {
+    let mut lines = Vec::new();
+    for worktree in worktrees.iter().filter(|worktree| !worktree.missing) {
+        let agents: Vec<&SessionInfo> = sessions
+            .iter()
+            .filter(|session| {
+                session.repository == worktree.repository
+                    && session.worktree == worktree.name
+                    && session.exit.is_none()
+                    && !session.agent.is_empty()
+            })
+            .collect();
+        let is_main = worktree.name.is_empty();
+        let name = if is_main {
+            "the main working tree"
+        } else {
+            &worktree.name
+        };
+        let ready = worktree.readiness.as_ref();
+        let is_merged = ready.is_some_and(gypaete_client::Readiness::is_merged);
+        let mut about = String::new();
+        if !is_main && !worktree.branch.is_empty() && worktree.branch != worktree.name {
+            let _ = write!(about, ", branch {}", worktree.branch);
+        }
+        if let Some(ready) = ready {
+            let state = if is_merged {
+                "merged already"
+            } else {
+                "said to be ready"
+            };
+            let _ = write!(about, ", {state}");
+            if !ready.summary.is_empty() {
+                let _ = write!(about, ": {:?}", shorten(&ready.summary, ABOUT));
+            }
+        }
+        for agent in agents.iter().filter(|agent| agent.id != here.id) {
+            let known = Agent::from_name(&agent.agent);
+            let option = if known.is_some_and(Agent::takes_messages) {
+                format!("--to {}", agent.id)
+            } else {
+                "cannot be handed a request: tell the user to ask it there".to_owned()
+            };
+            lines.push(format!("{name}{about}; {}; {option}", of_agent(agent)));
+        }
+        // What was merged is about to be removed, and nobody works in the
+        // main working tree unless the user puts them there.
+        if agents.is_empty() && !is_main && !is_merged {
+            lines.push(format!(
+                "{name}{about}; no agent; --in {}",
+                shell_word(&worktree.name)
+            ));
+        }
+    }
+    lines
+}
+
+/// What an agent does and what it is about: what it calls its conversation,
+/// and what it said last.
+fn of_agent(session: &SessionInfo) -> String {
+    let mut words = match session.status {
+        _ if session.stopped => "its agent is stopped, the user can start it again",
+        Status::Working => "its agent is at work",
+        Status::Waiting => "its agent waits for the user",
+        Status::Idle | Status::Done | Status::None => "its agent is at rest",
+    }
+    .to_owned();
+    // The mark an agent puts before its title says nothing here.
+    let title = session
+        .title
+        .trim_start_matches(|character: char| !character.is_alphanumeric());
+    for (what, said) in [
+        ("called", session.name.as_str()),
+        ("on", title),
+        ("said last", session.status_detail.as_str()),
+    ] {
+        if !said.is_empty() {
+            let _ = write!(words, ", {what} {:?}", shorten(said, ABOUT));
+        }
+    }
+    words
+}
+
+#[cfg(test)]
+mod tests {
+    use gypaete_client::Readiness;
+
+    use super::*;
+    use crate::tests::session;
+
+    fn agent(id: &str, worktree: &str, status: Status) -> SessionInfo {
+        SessionInfo {
+            repository: "app".to_owned(),
+            worktree: worktree.to_owned(),
+            agent: "claude".to_owned(),
+            status,
+            ..session(id, "claude", "/")
+        }
+    }
+
+    fn worktree(name: &str) -> WorktreeInfo {
+        WorktreeInfo {
+            repository: "app".to_owned(),
+            name: name.to_owned(),
+            branch: if name.is_empty() { "main" } else { name }.to_owned(),
+            ..WorktreeInfo::default()
+        }
+    }
+
+    #[test]
+    fn each_agent_and_each_worktree_without_one_is_told_with_what_to_type() {
+        let here = agent("1", "scroll", Status::Working);
+        let sessions = [
+            here.clone(),
+            SessionInfo {
+                title: "✳ Turn the \"bones\"".to_owned(),
+                status_detail: "They turn.".to_owned(),
+                ..agent("2", "bones", Status::Done)
+            },
+            SessionInfo {
+                stopped: true,
+                ..agent("3", "", Status::None)
+            },
+            SessionInfo {
+                agent: "codex".to_owned(),
+                ..agent("4", "tray", Status::Working)
+            },
+            // A shell is no agent.
+            SessionInfo {
+                agent: String::new(),
+                ..agent("5", "docs", Status::None)
+            },
+        ];
+        let docs = WorktreeInfo {
+            branch: "docs/all".to_owned(),
+            readiness: Some(Readiness {
+                summary: "Everything is written".to_owned(),
+                ahead: 1,
+                ..Readiness::default()
+            }),
+            ..worktree("docs")
+        };
+        let gone = WorktreeInfo {
+            missing: true,
+            ..worktree("gone")
+        };
+        let worktrees = [
+            worktree(""),
+            worktree("bones"),
+            docs,
+            gone,
+            worktree("scroll"),
+            worktree("tray"),
+        ];
+        assert_eq!(
+            places(&here, &sessions, &worktrees),
+            [
+                "the main working tree; its agent is stopped, the user can start it again; --to 3",
+                "bones; its agent is at rest, on \"Turn the \\\"bones\\\"\", said last \
+                 \"They turn.\"; --to 2",
+                "docs, branch docs/all, said to be ready: \"Everything is written\"; no agent; \
+                 --in docs",
+                "tray; its agent is at work; cannot be handed a request: tell the user to ask it \
+                 there",
+            ]
+        );
+        let told = told(&here, &sessions, &worktrees, "/opt/some where/gypaete");
+        assert!(told.contains("\n'/opt/some where/gypaete' propose <one of these> "));
+    }
+
+    #[test]
+    fn with_nobody_else_there_is_only_a_new_one_to_propose() {
+        let here = agent("1", "scroll", Status::Working);
+        let worktrees = [worktree(""), worktree("scroll")];
+        let told = told(&here, std::slice::from_ref(&here), &worktrees, "gypaete");
+        assert!(told.contains("with --name."), "{told}");
+        assert!(!told.contains("--to"), "{told}");
+    }
+}

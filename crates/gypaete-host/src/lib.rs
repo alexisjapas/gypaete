@@ -270,6 +270,7 @@ fn session_info(config: &HostConfig, terminal: &Terminal) -> SessionInfo {
         host_is_another_build: false,
         stopped: false,
         proposals: Vec::new(),
+        handovers: Vec::new(),
     }
 }
 
@@ -464,7 +465,7 @@ impl Host {
         }
         self.disconnect();
         self.connection = Some(connection);
-        self.send(HostMessage::Info(self.info.clone()));
+        self.send(HostMessage::Info(Box::new(self.info.clone())));
     }
 
     fn disconnect(&mut self) {
@@ -524,7 +525,7 @@ impl Host {
                 let size = self.terminal.size();
                 if size != self.info.size {
                     self.info.size = size;
-                    self.send(HostMessage::Info(self.info.clone()));
+                    self.send(HostMessage::Info(Box::new(self.info.clone())));
                 }
                 self.screen_changed();
             }
@@ -581,7 +582,7 @@ impl Host {
                 if self.info.exit.is_none() {
                     self.agent.apply(event);
                     if self.status_changed() {
-                        self.send(HostMessage::Info(self.info.clone()));
+                        self.send(HostMessage::Info(Box::new(self.info.clone())));
                     }
                 }
             }
@@ -608,7 +609,7 @@ impl Host {
             info_changed = true;
         }
         if info_changed {
-            self.send(HostMessage::Info(self.info.clone()));
+            self.send(HostMessage::Info(Box::new(self.info.clone())));
         }
         if news.bell {
             self.send(HostMessage::Bell);
