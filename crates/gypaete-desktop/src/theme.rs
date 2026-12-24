@@ -12,7 +12,7 @@ use std::borrow::Cow;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use gpui::{App, Global, Hsla};
+use gpui::{App, Global, Hsla, Pixels, px};
 use gypaete_marble::Stone;
 use gypaete_term::{Palette, Rgb};
 
@@ -22,6 +22,8 @@ use crate::terminal_element::to_hsla;
 pub(crate) const TEXT_FONT: &str = "Alegreya Sans";
 /// The font of titles: the capitals of Roman inscriptions.
 pub(crate) const TITLE_FONT: &str = "Marcellus";
+/// How large the title of a page is: what is shown where there is no terminal.
+pub(crate) const PAGE_TITLE_SIZE: Pixels = px(26.);
 
 /// The fonts above, which are part of the program: nothing says that they
 /// are installed. Their licenses are next to them.

@@ -12,7 +12,7 @@ use gpui::{
 };
 
 use super::Workspace;
-use super::look::{Look, Tip};
+use super::look::{Look, Tip, touched};
 use crate::drawn::Named as _;
 use crate::marks::{self, WindowSign};
 use crate::settings::{Frame, Settings};
@@ -124,7 +124,7 @@ impl Workspace {
                 .justify_center()
                 .rounded(px(6.))
                 .cursor_pointer()
-                .hover(move |style| style.bg(colors.accent.opacity(0.18)))
+                .hover(move |style| style.bg(touched(&colors)))
                 .tooltip(Tip::of(words, look))
                 .child(marks::window_sign(sign, colors.dim_on_stone))
         };

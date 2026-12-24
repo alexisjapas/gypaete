@@ -30,7 +30,7 @@ use crate::split::{Axis, Layout, Zone};
 use crate::status::{self, Mark};
 use crate::task_prompt::{self, Named, RenamePrompt, TaskPrompt, Unfinished, WorktreePrompt};
 use crate::terminal_view::TerminalView;
-use crate::theme::{self, Colors, TEXT_FONT, TITLE_FONT, Theme};
+use crate::theme::{self, Colors, PAGE_TITLE_SIZE, TEXT_FONT, TITLE_FONT, Theme};
 
 const TEXT_SIZE: Pixels = px(15.);
 /// What a session says of itself, under its name.
@@ -272,28 +272,86 @@ pub(super) fn button(
     look: Look,
 ) -> Stateful<Div> {
     let colors = look.colors;
-    let button = div()
+    let button = face(id, words, main, look).cursor_pointer();
+    if main {
+        button.hover(move |style| style.bg(colors.accent.opacity(0.88)))
+    } else {
+        button.hover(move |style| style.border_color(colors.accent))
+    }
+}
+
+/// The main button of what is asked. Until the user can agree it stands
+/// back, and nothing about it changes under the pointer.
+fn main_button(
+    id: impl Into<ElementId>,
+    words: impl Into<SharedString>,
+    can_agree: bool,
+    look: Look,
+) -> Stateful<Div> {
+    if can_agree {
+        button(id, words, true, look)
+    } else {
+        face(id, words, true, look).opacity(0.5)
+    }
+}
+
+/// What a button looks like while it is left alone.
+fn face(
+    id: impl Into<ElementId>,
+    words: impl Into<SharedString>,
+    main: bool,
+    look: Look,
+) -> Stateful<Div> {
+    let colors = look.colors;
+    let (ground, border, text) = if main {
+        (colors.accent, colors.accent, colors.on_accent)
+    } else {
+        (colors.raised, colors.line, colors.text)
+    };
+    div()
         .id(id)
         .flex_shrink_0()
         .px(px(14.))
         .py(px(5.))
         .rounded(px(6.))
         .border_1()
-        .cursor_pointer()
-        .child(words.into());
-    if main {
-        button
-            .bg(colors.accent)
+        .bg(ground)
+        .border_color(border)
+        .text_color(text)
+        .child(words.into())
+}
+
+/// One of several things to choose from, of which one is.
+fn chip(id: impl Into<ElementId>, chosen: bool, look: Look) -> Stateful<Div> {
+    let colors = look.colors;
+    let chip = div()
+        .id(id)
+        .px(px(10.))
+        .rounded_full()
+        .border_1()
+        .cursor_pointer();
+    if chosen {
+        chip.bg(colors.accent)
             .border_color(colors.accent)
             .text_color(colors.on_accent)
-            .hover(move |style| style.bg(colors.accent.opacity(0.88)))
     } else {
-        button
-            .bg(colors.raised)
-            .border_color(colors.line)
-            .text_color(colors.text)
-            .hover(move |style| style.border_color(colors.accent))
+        chip.border_color(colors.line)
+            .text_color(colors.dim)
+            .hover(move |style| style.border_color(colors.accent).text_color(colors.text))
     }
+}
+
+/// What is under the pointer where a sign alone is what is clicked.
+pub(super) fn touched(colors: &Colors) -> Hsla {
+    colors.accent.opacity(0.28)
+}
+
+/// What is in the box of what is asked, one thing under the other.
+fn asked(look: Look) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(if look.compact { px(6.) } else { px(12.) })
 }
 
 /// Words that are said besides others.
@@ -936,7 +994,7 @@ impl Workspace {
             .justify_center()
             .rounded(px(5.))
             .cursor_pointer()
-            .hover(move |style| style.bg(colors.accent.opacity(0.18)))
+            .hover(move |style| style.bg(touched(&colors)))
             .when(listed, |spine| {
                 spine.tooltip(Tip::of(name.to_owned(), look))
             });
@@ -1069,7 +1127,7 @@ impl Workspace {
             .line_height(relative(1.))
             .text_color(colors.dim_on_stone)
             .cursor_pointer()
-            .hover(move |style| style.bg(colors.accent.opacity(0.18)))
+            .hover(move |style| style.bg(touched(&colors)))
             .tooltip(Tip::of(names.join(", "), look))
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_list(cx)))
             .child(SharedString::from(format!("+{}", hidden.len())))
@@ -1428,7 +1486,7 @@ impl Workspace {
             .p(px(3.))
             .rounded(px(5.))
             .cursor_pointer()
-            .hover(move |style| style.bg(colors.accent.opacity(0.18)))
+            .hover(move |style| style.bg(touched(&colors)))
             .tooltip(Tip::of(other_theme.to_owned(), look))
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 this.switch_theme(cx);
@@ -1475,7 +1533,7 @@ impl Workspace {
                         .p(px(3.))
                         .rounded(px(5.))
                         .cursor_pointer()
-                        .hover(move |style| style.bg(colors.accent.opacity(0.18)))
+                        .hover(move |style| style.bg(touched(&colors)))
                         .tooltip(Tip::of("Settings".to_owned(), look))
                         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                             this.open_settings(window, cx);
@@ -1671,8 +1729,6 @@ impl Workspace {
                     // back.
                     .text_color(if on_screen && !tab.stopped {
                         colors.text
-                    } else if on_screen {
-                        colors.dim
                     } else {
                         colors.dim_on_stone
                     })
@@ -2040,10 +2096,10 @@ impl Workspace {
             .flex()
             .flex_col()
             .gap(px(6.))
-            .child(title("Window").text_size(px(26.)))
+            .child(title("Window").text_size(PAGE_TITLE_SIZE))
             .child(self.frame_choices(look, cx))
             .child(self.animations_choice(look, cx))
-            .child(title("Agents").pt(px(22.)).text_size(px(26.)))
+            .child(title("Agents").pt(px(22.)).text_size(PAGE_TITLE_SIZE))
             .child(div().pb(px(10.)).text_color(colors.dim).child(
                 "Those that are ticked are offered where a tab is opened. The one that is \
                  preferred is started by the + of a repository, in a new worktree.",
@@ -2219,35 +2275,19 @@ impl Workspace {
                     name.opacity(0.55)
                 }
             });
-        let chip = |words: &'static str| {
-            small(words)
-                .px(px(10.))
-                .py(px(1.))
-                .rounded_full()
-                .border_1()
-        };
         let preference = if agent.installed {
-            let chip = chip(if agent.preferred {
-                "preferred"
-            } else {
-                "prefer"
-            })
-            .id(("prefer-agent", index))
-            .named(&self.drawn, || format!("prefer:{}", agent.name))
-            .cursor_pointer()
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                this.prefer_agent(&to_prefer, window, cx);
-            }));
-            if agent.preferred {
-                chip.bg(colors.gold)
-                    .border_color(colors.gold)
-                    .text_color(colors.on_gold)
-            } else {
-                chip.border_color(colors.line)
-                    .text_color(colors.dim)
-                    .hover(move |style| style.border_color(colors.gold).text_color(colors.text))
-            }
-            .into_any_element()
+            chip(("prefer-agent", index), agent.preferred, look)
+                .named(&self.drawn, || format!("prefer:{}", agent.name))
+                .py(px(1.))
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.prefer_agent(&to_prefer, window, cx);
+                }))
+                .child(small(if agent.preferred {
+                    "preferred"
+                } else {
+                    "prefer"
+                }))
+                .into_any_element()
         } else {
             small("not installed")
                 .text_color(colors.dim)
@@ -2370,7 +2410,7 @@ impl Workspace {
             .child(
                 div()
                     .font_family(TITLE_FONT)
-                    .text_size(px(26.))
+                    .text_size(PAGE_TITLE_SIZE)
                     .text_color(look.colors.text)
                     .child("Creating the worktree"),
             )
@@ -2462,7 +2502,7 @@ impl Workspace {
                 .child(
                     div()
                         .font_family(TITLE_FONT)
-                        .text_size(px(26.))
+                        .text_size(PAGE_TITLE_SIZE)
                         .child(SharedString::from(title)),
                 )
                 .child(
@@ -2742,9 +2782,8 @@ impl Workspace {
                 .child(SharedString::from(tick.words))
         });
         let agree = question.agree.map(|words| {
-            button("agree", words, true, look)
+            main_button("agree", words, can_agree, look)
                 .named(&self.drawn, || "agree".to_owned())
-                .when(!can_agree, |button| button.opacity(0.5))
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                     this.answer(true, window, cx);
                 }))
@@ -2756,10 +2795,7 @@ impl Workspace {
             }));
         Self::dialog_content(
             question.title,
-            div()
-                .flex()
-                .flex_col()
-                .gap(if look.compact { px(6.) } else { px(12.) })
+            asked(look)
                 .children(
                     question
                         .first
@@ -2809,24 +2845,8 @@ impl Workspace {
             for (index, choice) in prompt.repositories().iter().enumerate() {
                 let chosen = choice.name == repository.name;
                 choices = choices.child(
-                    div()
-                        .id(("repository", index))
-                        .px(px(10.))
+                    chip(("repository", index), chosen, look)
                         .py(px(2.))
-                        .rounded_full()
-                        .border_1()
-                        .cursor_pointer()
-                        .map(|chip| {
-                            if chosen {
-                                chip.bg(colors.accent)
-                                    .border_color(colors.accent)
-                                    .text_color(colors.on_accent)
-                            } else {
-                                chip.border_color(colors.line)
-                                    .text_color(colors.dim)
-                                    .hover(move |style| style.border_color(colors.accent))
-                            }
-                        })
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             if let Some(prompt) = &mut this.prompt {
                                 prompt.choose(index);
@@ -2853,21 +2873,18 @@ impl Workspace {
             None => "A branch that has a worktree is joined. Without a command, your shell starts.",
         };
         let keys = if prompt.has_a_choice() {
-            "Tab changes the repository"
+            "Enter starts it, Tab changes the repository"
         } else {
             "Enter starts it, Esc cancels"
         };
-        let start = button("start", "Start", true, look)
-            .when(prompt.task().is_none(), |button| button.opacity(0.5))
-            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+        let start = main_button("start", "Start", prompt.task().is_some(), look).on_click(
+            cx.listener(|this, _: &ClickEvent, window, cx| {
                 this.submit_task(window, cx);
-            }));
+            }),
+        );
         Self::dialog_content(
             format!("New task in {}", repository.name),
-            div()
-                .flex()
-                .flex_col()
-                .gap(if look.compact { px(6.) } else { px(12.) })
+            asked(look)
                 .children(choices)
                 .child(line)
                 .child(small(hint).text_color(colors.dim)),
@@ -2907,10 +2924,7 @@ impl Workspace {
         };
         Self::dialog_content(
             format!("New worktree in {}", prompt.repository),
-            div()
-                .flex()
-                .flex_col()
-                .gap(if look.compact { px(6.) } else { px(12.) })
+            asked(look)
                 .child(self.typed(
                     prompt.around_cursor(),
                     "name of the worktree",
@@ -2928,7 +2942,7 @@ impl Workspace {
     fn rename_dialog(&self, prompt: &RenamePrompt, look: Look, cx: &mut Context<Self>) -> Div {
         let cancel = button("cancel", "Cancel", false, look)
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.dismiss(window, cx)));
-        let rename = button("rename", "Rename", true, look)
+        let rename = main_button("rename", "Rename", prompt.submit() != Named::Open, look)
             .named(&self.drawn, || "rename".to_owned())
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                 let renamed = this.renaming.as_ref().map(RenamePrompt::submit);
@@ -2936,10 +2950,7 @@ impl Workspace {
             }));
         Self::dialog_content(
             format!("Rename the branch {}", prompt.branch),
-            div()
-                .flex()
-                .flex_col()
-                .gap(if look.compact { px(6.) } else { px(12.) })
+            asked(look)
                 .child(self.typed(prompt.around_cursor(), "name of the branch", false, look))
                 .child(small("Its worktree stays where it is.").text_color(look.colors.dim)),
             "Enter renames it, Esc cancels",
