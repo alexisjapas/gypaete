@@ -10,8 +10,9 @@ use std::path::{Path, PathBuf};
 
 use gpui::{App, Global, Pixels, px};
 
-/// How wide the list is when it is folded.
-pub(crate) const FOLDED: Pixels = px(60.);
+/// How wide the list is when it is folded: enough for two worktrees next to
+/// each other, beside the name of their repository.
+pub(crate) const FOLDED: Pixels = px(76.);
 /// The least the edge of the list can be dragged to while it has its words.
 const LEAST: Pixels = px(180.);
 /// Dragged nearer to the side of the window than this, the list folds.

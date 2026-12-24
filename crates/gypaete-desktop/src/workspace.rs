@@ -9,6 +9,7 @@
 mod bones;
 mod frame;
 mod look;
+mod order;
 mod proposals;
 mod review;
 mod updates;
@@ -53,6 +54,7 @@ use crate::theme;
 use crate::{Failure, describe};
 
 use self::bones::Bones;
+use self::order::Landing;
 use self::review::Reviews;
 
 pub(crate) const WINDOW_TITLE: &str = "Gypaete";
@@ -377,6 +379,8 @@ pub(crate) struct Workspace {
     pub(crate) layouts: HashMap<Place, Layout>,
     /// Where the tab that is being dragged would go.
     dropping: Option<Dropping>,
+    /// Where the repository that is being dragged would go.
+    landing: Option<Landing>,
     /// How wide the list is.
     pub(crate) panel: Panel,
     /// Its edge is being dragged: its width is kept once it is let go.
@@ -511,6 +515,7 @@ impl Workspace {
             looked_at: left.looked_at.clone(),
             layouts: left.layouts.clone(),
             dropping: None,
+            landing: None,
             panel: Panel::kept(cx),
             resizing: false,
             spines: Spines::default(),

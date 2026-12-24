@@ -5122,52 +5122,70 @@ fn too_many_tabs_scroll_and_the_one_that_is_shown_is_seen() {
 #[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
 fn a_folded_list_stacks_the_worktrees_under_their_repository() {
     let mut harness = Harness::start("printf one; cat");
-    harness.resize(1000., 700.);
+    harness.resize(1000., 800.);
     harness.wait_until("the first session", |snapshot| {
         snapshot.row_text(0) == "one"
     });
-    add_a_repository(&mut harness, "app");
-    add_a_repository(&mut harness, "gypaete");
-    let mut made = Vec::new();
-    for repository in ["app", "gypaete", "gypaete", "gypaete", "gypaete", "gypaete"] {
-        harness.click_on(&format!("new-worktree:{repository}"));
-        harness.agree_to_the_name();
-        harness.wait_for_window("the worktree is there", |window| {
-            window.selected().is_some()
-                && window.place.is_attached()
-                && !made.contains(&window.place)
-        });
-        made.push(harness.act_for(|window| window.place.clone()));
+    let gypaete = add_a_repository(&mut harness, "gypaete");
+    let app = add_a_repository(&mut harness, "app");
+    add_a_worktree(&mut harness, &app, "fix");
+    let names = ["t0", "t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8", "t9"];
+    for name in names {
+        add_a_worktree(&mut harness, &gypaete, name);
     }
+    let show = |harness: &mut Harness, repository: &str| {
+        harness.click_on(&place(repository, ""));
+        harness.wait_for_window("the repository is shown", |window| {
+            window.place == Place::new(repository, "")
+        });
+        harness.draw();
+    };
+    let stacked = |harness: &mut Harness| {
+        harness.draw();
+        harness.act_for(|window| {
+            let drawn = |name: &&&str| window.drawn.at(&place("gypaete", name)).is_some();
+            let count = names.iter().filter(drawn).count();
+            (count, window.drawn.at("more-places").is_some())
+        })
+    };
+    // The room the lines are given is the one there is.
+    let check_the_room = |harness: &mut Harness| {
+        harness.draw();
+        let rooms = harness
+            .window
+            .update(&mut harness.cx, |window, w, cx| {
+                window.rooms_when_folded(w, cx)
+            })
+            .expect("window is open");
+        let (counted, drawn) = rooms;
+        assert!((counted - drawn).abs() < px(1.), "{counted:?} {drawn:?}");
+    };
     harness.click_on("eye");
     harness.wait_for_window("the list is folded", |window| window.panel.folded);
+
+    // The repository that is open has all of its worktrees, two by two, in
+    // squares that are smaller than the one of the main working tree.
+    show(&mut harness, "gypaete");
     harness.wait_for_marble();
     harness.picture("folded_list_stacked");
-
+    check_the_room(&mut harness);
+    assert_eq!(stacked(&mut harness), (10, false));
     let main = harness.part(&place("gypaete", ""));
-    let last = made.last().expect("they were made");
-    let worktree = harness.part(&place("gypaete", &last.worktree));
-    assert_eq!(worktree.size.width, main.size.width);
-    // What is drawn is inside a border of one pixel.
-    let border = px(2.);
-    assert_eq!(
-        (worktree.size.height + border) * 2.,
-        main.size.height + border
-    );
-    // Three of the five, and how many are left out.
-    let stacked = |harness: &mut Harness| {
-        let mut count = 0;
-        for place_of in &made {
-            let name = place(&place_of.repository, &place_of.worktree);
-            let drawn = harness.act_for(|window| window.drawn.at(&name).is_some());
-            count += usize::from(drawn && place_of.repository == "gypaete");
-        }
-        count
-    };
-    assert_eq!(stacked(&mut harness), 3);
-    let more = harness.part("more-places");
+    let [first, second, third] =
+        ["t0", "t1", "t2"].map(|name| harness.part(&place("gypaete", name)));
+    assert_eq!(first.size.width, first.size.height);
+    assert_eq!(main.size.width, main.size.height);
+    assert!(first.size.width < main.size.width && main.bottom() <= first.top());
+    assert!(first.top() == second.top() && first.right() < second.left());
+    assert!(third.left() == first.left() && first.bottom() < third.top());
 
+    // Another one is: seven, and how many are left out.
+    show(&mut harness, "app");
+    harness.picture("folded_list_of_another_repository");
+    assert_eq!(stacked(&mut harness), (7, true));
     // The name is in the middle of its marks.
+    let main = harness.part(&place("gypaete", ""));
+    let more = harness.part("more-places");
     let name = harness.part("repository:gypaete");
     let middle = (main.top() + more.bottom()) / 2.;
     assert!(
@@ -5175,12 +5193,148 @@ fn a_folded_list_stacks_the_worktrees_under_their_repository() {
         "{name:?} {middle:?}"
     );
 
-    harness.click_on(&place("gypaete", ""));
-    harness.wait_for_window("the repository is shown", |window| {
-        window.place == Place::new("gypaete", "")
-    });
+    // In a low window it gives way to the others, and has two thirds of the
+    // list at most when it is open.
+    harness.resize(1000., 400.);
+    check_the_room(&mut harness);
+    assert!(stacked(&mut harness).0 < 7);
+    show(&mut harness, "gypaete");
+    harness.wait_for_marble();
+    harness.picture("folded_list_in_a_low_window");
+    let (count, is_more) = stacked(&mut harness);
+    assert!(is_more && count >= 7, "{count}");
+    harness.resize(1000., 340.);
+    check_the_room(&mut harness);
+    harness.resize(1000., 800.);
+    show(&mut harness, "app");
     harness.click_on("more-places");
     harness.wait_for_window("the list is wide", |window| !window.panel.folded);
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_repository_is_dragged_to_the_place_of_another() {
+    let mut harness = Harness::start("printf one; cat");
+    harness.resize(1000., 700.);
+    harness.wait_until("the first session", |snapshot| {
+        snapshot.row_text(0) == "one"
+    });
+    let one = add_a_repository(&mut harness, "one");
+    for name in ["two", "three"] {
+        add_a_repository(&mut harness, name);
+    }
+    add_a_worktree(&mut harness, &one, "fix");
+    let order = |window: &Workspace| -> String {
+        let rows = crate::places::rows(&window.sessions, &window.worktrees);
+        let names = rows.iter().filter_map(|row| match row {
+            Row::Repository { name, .. } => Some(name.as_str()),
+            _ => None,
+        });
+        names.collect::<Vec<_>>().join(" ")
+    };
+    let shown = |harness: &mut Harness| harness.act_for(order);
+    let socket = harness.connector.runtime_dir.daemon_socket();
+    let client = Client::connect(&socket, "test", |_| {}).expect("connect to the daemon");
+    let kept = || -> String {
+        let listed = client.list_repositories();
+        let names = listed.expect("they are listed").into_iter();
+        names.map(|known| known.name).collect::<Vec<_>>().join(" ")
+    };
+    // The daemon is told, and then the window asks it again.
+    let wait_until_kept = |harness: &mut Harness, wanted: &str| {
+        let started = std::time::Instant::now();
+        while kept() != wanted {
+            assert!(started.elapsed() < Duration::from_secs(10), "{wanted}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        harness.wait_for_window("the order is that of the daemon", |window| {
+            order(window) == wanted
+        });
+    };
+    let drag = |harness: &mut Harness, name: &str, onto: &str, picture: &str| {
+        let from = harness.middle_of_part(&format!("repository:{name}"));
+        let to = harness.middle_of_part(onto);
+        harness.hold(from, to);
+        harness.picture(picture);
+        harness.release_button_at(to);
+        harness.draw();
+    };
+    assert_eq!(shown(&mut harness), "one two three");
+    harness.wait_for_marble();
+
+    // Up, by its name, over a line of the other one: it goes above it. The
+    // list has the new order at once.
+    drag(
+        &mut harness,
+        "three",
+        &place("one", "fix"),
+        "repository_dragged_up",
+    );
+    assert_eq!(shown(&mut harness), "three one two");
+    wait_until_kept(&mut harness, "three one two");
+    // Down, it goes under all the worktrees of the other one.
+    drag(
+        &mut harness,
+        "three",
+        "repository:one",
+        "repository_dragged_down",
+    );
+    assert_eq!(shown(&mut harness), "one three two");
+    wait_until_kept(&mut harness, "one three two");
+    // Under the list it is the last, and above it the first.
+    drag(
+        &mut harness,
+        "one",
+        "under-the-list",
+        "repository_dragged_last",
+    );
+    wait_until_kept(&mut harness, "three two one");
+    drag(
+        &mut harness,
+        "two",
+        &place("", ""),
+        "repository_dragged_first",
+    );
+    wait_until_kept(&mut harness, "two three one");
+
+    // On itself, or let go outside of the list, it stays where it is.
+    drag(
+        &mut harness,
+        "one",
+        &place("one", "fix"),
+        "repository_on_itself",
+    );
+    assert_eq!(shown(&mut harness), "two three one");
+    let from = harness.middle_of_part("repository:one");
+    let over = harness.middle_of_part("repository:two");
+    harness.hold(from, over);
+    let outside = harness.middle_of_part("shown");
+    harness.drag_to(outside);
+    harness.release_button_at(outside);
+    harness.draw();
+    assert_eq!(shown(&mut harness), "two three one");
+
+    // The folded list does the same, and a click on a name is still one.
+    harness.click_on("eye");
+    harness.wait_for_window("the list is folded", |window| window.panel.folded);
+    drag(
+        &mut harness,
+        "one",
+        "repository:two",
+        "repository_dragged_folded",
+    );
+    assert_eq!(shown(&mut harness), "one two three");
+    wait_until_kept(&mut harness, "one two three");
+    harness.click_on("repository:three");
+    harness.wait_for_window("the repository is shown", |window| {
+        window.place == Place::new("three", "")
+    });
+
+    // The next window has the order.
+    harness.reopen_window();
+    harness.wait_for_window("the next window lists them", |window| {
+        order(window) == "one two three"
+    });
 }
 
 /// Adds a worktree to a repository with git, and waits for its line.
@@ -5305,7 +5459,9 @@ fn a_line_falls_in_a_folded_list_and_not_where_there_is_no_room() {
         snapshot.row_text(0) == "one"
     });
     let app = add_a_repository(&mut harness, "app");
-    for name in ["five", "four", "one", "three", "two"] {
+    for name in [
+        "eight", "five", "four", "nine", "one", "seven", "six", "ten", "three", "two",
+    ] {
         add_a_worktree(&mut harness, &app, name);
     }
     harness.click_on("eye");
@@ -5345,7 +5501,7 @@ fn a_line_falls_in_a_folded_list_and_not_where_there_is_no_room() {
     harness.cx.advance_clock(Duration::from_secs(120));
     harness.resize(1000., 80.);
     remove_a_worktree(&mut harness, "three");
-    harness.wait_for_window("it is removed", |window| window.worktrees.len() == 2);
+    harness.wait_for_window("it is removed", |window| window.worktrees.len() == 7);
     harness.draw();
     harness.act(|window, _, _| assert!(!window.has_bones()));
 }
