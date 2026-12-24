@@ -325,15 +325,7 @@ impl Harness {
     /// agents, and has the window look again. It prints how it was
     /// started, then reads.
     fn install_agent(&mut self, name: &str) {
-        use std::os::unix::fs::PermissionsExt as _;
-
-        let directory = self.connector.runtime_dir.path().join("agents");
-        std::fs::create_dir_all(&directory).expect("create a directory");
-        let program = directory.join(name);
-        let script = "#!/bin/sh\nprintf 'agent %s in %s\\r\\n' \"${0##*/}\" \"$PWD\"\nexec cat\n";
-        std::fs::write(&program, script).expect("write the program");
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
-            .expect("make it a program");
+        self.install_program(name, r#"printf 'agent %s in %s\r\n' "${0##*/}" "$PWD""#);
         self.act(|window, w, cx| window.list_agents(w, cx));
         let name = name.to_owned();
         self.wait_for_window("the agent is found", move |window| {
@@ -342,6 +334,19 @@ impl Harness {
                 .iter()
                 .any(|agent| agent.name == name && agent.installed)
         });
+    }
+
+    /// Puts a program where agents are looked for: it does `what`, then reads.
+    fn install_program(&self, name: &str, what: &str) {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let directory = self.connector.runtime_dir.path().join("agents");
+        std::fs::create_dir_all(&directory).expect("create a directory");
+        let program = directory.join(name);
+        let script = format!("#!/bin/sh\n{what}\nexec cat\n");
+        std::fs::write(&program, script).expect("write the program");
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
+            .expect("make it a program");
     }
 
     /// The lines of the list of the window.

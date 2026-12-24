@@ -997,9 +997,20 @@ though it was seen to stay still too. Its shape is the same whether Claude
 Code waits, is done or has nothing to do, so it is drawn in the colour of the
 state. Where a title has no mark, as that of a shell, the name of the
 tab has that colour. It was made for Claude Code: what other agents put in
-their title was not looked at. Tabs that are too many for the bar have only
-their mark, or the start of their name, then scroll, and the one that is
-shown is brought into sight. From the list and the tabs:
+their title was not looked at.
+
+The tab of an agent also has the colour of that agent: a light tint under its
+name, and an edge on its left, which stays when the tab is purple or gold.
+Claude Code is orange and Mistral Vibe has the bands of its logo, from yellow
+to red, both as their makers publish them. Codex and OpenCode have no colour
+of their own in their brands: Codex has the magenta that its terminal
+interface keeps for it, OpenCode a grey chosen here. The agent is known by
+what the session was started with: one that is typed in a shell leaves the
+tab as that of a shell.
+
+Tabs that are too many for the bar have only their mark, or the start of
+their name, then scroll, and the one that is shown is brought into sight.
+From the list and the tabs:
 
 - **A worktree is made** with the `+` of the line of a repository. Its name
   is asked, with one that the daemon proposes already in the line: Enter

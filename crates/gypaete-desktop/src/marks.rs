@@ -88,6 +88,44 @@ fn drawing_of(
     .size(side)
 }
 
+/// How wide the edge of the tab of an agent is.
+pub(crate) const EDGE: Pixels = px(4.);
+
+/// The edge on the left of the tab of an agent, in its colors from the top to
+/// the bottom, for what is `relative` and rounded by `radius` inside of its
+/// border. It is drawn as a path: a quad this narrow cannot be as round.
+pub(crate) fn edge(colors: [Hsla; 3], radius: Pixels) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds: Bounds<Pixels>, (), window, _| {
+            // Each over the one below it: the stone is not seen between them.
+            for (color, part) in colors.into_iter().rev().zip([1., 2. / 3., 1. / 3.]) {
+                let whole = part == 1.;
+                let bottom = bounds.top() + bounds.size.height * part;
+                let mut path = PathBuilder::fill();
+                path.move_to(bounds.top_right());
+                path.curve_to(point(bounds.left(), bounds.top() + radius), bounds.origin);
+                if whole {
+                    path.line_to(point(bounds.left(), bottom - radius));
+                    path.curve_to(bounds.bottom_right(), bounds.bottom_left());
+                } else {
+                    path.line_to(point(bounds.left(), bottom));
+                    path.line_to(point(bounds.right(), bottom));
+                }
+                path.close();
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, color);
+                }
+            }
+        },
+    )
+    .absolute()
+    .left_0()
+    .top_0()
+    .h_full()
+    .w(EDGE)
+}
+
 /// Slow, then fast, then slow again: from 0 to 1.
 pub(crate) fn ease(part: f32) -> f32 {
     if part < 0.5 {

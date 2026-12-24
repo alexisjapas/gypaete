@@ -361,6 +361,16 @@ fn is_agent_mark(first: char) -> bool {
     matches!(first, '\u{2722}'..='\u{274b}' | '\u{25a0}'..='\u{25ff}' | '\u{2800}'..='\u{28ff}')
 }
 
+/// The agent a session runs, by its name, or else its program: Gypaete says
+/// which agent it is only of those that report what they do.
+pub(crate) fn agent(session: &SessionInfo) -> &str {
+    if session.agent.is_empty() {
+        program(session)
+    } else {
+        &session.agent
+    }
+}
+
 /// The program of a session, by the name of its file: an agent is started
 /// from where it was found, which says nothing to who reads a tab.
 fn program(session: &SessionInfo) -> &str {
@@ -418,6 +428,22 @@ mod tests {
             stopped: false,
             proposals: Vec::new(),
         }
+    }
+
+    #[test]
+    fn an_agent_is_known_by_its_name_or_by_its_program() {
+        let of = |agent: &str, program: &str| {
+            let session = SessionInfo {
+                agent: agent.to_owned(),
+                program: program.to_owned(),
+                ..session(Status::None, "")
+            };
+            super::agent(&session).to_owned()
+        };
+        assert_eq!(of("claude", "/bin/wrapper"), "claude");
+        assert_eq!(of("", "/usr/bin/opencode"), "opencode");
+        assert_eq!(of("", "vibe"), "vibe");
+        assert_eq!(of("", "/bin/bash"), "bash");
     }
 
     #[test]
