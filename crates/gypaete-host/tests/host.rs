@@ -12,8 +12,8 @@ use std::time::Duration;
 use gypaete_host::{Asked, Ender, HostConfig, HostError, serve};
 use gypaete_proto::handshake::{self, Protocol};
 use gypaete_proto::{
-    AgentEvent, AgentEventKind, Exit, HostMessage, HostRequest, Input, ProtocolError, Receiver,
-    Resize, Sender, SessionId, SessionInfo, Status,
+    AgentEvent, AgentEventKind, Exit, HostMessage, HostRequest, Input, ProtocolError, ReadLines,
+    Receiver, Resize, Sender, SessionId, SessionInfo, Status,
 };
 use gypaete_term::pty::Command;
 use gypaete_term::{EmulatorConfig, GridSize, Modes, Palette, Snapshot};
@@ -220,11 +220,33 @@ impl TestDaemon {
                 self.clipboard.push(text);
                 None
             }
+            Ok(HostMessage::Lines { .. }) => panic!("no lines were asked for"),
             Ok(HostMessage::Unknown) => None,
             Err(error) => panic!(
                 "no message from the host ({error}); the screen shows:\n{}",
                 screen.text()
             ),
+        }
+    }
+
+    /// Asks for the text of lines, and waits for it.
+    fn lines(&mut self, subscription: u64, read: ReadLines) -> Vec<String> {
+        self.send(HostRequest::ReadLines { subscription, read });
+        loop {
+            match self.messages.receive().expect("a message from the host") {
+                HostMessage::Lines {
+                    subscription: for_subscription,
+                    lines,
+                } => {
+                    assert_eq!(for_subscription, subscription);
+                    return lines
+                        .iter()
+                        .map(|line| line.cells.iter().collect())
+                        .collect();
+                }
+                HostMessage::Info(info) => self.info = Some(info),
+                other => panic!("expected lines, got {other:?}"),
+            }
         }
     }
 
@@ -592,6 +614,45 @@ fn each_client_scrolls_its_own_view() {
     assert!(daemon.frame(3, &mut third));
     assert_eq!(third.display_offset, 0);
     assert_eq!(third.row_text(4), "b");
+}
+
+#[test]
+fn a_client_reads_lines_its_screen_does_not_show() {
+    let host = TestHost::start(THIRTY_LINES);
+    let mut daemon = TestDaemon::connect(host.socket());
+    let (mut first, mut second) = (Snapshot::default(), Snapshot::default());
+    daemon.frames_until(1, &mut first, |screen| screen.row_text(4) == "line 30");
+    daemon.scroll(2, 10);
+    daemon.frames_until(2, &mut second, |screen| screen.display_offset == 10);
+
+    // Each is told which lines it is shown, in the same numbers.
+    let bottom = first.lines.expect("lines have numbers");
+    let back = second.lines.expect("lines have numbers");
+    assert_eq!(bottom.numbering, back.numbering);
+    assert_eq!(bottom.first, back.first + 10);
+    assert_eq!(bottom.oldest, 0);
+
+    let read = |first, count| ReadLines {
+        numbering: bottom.numbering,
+        first,
+        count,
+    };
+    // From the history to the screen of the program, whoever asks.
+    let all = daemon.lines(2, read(0, 1000));
+    let expected: Vec<String> = (1..=30).map(|line| format!("line {line}")).collect();
+    assert_eq!(all[..30], expected);
+    assert_eq!(all.len(), bottom.first as usize + 6);
+    assert_eq!(daemon.lines(1, read(3, 2)), ["line 4", "line 5"]);
+    // Neither view moved.
+    daemon.type_text("a\r");
+    daemon.frames_until(1, &mut first, |screen| screen.row_text(4) == "a");
+    assert_eq!(first.display_offset, 0);
+
+    // What is not there, or no longer is.
+    assert_eq!(daemon.lines(1, read(500, 1)), Vec::<String>::new());
+    let mut over = read(0, 1);
+    over.numbering += 1;
+    assert_eq!(daemon.lines(1, over), Vec::<String>::new());
 }
 
 #[test]

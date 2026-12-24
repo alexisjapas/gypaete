@@ -16,10 +16,11 @@ use gypaete_daemon::{
 use gypaete_proto::handshake::{self, Peer, Protocol};
 use gypaete_proto::local::{REPOSITORY_VARIABLE, RuntimeDir, WORKTREE_VARIABLE, build_of};
 use gypaete_proto::{
-    AgentEvent, AgentEventKind, ClientMessage, ClientRequest, Comparison, CreateSession, ErrorCode,
-    ErrorReply, Exit, InWorktree, Input, Readiness, Receiver, RepositoryInfo, Resize, Sender,
-    ServerEvent, ServerMessage, ServerReply, SessionId, SessionInfo, StartSession, Status,
-    UpdateStep, WorktreeInfo,
+    AgentEvent, AgentEventKind, ChangedFile, ClientMessage, ClientRequest, Comparison,
+    CreateSession, ErrorCode, ErrorReply, Exit, FileExtent, InWorktree, Input, LineChange,
+    ReadChange, ReadLines, Readiness, Receiver, RepositoryInfo, Resize, Sender, ServerEvent,
+    ServerMessage, ServerReply, SessionId, SessionInfo, StartSession, Status, UpdateStep,
+    WorktreeInfo,
 };
 use gypaete_term::{GridSize, Modes, Snapshot};
 
@@ -651,6 +652,60 @@ fn a_session_is_created_listed_attached_and_typed_into() {
     client.frames_until(&session.id, &mut screen, |screen| {
         screen.row_text(1) == "abc"
     });
+}
+
+#[test]
+fn lines_are_read_by_clients_that_are_attached() {
+    let directory = TestDir::new();
+    let _daemon = directory.start();
+    let mut client = directory.client();
+    let session = client.create(concat!(
+        r"i=0; while [ $i -lt 30 ]; do printf 'line %s\r\n' $i; i=$((i + 1)); done; ",
+        "cat",
+    ));
+    let read = |first| ClientRequest::ReadLines {
+        session: session.id.clone(),
+        read: ReadLines {
+            numbering: 1,
+            first,
+            count: 2,
+        },
+    };
+    let error = client.expect_error(read(0));
+    assert_eq!(error.code, ErrorCode::Invalid);
+    assert_eq!(error.message, "not attached to session 1");
+
+    client.attach(&session.id);
+    let mut screen = Snapshot::default();
+    client.frames_until(&session.id, &mut screen, |screen| {
+        screen.row_text(4) == "line 29"
+    });
+    assert_eq!(screen.lines.map(|lines| lines.numbering), Some(1));
+
+    // Several at once, each answered with its own, while a frame is waited
+    // for.
+    let frame = client.ask(ClientRequest::NextFrame(session.id.clone()));
+    let asked: Vec<u64> = [4, 12, 1000].map(|first| client.ask(read(first))).into();
+    let mut answers = asked.into_iter().map(|id| match client.reply_to(id) {
+        ServerReply::Lines(lines) => lines
+            .iter()
+            .map(|line| line.cells.iter().collect::<String>())
+            .collect::<Vec<_>>(),
+        other => panic!("expected lines, got {other:?}"),
+    });
+    assert_eq!(answers.next(), Some(vec!["line 4".into(), "line 5".into()]));
+    assert_eq!(
+        answers.next(),
+        Some(vec!["line 12".into(), "line 13".into()])
+    );
+    assert_eq!(answers.next(), Some(vec![]));
+    drop(answers);
+    client.type_text(&session.id, "x");
+    assert!(matches!(client.reply_to(frame), ServerReply::Frame(_)));
+
+    // Those that a session leaves without an answer get one all the same.
+    client.expect_ok(ClientRequest::CloseSession(session.id.clone()));
+    assert!(matches!(client.request(read(4)), ServerReply::Error(_)));
 }
 
 #[test]
@@ -1740,6 +1795,14 @@ fn requests_that_cannot_be_served_say_why() {
     for request in [
         ClientRequest::Attach(nobody.clone()),
         ClientRequest::NextFrame(nobody.clone()),
+        ClientRequest::ReadLines {
+            session: nobody.clone(),
+            read: ReadLines {
+                numbering: 1,
+                first: 0,
+                count: 1,
+            },
+        },
         ClientRequest::CloseSession(nobody.clone()),
     ] {
         let error = client.expect_error(request);
@@ -2071,6 +2134,69 @@ fn what_an_agent_reports_reaches_the_clients_and_survives_the_daemon() {
         client.status(&session, Status::Done).status_detail,
         "All tests pass."
     );
+}
+
+#[test]
+fn an_agent_is_handed_a_message_only_while_it_is_at_rest() {
+    let directory = TestDir::new();
+    let _daemon = directory.start();
+    // It shows what it is sent, as it is sent.
+    let agent = text(&write_program(
+        &directory.0.path().join("bin").join("claude"),
+        "#!/bin/sh\nstty raw -echo\necho ready\nexec cat -v\n",
+    ));
+    let mut client = directory.client();
+    client.expect_ok(ClientRequest::Subscribe);
+    let session = client
+        .create_agent(&agent, &[], "")
+        .expect("the agent starts")
+        .id;
+    client.screen(&session, |screen| screen.row_text(0).starts_with("ready"));
+    let tell = |besides: &str| ClientRequest::TellAgent {
+        session: session.clone(),
+        words: "Rename it:".to_owned(),
+        besides: besides.to_owned(),
+    };
+
+    let refused = |client: &mut TestClient, why: &str| {
+        let error = client.expect_error(tell("a.rs"));
+        assert_eq!(error.code, ErrorCode::Failed);
+        assert!(error.message.ends_with(why), "{}", error.message);
+    };
+    refused(&mut client, ": nothing is known of what it does");
+    client.report(&session, AgentEvent::new(AgentEventKind::TurnStarted));
+    client.status(&session, Status::Working);
+    refused(&mut client, ": it is at work");
+    client.report(&session, AgentEvent::new(AgentEventKind::Blocked));
+    client.status(&session, Status::Waiting);
+    refused(&mut client, ": it waits for an answer");
+    client.report(&session, AgentEvent::new(AgentEventKind::TurnEnded));
+    client.status(&session, Status::Done);
+    let error = client.expect_error(tell(&"x".repeat(300 << 10)));
+    assert_eq!(error.code, ErrorCode::Invalid);
+
+    client.expect_ok(tell("a.rs, line 3\n+let x = 1;\n"));
+    let screen = client.screen(&session, |screen| {
+        (0..screen.size.rows).any(|row| screen.row_text(row).contains("^M"))
+    });
+    let shown: String = (0..screen.size.rows)
+        .map(|row| screen.row_text(row).trim().to_owned())
+        .collect();
+    // Nothing of what was refused was sent.
+    assert_eq!(
+        shown,
+        "readyRename it: ^[[200~a.rs, line 3+let x = 1;^[[201~^M"
+    );
+
+    let plain = client.create("cat").id;
+    client.report(&plain, AgentEvent::new(AgentEventKind::Started));
+    client.status(&plain, Status::Idle);
+    let error = client.expect_error(ClientRequest::TellAgent {
+        session: plain,
+        words: "Hello.".to_owned(),
+        besides: String::new(),
+    });
+    assert!(error.message.ends_with("cannot be handed a message yet"));
 }
 
 #[test]
@@ -3957,4 +4083,115 @@ fn a_name_is_proposed_for_a_new_worktree() {
         client.expect_error(propose("nothing")).code,
         ErrorCode::NotFound
     );
+}
+
+#[test]
+fn the_changes_of_a_worktree_are_read_file_by_file() {
+    let directory = TestDir::new();
+    let _daemon = directory.start();
+    let mut client = directory.client();
+    let app = directory.repository("app");
+    client.add_repository(&app, "").expect("added");
+    client
+        .create_in_worktree(branch("app", "fix"), "exec cat")
+        .expect("the session starts");
+    let fix = directory.worktree("app", "fix");
+    let list = |client: &mut TestClient, name: &str| {
+        let request = ClientRequest::ListChanges {
+            repository: "app".to_owned(),
+            name: name.to_owned(),
+        };
+        match client.request(request) {
+            ServerReply::Changes(changes) => changes,
+            other => panic!("expected changes, got {other:?}"),
+        }
+    };
+    let nothing = list(&mut client, "fix");
+    assert_eq!(nothing.files, []);
+    assert_eq!((nothing.commits, &nothing.base), (0, &nothing.head));
+
+    let long: String = (0..5000).map(|number| format!("line {number}\n")).collect();
+    std::fs::write(fix.join("long"), &long).expect("write a file");
+    git(&fix, &["add", "long"]);
+    git(&fix, &["commit", "--quiet", "--message", "a long file"]);
+    std::fs::write(fix.join("long"), format!("first\n{long}")).expect("write a file");
+    std::fs::write(fix.join("new"), "not told\n").expect("write a file");
+    // The main working tree goes on, and holds what is not committed.
+    git(
+        &app,
+        &["commit", "--quiet", "--allow-empty", "--message", "on"],
+    );
+    std::fs::write(app.join("mine"), "mine\n").expect("write a file");
+
+    let changes = list(&mut client, "fix");
+    assert_eq!(changes.branch, "fix");
+    assert_eq!(changes.base_branch, "main");
+    assert_eq!(changes.base, nothing.head);
+    assert_eq!(changes.commits, 1);
+    let told: Vec<_> = changes
+        .files
+        .iter()
+        .map(|file| (file.path.as_str(), file.uncommitted, file.extent))
+        .collect();
+    let added = |added| FileExtent::Lines { added, removed: 0 };
+    assert_eq!(
+        told,
+        [
+            ("long", false, added(5000)),
+            ("long", true, added(1)),
+            ("new", true, added(1)),
+        ]
+    );
+
+    // A long file comes in several parts, and all of it comes.
+    let read = |file: &ChangedFile, skip: usize| ReadChange {
+        repository: "app".to_owned(),
+        name: "fix".to_owned(),
+        base: changes.base.clone(),
+        head: changes.head.clone(),
+        file: file.clone(),
+        skip: skip as u64,
+    };
+    let mut lines = Vec::new();
+    let mut parts = 0;
+    loop {
+        let request = ClientRequest::ReadChange(read(&changes.files[0], lines.len()));
+        let ServerReply::ChangedLines(part) = client.request(request) else {
+            panic!("expected lines");
+        };
+        parts += 1;
+        lines.extend(part.lines);
+        if !part.more {
+            break;
+        }
+    }
+    assert_eq!(parts, 3);
+    assert_eq!(lines.len(), 5001);
+    assert_eq!(lines[0].kind, LineChange::Hunk);
+    assert_eq!(
+        (lines[5000].new, lines[5000].text.as_str()),
+        (5000, "line 4999")
+    );
+    let request = ClientRequest::ReadChange(read(&changes.files[2], 0));
+    let ServerReply::ChangedLines(new) = client.request(request) else {
+        panic!("expected lines");
+    };
+    assert_eq!(new.lines.len(), 1);
+    assert_eq!(new.lines[0].text, "not told");
+
+    // The main working tree only has what is not committed.
+    let main = list(&mut client, "");
+    assert_eq!((main.commits, main.files.len()), (0, 1));
+    assert_eq!(main.files[0].path, "mine");
+    assert!(main.files[0].untracked);
+
+    // Nothing is read outside the worktree, nor from what is no commit.
+    let mut outside = read(&changes.files[2], 0);
+    outside.file.path = "../../secret".to_owned();
+    let error = client.expect_error(ClientRequest::ReadChange(outside));
+    assert_eq!(error.code, ErrorCode::Invalid);
+    let mut option = read(&changes.files[0], 0);
+    option.base = "--output=here".to_owned();
+    let error = client.expect_error(ClientRequest::ReadChange(option));
+    assert_eq!(error.code, ErrorCode::Invalid);
 }

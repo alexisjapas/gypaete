@@ -43,7 +43,7 @@ use gypaete_proto::{
 use gypaete_term::pty::Command;
 use gypaete_term::{
     Emulator, EmulatorConfig, GridSize, Palette, Snapshot, Terminal, TerminalConfig, TerminalError,
-    TerminalEvent,
+    TerminalEvent, lines_at_once,
 };
 use parking_lot::Mutex;
 
@@ -555,6 +555,19 @@ impl Host {
                     subscription.palette = Some(palette);
                 }
                 self.screen_changed();
+            }
+            HostRequest::ReadLines { subscription, read } => {
+                // The program is not read from meanwhile: only so many at
+                // once, whatever is asked for.
+                let most = lines_at_once(self.terminal.size().cols);
+                let count = u64::from(read.count).min(most) as usize;
+                let lines = self.terminal.with_emulator(|emulator| {
+                    emulator.read_lines(read.numbering, read.first, count)
+                });
+                self.send(HostMessage::Lines {
+                    subscription,
+                    lines,
+                });
             }
             HostRequest::Close => {
                 // Whether the session is closed for good or only stopped

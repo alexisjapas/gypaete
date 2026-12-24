@@ -34,9 +34,10 @@ use crate::terminal::Shared;
 
 pub use gypaete_proto::local::{RUNTIME_DIR_VARIABLE, RuntimeDir, build_of, data_dir_from_env};
 pub use gypaete_proto::{
-    AgentEvent, AgentEventKind, AgentInfo, Comparison, CreateSession, ErrorCode, Exit, InWorktree,
-    Proposal, Readiness, RepositoryInfo, SessionId, SessionInfo, StartSession, Status, Update,
-    UpdateStep, WorktreeInfo,
+    AgentEvent, AgentEventKind, AgentInfo, ChangedFile, ChangedLine, ChangedLines, Comparison,
+    CreateSession, ErrorCode, Exit, FileChange, FileExtent, InWorktree, LineChange, Proposal,
+    ReadChange, Readiness, RepositoryInfo, SessionId, SessionInfo, StartSession, Status, Update,
+    UpdateStep, WorktreeChanges, WorktreeInfo,
 };
 
 pub use crate::report::report;
@@ -44,7 +45,7 @@ pub use crate::start::{
     OwnProgram, PROGRAM_VARIABLE, REPLACE_OPTION, daemon_program, replace_daemon, start_daemon,
     start_tray, tray_program, wait_for_starting_daemon, window_program,
 };
-pub use crate::terminal::{RemoteEvent, RemoteTerminal};
+pub use crate::terminal::{LineReader, RemoteEvent, RemoteTerminal};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ClientError {
@@ -486,6 +487,53 @@ impl Client {
         }
     }
 
+    /// The files that changed in a worktree: in what was committed there
+    /// since it left what the main working tree has checked out, and in what
+    /// is not committed. The worktree is given as for
+    /// [`Self::compare_worktree`], and the main working tree by no name.
+    pub fn list_changes(
+        &self,
+        repository: &str,
+        name: &str,
+    ) -> Result<WorktreeChanges, ClientError> {
+        let request = ClientRequest::ListChanges {
+            repository: repository.to_owned(),
+            name: name.to_owned(),
+        };
+        match self.inner.request(request)? {
+            ServerReply::Changes(changes) => Ok(changes),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// The lines of a file [`Self::list_changes`] told of, or as many as the
+    /// daemon sends at once.
+    pub fn read_change(&self, read: ReadChange) -> Result<ChangedLines, ClientError> {
+        match self.inner.request(ClientRequest::ReadChange(read))? {
+            ServerReply::ChangedLines(lines) => Ok(lines),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// Hands a message of the user to the agent of a session, as if they had
+    /// typed it there: `words`, which say what they ask for on one line, and
+    /// what goes with them. Refused while the agent works or waits for an
+    /// answer, and for an agent that cannot be told
+    /// ([`AgentInfo::can_be_told`]). That it was sent does not tell that
+    /// the agent took it in: its status does.
+    pub fn tell_agent(
+        &self,
+        session: &SessionId,
+        words: &str,
+        besides: &str,
+    ) -> Result<(), ClientError> {
+        self.inner.request_ok(ClientRequest::TellAgent {
+            session: session.clone(),
+            words: words.to_owned(),
+            besides: besides.to_owned(),
+        })
+    }
+
     /// Says that the work of the worktree `directory` is in, as it is
     /// committed at this moment, is ready to be merged into what the main
     /// working tree has checked out. `summary` says what was done, or
@@ -672,7 +720,7 @@ impl Inner {
     }
 
     /// Sends a request and waits for its reply.
-    fn request(&self, request: ClientRequest) -> Result<ServerReply, ClientError> {
+    pub(crate) fn request(&self, request: ClientRequest) -> Result<ServerReply, ClientError> {
         self.request_with(request, None)
     }
 
@@ -853,7 +901,7 @@ impl Drop for Inner {
     }
 }
 
-fn unexpected(reply: ServerReply) -> ClientError {
+pub(crate) fn unexpected(reply: ServerReply) -> ClientError {
     log::warn!("unexpected reply from the daemon: {reply:?}");
     ClientError::UnexpectedReply
 }

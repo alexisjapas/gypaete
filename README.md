@@ -68,7 +68,9 @@ including the closest existing project, OxiMux.
 | An agent says that its worktree is ready to be merged, checked against git and shown in the window and in the list of worktrees | 3 | Implemented; Claude Code did its part in one try, on a throwaway repository |
 | Merging a worktree that is ready from the window, once what its agent said was read, and removing it with its tabs | 3 | Implemented, tried in tests only |
 | Several worktrees that are ready, merged one after the other | 3 | Planned |
-| Diff review, line comments sent back to the agent, commit and push | 3 | Planned |
+| The changes of a worktree, file by file, opened before it is merged | 3 | Implemented, tried in tests only |
+| Comments on the lines of these changes, sent to an agent of the worktree at once | 3 | Implemented for Claude Code, tried in tests; the real one took such a message whole |
+| Commit and push from the window | 3 | Planned |
 | Remote access over iroh, QR pairing, Android client | 4 | Planned |
 | GitHub pull requests and CI status | 6 | Planned |
 | macOS, push notifications, Windows, structured (ACP) mode, minimal editor, plugins | 7 | Planned |
@@ -245,11 +247,13 @@ What it does and does not do:
   gained and lost, for a program that asks to be told. Holding Shift keeps
   the wheel for the terminal's own scrollback.
 - Text is selected with the mouse in the terminal: a drag, a double click
-  for a word, a triple click for a line. Releasing the button makes it the
-  primary selection, which a middle click pastes, and Ctrl+Shift+C copies it
-  to the clipboard. Under a program that asked for the mouse, holding Shift
-  selects. A selection holds no more than the screen shows. Covered by the
-  same tests.
+  for a word, a triple click for a line. A drag past the top or the bottom
+  scrolls and goes on selecting, the wheel scrolls without losing what is
+  selected, and Shift with a click extends it to there. Releasing the button
+  makes it the primary selection, which a middle click pastes, and
+  Ctrl+Shift+C copies it to the clipboard, with what the screen does not
+  show. Under a program that asked for the mouse, holding Shift selects.
+  Covered by the same tests.
 - Not there yet: showing text while an input method composes it, the kitty
   keyboard protocol, settings. The font of terminals is the first installed
   one from a built-in list; `GYPAETE_FONT` chooses another.

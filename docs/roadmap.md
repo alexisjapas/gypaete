@@ -6,8 +6,8 @@ finished when its exit criterion is met, not when its list is ticked.
 
 **Current status: milestone 0 done; milestone 1 implemented, its decisions
 accepted, not proven in daily work yet; milestone 2 in progress.** Of what is
-beyond milestone 2, only the merge of a worktree, of milestone 3, is
-implemented.
+beyond milestone 2, only the merge of a worktree, the view of its changes and
+the comments on them, of milestone 3, are implemented.
 
 | # | Milestone | Exit criterion |
 |---|---|---|
@@ -199,7 +199,9 @@ What came out of it so far:
   which sessions run in a host of another build than the daemon.
 - The same day also closed gaps that using it meets first. Text is selected
   with the mouse in the terminal and copied
-  ([ADR-0020](adr/0020-text-is-selected-by-each-client.md)).
+  ([ADR-0020](adr/0020-text-is-selected-by-each-client.md)), into the history
+  as well since 2026-12-24
+  ([ADR-0034](adr/0034-a-selection-reaches-into-the-history-by-line-numbers.md)).
   A program is told when its terminal gains
   and loses the focus. The prompt for a task is edited where its cursor is,
   pasted into, and takes an argument in quotes. A repository whose directory
@@ -308,8 +310,15 @@ What came out of it so far:
     of the next one is asked to take it in and to run the tests again
     ([ADR-0033](adr/0033-the-agents-of-late-worktrees-are-asked-one-at-a-time.md)).
     **Exists** since 2026-12-24, for Claude Code.
-- Diff view per worktree, against the base branch.
-- Comments on specific lines, sent back to the agent as feedback.
+- The changes of a worktree, file by file, against the branch of the main
+  working tree, opened before it is merged
+  ([ADR-0032](adr/0032-the-changes-of-a-worktree-are-read-in-its-place.md)).
+  **Exists** since 2026-12-24, tried in tests
+  and not in daily work.
+- Comments on specific lines, sent back to the agent as feedback, all at once
+  and only while it is at rest (the same decision). **Exists** since
+  2026-12-24, for Claude Code only. The real one took such a message whole in
+  a throwaway repository; it was not used in daily work.
 - Commit and push from the tool.
 
 **Exit criterion:** you review an agent's work and send it corrections without

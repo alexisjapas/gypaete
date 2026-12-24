@@ -7,6 +7,7 @@
 use bitflags::bitflags;
 
 use crate::color::Rgb;
+use crate::lines::LineNumbers;
 
 /// Size of a terminal grid, in cells.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -135,6 +136,9 @@ pub struct Snapshot {
     pub cursor: Option<Cursor>,
     /// Number of lines the view is scrolled back into history.
     pub display_offset: usize,
+    /// Which lines these rows are. `None` when whoever sent the screen does
+    /// not say: a host or a daemon built before lines had numbers.
+    pub lines: Option<LineNumbers>,
     pub foreground: Rgb,
     pub background: Rgb,
     pub modes: Modes,
@@ -157,6 +161,7 @@ impl Clone for Snapshot {
             combining,
             cursor,
             display_offset,
+            lines,
             foreground,
             background,
             modes,
@@ -166,6 +171,7 @@ impl Clone for Snapshot {
         self.combining.clone_from(combining);
         self.cursor = *cursor;
         self.display_offset = *display_offset;
+        self.lines = *lines;
         self.foreground = *foreground;
         self.background = *background;
         self.modes = *modes;

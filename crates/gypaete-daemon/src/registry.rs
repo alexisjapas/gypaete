@@ -1,6 +1,6 @@
 //! The state of the daemon, and the one thread that owns it.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -16,8 +16,8 @@ use gypaete_proto::local::{
 };
 use gypaete_proto::{
     AgentEvent, AgentEventKind, ClientMessage, ClientRequest, CreateSession, ErrorCode, ErrorReply,
-    HostMessage, HostRequest, InWorktree, Input, Proposal, ServerEvent, ServerMessage, ServerReply,
-    SessionId, SessionInfo, StartSession, WorktreeInfo,
+    HostMessage, HostRequest, InWorktree, Input, Proposal, ReadLines, ServerEvent, ServerMessage,
+    ServerReply, SessionId, SessionInfo, StartSession, Status, WorktreeInfo,
 };
 use gypaete_term::pty::Command;
 use gypaete_term::{EmulatorConfig, Palette};
@@ -36,6 +36,10 @@ use crate::updates::Updates;
 /// its hosts to be written. One that does not read is not waited for
 /// longer.
 const LAST_WORDS: Duration = Duration::from_secs(1);
+
+/// The longest message an agent is handed, in bytes. Claude Code took one of
+/// 110 KiB in whole; far more than a user writes.
+const LONGEST_MESSAGE: usize = 256 << 10;
 
 /// What reaches the thread that owns the state.
 pub(crate) enum Event {
@@ -221,6 +225,18 @@ struct Subscription {
     client: u64,
     /// The request for a frame that the host has not answered yet.
     waiting: Option<u64>,
+    /// The requests for lines that it has not answered yet, which it does
+    /// in the order they came.
+    reading: VecDeque<u64>,
+}
+
+impl Subscription {
+    /// The requests of the client that the host has not answered.
+    fn unanswered(&self) -> impl Iterator<Item = Request> + use<> {
+        let client = self.client;
+        let requests: Vec<u64> = self.waiting.iter().chain(&self.reading).copied().collect();
+        requests.into_iter().map(move |id| Request { client, id })
+    }
 }
 
 pub(crate) struct Registry {
@@ -609,8 +625,11 @@ impl Registry {
                 // The host must hear of nobody rather than of everybody,
                 // which is what no subscription would mean to it.
                 let subscription = self.subscription(request.client, &session);
-                if !input.report {
-                    self.messages.typed(&session, &input.bytes);
+                if !input.report
+                    && let Some(known) = self.sessions.get(&session)
+                {
+                    let status = known.info.status;
+                    self.messages.typed(&session, &input.bytes, status);
                 }
                 let input = Input {
                     report: input.report || subscription.is_none(),
@@ -654,6 +673,9 @@ impl Registry {
                     );
                 }
             }
+            ClientRequest::ReadLines { session, read } => {
+                self.read_lines(request, &session, read);
+            }
             ClientRequest::CloseSession(id) => {
                 if let Some(session) = self.sessions.get_mut(&id) {
                     // Answered when the host is gone, so that whoever asked
@@ -685,6 +707,11 @@ impl Registry {
                     self.not_running(request, &session);
                 }
             }
+            ClientRequest::TellAgent {
+                session,
+                words,
+                besides,
+            } => self.tell_agent(request, &session, &words, &besides),
             ClientRequest::AddRepository { path, name } => {
                 self.work(request, Work::Changes, move |all| {
                     all.add(&path, &name).map(ServerReply::Repository)
@@ -790,6 +817,17 @@ impl Registry {
             ClientRequest::CompareWorktree { repository, name } => {
                 self.work(request, Work::Reads, move |all| {
                     all.compare(&repository, &name).map(ServerReply::Comparison)
+                });
+            }
+            ClientRequest::ListChanges { repository, name } => {
+                self.work(request, Work::Reads, move |all| {
+                    all.list_changes(&repository, &name)
+                        .map(ServerReply::Changes)
+                });
+            }
+            ClientRequest::ReadChange(read) => {
+                self.work(request, Work::Reads, move |all| {
+                    all.read_change(&read).map(ServerReply::ChangedLines)
                 });
             }
             ClientRequest::MarkReady {
@@ -1408,6 +1446,57 @@ impl Registry {
         }
     }
 
+    /// Hands a message of the user to an agent that is at rest. One that
+    /// works would mix it with what it does, and one that waits would take
+    /// it for the answer: nothing is kept for later, whoever asks is told.
+    fn tell_agent(&mut self, request: Request, id: &SessionId, words: &str, besides: &str) {
+        let Some(session) = self.sessions.get(id) else {
+            self.not_running(request, id);
+            return;
+        };
+        let info = &session.info;
+        let refusal = match info.status {
+            _ if info.exit.is_some() => Some("its program has ended"),
+            Status::Idle | Status::Done => None,
+            Status::Working => Some("it is at work"),
+            Status::Waiting => Some("it waits for an answer"),
+            Status::None => Some("nothing is known of what it does"),
+        };
+        if let Some(refusal) = refusal {
+            let message = format!("the agent of session {id} cannot be told anything: {refusal}");
+            self.fail(request, ErrorCode::Failed, message);
+            return;
+        }
+        if words.len() + besides.len() > LONGEST_MESSAGE {
+            self.fail(
+                request,
+                ErrorCode::Invalid,
+                format!("the message is longer than {} KiB", LONGEST_MESSAGE >> 10),
+            );
+            return;
+        }
+        let told = Agent::from_name(&info.agent).and_then(|agent| agent.told(words, besides));
+        let Some(bytes) = told else {
+            let message = format!("the program of session {id} cannot be handed a message yet");
+            self.fail(request, ErrorCode::Failed, message);
+            return;
+        };
+        // What waits for the line of this agent waits for this first.
+        self.messages.typed(id, &bytes, info.status);
+        let input = Input {
+            bytes,
+            report: true,
+        };
+        self.send_to_host(
+            id,
+            HostRequest::Input {
+                subscription: 0,
+                input,
+            },
+        );
+        self.reply(request, ServerReply::Ok);
+    }
+
     /// Does what takes time for a request about repositories on a thread of
     /// its own, which answers with an event.
     fn work(
@@ -1507,6 +1596,7 @@ impl Registry {
             Subscription {
                 client: request.client,
                 waiting: None,
+                reading: VecDeque::new(),
             },
         );
         let info = session.info.clone();
@@ -1526,8 +1616,8 @@ impl Registry {
         }
     }
 
-    /// Forgets a subscription, at the host too. A request for a frame that
-    /// was waiting on it will not be answered by the host: it is answered
+    /// Forgets a subscription, at the host too. The requests that were
+    /// waiting on it will not be answered by the host: they are answered
     /// here.
     fn unsubscribe(&mut self, id: &SessionId, subscription: u64) {
         let Some(session) = self.sessions.get_mut(id) else {
@@ -1535,20 +1625,35 @@ impl Registry {
         };
         let removed = session.subscriptions.remove(&subscription);
         self.send_to_host(id, HostRequest::Unsubscribe { subscription });
-        if let Some(Subscription {
-            client,
-            waiting: Some(request),
-        }) = removed
-        {
+        for request in removed.iter().flat_map(Subscription::unanswered) {
             self.fail(
-                Request {
-                    client,
-                    id: request,
-                },
+                request,
                 ErrorCode::Invalid,
                 "no longer attached to the session",
             );
         }
+    }
+
+    /// Asks the host for the text of lines, for a client that is attached
+    /// to the session.
+    fn read_lines(&mut self, request: Request, id: &SessionId, read: ReadLines) {
+        let subscription = self.subscription(request.client, id);
+        let Some(session) = self.sessions.get_mut(id) else {
+            self.not_running(request, id);
+            return;
+        };
+        let Some((subscription, state)) = subscription.and_then(|subscription| {
+            Some((subscription, session.subscriptions.get_mut(&subscription)?))
+        }) else {
+            self.fail(
+                request,
+                ErrorCode::Invalid,
+                format!("not attached to session {id}"),
+            );
+            return;
+        };
+        state.reading.push_back(request.id);
+        self.send_to_host(id, HostRequest::ReadLines { subscription, read });
     }
 
     fn next_frame(&mut self, request: Request, id: &SessionId) {
@@ -1704,6 +1809,18 @@ impl Registry {
                         },
                         ServerReply::Frame(frame),
                     );
+                }
+            }
+            HostMessage::Lines {
+                subscription,
+                lines,
+            } => {
+                let reading = session
+                    .subscriptions
+                    .get_mut(&subscription)
+                    .and_then(|state| Some((state.client, state.reading.pop_front()?)));
+                if let Some((client, id)) = reading {
+                    self.reply(Request { client, id }, ServerReply::Lines(lines));
                 }
             }
             HostMessage::Bell => self.tell_attached(id, ServerEvent::Bell),
@@ -1899,11 +2016,7 @@ impl Registry {
             if let Some(client) = self.clients.get_mut(&subscription.client) {
                 client.attached.remove(id);
             }
-            if let Some(request) = subscription.waiting {
-                let request = Request {
-                    client: subscription.client,
-                    id: request,
-                };
+            for request in subscription.unanswered() {
                 if closed {
                     self.no_such_session(request, id);
                 } else {

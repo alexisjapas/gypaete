@@ -3,7 +3,9 @@
 //!
 //! Purple says where the user is and what the main action is, gold that an
 //! agent waits for them, blue that one works, green that one is done.
-//! Nothing else is drawn in those colors.
+//! Nothing else is drawn in those colors, but for the changes of a worktree:
+//! there, green is what came and red what went, as everywhere, always with a
+//! sign beside it.
 //!
 //! The theme is one for the application. It is kept in a file, so that the
 //! next window opens with it.
@@ -12,7 +14,7 @@ use std::borrow::Cow;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use gpui::{App, Global, Hsla};
+use gpui::{App, Global, Hsla, Pixels, px};
 use gypaete_marble::Stone;
 use gypaete_term::{Palette, Rgb};
 
@@ -22,6 +24,8 @@ use crate::terminal_element::to_hsla;
 pub(crate) const TEXT_FONT: &str = "Alegreya Sans";
 /// The font of titles: the capitals of Roman inscriptions.
 pub(crate) const TITLE_FONT: &str = "Marcellus";
+/// How large the title of a page is: what is shown where there is no terminal.
+pub(crate) const PAGE_TITLE_SIZE: Pixels = px(26.);
 
 /// The fonts above, which are part of the program: nothing says that they
 /// are installed. Their licenses are next to them.
@@ -66,6 +70,11 @@ pub(crate) struct Colors {
     pub(crate) working: Hsla,
     pub(crate) done: Hsla,
     pub(crate) failed: Hsla,
+    /// What is said of lines that came, or went, and what is under them.
+    pub(crate) added: Hsla,
+    pub(crate) added_wash: Hsla,
+    pub(crate) removed: Hsla,
+    pub(crate) removed_wash: Hsla,
     /// What is written on the marble itself, which is not as even as the
     /// background: titles, and what is said besides.
     pub(crate) title_on_stone: Hsla,
@@ -117,6 +126,10 @@ impl Theme {
                 working: hex(0x35_5c_8a),
                 done: hex(0x35_70_5f),
                 failed: hex(0xa3_31_2e),
+                added: hex(0x2a_63_4f),
+                added_wash: hex(0xe2_ee_e4),
+                removed: hex(0x9a_2b_29),
+                removed_wash: hex(0xf8_e2_dd),
                 title_on_stone: hex(0x7a_1e_40),
                 dim_on_stone: hex(0x4a_38_41),
                 line_on_stone: hex(0xcf_c2_bd),
@@ -139,6 +152,10 @@ impl Theme {
                 working: hex(0x8f_b2_dc),
                 done: hex(0x82_bf_a8),
                 failed: hex(0xe5_8a_80),
+                added: hex(0x82_bf_a8),
+                added_wash: hex(0x19_2b_25),
+                removed: hex(0xe8_94_8a),
+                removed_wash: hex(0x3b_1b_20),
                 title_on_stone: hex(0xe3_a3_b6),
                 dim_on_stone: hex(0xd9_cb_d0),
                 line_on_stone: hex(0x4a_34_3f),
@@ -266,6 +283,14 @@ mod tests {
                 ("working", colors.working, colors.raised),
                 ("done", colors.done, colors.raised),
                 ("failed", colors.failed, colors.raised),
+                ("added", colors.added, colors.raised),
+                ("added below", colors.added, colors.background),
+                ("added on its wash", colors.added, colors.added_wash),
+                ("text that came", colors.text, colors.added_wash),
+                ("removed", colors.removed, colors.raised),
+                ("removed below", colors.removed, colors.background),
+                ("removed on its wash", colors.removed, colors.removed_wash),
+                ("text that went", colors.text, colors.removed_wash),
             ] {
                 let contrast = contrast(text, under);
                 assert!(contrast >= 4.5, "{what} in {theme:?}: {contrast}");

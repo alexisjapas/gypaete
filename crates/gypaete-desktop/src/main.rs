@@ -4,7 +4,9 @@
 //! of one of them. The sessions do not live here. This application draws
 //! them and passes on what is typed; closing it ends none of them.
 
+mod changes;
 mod cli;
+mod comments;
 mod drawn;
 mod environment;
 mod feast;
@@ -23,6 +25,7 @@ mod status;
 mod task_prompt;
 mod terminal_element;
 mod terminal_view;
+mod text_box;
 mod theme;
 #[cfg(test)]
 mod window_tests;

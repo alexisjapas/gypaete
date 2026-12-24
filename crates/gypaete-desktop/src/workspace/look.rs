@@ -15,7 +15,7 @@ use gpui::{
 use gypaete_client::{AgentInfo, Comparison, SessionId, SessionInfo, Status, WorktreeInfo};
 
 use super::bones::GROUND;
-use super::frame::Around;
+use super::frame::{Around, to_the_last_pixel};
 use super::{
     Compared, DaemonBuild, Divider, DraggedTab, End, ListEdge, Said, Selection, Workspace,
 };
@@ -31,13 +31,15 @@ use crate::split::{Axis, Layout, Zone};
 use crate::status::{self, Mark};
 use crate::task_prompt::{self, Named, RenamePrompt, TaskPrompt, Unfinished, WorktreePrompt};
 use crate::terminal_view::TerminalView;
-use crate::theme::{self, Colors, TEXT_FONT, TITLE_FONT, Theme};
+use crate::theme::{self, Colors, PAGE_TITLE_SIZE, TEXT_FONT, TITLE_FONT, Theme};
 
 const TEXT_SIZE: Pixels = px(15.);
 /// What a session says of itself, under its name.
 const SMALL_TEXT_SIZE: Pixels = px(13.);
 const HEADING_SIZE: Pixels = px(16.);
 const TITLE_SIZE: Pixels = px(21.);
+/// The title of what goes together on a page that has its own title.
+const SECTION_TITLE_SIZE: Pixels = px(19.);
 /// The room the number of agents that wait takes next to the name of the
 /// window, with what is around it.
 const WAITING_WIDTH: Pixels = px(96.);
@@ -50,7 +52,8 @@ const TERMINALS: &str = "Terminals";
 /// What is under the list.
 const ADD_A_REPOSITORY: &str = "+ Add a repository";
 const SETTINGS: &str = "Settings";
-/// What leads to the last words of an agent whose worktree is ready.
+/// What leads to the changes of a worktree that is ready, and to the last
+/// words of its agent.
 const REVIEW: &str = "Review";
 /// What merges it once they were seen.
 const MERGE: &str = "Merge";
@@ -65,6 +68,9 @@ const EYE_LEFT: Pixels = px(14.);
 /// terminal: its name is not above the list, and the tabs are less high.
 const COMPACT_HEIGHT: Pixels = px(360.);
 const COMPACT_TABS_HEIGHT: Pixels = px(32.);
+/// Tabs that have less room than this next to the list keep it for
+/// themselves: what the list says already is not said again above them.
+const NARROW_TABS: Pixels = px(480.);
 /// The cell of the main working tree of a repository in a folded list, and
 /// how high that of a worktree is.
 const CELL: Pixels = px(30.);
@@ -76,6 +82,9 @@ pub(super) const SMALL_MARK: Pixels = px(11.);
 const DIVIDER_WIDTH: Pixels = px(7.);
 /// The widest a tab gets: the title a program sets can be long.
 const TAB_WIDTH: Pixels = px(210.);
+/// What the list has besides its words: the line between it and the
+/// terminal, and what is lost by rounding.
+const AROUND_WORDS: Pixels = px(3.);
 /// As wide as what is asked can be.
 const DIALOG_WIDTH: Pixels = px(460.);
 /// How many characters of what is typed for a task fit there.
@@ -185,6 +194,9 @@ struct Question {
     text: String,
     /// What is done if the user agrees. Nothing for what is only said.
     agree: Option<&'static str>,
+    /// Whether it closes or removes something: its button is red, as it is
+    /// in the menu.
+    takes_away: bool,
     refuse: &'static str,
     tick: Option<Tick>,
 }
@@ -276,28 +288,217 @@ pub(super) fn button(
     look: Look,
 ) -> Stateful<Div> {
     let colors = look.colors;
-    let button = div()
+    let button = face(id, words, main, look).cursor_pointer();
+    if main {
+        button.hover(move |style| style.bg(colors.accent.opacity(0.88)))
+    } else {
+        button.hover(move |style| style.border_color(colors.accent))
+    }
+}
+
+/// The main button of what is asked, which is red when it takes something
+/// away. Until the user can agree it stands back, and nothing about it
+/// changes under the pointer.
+fn main_button(
+    id: impl Into<ElementId>,
+    words: impl Into<SharedString>,
+    can_agree: bool,
+    takes_away: bool,
+    look: Look,
+) -> Stateful<Div> {
+    let colors = look.colors;
+    let (ground, text) = if takes_away && !can_agree {
+        // The red of the dark theme is too light to be read on once it
+        // stands back.
+        return face(id, words, false, look)
+            .border_color(colors.failed)
+            .text_color(colors.failed)
+            .opacity(0.6);
+    } else if takes_away {
+        (colors.failed, colors.raised)
+    } else {
+        (colors.accent, colors.on_accent)
+    };
+    let button = face(id, words, true, look)
+        .bg(ground)
+        .border_color(ground)
+        .text_color(text);
+    if can_agree {
+        button
+            .cursor_pointer()
+            .hover(move |style| style.bg(ground.opacity(0.88)))
+    } else {
+        button.opacity(0.5)
+    }
+}
+
+/// What a button looks like while it is left alone.
+fn face(
+    id: impl Into<ElementId>,
+    words: impl Into<SharedString>,
+    main: bool,
+    look: Look,
+) -> Stateful<Div> {
+    let colors = look.colors;
+    let (ground, border, text) = if main {
+        (colors.accent, colors.accent, colors.on_accent)
+    } else {
+        (colors.raised, colors.line, colors.text)
+    };
+    div()
         .id(id)
         .flex_shrink_0()
         .px(px(14.))
         .py(px(5.))
         .rounded(px(6.))
         .border_1()
-        .cursor_pointer()
-        .child(words.into());
-    if main {
-        button
-            .bg(colors.accent)
+        .bg(ground)
+        .border_color(border)
+        .text_color(text)
+        .child(words.into())
+}
+
+/// One of several things to choose from, of which one is.
+fn chip(id: impl Into<ElementId>, chosen: bool, look: Look) -> Stateful<Div> {
+    let colors = look.colors;
+    let chip = div()
+        .id(id)
+        .px(px(10.))
+        .rounded_full()
+        .border_1()
+        .cursor_pointer();
+    if chosen {
+        chip.bg(colors.accent)
             .border_color(colors.accent)
             .text_color(colors.on_accent)
-            .hover(move |style| style.bg(colors.accent.opacity(0.88)))
     } else {
-        button
-            .bg(colors.raised)
-            .border_color(colors.line)
-            .text_color(colors.text)
-            .hover(move |style| style.border_color(colors.accent))
+        chip.border_color(colors.line)
+            .text_color(colors.dim)
+            .hover(move |style| style.border_color(colors.accent).text_color(colors.text))
     }
+}
+
+/// Settings that go together: a title, what there is to know of them all,
+/// and a box where each is a line.
+fn settings_group(
+    title: &'static str,
+    about: Option<&'static str>,
+    lines: Vec<AnyElement>,
+    look: Look,
+) -> Div {
+    let colors = look.colors;
+    let lines = lines.into_iter().enumerate().map(|(index, line)| {
+        div()
+            .when(index > 0, |line| {
+                line.border_t_1().border_color(colors.line)
+            })
+            .child(line)
+    });
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .child(
+            div()
+                .font_family(TITLE_FONT)
+                .text_size(SECTION_TITLE_SIZE)
+                .child(title),
+        )
+        .children(about.map(|about| small(about).text_color(colors.dim)))
+        .child(
+            div()
+                .mt(px(2.))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(colors.line)
+                .bg(colors.raised)
+                .children(lines),
+        )
+}
+
+/// A line of the settings: what it is called and, under it, what it does.
+/// What chooses comes after, at the end of the line, or under the words when
+/// both do not fit.
+fn setting(name: impl Into<SharedString>, does: impl Into<SharedString>, look: Look) -> Div {
+    let does = does.into();
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_x(px(16.))
+        .gap_y(px(6.))
+        .px(px(14.))
+        .py(px(9.))
+        .child(
+            div()
+                .flex_grow(1.)
+                .flex_basis(px(150.))
+                .min_w_0()
+                .child(name.into())
+                .when(!does.is_empty(), |words| {
+                    words.child(small(does).text_color(look.colors.dim))
+                }),
+        )
+}
+
+/// What chooses, at the end of a line of the settings.
+fn chooses() -> Div {
+    div()
+        .flex_shrink_0()
+        .ml_auto()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+}
+
+/// A line of the settings that a click anywhere on it ticks.
+fn ticked_by_a_click(line: Div, look: Look) -> Div {
+    line.cursor_pointer()
+        .hover(move |style| style.text_color(look.colors.title_on_stone))
+}
+
+/// What is under the pointer where a sign alone is what is clicked.
+pub(super) fn touched(colors: &Colors) -> Hsla {
+    colors.accent.opacity(0.28)
+}
+
+/// How wide words are on one line.
+fn width_of(
+    words: &str,
+    family: &'static str,
+    weight: FontWeight,
+    size: Pixels,
+    window: &Window,
+) -> Pixels {
+    let run = TextRun {
+        len: words.len(),
+        font: gpui::Font {
+            weight,
+            ..font(family)
+        },
+        color: gpui::black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let words = SharedString::from(words.to_owned());
+    let line = window.text_system().shape_line(words, size, &[run], None);
+    line.width()
+}
+
+/// How wide what is under the list is when all of it is in words. The
+/// numbers are the room around them, as it is laid out below.
+fn footer_in_words(window: &Window) -> Pixels {
+    let text = |words: &str| width_of(words, TEXT_FONT, FontWeight::NORMAL, TEXT_SIZE, window);
+    text(ADD_A_REPOSITORY) + text(SETTINGS) + px(18. + 30. + 24. + 15.)
+}
+
+/// What is in the box of what is asked, one thing under the other.
+fn asked(look: Look) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(if look.compact { px(6.) } else { px(12.) })
 }
 
 /// Words that are said besides others.
@@ -305,9 +506,23 @@ pub(super) fn small(words: impl Into<SharedString>) -> Div {
     div().text_size(SMALL_TEXT_SIZE).child(words.into())
 }
 
-/// The button that starts something where it is.
-fn plus(id: impl Into<ElementId>, look: Look) -> Stateful<Div> {
-    let colors = look.colors;
+/// What a small button takes under the pointer: its ground, and what is
+/// written on it. On the line that is shown, which has the color of the
+/// others under the pointer, only the ground gets lighter: GPUI gives words
+/// their color under the pointer once it moves, and a line can change under
+/// one that does not. They would not be seen on a ground of their color.
+fn under_the_pointer(selected: bool, colors: &Colors) -> (Hsla, Hsla) {
+    if selected {
+        (colors.on_accent.opacity(0.22), colors.on_accent)
+    } else {
+        (colors.accent, colors.on_accent)
+    }
+}
+
+/// The button that starts something where it is, on the line that is shown
+/// or elsewhere. `tip` is what it starts: the sign does not say it.
+fn plus(id: impl Into<ElementId>, selected: bool, tip: String, look: Look) -> Stateful<Div> {
+    let (ground, sign) = under_the_pointer(selected, &look.colors);
     div()
         .id(id)
         .flex_shrink_0()
@@ -318,8 +533,11 @@ fn plus(id: impl Into<ElementId>, look: Look) -> Stateful<Div> {
         .rounded(px(5.))
         .font_family(TEXT_FONT)
         .text_size(px(18.))
+        // The same wherever it is on the stone.
+        .when(!selected, |plus| plus.text_color(look.colors.dim_on_stone))
         .cursor_pointer()
-        .hover(move |style| style.bg(colors.accent).text_color(colors.on_accent))
+        .hover(move |style| style.bg(ground).text_color(sign))
+        .tooltip(Tip::of(tip, look))
         .child("+")
 }
 
@@ -380,9 +598,17 @@ fn end_question(
         ),
         End::Removed => (
             "Already removed",
-            format!("Git does not have {place} any more: only its tabs are left."),
+            if tabs == 1 {
+                format!("Git does not have {place} any more: only its tab is left.")
+            } else {
+                format!("Git does not have {place} any more: only its tabs are left.")
+            },
             format!("{closes}{ends}Nothing else is touched."),
-            "Close its tabs",
+            if tabs == 1 {
+                "Close its tab"
+            } else {
+                "Close its tabs"
+            },
         ),
     };
     Question {
@@ -390,9 +616,12 @@ fn end_question(
         first: Some(first),
         text: text.trim_end().to_owned(),
         agree: Some(agree),
+        takes_away: end != End::Ready,
         refuse: match end {
             End::Ready => "Not yet",
-            End::Merged | End::Removed => "Keep it",
+            End::Merged => "Keep it",
+            End::Removed if tabs == 1 => "Keep it",
+            End::Removed => "Keep them",
         },
         tick: branch.map(|(branch, ticked)| Tick {
             words: format!("Delete the branch {branch} too"),
@@ -440,6 +669,37 @@ fn focus_mark(color: Hsla) -> impl IntoElement {
         .bg(color)
 }
 
+/// What is drawn of a tab: a card on the stone, as a place is in the list.
+pub(super) fn tab_face(ground: &Ground, narrow: bool, look: Look) -> Div {
+    div()
+        .h(if look.compact { px(26.) } else { px(34.) })
+        .min_w_0()
+        .overflow_hidden()
+        .px(px(if narrow { 5. } else { 11. }))
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .rounded(px(6.))
+        .border_1()
+        .border_color(ground.border)
+        .when_some(ground.background, |face, color| face.bg(color))
+        .text_color(ground.text)
+}
+
+/// What a tab is called. It is as wide as when it is bold whether it is or
+/// not: the tabs beside it do not move when another one is shown.
+pub(super) fn tab_label(label: SharedString, bold: bool) -> Div {
+    let line = |weight| div().truncate().font_weight(weight).child(label.clone());
+    div()
+        .min_w_0()
+        .child(line(FontWeight::BOLD).h(px(0.)))
+        .child(line(if bold {
+            FontWeight::BOLD
+        } else {
+            FontWeight::NORMAL
+        }))
+}
+
 /// Lays something over the part of a terminal a tab that is dropped there
 /// would have.
 fn part_of(zone: Zone, over: Div) -> Div {
@@ -480,7 +740,7 @@ fn name_of_part(place: &Place) -> String {
 
 /// What the line of a place is drawn with: the one that is shown and those
 /// where an agent waits stand out from the stone.
-struct Ground {
+pub(super) struct Ground {
     background: Option<Hsla>,
     border: Hsla,
     text: Hsla,
@@ -489,7 +749,7 @@ struct Ground {
 }
 
 impl Ground {
-    fn of(selected: bool, waiting: bool, colors: &Colors) -> Self {
+    pub(super) fn of(selected: bool, waiting: bool, colors: &Colors) -> Self {
         match (selected, waiting) {
             (true, _) => Self {
                 background: Some(colors.accent),
@@ -513,7 +773,7 @@ impl Ground {
     }
 }
 
-fn mark_color(mark: Mark, colors: &Colors, otherwise: Hsla) -> Hsla {
+pub(super) fn mark_color(mark: Mark, colors: &Colors, otherwise: Hsla) -> Hsla {
     match mark {
         Mark::Waiting => colors.gold,
         Mark::Working => colors.working,
@@ -526,7 +786,7 @@ fn mark_color(mark: Mark, colors: &Colors, otherwise: Hsla) -> Hsla {
 impl Workspace {
     /// The mark of a state. The one of what works turns: the window is then
     /// drawn again for its next step.
-    fn mark(&self, mark: Mark, color: Hsla, look: Look) -> impl IntoElement + use<> {
+    pub(super) fn mark(&self, mark: Mark, color: Hsla, look: Look) -> impl IntoElement + use<> {
         self.sized_mark(MARK, mark, color, look)
     }
 
@@ -544,21 +804,26 @@ impl Workspace {
     }
 
     /// What a place that came to its end offers: to read what its agent
-    /// said last and, once that was read, to do away with it. `part` is
-    /// what the tests call it.
+    /// said last and, once that was read, to do away with it. `selected` is
+    /// whether it is on the line that is shown, `part` what the tests call it.
     fn end_button(
         &self,
         id: impl Into<ElementId>,
         part: String,
         place: &Place,
-        color: Hsla,
+        selected: bool,
         look: Look,
         cx: &mut Context<Self>,
     ) -> Option<Stateful<Div>> {
         let end = self.end_of(place)?;
         // In words while there is something to go through first, and a bin
         // where nothing is left but to throw away.
-        let words = if self.to_read(place).is_some() {
+        let words = if self.to_review(place) {
+            Some((
+                REVIEW,
+                "Review what changed and what the agent said last, then merge",
+            ))
+        } else if self.to_read(place).is_some() {
             Some((REVIEW, "Review what the agent said last, then merge"))
         } else if end == End::Ready {
             Some((MERGE, "Ready: merge it and remove this worktree"))
@@ -566,6 +831,11 @@ impl Workspace {
             None
         };
         let colors = look.colors;
+        let color = if selected {
+            colors.on_accent
+        } else {
+            colors.text
+        };
         let ended = place.clone();
         let button = div()
             .id(id)
@@ -584,13 +854,14 @@ impl Workspace {
                 this.ask_to_end(&ended, window, cx);
             }));
         Some(if let Some((words, tip)) = words {
+            let (ground, written) = under_the_pointer(selected, &colors);
             button
                 .px(px(7.))
                 .border_1()
                 // That of the words: it is seen on the line that is shown too.
                 .border_color(color)
                 .text_color(color)
-                .hover(move |style| style.bg(colors.accent).text_color(colors.on_accent))
+                .hover(move |style| style.bg(ground).text_color(written))
                 .tooltip(Tip::of(tip.to_owned(), look))
                 .child(small(words))
         } else {
@@ -598,9 +869,14 @@ impl Workspace {
                 End::Ready | End::Merged => "Merged: remove this worktree",
                 End::Removed => "Removed: close its tabs",
             };
+            let ground = if selected {
+                under_the_pointer(selected, &colors).0
+            } else {
+                touched(&colors)
+            };
             button
                 .w(px(20.))
-                .hover(move |style| style.bg(colors.accent.opacity(0.28)))
+                .hover(move |style| style.bg(ground))
                 .tooltip(Tip::of(tip.to_owned(), look))
                 .child(marks::bin(color))
         })
@@ -941,7 +1217,7 @@ impl Workspace {
             .justify_center()
             .rounded(px(5.))
             .cursor_pointer()
-            .hover(move |style| style.bg(colors.accent.opacity(0.18)))
+            .hover(move |style| style.bg(touched(&colors)))
             .when(listed, |spine| {
                 spine.tooltip(Tip::of(name.to_owned(), look))
             });
@@ -1074,7 +1350,7 @@ impl Workspace {
             .line_height(relative(1.))
             .text_color(colors.dim_on_stone)
             .cursor_pointer()
-            .hover(move |style| style.bg(colors.accent.opacity(0.18)))
+            .hover(move |style| style.bg(touched(&colors)))
             .tooltip(Tip::of(names.join(", "), look))
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_list(cx)))
             .child(SharedString::from(format!("+{}", hidden.len())))
@@ -1121,22 +1397,8 @@ impl Workspace {
     /// read. What an agent says takes two lines when it is long.
     fn width_of_words(&self, window: &Window) -> Pixels {
         let wide = |words: &str, family: &'static str, weight: FontWeight, size: Pixels| {
-            let run = TextRun {
-                len: words.len(),
-                font: gpui::Font {
-                    weight,
-                    ..font(family)
-                },
-                color: gpui::black(),
-                background_color: None,
-                underline: None,
-                strikethrough: None,
-            };
-            let words = SharedString::from(words.to_owned());
-            let line = window.text_system().shape_line(words, size, &[run], None);
-            line.width()
+            width_of(words, family, weight, size, window)
         };
-        let text = |words: &str| wide(words, TEXT_FONT, FontWeight::NORMAL, TEXT_SIZE);
         let small = |words: &str| wide(words, TEXT_FONT, FontWeight::NORMAL, SMALL_TEXT_SIZE);
         // The line that is shown is bold: its width is that of any line, so
         // that the list does not have to change when another one is.
@@ -1150,13 +1412,13 @@ impl Workspace {
             .iter()
             .any(|tab| tab.status == Status::Waiting);
         let brand = Self::brand_width(waits);
-        let footer = text(ADD_A_REPOSITORY) + text(SETTINGS) + px(18. + 30. + 24. + 12.);
+        let footer = footer_in_words(window);
         let rows = places::rows(&self.sessions, &self.worktrees);
         let lines = rows.iter().map(|row| {
             let (place, listed) = match row {
                 Row::Separator => return Pixels::ZERO,
                 Row::Repository { name, .. } => {
-                    return title(name, HEADING_SIZE) + px(18. + 20. + 14.);
+                    return title(name, HEADING_SIZE) + px(18. + 20. + 18.);
                 }
                 Row::Terminals => (Place::default(), None),
                 Row::Worktree(line) => (line.place.clone(), line.listed),
@@ -1182,9 +1444,7 @@ impl Workspace {
             };
             name.max(badge) + count + tie + plus + end + px(16. + 20. + 16. + 9.)
         });
-        // The line between the list and the terminal, and what is lost by
-        // rounding.
-        lines.fold(brand.max(footer), Pixels::max) + px(3.)
+        lines.fold(brand.max(footer), Pixels::max) + AROUND_WORDS
     }
 
     /// Makes the list as wide as its words, or gives it back its standard
@@ -1249,8 +1509,8 @@ impl Workspace {
             .font_family(TITLE_FONT)
             .text_size(HEADING_SIZE)
             .text_color(look.colors.title_on_stone)
-            .pl(px(18.))
-            .pr(px(14.))
+            // Its button ends where what is at the end of a line does.
+            .px(px(18.))
             .child(
                 div()
                     .flex_1()
@@ -1264,6 +1524,7 @@ impl Workspace {
         let missing = self.is_missing(&Place::new(&name, ""));
         let actions = menu::of_repository(&name, missing, &self.agents);
         let new = menu::new_worktree(&name, &self.agents);
+        let tip = new.label();
         let line = line.on_mouse_down(
             MouseButton::Right,
             cx.listener(move |this, event: &MouseDownEvent, window, cx| {
@@ -1274,7 +1535,7 @@ impl Workspace {
             return line;
         }
         line.child(
-            plus(("new-worktree", index), look)
+            plus(("new-worktree", index), false, tip, look)
                 .named(&self.drawn, || format!("new-worktree:{name}"))
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     this.choose(new.clone(), window, cx);
@@ -1319,7 +1580,7 @@ impl Workspace {
             ("end", index),
             format!("end:{}", name_of_part(place)),
             place,
-            text,
+            selected,
             look,
             cx,
         );
@@ -1395,7 +1656,7 @@ impl Workspace {
             // line.
             .when(place.is_loose(), |row| {
                 row.child(
-                    plus("new-terminal", look)
+                    plus("new-terminal", selected, "New terminal".to_owned(), look)
                         .named(&self.drawn, || "new-terminal".to_owned())
                         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                             // The line under the button is not what was
@@ -1418,19 +1679,57 @@ impl Workspace {
     /// What is under the list: what adds to it, what changes the theme and,
     /// only when there is something to say, that the daemon is not the one
     /// this window would have started.
-    fn footer(&self, look: Look, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    ///
+    /// When the list is too narrow for all the words, the settings are the
+    /// first to have only their sign. Then what adds a repository is cut.
+    fn footer(
+        &self,
+        width: Pixels,
+        look: Look,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let colors = look.colors;
+        let other_theme = match look.theme.other() {
+            Theme::Light => "Light theme",
+            Theme::Dark => "Dark theme",
+        };
         let sign = div()
             .id("theme")
+            .named(&self.drawn, || "theme".to_owned())
+            .relative()
             .flex_shrink_0()
             .p(px(3.))
             .rounded(px(5.))
             .cursor_pointer()
-            .hover(move |style| style.bg(colors.accent.opacity(0.18)))
+            .hover(move |style| style.bg(touched(&colors)))
+            .tooltip(Tip::of(other_theme.to_owned(), look))
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 this.switch_theme(cx);
             }))
             .child(marks::sign(look.theme, colors.dim_on_stone));
+        let settings = div()
+            .id("settings")
+            .named(&self.drawn, || "settings".to_owned())
+            .relative()
+            .flex_shrink_0()
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.open_settings(window, cx);
+            }));
+        let in_words = !look.folded && footer_in_words(window) + AROUND_WORDS <= width;
+        let settings = if in_words {
+            settings
+                .hover(move |style| style.text_color(colors.title_on_stone))
+                .child(SETTINGS)
+        } else {
+            settings
+                .p(px(3.))
+                .rounded(px(5.))
+                .hover(move |style| style.bg(touched(&colors)))
+                .tooltip(Tip::of("Settings".to_owned(), look))
+                .child(marks::sliders(colors.dim_on_stone))
+        };
         if look.folded {
             // What there is to say takes room: it is said once the list is
             // unfolded, which a click here does.
@@ -1458,28 +1757,13 @@ impl Workspace {
                 .text_color(colors.dim_on_stone)
                 .children(said)
                 .child(
-                    plus("add-repository", look)
+                    plus("add-repository", false, "Add a repository".to_owned(), look)
                         .named(&self.drawn, || "add-repository".to_owned())
-                        .tooltip(Tip::of("Add a repository".to_owned(), look))
                         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                             this.ask_for_repository(window, cx);
                         })),
                 )
-                .child(
-                    div()
-                        .id("settings")
-                        .named(&self.drawn, || "settings".to_owned())
-                        .relative()
-                        .p(px(3.))
-                        .rounded(px(5.))
-                        .cursor_pointer()
-                        .hover(move |style| style.bg(colors.accent.opacity(0.18)))
-                        .tooltip(Tip::of("Settings".to_owned(), look))
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                            this.open_settings(window, cx);
-                        }))
-                        .child(marks::sliders(colors.dim_on_stone)),
-                )
+                .child(settings)
                 .child(sign);
         }
         let build = match self.daemon {
@@ -1499,7 +1783,7 @@ impl Workspace {
                             .id("restart-daemon")
                             .cursor_pointer()
                             .text_color(colors.title_on_stone)
-                            .hover(move |style| style.text_color(colors.text))
+                            .hover(|style| style.underline())
                             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                 this.restart_daemon(window, cx);
                             }))
@@ -1514,7 +1798,8 @@ impl Workspace {
             .flex_col()
             .gap(px(4.))
             .pl(px(18.))
-            .pr(px(12.))
+            // The sign has its own room around it.
+            .pr(px(15.))
             .py(if look.compact { px(4.) } else { px(10.) })
             .text_color(colors.dim_on_stone)
             .children(build)
@@ -1522,7 +1807,8 @@ impl Workspace {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(10.))
+                    // The signs have their own room around them.
+                    .gap(if in_words { px(10.) } else { px(4.) })
                     .child(
                         div()
                             .id("add-repository")
@@ -1537,34 +1823,51 @@ impl Workspace {
                             .child(ADD_A_REPOSITORY),
                     )
                     .child(div().flex_1())
-                    .child(
-                        div()
-                            .id("settings")
-                            .named(&self.drawn, || "settings".to_owned())
-                            .flex_shrink_0()
-                            .cursor_pointer()
-                            .hover(move |style| style.text_color(colors.title_on_stone))
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                this.open_settings(window, cx);
-                            }))
-                            .child(SETTINGS),
-                    )
+                    .child(settings)
                     .child(sign),
             )
     }
 
     // ---------------------------------------------------------------- Main
 
+    /// Brings the tab that is shown into sight when another one is, or when
+    /// the `room` of the tabs changes: they are left where the user scrolled
+    /// them otherwise.
+    fn follow_the_tab(&mut self, room: Pixels) {
+        // The changes have the first tab, where there are any to show.
+        let before = usize::from(self.has_changes_tab());
+        let at = match &self.selection {
+            _ if self.review().is_some() => Some(0),
+            // A worktree that is being made has no other tab.
+            Selection::Starting(_, Some(_)) => Some(0),
+            // The one that starts is the last.
+            Selection::Starting(..) => Some(before + self.tabs().count()),
+            _ => self.selected().and_then(|shown| {
+                let at = self.tabs().position(|tab| tab.id == *shown)?;
+                Some(before + at)
+            }),
+        };
+        if self.tab_followed == (at, room) {
+            return;
+        }
+        if let Some(at) = at {
+            self.tabs_scroll.scroll_to_item(at);
+        }
+        self.tab_followed = (at, room);
+    }
+
     /// What is above the terminal: where the tabs are, the tabs of that
     /// place, and what opens another. It is there before a session is, so
     /// that the terminal has its size from the start.
     fn tab_bar(
         &self,
+        room: Pixels,
         look: Look,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let colors = look.colors;
+        let narrow = room < NARROW_TABS;
         let making = match &self.selection {
             Selection::Starting(_, making) => making.as_deref(),
             _ => None,
@@ -1574,7 +1877,11 @@ impl Workspace {
         // by more than its name: nothing done there touches the main one.
         let (label, attached) = match making {
             Some(repository) => (format!("{repository} › new worktree"), true),
-            None if place.is_loose() => ("Terminals".to_owned(), false),
+            None if place.is_loose() => (TERMINALS.to_owned(), false),
+            None if narrow => (
+                places::name(place, self.worktree(place)),
+                place.is_attached(),
+            ),
             None => (self.place_label(place), place.is_attached()),
         };
         let end = match making {
@@ -1583,10 +1890,16 @@ impl Workspace {
         };
         let end_button = end.and_then(|_| {
             let part = "end-of-shown".to_owned();
-            self.end_button("end-of-shown", part, place, colors.text, look, cx)
+            self.end_button("end-of-shown", part, place, false, look, cx)
         });
         let heading = div()
-            .flex_shrink_0()
+            .map(|heading| {
+                if narrow {
+                    heading.min_w(px(90.))
+                } else {
+                    heading.flex_shrink_0()
+                }
+            })
             .max_w(relative(0.45))
             .flex()
             .items_center()
@@ -1600,12 +1913,17 @@ impl Workspace {
                         .truncate()
                         .font_family(TITLE_FONT)
                         .text_size(if look.compact { HEADING_SIZE } else { px(19.) })
+                        // Without the word, its color says that it is a
+                        // worktree.
+                        .when(narrow && attached, |name| {
+                            name.text_color(colors.title_on_stone)
+                        })
                         .child(SharedString::from(label)),
                     look,
                     cx,
                 ),
             )
-            .when(attached, |heading| {
+            .when(attached && !narrow, |heading| {
                 heading.child(
                     small(end.map_or("worktree", End::word))
                         .flex_shrink_0()
@@ -1617,16 +1935,6 @@ impl Workspace {
                 )
             })
             .children(end_button);
-        // A part of the bar, set apart from the one before it.
-        let part = || {
-            div()
-                .flex()
-                .items_center()
-                .px(px(14.))
-                .border_l_1()
-                .border_color(colors.line_on_stone)
-        };
-
         let selected = self.selected();
         // A worktree that is being made has no tab but the one that starts.
         let tabs: Vec<&SessionInfo> = match making {
@@ -1647,33 +1955,51 @@ impl Workspace {
             .border_b_1()
             .border_color(colors.line_on_stone)
             .child(heading);
+        // Too many for the room there is, they scroll: what is after them
+        // stays in the window.
+        let mut row = div()
+            .id("tabs-row")
+            .min_w_0()
+            .flex()
+            .overflow_x_scroll()
+            .track_scroll(&self.tabs_scroll)
+            .children(match making {
+                Some(_) => None,
+                None => self.changes_tab(narrow, look, cx),
+            });
+        let is_covered = self.review().is_some();
         for (index, tab) in tabs.iter().enumerate() {
             let mark = status::mark(tab);
             let to_open = tab.id.clone();
-            let is_selected = selected == Some(&tab.id);
-            let on_screen = is_selected || panes.iter().any(|pane| pane.id == tab.id);
+            let is_selected = !is_covered && selected == Some(&tab.id);
+            let on_screen =
+                is_selected || !is_covered && panes.iter().any(|pane| pane.id == tab.id);
             let actions = menu::of_tab(&tab.id, !panes.is_empty());
             let label = SharedString::from(status::label(tab).to_owned());
             let dragged = label.clone();
-            bar = bar.child(
-                part()
+            let group = SharedString::from(format!("tab-{index}"));
+            // What a place looks like in the list, a tab does here.
+            let waiting = mark == Mark::Waiting;
+            let mut ground = Ground::of(is_selected, waiting, &colors);
+            if on_screen {
+                // Those that share the screen with the one that has the keys.
+                ground.border = colors.accent;
+            }
+            row = row.child(
+                div()
                     .id(("tab", index))
                     .named(&self.drawn, || format!("tab:{}", tab.id))
-                    .relative()
-                    .min_w_0()
+                    .group(group.clone())
+                    // As high as the bar, around what is drawn: a tab is
+                    // reached at the very top of the screen too.
+                    .h_full()
+                    // Its mark at least, with as much room on both sides.
+                    .min_w(MARK + px(if narrow { 16. } else { 28. }))
                     .max_w(TAB_WIDTH)
-                    .gap(px(8.))
+                    .px(px(2.))
+                    .flex()
+                    .items_center()
                     .cursor_pointer()
-                    // Nothing runs in it, or it is not looked at: it stands
-                    // back.
-                    .text_color(if on_screen && !tab.stopped {
-                        colors.text
-                    } else if on_screen {
-                        colors.dim
-                    } else {
-                        colors.dim_on_stone
-                    })
-                    .hover(move |style| style.bg(colors.background).text_color(colors.text))
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         this.open_session(to_open.clone(), window, cx);
                     }))
@@ -1688,50 +2014,76 @@ impl Workspace {
                             this.open_menu(event.position, actions.clone(), window, cx);
                         }),
                     )
-                    .child(div().flex_shrink_0().child(self.mark(
-                        mark,
-                        mark_color(mark, &colors, colors.dim),
-                        look,
-                    )))
-                    .child(div().min_w_0().truncate().child(label))
-                    // A tab that is shown is of a piece with its terminal,
-                    // and the one that has the keys is marked.
-                    .when(on_screen, |tab| tab.bg(colors.background))
-                    .when(is_selected, |tab| tab.child(focus_mark(colors.accent))),
+                    .child(
+                        tab_face(&ground, narrow, look)
+                            // Nothing runs in it: it stands back.
+                            .when(tab.stopped && !waiting, |face| face.text_color(ground.dim))
+                            .when(!on_screen, |face| {
+                                face.group_hover(group, move |style| {
+                                    style.border_color(colors.accent.opacity(0.45))
+                                })
+                            })
+                            .child(self.mark_of_line(
+                                MARK,
+                                Some(mark),
+                                is_selected,
+                                ground.dim,
+                                look,
+                            ))
+                            .child(tab_label(label, is_selected || waiting)),
+                    ),
             );
         }
         if matches!(self.selection, Selection::Starting(..)) {
-            bar = bar.child(
-                part()
+            let starting = self.is_starting(cx);
+            // It is the one that is shown.
+            let ground = Ground::of(true, false, &colors);
+            row = row.child(
+                div()
                     .flex_shrink_0()
-                    .gap(px(8.))
-                    .bg(colors.background)
-                    .text_color(colors.dim)
-                    .children(
-                        self.is_starting(cx)
-                            .then(|| self.mark(Mark::Working, colors.working, look)),
-                    )
-                    .child("starting…"),
+                    .px(px(2.))
+                    .flex()
+                    .items_center()
+                    .child(
+                        tab_face(&ground, narrow, look)
+                            .children(starting.then(|| self.mark(Mark::Working, ground.text, look)))
+                            .child(if starting {
+                                "starting…"
+                            } else {
+                                // Its place says why.
+                                "not started"
+                            }),
+                    ),
             );
         }
+        bar = bar.child(row);
         // What opens a tab here: one thing to start needs no menu, and
         // nothing starts where the directory is gone.
         if making.is_none() && self.client.is_some() && !self.is_missing(place) {
             let actions = menu::to_start(place, &self.agents);
             bar = bar.child(
-                part().flex_shrink_0().px(px(10.)).child(
-                    plus("new-tab", look)
-                        .named(&self.drawn, || "new-tab".to_owned())
-                        .text_color(colors.dim_on_stone)
-                        .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                            match actions.as_slice() {
-                                [only] => this.choose(only.clone(), window, cx),
-                                several => {
-                                    this.open_menu(event.position(), several.to_vec(), window, cx);
+                div()
+                    .flex_shrink_0()
+                    .px(px(6.))
+                    .flex()
+                    .items_center()
+                    .child(
+                        plus("new-tab", false, "New tab".to_owned(), look)
+                            .named(&self.drawn, || "new-tab".to_owned())
+                            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                                match actions.as_slice() {
+                                    [only] => this.choose(only.clone(), window, cx),
+                                    several => {
+                                        this.open_menu(
+                                            event.position(),
+                                            several.to_vec(),
+                                            window,
+                                            cx,
+                                        );
+                                    }
                                 }
-                            }
-                        })),
-                ),
+                            })),
+                    ),
             );
         }
         bar = bar.child(
@@ -1747,9 +2099,10 @@ impl Workspace {
         );
         // What was changed in the host since the session was started is
         // not in it: said of the tab that is shown.
-        if selected
-            .and_then(|selected| self.session(selected))
-            .is_some_and(status::has_another_host)
+        if !narrow
+            && selected
+                .and_then(|selected| self.session(selected))
+                .is_some_and(status::has_another_host)
         {
             bar = bar.child(
                 small(status::ANOTHER_HOST)
@@ -2024,57 +2377,70 @@ impl Workspace {
         Some(layer)
     }
 
-    /// The settings, in the place of the terminal: what is around the
-    /// window, what moves in it, and the agents: which are installed, which
-    /// are offered where a tab is opened, and which one the `+` of a
-    /// repository starts.
+    /// The settings, in the place of the terminal. They all have one shape:
+    /// a group is a title and a box, and a setting is a line of it, with what
+    /// it is called and what it does on the left, and what chooses on the
+    /// right. An agent is a line as any other.
     fn settings_page(&self, look: Look, cx: &mut Context<Self>) -> AnyElement {
         let colors = look.colors;
-        let title = |words: &'static str| div().font_family(TITLE_FONT).child(words);
-        let mut page = div()
+        let mut agents: Vec<AnyElement> = self
+            .agents
+            .iter()
+            .enumerate()
+            .map(|(index, agent)| self.agent_setting(index, agent, look, cx))
+            .collect();
+        if let Some(reason) = &self.agents_unknown {
+            let words = format!("The agents cannot be listed: {reason}");
+            agents.push(
+                setting(words, "", look)
+                    .text_color(colors.failed)
+                    .into_any_element(),
+            );
+        } else if agents.is_empty() {
+            let words = "The daemon listed none.";
+            agents.push(
+                setting(words, "", look)
+                    .text_color(colors.dim)
+                    .into_any_element(),
+            );
+        }
+        let window = vec![
+            self.frame_setting(look, cx),
+            self.animations_setting(look, cx),
+        ];
+        let done = button("settings-done", "Done", true, look).on_click(
+            cx.listener(|this, _: &ClickEvent, window, cx| this.close_settings(window, cx)),
+        );
+        let page = div()
             .w_full()
             .max_w(px(760.))
             .flex()
             .flex_col()
-            .gap(px(6.))
-            .child(title("Window").text_size(px(26.)))
-            .child(self.frame_choices(look, cx))
-            .child(self.animations_choice(look, cx))
-            .child(title("Agents").pt(px(22.)).text_size(px(26.)))
-            .child(div().pb(px(10.)).text_color(colors.dim).child(
-                "Those that are ticked are offered where a tab is opened. The one that is \
-                 preferred is started by the + of a repository, in a new worktree.",
-            ));
-        for (index, agent) in self.agents.iter().enumerate() {
-            page = page.child(self.agent_row(index, agent, look, cx));
-        }
-        if let Some(reason) = &self.agents_unknown {
-            page = page.child(
+            .gap(if look.compact { px(12.) } else { px(22.) })
+            .child(
                 div()
-                    .text_color(colors.failed)
-                    .child(SharedString::from(format!(
-                        "The agents cannot be listed: {reason}"
-                    ))),
-            );
-        } else if self.agents.is_empty() {
-            page = page.child(
+                    .font_family(TITLE_FONT)
+                    .text_size(PAGE_TITLE_SIZE)
+                    .child("Settings"),
+            )
+            .child(settings_group("Window", None, window, look))
+            .child(settings_group(
+                "Agents",
+                Some(
+                    "Those that are ticked are offered where a tab is opened. The preferred \
+                     one is started by the + of a repository, in a new worktree.",
+                ),
+                agents,
+                look,
+            ))
+            .child(
                 div()
-                    .text_color(colors.dim)
-                    .child("The daemon listed none."),
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .child(done)
+                    .child(small("Esc closes this too").text_color(colors.dim)),
             );
-        }
-        let done = button("settings-done", "Done", true, look).on_click(
-            cx.listener(|this, _: &ClickEvent, window, cx| this.close_settings(window, cx)),
-        );
-        page = page.child(
-            div()
-                .pt(px(12.))
-                .flex()
-                .items_center()
-                .gap(px(12.))
-                .child(done)
-                .child(small("Escape closes this too.").text_color(colors.dim)),
-        );
         div()
             .id("settings-page")
             .size_full()
@@ -2088,203 +2454,112 @@ impl Workspace {
     }
 
     /// Who draws the title and the buttons of the window: one of three.
-    fn frame_choices(&self, look: Look, cx: &mut Context<Self>) -> Div {
-        let colors = look.colors;
+    fn frame_setting(&self, look: Look, cx: &mut Context<Self>) -> AnyElement {
         let chosen = settings::current(cx).frame;
-        let mut choices = div().flex().flex_col().gap(px(6.)).child(
-            div()
-                .text_color(colors.dim)
-                .child("The title and the buttons of the window."),
-        );
-        for (index, frame) in Frame::ALL.into_iter().enumerate() {
-            let (words, more) = match frame {
-                Frame::Desktop => ("Native", "Those the desktop gives every window."),
-                Frame::Own => (
-                    "Gypaete's own",
-                    "At the end of the tabs. The window is moved by what is empty beside them.",
-                ),
-                Frame::Bare => (
-                    "None",
-                    "The keys of the desktop close the window, or its menu: a right click \
-                     beside the tabs.",
-                ),
+        let does = match chosen {
+            // The desktop has the last word.
+            Frame::Desktop if look.around.ours => {
+                "This desktop draws none: the window has its own."
+            }
+            Frame::Desktop => "Those the desktop gives every window.",
+            Frame::Own => {
+                "At the end of the tabs. The window is moved by what is empty beside them."
+            }
+            Frame::Bare => {
+                "None. The keys of the desktop close the window, or its menu: a right click \
+                 beside the tabs."
+            }
+        };
+        let choices = Frame::ALL.into_iter().enumerate().map(|(index, frame)| {
+            let words = match frame {
+                Frame::Desktop => "Native",
+                Frame::Own => "Gypaete's own",
+                Frame::Bare => "None",
             };
-            let picked = frame == chosen;
-            choices = choices.child(
-                div()
-                    .id(("frame", index))
-                    .named(&self.drawn, || format!("frame:{index}"))
-                    .relative()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .cursor_pointer()
-                    .hover(move |style| style.text_color(colors.title_on_stone))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.set(|settings| settings.frame = frame, window, cx);
-                    }))
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .size(px(18.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded_full()
-                            .border_1()
-                            .border_color(colors.accent)
-                            .when(picked, |ring| {
-                                ring.child(div().size(px(10.)).rounded_full().bg(colors.accent))
-                            }),
-                    )
-                    .child(div().flex_shrink_0().w(px(130.)).child(words))
-                    .child(small(more).min_w_0().text_color(colors.dim)),
-            );
-        }
-        // The desktop has the last word.
-        if chosen == Frame::Desktop && look.around.ours {
-            choices = choices.child(
-                small("This desktop draws none: the window has its own.").text_color(colors.dim),
-            );
-        }
-        choices
+            chip(("frame", index), frame == chosen, look)
+                .named(&self.drawn, || format!("frame:{index}"))
+                .py(px(1.))
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.set(|settings| settings.frame = frame, window, cx);
+                }))
+                .child(small(words))
+        });
+        setting("Title and buttons", does, look)
+            .child(chooses().children(choices))
+            .into_any_element()
     }
 
-    fn animations_choice(&self, look: Look, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let colors = look.colors;
-        div()
-            .id("animations")
-            .named(&self.drawn, || "animations".to_owned())
-            .relative()
-            .pt(px(8.))
-            .flex()
-            .items_center()
-            .gap(px(10.))
-            .cursor_pointer()
-            .hover(move |style| style.text_color(colors.title_on_stone))
-            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                this.set(
-                    |settings| settings.animations = !settings.animations,
-                    window,
-                    cx,
-                );
-            }))
-            .child(tick_box(look.moves, look))
-            .child(div().flex_shrink_0().w(px(130.)).child("Animations"))
-            .child(
-                small("The mark of an agent that works turns.")
-                    .min_w_0()
-                    .text_color(colors.dim),
-            )
+    fn animations_setting(&self, look: Look, cx: &mut Context<Self>) -> AnyElement {
+        ticked_by_a_click(
+            setting(
+                "Animations",
+                "The mark of an agent that works turns, and a vulture comes for a worktree that goes.",
+                look,
+            ),
+            look,
+        )
+        .id("animations")
+        .named(&self.drawn, || "animations".to_owned())
+        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+            this.set(
+                |settings| settings.animations = !settings.animations,
+                window,
+                cx,
+            );
+        }))
+        .child(chooses().child(tick_box(look.moves, look)))
+        .into_any_element()
     }
 
-    fn agent_row(
+    /// An agent: whether it is offered, and whether it is the one that is
+    /// preferred.
+    fn agent_setting(
         &self,
         index: usize,
         agent: &AgentInfo,
         look: Look,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let colors = look.colors;
+    ) -> AnyElement {
         let (to_offer, to_prefer) = (agent.name.clone(), agent.name.clone());
-        let tick = tick_box(agent.offered, look);
-        // One that is no longer installed can still be taken away.
-        let can_change = agent.installed || agent.offered;
-        let name = div()
-            .id(("offer-agent", index))
-            .named(&self.drawn, || format!("offer:{}", agent.name))
-            .flex_shrink_0()
-            .w(px(170.))
-            .flex()
-            .items_center()
-            .gap(px(10.))
-            .child(tick)
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .child(SharedString::from(agent.label.clone())),
-            )
-            .map(|name| {
-                if can_change {
-                    name.cursor_pointer()
-                        .hover(move |style| style.text_color(colors.title_on_stone))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            this.offer_agent(&to_offer, window, cx);
-                        }))
-                } else {
-                    name.opacity(0.55)
-                }
-            });
-        let chip = |words: &'static str| {
-            small(words)
-                .px(px(10.))
-                .py(px(1.))
-                .rounded_full()
-                .border_1()
-        };
-        let preference = if agent.installed {
-            let chip = chip(if agent.preferred {
-                "preferred"
-            } else {
-                "prefer"
-            })
-            .id(("prefer-agent", index))
-            .named(&self.drawn, || format!("prefer:{}", agent.name))
-            .cursor_pointer()
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                this.prefer_agent(&to_prefer, window, cx);
-            }));
-            if agent.preferred {
-                chip.bg(colors.gold)
-                    .border_color(colors.gold)
-                    .text_color(colors.on_gold)
-            } else {
-                chip.border_color(colors.line)
-                    .text_color(colors.dim)
-                    .hover(move |style| style.border_color(colors.gold).text_color(colors.text))
-            }
-            .into_any_element()
+        let status = if agent.reports_status {
+            "Reports its status"
         } else {
-            small("not installed")
-                .text_color(colors.dim)
-                .into_any_element()
+            "Status not shown"
         };
-        div()
-            .flex()
-            .items_center()
-            .gap(px(12.))
-            .px(px(14.))
-            .py(px(8.))
-            .rounded(px(6.))
-            .bg(colors.raised)
-            .border_1()
-            .border_color(colors.line)
-            .child(name)
-            .child(div().flex_shrink_0().w(px(96.)).flex().child(preference))
-            .child(
-                small(if agent.reports_status {
-                    "reports its status"
+        let does = if agent.installed {
+            format!("{status} · {}", agent.program)
+        } else {
+            "Not installed".to_owned()
+        };
+        let prefers = agent.installed.then(|| {
+            chip(("prefer-agent", index), agent.preferred, look)
+                .named(&self.drawn, || format!("prefer:{}", agent.name))
+                .py(px(1.))
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    // The line under it is for something else.
+                    cx.stop_propagation();
+                    this.prefer_agent(&to_prefer, window, cx);
+                }))
+                .child(small(if agent.preferred {
+                    "preferred"
                 } else {
-                    "status not shown"
-                })
-                .flex_shrink_0()
-                .w(px(116.))
-                .text_color(colors.dim),
-            )
-            // Where its program was found, on one line: what does not fit
-            // is cut.
-            .child(
-                small(if agent.installed {
-                    agent.program.clone()
-                } else {
-                    String::new()
-                })
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_color(colors.dim),
-            )
+                    "prefer"
+                }))
+        });
+        let line = setting(agent.label.clone(), does, look);
+        let tick =
+            tick_box(agent.offered, look).named(&self.drawn, || format!("offer:{}", agent.name));
+        let line = line.child(chooses().children(prefers).child(tick));
+        // One that is no longer installed can still be taken away.
+        if !agent.installed && !agent.offered {
+            return line.opacity(0.55).into_any_element();
+        }
+        ticked_by_a_click(line, look)
+            .id(("offer-agent", index))
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.offer_agent(&to_offer, window, cx);
+            }))
+            .into_any_element()
     }
 
     /// A page of marble, for when there is no terminal to show. Each has
@@ -2325,13 +2600,13 @@ impl Workspace {
         let content = self.shown_content(look, window, cx);
         let alone = self
             .selected()
-            .filter(|_| !self.in_settings && !self.layouts.contains_key(&self.place));
+            .filter(|_| !self.is_covered() && !self.layouts.contains_key(&self.place));
         let target = alone.and_then(|tab| self.drop_target(tab, look, cx));
         // Over the terminal that is not there yet, which takes what is
         // typed meanwhile.
         let making = match &self.selection {
             Selection::Starting(_, Some(_))
-                if !self.in_settings
+                if !self.is_covered()
                     && self.is_starting(cx)
                     && self.starting_since.elapsed() >= LONG_START =>
             {
@@ -2367,7 +2642,7 @@ impl Workspace {
             .child(
                 div()
                     .font_family(TITLE_FONT)
-                    .text_size(px(26.))
+                    .text_size(PAGE_TITLE_SIZE)
                     .text_color(look.colors.text)
                     .child("Creating the worktree"),
             )
@@ -2386,9 +2661,12 @@ impl Workspace {
 
     /// What can be opened in a place that has no tab, one line under the
     /// other. The agents share theirs, and go on under it when they are too
-    /// many for it.
+    /// many for it. All share one in a window that is too low for several.
     fn to_open_first(&self, look: Look, cx: &mut Context<Self>) -> Div {
-        let lines = menu::of_empty_place(&self.place, &self.agents);
+        let mut lines = menu::of_empty_place(&self.place, &self.agents);
+        if look.compact {
+            lines = vec![lines.concat()];
+        }
         let mut index = 0_usize;
         div()
             .flex()
@@ -2396,6 +2674,8 @@ impl Workspace {
             .gap(px(8.))
             .min_w(px(260.))
             .max_w(px(560.))
+            // One line has all the room there is, not what its words take.
+            .when(look.compact, |lines| lines.w(px(560.)))
             .children(lines.into_iter().map(|line| {
                 let buttons: Vec<_> = line
                     .into_iter()
@@ -2433,6 +2713,8 @@ impl Workspace {
         let without_marble = if self.in_settings {
             // In the place of the terminal, until the user has chosen.
             Some(self.settings_page(look, cx))
+        } else if let Some(changes) = self.review_page(look, window, cx) {
+            Some(changes)
         } else if gone.is_some() {
             None
         } else {
@@ -2459,7 +2741,7 @@ impl Workspace {
                 .child(
                     div()
                         .font_family(TITLE_FONT)
-                        .text_size(px(26.))
+                        .text_size(PAGE_TITLE_SIZE)
                         .child(SharedString::from(title)),
                 )
                 .child(
@@ -2473,7 +2755,7 @@ impl Workspace {
             |place: &Place| stone_of(&places::heading(&place.repository, &place.worktree));
         if let Some(place) = gone {
             let path = self.worktree(place).map_or("", |known| known.path.as_str());
-            let heading = places::heading(&place.repository, &place.worktree);
+            let heading = self.heading_of(place);
             let content = if place.is_attached() {
                 content(
                     format!("{heading} is gone"),
@@ -2529,7 +2811,7 @@ impl Workspace {
                 } else if place.is_attached() {
                     "What you open here runs in this worktree."
                 } else {
-                    "A terminal or an agent opened here works in the folder of the project. A new \
+                    "A terminal or an agent opened here works in the folder of the repository. A new \
                      worktree is a folder and a branch of its own, to work in parallel."
                 };
                 let content = content("No tab here".to_owned(), words.to_owned())
@@ -2551,6 +2833,7 @@ impl Workspace {
                 first: None,
                 text: format!("{why}."),
                 agree: None,
+                takes_away: false,
                 refuse: "Close",
                 tick: None,
             },
@@ -2588,7 +2871,10 @@ impl Workspace {
                     ""
                 };
                 Question {
-                    title: format!("Remove {}?", places::heading(repository, worktree)),
+                    title: format!(
+                        "Remove {}?",
+                        self.heading_of(&Place::new(repository, worktree))
+                    ),
                     first: match compared {
                         // Its line is there from the start: what is under
                         // does not move when it is told.
@@ -2601,6 +2887,7 @@ impl Workspace {
                          removed."
                     ),
                     agree: Some("Remove worktree"),
+                    takes_away: true,
                     refuse: "Keep it",
                     tick: match active.len() {
                         0 => None,
@@ -2649,6 +2936,7 @@ impl Workspace {
                        what runs there goes on."
                     .to_owned(),
                 agree: Some("Forget repository"),
+                takes_away: true,
                 refuse: "Keep it",
                 tick: None,
             },
@@ -2661,6 +2949,7 @@ impl Workspace {
                     first: None,
                     text: session.map_or("", status::before_closing).to_owned(),
                     agree: Some("Close tab"),
+                    takes_away: true,
                     refuse: "Keep it",
                     tick: None,
                 }
@@ -2739,9 +3028,8 @@ impl Workspace {
                 .child(SharedString::from(tick.words))
         });
         let agree = question.agree.map(|words| {
-            button("agree", words, true, look)
+            main_button("agree", words, can_agree, question.takes_away, look)
                 .named(&self.drawn, || "agree".to_owned())
-                .when(!can_agree, |button| button.opacity(0.5))
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                     this.answer(true, window, cx);
                 }))
@@ -2753,10 +3041,7 @@ impl Workspace {
             }));
         Self::dialog_content(
             question.title,
-            div()
-                .flex()
-                .flex_col()
-                .gap(if look.compact { px(6.) } else { px(12.) })
+            asked(look)
                 .children(
                     question
                         .first
@@ -2806,24 +3091,8 @@ impl Workspace {
             for (index, choice) in prompt.repositories().iter().enumerate() {
                 let chosen = choice.name == repository.name;
                 choices = choices.child(
-                    div()
-                        .id(("repository", index))
-                        .px(px(10.))
+                    chip(("repository", index), chosen, look)
                         .py(px(2.))
-                        .rounded_full()
-                        .border_1()
-                        .cursor_pointer()
-                        .map(|chip| {
-                            if chosen {
-                                chip.bg(colors.accent)
-                                    .border_color(colors.accent)
-                                    .text_color(colors.on_accent)
-                            } else {
-                                chip.border_color(colors.line)
-                                    .text_color(colors.dim)
-                                    .hover(move |style| style.border_color(colors.accent))
-                            }
-                        })
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             if let Some(prompt) = &mut this.prompt {
                                 prompt.choose(index);
@@ -2850,21 +3119,18 @@ impl Workspace {
             None => "A branch that has a worktree is joined. Without a command, your shell starts.",
         };
         let keys = if prompt.has_a_choice() {
-            "Tab changes the repository"
+            "Enter starts it, Tab changes the repository"
         } else {
             "Enter starts it, Esc cancels"
         };
-        let start = button("start", "Start", true, look)
-            .when(prompt.task().is_none(), |button| button.opacity(0.5))
-            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+        let start = main_button("start", "Start", prompt.task().is_some(), false, look).on_click(
+            cx.listener(|this, _: &ClickEvent, window, cx| {
                 this.submit_task(window, cx);
-            }));
+            }),
+        );
         Self::dialog_content(
             format!("New task in {}", repository.name),
-            div()
-                .flex()
-                .flex_col()
-                .gap(if look.compact { px(6.) } else { px(12.) })
+            asked(look)
                 .children(choices)
                 .child(line)
                 .child(small(hint).text_color(colors.dim)),
@@ -2904,10 +3170,7 @@ impl Workspace {
         };
         Self::dialog_content(
             format!("New worktree in {}", prompt.repository),
-            div()
-                .flex()
-                .flex_col()
-                .gap(if look.compact { px(6.) } else { px(12.) })
+            asked(look)
                 .child(self.typed(
                     prompt.around_cursor(),
                     "name of the worktree",
@@ -2925,18 +3188,21 @@ impl Workspace {
     fn rename_dialog(&self, prompt: &RenamePrompt, look: Look, cx: &mut Context<Self>) -> Div {
         let cancel = button("cancel", "Cancel", false, look)
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.dismiss(window, cx)));
-        let rename = button("rename", "Rename", true, look)
-            .named(&self.drawn, || "rename".to_owned())
-            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                let renamed = this.renaming.as_ref().map(RenamePrompt::submit);
-                this.renamed(renamed.unwrap_or(Named::Open), window, cx);
-            }));
+        let rename = main_button(
+            "rename",
+            "Rename",
+            prompt.submit() != Named::Open,
+            false,
+            look,
+        )
+        .named(&self.drawn, || "rename".to_owned())
+        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+            let renamed = this.renaming.as_ref().map(RenamePrompt::submit);
+            this.renamed(renamed.unwrap_or(Named::Open), window, cx);
+        }));
         Self::dialog_content(
             format!("Rename the branch {}", prompt.branch),
-            div()
-                .flex()
-                .flex_col()
-                .gap(if look.compact { px(6.) } else { px(12.) })
+            asked(look)
                 .child(self.typed(prompt.around_cursor(), "name of the branch", false, look))
                 .child(small("Its worktree stays where it is.").text_color(look.colors.dim)),
             "Enter renames it, Esc cancels",
@@ -3024,6 +3290,30 @@ impl Workspace {
             )
     }
 
+    /// The keys that do what a menu offers. They are for what is shown: a
+    /// menu of something else does not have them.
+    fn keys_of(&self, action: &Action) -> Option<&'static str> {
+        match action {
+            Action::NewTab {
+                place,
+                runs: Runs::Terminal,
+            } if *place == self.place => Some("Ctrl+Shift+T"),
+            Action::NewTask { repository } if *repository == self.place.repository => {
+                Some("Ctrl+Shift+N")
+            }
+            Action::ShowChanges(place) if *place == self.place && self.review().is_none() => {
+                Some("Ctrl+Shift+D")
+            }
+            // It closes the changes while they are shown.
+            Action::CloseSession(tab)
+                if self.selected() == Some(tab) && self.review().is_none() =>
+            {
+                Some("Ctrl+Shift+W")
+            }
+            _ => None,
+        }
+    }
+
     /// The menu that is open, kept inside the window.
     fn open_menu_box(&self, look: Look, cx: &mut Context<Self>) -> Option<AnyElement> {
         let colors = look.colors;
@@ -3059,6 +3349,10 @@ impl Workspace {
             items = items.child(
                 div()
                     .id(("menu-item", index))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(28.))
                     .px(px(12.))
                     .py(px(4.))
                     .rounded(px(5.))
@@ -3068,7 +3362,10 @@ impl Workspace {
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         this.choose(to_do.clone(), window, cx);
                     }))
-                    .child(SharedString::from(action.label())),
+                    .child(SharedString::from(action.label()))
+                    // Of the color of the line, which changes under the
+                    // pointer.
+                    .children(self.keys_of(action).map(|keys| small(keys).opacity(0.7))),
             );
         }
         let menu = deferred(
@@ -3083,7 +3380,7 @@ impl Workspace {
 
 impl Workspace {
     /// The colors and the room there is, for the window as it is now.
-    fn look(&self, window: &Window, cx: &App) -> Look {
+    pub(super) fn look(&self, window: &Window, cx: &App) -> Look {
         let theme = theme::current(cx);
         let settings = settings::current(cx);
         Look {
@@ -3103,6 +3400,7 @@ impl Render for Workspace {
         self.drawn.clear();
         self.turns.set(false);
         self.note_what_is_read(window);
+        self.note_what_is_reviewed(window, cx);
         // Let go of where it goes nowhere: it is no longer over anything.
         if !cx.has_active_drag() {
             self.dropping = None;
@@ -3122,6 +3420,7 @@ impl Render for Workspace {
         }
 
         let list_width = self.panel.width(window.viewport_size().width);
+        self.follow_the_tab(window.viewport_size().width - list_width);
         let list = div()
             .relative()
             .w(list_width)
@@ -3152,7 +3451,7 @@ impl Render for Workspace {
                             .child(div().flex_shrink_0().h(GROUND).bg(colors.line_on_stone))
                             .child(self.draw_bones(look, cx)),
                     )
-                    .child(self.footer(look, cx)),
+                    .child(self.footer(list_width, look, window, cx)),
             );
 
         let disconnected = self.client.is_none().then(|| {
@@ -3183,7 +3482,7 @@ impl Render for Workspace {
             .h_full()
             .flex()
             .flex_col()
-            .child(self.tab_bar(look, window, cx))
+            .child(self.tab_bar(window.viewport_size().width - list_width, look, window, cx))
             // Under the tabs, which stay on their marble.
             .children(disconnected)
             .children(self.update_shown(look, cx))
@@ -3191,7 +3490,7 @@ impl Render for Workspace {
             .child(div().flex_1().min_h_0().child(self.shown(look, window, cx)));
 
         // One stone behind the list and the tabs.
-        let room = window.viewport_size();
+        let room = to_the_last_pixel(window.viewport_size(), window.scale_factor());
         let stone = marble(
             self.list_surface.clone(),
             self.stone,
@@ -3226,7 +3525,8 @@ impl Render for Workspace {
 
         div()
             .relative()
-            .size_full()
+            .w(room.width)
+            .h(room.height)
             .flex()
             .bg(colors.background)
             .text_color(colors.text)
@@ -3300,6 +3600,15 @@ mod tests {
         assert_eq!(
             asked.text,
             "Its tab closes. What runs in its terminal is ended. Nothing else is touched."
+        );
+        assert_eq!(
+            (asked.agree, asked.refuse),
+            (Some("Close its tab"), "Keep it")
+        );
+        let asked = end_question(End::Removed, "app › fix", "main", 0, 2, 0, None);
+        assert_eq!(
+            (asked.agree, asked.refuse),
+            (Some("Close its tabs"), "Keep them")
         );
 
         assert_eq!(removed_in_words(None), "removed");

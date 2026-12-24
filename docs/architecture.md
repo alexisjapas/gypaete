@@ -10,8 +10,8 @@ skeleton of the target architecture on one Linux machine: a daemon, one host
 process per session, a protocol over a local socket, a command-line client,
 a desktop client and an icon in the notification area; the status of Claude
 Code sessions; repositories and worktrees, with a task started from either
-client. There is no view of git,
-no database and no remote access yet. Everything below describes
+client; the changes of a worktree, read before it is merged. There is no
+database and no remote access yet. Everything below describes
 the target architecture unless it is explicitly marked **exists today**.
 Names of commands and environment variables that do not exist yet are
 provisional.
@@ -203,9 +203,10 @@ the program.
   Going through the tabs or the list with the keyboard starts nothing, and
   closing a stopped session asks first, as closing one that runs does. Text
   is selected in the terminal
-  with the mouse and copied
-  ([ADR-0020](adr/0020-text-is-selected-by-each-client.md)): what is
-  selected is view state, of this window alone. It holds no state of its own
+  with the mouse and copied, into the history as well
+  ([ADR-0020](adr/0020-text-is-selected-by-each-client.md),
+  [ADR-0034](adr/0034-a-selection-reaches-into-the-history-by-line-numbers.md)):
+  what is selected is view state, of this window alone. It holds no state of its own
   beyond view state:
   closing the window ends no session, and the next window finds them all, and
   opens as this one was left: its size, the tab it showed, how tabs shared the
@@ -314,7 +315,7 @@ not the runtime directory: `$GYPAETE_DATA_DIR` if set, else
 | `theme` | The theme the window was left in, `light` or `dark`. Written by the window, not by the daemon. |
 | `list` | The width the user gave the list of the window, in pixels, and `folded` when it was left folded. Written by the window, not by the daemon. |
 | `settings` | Who draws the title and the buttons of the window (`frame desktop`, `own` or `bare`), and whether anything moves in it (`animations on` or `off`). Written by the window, not by the daemon, once a choice is made. |
-| `window.json` | How the last window was left: its size and whether it filled the screen, the tab it showed, the tabs that were looked at, how they shared the screen, and which turns of agents were read. Written by the window, not by the daemon, half a second after one of them changed and when it closes. Written beside itself and renamed. What cannot be read of it is as if it were not there. |
+| `window.json` | How the last window was left: its size and whether it filled the screen, the tab it showed, the tabs that were looked at, how they shared the screen, which turns of agents were read, of which commits the changes were opened, and the comments on them that were not sent. Written by the window, not by the daemon, half a second after one of them changed and when it closes. Written beside itself and renamed. What cannot be read of it is as if it were not there. |
 | `repositories.lock` | Locked while that list is changed, so that two daemons sharing the directory do not lose each other's change. |
 | `agents.json` | Which agents the user wants offered where one is started, and which one is preferred ([ADR-0025](adr/0025-the-daemon-knows-which-agents-are-offered.md)). Not there until a choice is made. Written beside itself and renamed. A file that cannot be read is left as it is: the agents are not listed until it is dealt with. |
 | `ready.json` | The worktrees that were said to be ready to be merged ([ADR-0028](adr/0028-the-agent-of-a-worktree-says-it-is-ready-to-merge.md)): the path of each, the commit it was said of, what was done, and the session it was said from. Written beside itself and renamed, under the lock `ready.lock`. A file that cannot be read is left as it is: nothing is shown as ready until it is dealt with. |
@@ -379,7 +380,12 @@ rots.
   the screen differs from what it has. A client that draws slowly therefore
   skips states instead of falling behind, and one that connects late gets
   the exact current screen. The screen is that of the client: the last
-  lines, or the part of the history it scrolled back to. Keys and mouse
+  lines, or the part of the history it scrolled back to. It says which lines
+  those are, by numbers that stay theirs in the history, and a client can ask
+  for the text of others, which it does to copy what is selected and not on
+  its screen
+  ([ADR-0034](adr/0034-a-selection-reaches-into-the-history-by-line-numbers.md)).
+  Keys and mouse
   events are turned into bytes by the client, with the input modes it was
   sent.
 
@@ -394,7 +400,10 @@ its host. Repositories are added, listed and forgotten, and worktrees
 listed and removed, by requests with replies; a worktree is created by the
 request that starts a session in it, and that request can leave the branch
 for the daemon to name. `ProposeWorktree` asks for a name nothing has, to
-put to the user first. The branch of a worktree is given another name by
+put to the user first. `ListChanges` tells which files changed in a worktree,
+and `ReadChange` the lines of one of them, part by part. `TellAgent` hands
+the agent of a session a message of its user, if it is at rest. The branch of a
+worktree is given another name by
 `RenameBranch`, and `RelocateRepository` tells where a repository is now
 that its directory was moved. `MarkReady` says that a worktree can be
 merged, `UnmarkReady` takes it back, and `MergeWorktree` merges it and
@@ -630,6 +639,23 @@ conversation it was in. Codex was the test of that boundary: it needed one
 module there, and nothing changed in the daemon, the host, the protocol or
 the clients.
 
+### What an agent is told
+
+**Exists today, for Claude Code**
+([ADR-0032](adr/0032-the-changes-of-a-worktree-are-read-in-its-place.md)).
+`TellAgent` has two parts: what the user asks for, on one line,
+and what goes with it. The daemon refuses unless the status of the agent is
+*idle* or *done*, and keeps nothing for later; a message has 256 KiB at most.
+The adapter says what to write in the terminal. For Claude Code, the line is
+typed, the rest is a bracketed paste without control characters, and Enter
+ends it, all in one write. A line that is more than plain words is pasted as
+well, for it not to be read as a command.
+
+With Claude Code 2.1.347, on a throwaway repository, a message of 161
+comments and 34 KB, with accents, blank lines and blocks of code, was found
+whole in its conversation, and it started on it. Tabs become four spaces
+there. `ListAgents` tells which agents can be told something.
+
 ### The agents that are offered
 
 **Exists today**
@@ -651,9 +677,9 @@ of Gypaete: each only answered `--version` on the machine of the owner, on
   `agents.json`. Until a choice is made, every agent that is installed is
   offered, and the first of them is preferred.
 - **In the window**, "Settings" under the list shows them where the terminal
-  is: a click on a name offers the agent or no longer does, and a click on
-  "prefer" makes it the one the `+` of a repository starts. Escape closes
-  it. The `+` above the tabs offers a terminal, then each agent
+  is, each on a line of the same shape as the settings of the window: a click
+  on it offers the agent or no longer does, and a click on "prefer" makes it
+  the one the `+` of a repository starts. Escape closes it. The `+` above the tabs offers a terminal, then each agent
   that is offered below a line; with no agent offered it opens a terminal at once.
 - The command line has nothing for the agents yet: they are chosen in the
   window.
@@ -688,11 +714,18 @@ How it is organized:
   shown, a prompt of the window is open, or another window of the desktop
   is typed in. A window that opens on a session whose program listens tells
   it once that it has the focus.
-- What a user selected on a snapshot is a `Selection`: two positions and
-  what it is made of, cells, words or lines. Pure functions give the cells
-  it covers and the text to copy, with a line that the screen cut as one
-  line. Every client selects by these rules, and none needs the emulator
-  for it ([ADR-0020](adr/0020-text-is-selected-by-each-client.md)).
+- The emulator numbers its lines, and a snapshot says which ones it shows.
+  The numbers start over when lines cannot be followed any more: another
+  size, a history that was cleared, the alternate screen.
+- What a user selected is a `Selection`: two positions in those lines, what
+  it is made of, cells, words or lines, and the text it is of. Pure
+  functions give the cells it covers on a snapshot, the lines to read
+  because no snapshot showed them, and the text to copy, with a line that
+  the screen cut as one line. It is over when a snapshot, or a line that was
+  read, has another text there. Every client selects by these rules, and
+  none needs the emulator for it
+  ([ADR-0020](adr/0020-text-is-selected-by-each-client.md),
+  [ADR-0034](adr/0034-a-selection-reaches-into-the-history-by-line-numbers.md)).
 
 **Exists today:** the session host is what runs a `Terminal`. When the screen
 changed and a client is waiting for a frame, the host takes a snapshot and
@@ -851,6 +884,18 @@ command line, and from the window for what is said at the end:
   that what the main working tree has checked out does not have
   (`git rev-list --count`), and names both branches. Only the window asks for
   it today, before a removal.
+- **What changed**
+  ([ADR-0032](adr/0032-the-changes-of-a-worktree-are-read-in-its-place.md)).
+  `ListChanges` compares a worktree with the common ancestor it
+  has with what the main working tree has checked out, and tells the files,
+  what became of each and how many lines came and went; then the same for
+  what is not committed, with the files git does not follow and does not
+  ignore. `ReadChange` tells the lines of one of these files, with three
+  lines around each change: 2000 lines or 256 KiB at a time. Git is ended
+  once enough was read of what it prints. At most 3000 files are told, and how many
+  more there are; a line is cut after 2000 bytes; an untracked file of more
+  than 32 MiB is told as large, without its lines. Only the window asks for
+  it.
 - **What is ready to be merged**
   ([ADR-0028](adr/0028-the-agent-of-a-worktree-says-it-is-ready-to-merge.md)).
   `gypaete ready "<what was done>"`, typed in a worktree by its
@@ -918,13 +963,19 @@ worktrees, each shown by the branch it has checked out and tied to what is
 above by a line, as `tree` draws one. That line is of a colour that the
 heading above the tabs of a worktree has too, with the word "worktree":
 what is done in a worktree does not touch the main working tree, and it has
-to be seen which of the two is shown.
+to be seen which of the two is shown. Where the tabs have less than 480
+pixels, the heading is the branch alone, in that colour: what the list says
+already leaves its room to the tabs and to the buttons of the window.
 
 A place of the list holds tabs: its sessions, each an agent or a shell,
 above the terminal of the one that is shown. The line of a place says how
 many tabs it has when there are several, and the most pressing of what they
 say. A click on the line shows the place, with the tab that was looked at
-last there. From the list and the tabs:
+last there. A tab is drawn as a place of the list is: purple where the user
+is, gold where an agent waits, and with a purple edge when it shares the
+screen with the one that has the keys. Tabs that are too many for the bar
+have only their mark, then scroll, and the one that is shown is brought into
+sight. From the list and the tabs:
 
 - **A worktree is made** with the `+` of the line of a repository. Its name
   is asked, with one that the daemon proposes already in the line: Enter
@@ -938,8 +989,8 @@ last there. From the list and the tabs:
   Outside of the repositories a tab starts in the home directory, and the
   `+` of the line "Terminals" opens a terminal there. A place that has no
   tab offers the same in the middle of the window: a terminal, then the
-  agents, which work in that place, and in the main working tree of a
-  repository "New worktree", which does what the `+` of the repository does.
+  agents, which work in that place. In the main working tree of a repository
+  "New worktree" comes first, and does what the `+` of the repository does.
 - **A task is started** with Ctrl+Shift+N, or from the menu of the line of
   a repository. It asks for a branch and a command, for one of the
   repositories the daemon knows. A branch that has a worktree is joined,
@@ -963,6 +1014,29 @@ last there. From the list and the tabs:
   on since. An agent that works or that waits there is told first. "Mark as
   ready to merge" and "Mark as not ready", in the menu of the line, do by
   hand what `gypaete ready` does; the reason of a refusal is shown.
+- **What changed is read** in the tab "Changes", the first one of every
+  working tree, which Ctrl+Shift+D opens and closes, or with "Show changes"
+  in the menu of the line. The files are one after the other, what is
+  committed first and what is not after it, each with its lines and their
+  numbers before and after; a list of them is beside where there is room. A
+  file is folded by a click on its name, and one of more than 1000 changed
+  lines is folded at first. The first words of the agent are above, with a
+  button that leads to its tab. It compares again when an agent ends its turn
+  or the daemon changed something, and with "Refresh". The arrows go from
+  line to line, PageUp, PageDown, Space, Home and End through the page, N and P from file to file, Left and
+  Right fold and unfold, R compares again and Escape goes back to the
+  terminals. Only the rows near the screen are drawn, and the lines of a file
+  are asked for when it comes near.
+- **Lines are commented on.** A click on a line, a drag over several, or C or
+  Enter on those the arrows chose with Shift, opens a box under them. Enter
+  keeps what is written, Shift+Enter starts a line, Escape leaves it as it
+  was; a click on a comment opens it again, to change or delete it. The
+  comments of a worktree are counted under its changes, with a button that
+  sends them all to its agent, or one for each agent when there are several;
+  Ctrl+Enter does it when there is only one. While that agent works or waits,
+  the button is off and the reason is said. A comment leaves the page once
+  the agent it was sent to works; until it is sent it is kept, also when the
+  window closes, and follows its lines when the changes are compared again.
 - **One that a merge made late** says so on its line: after which other it
   is to be updated, what its agent is waited for, that it takes in the main
   branch, or that it was not updated and why. Where it is shown, a band
@@ -971,10 +1045,12 @@ last there. From the list and the tabs:
   when there are others. The menu of the line has them too, and "Ask its
   agent to update it" for one that is late and in no line.
 - **It is read, then merged.** Once no agent there works or waits, its line
-  has a button "Review", which leads to the tab of the agent that said it is
-  ready, as a click on the line does; then to any other tab there whose agent
-  ended its turn while nobody looked. What an agent said last is read when
-  its terminal is on the screen of the window that is active. The button is
+  has a button "Review", which opens its changes; then it leads to the tab of
+  the agent that said it is ready, and to any other tab there whose agent
+  ended its turn while nobody looked. The changes are those of the commit
+  that is ready: another commit is to be opened again. What an agent said
+  last is read when its terminal is on the screen of the window that is
+  active. Comments that were not sent keep it at "Review". The button is
   then "Merge", on the line and above the tabs. It asks one question, which
   Enter answers: the worktree is merged and removed with its tabs, and its
   branch is deleted, unless the box for it is unticked. Nothing has to be
@@ -1038,7 +1114,9 @@ those of its worktrees are half as high, under it. Four fit: of more than
 that, the one that is shown and those where an agent waits are always there,
 then come those that are done, that work, and the others. The last cell says
 how many are left out, and a click on it unfolds the list. A click on the eye again, or dragging the
-edge back, unfolds it. The width is kept in the file `list` of the data
+edge back, unfolds it. Under a list that is too narrow for its words,
+"Settings" is the first to have only its sign, then "Add a repository" is
+cut. The width is kept in the file `list` of the data
 directory, for the next window. GPUI writes from left to right only: the
 names of a folded list are drawn from the outlines of the font of titles,
 and one that font cannot write has its first two letters.
@@ -1102,13 +1180,13 @@ and GitHub operations go through the `gh` program behind a second trait.
 **Exists today:** the trait and its implementation for what worktrees need:
 listing them, telling whether a name can be a branch and whether a branch
 exists, adding and removing a worktree, telling whether one holds work that
-is not committed, counting the commits one has and another lacks, and
-repairing them after a move. Git 2.36 or later is required, and
+is not committed, counting the commits one has and another lacks, finding
+their common ancestor, telling which files changed and the lines of one of
+them, and repairing worktrees after a move. Git 2.36 or later is required, and
 checked the first time git is needed: a machine without git still gets
 sessions, and whoever asks for a repository is told what is missing. Git is
 run without a terminal to ask anything on, and what it says when it refuses
-is passed on to the user. Status, diffs, commits and everything GitHub are
-planned.
+is passed on to the user. Commits and everything GitHub are planned.
 
 Using the user's own `git` is the most reliable way to get worktrees right and
 to respect the user's configuration, hooks, credential helpers and commit
@@ -1286,12 +1364,17 @@ What milestone 1 leaves out, short of what a terminal user would expect:
   before the themes existed stays dark in a light window until it is
   stopped and started again
   ([ADR-0026](adr/0026-each-client-says-the-colors-of-its-terminals.md)).
-- A selection of text, in the desktop application, holds no more than the
-  screen shows: it does not reach into the history, and dragging past an
-  edge does not scroll. It is lost when the program writes over it. There
-  is no rectangular selection
-  ([ADR-0020](adr/0020-text-is-selected-by-each-client.md)). `gypaete
-  attach` has no selection of its own.
+- A selection of text, in the desktop application, is lost when the program
+  writes over it, when the history forgets its first line, when the size of
+  the terminal changes and when a program takes or leaves the alternate
+  screen. A program on the alternate screen has no history to select in, and
+  what it scrolls by itself is not followed. There is no rectangular
+  selection, and no search
+  ([ADR-0034](adr/0034-a-selection-reaches-into-the-history-by-line-numbers.md)).
+  In a session whose host was started before 2026-12-24, or behind a daemon
+  of before, a selection holds no more than the screen shows and is lost when
+  it scrolls, as [ADR-0020](adr/0020-text-is-selected-by-each-client.md) has
+  it. `gypaete attach` has no selection of its own.
 - What is ready to be merged is asked of git when the worktrees are listed.
   The window asks again when the daemon changed something and when an agent
   ends its turn: a commit or a merge made in a terminal shows at the next of
@@ -1469,6 +1552,34 @@ What the tabs of the window leave out so far:
   other does not have.
 - The branch of a main working tree is not renamed from the window, and no
   branch from the command line.
+
+What the changes of a worktree leave out so far
+([ADR-0032](adr/0032-the-changes-of-a-worktree-are-read-in-its-place.md)):
+
+- The code has no colors of its language, and the words that changed inside
+  a line are not marked. Only three lines are shown around a change: the
+  rest of the file is not there to unfold.
+- Nothing of it can be selected or copied, nor searched, and the page has no
+  bar that tells how far it goes.
+- What is edited by hand, in a terminal or in an editor, shows at the next
+  turn of an agent or at the next "Refresh". A session of an agent that
+  reports nothing ends no turn for Gypaete.
+- The lines of a file whose name is not Unicode are not shown, nor those of
+  a file larger than what is said above. A picture is only said to have
+  changed.
+- The commits of a worktree are not listed, nor shown one by one.
+- Comments are only sent to Claude Code. Codex, OpenCode and Mistral Vibe
+  cannot be: what their terminals make of such a message was not tried.
+- What was typed in the prompt of the agent and not sent goes with the
+  comments. A menu that is open there, or its vim mode, is not known to
+  Gypaete: the message can end up there, and the window then says that the
+  agent has not started.
+- A comment is on lines: not on a whole file, nor on a binary one. More than
+  60 lines are not all quoted. The agent does not answer a comment in its
+  place, and what was sent is not kept in the window.
+- The command line shows no changes: `git diff` does.
+- They were tried in the tests of the window, drawn off screen, and not in a
+  real window.
 
 What repositories and worktrees leave out so far:
 

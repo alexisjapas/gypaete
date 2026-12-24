@@ -10,10 +10,15 @@
 
 use std::fmt;
 
-use gypaete_term::{GridSize, Palette, Rgb};
+use gypaete_term::{GridSize, LineText, Palette, Rgb};
 
+use crate::changes::{
+    ChangedLines, ReadChange, WorktreeChanges, changes_from_wire, changes_to_wire, lines_from_wire,
+    lines_to_wire, read_from_wire, read_to_wire,
+};
 use crate::frame::Frame;
 use crate::framing::{ProtocolError, WireMessage};
+use crate::lines::{self, ReadLines};
 use crate::wire;
 
 /// Identifies a session on one daemon.
@@ -235,6 +240,9 @@ pub struct AgentInfo {
     /// Gypaete is told what it does: its status is shown, and it takes its
     /// conversation up again in a session that was stopped.
     pub reports_status: bool,
+    /// It can be handed a message of the user
+    /// ([`ClientRequest::TellAgent`]).
+    pub can_be_told: bool,
 }
 
 /// A git repository the daemon was told about: it can create worktrees of
@@ -498,6 +506,10 @@ pub enum ClientRequest {
         session: SessionId,
         palette: Palette,
     },
+    /// The text of lines of a session this client is attached to, wherever
+    /// they are. The numbering is one that a frame gave: a host that gives
+    /// none does not answer. Answered with [`ServerReply::Lines`].
+    ReadLines { session: SessionId, read: ReadLines },
     /// Hangs up on the program if it still runs, and forgets the session:
     /// what the daemon kept of it is gone, and so is what its terminal
     /// showed. Answered with [`ServerReply::Ok`].
@@ -560,6 +572,23 @@ pub enum ClientRequest {
         repository: String,
         /// The name of the worktree.
         name: String,
+    },
+    /// Asks which files changed in a worktree. The main working tree, which
+    /// has no name, only has what is not committed. Answered with
+    /// [`ServerReply::Changes`].
+    ListChanges { repository: String, name: String },
+    /// Asks for the lines of one of those files. Answered with
+    /// [`ServerReply::ChangedLines`].
+    ReadChange(ReadChange),
+    /// Hands a message of the user to the agent of a session, as if they had
+    /// typed it there. Refused unless the agent is at rest. Answered with
+    /// [`ServerReply::Ok`] once it is on its way.
+    TellAgent {
+        session: SessionId,
+        /// What the user asks for, on one line.
+        words: String,
+        /// What goes with it, on as many lines as it takes; may be empty.
+        besides: String,
     },
     /// Says that the work of a worktree, as it is committed at this moment,
     /// is ready to be merged into what the main working tree has checked
@@ -658,10 +687,6 @@ pub struct ClientMessage {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "they are passed on one at a time, never kept in numbers"
-)]
 pub enum ServerReply {
     Ok,
     Error(ErrorReply),
@@ -678,6 +703,11 @@ pub enum ServerReply {
     Agents(Vec<AgentInfo>),
     ProposedName(String),
     Comparison(Comparison),
+    Changes(WorktreeChanges),
+    ChangedLines(ChangedLines),
+    /// The lines from the first one asked for on; none when the terminal
+    /// does not hold it.
+    Lines(Vec<LineText>),
 }
 
 /// Something the daemon tells a client without being asked.
@@ -753,6 +783,12 @@ pub enum HostRequest {
         subscription: u64,
         palette: Palette,
     },
+    /// The text of lines, for the client of `subscription`. Each is answered
+    /// in its turn, with [`HostMessage::Lines`].
+    ReadLines {
+        subscription: u64,
+        read: ReadLines,
+    },
     /// Hangs up on the program if it still runs, then exits.
     Close,
     /// What the agent of the session reports about itself.
@@ -763,10 +799,6 @@ pub enum HostRequest {
 
 /// Host to daemon.
 #[derive(Clone, Debug, PartialEq)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "they are passed on one at a time, never kept in numbers"
-)]
 pub enum HostMessage {
     /// Sent first, then again whenever the title, the size, the exit status
     /// or the status of the agent changes.
@@ -777,6 +809,10 @@ pub enum HostMessage {
     },
     Bell,
     ClipboardStore(String),
+    Lines {
+        subscription: u64,
+        lines: Vec<LineText>,
+    },
     /// A message this version does not know.
     Unknown,
 }
@@ -828,6 +864,9 @@ impl WireMessage for ClientMessage {
             }
             ClientRequest::SetPalette { session, palette } => {
                 (Some(session), Body::SetPalette(palette_to_wire(palette)))
+            }
+            ClientRequest::ReadLines { session, read } => {
+                (Some(session), Body::ReadLines(lines::read_to_wire(*read)))
             }
             ClientRequest::CloseSession(session) => {
                 (Some(session), Body::CloseSession(wire::CloseSession {}))
@@ -889,6 +928,25 @@ impl WireMessage for ClientMessage {
                 Body::CompareWorktree(wire::CompareWorktree {
                     repository: repository.clone(),
                     name: name.clone(),
+                }),
+            ),
+            ClientRequest::ListChanges { repository, name } => (
+                None,
+                Body::ListChanges(wire::ListChanges {
+                    repository: repository.clone(),
+                    name: name.clone(),
+                }),
+            ),
+            ClientRequest::ReadChange(read) => (None, Body::ReadChange(read_to_wire(read))),
+            ClientRequest::TellAgent {
+                session,
+                words,
+                besides,
+            } => (
+                Some(session),
+                Body::TellAgent(wire::TellAgent {
+                    words: words.clone(),
+                    besides: besides.clone(),
                 }),
             ),
             ClientRequest::MarkReady {
@@ -1047,6 +1105,10 @@ impl WireMessage for ClientMessage {
                 session: session()?,
                 palette: palette_from_wire(palette)?,
             },
+            Some(Body::ReadLines(read)) => ClientRequest::ReadLines {
+                session: session()?,
+                read: lines::read_from_wire(read),
+            },
             Some(Body::CloseSession(_)) => ClientRequest::CloseSession(session()?),
             Some(Body::AgentEvent(event)) => ClientRequest::AgentEvent {
                 session: session()?,
@@ -1080,6 +1142,16 @@ impl WireMessage for ClientMessage {
             Some(Body::CompareWorktree(compare)) => ClientRequest::CompareWorktree {
                 repository: compare.repository,
                 name: compare.name,
+            },
+            Some(Body::ListChanges(list)) => ClientRequest::ListChanges {
+                repository: list.repository,
+                name: list.name,
+            },
+            Some(Body::ReadChange(read)) => ClientRequest::ReadChange(read_from_wire(read)),
+            Some(Body::TellAgent(tell)) => ClientRequest::TellAgent {
+                session: session()?,
+                words: tell.words,
+                besides: tell.besides,
             },
             Some(Body::MarkReady(mark)) => ClientRequest::MarkReady {
                 directory: mark.directory,
@@ -1186,6 +1258,9 @@ impl WireMessage for ServerMessage {
                         base: comparison.base.clone(),
                         ahead: comparison.ahead,
                     }),
+                    ServerReply::Changes(changes) => Body::Changes(changes_to_wire(changes)),
+                    ServerReply::ChangedLines(lines) => Body::ChangedLines(lines_to_wire(lines)),
+                    ServerReply::Lines(lines) => Body::Lines(lines::to_wire(lines)),
                     ServerReply::Worktrees(worktrees) => Body::Worktrees(wire::WorktreeList {
                         worktrees: worktrees
                             .iter()
@@ -1220,6 +1295,7 @@ impl WireMessage for ServerMessage {
                                 offered: agent.offered,
                                 preferred: agent.preferred,
                                 reports_status: agent.reports_status,
+                                can_be_told: agent.can_be_told,
                             })
                             .collect(),
                     }),
@@ -1310,6 +1386,11 @@ impl WireMessage for ServerMessage {
                 base: comparison.base,
                 ahead: comparison.ahead,
             })),
+            Some(Body::Changes(changes)) => reply(ServerReply::Changes(changes_from_wire(changes))),
+            Some(Body::ChangedLines(lines)) => {
+                reply(ServerReply::ChangedLines(lines_from_wire(lines)))
+            }
+            Some(Body::Lines(lines)) => reply(ServerReply::Lines(lines::from_wire(lines))),
             Some(Body::Worktrees(list)) => reply(ServerReply::Worktrees(
                 list.worktrees
                     .into_iter()
@@ -1342,6 +1423,7 @@ impl WireMessage for ServerMessage {
                         offered: agent.offered,
                         preferred: agent.preferred,
                         reports_status: agent.reports_status,
+                        can_be_told: agent.can_be_told,
                     })
                     .collect(),
             )),
@@ -1402,6 +1484,9 @@ impl WireMessage for HostRequest {
                 subscription,
                 palette,
             } => (*subscription, Body::SetPalette(palette_to_wire(palette))),
+            HostRequest::ReadLines { subscription, read } => {
+                (*subscription, Body::ReadLines(lines::read_to_wire(*read)))
+            }
             HostRequest::Close => (0, Body::Close(wire::Close {})),
             HostRequest::AgentEvent(event) => (0, Body::AgentEvent(agent_event_to_wire(event))),
             HostRequest::Unknown => return wire::ToHost::default(),
@@ -1431,6 +1516,10 @@ impl WireMessage for HostRequest {
                 subscription,
                 palette: palette_from_wire(palette)?,
             },
+            Some(Body::ReadLines(read)) => HostRequest::ReadLines {
+                subscription,
+                read: lines::read_from_wire(read),
+            },
             Some(Body::Close(_)) => HostRequest::Close,
             Some(Body::AgentEvent(event)) => HostRequest::AgentEvent(agent_event_from_wire(event)),
             None => HostRequest::Unknown,
@@ -1451,6 +1540,10 @@ impl WireMessage for HostMessage {
             } => (*subscription, Body::Frame(frame.0.clone())),
             HostMessage::Bell => (0, Body::Bell(wire::Bell {})),
             HostMessage::ClipboardStore(text) => (0, Body::ClipboardStore(text.clone())),
+            HostMessage::Lines {
+                subscription,
+                lines,
+            } => (*subscription, Body::Lines(lines::to_wire(lines))),
             HostMessage::Unknown => return wire::FromHost::default(),
         };
         wire::FromHost {
@@ -1469,6 +1562,10 @@ impl WireMessage for HostMessage {
             },
             Some(Body::Bell(_)) => HostMessage::Bell,
             Some(Body::ClipboardStore(text)) => HostMessage::ClipboardStore(text),
+            Some(Body::Lines(lines)) => HostMessage::Lines {
+                subscription: proto.subscription,
+                lines: lines::from_wire(lines),
+            },
             None => HostMessage::Unknown,
         })
     }
@@ -1761,6 +1858,7 @@ mod tests {
     use gypaete_term::{Emulator, EmulatorConfig, Snapshot};
 
     use super::*;
+    use crate::changes::{ChangedFile, ChangedLine, FileChange, FileExtent, LineChange};
     use crate::framing::{Receiver, Sender};
 
     fn session(id: &str) -> SessionInfo {
@@ -1932,6 +2030,10 @@ mod tests {
                 session: id.clone(),
                 palette: Palette::porphyry(),
             },
+            ClientRequest::ReadLines {
+                session: id.clone(),
+                read: read(),
+            },
             ClientRequest::CloseSession(id.clone()),
             ClientRequest::AgentEvent {
                 session: id.clone(),
@@ -1940,6 +2042,11 @@ mod tests {
             ClientRequest::AgentEvent {
                 session: id,
                 event: AgentEvent::new(AgentEventKind::Unknown),
+            },
+            ClientRequest::TellAgent {
+                session: SessionId::new("3"),
+                words: "Rename it.".to_owned(),
+                besides: "src/a.rs, line 3\n+let x = 1;\n".to_owned(),
             },
             ClientRequest::AddRepository {
                 path: "/home/someone/Code/gypaete/docs".to_owned(),
@@ -2001,6 +2108,18 @@ mod tests {
                 repository: "gypaete".to_owned(),
                 name: "tarn".to_owned(),
             },
+            ClientRequest::ListChanges {
+                repository: "gypaete".to_owned(),
+                name: "tarn".to_owned(),
+            },
+            ClientRequest::ReadChange(ReadChange {
+                repository: "gypaete".to_owned(),
+                name: "tarn".to_owned(),
+                base: "1090fda".to_owned(),
+                head: "16e6af1".to_owned(),
+                file: changed_files().remove(1),
+                skip: 2000,
+            }),
             ClientRequest::MarkReady {
                 directory: "/data/worktrees/gypaete/tarn".to_owned(),
                 summary: "the wheel scrolls the right way".to_owned(),
@@ -2066,6 +2185,49 @@ mod tests {
         );
     }
 
+    /// One of each kind.
+    fn changed_files() -> Vec<ChangedFile> {
+        let file = ChangedFile {
+            path: "src/lib.rs".to_owned(),
+            old_path: String::new(),
+            kind: FileChange::Modified,
+            extent: FileExtent::Lines {
+                added: 12,
+                removed: 3,
+            },
+            uncommitted: false,
+            untracked: false,
+            modes: (0o100_644, 0o100_755),
+        };
+        vec![
+            file.clone(),
+            ChangedFile {
+                old_path: "src/main.rs".to_owned(),
+                kind: FileChange::Renamed,
+                ..file.clone()
+            },
+            ChangedFile {
+                kind: FileChange::Deleted,
+                extent: FileExtent::Binary,
+                modes: (0o120_000, 0),
+                ..file.clone()
+            },
+            ChangedFile {
+                kind: FileChange::Added,
+                extent: FileExtent::Large,
+                uncommitted: true,
+                untracked: true,
+                ..file.clone()
+            },
+            ChangedFile {
+                kind: FileChange::Conflicted,
+                extent: FileExtent::default(),
+                uncommitted: true,
+                ..file
+            },
+        ]
+    }
+
     #[test]
     fn server_messages_round_trip() {
         let id = SessionId::new("s1");
@@ -2094,10 +2256,43 @@ mod tests {
             ServerReply::Repositories(vec![repository()]),
             ServerReply::Repositories(Vec::new()),
             ServerReply::ProposedName("marmot".to_owned()),
+            ServerReply::Lines(some_lines()),
+            ServerReply::Lines(Vec::new()),
             ServerReply::Comparison(Comparison {
                 branch: "tarn".to_owned(),
                 base: "main".to_owned(),
                 ahead: 3,
+            }),
+            ServerReply::Changes(WorktreeChanges::default()),
+            ServerReply::Changes(WorktreeChanges {
+                branch: "tarn".to_owned(),
+                base_branch: "main".to_owned(),
+                base: "1090fda".to_owned(),
+                head: "16e6af1".to_owned(),
+                commits: 3,
+                files: changed_files(),
+                left_out: 12,
+            }),
+            ServerReply::ChangedLines(ChangedLines::default()),
+            ServerReply::ChangedLines(ChangedLines {
+                lines: [
+                    LineChange::Hunk,
+                    LineChange::Context,
+                    LineChange::Removed,
+                    LineChange::Added,
+                    LineChange::Note,
+                ]
+                .into_iter()
+                .zip(7..)
+                .map(|(kind, number)| ChangedLine {
+                    kind,
+                    old: number,
+                    new: number + 1,
+                    text: "\tlet été = 1;".to_owned(),
+                    cut: number == 8,
+                })
+                .collect(),
+                more: true,
             }),
             ServerReply::Worktrees(vec![
                 WorktreeInfo {
@@ -2151,6 +2346,7 @@ mod tests {
                     offered: true,
                     preferred: true,
                     reports_status: true,
+                    can_be_told: true,
                 },
                 AgentInfo {
                     name: "codex".to_owned(),
@@ -2187,6 +2383,25 @@ mod tests {
         round_trip(messages);
     }
 
+    fn read() -> ReadLines {
+        ReadLines {
+            numbering: 3,
+            first: u64::from(u32::MAX) + 7,
+            count: 1000,
+        }
+    }
+
+    fn some_lines() -> Vec<LineText> {
+        let mut emulator = gypaete_term::Emulator::new(
+            GridSize::new(10, 4),
+            gypaete_term::EmulatorConfig::default(),
+        );
+        emulator.advance("a\u{301}b  日本日本語\r\n\r\n  x".as_bytes());
+        let lines = emulator.read_lines(1, 0, 10);
+        assert_eq!(lines.len(), 4);
+        lines
+    }
+
     #[test]
     fn host_messages_round_trip() {
         round_trip(vec![
@@ -2217,6 +2432,10 @@ mod tests {
                 subscription: 7,
                 palette: Palette::marble(),
             },
+            HostRequest::ReadLines {
+                subscription: 7,
+                read: read(),
+            },
             HostRequest::Close,
             HostRequest::AgentEvent(blocked()),
             HostRequest::AgentEvent(AgentEvent::new(AgentEventKind::Started)),
@@ -2236,6 +2455,10 @@ mod tests {
             },
             HostMessage::Bell,
             HostMessage::ClipboardStore("copied".to_owned()),
+            HostMessage::Lines {
+                subscription: 7,
+                lines: some_lines(),
+            },
             HostMessage::Unknown,
         ]);
     }

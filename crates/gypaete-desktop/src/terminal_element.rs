@@ -9,10 +9,10 @@
 use std::time::Instant;
 
 use gpui::{
-    App, Bounds, Element, ElementId, ElementInputHandler, Entity, Font, FontStyle, FontWeight,
-    GlobalElementId, Hsla, InspectorElementId, LayoutId, PaintQuad, Pixels, Point, Rgba,
-    ShapedLine, SharedString, StrikethroughStyle, Style, TextAlign, TextRun, UnderlineStyle,
-    Window, fill, outline, point, px, relative, size,
+    App, Bounds, DispatchPhase, Element, ElementId, ElementInputHandler, Entity, Font, FontStyle,
+    FontWeight, GlobalElementId, Hsla, InspectorElementId, LayoutId, MouseMoveEvent, PaintQuad,
+    Pixels, Point, Rgba, ShapedLine, SharedString, StrikethroughStyle, Style, TextAlign, TextRun,
+    UnderlineStyle, Window, fill, outline, point, px, relative, size,
 };
 use gypaete_term::{Cell, CellFlags, CursorShape, GridSize, Pointed, Rgb, Snapshot};
 
@@ -89,6 +89,16 @@ impl GridLayout {
         )
     }
 
+    /// How far a position in the window is above the grid, when negative,
+    /// or below it, in rows. Zero next to it.
+    pub(crate) fn rows_past_an_edge(&self, position: Point<Pixels>) -> f32 {
+        if self.cell.height <= px(0.) {
+            return 0.;
+        }
+        let row = (position.y - self.origin.y) / self.cell.height;
+        row.min(0.) + (row - f32::from(self.size.rows)).max(0.)
+    }
+
     /// The cell under a position in the window, and which half of it: what
     /// a selection starts and ends on. Outside the grid, it is the far half
     /// of the nearest cell, so that a drag past the end of a row takes the
@@ -156,11 +166,11 @@ impl Element for TerminalElement {
 
         // The snapshot is borrowed from the view for the duration of this
         // function and given back at its end.
-        let (snapshot, selection) = self.view.update(cx, |view, cx| {
+        let (snapshot, selected) = self.view.update(cx, |view, cx| {
             view.layout(grid, cell_pixels, window, cx);
             let snapshot = view.take_snapshot();
-            let selection = view.selection_on(&snapshot);
-            (snapshot, selection)
+            let selected = view.selected_rows(&snapshot);
+            (snapshot, selected)
         });
 
         let fonts = FontVariants::new(&font);
@@ -182,10 +192,7 @@ impl Element for TerminalElement {
 
         let cols = usize::from(snapshot.size.cols);
         let mut shaper = LineShaper::new(&snapshot, &fonts, font_size, cell.width);
-        let mut selected = selection
-            .into_iter()
-            .flat_map(|selection| selection.rows(&snapshot))
-            .peekable();
+        let mut selected = selected.into_iter().peekable();
         let mut highlighted = Vec::new();
         for row in 0..snapshot.size.rows {
             let mut cells = snapshot.row(row);
@@ -290,6 +297,15 @@ impl Element for TerminalElement {
             ElementInputHandler::new(bounds, self.view.clone()),
             cx,
         );
+
+        // Everywhere in the window, and before whatever is there: a drag
+        // that selects goes on past the edges of the terminal.
+        let view = self.view.clone();
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+            if phase == DispatchPhase::Capture && view.read(cx).is_selecting() {
+                view.update(cx, |view, cx| view.drag_selection(event, cx));
+            }
+        });
 
         // The room around the grid too: the view that lays it out only knows
         // the background of the frame before, which can be of another theme.

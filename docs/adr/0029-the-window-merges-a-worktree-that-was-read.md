@@ -33,7 +33,9 @@ What was observed the same day:
 **The window offers the end of a worktree in two steps**, once no agent there
 works or waits:
 
-1. "Review" leads to the tab of the agent that said it is ready, then to any
+1. "Review" opens the changes of the worktree, since
+   [ADR-0032](0032-the-changes-of-a-worktree-are-read-in-its-place.md). It
+   then leads to the tab of the agent that said it is ready, and to any
    other there whose agent ended its turn while nobody looked. What an agent
    said is read when its terminal is on the screen of the active window.
 2. "Merge" then takes its place. It asks one question, which says how many
@@ -75,9 +77,9 @@ the user and the repository ask for comes first.
   merged.
 - Merging one worktree makes the others that were ready late: their agents
   have to take it in. The queue that ADR-0028 plans is for that.
-- "Review" is the word developers have for what comes before a merge. It leads
-  to the words of the agent, and not to its changes: there is no view of them
-  yet (milestone 3).
+- "Review" is the word developers have for what comes before a merge. As this
+  was first built it led to the words of the agent only: there was no view of
+  its changes.
 - A button removes something, where ADR-0024 puts that in menus only. It is
   there only when nothing is lost, and it asks.
 - The hook of an agent is no longer always silent. Its model reads some two

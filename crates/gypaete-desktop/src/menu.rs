@@ -49,6 +49,8 @@ pub(crate) enum Action {
     /// Asks what to call a new worktree of a repository, and opens a tab
     /// there.
     NewWorktree { repository: String, runs: Runs },
+    /// Shows what changed in a place.
+    ShowChanges(Place),
     /// Asks for a branch of a repository, and for what to start in its
     /// worktree.
     NewTask { repository: String },
@@ -109,6 +111,7 @@ impl Action {
                 Runs::Terminal => "New worktree with a terminal".to_owned(),
                 Runs::Agent { label, .. } => format!("New worktree with {label}"),
             },
+            Self::ShowChanges(_) => "Show changes".to_owned(),
             Self::NewTask { .. } => "New task in a worktree".to_owned(),
             Self::MarkReady { ready: true, .. } => "Mark as ready to merge".to_owned(),
             Self::MarkReady { ready: false, .. } => "Mark as not ready".to_owned(),
@@ -148,6 +151,7 @@ impl Action {
             Self::NewTab { .. }
             | Self::NewWorktree { .. }
             | Self::NewTask { .. }
+            | Self::ShowChanges(_)
             | Self::MarkReady { .. }
             | Self::AskToUpdate { .. }
             | Self::LeaveOut { .. }
@@ -183,18 +187,20 @@ pub(crate) fn to_start(place: &Place, agents: &[AgentInfo]) -> Vec<Action> {
 }
 
 /// What a place without a tab offers in the middle of the window, line by
-/// line: a terminal, then the agents that are offered beside one another,
-/// then, in the main working tree of a repository, a new worktree. What is
-/// opened by the first two works in the place itself.
+/// line: in the main working tree of a repository, a new worktree first, as
+/// that is where work is best done; then a terminal, then the agents that
+/// are offered beside one another. What is opened by the last two works in
+/// the place itself.
 pub(crate) fn of_empty_place(place: &Place, agents: &[AgentInfo]) -> Vec<Vec<Action>> {
     let mut terminal = to_start(place, agents);
     let agents_here = terminal.split_off(1);
-    let mut lines = vec![terminal];
-    if !agents_here.is_empty() {
-        lines.push(agents_here);
-    }
+    let mut lines = Vec::new();
     if !place.is_loose() && !place.is_attached() {
         lines.push(vec![new_worktree(&place.repository, agents)]);
+    }
+    lines.push(terminal);
+    if !agents_here.is_empty() {
+        lines.push(agents_here);
     }
     lines
 }
@@ -279,8 +285,8 @@ fn to_update(worktree: &WorktreeInfo) -> Vec<Action> {
     actions
 }
 
-/// Everything that can be done from the line of a worktree: a tab there
-/// and, for one that is attached to its repository, whether its work is
+/// Everything that can be done from the line of a worktree: a tab there,
+/// what changed in it and, for one that is attached to its repository, whether its work is
 /// ready to be merged, another name for its branch and its removal. The main working tree is not one that is
 /// removed: there, it is the repository that is forgotten, from its own
 /// line. Nothing is started in one that is missing.
@@ -293,6 +299,9 @@ pub(crate) fn of_worktree(worktree: &WorktreeInfo, agents: &[AgentInfo]) -> Vec<
             repository: worktree.repository.clone(),
         }],
     };
+    if !worktree.missing {
+        actions.push(Action::ShowChanges(place.clone()));
+    }
     if place.is_attached() {
         // On no branch, there is none to merge or to rename.
         if !worktree.branch.is_empty() && !worktree.missing {
@@ -392,15 +401,15 @@ mod tests {
         assert_eq!(
             lines(&main, &agents()),
             [
+                vec!["New worktree with Mistral Vibe"],
                 vec!["Terminal"],
                 vec!["Claude Code", "Mistral Vibe"],
-                vec!["New worktree with Mistral Vibe"],
             ]
         );
         // Without an agent, there is no line for them.
         assert_eq!(
             lines(&main, &[]),
-            [vec!["Terminal"], vec!["New worktree with a terminal"]]
+            [vec!["New worktree with a terminal"], vec!["Terminal"]]
         );
         // A worktree is made from the main working tree of a repository.
         for place in [Place::new("app", "fix"), Place::default()] {
@@ -504,12 +513,13 @@ mod tests {
         // The main working tree is neither renamed nor removed.
         assert_eq!(
             labels(&of_worktree(&main, &agents)),
-            ["Terminal", "Claude Code", "Mistral Vibe"]
+            ["Terminal", "Claude Code", "Mistral Vibe", "Show changes"]
         );
         assert_eq!(
             labels(&of_worktree(&fix, &[])),
             [
                 "Terminal",
+                "Show changes",
                 "Mark as ready to merge",
                 "Rename branch",
                 "Remove worktree"
@@ -553,13 +563,14 @@ mod tests {
             labels(&of_worktree(&ready, &[])),
             [
                 "Terminal",
+                "Show changes",
                 "Mark as not ready",
                 "Rename branch",
                 "Remove worktree"
             ]
         );
         assert_eq!(
-            of_worktree(&fix, &[])[2],
+            of_worktree(&fix, &[])[3],
             Action::RenameBranch {
                 repository: "app".to_owned(),
                 worktree: "marmot".to_owned(),
@@ -568,14 +579,14 @@ mod tests {
         );
         assert_eq!(
             labels(&of_worktree(&detached, &[])),
-            ["Terminal", "Remove worktree"]
+            ["Terminal", "Show changes", "Remove worktree"]
         );
         // Only what takes something away is set apart.
         let taking: Vec<bool> = of_worktree(&fix, &[])
             .iter()
             .map(Action::takes_away)
             .collect();
-        assert_eq!(taking, [false, false, false, true]);
+        assert_eq!(taking, [false, false, false, false, true]);
         assert!(Action::CloseSession(SessionId::new("1")).takes_away());
         assert_eq!(
             Action::CloseSession(SessionId::new("1")).label(),

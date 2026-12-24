@@ -335,6 +335,84 @@ over and over by a change made for the measurement.
 That is 4.6% of one core while it plays. What the graphics adapter and the
 compositor do for it was not measured.
 
+## The changes of a worktree
+
+Measured on 2026-12-24 on the same machine, while it was busy with other
+builds, with a release build of the tests of the window: the window is drawn
+off screen, at its default size of 1240 × 660, with a daemon inside the test.
+The worktree has one commit that adds 1000 files of 200 lines. Two runs, 200
+frames for each line of the second table.
+
+| From the keys that open the changes | |
+|---|---|
+| to the list of the 1000 files | 101 and 128 ms |
+| to the lines of the first one | 103 and 129 ms |
+
+| Drawing the whole window | p50 | p99 |
+|---|---|---|
+| With a terminal, which shows one word | 0.25 ms | 0.37 ms |
+| With the changes | 1.10 ms | 1.71 and 1.87 ms |
+| With the changes, a page further at each frame | 1.32 and 1.36 ms | 1.89 and 1.99 ms |
+
+This is all that is done on the UI thread for a frame before it is handed to
+the graphics adapter, for the whole window, where the frame build above is
+that of the terminal alone. It is within the budgets of that one. Git and the
+daemon work away from the UI thread, and from the thread of the daemon that
+passes on the frames of the terminals. What typing in a terminal costs while
+git compares a large worktree was not measured, nor the memory of a window
+that shows one.
+
+```sh
+cargo test --release -p gypaete-desktop -- \
+  --ignored --nocapture what_a_large_change_costs
+```
+
+## A selection in the history
+
+The host counts the lines of a terminal since
+[ADR-0034](adr/0034-a-selection-reaches-into-the-history-by-line-numbers.md),
+and each frame says which lines it shows. That is work on the path of each
+piece of output and of each keystroke, so the build before and the build
+after were compared, on 2026-12-24 on the same machine, release builds, each
+run of one followed by a run of the other. **Other programs were compiling
+meanwhile**: these figures say whether the two builds differ, and are not to
+be read against the budgets nor against the tables above. Each range is the
+lowest and the highest value over the runs.
+
+| | Before | After |
+|---|---|---|
+| Emulator throughput, plain text (the last four of five runs) | 62 to 65 MiB/s | 62 to 64 MiB/s |
+| The same, colored text | 84 to 85 MiB/s | 82 to 84 MiB/s |
+| Snapshot of a 200 × 60 screen | 0.19 ms | 0.19 ms |
+| A key echoed by `cat`, without a window: 10th percentile (five runs of 6000) | 192 to 199 µs | 185 to 213 µs |
+| The same, median, in the runs that nothing disturbed (four of five) | 207 to 242 µs | 196 to 246 µs |
+| Frame build while typing, p50 (four runs) | 0.56 to 0.60 ms | 0.56 to 0.60 ms |
+| Frame build while typing, p99 | 1.63 to 1.72 ms | 1.79 to 2.02 ms |
+| Input latency of the window, p50 | 18.5 to 18.7 ms | 18.5 to 19.0 ms |
+| Frames drawn in 6 s, of which 4 s of a program that prints numbers as fast as it can (three runs) | 107 to 111 | 109 to 112 |
+| The same, for a program that prints one line over and over | 107 to 111 | 108 to 112 |
+
+The echo is timed from the client library sending the key to its screen
+showing it: the daemon, the host, the program and back, with a history that
+is full. It was measured by a program written for it, which is not in the
+repository.
+
+Typing in the window was also measured earlier the same night, when more was
+compiling: the figures of both builds were too scattered to compare. In the
+runs kept here, the 99th percentile of the frame build is about 0.2 ms higher
+each time. That is the third or fourth slowest frame of a run, and where it
+comes from is not known.
+
+The input latency of the window is far from the 1 ms of the tables above, in
+both builds alike. Why was not looked into: it says nothing of the budget,
+which is to be measured again on a machine that does nothing else.
+
+The window takes about 2 MiB more, 153 to 156 MiB against 152 to 155 MiB.
+Its heap did not grow: it is the part of its program file that is in memory.
+
+What a selection costs while there is one, and copying a long one, were not
+measured.
+
 ## Not measured yet
 
 - End-to-end latency, from the key press to the photons.

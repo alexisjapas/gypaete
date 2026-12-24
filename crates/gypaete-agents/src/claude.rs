@@ -350,6 +350,39 @@ pub(crate) fn environment_answer(
     Some(answer.to_string())
 }
 
+/// The words are typed and the rest is pasted: Claude Code tells its model
+/// apart what was pasted, as text its user may not have written, to be
+/// followed as far as what they typed asks for it. Enter comes in the same
+/// write, and is read as a key of its own after the end of the paste.
+pub(crate) fn told(words: &str, besides: &str) -> Vec<u8> {
+    // A line that is typed can be a command, or open a list that would take
+    // Enter for itself: one that is not plain words is pasted as well.
+    let is_plain = |character: char| character.is_alphanumeric() || " .,:;'()-".contains(character);
+    let starts_plain = words.starts_with(char::is_alphanumeric);
+    let (typed, pasted) = if starts_plain && words.chars().all(is_plain) {
+        (words, besides.to_owned())
+    } else {
+        ("", format!("{words}\n{besides}"))
+    };
+    let mut bytes = typed.as_bytes().to_vec();
+    // Nothing in the text can end the paste, nor be read as a key.
+    let pasted: String = pasted
+        .trim_end()
+        .chars()
+        .filter(|character| matches!(character, '\n' | '\t') || !character.is_control())
+        .collect();
+    if !pasted.is_empty() {
+        if !typed.is_empty() {
+            bytes.push(b' ');
+        }
+        bytes.extend_from_slice(b"\x1b[200~");
+        bytes.extend_from_slice(pasted.as_bytes());
+        bytes.extend_from_slice(b"\x1b[201~");
+    }
+    bytes.push(b'\r');
+    bytes
+}
+
 /// What a permission request asks for, in a few words.
 fn asked(payload: &Value) -> String {
     let tool = payload
@@ -388,6 +421,28 @@ fn asked(payload: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_message_is_typed_then_pasted_then_sent() {
+        let told =
+            |words, besides| String::from_utf8(super::told(words, besides)).expect("it is text");
+        assert_eq!(told("Do it.", ""), "Do it.\r");
+        assert_eq!(
+            told("Do it:", "a.rs, line 3\n\tlet é = 1;\n"),
+            "Do it: \x1b[200~a.rs, line 3\n\tlet é = 1;\x1b[201~\r"
+        );
+        // Nothing gets out of the paste.
+        assert_eq!(
+            told("Do it:", "a\x1b[201~\r\nb\u{9b}201~\x03"),
+            "Do it: \x1b[200~a[201~\nb201~\x1b[201~\r"
+        );
+        // Nor is anything typed that is more than words.
+        for words in ["/clear", "!ls", "See @file", "two\nlines", "a\x1b[Ab"] {
+            let told = told(words, "x");
+            assert!(told.starts_with("\x1b[200~"), "{told:?}");
+            assert!(told.ends_with("\nx\x1b[201~\r"), "{told:?}");
+        }
+    }
+
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU32, Ordering};
 

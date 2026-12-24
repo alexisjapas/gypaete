@@ -135,10 +135,10 @@ pub(crate) fn moved(path: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
 
 /// A repository as the file holds it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Known {
-    name: String,
+pub(crate) struct Known {
+    pub(crate) name: String,
     /// Its main working tree.
-    path: PathBuf,
+    pub(crate) path: PathBuf,
 }
 
 impl Known {
@@ -152,7 +152,7 @@ impl Known {
 
 #[derive(Debug)]
 pub(crate) struct Repositories {
-    git: Arc<dyn Git>,
+    pub(crate) git: Arc<dyn Git>,
     /// What the daemon keeps from one run to the next.
     data_dir: PathBuf,
     /// The worktrees that were said to be ready to be merged.
@@ -312,7 +312,11 @@ impl Repositories {
 
     /// Finds a repository by its name, or by an absolute path inside it.
     /// With neither, it is the one `directory` is in.
-    fn resolve(&self, reference: &str, directory: Option<&Path>) -> Result<Known, ErrorReply> {
+    pub(crate) fn resolve(
+        &self,
+        reference: &str,
+        directory: Option<&Path>,
+    ) -> Result<Known, ErrorReply> {
         let known = self.load()?;
         let directory = match (reference, directory) {
             ("", Some(directory)) => directory,
@@ -345,7 +349,7 @@ impl Repositories {
 
     /// The worktrees of the repository `directory` is in, the main one
     /// first: there is always that one.
-    fn listed(&self, directory: &Path) -> Result<Vec<Worktree>, ErrorReply> {
+    pub(crate) fn listed(&self, directory: &Path) -> Result<Vec<Worktree>, ErrorReply> {
         let listed = self.git.worktrees(directory).map_err(git_error)?;
         if listed.is_empty() {
             return Err(failed(format!(
@@ -1158,7 +1162,7 @@ fn render(known: &[Known]) -> String {
 }
 
 /// The main working tree of a repository, if it is one that can be known.
-fn usable(main: &Worktree) -> Result<&Worktree, ErrorReply> {
+pub(crate) fn usable(main: &Worktree) -> Result<&Worktree, ErrorReply> {
     if main.bare {
         return Err(invalid(format!(
             "{} is a bare repository: it has no main working tree, and Gypaete needs one",
@@ -1200,7 +1204,7 @@ fn around<'a>(listed: &'a [Worktree], directory: &Path) -> Option<(usize, &'a Wo
 
 /// The worktree of `repository` that is called `name`, among those git
 /// listed: the only one, since nothing else tells two of them apart.
-fn called<'a>(
+pub(crate) fn called<'a>(
     listed: &'a [Worktree],
     repository: &str,
     name: &str,
@@ -1295,11 +1299,11 @@ fn same(left: &Path, right: &Path) -> bool {
     left == right || real(left) == real(right)
 }
 
-fn invalid(message: impl Into<String>) -> ErrorReply {
+pub(crate) fn invalid(message: impl Into<String>) -> ErrorReply {
     ErrorReply::new(ErrorCode::Invalid, message)
 }
 
-fn failed(message: impl Into<String>) -> ErrorReply {
+pub(crate) fn failed(message: impl Into<String>) -> ErrorReply {
     ErrorReply::new(ErrorCode::Failed, message)
 }
 
@@ -1310,7 +1314,7 @@ fn no_repository(name: &str) -> ErrorReply {
     )
 }
 
-fn git_error(error: GitError) -> ErrorReply {
+pub(crate) fn git_error(error: GitError) -> ErrorReply {
     let code = match error {
         GitError::NotARepository { .. } => ErrorCode::Invalid,
         _ => ErrorCode::Failed,
@@ -1320,6 +1324,8 @@ fn git_error(error: GitError) -> ErrorReply {
 
 #[cfg(test)]
 mod tests {
+    use gypaete_git::{Against, Change, Changes, Lines, Part};
+
     use super::*;
 
     fn known(name: &str, path: &str) -> Known {
@@ -1506,6 +1512,31 @@ mod tests {
 
         fn repair_worktrees(&self, _: &Path, _: &[PathBuf]) -> Result<(), GitError> {
             Ok(())
+        }
+
+        fn common_ancestor(&self, _: &Path, _: &str, _: &str) -> Result<Option<String>, GitError> {
+            Ok(None)
+        }
+
+        fn changes(
+            &self,
+            _: &Path,
+            _: &str,
+            _: Against<'_>,
+            _: usize,
+        ) -> Result<Changes, GitError> {
+            Ok(Changes::default())
+        }
+
+        fn changed_lines(
+            &self,
+            _: &Path,
+            _: &str,
+            _: Against<'_>,
+            _: &Change,
+            _: Part,
+        ) -> Result<Lines, GitError> {
+            Ok(Lines::default())
         }
     }
 
