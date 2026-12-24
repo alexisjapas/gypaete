@@ -387,7 +387,8 @@ fn a_tour_of_the_list_and_of_what_is_asked() {
         window.review().is_some() && !window.to_review(&fix_wheel)
     });
     show(&mut harness, "worktree-changes", WIDE_AND_NARROW);
-    harness.click_on(&button);
+    // They were next to its changes.
+    harness.click_on("close-changes");
     harness.wait_for_window("its last words are read", |window| {
         window.place == fix_wheel && window.to_read(&fix_wheel).is_none()
     });

@@ -4740,7 +4740,9 @@ fn a_worktree_with_a_tab(harness: &mut Harness) -> (std::path::PathBuf, String, 
 #[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
 fn a_worktree_that_is_ready_is_read_then_merged_and_removed_with_its_tabs() {
     let mut harness = Harness::start("printf one; cat");
-    harness.resize(1000., 600.);
+    // Without room for its changes beside its terminal: one is seen, then the
+    // other.
+    harness.resize(900., 600.);
     harness.wait_until("the first session", |snapshot| {
         snapshot.row_text(0) == "one"
     });

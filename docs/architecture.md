@@ -407,7 +407,8 @@ worktree is given another name by
 `RenameBranch`, and `RelocateRepository` tells where a repository is now
 that its directory was moved. `MarkReady` says that a worktree can be
 merged, `UnmarkReady` takes it back, and `MergeWorktree` merges it and
-removes it. `UpdateWorktree` has the agent of a worktree that was ready, and
+removes it. `PushBranch`, `PullBranch` and `FetchRemotes` are what goes on
+with the remotes. `UpdateWorktree` has the agent of a worktree that was ready, and
 that a merge made late, asked to take in what was merged, when it is its
 turn, and `LeaveWorktree` takes it out of that line, or all those of the
 repository; what a listing says of each worktree says where it is there. `Propose` puts a session to start to the user, which is then
@@ -896,6 +897,16 @@ command line, and from the window for what is said at the end:
   more there are; a line is cut after 2000 bytes; an untracked file of more
   than 32 MiB is told as large, without its lines. Only the window asks for
   it.
+- **What the remotes have**
+  ([ADR-0035](adr/0035-the-daemon-talks-to-remotes.md), proposed).
+  Each worktree is listed with how many commits its branch and the one of the
+  same name on its remote have that the other does not, as git remembers it.
+  `PushBranch` pushes that branch, never by force. `PullBranch` brings the
+  worktree forward to what was fetched, or refuses. `FetchRemotes` runs
+  `git fetch --all`, for one repository or for all of them, one at a time and
+  two minutes at most; it can leave out those that were asked lately, and
+  then asks for no password. When each was asked, and why it did not answer, is
+  only kept in memory.
 - **What is ready to be merged**
   ([ADR-0028](adr/0028-the-agent-of-a-worktree-says-it-is-ready-to-merge.md)).
   `gypaete ready "<what was done>"`, typed in a worktree by its
@@ -1027,13 +1038,25 @@ shown is brought into sight. From the list and the tabs:
   committed first and what is not after it, each with its lines and their
   numbers before and after; a list of them is beside where there is room. A
   file is folded by a click on its name, and one of more than 1000 changed
-  lines is folded at first. The first words of the agent are above, with a
-  button that leads to its tab. It compares again when an agent ends its turn
+  lines is folded at first. They are to
+  the right of the terminals, which keep the keys until the changes are
+  clicked
+  ([ADR-0036](adr/0036-the-changes-are-beside-the-terminal.md), proposed);
+  their edge is dragged. Ctrl+Shift+F, or a button, gives them all the room
+  and takes it back, and a window that is too narrow for both only shows
+  them. The first words of the agent are above when its terminal is not on
+  the screen, with a button that leads to its tab. It compares again when an agent ends its turn
   or the daemon changed something, and with "Refresh". The arrows go from
   line to line, PageUp, PageDown, Space, Home and End through the page, N and P from file to file, Left and
-  Right fold and unfold, R compares again and Escape goes back to the
-  terminals. Only the rows near the screen are drawn, and the lines of a file
+  Right fold and unfold, R compares again and Escape closes the
+  changes. Only the rows near the screen are drawn, and the lines of a file
   are asked for when it comes near.
+- **A branch is told from its remote.** The line of a place has how many
+  commits it is to push (`↑`) and to pull (`↓`). Under its changes, a bar
+  says it in words, with "Push" or "Pull" when it would not be refused, and
+  "Fetch". The menu of the line has them too, "Fetch" only on that of the
+  main working tree. While it is connected the window has the remotes
+  fetched every five minutes, which the settings turn off.
 - **Lines are commented on.** A click on a line, a drag over several, or C or
   Enter on those the arrows chose with Shift, opens a box under them. Enter
   keeps what is written, Shift+Enter starts a line, Escape leaves it as it
@@ -1292,7 +1315,9 @@ is meant to be achieved. The measurements and the budgets are in
 
 - **Event-driven, no polling.** Terminal output, hooks, filesystem changes and
   network messages arrive as events. Nothing wakes up on a timer to check
-  whether something changed. An idle Gypaete should consume no CPU.
+  whether something changed, but for what git remotes have, every five minutes
+  while a window is open: they tell nobody
+  ([ADR-0035](adr/0035-the-daemon-talks-to-remotes.md), proposed). An idle Gypaete should consume no CPU.
 - **Draw only on change.** The UI renders a frame when something visible
   changed, not continuously.
 - **State in the daemon, a thin UI.** The UI holds what it displays, so its
@@ -1590,6 +1615,10 @@ What the changes of a worktree leave out so far
 
 What repositories and worktrees leave out so far:
 
+- A branch with commits on both sides is brought together with its remote in a
+  terminal. The command line neither pushes nor fetches: `git` does. This was
+  tried in tests, with a remote that is a directory, and not with one that is
+  reached over a network.
 - From the desktop application a worktree is not removed by force: the
   command line does it. The folder dialog is that of the desktop portal:
   without one, a repository is added from the command line.

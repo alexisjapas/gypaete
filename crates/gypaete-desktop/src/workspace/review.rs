@@ -1,18 +1,22 @@
-//! The changes of a place, in the place of its terminals, and what they have
-//! to do with the end of a worktree: it is merged once its changes were
-//! opened and the last words of its agent were seen (ADR 0032).
+//! The changes of a place, to the right of its terminals or in the place of
+//! them (ADR 0036), and what they have to do with the end of a worktree: it is
+//! merged once its changes were opened and the last words of its agent were
+//! seen (ADR 0032).
 
+mod beside;
 mod send;
 mod view;
 
 use std::collections::HashMap;
 
 use gpui::{
-    AnyElement, ClickEvent, Context, Entity, FocusHandle, Pixels, SharedString, Subscription,
-    Window, div, prelude::*, px,
+    AnyElement, ClickEvent, Context, Entity, FocusHandle, SharedString, Subscription, Window, div,
+    prelude::*, px,
 };
 use gypaete_client::SessionInfo;
 
+use self::beside::Beside;
+pub(crate) use self::beside::ReviewEdge;
 use self::send::Sent;
 use self::view::{ReviewEvent, ReviewView};
 use super::look::{Ground, Look, Tip, button, mark_color, small, tab_face, tab_label};
@@ -31,8 +35,10 @@ pub(super) struct Reviews {
     /// Those of the place that was reviewed last: they are as they were
     /// left when they are returned to.
     last: Option<(Entity<ReviewView>, Place, Subscription)>,
-    /// They are in the place of the terminals of their place.
+    /// They are shown where their place is.
     open: bool,
+    /// How they share the window with the terminals.
+    pub(super) beside: Beside,
     /// The commit whose changes were opened, by worktree.
     pub(super) reviewed: HashMap<Place, String>,
     /// The comments that no agent took in yet.
@@ -45,17 +51,30 @@ impl Reviews {
     pub(super) fn new(
         reviewed: HashMap<Place, String>,
         comments: HashMap<Place, Vec<Comment>>,
+        share: Option<f32>,
     ) -> Self {
         Self {
+            beside: Beside::new(share),
             reviewed,
             comments,
             ..Self::default()
         }
     }
 
-    /// Goes back to the terminals.
+    /// Leaves the window to the terminals. They are beside them the next
+    /// time.
     pub(super) fn close(&mut self) {
         self.open = false;
+        self.beside.reset();
+    }
+
+    /// Lets a terminal be seen: the changes stay where there is room for
+    /// both.
+    pub(super) fn make_way(&mut self) {
+        self.beside.reset();
+        if self.beside.is_whole() {
+            self.open = false;
+        }
     }
 }
 
@@ -68,8 +87,8 @@ impl Workspace {
     }
 
     /// Whether something else is in the place of the terminals.
-    pub(super) fn is_covered(&self) -> bool {
-        self.in_settings || self.review().is_some()
+    pub(crate) fn is_covered(&self) -> bool {
+        self.in_settings || self.is_review_whole()
     }
 
     /// Whether a place has changes that can be shown: git is there.
@@ -77,21 +96,27 @@ impl Workspace {
         !place.is_loose() && self.worktree(place).is_some_and(|known| !known.missing)
     }
 
-    /// Shows the changes of a place in the place of its terminals.
+    /// Shows the changes of a place: beside its terminals, which keep the
+    /// keys, where there is room for both.
     pub(crate) fn open_review(
         &mut self,
         place: &Place,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let was_there = self.review().is_some() && self.place == *place;
         if !self.can_be_reviewed(place) {
             return;
         }
         if self.place != *place {
             self.select_place(place.clone(), window, cx);
         }
+        if !was_there {
+            self.reviews.beside.reset();
+        }
         self.in_settings = false;
         self.reviews.open = true;
+        self.reviews.beside.has_keys = self.shown_view().is_none();
         match &self.reviews.last {
             // As it was left, and with what changed since.
             Some((view, last, _)) if last == place => {
@@ -116,6 +141,7 @@ impl Workspace {
                 let subscription =
                     cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
                         ReviewEvent::Left => this.close_review(window, cx),
+                        ReviewEvent::Spread => this.spread_review(window, cx),
                         ReviewEvent::Commented => {
                             this.note_comments(cx);
                             cx.notify();
@@ -128,13 +154,13 @@ impl Workspace {
         self.show_selection(window, cx);
     }
 
-    /// Goes from the changes back to the terminals.
+    /// Leaves the changes for the terminals alone.
     pub(super) fn close_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.reviews.close();
         self.show_selection(window, cx);
     }
 
-    /// Goes to the changes of the place that is shown, or back.
+    /// Opens the changes of the place that is shown, or closes them.
     pub(crate) fn toggle_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.review().is_some() {
             self.close_review(window, cx);
@@ -180,9 +206,10 @@ impl Workspace {
         }
     }
 
-    /// What has the keys while the changes are shown.
+    /// What has the keys in the changes, when the keys are for them.
     pub(super) fn focus_of_review(&self, cx: &Context<Self>) -> Option<FocusHandle> {
-        self.review().map(|view| view.read(cx).focus(cx))
+        let view = self.review().filter(|_| self.keys_are_for_review())?;
+        Some(view.read(cx).focus(cx))
     }
 
     /// Whether the changes of a worktree that is ready are to be opened
@@ -234,8 +261,12 @@ impl Workspace {
             return None;
         }
         let colors = look.colors;
-        let shown = self.review().is_some();
-        let ground = Ground::of(shown, false, &colors);
+        let shown = self.is_review_whole();
+        let mut ground = Ground::of(shown, false, &colors);
+        if self.review().is_some() {
+            // As a tab that shares the screen with the one that has the keys.
+            ground.border = colors.accent;
+        }
         Some(
             div()
                 .id("changes-tab")
@@ -252,7 +283,7 @@ impl Workspace {
                     look,
                 ))
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                    this.open_review(&this.place.clone(), window, cx);
+                    this.toggle_review(window, cx);
                 }))
                 .child(
                     tab_face(&ground, narrow, look)
@@ -266,18 +297,13 @@ impl Workspace {
         )
     }
 
-    /// What is shown in the place of the terminals while the changes are
-    /// open.
-    pub(super) fn review_page(
-        &self,
-        look: Look,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    /// The changes with what goes with them, where they are open.
+    pub(super) fn review_page(&self, look: Look, cx: &mut Context<Self>) -> Option<AnyElement> {
         let view = self.review()?.clone();
-        let room = window.viewport_size().width;
-        let width: Pixels = room - self.panel.width(room);
-        view.update(cx, |view, _| view.fit(look, width));
+        let beside = &self.reviews.beside;
+        view.update(cx, |view, _| {
+            view.fit(look, beside.width(), beside.extent())
+        });
         Some(
             div()
                 .size_full()
@@ -286,6 +312,7 @@ impl Workspace {
                 .children(self.last_words(look, cx))
                 .child(div().flex_1().min_h_0().child(view))
                 .children(self.comments_bar(look, cx))
+                .children(self.remote_bar(look, cx))
                 .into_any_element(),
         )
     }
@@ -311,6 +338,12 @@ impl Workspace {
     fn last_words(&self, look: Look, cx: &mut Context<Self>) -> Option<AnyElement> {
         let colors = look.colors;
         let tab = self.who_speaks()?;
+        // Its terminal says it, next to the changes.
+        let on_screen =
+            self.selected() == Some(&tab.id) || self.panes().iter().any(|pane| pane.id == tab.id);
+        if on_screen && !self.is_review_whole() {
+            return None;
+        }
         let words = status::badge(tab)?.text;
         let unread = self.to_read(&self.place).as_ref() == Some(&tab.id);
         let to_it = if unread {
@@ -336,7 +369,7 @@ impl Workspace {
                     look,
                 ))
                 .child(
-                    small(status::label(tab).to_owned())
+                    small(status::on_tab(tab).1.to_owned())
                         .flex_shrink_0()
                         .max_w(px(210.))
                         .truncate(),

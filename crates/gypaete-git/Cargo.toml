@@ -12,4 +12,5 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+rustix = { workspace = true, features = ["process"] }
 thiserror.workspace = true

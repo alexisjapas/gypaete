@@ -334,7 +334,8 @@ pub(crate) fn label(session: &SessionInfo) -> &str {
 }
 
 /// What is written on the tab of a session: the mark its agent puts before
-/// its title, which is the only one there, and what the session is called.
+/// its title, which is the only one there, and what the session is called
+/// without it.
 /// The mark is there under a name the user chose too. An agent that ended
 /// has none: the last one it drew may say that it works.
 pub(crate) fn on_tab(session: &SessionInfo) -> (Option<char>, &str) {
@@ -821,7 +822,7 @@ mod tests {
         assert_eq!(on_tab(&titled("✳ ")), (Some('✳'), "claude"));
 
         // Nothing is taken from a title that has no mark.
-        for title in ["Claude Code", "~/src", "Écrire", "✳Review", "- x"] {
+        for title in ["Claude Code", "~/src", "À faire", "~ sh", "✳Review", "- x"] {
             assert_eq!(on_tab(&titled(title)), (None, title));
         }
         assert_eq!(on_tab(&titled("")), (None, "claude"));

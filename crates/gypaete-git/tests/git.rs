@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use gypaete_git::{
     Against, Change, Changes, Checkout, Extent, Git, GitCli, GitError, LineKind, Lines, Part,
-    Worktree,
+    Published, Worktree,
 };
 
 /// A directory that goes away with the test, holding one repository with
@@ -743,4 +743,67 @@ fn a_file_with_a_conflict_is_told_of_once() {
         .changed_lines(&fixture.repo(), &head, against, file, ALL)
         .expect("the lines are read");
     assert_eq!(lines.lines.len(), 6, "{:?}", lines_of(&lines));
+}
+
+#[test]
+fn a_branch_is_pushed_to_its_remote_and_what_others_pushed_is_fetched() {
+    let fixture = Fixture::new();
+    let (repo, git) = (fixture.repo(), &fixture.git);
+    let head = |name: &str| fixture.run(&["rev-parse", name]);
+    let of = |name: &str| -> Published {
+        let known = git.published(&repo).expect("the branches are listed");
+        let mut known = known.into_iter().filter(|known| known.branch == name);
+        known.next().expect("the branch is listed")
+    };
+    // Nowhere to go.
+    assert_eq!(git.published(&repo).expect("git answers"), []);
+    assert!(!git.fetch(&repo, false).expect("there is nothing to fetch"));
+
+    let hub = fixture.root.join("hub.git");
+    let hub_path = hub.to_str().expect("a readable path");
+    fixture.run(&["init", "--quiet", "--bare", hub_path]);
+    fixture.run(&["remote", "add", "origin", hub_path]);
+    let main = of("main");
+    assert_eq!((main.remote.as_str(), &main.commit), ("origin", &None));
+    assert!(!main.follows);
+
+    // Only the branch that is asked for, which follows it from then on.
+    fixture.run(&["branch", "other"]);
+    git.push(&repo, &main).expect("main is pushed");
+    let main = of("main");
+    assert_eq!(main.commit, Some(head("main")));
+    assert!(main.follows);
+    assert_eq!(of("other").commit, None);
+
+    // One that was started from what the remote has follows that: it goes
+    // under its own name all the same, and follows what it did.
+    fixture.run(&["branch", "--track", "fix", "origin/main"]);
+    let fix = of("fix");
+    assert_eq!((&fix.commit, fix.follows), (&None, true));
+    git.push(&repo, &fix).expect("fix is pushed");
+    assert_eq!(of("fix").commit, Some(head("fix")));
+    let followed = fixture.run(&["rev-parse", "--abbrev-ref", "fix@{upstream}"]);
+    assert_eq!(followed, "origin/main");
+
+    // Somebody else pushes.
+    let elsewhere = fixture.root.join("elsewhere");
+    let there = elsewhere.to_str().expect("a readable path");
+    fixture.run(&["clone", "--quiet", "--branch", "main", hub_path, there]);
+    fixture.run(&["-C", there, "commit", "--quiet", "--allow-empty", "-m", "b"]);
+    fixture.run(&["-C", there, "push", "--quiet"]);
+    let theirs = fixture.run(&["-C", there, "rev-parse", "HEAD"]);
+    assert_ne!(of("main").commit.as_ref(), Some(&theirs));
+    assert!(git.fetch(&repo, false).expect("the remote answers"));
+    assert_eq!(of("main").commit.as_ref(), Some(&theirs));
+    assert!(!git.fetch(&repo, true).expect("the remote answers"));
+    assert!(!repo.join(".git/FETCH_HEAD").exists());
+
+    // What they pushed is not overwritten.
+    fixture.commit("mine");
+    let refused = git.push(&repo, &of("main"));
+    assert!(matches!(&refused, Err(GitError::Refused(said)) if said.contains("rejected")));
+    assert_eq!(of("main").commit, Some(theirs));
+
+    std::fs::remove_dir_all(&hub).expect("the remote goes away");
+    assert!(matches!(git.fetch(&repo, false), Err(GitError::Refused(_))));
 }
