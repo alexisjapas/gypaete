@@ -7,6 +7,7 @@
 //! the window connects to the next one, which has found the same sessions.
 
 mod bones;
+mod company;
 mod frame;
 mod handovers;
 mod look;
@@ -467,6 +468,9 @@ pub(crate) struct Workspace {
     /// started, until they are gone.
     unfolded: HashSet<(&'static str, u64)>,
     accepted: HashSet<u64>,
+    /// The agents of one folder of which the user knows that they are there
+    /// together: it is not said again until another one is opened.
+    company_seen: HashSet<SessionId>,
     /// Where the button went down on what the window is moved by.
     moving: Option<Point<Pixels>>,
     /// Where the parts of the window were last drawn, for the tests to
@@ -568,6 +572,7 @@ impl Workspace {
             writing: None,
             unfolded: HashSet::new(),
             accepted: HashSet::new(),
+            company_seen: HashSet::new(),
             moving: None,
             drawn: Drawn::default(),
             #[cfg(test)]

@@ -1080,6 +1080,13 @@ one that is shown is brought into sight. From the list and the tabs:
   is for, and "Start its agent" starts a session that is stopped. One whose
   agent was closed first says that it was not handed over, on the line of the
   worktree it comes from too.
+- **A second agent in one folder** is said in the same place, on the tabs of
+  both: the name of the other, and that each can overwrite what the other
+  writes. Nothing is prevented and no key is taken. It is said until one of
+  them is closed or ends, or until "Dismiss", and then again once another agent
+  is opened there. The folder is the working tree, wherever in it they were
+  started, and the same directory outside of every repository. Terminals and
+  sessions that are stopped do not count.
 - **A worktree that is ready to be merged** says so on its line, with what
   was done and the mark of what is done, or that the main working tree moved
   on since. An agent that works or that waits there is told first. "Mark as
@@ -1488,6 +1495,10 @@ What milestone 1 leaves out, short of what a terminal user would expect:
 - A request that is handed over and not written yet is forgotten when the
   daemon restarts. Only Claude Code can be handed one: for a worktree where
   another agent works, `gypaete propose` says to tell the user.
+- An agent that is typed in a terminal is not known as one: the program of the
+  session is the shell. Nothing says then that it shares its folder with
+  another agent, nor of one that was started outside of Gypaete. "Dismiss" is
+  only known by the window it was clicked in, until it closes.
 - Agents other than Claude Code and Codex are not told of `gypaete propose`,
   and cannot be started with a first message by it.
 - Whether what an agent said last was read is only known by the window that

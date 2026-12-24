@@ -69,6 +69,7 @@ including the closest existing project, OxiMux.
 | Merging a worktree that is ready from the window, once what its agent said was read, and removing it with its tabs | 3 | Implemented, tried in tests only |
 | Several worktrees that are ready, merged one after the other | 3 | Planned |
 | A request that is off topic handed over to the agent that is on its subject, or proposed as a session in its worktree or in a new one | 3 | Implemented; Claude Code did its part in a few tries, on a throwaway repository |
+| A word in the window when a second agent is opened in a folder where one runs | 3 | Implemented, tried in tests only |
 | The changes of a worktree, file by file, opened before it is merged | 3 | Implemented, tried in tests only |
 | Comments on the lines of these changes, sent to an agent of the worktree at once | 3 | Implemented for Claude Code, tried in tests; the real one took such a message whole |
 | Push, pull and fetch from the window, and how far a branch is from its remote | 3 | Implemented, tried in tests only |

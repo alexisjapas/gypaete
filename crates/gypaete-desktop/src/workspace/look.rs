@@ -3713,6 +3713,7 @@ impl Render for Workspace {
             .child(self.tab_bar(main_width, look, window, cx))
             // Under the tabs, which stay on their marble.
             .children(disconnected)
+            .children(self.company_shown(look, cx))
             .children(self.update_shown(look, cx))
             .children(self.handed_over(look, cx))
             .children(self.proposed(look, cx))

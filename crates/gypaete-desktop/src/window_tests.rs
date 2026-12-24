@@ -3576,6 +3576,77 @@ fn what_an_agent_proposes_is_started_by_a_click() {
 
 #[test]
 #[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_second_agent_in_a_folder_is_said_and_nothing_is_prevented() {
+    let mut harness = Harness::start("printf one; cat");
+    harness.resize(1100., 700.);
+    harness.wait_until("the first session", |snapshot| {
+        snapshot.row_text(0) == "one"
+    });
+    harness.install_agent("claude");
+    let terminal = harness.act_for(|window| window.selected().cloned().expect("it is shown"));
+    let program = harness.connector.runtime_dir.path().join("agents/claude");
+    let program = program.to_string_lossy().into_owned();
+    let open = |harness: &mut Harness| {
+        let count = harness.act_for(|window| window.sessions.len());
+        let create = session_to_create(std::slice::from_ref(&program));
+        harness.act(|window, w, cx| window.start(create, None, w, cx));
+        harness.wait_for_window("the agent is there", |window| {
+            window.sessions.len() == count + 1 && window.selected().is_some()
+        });
+        harness.wait_until("it runs", |snapshot| {
+            snapshot.row_text(0).starts_with("agent claude")
+        });
+        harness.act_for(|window| window.selected().cloned().expect("it is shown"))
+    };
+    let is_said = |harness: &mut Harness| {
+        harness.draw();
+        harness.act_for(|window| window.drawn.at("dismiss-company").is_some())
+    };
+
+    // With a terminal, an agent is alone.
+    let first = open(&mut harness);
+    assert!(!is_said(&mut harness));
+
+    // The second one is started, and has the keys.
+    let second = open(&mut harness);
+    assert!(is_said(&mut harness));
+    harness.picture("company");
+    harness.press("h i enter");
+    harness.wait_until("what is typed reaches it", |snapshot| {
+        (0..4).any(|row| snapshot.row_text(row) == "hi")
+    });
+    assert!(is_said(&mut harness));
+
+    // It is said with the other one too, and not with the terminal.
+    harness.click_on(&format!("tab:{first}"));
+    assert!(is_said(&mut harness));
+    harness.click_on(&format!("tab:{terminal}"));
+    assert!(!is_said(&mut harness));
+
+    // Put away, it is with both, until another one is opened.
+    harness.click_on(&format!("tab:{second}"));
+    harness.click_on("dismiss-company");
+    assert!(!is_said(&mut harness));
+    harness.click_on(&format!("tab:{first}"));
+    assert!(!is_said(&mut harness));
+    let third = open(&mut harness);
+    assert!(is_said(&mut harness));
+
+    // Those that are left are known.
+    let client = Client::connect(
+        &harness.connector.runtime_dir.daemon_socket(),
+        "test",
+        |_| {},
+    )
+    .expect("connect to the daemon");
+    client.close_session(&third).expect("it is closed");
+    harness.wait_for_window("it is gone", |window| window.sessions.len() == 3);
+    harness.click_on(&format!("tab:{second}"));
+    assert!(!is_said(&mut harness));
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
 fn what_is_handed_over_is_shown_on_both_sides_and_can_be_withdrawn() {
     let mut harness = Harness::start("printf one; cat");
     harness.resize(1100., 700.);
