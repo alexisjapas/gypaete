@@ -79,4 +79,4 @@ changed in an afternoon does not need one.
 | [0038](0038-a-request-goes-to-the-agent-on-its-subject.md) | A request that is off topic goes to the agent that is on its subject, or else is proposed (refines 0031, 0033 and 0039) | Accepted |
 | [0039](0039-tasks-in-the-background-keep-an-agent-at-work.md) | Tasks an agent left in the background keep it at work (refines 0017 and 0032) | Accepted |
 | [0040](0040-each-window-says-that-it-is-open.md) | Each window says that it is open, and the icon hides it (refines 0022) | Proposed |
-| [0044](0044-worktrees-are-merged-together-once-tested-together.md) | Worktrees that go together are merged at once, after one test of the result (refines 0018, 0028, 0029 and 0033) | Proposed |
+| [0044](0044-worktrees-are-merged-together-once-tested-together.md) | Worktrees that go together are merged at once, after one test of the result (refines 0018, 0028, 0029 and 0033) | Accepted |

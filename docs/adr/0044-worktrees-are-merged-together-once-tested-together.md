@@ -1,6 +1,6 @@
 # ADR-0044: Worktrees that go together are merged at once, after one test of the result
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-24
 - Refines: [ADR-0018](0018-git-is-the-record-of-worktrees.md),
   [ADR-0028](0028-the-agent-of-a-worktree-says-it-is-ready-to-merge.md),
