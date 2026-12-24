@@ -92,6 +92,19 @@ impl Bones {
         }
     }
 
+    /// A worktree is among those that are being merged: its line is
+    /// remembered, for it to fall if it is told that it was.
+    pub(super) fn may_leave(&mut self, place: Place) {
+        self.leaving.entry(place).or_insert(false);
+    }
+
+    /// They were not merged after all, unless it was told that they were.
+    pub(super) fn stays(&mut self, place: &Place) {
+        if self.leaving.get(place) == Some(&false) {
+            self.leaving.remove(place);
+        }
+    }
+
     /// Records where a line is drawn: over it, of its size, and drawing
     /// nothing.
     fn note(&self, place: &Place, words: Words) -> impl IntoElement + use<> {

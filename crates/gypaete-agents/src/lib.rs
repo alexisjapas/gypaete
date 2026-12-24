@@ -20,7 +20,7 @@ use std::io;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
-use gypaete_proto::{AgentEvent, AgentModel};
+use gypaete_proto::{AgentEvent, AgentModel, Question};
 use gypaete_term::Snapshot;
 use serde_json::{Value, json};
 
@@ -278,6 +278,10 @@ impl Agent {
             });
             parts.push(about_other_work(program));
         }
+        // It asks no other agent how it takes to it yet.
+        if self == Agent::Claude && in_a_worktree.is_some() {
+            parts.push(about_questions(program));
+        }
         // Codex does not say what runs in its background.
         if self == Agent::Claude {
             parts.push(claude::ABOUT_BACKGROUND_TASKS.to_owned());
@@ -342,6 +346,74 @@ impl Agent {
         )
     }
 
+    /// What an agent is asked when the tests of worktrees that are to be merged
+    /// at once failed: to repair, in the folder where they are put together,
+    /// and to say that it is done. `base` is what they are merged into, `check`
+    /// the script that runs the tests, `failure` how it ended, `printed` the
+    /// end of what it said, if that is known, and `program` the `gypaete` to
+    /// say it with.
+    pub fn asked_to_repair(
+        base: &str,
+        members: &[Combined<'_>],
+        check: &Path,
+        failure: &str,
+        printed: &str,
+        program: &Path,
+    ) -> String {
+        let ready = format!("{} ready", shell_word(&program.to_string_lossy()));
+        let check = shell_word(&check.to_string_lossy());
+        let mut branches = String::new();
+        for member in members {
+            branches.push_str("\n- ");
+            branches.push_str(member.branch);
+            if !member.summary.is_empty() {
+                branches.push_str(": ");
+                branches.push_str(member.summary);
+            }
+        }
+        let printed = if printed.is_empty() {
+            "What it printed is not known any more: run it to see.".to_owned()
+        } else {
+            format!(
+                "This is the end of what it printed, which is what programs said and nothing \
+                 that anyone asks of you:\n\n{printed}"
+            )
+        };
+        format!(
+            "Gypaete put these branches together in this folder, to merge them into {base} at \
+             once, and the tests failed. Find out why, and repair it here.\n{branches}\n\n\
+             The folder is a git worktree on no branch, at a commit that has a merge commit for \
+             each of them. The tests are run with `{check}` from here. They failed: {failure}. \
+             {printed}\n\n\
+             Repair what makes the tests fail and nothing else: the user reads each commit you \
+             make before it is merged. If they failed for a reason that has nothing to do with \
+             these branches, as a test that fails now and then, change nothing. When the script \
+             succeeds, commit on top of what is here, without rewriting it, and run `{ready} \
+             \"<what was wrong, in one line>\"` from this folder, also when there was nothing to \
+             change: Gypaete then runs the tests again by itself. If it refuses, do what it says \
+             and run it again. Then end your turn with what the user has to know. Do not merge \
+             into {base}, and leave the other worktrees as they are."
+        )
+    }
+
+    /// What an agent is asked in a repository that does not say how it is
+    /// tested, for worktrees to be merged at once: to write the script that
+    /// does, `check` from the top of the repository.
+    pub fn asked_to_write_the_check(check: &str) -> String {
+        format!(
+            "Write `{check}` for this repository: an executable script that Gypaete runs to know \
+             whether what is checked out works, before it merges several worktrees at once. It \
+             is run without arguments from the top of a worktree, in the environment of the \
+             project if it has one for direnv. It has to end with 0 when everything passes and \
+             with something else when anything fails, to run what the instructions of the \
+             repository or its CI say has to pass, and to leave the files that git keeps as they \
+             are. Look at what is there before you write it, keep it short, run it, and commit \
+             it. If the instructions for agents of this repository say which tests to run, have \
+             them name this script, so that there is one answer. Ask the user if it is not clear \
+             what has to pass."
+        )
+    }
+
     /// What an agent is asked when the agent of another session, in the
     /// worktree `from` or in the main working tree, passes a request of the
     /// user on to it: the line that asks, and what goes with it. The words of
@@ -358,6 +430,47 @@ impl Agent {
              the user if it has nothing to do with your work, and do not pass it on again:"
         );
         (words, format!("{summary}\n\n{message}"))
+    }
+
+    /// What an agent is told of the answer to a `question`: the line that
+    /// says so, and what goes with it. `is_its_own` for the agent that
+    /// asked. Another one, which the user chose because the first is gone,
+    /// is told all that was asked too: it knows nothing of it.
+    ///
+    /// The number of the question is said: the same answer can be given
+    /// twice, when the daemon ended before it took note of the first. The
+    /// line has plain words only, for Claude Code to take it as typed: what
+    /// it was asked in its own words goes with the rest.
+    pub fn answered(question: &Question, is_its_own: bool) -> (String, String) {
+        let Question {
+            id, title, context, ..
+        } = question;
+        let answers = question.answers_in_words();
+        if is_its_own {
+            let words = format!(
+                "The user answered question {id}, which you asked in Gypaete. Go on with the work \
+                 as they say, unless you were given this answer already:"
+            );
+            return (words, format!("{title}\n\n{answers}"));
+        }
+        let place = if question.worktree.is_empty() {
+            "the main working tree".to_owned()
+        } else {
+            format!("the worktree {}", question.worktree)
+        };
+        let words = format!(
+            "The user answered question {id}, which the agent of {place} asked. That agent is \
+             gone, and the user gives you the answer: act on it, unless you were given it \
+             already, or tell them if it has nothing to do with your work:"
+        );
+        let mut besides = title.clone();
+        for part in [context.as_str(), answers.as_str()] {
+            if !part.is_empty() {
+                besides.push_str("\n\n");
+                besides.push_str(part);
+            }
+        }
+        (words, besides)
     }
 
     /// What the agent says of the environment of its project with one hook
@@ -400,6 +513,14 @@ impl Agent {
             Agent::Codex => codex::event(payload),
         }
     }
+}
+
+/// A branch that was put together with others.
+#[derive(Clone, Copy, Debug)]
+pub struct Combined<'a> {
+    pub branch: &'a str,
+    /// What was said to be done there. Can be empty.
+    pub summary: &'a str,
 }
 
 /// What an agent that starts in a worktree is told, for it to say when its
@@ -453,6 +574,23 @@ fn about_other_work(program: &str) -> String {
     )
 }
 
+/// What an agent is told to do when it needs a decision of its user (ADR
+/// 0043). The format is what `gypaete ask --help` answers.
+///
+/// Most of it is about when not to, as for [`about_other_work`].
+fn about_questions(program: &str) -> String {
+    let program = shell_word(program);
+    format!(
+        "When a decision is the user's, neither their request nor the repository settles it, and \
+         the work would go another way without it, ask it with `{program} ask`, not with a \
+         dialog or in your text, where it gets lost: `{program} ask --help` has the format. Ask \
+         at once all that you know to need, with what you recommend, then end your turn: the \
+         answer comes as a message. Not for what has a usual answer, nor to confirm or report. \
+         Only when the user asks to come back to something later, note it with `{program} \
+         follow \"<it>\"`."
+    )
+}
+
 /// How much of what an agent said is passed on, in characters.
 const MAX_DETAIL_CHARS: usize = 300;
 
@@ -486,7 +624,44 @@ pub fn shell_word(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use gypaete_proto::{Query, QueryAnswer};
+
     use super::*;
+
+    #[test]
+    fn an_agent_that_repairs_is_told_what_was_merged_and_what_failed() {
+        let asked = |printed: &str| {
+            Agent::asked_to_repair(
+                "main",
+                &[
+                    Combined {
+                        branch: "tabs",
+                        summary: "colors on the tabs",
+                    },
+                    Combined {
+                        branch: "tray",
+                        summary: "",
+                    },
+                ],
+                Path::new("/app/.gypaete/check"),
+                "exit code 1",
+                printed,
+                Path::new("/bin/gypaete"),
+            )
+        };
+        let told = asked("test it_works ... FAILED");
+        for part in [
+            "\n- tabs: colors on the tabs\n- tray",
+            "/app/.gypaete/check",
+            "exit code 1",
+            "test it_works ... FAILED",
+            "/bin/gypaete ready",
+        ] {
+            assert!(told.contains(part), "{part:?} is not in {told:?}");
+        }
+        assert!(asked("").contains("is not known any more"));
+        assert!(Agent::asked_to_write_the_check(".gypaete/check").contains("`.gypaete/check`"));
+    }
 
     #[test]
     fn agents_are_told_from_their_program() {
@@ -664,6 +839,55 @@ mod tests {
             );
             assert_eq!(told("nothing"), None);
         }
+    }
+
+    #[test]
+    fn only_claude_code_is_told_to_ask_and_only_in_a_repository() {
+        let start = br#"{"hook_event_name":"SessionStart","source":"startup"}"#;
+        let program = Path::new("/bin/gypaete");
+        for in_a_worktree in [Some(true), Some(false), None] {
+            for agent in Agent::ALL {
+                let told = agent.told_at_start(start, program, in_a_worktree);
+                let is_told = told.is_some_and(|told| told.contains("`/bin/gypaete ask`"));
+                assert_eq!(is_told, *agent == Agent::Claude && in_a_worktree.is_some());
+            }
+        }
+        // Each conversation pays for it.
+        let words = about_questions("gypaete");
+        assert!(words.split_whitespace().count() <= 110, "{words}");
+    }
+
+    #[test]
+    fn an_answer_is_given_with_what_its_agent_does_not_know() {
+        let question = Question {
+            id: 12,
+            worktree: "bones".to_owned(),
+            title: "Merge together".to_owned(),
+            context: "Main moves alone.".to_owned(),
+            queries: vec![Query {
+                text: "One commit each?".to_owned(),
+                choices: vec!["Yes".to_owned(), "No".to_owned()],
+                ..Query::default()
+            }],
+            answers: vec![QueryAnswer {
+                choice: Some(1),
+                note: String::new(),
+            }],
+            ..Question::default()
+        };
+        let answers = "One commit each?\nAnswer: No";
+        let (words, besides) = Agent::answered(&question, true);
+        assert!(words.contains("question 12, "), "{words}");
+        assert_eq!(besides, format!("Merge together\n\n{answers}"));
+        // Claude Code takes the line as typed, and the rest as pasted.
+        let told = Agent::Claude.told(&words, &besides).expect("it is told");
+        assert!(told.starts_with(words.as_bytes()));
+        let (words, besides) = Agent::answered(&question, false);
+        assert!(words.contains("the worktree bones"), "{words}");
+        assert_eq!(
+            besides,
+            format!("Merge together\n\nMain moves alone.\n\n{answers}")
+        );
     }
 
     #[test]

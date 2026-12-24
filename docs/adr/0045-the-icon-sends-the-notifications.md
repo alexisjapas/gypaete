@@ -3,13 +3,14 @@
 - Status: Proposed
 - Date: 2026-12-24
 - Refines: [ADR-0017](0017-agent-status-from-hooks-on-the-command-line.md),
-  [ADR-0022](0022-an-icon-in-the-notification-area-as-a-client-of-its-own.md)
-  and [ADR-0040](0040-each-window-says-that-it-is-open.md)
+  [ADR-0022](0022-an-icon-in-the-notification-area-as-a-client-of-its-own.md),
+  [ADR-0040](0040-each-window-says-that-it-is-open.md) and
+  [ADR-0043](0043-what-waits-for-the-user-is-kept-in-one-panel.md)
 
 ## Context
 
-The desktop is told when an agent waits, when it is done, and when it
-proposes a session. The window sent those notifications. "Hide" closes the
+The desktop is told when an agent waits, when it is done, when it asks
+something (ADR-0043) and when it proposes a session. The window sent those notifications. "Hide" closes the
 window (ADR-0040), so there were none left when they matter most. The owner
 asked whether the icon is the right place for them, or the daemon, or a
 daemon for notifications alone.
@@ -39,13 +40,13 @@ showed before. Other desktops were not looked at.
 
 ## Decision
 
-**The icon sends every notification**, whether a window is open or not. It
+**The icon sends every notification about a session**, whether a window is open or not. It
 is the small program that is always there, on the computer the user is in
 front of; it has the session bus, and the daemon tells it what changes.
 
 **What is told does not change**: an agent that starts to wait, one that is
-done, one that proposes a session; nothing for the session that is looked
-at; and an agent with tasks in the background is not done (ADR-0039). The
+done, one that asks something, one that proposes a session; nothing for the
+session that is looked at; and an agent with tasks in the background is not done (ADR-0039). The
 rules are in `gypaete-client`, for the icon and for a window alike.
 
 **A window says what is looked at**, on the socket of ADR-0040, which so far
@@ -55,15 +56,23 @@ session that is looked at (`looks`), and says `looks` again each time that
 changes. The session looked at is the selected one, in a window that is
 active, with nothing over it.
 
+**A question goes by where it would be read.** ADR-0043 opens its panel in
+front of the terminal it is asked from, when there is room, and tells the
+user otherwise. The icon cannot know that, and has to before the question
+comes. So the window also says, each time it changes, which sessions have
+their questions shown there: those the panel lists, or would open for.
+
 **A window tells by itself when no icon does**: with `--no-tray`, without
 the program, or once the icon is gone. The connection is what says it: from
-`tells` until it ends, the window tells nothing.
+`tells` until it ends, the window tells nothing of a session.
 
 **A notification is taken back once it is of no use**: the agent goes on,
-the session ends or is closed, the proposal is answered, or the user looks
-at the session. There is one for the status of a session, which the next
-status replaces, and one for each proposal. An icon that leaves for good
-takes back all of its own, since nobody would hear a click on them.
+the session ends or is closed, the proposal or the question is answered, or
+the user looks at the session. There is one for the status of a session,
+which the next status replaces, one for each proposal and one for each
+question. That of a question stays when its session only ends, since the
+question does. An icon that leaves for good takes back all of its own, since
+nobody would hear a click on them.
 
 **A click leads to the session** the way the menu does: in the window that
 is open, else in the one on its way, else in a new one. There is never a
@@ -78,13 +87,19 @@ one left by another process is not believed. The same comparison is made
 when the daemon was replaced. An icon with no memory tells nothing of what
 it finds when it starts.
 
-**A question of an agent (ADR-0043) will be one more subject**, beside a
-status and a proposal. It is not built here.
+**What is about no session stays with the window**: the notifications of the
+worktrees that are merged at once (ADR-0044). They are about a repository,
+and a click on them leads to a place that the socket of a window has no word
+for. They can come to the icon later, in the same way.
 
 ## Consequences
 
 - Hiding the window no longer silences Gypaete. Several windows no longer
   tell the same thing several times.
+- While no window is open, nothing notifies of worktrees that are merged at
+  once, and several windows each do. Nothing takes those back.
+- A question whose session is closed is no longer notified, though it still
+  waits. The eye of the icon and its menu still count it.
 - The icon is not only for looking any more. With `--no-tray` and no icon
   there, things are as before this record: the window tells, and takes
   nothing back.

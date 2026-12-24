@@ -7,8 +7,8 @@ use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::{
-    Against, Change, Changes, Checkout, Git, GitError, Lines, MINIMUM_VERSION, Part, Published,
-    Worktree, porcelain,
+    Against, Change, Changes, Checkout, Combined, Git, GitError, Lines, MINIMUM_VERSION,
+    MergeCommit, Part, Published, Worktree, porcelain,
 };
 
 /// Variables that point git at a repository. Whoever started the daemon may
@@ -83,7 +83,7 @@ impl GitCli {
         command
     }
 
-    fn run(&self, mut command: Command) -> Result<Output, GitError> {
+    pub(crate) fn run(&self, mut command: Command) -> Result<Output, GitError> {
         command.output().map_err(|error| match error.kind() {
             io::ErrorKind::NotFound => GitError::Missing,
             _ => GitError::Run(error),
@@ -174,6 +174,10 @@ impl Git for GitCli {
                 args.extend(["-b".as_ref(), OsStr::new(name)]);
                 base
             }
+            Checkout::Detached(commit) => {
+                args.push("--detach".as_ref());
+                Some(commit)
+            }
         };
         // What follows is a path and a commit, whatever they start with.
         args.extend(["--".as_ref(), path.as_os_str()]);
@@ -246,12 +250,44 @@ impl Git for GitCli {
             "merge",
             "--ff-only",
             "--no-autostash",
+            // Git would replace a file it ignores, such as a `.env`, without
+            // a word.
+            "--no-overwrite-ignore",
             "--quiet",
             "--end-of-options",
             commit,
         ];
+        self.check_version()?;
+        let mut command = self.command(Some(path));
+        // What it says is looked at below: it is not to be translated.
+        command.args(args).env("LANGUAGE", "C");
+        let output = self.run(command)?;
+        let files = in_the_way(&output.stderr);
+        if output.status.success() || files.is_empty() {
+            return refusal(&output);
+        }
+        Err(GitError::InTheWay {
+            directory: path.to_owned(),
+            files,
+        })
+    }
+
+    fn move_to(&self, path: &Path, commit: &str) -> Result<(), GitError> {
+        let args = ["checkout", "--quiet", "--force", "--detach", commit, "--"];
         let output = self.git(Some(path), args)?;
         refusal(&output)
+    }
+
+    fn in_the_way(&self, path: &Path, commit: &str) -> Result<(), GitError> {
+        self.find_in_the_way(path, commit)
+    }
+
+    fn combine(&self, directory: &Path, one: &str, other: &str) -> Result<Combined, GitError> {
+        self.combine_commits(directory, one, other)
+    }
+
+    fn commit_merge(&self, directory: &Path, merge: MergeCommit<'_>) -> Result<String, GitError> {
+        self.write_merge(directory, merge)
     }
 
     fn repair_worktrees(&self, directory: &Path, moved: &[PathBuf]) -> Result<(), GitError> {
@@ -324,6 +360,28 @@ pub(crate) fn unexpected(command: &str, output: &Output) -> GitError {
     }
 }
 
+/// The files that git says it does not keep and would have replaced, or the
+/// directories that hold some. None when it refused for another reason, or
+/// says it in words that are not known here.
+fn in_the_way(written: &[u8]) -> Vec<String> {
+    let written = String::from_utf8_lossy(written);
+    let mut files = Vec::new();
+    let mut listing = false;
+    for line in written.lines() {
+        match line.strip_prefix('\t') {
+            Some(file) if listing => {
+                files.push(file.chars().filter(|ch| !ch.is_control()).collect());
+            }
+            Some(_) => {}
+            None => {
+                listing = line.contains("untracked working tree files would be overwritten")
+                    || line.contains("would lose untracked files in them");
+            }
+        }
+    }
+    files
+}
+
 /// What git wrote, on one line and of a bounded length: its lines joined,
 /// without the hints it adds for someone at a terminal, and without the
 /// prefix that says how serious it is.
@@ -382,6 +440,37 @@ mod tests {
         let cut = said(long.as_bytes());
         assert_eq!(cut.chars().count(), SAID_CHARACTERS);
         assert!(cut.ends_with('…'));
+    }
+
+    #[test]
+    fn files_in_the_way_are_told_from_other_refusals() {
+        // As git 2.56.1 says them, with every kind at once.
+        let written = b"error: Your local changes to the following files would be overwritten \
+            by merge:\n\tREADME\nPlease commit your changes or stash them before you merge.\n\
+            error: Updating the following directories would lose untracked files in them:\n\
+            \tout\n\n\
+            error: The following untracked working tree files would be overwritten by merge:\n\
+            \t.env\n\ta b.log\nPlease move or remove them before you merge.\nAborting\n";
+        assert_eq!(in_the_way(written), ["out", ".env", "a b.log"]);
+        assert!(in_the_way(b"fatal: Not possible to fast-forward, aborting.\n").is_empty());
+
+        let told = |files: &[&str]| {
+            let error = GitError::InTheWay {
+                directory: "/app".into(),
+                files: files.iter().map(|file| (*file).to_owned()).collect(),
+            };
+            error.to_string()
+        };
+        assert_eq!(
+            told(&[".env"]),
+            "/app holds .env, which git does not keep and which would be lost: \
+             move or rename it first"
+        );
+        assert_eq!(
+            told(&["a", "b", "c", "d", "e"]),
+            "/app holds a, b, c and 2 more, which git does not keep and which would be lost: \
+             move or rename them first"
+        );
     }
 
     #[test]

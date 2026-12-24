@@ -18,8 +18,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use gypaete_client::{
-    AgentEvent, AgentEventKind, Client, CreateSession, Proposal, RuntimeDir, SessionId, Status,
-    Subject, WindowRequest, WindowSocket,
+    AgentEvent, AgentEventKind, Ask, Client, CreateSession, Proposal, Query, QuestionChange,
+    RuntimeDir, SessionId, Status, Subject, WindowRequest, WindowSocket,
 };
 use gypaete_daemon::{Daemon, DaemonConfig, GitCli, ThreadLauncher};
 use gypaete_term::GridSize;
@@ -1528,6 +1528,87 @@ fn nothing_is_told_of_the_session_the_user_looks_at() {
     window.looks_at(Some(&other));
     drop(window);
     desktop.report(&other, event(AgentEventKind::TurnEnded));
+    notifications.shown(DONE, "");
+    notifications.nothing();
+}
+
+#[test]
+fn what_an_agent_asks_is_told_until_it_is_answered() {
+    let desktop = Desktop::new();
+    let notifications = desktop.show_notifications();
+    let _daemon = desktop.start_daemon();
+    let client = desktop.client();
+    let session = desktop.start_session(&client);
+    let ask = |title: &str| {
+        let asked = Ask {
+            title: title.to_owned(),
+            queries: vec![Query {
+                choices: vec!["One".to_owned(), "Other".to_owned()],
+                ..Query::default()
+            }],
+            ..Ask::default()
+        };
+        client.ask(&session, asked).expect("it is asked")
+    };
+    // What is asked before the icon is there is no news.
+    ask("Which name?");
+    let _tray = desktop.run_tray(&[]);
+    let item = desktop.registration();
+    desktop.wait_for_eye(&item, "gypaete-eye-attention");
+    let asks = "fix_parser asks you";
+    let color = ask("Which color?");
+    let shown = notifications.shown(asks, "Which color?");
+
+    // The end of the turn is told beside it, and does not take it back.
+    desktop.report(&session, event(AgentEventKind::TurnStarted));
+    desktop.report(&session, event(AgentEventKind::TurnEnded));
+    let done = notifications.shown(DONE, "");
+    client
+        .change_question(color, QuestionChange::PutAway)
+        .expect("put it away");
+    notifications.closed(shown);
+
+    // An icon that starts again tells what was asked meanwhile, and that
+    // alone.
+    ask("Which size?");
+    let size = notifications.shown(asks, "Which size?");
+    let held = desktop.root.join("held");
+    std::fs::write(&held, "").expect("write");
+    desktop.click(&item, "Restart Gypaete");
+    assert_eq!(desktop.ran(), desktop.says("gypaete", "daemon --replace"));
+    ask("Which shape?");
+    std::fs::remove_file(&held).expect("remove");
+    let item = desktop.registration();
+    let shape = notifications.shown(asks, "Which shape?");
+
+    // The user looks at the session, in a window with no room for what is
+    // asked there: what they were told of the turn is taken back alone.
+    let (window, _asked) = desktop.open_a_window();
+    let has_line = |label: &str| {
+        desktop.wait_for(label, || {
+            let menu = desktop.menu(&item)?;
+            menu.iter().any(|line| line.label == label).then_some(())
+        });
+    };
+    has_line("Hide Gypaete");
+    window.looks_at(Some(&session));
+    notifications.closed(done);
+    ask("Which side?");
+    let side = notifications.shown(asks, "Which side?");
+    // Then they have it in front of them.
+    window.shows_questions_of(std::slice::from_ref(&session));
+    // In any order: one that was not quite there yet is closed at once.
+    let mut closed = [(); 3].map(|()| notifications.asked.recv_timeout(PATIENCE));
+    closed.sort_by_key(|asked| match asked {
+        Ok(Asked::Close(id)) => *id,
+        other => panic!("one was to be closed, and not {other:?}"),
+    });
+    assert_eq!(closed, [size, shape, side].map(|id| Ok(Asked::Close(id))));
+    ask("Which end?");
+    has_line("An agent asks: Which end?");
+    window.looks_at(None);
+    desktop.report(&session, event(AgentEventKind::TurnStarted));
+    desktop.report(&session, event(AgentEventKind::TurnEnded));
     notifications.shown(DONE, "");
     notifications.nothing();
 }

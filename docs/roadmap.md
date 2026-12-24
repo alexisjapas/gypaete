@@ -314,6 +314,10 @@ What came out of it so far:
     of the next one is asked to take it in and to run the tests again
     ([ADR-0033](adr/0033-the-agents-of-late-worktrees-are-asked-one-at-a-time.md)).
     **Exists** since 2026-12-24, for Claude Code.
+  - Several that go together, merged at once after one test of the result
+    ([ADR-0044](adr/0044-worktrees-are-merged-together-once-tested-together.md)).
+    **Exists** since 2026-12-24, tried in tests and not in daily work. The
+    agent that repairs is Claude Code. Resolving conflicts there is **planned**.
 - The changes of a worktree, file by file, against the branch of the main
   working tree, opened before it is merged
   ([ADR-0032](adr/0032-the-changes-of-a-worktree-are-read-in-its-place.md)).
@@ -323,6 +327,12 @@ What came out of it so far:
   and only while it is at rest (the same decision). **Exists** since
   2026-12-24, for Claude Code only. The real one took such a message whole in
   a throwaway repository; it was not used in daily work.
+- What waits for the user, in one panel by project: what agents ask with
+  `gypaete ask`, the documents to accept and the points to follow, all kept on
+  disk, with the answers given to the agent as messages
+  ([ADR-0043](adr/0043-what-waits-for-the-user-is-kept-in-one-panel.md)).
+  The owner asked for it on 2026-12-24. **Exists** since that day, for Claude
+  Code.
 - Push from the tool, with where each branch stands against its remote, and the
   remotes fetched every five minutes while a window is open
   ([ADR-0035](adr/0035-the-daemon-talks-to-remotes.md)). **Exists**

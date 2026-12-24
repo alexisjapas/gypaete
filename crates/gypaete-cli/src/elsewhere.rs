@@ -131,7 +131,9 @@ fn what_it_runs_with(here: &SessionInfo, agents: &[AgentInfo]) -> String {
 /// each worktree that has none.
 fn places(here: &SessionInfo, sessions: &[SessionInfo], worktrees: &[WorktreeInfo]) -> Vec<String> {
     let mut lines = Vec::new();
-    for worktree in worktrees.iter().filter(|worktree| !worktree.missing) {
+    // Where worktrees are put together to be merged is no place to work.
+    let is_a_place = |worktree: &&WorktreeInfo| !worktree.missing && worktree.together.is_none();
+    for worktree in worktrees.iter().filter(is_a_place) {
         let agents: Vec<&SessionInfo> = sessions
             .iter()
             .filter(|session| {

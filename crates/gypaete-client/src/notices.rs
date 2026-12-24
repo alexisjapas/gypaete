@@ -4,7 +4,8 @@
 
 use std::path::Path;
 
-use gypaete_proto::{SessionId, SessionInfo, Status, WorktreeInfo};
+use gypaete_proto::local::MERGING_FOLDER;
+use gypaete_proto::{Question, SessionId, SessionInfo, Status, WorktreeInfo};
 
 /// What a notice of a session is about. Two of the same session about the
 /// same thing are the same news.
@@ -15,21 +16,25 @@ pub enum Subject {
     Status(u64),
     /// Its agent proposes to start a session: the number of the proposal.
     Proposal(u64),
+    /// Its agent asks the user something: the number of the question.
+    Question(u64),
 }
 
 const STATUS: &str = "status";
 const PROPOSAL: &str = "proposal";
+const QUESTION: &str = "question";
 
 impl Subject {
-    /// Whether what was told is still so. Once it is not, there is nothing
-    /// left to answer or to look at.
+    /// Whether what was told is still so, by what is known of its session.
+    /// Once it is not, there is nothing left to answer or to look at. A
+    /// question is not for the session to tell: it stays open when the
+    /// session stops.
     pub fn is_current(&self, session: &SessionInfo) -> bool {
-        if session.stopped || session.exit.is_some() {
-            return false;
-        }
+        let is_over = session.stopped || session.exit.is_some();
         match self {
-            Self::Status(_) => asks_for_the_user(session.status),
-            Self::Proposal(id) => session.proposals.iter().any(|known| known.id == *id),
+            Self::Status(_) => !is_over && asks_for_the_user(session.status),
+            Self::Proposal(id) => !is_over && session.proposals.iter().any(|known| known.id == *id),
+            Self::Question(_) => true,
         }
     }
 
@@ -38,6 +43,7 @@ impl Subject {
         match self {
             Self::Status(since) => format!("{STATUS} {since}"),
             Self::Proposal(id) => format!("{PROPOSAL} {id}"),
+            Self::Question(id) => format!("{QUESTION} {id}"),
         }
     }
 
@@ -48,6 +54,7 @@ impl Subject {
         match kind {
             STATUS => Some(Self::Status(number)),
             PROPOSAL => Some(Self::Proposal(number)),
+            QUESTION => Some(Self::Question(number)),
             _ => None,
         }
     }
@@ -165,6 +172,17 @@ fn news(
     news
 }
 
+/// What to tell the user when the agent of a session asks them something.
+pub fn asks(session: &SessionInfo, question: &Question) -> Notice {
+    Notice {
+        session: session.id.clone(),
+        subject: Subject::Question(question.id),
+        body: question.title.clone(),
+        who: who(session),
+        what: "asks you",
+    }
+}
+
 /// What to call a session in a sentence. The title a program sets changes
 /// with what it does: the name the user chose comes first, then the agent,
 /// then the program.
@@ -194,6 +212,17 @@ pub fn program_name(session: &SessionInfo) -> &str {
 /// the daemon did not say, the name of the worktree. `name` is that name,
 /// empty for the main working tree.
 pub fn worktree_label(name: &str, worktree: Option<&WorktreeInfo>) -> String {
+    if let Some(together) = worktree.and_then(|worktree| worktree.together.as_ref()) {
+        let base = match together.base.as_str() {
+            "" => "main",
+            base => base,
+        };
+        return format!("Merging into {base}");
+    }
+    // A question that was asked there outlives the merge.
+    if name == MERGING_FOLDER {
+        return "worktrees merged together".to_owned();
+    }
     let is_main = name.is_empty();
     match worktree {
         Some(worktree) if !worktree.branch.is_empty() => worktree.branch.clone(),
@@ -374,6 +403,23 @@ mod tests {
     }
 
     #[test]
+    fn a_question_is_told_and_outlives_its_session() {
+        let question = Question {
+            id: 7,
+            title: "Which color?".to_owned(),
+            ..Question::default()
+        };
+        let stopped = SessionInfo {
+            stopped: true,
+            ..session(Status::Done, "")
+        };
+        let notice = asks(&stopped, &question);
+        assert_eq!(notice.title("app › main"), "claude in app › main asks you");
+        assert_eq!(notice.body, "Which color?");
+        assert!(notice.subject.is_current(&stopped));
+    }
+
+    #[test]
     fn what_was_told_is_over_once_the_agent_goes_on() {
         let subject = Subject::Status(10);
         for (status, current) in [
@@ -442,12 +488,16 @@ mod tests {
 
     #[test]
     fn a_subject_is_two_words() {
-        for subject in [Subject::Status(1_700_000), Subject::Proposal(7)] {
+        for subject in [
+            Subject::Status(1_700_000),
+            Subject::Proposal(7),
+            Subject::Question(3),
+        ] {
             let words = subject.to_words();
             let read = Subject::from_words(&mut words.split_whitespace());
             assert_eq!(read, Some(subject), "{words:?}");
         }
-        for unknown in ["", "status", "status x", "question 3"] {
+        for unknown in ["", "status", "status x", "wish 3"] {
             let read = Subject::from_words(&mut unknown.split_whitespace());
             assert_eq!(read, None, "{unknown:?}");
         }

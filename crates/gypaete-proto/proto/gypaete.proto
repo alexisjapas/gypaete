@@ -248,6 +248,10 @@ message Worktree {
   // Absent when it is on no branch, and when nothing says which remote its
   // branch goes to.
   RemoteBranch remote = 10;
+  // Set for the folder where several worktrees are put together, and tested,
+  // before they are merged: it is not the work of anyone. At most one in a
+  // repository.
+  Together together = 80;
 }
 
 // The branch of a remote that has the name of a local one.
@@ -701,6 +705,11 @@ message ClientMessage {
     // Only when attached, and with a numbering that a frame of the session
     // gave: a host that gives none does not answer. Reply: `Lines`.
     ReadLines read_lines = 60;
+    // About what waits for the user. Those of a session, `ask`, `answered`
+    // and `follow`, are about this one.
+    QuestionRequest questions = 70;
+    // Merging several worktrees of a repository at once.
+    TogetherRequest together = 80;
   }
 }
 
@@ -1018,6 +1027,66 @@ message MergeWorktree {
   bool delete_branch = 5;
 }
 
+// Worktrees of a repository that are merged at once (ADR 0044). They are put
+// together in a folder apart, where the script `.gypaete/check` of the main
+// working tree is run, and what the main working tree has checked out is then
+// brought forward to exactly what was tested.
+message TogetherRequest {
+  // The name of the repository.
+  string repository = 1;
+  oneof body {
+    // Which of them go together. Nothing is changed. Reply: `Combination`.
+    Candidates try = 2;
+    // Put them together and test the result. Refused, with nothing done, when
+    // one is not ready any more or conflicts, when an agent works there, when
+    // there is no script, and while others are being merged. Reply: `Ok`, once
+    // the tests are about to start.
+    MergeTogether merge = 3;
+    // Give up: the folder apart goes away with what runs there, and nothing is
+    // merged. Reply: `Ok`, also when nothing is under way.
+    CancelTogether cancel = 4;
+    // The tests failed: have an agent repair, in the folder apart. Reply:
+    // `Ok`.
+    StartSession repair = 5;
+    // The tests succeeded, and the user agrees to what they have not seen
+    // before. Reply: `Ok`, once it is on its way.
+    AgreeTogether agree = 6;
+    // Have an agent write the script, in a worktree of its own. Reply:
+    // `Session`.
+    StartSession write_check = 7;
+  }
+}
+
+message Candidate {
+  // The name of the worktree.
+  string name = 1;
+  // The commit it was listed with.
+  string head = 2;
+}
+
+message Candidates {
+  // In the order they are to be merged.
+  repeated Candidate worktrees = 1;
+}
+
+message MergeTogether {
+  repeated Candidate worktrees = 1;
+  // The sessions in these worktrees that the user knows of: they are closed
+  // once it is merged.
+  repeated string close = 2;
+  // The branches are deleted too.
+  bool delete_branches = 3;
+  // What the session that runs the tests is given.
+  StartSession start = 4;
+}
+
+message CancelTogether {}
+
+message AgreeTogether {
+  // The commit the user agrees to: `Worktree.head` of the folder apart.
+  string head = 1;
+}
+
 // Gives the branch a worktree has checked out another name. The worktree
 // stays where it is and keeps its own name, and what runs in it goes on.
 // Refused for the main working tree, for a worktree that is on no branch,
@@ -1048,6 +1117,182 @@ message SetAgents {
   // The name of the one that is preferred, which must be offered. Empty:
   // none, and a shell is started where no choice is given.
   string preferred = 2;
+}
+
+// What agents ask the user, and what the user follows. What is changed is
+// answered once it is on disk; the clients that subscribed are then told
+// (`QuestionsChanged`).
+message QuestionRequest {
+  oneof request {
+    // Reply: `Questions`.
+    ListQuestions list = 1;
+    // Reply: `Number`, that of the question.
+    Ask ask = 2;
+    // Reply: `Ok`.
+    AnswerQuestion answer = 3;
+    // The user answered a question in the terminal: its agent says so.
+    // Reply: `Ok`.
+    AnsweredInTerminal answered = 4;
+    // Reply: `Ok`.
+    ChangeQuestion change = 5;
+    // Reply: `Document`, the text of the one that goes with a question.
+    uint64 read_document = 6;
+    // Reply: `Ok`.
+    Follow follow = 7;
+    // Reply: `Ok`.
+    TickFollowUp tick = 8;
+  }
+}
+
+message ListQuestions {}
+
+// What the agent of a session asks its user. It replaces what the same
+// session asked under the same title and that is not answered.
+message Ask {
+  // In one line.
+  string title = 1;
+  // What the user has to know to answer, as paragraphs, titles and lists of
+  // Markdown.
+  string context = 2;
+  repeated Query queries = 3;
+  // What there is to read before answering; absent for nothing.
+  Document document = 4;
+}
+
+// One question, among those that are answered together.
+message Query {
+  // What is asked. May be empty when it is the only one: the title says it.
+  string text = 1;
+  // Why it is asked; may be empty.
+  string why = 2;
+  repeated string choices = 3;
+  // Which choice is recommended, the first being 1; 0 for none.
+  uint32 recommended = 4;
+}
+
+message Document {
+  // The name of its file.
+  string name = 1;
+  string text = 2;
+}
+
+// What the user answers to one `Query`: a choice, words of their own, or
+// both.
+message QueryAnswer {
+  // The first is 1; 0 for none of them.
+  uint32 choice = 1;
+  string note = 2;
+}
+
+message AnswerQuestion {
+  // `Question.id`.
+  uint64 id = 1;
+  // One for each query, in their order.
+  repeated QueryAnswer answers = 2;
+  // The session whose agent is given it. Empty: nobody is, the user passes
+  // it on by themselves.
+  string to = 3;
+}
+
+message AnsweredInTerminal {
+  uint64 id = 1;
+  // What was decided, in the words of the agent.
+  string answer = 2;
+}
+
+message ChangeQuestion {
+  enum Change {
+    // Never sent.
+    CHANGE_UNSPECIFIED = 0;
+    // The answer is not to be written after all. Refused once it is.
+    CHANGE_TAKE_BACK = 1;
+    // The user does not answer it.
+    CHANGE_PUT_AWAY = 2;
+    // They do after all.
+    CHANGE_BRING_BACK = 3;
+  }
+  uint64 id = 1;
+  Change change = 2;
+}
+
+// Something the user wants to come back to.
+message Follow {
+  // The repository it is about, by its name. Not read when a session says
+  // it: it is about its own.
+  string repository = 1;
+  string text = 2;
+}
+
+message TickFollowUp {
+  // `FollowUp.id`.
+  uint64 id = 1;
+  // It is done, or it is not after all.
+  bool done = 2;
+}
+
+// What was asked of the user, until long after they answered.
+message Question {
+  enum Step {
+    // Never sent. From a newer daemon: a step this version does not know.
+    STEP_UNSPECIFIED = 0;
+    // The user has not answered.
+    STEP_OPEN = 1;
+    // They did, and their answer is not written yet: `words` says why.
+    STEP_HELD = 2;
+    // It was written to the agent, which has not started on it.
+    STEP_WRITTEN = 3;
+    // The agent started on it: it is over.
+    STEP_TAKEN = 4;
+    // The user answered in the terminal, and `words` says what: over.
+    STEP_IN_TERMINAL = 5;
+    // The user passed the answer on by themselves: over.
+    STEP_BY_HAND = 6;
+    // The user put it away without an answer: over.
+    STEP_PUT_AWAY = 7;
+  }
+  // Given by the daemon: no two have the same.
+  uint64 id = 1;
+  // `Session.id` of the one that asks. It may be closed since.
+  string session = 2;
+  // `Session.id` of the one that is given the answer; empty before there is
+  // one.
+  string to = 3;
+  // Where the session that asks was, and its agent, as they were then.
+  string repository = 4;
+  string worktree = 5;
+  string agent = 6;
+  string title = 7;
+  string context = 8;
+  repeated Query queries = 9;
+  // The name of the document that goes with it; empty for none.
+  string document = 10;
+  repeated QueryAnswer answers = 11;
+  Step step = 12;
+  string words = 13;
+  uint64 asked_unix_ms = 14;
+  // When it came to this step.
+  uint64 step_unix_ms = 15;
+}
+
+message FollowUp {
+  // Given by the daemon: no two have the same.
+  uint64 id = 1;
+  string repository = 2;
+  // The worktree it was said in; empty for the main one, and when the user
+  // wrote it down themselves.
+  string worktree = 3;
+  // `Session.id` of the one it was said in; empty when the user wrote it.
+  string session = 4;
+  string text = 5;
+  uint64 created_unix_ms = 6;
+  // 0 when it is not done.
+  uint64 done_unix_ms = 7;
+}
+
+message QuestionList {
+  // In the order they were asked and written down.
+  repeated Question questions = 1;
+  repeated FollowUp follow_ups = 2;
 }
 
 // Stops the daemon. Its clients are hung up on. The sessions and their
@@ -1082,12 +1327,18 @@ message ServerMessage {
     WorktreeChanges changes = 26;
     ChangedLines changed_lines = 27;
     Lines lines = 60;
+    QuestionList questions = 70;
+    uint64 number = 71;
+    Document document = 72;
+    Combination combination = 80;
 
     SessionEvent session_event = 20;
     TerminalEvent terminal_event = 21;
     WorktreesChanged worktrees_changed = 22;
     Quitting quitting = 23;
     AgentsChanged agents_changed = 24;
+    QuestionsChanged questions_changed = 73;
+    MergedTogether merged_together = 81;
   }
 }
 
@@ -1099,6 +1350,84 @@ message AgentList {
 
 message ProposedName {
   string name = 1;
+}
+
+// Which worktrees can be merged at once.
+message Combination {
+  message Member {
+    // The name of the worktree.
+    string name = 1;
+    // It conflicts, and is left out.
+    bool conflicts = 2;
+    // What with: the names of worktrees that come before it. Several when it
+    // is only with all of them together, and none when it is with what the main
+    // working tree has.
+    repeated string with = 3;
+    // The files both changed, from the top of the worktree.
+    repeated string files = 4;
+  }
+  // The branch they would be merged into; empty when the main working tree is
+  // on none.
+  string base = 1;
+  // The repository has the script that runs its tests.
+  bool has_check = 2;
+  // In the order that was asked for. Those that do not exist, or have another
+  // commit, are not there.
+  repeated Member members = 3;
+}
+
+// Worktrees that are being merged at once.
+message Together {
+  enum Step {
+    // Never sent. From a newer daemon: a step this version does not know.
+    STEP_UNSPECIFIED = 0;
+    // The tests run.
+    STEP_TESTING = 1;
+    // The main working tree is brought forward, and the worktrees go.
+    STEP_MERGING = 2;
+    // The tests failed: `words` says how. An agent can be asked to repair.
+    STEP_FAILED = 3;
+    // An agent repairs.
+    STEP_REPAIRING = 4;
+    // The tests succeeded, and it goes on once the user agrees. `words` says
+    // why they are asked, when it is not for what an agent repaired.
+    STEP_PASSED = 5;
+    // Nothing goes on, and `words` says why. It can only be given up.
+    STEP_STOPPED = 6;
+  }
+  message Member {
+    // The worktree, and its branch.
+    string name = 1;
+    string branch = 2;
+    // What was said to be done there. Can be empty.
+    string summary = 3;
+    // How many commits it brings.
+    uint64 commits = 4;
+  }
+  Step step = 1;
+  string words = 2;
+  // The branch they are merged into.
+  string base = 3;
+  repeated Member members = 4;
+  // The session that runs the tests, or ran them; empty when there is none.
+  string tests = 5;
+  // The session of the agent that repairs, or did.
+  string agent = 6;
+  // How many commits that agent made, which the user did not have in front of
+  // them.
+  uint64 repairs = 7;
+}
+
+// Sent to the clients that subscribed: worktrees were merged at once.
+message MergedTogether {
+  // The name of the repository.
+  string repository = 1;
+  // The branch they were merged into.
+  string base = 2;
+  // The names of the worktrees that were merged.
+  repeated string names = 3;
+  // For each that is still there, a sentence that says why.
+  repeated string left = 4;
 }
 
 // A worktree next to the main working tree of its repository.
@@ -1243,6 +1572,11 @@ message WorktreesChanged {}
 // one that is preferred, changed. Whoever shows them asks again
 // (`list_agents`). A program that is installed or removed is not told.
 message AgentsChanged {}
+
+// Sent to the clients that subscribed: something was asked, answered,
+// written down or ticked, or an answer went further. Whoever shows them asks
+// again (`QuestionRequest.list`).
+message QuestionsChanged {}
 
 // Sent to the clients that subscribed when the daemon was asked to end
 // every session and to stop (`quit`), before it does. A client that starts

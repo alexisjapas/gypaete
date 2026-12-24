@@ -7,7 +7,9 @@
 //! default and run with `cargo test -p gypaete-desktop -- --ignored`.
 //! Set `GYPAETE_SCREENSHOT_DIR` to keep the rendered images.
 
+mod questions;
 mod review;
+mod together;
 mod updates;
 
 use std::cell::RefCell;
@@ -2185,7 +2187,7 @@ fn the_list_follows_what_agents_report() {
         .expect("window is open");
     let told: Vec<(&str, &str)> = notices
         .iter()
-        .map(|notice| (notice.title.as_ref(), notice.body.as_ref()))
+        .map(|notice| (notice.title.as_str(), notice.body.as_str()))
         .collect();
     assert_eq!(
         told,
@@ -2202,7 +2204,7 @@ fn the_list_follows_what_agents_report() {
     harness
         .window
         .update(&mut harness.cx, |window, gpui_window, cx| {
-            window.notification_clicked(&notices[1].tag, gpui_window, cx);
+            window.notification_clicked(&notices[1].about.tag(), gpui_window, cx);
         })
         .expect("window is open");
     harness.wait_until("the session of the notification", |snapshot| {
@@ -2272,19 +2274,31 @@ fn the_window_says_what_is_looked_at_and_leaves_the_rest_to_the_icon() {
     )
     .expect("the window is there");
     let looks_at = |session: Option<&SessionId>| WindowWord::LooksAt(session.cloned());
-    assert_eq!(greeting, [looks_at(Some(&second))]);
+    let mut greeting = greeting.into_iter();
+    assert!(matches!(
+        greeting.next(),
+        Some(WindowWord::ShowsQuestionsOf(_))
+    ));
+    assert_eq!(greeting.next(), Some(looks_at(Some(&second))));
+    // What it says of questions has a test of its own.
+    let looks = || loop {
+        match said.recv_timeout(TIMEOUT).expect("the window says it") {
+            WindowWord::ShowsQuestionsOf(_) => {}
+            word => return word,
+        }
+    };
 
     // Another tab, then the settings over it, then the tab again.
     let shown = first.clone();
     harness.act(|window, w, cx| window.select(shown, w, cx));
     harness.draw();
-    assert_eq!(said.recv_timeout(TIMEOUT), Ok(looks_at(Some(&first))));
+    assert_eq!(looks(), looks_at(Some(&first)));
     harness.act(|window, w, cx| window.open_settings(w, cx));
     harness.draw();
-    assert_eq!(said.recv_timeout(TIMEOUT), Ok(looks_at(None)));
+    assert_eq!(looks(), looks_at(None));
     harness.press("escape");
     harness.draw();
-    assert_eq!(said.recv_timeout(TIMEOUT), Ok(looks_at(Some(&first))));
+    assert_eq!(looks(), looks_at(Some(&first)));
 
     // An agent waits elsewhere: the icon is there to say it.
     harness.report(&second, AgentEvent::new(AgentEventKind::Blocked));
@@ -2307,7 +2321,7 @@ fn the_window_says_what_is_looked_at_and_leaves_the_rest_to_the_icon() {
         window.sessions[1].status == Status::Done
     });
     let titles = harness.act_for(|window| {
-        let titles = window.notices.iter().map(|notice| notice.title.to_string());
+        let titles = window.notices.iter().map(|notice| notice.title.clone());
         titles.collect::<Vec<_>>()
     });
     assert_eq!(titles, ["sh is done"]);
@@ -5224,8 +5238,22 @@ fn a_worktree_that_was_merged_with_git_only_has_to_be_removed() {
     let client = Client::connect(&socket, "test", |_| {}).expect("connect to the daemon");
     client.mark_ready(&path, "", None).expect("it is ready");
     git(&app, &["merge", "--quiet", "fix"]);
+    // Its agent ends its turn while nobody looks.
+    harness.act(|window, w, cx| window.select_place(Place::new("app", ""), w, cx));
     harness.report(&session, AgentEvent::new(AgentEventKind::TurnEnded));
     harness.wait_for_window("it is known to be merged", |window| {
+        window.end_of(&fix) == Some(End::Merged) && window.to_read(&fix).is_some()
+    });
+    harness.picture("worktree_merged_unread");
+    // It is asked about at once all the same, and the words are not lost.
+    harness.click_on(&format!("end:{}", place("app", "fix")));
+    harness.wait_for_window("it is asked", |window| {
+        matches!(window.said, Some(Said::Ending { .. })) && window.to_read(&fix).is_some()
+    });
+    harness.picture("worktree_merged_unread_asked");
+    harness.press("escape");
+    harness.act(|window, w, cx| window.visit(fix.clone(), w, cx));
+    harness.wait_for_window("its words are read", |window| {
         window.end_of(&fix) == Some(End::Merged) && window.to_read(&fix).is_none()
     });
     harness.picture("worktree_merged");

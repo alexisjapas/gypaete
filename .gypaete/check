@@ -1,0 +1,4 @@
+#!/bin/sh
+# Run by Gypaete in the folder where worktrees are put together, before they
+# are merged at once: what has to pass is what CI runs.
+exec nix flake check --print-build-logs path:.

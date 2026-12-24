@@ -42,6 +42,11 @@ pub const REPOSITORY_VARIABLE: &str = "GYPAETE_REPOSITORY";
 /// in, which is the main working tree itself when it was started there.
 pub const WORKTREE_VARIABLE: &str = "GYPAETE_WORKTREE";
 
+/// What the folder is called where worktrees are put together before they are
+/// merged at once (ADR 0044). No branch can have that name, and no worktree of
+/// a branch is called so.
+pub const MERGING_FOLDER: &str = "merging..together";
+
 /// Where a project says which environment it is worked on in, for `direnv`.
 pub const ENVIRONMENT_FILE: &str = ".envrc";
 

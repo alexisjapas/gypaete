@@ -215,6 +215,11 @@ impl Notifications {
         self.take_back(|shown| shown.session == *session && !to_keep(&shown.subject));
     }
 
+    /// Takes back those of the questions that are not open any more.
+    pub(crate) fn keep_questions(&self, is_open: impl Fn(u64) -> bool) {
+        self.take_back(|shown| matches!(shown.subject, Subject::Question(id) if !is_open(id)));
+    }
+
     /// Takes back the notifications of the sessions that are not there.
     pub(crate) fn keep_those_of(&self, is_there: impl Fn(&SessionId) -> bool) {
         self.take_back(|shown| !is_there(&shown.session));

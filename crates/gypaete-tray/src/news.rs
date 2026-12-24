@@ -5,8 +5,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-use gypaete_client::{Known, Notice, SessionId, SessionInfo, Status, Subject};
-use gypaete_client::{notices, notices_missed};
+use gypaete_client::{Known, Notice, Question, SessionId, SessionInfo, Status, Subject};
+use gypaete_client::{asks, notices, notices_missed};
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct News {
@@ -14,6 +14,9 @@ pub(crate) struct News {
     /// The sessions were listed once: one that is not known since is new,
     /// and was not simply there before.
     listed: bool,
+    /// The questions that were open. `None` until they were listed once:
+    /// those are no news.
+    asked: Option<HashSet<u64>>,
     told: HashSet<(SessionId, Subject)>,
 }
 
@@ -26,6 +29,7 @@ struct Followed {
 }
 
 const LISTED: &str = "listed";
+const ASKED: &str = "asked";
 const SESSION: &str = "session";
 const TOLD: &str = "told";
 /// The word for [`Status::None`], which has none of its own.
@@ -72,6 +76,33 @@ impl News {
                 .any(|session| session.id == *of && subject.is_current(session))
         });
         news
+    }
+
+    /// Takes in the questions that are open, and returns what there is to
+    /// tell of them: those that are new, of the sessions that are there.
+    pub(crate) fn asked(
+        &mut self,
+        questions: &[Question],
+        sessions: &[SessionInfo],
+    ) -> Vec<Notice> {
+        let open: HashSet<u64> = questions.iter().map(|question| question.id).collect();
+        self.told.retain(|(_, subject)| match subject {
+            Subject::Question(id) => open.contains(id),
+            _ => true,
+        });
+        let Some(before) = self.asked.replace(open) else {
+            return Vec::new();
+        };
+        let new = questions
+            .iter()
+            .filter(|question| !before.contains(&question.id));
+        let news = new.filter_map(|question| {
+            let from = question.session.as_ref()?;
+            let session = sessions.iter().find(|session| session.id == *from)?;
+            Some(asks(session, question))
+        });
+        let news = news.collect();
+        self.not_told_yet(news)
     }
 
     pub(crate) fn removed(&mut self, session: &SessionId) {
@@ -126,7 +157,19 @@ impl News {
             .iter()
             .map(|(session, subject)| format!("{TOLD} {session} {}", subject.to_words()));
         let listed = self.listed.then(|| LISTED.to_owned());
-        listed.into_iter().chain(known).chain(told).collect()
+        let asked = self.asked.iter().map(|asked| {
+            let mut line = ASKED.to_owned();
+            for question in asked {
+                line.push_str(&format!(" {question}"));
+            }
+            line
+        });
+        listed
+            .into_iter()
+            .chain(asked)
+            .chain(known)
+            .chain(told)
+            .collect()
     }
 
     /// Takes in one of the lines [`Self::to_lines`] wrote. Any other is
@@ -135,6 +178,9 @@ impl News {
         let mut words = line.split_whitespace();
         match words.next() {
             Some(LISTED) => self.listed = true,
+            Some(ASKED) => {
+                self.asked = Some(words.map_while(|word| word.parse().ok()).collect());
+            }
             Some(SESSION) => {
                 if let Some((session, known)) = known_from_words(&mut words) {
                     let followed = Followed {
@@ -301,6 +347,41 @@ mod tests {
     }
 
     #[test]
+    fn each_question_is_told_once_while_it_is_open() {
+        let question = |id: u64, session: Option<&str>| Question {
+            id,
+            session: session.map(SessionId::new),
+            title: format!("Question {id}"),
+            ..Question::default()
+        };
+        let there = [session("1", Status::Done, 10)];
+        let bodies = |news: Vec<Notice>| {
+            let bodies = news.into_iter().map(|notice| notice.body);
+            bodies.collect::<Vec<_>>()
+        };
+        let mut news = News::default();
+        news.listed(&there);
+        let mut open = vec![question(1, Some("1"))];
+        assert!(news.asked(&open, &there).is_empty(), "it was there before");
+        open.push(question(2, Some("1")));
+        assert_eq!(bodies(news.asked(&open, &there)), ["Question 2"]);
+
+        // Run again: one that a window told meanwhile, one that nobody did,
+        // and one from a session that is gone.
+        let mut news = run_again(&news);
+        news.told_by_a_window(SessionId::new("1"), Subject::Question(3));
+        open.extend([
+            question(3, Some("1")),
+            question(4, Some("1")),
+            question(5, Some("9")),
+            question(6, None),
+        ]);
+        assert!(news.listed(&there).is_empty());
+        assert_eq!(bodies(news.asked(&open, &there)), ["Question 4"]);
+        assert!(news.asked(&open, &there).is_empty());
+    }
+
+    #[test]
     fn what_was_reported_before_the_list_is_left() {
         let mut news = News::default();
         news.listed(&[session("1", Status::Working, 10)]);
@@ -344,6 +425,7 @@ mod tests {
             news.reported(&session);
         }
         news.told_by_a_window(SessionId::new("2"), Subject::Proposal(3));
+        news.asked(&[], &[]);
         let mut again = run_again(&news);
         assert_eq!(again, news);
         for line in ["", "session", "session 9 dancing 3", "told 9", "dance 3"] {

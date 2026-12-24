@@ -18,9 +18,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use gypaete_client::{
-    Client, ClientEvent, Notice, OwnProgram, RUNTIME_DIR_VARIABLE, RuntimeDir, SessionId,
-    SessionInfo, WindowLink, WindowRequest, WindowWord, animations_in, daemon_program,
-    is_window_socket, settings_file, wait_for_starting_daemon, window_program, window_sockets,
+    Client, ClientEvent, Notice, OwnProgram, Question, QuestionList, RUNTIME_DIR_VARIABLE,
+    RuntimeDir, SessionId, SessionInfo, Subject, WindowLink, WindowRequest, WindowWord,
+    animations_in, daemon_program, is_window_socket, settings_file, wait_for_starting_daemon,
+    window_program, window_sockets,
 };
 
 use crate::blinks::Blinks;
@@ -96,6 +97,8 @@ enum Flow {
 struct Connected {
     client: Client,
     sessions: Vec<SessionInfo>,
+    /// What agents ask the user and is not answered.
+    questions: Vec<Question>,
     build: Build,
 }
 
@@ -107,6 +110,8 @@ struct OpenWindow {
     link: WindowLink,
     /// The session its user is looking at.
     looks_at: Option<SessionId>,
+    /// Those whose questions its user is shown in it.
+    shows_questions_of: Vec<SessionId>,
     /// It did not say what is looked at in it: it is of a build that tells
     /// the user what happens by itself.
     tells_by_itself: bool,
@@ -298,6 +303,23 @@ fn wait(inbox: &Receiver<Event>, wakes: Option<Instant>) -> Next {
     }
 }
 
+/// What agents ask the user and is not answered. `None` from a daemon that
+/// cannot tell, as one that is older than the request.
+fn open_questions(client: &Client) -> Option<Vec<Question>> {
+    match client.list_questions() {
+        Ok(QuestionList { mut questions, .. }) => {
+            questions.retain(Question::is_open);
+            Some(questions)
+        }
+        Err(error) => {
+            if !error.is_unsupported() {
+                log::warn!("cannot tell what is asked: {}", describe(&error));
+            }
+            None
+        }
+    }
+}
+
 /// Whether the user lets things move, which they choose in the window. Read
 /// when the eye is about to blink, and at no other time.
 fn may_move() -> bool {
@@ -348,6 +370,7 @@ impl Tray {
             None => Daemon::Absent,
             Some(daemon) => Daemon::Running {
                 sessions: &daemon.sessions,
+                questions: &daemon.questions,
                 build: daemon.build,
             },
         };
@@ -378,9 +401,10 @@ impl Tray {
                 // other way round it would be in neither.
                 client.subscribe()?;
                 let sessions = client.list_sessions()?;
-                Ok((client, sessions))
+                let questions = open_questions(&client);
+                Ok((client, sessions, questions))
             });
-        let (client, sessions) = match connected {
+        let (client, sessions, questions) = match connected {
             Ok(connected) => connected,
             Err(error) => {
                 if !error.is_not_running() {
@@ -404,6 +428,7 @@ impl Tray {
         self.daemon = Some(Connected {
             client,
             sessions,
+            questions: Vec::new(),
             build,
         });
 
@@ -416,6 +441,27 @@ impl Tray {
             log::warn!("the icon stays the build that was replaced: {reason}");
         }
         self.catch_up();
+        if let Some(questions) = questions {
+            self.asked_of_the_user(questions);
+        }
+    }
+
+    /// Takes in the questions that are open: tells the user of those that
+    /// are new, and takes back those that are answered.
+    fn asked_of_the_user(&mut self, questions: Vec<Question>) {
+        let Some(daemon) = &mut self.daemon else {
+            return;
+        };
+        let news = self.news.asked(&questions, &daemon.sessions);
+        self.notifications
+            .keep_questions(|id| questions.iter().any(|question| question.id == id));
+        daemon.questions = questions;
+        let sessions = daemon.sessions.clone();
+        for notice in news {
+            if let Some(session) = sessions.iter().find(|known| known.id == notice.session) {
+                self.tell(notice, session);
+            }
+        }
     }
 
     /// Tells the user what happened in the sessions since they were last
@@ -443,7 +489,11 @@ impl Tray {
     /// by a window.
     fn tell(&self, notice: Notice, session: &SessionInfo) {
         let sees = |window: &OpenWindow| {
-            window.tells_by_itself || window.looks_at.as_ref() == Some(&session.id)
+            window.tells_by_itself
+                || match notice.subject {
+                    Subject::Question(_) => window.shows_questions_of.contains(&session.id),
+                    _ => window.looks_at.as_ref() == Some(&session.id),
+                }
         };
         if self.windows.iter().any(sees) {
             return;
@@ -576,7 +626,15 @@ impl Tray {
                     daemon.sessions.retain(|known| known.id != session);
                 }
             }
-            ClientEvent::WorktreesChanged | ClientEvent::AgentsChanged => {}
+            ClientEvent::QuestionsChanged => {
+                let questions = self.daemon.as_ref().map(|daemon| &daemon.client);
+                if let Some(questions) = questions.and_then(open_questions) {
+                    self.asked_of_the_user(questions);
+                }
+            }
+            ClientEvent::WorktreesChanged
+            | ClientEvent::AgentsChanged
+            | ClientEvent::MergedTogether(_) => {}
             ClientEvent::Quitting => self.leaving = true,
             ClientEvent::Disconnected => {
                 if self.leaving {
@@ -625,6 +683,7 @@ impl Tray {
             socket: socket.to_owned(),
             link,
             looks_at: None,
+            shows_questions_of: Vec::new(),
             tells_by_itself: true,
         });
         for word in greeting {
@@ -635,10 +694,20 @@ impl Tray {
     fn window_said(&mut self, number: u64, word: WindowWord) {
         match word {
             WindowWord::Told(session, subject) => self.news.told_by_a_window(session, subject),
+            WindowWord::ShowsQuestionsOf(sessions) => {
+                for session in &sessions {
+                    self.notifications
+                        .keep(session, |subject| !matches!(subject, Subject::Question(_)));
+                }
+                if let Some(window) = self.windows.iter_mut().find(|open| open.number == number) {
+                    window.shows_questions_of = sessions;
+                }
+            }
             WindowWord::LooksAt(session) => {
                 // They see there what they were told.
                 if let Some(session) = &session {
-                    self.notifications.keep(session, |_| false);
+                    self.notifications
+                        .keep(session, |subject| matches!(subject, Subject::Question(_)));
                 }
                 if let Some(window) = self.windows.iter_mut().find(|open| open.number == number) {
                     window.looks_at = session;

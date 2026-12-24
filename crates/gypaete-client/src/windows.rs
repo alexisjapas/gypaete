@@ -33,6 +33,7 @@ const SHOW: &str = "show";
 const TELLS: &str = "tells";
 const LOOKS: &str = "looks";
 const TOLD: &str = "told";
+const SHOWS_QUESTIONS_OF: &str = "shows-questions-of";
 
 /// How long a window that was just met is given to say what is looked at in
 /// it, which it does at once. One of a build that does not know how never
@@ -82,12 +83,22 @@ pub enum WindowWord {
     /// The session its user is looking at now, if any. The first one comes
     /// after everything the window told.
     LooksAt(Option<SessionId>),
+    /// The sessions whose questions its user is shown in the window as they
+    /// are asked, all of them each time: no icon has to tell of those.
+    ShowsQuestionsOf(Vec<SessionId>),
 }
 
 impl WindowWord {
     fn to_line(&self) -> String {
         match self {
             Self::Told(session, subject) => format!("{TOLD} {session} {}\n", subject.to_words()),
+            Self::ShowsQuestionsOf(sessions) => {
+                let mut line = SHOWS_QUESTIONS_OF.to_owned();
+                for session in sessions {
+                    line.push_str(&format!(" {session}"));
+                }
+                line + "\n"
+            }
             Self::LooksAt(None) => format!("{LOOKS}\n"),
             Self::LooksAt(Some(session)) => format!("{LOOKS} {session}\n"),
         }
@@ -100,6 +111,7 @@ impl WindowWord {
                 let session = SessionId::new(words.next()?);
                 Some(Self::Told(session, Subject::from_words(&mut words)?))
             }
+            SHOWS_QUESTIONS_OF => Some(Self::ShowsQuestionsOf(words.map(SessionId::new).collect())),
             LOOKS => Some(Self::LooksAt(words.next().map(SessionId::new))),
             _ => None,
         }
@@ -123,8 +135,18 @@ struct Listening {
     met: u64,
     /// The session the user is looking at in the window.
     looks_at: Option<SessionId>,
+    /// Those whose questions the window shows.
+    shows_questions_of: Vec<SessionId>,
     /// What the window told the user since no icon does.
     told: Vec<(SessionId, Subject)>,
+}
+
+impl Listening {
+    /// Says something to the icon, if one tells the user what happens.
+    fn say(&mut self, word: &WindowWord) {
+        let line = word.to_line();
+        self.connected.retain(|icon| !icon.tells || icon.say(&line));
+    }
 }
 
 #[derive(Debug)]
@@ -184,10 +206,18 @@ impl WindowSocket {
             return;
         }
         listening.looks_at = session.cloned();
-        let line = WindowWord::LooksAt(session.cloned()).to_line();
-        listening
-            .connected
-            .retain(|icon| !icon.tells || icon.say(&line));
+        listening.say(&WindowWord::LooksAt(session.cloned()));
+    }
+
+    /// Notes the sessions whose questions the user is shown in the window as
+    /// they are asked, and says it to the icon when it changed.
+    pub fn shows_questions_of(&self, sessions: &[SessionId]) {
+        let mut listening = self.listening.lock();
+        if listening.shows_questions_of == sessions {
+            return;
+        }
+        listening.shows_questions_of = sessions.to_vec();
+        listening.say(&WindowWord::ShowsQuestionsOf(sessions.to_vec()));
     }
 
     /// Whether an icon tells the user this, so that the window has not to.
@@ -297,7 +327,11 @@ fn it_tells(listening: &Mutex<Listening>, number: u64) {
     let told = listening.told.iter().cloned();
     let greeting: String = told
         .map(|(session, subject)| WindowWord::Told(session, subject))
-        .chain([WindowWord::LooksAt(listening.looks_at.clone())])
+        .chain([
+            WindowWord::ShowsQuestionsOf(listening.shows_questions_of.clone()),
+            // Last: it ends the greeting.
+            WindowWord::LooksAt(listening.looks_at.clone()),
+        ])
         .map(|word| word.to_line())
         .collect();
     icon.tells = icon.say(&greeting);
@@ -468,6 +502,8 @@ mod tests {
         for word in [
             WindowWord::LooksAt(None),
             WindowWord::LooksAt(Some(session())),
+            WindowWord::ShowsQuestionsOf(Vec::new()),
+            WindowWord::ShowsQuestionsOf(vec![session(), SessionId::new("9")]),
             WindowWord::Told(session(), Subject::Status(1_700)),
             WindowWord::Told(session(), Subject::Proposal(4)),
         ] {
@@ -516,6 +552,7 @@ mod tests {
                 WindowWord::Told(one.clone(), Subject::Proposal(5)),
                 WindowWord::Told(two.clone(), Subject::Status(20)),
                 WindowWord::Told(one.clone(), Subject::Status(30)),
+                WindowWord::ShowsQuestionsOf(Vec::new()),
                 WindowWord::LooksAt(Some(two.clone())),
             ]
         );
@@ -545,6 +582,7 @@ mod tests {
             greeting,
             [
                 WindowWord::Told(two, Subject::Status(50)),
+                WindowWord::ShowsQuestionsOf(Vec::new()),
                 WindowWord::LooksAt(Some(one)),
             ]
         );
