@@ -330,7 +330,7 @@ real sessions.
 Make them again when the window has changed enough for the README to show
 something else, not at each change: every version of them stays in the history
 of the repository, and `path:.` copies those that are there to the Nix store.
-`README_IMAGES_TO=/tmp/pictures scripts/readme-images feast` makes some of them,
+`README_IMAGES_TO=/tmp/pictures scripts/readme-images cockpit` makes some of them,
 elsewhere, to look at.
 
 ### Dependencies
