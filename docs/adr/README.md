@@ -78,5 +78,6 @@ changed in an afternoon does not need one.
 | [0037](0037-the-daemon-keeps-the-order-of-the-repositories.md) | The daemon keeps the order of the repositories, which the window changes by dragging one (refines 0018 and 0024) | Accepted |
 | [0038](0038-a-request-goes-to-the-agent-on-its-subject.md) | A request that is off topic goes to the agent that is on its subject, or else is proposed (refines 0031, 0033 and 0039) | Accepted |
 | [0039](0039-tasks-in-the-background-keep-an-agent-at-work.md) | Tasks an agent left in the background keep it at work (refines 0017 and 0032) | Accepted |
-| [0040](0040-each-window-says-that-it-is-open.md) | Each window says that it is open, and the icon hides it (refines 0022) | Proposed |
+| [0040](0040-each-window-says-that-it-is-open.md) | Each window says that it is open, and the icon hides it (refines 0022) | Accepted |
+| [0041](0041-the-daemon-keeps-the-order-of-the-worktrees.md) | The daemon keeps the order of the worktrees of a repository, which the window changes by dragging one (refines 0018 and 0037) | Accepted |
 | [0043](0043-what-waits-for-the-user-is-kept-in-one-panel.md) | What waits for the user is asked with a command, and kept in one panel (refines 0033, 0036 and 0038) | Accepted |

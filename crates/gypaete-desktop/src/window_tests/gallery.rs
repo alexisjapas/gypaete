@@ -681,3 +681,41 @@ fn a_tour_of_the_tabs_of_agents() {
     harness.click_on(&format!("tab:{}", tabs[5]));
     show(&mut harness, "tabs-of-agents-vibe", WIDE);
 }
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_tour_of_two_agents_in_one_folder() {
+    let mut harness = Harness::start(r"printf '\033]0;~\007$ \r\n'; cat");
+    let (width, height) = Size::Wide.of();
+    harness.resize(width, height);
+    harness.wait_for_window("the terminal has its title", |window| {
+        window.sessions.len() == 1 && window.sessions[0].title == "~"
+    });
+    let app = add_a_repository(&mut harness, "gypaete");
+    tab_in(&mut harness, "gypaete", "scroll-wheel", "cargo test", "ok");
+
+    let directory = harness.connector.runtime_dir.path().join("agents");
+    let mut tabs = Vec::new();
+    for title in ["◐ Review the parser", "✳ Fix the tabs"] {
+        let lines = "\\r\\n  > Look at the tabs: the last one is cut.\\r\\n\\r\\n  Reading crates/gypaete-desktop/src/workspace/look.rs\\r\\n";
+        harness.install_program("claude", &format!("printf '\\033]0;{title}\\007{lines}'"));
+        let program = directory.join("claude").to_string_lossy().into_owned();
+        let cwd = app.to_string_lossy().into_owned();
+        harness.act(|window, w, cx| {
+            let create = CreateSession {
+                cwd,
+                ..session_to_create(&[program])
+            };
+            window.start(create, None, w, cx);
+        });
+        harness.wait_for_window("the tab is there", |window| {
+            window.selected().is_some_and(|shown| {
+                let tab = window.sessions.iter().find(|tab| tab.id == *shown);
+                tab.is_some_and(|tab| tab.title == title)
+            })
+        });
+        tabs.push(harness.act_for(|window| window.selected().cloned().expect("a tab is shown")));
+        turn(&mut harness, &tabs[tabs.len() - 1], None);
+    }
+    show(&mut harness, "two-agents", ALL);
+}

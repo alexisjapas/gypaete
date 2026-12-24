@@ -3577,6 +3577,77 @@ fn what_an_agent_proposes_is_started_by_a_click() {
 
 #[test]
 #[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_second_agent_in_a_folder_is_said_and_nothing_is_prevented() {
+    let mut harness = Harness::start("printf one; cat");
+    harness.resize(1100., 700.);
+    harness.wait_until("the first session", |snapshot| {
+        snapshot.row_text(0) == "one"
+    });
+    harness.install_agent("claude");
+    let terminal = harness.act_for(|window| window.selected().cloned().expect("it is shown"));
+    let program = harness.connector.runtime_dir.path().join("agents/claude");
+    let program = program.to_string_lossy().into_owned();
+    let open = |harness: &mut Harness| {
+        let count = harness.act_for(|window| window.sessions.len());
+        let create = session_to_create(std::slice::from_ref(&program));
+        harness.act(|window, w, cx| window.start(create, None, w, cx));
+        harness.wait_for_window("the agent is there", |window| {
+            window.sessions.len() == count + 1 && window.selected().is_some()
+        });
+        harness.wait_until("it runs", |snapshot| {
+            snapshot.row_text(0).starts_with("agent claude")
+        });
+        harness.act_for(|window| window.selected().cloned().expect("it is shown"))
+    };
+    let is_said = |harness: &mut Harness| {
+        harness.draw();
+        harness.act_for(|window| window.drawn.at("dismiss-company").is_some())
+    };
+
+    // With a terminal, an agent is alone.
+    let first = open(&mut harness);
+    assert!(!is_said(&mut harness));
+
+    // The second one is started, and has the keys.
+    let second = open(&mut harness);
+    assert!(is_said(&mut harness));
+    harness.picture("company");
+    harness.press("h i enter");
+    harness.wait_until("what is typed reaches it", |snapshot| {
+        (0..4).any(|row| snapshot.row_text(row) == "hi")
+    });
+    assert!(is_said(&mut harness));
+
+    // It is said with the other one too, and not with the terminal.
+    harness.click_on(&format!("tab:{first}"));
+    assert!(is_said(&mut harness));
+    harness.click_on(&format!("tab:{terminal}"));
+    assert!(!is_said(&mut harness));
+
+    // Put away, it is with both, until another one is opened.
+    harness.click_on(&format!("tab:{second}"));
+    harness.click_on("dismiss-company");
+    assert!(!is_said(&mut harness));
+    harness.click_on(&format!("tab:{first}"));
+    assert!(!is_said(&mut harness));
+    let third = open(&mut harness);
+    assert!(is_said(&mut harness));
+
+    // Those that are left are known.
+    let client = Client::connect(
+        &harness.connector.runtime_dir.daemon_socket(),
+        "test",
+        |_| {},
+    )
+    .expect("connect to the daemon");
+    client.close_session(&third).expect("it is closed");
+    harness.wait_for_window("it is gone", |window| window.sessions.len() == 3);
+    harness.click_on(&format!("tab:{second}"));
+    assert!(!is_said(&mut harness));
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
 fn what_is_handed_over_is_shown_on_both_sides_and_can_be_withdrawn() {
     let mut harness = Harness::start("printf one; cat");
     harness.resize(1100., 700.);
@@ -5756,4 +5827,185 @@ fn the_eye_looks_harder_under_the_pointer_and_blinks_when_clicked_on() {
     harness.act(|window, _, _| assert!(!window.panel.folded));
     assert!(!asks(&mut harness));
     assert!(eye(&mut harness, "without_animations") == at_rest);
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_worktree_is_dragged_to_the_place_of_another_of_its_repository() {
+    let mut harness = Harness::start("printf one; cat");
+    harness.resize(1000., 700.);
+    harness.wait_until("the first session", |snapshot| {
+        snapshot.row_text(0) == "one"
+    });
+    let app = add_a_repository(&mut harness, "app");
+    let site = add_a_repository(&mut harness, "site");
+    // Git lists them in the order of their names, and a new one goes last.
+    for name in ["tarn", "fix", "moss"] {
+        add_a_worktree(&mut harness, &app, name);
+    }
+    add_a_worktree(&mut harness, &site, "other");
+    let order = |window: &Workspace| -> String {
+        let places =
+            crate::places::places(&crate::places::rows(&window.sessions, &window.worktrees));
+        let of_app = places.iter().filter(|place| place.repository == "app");
+        let names = of_app.map(|place| match place.worktree.as_str() {
+            "" => "app",
+            name => name,
+        });
+        names.collect::<Vec<_>>().join(" ")
+    };
+    let shown = |harness: &mut Harness| harness.act_for(order);
+    let socket = harness.connector.runtime_dir.daemon_socket();
+    let client = Client::connect(&socket, "test", |_| {}).expect("connect to the daemon");
+    let wait_until_kept = |harness: &mut Harness, wanted: &str| {
+        let kept = || -> String {
+            let listed = client.list_worktrees("app").expect("they are listed");
+            let names = listed.into_iter().skip(1).map(|worktree| worktree.name);
+            format!("app {}", names.collect::<Vec<_>>().join(" "))
+        };
+        let started = std::time::Instant::now();
+        while kept() != wanted {
+            assert!(started.elapsed() < Duration::from_secs(10), "{wanted}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        harness.wait_for_window("the order is that of the daemon", |window| {
+            order(window) == wanted
+        });
+    };
+    let drag = |harness: &mut Harness, name: &str, onto: &str, picture: &str| {
+        let from = harness.middle_of_part(&place("app", name));
+        let to = harness.middle_of_part(onto);
+        harness.hold(from, to);
+        harness.picture(picture);
+        harness.release_button_at(to);
+        harness.draw();
+    };
+    wait_until_kept(&mut harness, "app tarn fix moss");
+    harness.wait_for_marble();
+    let there = harness.act_for(|window| window.place.clone());
+
+    // Up, and the list has the new order at once.
+    drag(
+        &mut harness,
+        "moss",
+        &place("app", "tarn"),
+        "worktree_dragged_up",
+    );
+    assert_eq!(shown(&mut harness), "app moss tarn fix");
+    wait_until_kept(&mut harness, "app moss tarn fix");
+    // Down, under the other one.
+    drag(
+        &mut harness,
+        "moss",
+        &place("app", "tarn"),
+        "worktree_dragged_down",
+    );
+    assert_eq!(shown(&mut harness), "app tarn moss fix");
+    wait_until_kept(&mut harness, "app tarn moss fix");
+    // The main working tree stays the first.
+    drag(
+        &mut harness,
+        "fix",
+        &place("app", ""),
+        "worktree_dragged_first",
+    );
+    wait_until_kept(&mut harness, "app fix tarn moss");
+
+    // There is no place for it in another repository, nor outside of the
+    // list, and the main working tree is not dragged.
+    let onto = place("site", "other");
+    drag(
+        &mut harness,
+        "fix",
+        &onto,
+        "worktree_over_another_repository",
+    );
+    drag(&mut harness, "fix", "shown", "worktree_out_of_the_list");
+    let onto = place("app", "moss");
+    drag(&mut harness, "", &onto, "main_working_tree_held");
+    assert_eq!(shown(&mut harness), "app fix tarn moss");
+    // Nothing of this was a click.
+    assert_eq!(harness.act_for(|window| window.place.clone()), there);
+
+    // A click is one, also when the pointer moves a little during it, and
+    // so is a right click.
+    for (name, wobble) in [("tarn", px(0.)), ("moss", px(4.))] {
+        let at = harness.middle_of_part(&place("app", name));
+        harness.press_button_at(at);
+        harness.draw();
+        if wobble > px(0.) {
+            harness.drag_to(at + point(wobble, px(1.)));
+        }
+        harness.release_button_at(at + point(wobble, px(1.)));
+        harness.draw();
+        harness.wait_for_window("the worktree is shown", |window| {
+            window.place == Place::new("app", name)
+        });
+    }
+    harness.right_click_on(&place("app", "tarn"));
+    harness.wait_for_window("its menu is open", |window| window.menu.is_some());
+    harness.press("escape");
+    harness.wait_for_window("its menu is closed", |window| window.menu.is_none());
+    // Let go where it was after it was over another one, it is no click.
+    let (from, over) = (
+        harness.middle_of_part(&place("app", "fix")),
+        harness.middle_of_part(&place("app", "tarn")),
+    );
+    harness.hold(from, over);
+    harness.drag_to(from);
+    harness.release_button_at(from);
+    harness.draw();
+    assert_eq!(shown(&mut harness), "app fix tarn moss");
+    assert!(harness.act_for(|window| window.place == Place::new("app", "moss")));
+
+    // The folded list does the same, from square to square.
+    harness.click_on("eye");
+    harness.wait_for_window("the list is folded", |window| window.panel.folded);
+    drag(
+        &mut harness,
+        "moss",
+        &place("app", "tarn"),
+        "worktree_dragged_folded_up",
+    );
+    assert_eq!(shown(&mut harness), "app fix moss tarn");
+    wait_until_kept(&mut harness, "app fix moss tarn");
+    drag(
+        &mut harness,
+        "fix",
+        &place("app", "moss"),
+        "worktree_dragged_folded_down",
+    );
+    wait_until_kept(&mut harness, "app moss fix tarn");
+    harness.click_on(&place("app", "tarn"));
+    harness.wait_for_window("the worktree is shown", |window| {
+        window.place == Place::new("app", "tarn")
+    });
+
+    // Onto what there is no room for, it goes after all of them.
+    let of_site = |window: &Workspace| -> Vec<String> {
+        let names = crate::places::attached(&window.worktrees, "site");
+        names.into_iter().map(str::to_owned).collect()
+    };
+    for number in 1..=9 {
+        add_a_worktree(&mut harness, &site, &format!("site-{number}"));
+    }
+    let (from, to) = (
+        harness.middle_of_part(&place("site", "other")),
+        harness.middle_of_part("more-places"),
+    );
+    harness.hold(from, to);
+    harness.picture("worktree_dragged_folded_last");
+    harness.release_button_at(to);
+    harness.draw();
+    let names = harness.act_for(of_site);
+    assert_eq!((names.len(), names[0].as_str()), (10, "site-1"));
+    assert_eq!(names[9], "other");
+
+    // A new one goes last, and the next window has the order.
+    add_a_worktree(&mut harness, &app, "alder");
+    wait_until_kept(&mut harness, "app moss fix tarn alder");
+    harness.reopen_window();
+    harness.wait_for_window("the next window lists them", |window| {
+        order(window) == "app moss fix tarn alder"
+    });
 }

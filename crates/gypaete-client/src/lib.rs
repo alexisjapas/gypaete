@@ -435,6 +435,21 @@ impl Client {
         })
     }
 
+    /// Puts a worktree of a repository before another one of its worktrees,
+    /// or after all of them when `before` is empty.
+    pub fn move_worktree(
+        &self,
+        repository: &str,
+        name: &str,
+        before: &str,
+    ) -> Result<(), ClientError> {
+        self.inner.request_ok(ClientRequest::MoveWorktree {
+            repository: repository.to_owned(),
+            name: name.to_owned(),
+            before: before.to_owned(),
+        })
+    }
+
     pub fn list_repositories(&self) -> Result<Vec<RepositoryInfo>, ClientError> {
         match self.inner.request(ClientRequest::ListRepositories)? {
             ServerReply::Repositories(repositories) => Ok(repositories),

@@ -69,6 +69,8 @@ including the closest existing project, OxiMux.
 | Merging a worktree that is ready from the window, once what its agent said was read, and removing it with its tabs | 3 | Implemented, tried in tests only |
 | Several worktrees that are ready, merged one after the other | 3 | Planned |
 | A request that is off topic handed over to the agent that is on its subject, or proposed as a session in its worktree or in a new one | 3 | Implemented; Claude Code did its part in a few tries, on a throwaway repository |
+| What agents ask, the documents to accept and the points to follow, in one panel by project, kept on disk; the answers given to the agent as a message | 3 | Implemented for Claude Code, tried in tests; the real one asked, and went on with the answer, in a few tries on a throwaway repository |
+| A word in the window when a second agent is opened in a folder where one runs | 3 | Implemented, tried in tests only |
 | The changes of a worktree, file by file, opened before it is merged | 3 | Implemented, tried in tests only |
 | Comments on the lines of these changes, sent to an agent of the worktree at once | 3 | Implemented for Claude Code, tried in tests; the real one took such a message whole |
 | Push, pull and fetch from the window, and how far a branch is from its remote | 3 | Implemented, tried in tests only |
@@ -230,6 +232,15 @@ What it does and does not do:
   agent would get, and nothing starts until you click "Start". Claude Code and
   Codex are told of it when they start in a repository Gypaete knows; only
   Claude Code can be handed a request.
+- An agent that needs a decision of yours asks with `gypaete ask`, and ends
+  its turn. "Questions", beside "Changes" or with Ctrl+Shift+Q, lists what
+  waits for you in the project: what is asked, with its context, choices and
+  what the agent recommends, documents to accept, and the points you want to
+  follow. Your answer is given to the agent as a message once it is at rest,
+  and you can take it back until then. The daemon writes all of it to disk: a
+  question outlives its conversation, its worktree and the daemon. Only Claude
+  Code is told of the command, and only it can be given an answer: for
+  another agent, you copy it.
 - You merge, from the window. "Review" on the line leads to what the agent said
   last. "Merge" takes its place once that was on your screen: one answer
   brings the branch of the main working tree forward, on your machine only,
