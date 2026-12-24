@@ -3701,6 +3701,7 @@ impl Render for Workspace {
         self.drawn.clear();
         self.turns.set(false);
         self.note_what_is_read(window);
+        self.say_what_is_looked_at(window);
         self.note_what_is_reviewed(window, cx);
         // Let go of where it goes nowhere: it is no longer over anything.
         if !cx.has_active_drag() {

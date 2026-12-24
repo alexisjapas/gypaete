@@ -24,7 +24,8 @@ use gpui::{
 use gpui_renderer_wgpu::CosmicTextSystem;
 use gypaete_client::{
     AgentEvent, AgentEventKind, Client, Comparison, CreateSession, Exit, HandoverStep, InWorktree,
-    Proposal, RuntimeDir, SessionId, Status, WindowRequest,
+    Proposal, RuntimeDir, SessionId, Status, Subject, WindowLink, WindowRequest, WindowSocket,
+    WindowWord, window_sockets,
 };
 use gypaete_daemon::{Daemon, DaemonConfig, GitCli, ThreadLauncher};
 use gypaete_term::{Modes, Palette, Rgb, Snapshot};
@@ -2184,7 +2185,7 @@ fn the_list_follows_what_agents_report() {
         .expect("window is open");
     let told: Vec<(&str, &str)> = notices
         .iter()
-        .map(|notice| (notice.title.as_str(), notice.body.as_str()))
+        .map(|notice| (notice.title.as_ref(), notice.body.as_ref()))
         .collect();
     assert_eq!(
         told,
@@ -2201,7 +2202,7 @@ fn the_list_follows_what_agents_report() {
     harness
         .window
         .update(&mut harness.cx, |window, gpui_window, cx| {
-            window.notification_clicked(&notices[1].tag(), gpui_window, cx);
+            window.notification_clicked(&notices[1].tag, gpui_window, cx);
         })
         .expect("window is open");
     harness.wait_until("the session of the notification", |snapshot| {
@@ -2236,6 +2237,80 @@ fn the_list_follows_what_agents_report() {
     harness.wait_for_window("the sessions are there", |window| {
         window.sessions.len() == 2
     });
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn the_window_says_what_is_looked_at_and_leaves_the_rest_to_the_icon() {
+    let mut harness = Harness::start("printf one; cat");
+    harness.wait_until("the first session", |snapshot| {
+        snapshot.row_text(0) == "one"
+    });
+    harness.start_session("printf two; cat");
+    harness.wait_until("the second session", |snapshot| {
+        snapshot.row_text(0) == "two"
+    });
+    harness.wait_for_window("both sessions are listed", |window| {
+        window.sessions.len() == 2 && window.selected() == Some(&window.sessions[1].id)
+    });
+    let [first, second] =
+        harness.act_for(|window| [0, 1].map(|index| window.sessions[index].id.clone()));
+
+    // The icon finds the window, and is told what is looked at.
+    let directory = harness.connector.runtime_dir.clone();
+    let socket = Rc::new(WindowSocket::open(&directory, |_| {}).expect("the window listens"));
+    let known_by = Rc::downgrade(&socket);
+    harness.act(|window, w, _| window.is_known_by(known_by, w));
+    let (sender, said) = std::sync::mpsc::channel();
+    let path = window_sockets(&directory).remove(0);
+    let (icon, greeting) = WindowLink::connect(
+        &path,
+        move |word| {
+            let _ = sender.send(word);
+        },
+        || {},
+    )
+    .expect("the window is there");
+    let looks_at = |session: Option<&SessionId>| WindowWord::LooksAt(session.cloned());
+    assert_eq!(greeting, [looks_at(Some(&second))]);
+
+    // Another tab, then the settings over it, then the tab again.
+    let shown = first.clone();
+    harness.act(|window, w, cx| window.select(shown, w, cx));
+    harness.draw();
+    assert_eq!(said.recv_timeout(TIMEOUT), Ok(looks_at(Some(&first))));
+    harness.act(|window, w, cx| window.open_settings(w, cx));
+    harness.draw();
+    assert_eq!(said.recv_timeout(TIMEOUT), Ok(looks_at(None)));
+    harness.press("escape");
+    harness.draw();
+    assert_eq!(said.recv_timeout(TIMEOUT), Ok(looks_at(Some(&first))));
+
+    // An agent waits elsewhere: the icon is there to say it.
+    harness.report(&second, AgentEvent::new(AgentEventKind::Blocked));
+    harness.wait_for_window("the agent waits", |window| {
+        window.sessions[1].status == Status::Waiting
+    });
+    assert_eq!(harness.act_for(|window| window.notices.len()), 0);
+
+    // The icon goes, and the window says it again, but for what is looked
+    // at.
+    drop(icon);
+    let deadline = Instant::now() + TIMEOUT;
+    while socket.leaves_to_the_icon(&second, &Subject::Status(1)) {
+        assert!(Instant::now() < deadline, "the icon left");
+        std::thread::yield_now();
+    }
+    harness.report(&first, AgentEvent::new(AgentEventKind::Blocked));
+    harness.report(&second, AgentEvent::new(AgentEventKind::TurnEnded));
+    harness.wait_for_window("the user is told by the window", |window| {
+        window.sessions[1].status == Status::Done
+    });
+    let titles = harness.act_for(|window| {
+        let titles = window.notices.iter().map(|notice| notice.title.to_string());
+        titles.collect::<Vec<_>>()
+    });
+    assert_eq!(titles, ["sh is done"]);
 }
 
 /// Asks something of the window, as the icon of the notification area does.

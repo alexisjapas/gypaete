@@ -128,6 +128,12 @@ impl RuntimeDir {
         self.0.join("tray.next")
     }
 
+    /// Where the icon leaves what it told the user, for the moment it takes
+    /// to run its program again in its own place.
+    pub fn tray_memory(&self) -> PathBuf {
+        self.0.join("tray.memory")
+    }
+
     /// The directory where each window that is open has its socket, for the
     /// icon of the notification area to know of it.
     pub fn windows(&self) -> PathBuf {

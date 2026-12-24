@@ -18,8 +18,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use gypaete_client::{
-    AgentEvent, AgentEventKind, Client, CreateSession, RuntimeDir, SessionId, WindowRequest,
-    WindowSocket,
+    AgentEvent, AgentEventKind, Client, CreateSession, Proposal, RuntimeDir, SessionId, Status,
+    Subject, WindowRequest, WindowSocket,
 };
 use gypaete_daemon::{Daemon, DaemonConfig, GitCli, ThreadLauncher};
 use gypaete_term::GridSize;
@@ -63,6 +63,95 @@ impl Watcher {
     #[zbus(property)]
     fn protocol_version(&self) -> i32 {
         0
+    }
+}
+
+/// What shows the notifications of a desktop: it says what it is asked.
+struct Shade {
+    asked: Sender<Asked>,
+    shown: u32,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Asked {
+    /// To show one, under this number.
+    Show(u32, String, String),
+    Close(u32),
+}
+
+const NOTIFICATIONS: &str = "org.freedesktop.Notifications";
+const NOTIFICATIONS_PATH: &str = "/org/freedesktop/Notifications";
+
+#[zbus::interface(name = "org.freedesktop.Notifications")]
+impl Shade {
+    #[allow(clippy::too_many_arguments)]
+    fn notify(
+        &mut self,
+        app: &str,
+        replaces: u32,
+        _icon: &str,
+        title: String,
+        body: String,
+        actions: Vec<String>,
+        _hints: HashMap<String, OwnedValue>,
+        _expires: i32,
+    ) -> u32 {
+        assert_eq!((app, replaces), ("Gypaete", 0));
+        assert_eq!(actions[0], "default");
+        self.shown += 1;
+        let _ = self.asked.send(Asked::Show(self.shown, title, body));
+        self.shown
+    }
+
+    fn close_notification(&self, id: u32) {
+        let _ = self.asked.send(Asked::Close(id));
+    }
+}
+
+/// The notifications of the desktop of a test.
+struct Notifications {
+    bus: zbus::blocking::Connection,
+    asked: Receiver<Asked>,
+}
+
+impl Notifications {
+    /// Waits for one to be shown, and returns its number.
+    fn shown(&self, title: &str, body: &str) -> u32 {
+        match self.asked.recv_timeout(PATIENCE) {
+            Ok(Asked::Show(id, its_title, its_body)) => {
+                assert_eq!((its_title.as_str(), its_body.as_str()), (title, body));
+                id
+            }
+            other => panic!("{title:?} was to be shown, and not {other:?}"),
+        }
+    }
+
+    fn closed(&self, id: u32) {
+        assert_eq!(self.asked.recv_timeout(PATIENCE), Ok(Asked::Close(id)));
+    }
+
+    fn nothing(&self) {
+        if let Ok(asked) = self.asked.try_recv() {
+            panic!("nothing was to be asked, and this was: {asked:?}");
+        }
+    }
+
+    fn say(&self, signal: &str, id: u32, word: &str) {
+        self.bus
+            .emit_signal(
+                None::<&str>,
+                NOTIFICATIONS_PATH,
+                NOTIFICATIONS,
+                signal,
+                &(id, word),
+            )
+            .expect("say it on the bus");
+    }
+
+    /// The user clicks on one, and the desktop lets a window take the focus.
+    fn click(&self, id: u32) {
+        self.say("ActivationToken", id, "a-token");
+        self.say("ActionInvoked", id, "default");
     }
 }
 
@@ -302,6 +391,59 @@ impl Desktop {
         self.panel = Some(panel);
     }
 
+    /// Has the desktop show notifications, or rather take note of them.
+    fn show_notifications(&self) -> Notifications {
+        let (sender, asked) = mpsc::channel();
+        let shade = Shade {
+            asked: sender,
+            shown: 0,
+        };
+        let bus = zbus::blocking::connection::Builder::address(self.address.as_str())
+            .expect("the address of the bus")
+            .serve_at(NOTIFICATIONS_PATH, shade)
+            .expect("serve the notifications")
+            .name(NOTIFICATIONS)
+            .expect("the name of the notifications")
+            .build()
+            .expect("connect the notifications to the bus");
+        Notifications { bus, asked }
+    }
+
+    /// Reports what the agent of a session does, as its hooks do.
+    fn report(&self, session: &SessionId, event: AgentEvent) {
+        gypaete_client::report(
+            &self.runtime_dir.daemon_socket(),
+            "test hook",
+            session,
+            event,
+            PATIENCE,
+        )
+        .expect("the daemon takes the report in");
+    }
+
+    /// Waits for a session to have a status, and returns since when: what
+    /// is reported is taken in before it is applied.
+    fn status_since(&self, session: &SessionId, status: Status) -> u64 {
+        let (sender, changed) = mpsc::channel();
+        let socket = self.runtime_dir.daemon_socket();
+        let client = Client::connect(&socket, "test client", move |_| {
+            let _ = sender.send(());
+        })
+        .expect("connect to the daemon");
+        client.subscribe().expect("subscribe");
+        loop {
+            let sessions = client.list_sessions().expect("the sessions");
+            let of_session = sessions.iter().find(|known| known.id == *session);
+            let known = of_session.expect("the session");
+            if known.status == status {
+                return known.status_unix_ms;
+            }
+            changed
+                .recv_timeout(PATIENCE)
+                .expect("the session has its status");
+        }
+    }
+
     fn panel(&self) -> &zbus::blocking::Connection {
         self.panel.as_ref().expect("a notification area")
     }
@@ -428,6 +570,15 @@ impl Desktop {
     fn wait_for_eye(&self, item: &str, name: &str) {
         self.wait_for(&format!("the icon {name}"), || {
             (self.text(item, "IconName")? == name).then_some(())
+        });
+    }
+
+    /// Waits for the first line of the menu to be this one. The menu can
+    /// change after the eye did, and its lines are then others to click on.
+    fn wait_for_first_line(&self, item: &str, first: &str) {
+        self.wait_for(&format!("a menu that begins with {first:?}"), || {
+            let line = self.menu(item)?.into_iter().next()?;
+            (line.label == first).then_some(())
         });
     }
 
@@ -587,9 +738,11 @@ fn install(root: &Path, name: &str, tag: &str) -> PathBuf {
         &bin.join("gypaete-desktop"),
         // It ends at once, unless the test has it take its time.
         &format!(
-            "echo \"{tag}window $GYPAETE_RUNTIME_DIR $*\" > {said}\n\
+            "echo \"$XDG_ACTIVATION_TOKEN\" > {token}\n\
+             echo \"{tag}window $GYPAETE_RUNTIME_DIR $*\" > {said}\n\
              while [ -e {slow} ]; do sleep 0.05; done\n",
-            slow = root.join("slow").display()
+            slow = root.join("slow").display(),
+            token = root.join("token").display()
         ),
     );
     // `gypaete daemon --replace` says `ready` once the daemon it starts
@@ -598,9 +751,11 @@ fn install(root: &Path, name: &str, tag: &str) -> PathBuf {
         &bin.join("gypaete"),
         &format!(
             "echo \"{tag}gypaete $GYPAETE_RUNTIME_DIR $*\" > {said}\n\
+             while [ -e {held} ]; do sleep 0.05; done\n\
              if [ -e {refusal} ]; then echo 'the test said no'; exit 1; fi\n\
              echo ready\n",
-            refusal = root.join("refusal").display()
+            refusal = root.join("refusal").display(),
+            held = root.join("held").display()
         ),
     );
     bin
@@ -1154,8 +1309,311 @@ fn the_eye_blinks_when_the_icon_is_clicked_on() {
     while desktop.changed.try_recv().is_ok() {}
     desktop.open_the_menu(&item);
     thread::sleep(Duration::from_millis(300));
+    // The end of the blink before can be told as late as now: that is a step
+    // or two, and a blink has about a dozen.
     let changed: Vec<String> = desktop.changed.try_iter().collect();
-    assert!(!changed.contains(&"NewIcon".to_owned()), "{changed:?}");
+    let steps = changed.iter().filter(|word| *word == "NewIcon").count();
+    assert!(steps < 4, "{changed:?}");
     std::fs::write(&settings, "frame own\nanimations on\n").expect("write the settings");
     desktop.blinks_from_and_to(&item, "gypaete-eye");
+}
+
+const WAITS: &str = "fix_parser is waiting for you";
+const DONE: &str = "fix_parser is done";
+
+fn event(kind: AgentEventKind) -> AgentEvent {
+    AgentEvent::new(kind)
+}
+
+#[test]
+fn without_a_window_the_user_is_told_and_a_click_opens_one() {
+    let desktop = Desktop::new();
+    let notifications = desktop.show_notifications();
+    let _daemon = desktop.start_daemon();
+    let client = desktop.client();
+    let session = desktop.start_session(&client);
+    // What is there before the icon is no news.
+    let before = desktop.start_session(&client);
+    desktop.report(&before, event(AgentEventKind::Blocked));
+    let tray = desktop.run_tray(&[]);
+    let item = desktop.registration();
+    desktop.wait_for_eye(&item, "gypaete-eye-attention");
+
+    desktop.report(&session, event(AgentEventKind::TurnStarted));
+    desktop.report(
+        &session,
+        event(AgentEventKind::Blocked).detail("Bash: run_the_tests"),
+    );
+    let waits = notifications.shown(WAITS, "Bash: run_the_tests");
+
+    // A click opens the window on that session, which may take the focus.
+    // Once more while it is on its way opens no second one.
+    std::fs::write(desktop.root.join("slow"), "").expect("write");
+    notifications.click(waits);
+    assert_eq!(
+        desktop.ran(),
+        desktop.says("window", &format!("--session {session}"))
+    );
+    let token = std::fs::read_to_string(desktop.root.join("token")).expect("the token");
+    assert_eq!(token.trim(), "a-token");
+    notifications.click(waits);
+    // What another program shows is not for the icon.
+    notifications.click(waits + 1);
+    std::fs::remove_file(desktop.root.join("slow")).expect("remove");
+    tray.said(ENDED);
+    desktop.ran_nothing();
+
+    // Once it is answered, it is taken back. A turn that leaves something
+    // in the background is not over (ADR 0039), and one that is over is
+    // told.
+    desktop.report(&session, event(AgentEventKind::Unblocked));
+    notifications.closed(waits);
+    desktop.report(
+        &session,
+        AgentEvent {
+            background_tasks: 1,
+            ..event(AgentEventKind::TurnEnded)
+        },
+    );
+    desktop.report(
+        &session,
+        event(AgentEventKind::TurnEnded).detail("All tests pass."),
+    );
+    let done = notifications.shown(DONE, "All tests pass.");
+    desktop.report(&session, event(AgentEventKind::TurnStarted));
+    notifications.closed(done);
+
+    // What the user closed is not closed again, and nothing is left of a
+    // session that is gone.
+    desktop.report(&session, event(AgentEventKind::Blocked));
+    let closed = notifications.shown(WAITS, "");
+    desktop.report(&before, event(AgentEventKind::TurnEnded));
+    let other = notifications.shown(DONE, "");
+    notifications
+        .bus
+        .emit_signal(
+            None::<&str>,
+            NOTIFICATIONS_PATH,
+            NOTIFICATIONS,
+            "NotificationClosed",
+            &(closed, 2u32),
+        )
+        .expect("say it on the bus");
+    // Heard after that.
+    notifications.click(other);
+    assert_eq!(
+        desktop.ran(),
+        desktop.says("window", &format!("--session {before}"))
+    );
+    desktop.report(&session, event(AgentEventKind::TurnEnded));
+    let done = notifications.shown(DONE, "");
+    client.close_session(&session).expect("the session ends");
+    notifications.closed(done);
+    notifications.nothing();
+}
+
+#[test]
+fn a_notification_says_where_the_session_is() {
+    let desktop = Desktop::new();
+    let notifications = desktop.show_notifications();
+    let daemon = desktop.start_daemon();
+    let repository = desktop.root.join("app");
+    let made = Command::new("git")
+        .args(["init", "--quiet", "--initial-branch", "trunk"])
+        .arg(&repository)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .status()
+        .expect("run git");
+    assert!(made.success());
+    let client = desktop.client();
+    let path = repository.to_str().expect("a path");
+    client.add_repository(path, "app").expect("add it");
+    let session = client
+        .create_session(CreateSession {
+            program: "cat".to_owned(),
+            cwd: path.to_owned(),
+            size: GridSize::new(40, 6),
+            ..CreateSession::default()
+        })
+        .expect("the session starts")
+        .id;
+    let tray = desktop.run_tray(&[]);
+    let item = desktop.registration();
+    desktop.wait_for_eye(&item, "gypaete-eye");
+    desktop.report(&session, event(AgentEventKind::Blocked));
+    let waits = notifications.shown("cat in app › trunk is waiting for you", "");
+
+    // A proposal is told beside it, and each is taken back on its own. The
+    // agent that would be started is not looked for before it is.
+    let claude = "claude".to_owned();
+    client
+        .set_agents(std::slice::from_ref(&claude), &claude)
+        .expect("choose the agent");
+    let proposal = Proposal {
+        name: "docs".to_owned(),
+        summary: "Fix the docs".to_owned(),
+        message: "Please.".to_owned(),
+        ..Proposal::default()
+    };
+    client.propose(&session, proposal).expect("propose");
+    let title = "cat in app › trunk proposes a new session";
+    let proposes = notifications.shown(title, "Fix the docs");
+    desktop.report(&session, event(AgentEventKind::TurnStarted));
+    notifications.closed(waits);
+    let sessions = client.list_sessions().expect("the sessions");
+    let proposal = sessions[0].proposals[0].id;
+    client.dismiss_proposal(proposal).expect("dismiss");
+    notifications.closed(proposes);
+
+    // An icon that leaves for good leaves nothing that a click would not
+    // be heard from.
+    desktop.report(&session, event(AgentEventKind::Blocked));
+    let waits = notifications.shown("cat in app › trunk is waiting for you", "");
+    drop(daemon);
+    desktop.wait_for("the menu of an icon with no daemon", || {
+        let menu = desktop.menu(&item)?;
+        let removes = |line: &Line| line.label == "Remove this icon";
+        menu.iter().any(removes).then_some(())
+    });
+    desktop.click(&item, "Remove this icon");
+    assert!(tray.ended().success());
+    notifications.closed(waits);
+    notifications.nothing();
+}
+
+#[test]
+fn nothing_is_told_of_the_session_the_user_looks_at() {
+    let desktop = Desktop::new();
+    let notifications = desktop.show_notifications();
+    let _daemon = desktop.start_daemon();
+    let client = desktop.client();
+    let session = desktop.start_session(&client);
+    let other = desktop.start_session(&client);
+    let (window, asked) = desktop.open_a_window();
+    // Of the two windows that are open, the user looks at one.
+    let (_idle, asked_idle) = desktop.open_a_window();
+    window.looks_at(Some(&session));
+    let _tray = desktop.run_tray(&[]);
+    let item = desktop.registration();
+    desktop.wait_for_eye(&item, "gypaete-eye");
+    // The icon tells, and no window has to.
+    assert!(window.leaves_to_the_icon(&session, &Subject::Status(1)));
+
+    desktop.report(&session, event(AgentEventKind::Blocked));
+    desktop.report(&other, event(AgentEventKind::Blocked).detail("the other"));
+    let shown = notifications.shown(WAITS, "the other");
+
+    // A click leads the window that is open to it, and starts none.
+    notifications.click(shown);
+    let deadline = Instant::now() + PATIENCE;
+    let show = loop {
+        assert!(Instant::now() < deadline, "no window is asked anything");
+        let one = asked.recv_timeout(Duration::from_millis(50));
+        if let Ok(show) = one.or_else(|_| asked_idle.try_recv()) {
+            break show;
+        }
+    };
+    assert_eq!(show, WindowRequest::Show(Some(other.clone())));
+    desktop.ran_nothing();
+    // There, they see what they were told.
+    window.looks_at(Some(&other));
+    notifications.closed(shown);
+
+    // They go elsewhere: what happens from then on is told.
+    window.looks_at(None);
+    desktop.report(&session, event(AgentEventKind::TurnEnded));
+    notifications.shown(DONE, "");
+    // Or close the window.
+    window.looks_at(Some(&other));
+    drop(window);
+    desktop.report(&other, event(AgentEventKind::TurnEnded));
+    notifications.shown(DONE, "");
+    notifications.nothing();
+}
+
+#[test]
+fn a_window_of_a_build_that_tells_by_itself_is_left_to_it() {
+    let desktop = Desktop::new();
+    let notifications = desktop.show_notifications();
+    let _daemon = desktop.start_daemon();
+    let session = desktop.start_session(&desktop.client());
+    // It takes the connection, and never says what is looked at.
+    let socket = desktop.runtime_dir.windows().join("1-0.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&socket).expect("listen");
+    let window = thread::spawn(move || listener.accept().expect("an icon"));
+    let _tray = desktop.run_tray(&[]);
+    let item = desktop.registration();
+    desktop.wait_for_eye(&item, "gypaete-eye");
+    let (stream, _) = window.join().expect("the icon connected");
+
+    desktop.report(&session, event(AgentEventKind::Blocked));
+    desktop.wait_for_eye(&item, "gypaete-eye-attention");
+    desktop.report(&session, event(AgentEventKind::TurnStarted));
+    desktop.wait_for_eye(&item, "gypaete-eye-working");
+    notifications.nothing();
+
+    // Once it is closed, the icon tells.
+    drop(stream);
+    desktop.wait_for_first_line(&item, "Open Gypaete");
+    desktop.report(&session, event(AgentEventKind::TurnEnded));
+    notifications.shown(DONE, "");
+}
+
+#[test]
+fn restarting_neither_repeats_a_notification_nor_loses_one() {
+    let desktop = Desktop::new();
+    let notifications = desktop.show_notifications();
+    let _daemon = desktop.start_daemon();
+    let client = desktop.client();
+    let [told, missed, by_window] = [(); 3].map(|()| desktop.start_session(&client));
+    let mut tray = desktop.run_tray(&[]);
+    let item = desktop.registration();
+    desktop.wait_for_eye(&item, "gypaete-eye");
+    let (window, _asked) = desktop.open_a_window();
+    desktop.wait_for_first_line(&item, "Hide Gypaete");
+    for session in [&missed, &by_window] {
+        desktop.report(session, event(AgentEventKind::TurnStarted));
+    }
+    desktop.report(&told, event(AgentEventKind::Blocked).detail("first"));
+    let first = notifications.shown(WAITS, "first");
+    desktop.wait_for_first_line(&item, "fix__parser waits: first");
+
+    // The icon is on its way back, and waits for the daemon to be replaced.
+    let held = desktop.root.join("held");
+    std::fs::write(&held, "").expect("write");
+    desktop.click(&item, "Restart Gypaete");
+    assert_eq!(desktop.ran(), desktop.says("gypaete", "daemon --replace"));
+    // Meanwhile two agents finish. The window tells of one: there is no icon.
+    desktop.report(&missed, event(AgentEventKind::TurnEnded).detail("missed"));
+    desktop.report(&by_window, event(AgentEventKind::TurnEnded).detail("told"));
+    let since = Subject::Status(desktop.status_since(&by_window, Status::Done));
+    assert!(!window.leaves_to_the_icon(&by_window, &since));
+    notifications.nothing();
+    std::fs::remove_file(&held).expect("remove");
+
+    // The icon that comes back tells of the other, and of nothing else.
+    let item = desktop.registration();
+    let second = notifications.shown(DONE, "missed");
+    desktop.wait_for_eye(&item, "gypaete-eye-attention");
+    assert!(tray.is_running());
+    assert!(!desktop.runtime_dir.tray_memory().exists());
+
+    // What was shown before is still its own: it is taken back, and a click
+    // is heard.
+    desktop.report(&told, event(AgentEventKind::TurnStarted));
+    notifications.closed(first);
+    drop(window);
+    desktop.wait_for_first_line(&item, "Open Gypaete");
+    desktop.click(&item, "Restart Gypaete");
+    assert_eq!(desktop.ran(), desktop.says("gypaete", "daemon --replace"));
+    let item = desktop.registration();
+    desktop.wait_for_eye(&item, "gypaete-eye-working");
+    notifications.nothing();
+    notifications.click(second);
+    assert_eq!(
+        desktop.ran(),
+        desktop.says("window", &format!("--session {missed}"))
+    );
+    notifications.nothing();
 }

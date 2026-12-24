@@ -80,3 +80,4 @@ changed in an afternoon does not need one.
 | [0039](0039-tasks-in-the-background-keep-an-agent-at-work.md) | Tasks an agent left in the background keep it at work (refines 0017 and 0032) | Accepted |
 | [0040](0040-each-window-says-that-it-is-open.md) | Each window says that it is open, and the icon hides it (refines 0022) | Accepted |
 | [0041](0041-the-daemon-keeps-the-order-of-the-worktrees.md) | The daemon keeps the order of the worktrees of a repository, which the window changes by dragging one (refines 0018 and 0037) | Accepted |
+| [0045](0045-the-icon-sends-the-notifications.md) | The icon sends the notifications, and a window says what is looked at (refines 0017, 0022 and 0040) | Proposed |

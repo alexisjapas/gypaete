@@ -243,7 +243,12 @@ the program.
   open, the line of a session leads that window to it, and "Open Gypaete" is
   "Hide Gypaete", which closes the window
   ([ADR-0040](adr/0040-each-window-says-that-it-is-open.md)). The icon knows
-  of a window by the socket it has while it is open. Restarting runs
+  of a window by the socket it has while it is open, on which the window
+  says which session is looked at. The icon sends the notifications of the
+  desktop, whether a window is open or not, takes them back once they are of
+  no use, and opens the session of the one that is clicked on
+  ([ADR-0045](adr/0045-the-icon-sends-the-notifications.md), proposed).
+  Restarting runs
   the program of
   the icon again, as the build that is installed where it was started from;
   that one replaces the daemon by the daemon of its build, and the windows
@@ -303,7 +308,8 @@ creates it readable by its owner only.
 | `tray.lock` | Locked by the icon of the notification area for as long as it runs, which is what makes it one per directory. |
 | `tray.next` | Where an icon that finds another one in its place leaves the path of its program, for a moment: the one that is there takes it, and becomes that program when it is another build. |
 | `tray.log` | What an icon started by a window logs. Put aside as `tray.log.old` like the log of the daemon. |
-| `windows/<process>-<n>.sock` | The socket of a window that is open, on which the icon asks it to hide or to show a session. The window removes it when it closes, and the icon removes that of a window that crashed. |
+| `tray.memory` | What an icon that starts again leaves to the program it becomes, for a moment: what it had told, and the notifications it shows. |
+| `windows/<process>-<n>.sock` | The socket of a window that is open, on which the icon asks it to hide or to show a session, and the window says which one is looked at. The window removes it when it closes, and the icon removes that of a window that crashed. |
 | `icons/` | The drawings of the icon, which the notification area is told to look for there. Written by the icon when it starts. |
 
 The program of every session is given two variables: `GYPAETE_SESSION`, the
@@ -621,9 +627,11 @@ sequenceDiagram
   colour of its status, and the line of a working tree says the most
   pressing of what its tabs say, with those few words: an agent that waits
   comes before one that is done, and that one before one at work. The
-  desktop application sends a system notification when a session starts
-  waiting or finishes a turn, unless that session is the one being looked
-  at; a click on the notification selects the session.
+  icon of the notification area sends a system notification when a session
+  starts waiting, finishes a turn or proposes a session, unless that session
+  is the one being looked at, and takes it back once it is out of date; a
+  click on it leads to the session. Without that icon, the desktop
+  application sends them, and takes none back.
 
 What it relies on was observed with Claude Code 2.1.347, and is listed in the
 ADR with its limits: the main one is that a session still shows *waiting*
@@ -1439,7 +1447,8 @@ is meant to be achieved. The measurements and the budgets are in
   `dbus-daemon`, in front of a stand-in for the notification area, with a
   daemon inside the test process and scripts in the place of the window and
   of `gypaete`. They read the icon and its menu from the bus as a panel
-  does, and click. No panel of a desktop is involved, so they run in the
+  does, and click. Another stand-in takes the notifications, and is clicked
+  on. No panel of a desktop is involved, so they run in the
   build sandbox and in CI.
 - **Agents, exists today:** the adapter of an agent is tested on what the
   real agent was seen to send. End to end, a fake agent stands in for it: a
@@ -1570,8 +1579,12 @@ What the icon of the notification area leaves out so far:
 - Whether a window takes the focus on COSMIC, when the icon opens it or
   leads it to a session, was not seen. The sources of COSMIC 1.12.0 say that
   it does.
-- "Hide Gypaete" closes the window, so that no notification comes while it is
-  hidden. A window that is minimized counts as open. With several windows it
+- Its notifications were tried by hand with the server of COSMIC 1.12.0, on
+  a session bus and a screen of their own, and not seen on the desktop of a
+  user. No other server was tried.
+- An icon that crashes leaves its notifications behind: a click on them does
+  nothing, and the next icon does not tell what happened in between.
+- "Hide Gypaete" closes the window. A window that is minimized counts as open. With several windows it
   closes them all, and "Open Gypaete" brings back one.
 - "Restart Gypaete" restarts the build the icon is, unless another one is
   where the icon was started from: a program built again in place, or
@@ -1639,7 +1652,8 @@ What the status of agents leaves out so far:
   without arguments. One that is to be told what to do, or that is not in
   the list, is started as a task, by the branch of a worktree or of the
   main working tree, or with `gypaete new`.
-- A notification that was answered or is out of date is not withdrawn.
+- A notification that was answered or is out of date is withdrawn by the
+  icon only: one that a window sent, when there is no icon, stays.
 - Only Claude Code and Codex report. OpenCode and Mistral Vibe are in the
   list of agents and are started as programs: nothing is known of what they
   do, and neither was tried in a session.

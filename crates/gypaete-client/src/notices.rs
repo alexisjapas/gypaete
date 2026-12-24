@@ -1,0 +1,455 @@
+//! What is worth telling a user who is not looking at a session, and until
+//! when. Whoever tells it goes by the same rules: the icon of the
+//! notification area, or a window when no icon does (ADR 0045).
+
+use std::path::Path;
+
+use gypaete_proto::{SessionId, SessionInfo, Status, WorktreeInfo};
+
+/// What a notice of a session is about. Two of the same session about the
+/// same thing are the same news.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Subject {
+    /// Its agent waits for the user or is done, since this time, in
+    /// milliseconds since the Unix epoch.
+    Status(u64),
+    /// Its agent proposes to start a session: the number of the proposal.
+    Proposal(u64),
+}
+
+const STATUS: &str = "status";
+const PROPOSAL: &str = "proposal";
+
+impl Subject {
+    /// Whether what was told is still so. Once it is not, there is nothing
+    /// left to answer or to look at.
+    pub fn is_current(&self, session: &SessionInfo) -> bool {
+        if session.stopped || session.exit.is_some() {
+            return false;
+        }
+        match self {
+            Self::Status(_) => asks_for_the_user(session.status),
+            Self::Proposal(id) => session.proposals.iter().any(|known| known.id == *id),
+        }
+    }
+
+    /// The subject as two words of a line of text.
+    pub fn to_words(&self) -> String {
+        match self {
+            Self::Status(since) => format!("{STATUS} {since}"),
+            Self::Proposal(id) => format!("{PROPOSAL} {id}"),
+        }
+    }
+
+    /// Reads what [`Self::to_words`] wrote; `None` for anything else.
+    pub fn from_words<'a>(words: &mut impl Iterator<Item = &'a str>) -> Option<Self> {
+        let kind = words.next()?;
+        let number = words.next()?.parse().ok()?;
+        match kind {
+            STATUS => Some(Self::Status(number)),
+            PROPOSAL => Some(Self::Proposal(number)),
+            _ => None,
+        }
+    }
+}
+
+fn asks_for_the_user(status: Status) -> bool {
+    matches!(status, Status::Waiting | Status::Done)
+}
+
+/// What was known of a session, to tell what is news of it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Known {
+    pub status: Status,
+    /// When the status or its detail changed: [`SessionInfo::status_unix_ms`].
+    pub since: u64,
+    /// The numbers of its proposals.
+    pub proposals: Vec<u64>,
+}
+
+impl From<&SessionInfo> for Known {
+    fn from(session: &SessionInfo) -> Self {
+        Self {
+            status: session.status,
+            since: session.status_unix_ms,
+            proposals: session.proposals.iter().map(|known| known.id).collect(),
+        }
+    }
+}
+
+/// Something worth telling a user who is not looking at the session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Notice {
+    pub session: SessionId,
+    pub subject: Subject,
+    /// What the agent said with it.
+    pub body: String,
+    who: String,
+    what: &'static str,
+}
+
+impl Notice {
+    /// The notice in one line. `place` is where the session is, as the list
+    /// of the window calls it, or nothing for one that is in no repository.
+    pub fn title(&self, place: &str) -> String {
+        let Self { who, what, .. } = self;
+        if place.is_empty() {
+            format!("{who} {what}")
+        } else {
+            format!("{who} in {place} {what}")
+        }
+    }
+}
+
+/// What to tell the user of a session that went from `before` to `after`:
+/// that its agent started waiting for them, finished its turn, or proposes
+/// to start a session.
+pub fn notices(before: &Known, after: &SessionInfo) -> Vec<Notice> {
+    news(before, after, |before| {
+        before.status != after.status
+            && match after.status {
+                Status::Waiting => true,
+                // An agent that was doing something has finished; one that
+                // goes from idle to done was never seen at work.
+                Status::Done => matches!(before.status, Status::Working | Status::Waiting),
+                _ => false,
+            }
+    })
+}
+
+/// The same when what happened between `before` and `after` was not
+/// followed: an agent that waits since another moment waits for something
+/// else, and one that is done since another moment worked meanwhile.
+pub fn notices_missed(before: &Known, after: &SessionInfo) -> Vec<Notice> {
+    news(before, after, |before| {
+        asks_for_the_user(after.status) && before.since != after.status_unix_ms
+    })
+}
+
+fn news(
+    before: &Known,
+    after: &SessionInfo,
+    status_is_news: impl FnOnce(&Known) -> bool,
+) -> Vec<Notice> {
+    let notice = |subject, what, body: &str| Notice {
+        session: after.id.clone(),
+        subject,
+        body: body.to_owned(),
+        who: who(after),
+        what,
+    };
+    let mut news: Vec<Notice> = after
+        .proposals
+        .iter()
+        .filter(|proposal| !before.proposals.contains(&proposal.id))
+        .map(|proposal| {
+            notice(
+                Subject::Proposal(proposal.id),
+                "proposes a new session",
+                &proposal.summary,
+            )
+        })
+        .collect();
+    if status_is_news(before) {
+        let what = match after.status {
+            Status::Waiting => "is waiting for you",
+            _ => "is done",
+        };
+        news.push(notice(
+            Subject::Status(after.status_unix_ms),
+            what,
+            &after.status_detail,
+        ));
+    }
+    news.retain(|notice| notice.subject.is_current(after));
+    news
+}
+
+/// What to call a session in a sentence. The title a program sets changes
+/// with what it does: the name the user chose comes first, then the agent,
+/// then the program.
+fn who(session: &SessionInfo) -> String {
+    [
+        session.name.as_str(),
+        session.agent.as_str(),
+        program_name(session),
+    ]
+    .into_iter()
+    .find(|who| !who.is_empty())
+    .unwrap_or("A program")
+    .to_owned()
+}
+
+/// The program of a session, by the name of its file: an agent is started
+/// from where it was found, which says nothing to who reads its name.
+pub fn program_name(session: &SessionInfo) -> &str {
+    Path::new(&session.program)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(&session.program)
+}
+
+/// What a working tree is called: the branch it has checked out, which is
+/// what tells it from the others of its repository. On no branch, or when
+/// the daemon did not say, the name of the worktree. `name` is that name,
+/// empty for the main working tree.
+pub fn worktree_label(name: &str, worktree: Option<&WorktreeInfo>) -> String {
+    let is_main = name.is_empty();
+    match worktree {
+        Some(worktree) if !worktree.branch.is_empty() => worktree.branch.clone(),
+        // What it has checked out is not known.
+        Some(worktree) if worktree.missing && is_main => "main working tree".to_owned(),
+        Some(_) if is_main => "(no branch)".to_owned(),
+        None if is_main => "main working tree".to_owned(),
+        _ => name.to_owned(),
+    }
+}
+
+/// Where a session is, for [`Notice::title`]: its repository, then what its
+/// working tree is called. Nothing for one that is in no repository.
+pub fn place_label(repository: &str, name: &str, worktree: Option<&WorktreeInfo>) -> String {
+    if repository.is_empty() {
+        return String::new();
+    }
+    format!("{repository} › {}", worktree_label(name, worktree))
+}
+
+#[cfg(test)]
+mod tests {
+    use gypaete_proto::{Exit, Proposal};
+    use gypaete_term::GridSize;
+
+    use super::*;
+
+    fn session(status: Status, detail: &str) -> SessionInfo {
+        SessionInfo {
+            id: SessionId::new("3"),
+            name: String::new(),
+            program: "/usr/bin/claude".to_owned(),
+            args: Vec::new(),
+            cwd: "/work".to_owned(),
+            created_unix_ms: 0,
+            size: GridSize::default(),
+            title: "✳ Review the parser".to_owned(),
+            exit: None,
+            pid: 0,
+            agent: "claude".to_owned(),
+            status,
+            status_detail: detail.to_owned(),
+            status_unix_ms: 0,
+            background_tasks: 0,
+            repository: String::new(),
+            worktree: String::new(),
+            host_is_another_build: false,
+            stopped: false,
+            proposals: Vec::new(),
+            handovers: Vec::new(),
+        }
+    }
+
+    fn at(status: Status, since: u64) -> SessionInfo {
+        SessionInfo {
+            status_unix_ms: since,
+            ..session(status, "")
+        }
+    }
+
+    fn proposing(status: Status, ids: &[u64]) -> SessionInfo {
+        SessionInfo {
+            proposals: ids
+                .iter()
+                .map(|id| Proposal {
+                    id: *id,
+                    summary: format!("Task {id}"),
+                    ..Proposal::default()
+                })
+                .collect(),
+            ..session(status, "")
+        }
+    }
+
+    /// The titles and the bodies of what is told.
+    fn told(before: &SessionInfo, after: &SessionInfo) -> Vec<(String, String)> {
+        notices(&Known::from(before), after)
+            .into_iter()
+            .map(|notice| (notice.title(""), notice.body))
+            .collect()
+    }
+
+    #[test]
+    fn the_user_is_told_when_an_agent_waits_or_finishes() {
+        let told = |before, after, detail| told(&session(before, ""), &session(after, detail));
+        let one = |title: &str, body: &str| vec![(title.to_owned(), body.to_owned())];
+        assert_eq!(
+            told(Status::Working, Status::Waiting, "Bash: Run the tests"),
+            one("claude is waiting for you", "Bash: Run the tests")
+        );
+        assert_eq!(
+            told(Status::Working, Status::Done, "All tests pass."),
+            one("claude is done", "All tests pass.")
+        );
+        assert_eq!(told(Status::Waiting, Status::Done, "").len(), 1);
+        // A turn that left tasks in the background is no end to tell.
+        assert!(told(Status::Working, Status::Working, "in background: Build it").is_empty());
+        // Even one that was done and wakes up to ask something.
+        assert_eq!(told(Status::Done, Status::Waiting, "").len(), 1);
+
+        // What is not news: work that starts or goes on, an agent that was
+        // never seen at work, the same state again.
+        for (before, after) in [
+            (Status::None, Status::Idle),
+            (Status::Idle, Status::Working),
+            (Status::Waiting, Status::Working),
+            (Status::Done, Status::Working),
+            (Status::Idle, Status::Done),
+            (Status::None, Status::Done),
+            (Status::Waiting, Status::Waiting),
+            (Status::Done, Status::Done),
+            (Status::Working, Status::None),
+        ] {
+            let told = told(before, after, "x");
+            assert!(told.is_empty(), "{before:?} to {after:?}: {told:?}");
+        }
+    }
+
+    #[test]
+    fn what_was_missed_is_told_by_when_it_happened() {
+        let missed = |before: &SessionInfo, after: &SessionInfo| {
+            notices_missed(&Known::from(before), after).len()
+        };
+        let working = at(Status::Working, 10);
+        assert_eq!(missed(&working, &at(Status::Waiting, 20)), 1);
+        assert_eq!(missed(&working, &at(Status::Done, 20)), 1);
+        assert_eq!(missed(&working, &at(Status::Working, 20)), 0);
+        // It was answered, and waits or is done again.
+        assert_eq!(
+            missed(&at(Status::Waiting, 10), &at(Status::Waiting, 20)),
+            1
+        );
+        assert_eq!(missed(&at(Status::Done, 10), &at(Status::Done, 20)), 1);
+        assert_eq!(missed(&at(Status::Idle, 10), &at(Status::Done, 20)), 1);
+        // Nothing happened.
+        assert_eq!(
+            missed(&at(Status::Waiting, 10), &at(Status::Waiting, 10)),
+            0
+        );
+        assert_eq!(missed(&at(Status::Done, 10), &at(Status::Done, 10)), 0);
+    }
+
+    #[test]
+    fn a_session_that_ended_or_stopped_is_not_news() {
+        let exited = SessionInfo {
+            exit: Some(Exit { code: Some(0) }),
+            ..session(Status::Done, "")
+        };
+        assert!(told(&session(Status::Working, ""), &exited).is_empty());
+        let stopped = SessionInfo {
+            stopped: true,
+            ..session(Status::Waiting, "")
+        };
+        assert!(told(&session(Status::Working, ""), &stopped).is_empty());
+        assert!(!Subject::Status(0).is_current(&exited));
+        assert!(!Subject::Status(0).is_current(&stopped));
+    }
+
+    #[test]
+    fn each_proposal_is_told_once() {
+        let [none, one, two] = [&[][..], &[7], &[7, 8]].map(|ids| proposing(Status::Working, ids));
+        let told = |before, after| {
+            let told = told(before, after).into_iter();
+            told.map(|(_, body)| body).collect::<Vec<_>>()
+        };
+        assert_eq!(told(&none, &one), ["Task 7"]);
+        assert_eq!(told(&one, &two), ["Task 8"]);
+        assert_eq!(told(&none, &two), ["Task 7", "Task 8"]);
+        assert!(told(&one, &one).is_empty());
+        // One that was answered is no news.
+        assert!(told(&two, &one).is_empty());
+        // One that comes with the end of the turn hides neither.
+        let done = proposing(Status::Done, &[7]);
+        assert_eq!(told(&none, &done), ["Task 7", ""]);
+
+        assert!(Subject::Proposal(8).is_current(&two));
+        assert!(!Subject::Proposal(8).is_current(&one));
+    }
+
+    #[test]
+    fn what_was_told_is_over_once_the_agent_goes_on() {
+        let subject = Subject::Status(10);
+        for (status, current) in [
+            (Status::Waiting, true),
+            (Status::Done, true),
+            (Status::Working, false),
+            (Status::Idle, false),
+            (Status::None, false),
+        ] {
+            assert_eq!(subject.is_current(&at(status, 10)), current, "{status:?}");
+        }
+    }
+
+    #[test]
+    fn a_notice_names_the_session_the_way_the_user_does() {
+        let working = Known::from(&session(Status::Working, ""));
+        let title = |session: &SessionInfo, place: &str| {
+            let news = notices(&working, session);
+            news.first().expect("news").title(place)
+        };
+        let named = SessionInfo {
+            name: "api".to_owned(),
+            ..session(Status::Waiting, "")
+        };
+        assert_eq!(title(&named, ""), "api is waiting for you");
+        // Where it is tells it from the others that have the same name.
+        assert_eq!(
+            title(&session(Status::Waiting, ""), "app › fix/scroll"),
+            "claude in app › fix/scroll is waiting for you"
+        );
+        // Without an agent, the program, by the name of its file.
+        let plain = SessionInfo {
+            agent: String::new(),
+            ..session(Status::Waiting, "")
+        };
+        assert_eq!(title(&plain, ""), "claude is waiting for you");
+        let nameless = SessionInfo {
+            program: String::new(),
+            ..plain
+        };
+        assert_eq!(
+            title(&nameless, "app › main"),
+            "A program in app › main is waiting for you"
+        );
+    }
+
+    #[test]
+    fn a_place_is_called_by_its_branch() {
+        let on = |branch: &str, missing| WorktreeInfo {
+            branch: branch.to_owned(),
+            missing,
+            ..WorktreeInfo::default()
+        };
+        let label = |name, worktree: Option<&WorktreeInfo>| place_label("app", name, worktree);
+        assert_eq!(
+            label("fix", Some(&on("fix/scroll", false))),
+            "app › fix/scroll"
+        );
+        assert_eq!(label("fix", Some(&on("", false))), "app › fix");
+        assert_eq!(label("fix", None), "app › fix");
+        assert_eq!(label("", Some(&on("", false))), "app › (no branch)");
+        assert_eq!(label("", Some(&on("", true))), "app › main working tree");
+        assert_eq!(label("", None), "app › main working tree");
+        assert_eq!(place_label("", "", None), "");
+    }
+
+    #[test]
+    fn a_subject_is_two_words() {
+        for subject in [Subject::Status(1_700_000), Subject::Proposal(7)] {
+            let words = subject.to_words();
+            let read = Subject::from_words(&mut words.split_whitespace());
+            assert_eq!(read, Some(subject), "{words:?}");
+        }
+        for unknown in ["", "status", "status x", "question 3"] {
+            let read = Subject::from_words(&mut unknown.split_whitespace());
+            assert_eq!(read, None, "{unknown:?}");
+        }
+    }
+}
