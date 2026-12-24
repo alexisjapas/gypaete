@@ -252,6 +252,24 @@ pub(crate) fn bin(color: Hsla) -> impl IntoElement {
     })
 }
 
+/// A page: there is something to read.
+pub(crate) fn page(color: Hsla) -> impl IntoElement {
+    drawing(MARK, move |pen| {
+        pen.line(1.4, color, |pen, path| {
+            path.move_to(pen.at(3.5, 2.5));
+            path.line_to(pen.at(9.5, 2.5));
+            path.line_to(pen.at(12.5, 5.5));
+            path.line_to(pen.at(12.5, 13.5));
+            path.line_to(pen.at(3.5, 13.5));
+            path.close();
+            path.move_to(pen.at(6., 7.5));
+            path.line_to(pen.at(10., 7.5));
+            path.move_to(pen.at(6., 10.5));
+            path.line_to(pen.at(10., 10.5));
+        });
+    })
+}
+
 /// What a button of the window does to it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WindowSign {
@@ -294,12 +312,12 @@ pub(crate) fn window_sign(sign: WindowSign, color: Hsla) -> impl IntoElement {
     })
 }
 
-/// What a button of the changes does to them.
+/// What a button of a page on the right side does to it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PanelSign {
-    /// They get all the room.
+    /// It gets all the room.
     Spread,
-    /// They go back beside the terminals.
+    /// It goes back beside the terminals.
     Beside,
     Close,
 }
@@ -307,9 +325,9 @@ pub(crate) enum PanelSign {
 impl PanelSign {
     pub(crate) fn name(self) -> &'static str {
         match self {
-            Self::Spread => "spread-changes",
-            Self::Beside => "changes-beside",
-            Self::Close => "close-changes",
+            Self::Spread => "spread-side",
+            Self::Beside => "side-beside",
+            Self::Close => "close-side",
         }
     }
 }

@@ -7,6 +7,7 @@
 mod changes;
 mod cli;
 mod comments;
+mod drafts;
 mod drawn;
 mod environment;
 mod feast;
@@ -18,6 +19,7 @@ mod menu;
 mod metrics;
 mod panel;
 mod places;
+mod prose;
 mod settings;
 mod spine;
 mod split;

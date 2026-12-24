@@ -14,11 +14,12 @@ use gpui::{
 };
 use gypaete_client::{AgentInfo, Comparison, SessionId, SessionInfo, Status, WorktreeInfo};
 
+use super::beside::{Side, SideEdge};
 use super::bones::GROUND;
 use super::frame::{Around, to_the_last_pixel};
 use super::order;
+use super::questions::left_open;
 use super::remotes;
-use super::review::ReviewEdge;
 use super::{
     Compared, DaemonBuild, Divider, DraggedTab, End, ListEdge, Said, Selection, Workspace,
 };
@@ -51,7 +52,7 @@ const WAITING_WIDTH: Pixels = px(96.);
 const LONG_START: Duration = Duration::from_millis(400);
 
 /// What the place of what is in no repository is called.
-const TERMINALS: &str = "Terminals";
+pub(super) const TERMINALS: &str = "Terminals";
 /// What is under the list.
 const ADD_A_REPOSITORY: &str = "+ Add a repository";
 const SETTINGS: &str = "Settings";
@@ -248,7 +249,7 @@ impl Look {
 }
 
 /// A box that is ticked, or not.
-fn tick_box(ticked: bool, look: Look) -> Div {
+pub(super) fn tick_box(ticked: bool, look: Look) -> Div {
     let colors = look.colors;
     div()
         .flex_shrink_0()
@@ -325,7 +326,7 @@ pub(super) fn button(
 /// The main button of what is asked, which is red when it takes something
 /// away. Until the user can agree it stands back, and nothing about it
 /// changes under the pointer.
-fn main_button(
+pub(super) fn main_button(
     id: impl Into<ElementId>,
     words: impl Into<SharedString>,
     can_agree: bool,
@@ -385,7 +386,7 @@ fn face(
 }
 
 /// One of several things to choose from, of which one is.
-fn chip(id: impl Into<ElementId>, chosen: bool, look: Look) -> Stateful<Div> {
+pub(super) fn chip(id: impl Into<ElementId>, chosen: bool, look: Look) -> Stateful<Div> {
     let colors = look.colors;
     let chip = div()
         .id(id)
@@ -535,6 +536,19 @@ fn asked(look: Look) -> Div {
         .flex()
         .flex_col()
         .gap(if look.compact { px(6.) } else { px(12.) })
+}
+
+/// How many questions wait for the user.
+pub(super) fn gold_count(count: usize, look: Look) -> Div {
+    small(count.to_string())
+        .flex_shrink_0()
+        .min_w(px(20.))
+        .px(px(6.))
+        .rounded_full()
+        .text_center()
+        .font_weight(FontWeight::BOLD)
+        .bg(look.colors.gold)
+        .text_color(look.colors.on_gold)
 }
 
 /// Words that are said besides others.
@@ -782,11 +796,11 @@ fn name_of_part(place: &Place) -> String {
 /// What the line of a place is drawn with: the one that is shown and those
 /// where an agent waits stand out from the stone.
 pub(super) struct Ground {
-    background: Option<Hsla>,
+    pub(super) background: Option<Hsla>,
     pub(super) border: Hsla,
-    text: Hsla,
+    pub(super) text: Hsla,
     /// What is said besides, and the mark of what has no color.
-    dim: Hsla,
+    pub(super) dim: Hsla,
 }
 
 impl Ground {
@@ -1701,6 +1715,23 @@ impl Workspace {
                 this.open_menu(event.position, actions.clone(), window, cx);
             }),
         );
+        let asked = self.asked_in(&name);
+        let to_show = name.clone();
+        let line = line.children((asked > 0).then(|| {
+            div()
+                .id(("asked", index))
+                .named(&self.drawn, || format!("asked:{name}"))
+                .relative()
+                .flex_shrink_0()
+                .mr(px(6.))
+                .font_family(TEXT_FONT)
+                .cursor_pointer()
+                .tooltip(Tip::of("Show what its agents ask you".to_owned(), look))
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.open_questions_of(&to_show, window, cx);
+                }))
+                .child(gold_count(asked, look))
+        }));
         if missing {
             return line;
         }
@@ -2017,10 +2048,13 @@ impl Workspace {
     /// the `room` of the tabs changes: they are left where the user scrolled
     /// them otherwise.
     fn follow_the_tab(&mut self, room: Pixels) {
-        // The changes have the first tab, where there are any to show.
-        let before = usize::from(self.has_changes_tab());
+        // The changes have the first tab, where there are any to show, and
+        // the questions the next one.
+        let sides = self.side_tabs();
+        let before = sides.len();
+        let whole = self.side().filter(|_| self.is_side_whole());
         let at = match &self.selection {
-            _ if self.is_review_whole() => Some(0),
+            _ if whole.is_some() => sides.iter().position(|side| Some(*side) == whole),
             // A worktree that is being made has no other tab.
             Selection::Starting(_, Some(_)) => Some(0),
             // The one that starts is the last.
@@ -2037,6 +2071,13 @@ impl Workspace {
             self.tabs_scroll.scroll_to_item(at);
         }
         self.tab_followed = (at, room);
+    }
+
+    /// What can be opened on the side from where the window is.
+    fn side_tabs(&self) -> Vec<Side> {
+        let changes = self.has_changes_tab().then_some(Side::Changes);
+        let questions = self.client.is_some().then_some(Side::Questions);
+        changes.into_iter().chain(questions).collect()
     }
 
     /// What is above the terminal: where the tabs are, the tabs of that
@@ -2146,11 +2187,13 @@ impl Workspace {
             .flex()
             .overflow_x_scroll()
             .track_scroll(&self.tabs_scroll)
-            .children(match making {
-                Some(_) => None,
-                None => self.changes_tab(narrow, look, cx),
-            });
-        let is_covered = self.is_review_whole();
+            .children(
+                self.side_tabs()
+                    .into_iter()
+                    .filter(|_| making.is_none())
+                    .map(|side| self.side_tab(side, narrow, look, cx)),
+            );
+        let is_covered = self.is_side_whole();
         for (index, tab) in tabs.iter().enumerate() {
             let mark = status::mark(tab);
             let to_open = tab.id.clone();
@@ -2938,8 +2981,8 @@ impl Workspace {
         let without_marble = if self.in_settings {
             // In the place of the terminal, until the user has chosen.
             Some(self.settings_page(look, cx))
-        } else if self.is_review_whole() {
-            self.review_page(look, cx)
+        } else if self.is_side_whole() {
+            self.side_page(look, window, cx)
         } else if gone.is_some() {
             None
         } else {
@@ -3108,8 +3151,9 @@ impl Workspace {
                         Compared::Unknown => None,
                     },
                     text: format!(
-                        "{tabs}{branch}If it holds work that is not committed, nothing is \
-                         removed."
+                        "{tabs}{}{branch}If it holds work that is not committed, nothing is \
+                         removed.",
+                        self.left_open_in(repository, worktree)
                     ),
                     agree: Some("Remove worktree"),
                     takes_away: true,
@@ -3140,7 +3184,7 @@ impl Workspace {
                     .filter(|session| status::mark(session) == Mark::Program)
                     .count();
                 let main = self.worktree(&Place::new(repository, ""));
-                end_question(
+                let question = end_question(
                     // It is asked no more once there is no such end.
                     self.end_of(&place).unwrap_or(End::Merged),
                     &self.place_label(&place),
@@ -3152,7 +3196,12 @@ impl Workspace {
                     terminals,
                     self.branch_to_delete(&place)
                         .map(|branch| (branch, *delete_branch)),
-                )
+                );
+                let asks = self.left_open_in(repository, worktree);
+                Question {
+                    text: format!("{asks}{}", question.text),
+                    ..question
+                }
             }
             Said::Forgetting { repository } => Question {
                 title: format!("Forget {repository}?"),
@@ -3167,12 +3216,15 @@ impl Workspace {
             },
             // A session to close while its program runs, or not.
             Said::Closing(session) => {
+                let asks =
+                    |known: &gypaete_client::Question| known.session.as_ref() == Some(session);
+                let asks = left_open(self.open_questions_where(asks));
                 let session = self.session(session);
                 let label = session.map_or("", status::label);
                 Question {
                     title: format!("Close {label}?"),
                     first: None,
-                    text: session.map_or("", status::before_closing).to_owned(),
+                    text: format!("{asks}{}", session.map_or("", status::before_closing)),
                     agree: Some("Close tab"),
                     takes_away: true,
                     refuse: "Keep it",
@@ -3180,6 +3232,14 @@ impl Workspace {
                 }
             }
         }
+    }
+
+    /// What is said of the questions asked from a worktree that is about to
+    /// go.
+    fn left_open_in(&self, repository: &str, worktree: &str) -> String {
+        left_open(self.open_questions_where(|known| {
+            known.repository == repository && known.worktree == worktree
+        }))
     }
 
     /// The box of what is asked, over a veil on the whole window: a click
@@ -3529,9 +3589,9 @@ impl Workspace {
             Action::ShowChanges(place) if *place == self.place && self.review().is_none() => {
                 Some("Ctrl+Shift+D")
             }
-            // It closes the changes while they have the keys.
+            // It closes what is on the side while that has the keys.
             Action::CloseSession(tab)
-                if self.selected() == Some(tab) && !self.keys_are_for_review() =>
+                if self.selected() == Some(tab) && !self.keys_are_for_side() =>
             {
                 Some("Ctrl+Shift+W")
             }
@@ -3722,8 +3782,8 @@ impl Render for Workspace {
                     .min_h_0()
                     .flex()
                     .on_drag_move(cx.listener(
-                        |this, event: &DragMoveEvent<ReviewEdge>, window, cx| {
-                            this.drag_review_edge(event, cx);
+                        |this, event: &DragMoveEvent<SideEdge>, window, cx| {
+                            this.drag_side_edge(event, cx);
                             cx.set_active_drag_cursor_style(CursorStyle::ResizeColumn, window);
                         },
                     ))
@@ -3734,7 +3794,7 @@ impl Render for Workspace {
                             .h_full()
                             .child(self.shown(look, window, cx)),
                     )
-                    .children(self.review_beside(look, cx)),
+                    .children(self.side_beside(look, window, cx)),
             );
 
         // One stone behind the list and the tabs.

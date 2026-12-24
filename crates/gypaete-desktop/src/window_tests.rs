@@ -7,6 +7,7 @@
 //! default and run with `cargo test -p gypaete-desktop -- --ignored`.
 //! Set `GYPAETE_SCREENSHOT_DIR` to keep the rendered images.
 
+mod questions;
 mod review;
 mod updates;
 

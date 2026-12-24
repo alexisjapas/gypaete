@@ -340,6 +340,16 @@ pub(crate) fn notice(
     })
 }
 
+/// What to tell the user when the agent of a session asks them something
+/// with a title. `place` is where it is, as for [`notice`].
+pub(crate) fn asks(session: &SessionInfo, place: &str, title: &str) -> Notice {
+    Notice {
+        session: session.id.clone(),
+        title: format!("{} asks you", name(session, place)),
+        body: title.to_owned(),
+    }
+}
+
 /// What a tab calls its session: the name the user chose, else the title
 /// its program set, else the program.
 pub(crate) fn label(session: &SessionInfo) -> &str {
