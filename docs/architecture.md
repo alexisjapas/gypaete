@@ -395,7 +395,10 @@ put to the user first. The branch of a worktree is given another name by
 `RenameBranch`, and `RelocateRepository` tells where a repository is now
 that its directory was moved. `MarkReady` says that a worktree can be
 merged, `UnmarkReady` takes it back, and `MergeWorktree` merges it and
-removes it. `Propose` puts a session to start to the user, which is then
+removes it. `UpdateWorktree` has the agent of a worktree that was ready, and
+that a merge made late, asked to take in what was merged, when it is its
+turn, and `LeaveWorktree` takes it out of that line, or all those of the
+repository; what a listing says of each worktree says where it is there. `Propose` puts a session to start to the user, which is then
 part of what is told of the session it comes from; a session is created from
 it by its number, and `DismissProposal` forgets it. A client that subscribed is told
 when the daemon changed its repositories or their worktrees, and when the
@@ -870,6 +873,22 @@ command line, and from the window for what is said at the end:
   that would prevent it is looked for first: the worktree is ready at the
   commit the user agreed to, no agent works or waits there, and nothing
   prevents the removal. Nothing is pushed. Only the window asks for it.
+- **Those a merge made late**
+  ([ADR-0033](adr/0033-the-agents-of-late-worktrees-are-asked-one-at-a-time.md),
+  proposed). After a merge, the worktrees of the repository that were ready
+  and that it made late form a line, in the order they are listed in. The
+  agent of the first one is asked, in its terminal, to take in the main
+  branch, to resolve the conflicts, to run the tests, to commit and to run
+  `gypaete ready` again. The next one has its turn once that one is merged,
+  by the user: nothing is merged for them. The line stops, and says why, when
+  the session of the agent is stopped, when there is none, or when it ends
+  its turn without the worktree being ready; nothing is started without the
+  user. `updates.rs` keeps the lines, in memory. `messages.rs` writes the
+  message, and knows nothing of worktrees: it holds one for as long as the
+  agent works or waits for an answer, as something the user just sent has not
+  begun, and as its terminal does not show an empty line, which it follows
+  as a client does and only then. It writes it as one paste with its Enter,
+  in one piece.
 - **What is off topic**
   ([ADR-0031](adr/0031-an-agent-proposes-a-session-for-what-is-off-topic.md),
   proposed). `gypaete propose --name <name> "<what it is about>"`, typed by
@@ -941,6 +960,13 @@ last there. From the list and the tabs:
   on since. An agent that works or that waits there is told first. "Mark as
   ready to merge" and "Mark as not ready", in the menu of the line, do by
   hand what `gypaete ready` does; the reason of a refusal is shown.
+- **One that a merge made late** says so on its line: after which other it
+  is to be updated, what its agent is waited for, that it takes in the main
+  branch, or that it was not updated and why. Where it is shown, a band
+  between the tabs and the terminal says the same, with "Start its agent" or
+  "Ask again" where the line stopped for that, "Leave out", and "Stop all"
+  when there are others. The menu of the line has them too, and "Ask its
+  agent to update it" for one that is late and in no line.
 - **It is read, then merged.** Once no agent there works or waits, its line
   has a button "Review", which leads to the tab of the agent that said it is
   ready, as a click on the line does; then to any other tab there whose agent
@@ -1259,8 +1285,16 @@ What milestone 1 leaves out, short of what a terminal user would expect:
   The window asks again when the daemon changed something and when an agent
   ends its turn: a commit or a merge made in a terminal shows at the next of
   those. The merge checks it again.
-- Several worktrees that are ready are merged one by one, by hand. Each merge
-  makes the others late, and their agents have to be asked to take it in.
+- Only Claude Code can be asked to take in what was merged. Codex and the
+  others are not written to: what tells that nothing is being typed there is
+  only known of Claude Code. A worktree with another agent stops the line,
+  and says so.
+- The line of the worktrees to update is lost when the daemon restarts. The
+  next merge, or "Ask its agent to update it", makes it again. A merge made
+  with git, outside of Gypaete, makes none.
+- An empty line of Claude Code is known by how version 2.1.347 draws it. If a
+  later one draws it in another way, nothing is written to it, and the window
+  says that something is typed or open in its terminal.
 - A session that was proposed and not started is forgotten when the daemon
   restarts, and when the session it was proposed from stops.
 - Agents other than Claude Code and Codex are not told of `gypaete propose`,
