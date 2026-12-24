@@ -208,9 +208,16 @@ fn a_tour_of_the_list_and_of_what_is_asked() {
     add_a_repository(&mut harness, "website");
 
     // One place for each state its line can tell.
-    let agent = "Claude Code";
+    // The marks are those of Claude Code: it works, or it does not.
+    let agent = "✳ Claude Code";
     let scroll = tab_in(&mut harness, "gypaete", "scroll-wheel", agent, "> done");
-    let tabs = tab_in(&mut harness, "gypaete", "fix-tabs", "Fix the tabs", "> ...");
+    let tabs = tab_in(
+        &mut harness,
+        "gypaete",
+        "fix-tabs",
+        "◐ Fix the tabs",
+        "> ...",
+    );
     let beside = tab_in(&mut harness, "gypaete", "fix-tabs", "cargo test", "ok");
     let notes = tab_in(&mut harness, "gypaete", "release-notes", agent, "> ?");
     let idea = tab_in(&mut harness, "gypaete", "old-idea", agent, "> done");
@@ -522,7 +529,7 @@ fn a_tour_of_what_is_gone_stopped_or_out_of_reach() {
         window.sessions.len() == 1 && window.sessions[0].title == "~"
     });
     let app = add_a_repository(&mut harness, "gypaete");
-    let fix = tab_in(&mut harness, "gypaete", "fix-tabs", "Claude Code", "> hi");
+    let fix = tab_in(&mut harness, "gypaete", "fix-tabs", "◐ Claude Code", "> hi");
     let beside = tab_in(&mut harness, "gypaete", "fix-tabs", "cargo test", "ok");
 
     // One that is merged: its work is in the main working tree.

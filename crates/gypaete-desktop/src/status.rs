@@ -333,6 +333,33 @@ pub(crate) fn label(session: &SessionInfo) -> &str {
         .map_or_else(|| program(session), String::as_str)
 }
 
+/// What is written on the tab of a session: the mark its agent puts before
+/// its title, which is the only one there, and what the session is called.
+/// The mark is there under a name the user chose too. An agent that ended
+/// has none: the last one it drew may say that it works.
+pub(crate) fn on_tab(session: &SessionInfo) -> (Option<char>, &str) {
+    let mut title = session.title.chars();
+    let mark = title.next().filter(|first| is_agent_mark(*first));
+    let (Some(mark), Some(rest)) = (mark, title.as_str().strip_prefix(' ')) else {
+        return (None, label(session));
+    };
+    let name = [session.name.as_str(), rest.trim()]
+        .into_iter()
+        .find(|name| !name.is_empty())
+        .unwrap_or_else(|| program(session));
+    let runs = !session.stopped && session.exit.is_none();
+    (runs.then_some(mark), name)
+}
+
+/// Whether an agent draws its state with this character. Claude Code 2.1.347
+/// goes from ◐ to ◑ while it works, though not always, and has ✳ otherwise,
+/// also while it waits for an answer. The others of their kind are taken for
+/// marks too: stars, geometric shapes, and the braille patterns that spinners
+/// are made of.
+fn is_agent_mark(first: char) -> bool {
+    matches!(first, '\u{2722}'..='\u{274b}' | '\u{25a0}'..='\u{25ff}' | '\u{2800}'..='\u{28ff}')
+}
+
 /// The program of a session, by the name of its file: an agent is started
 /// from where it was found, which says nothing to who reads a tab.
 fn program(session: &SessionInfo) -> &str {
@@ -773,5 +800,42 @@ mod tests {
             ..started
         };
         assert_eq!(label(&nameless), "");
+    }
+
+    #[test]
+    fn a_tab_has_the_mark_of_its_agent_apart_from_its_name() {
+        let titled = |title: &str| SessionInfo {
+            title: title.to_owned(),
+            ..session(Status::Working, "")
+        };
+        for mark in ['✳', '◐', '◑', '⠂'] {
+            let tab = titled(&format!("{mark} Review the parser"));
+            assert_eq!(on_tab(&tab), (Some(mark), "Review the parser"));
+        }
+        // A name the user chose does not hide it.
+        let named = SessionInfo {
+            name: "api".to_owned(),
+            ..titled("◐ Review the parser")
+        };
+        assert_eq!(on_tab(&named), (Some('◐'), "api"));
+        assert_eq!(on_tab(&titled("✳ ")), (Some('✳'), "claude"));
+
+        // Nothing is taken from a title that has no mark.
+        for title in ["Claude Code", "~/src", "Écrire", "✳Review", "- x"] {
+            assert_eq!(on_tab(&titled(title)), (None, title));
+        }
+        assert_eq!(on_tab(&titled("")), (None, "claude"));
+
+        // What it drew last does not say that it still works.
+        let stopped = SessionInfo {
+            stopped: true,
+            ..titled("◐ Review the parser")
+        };
+        assert_eq!(on_tab(&stopped), (None, "Review the parser"));
+        let ended = SessionInfo {
+            exit: Some(Exit { code: Some(1) }),
+            ..titled("◐ Review the parser")
+        };
+        assert_eq!(on_tab(&ended), (None, "Review the parser"));
     }
 }

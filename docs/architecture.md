@@ -589,8 +589,8 @@ sequenceDiagram
   them does never hides that another waits.
 - **Showing it.** `gypaete list` shows the status and a few words that came
   with it: what is waited for, or the first line of what the agent last
-  said. In the desktop application the tab of a session has a mark in the
-  colour of its status, and the line of a working tree says the most
+  said. In the desktop application the tab of a session has the colour of
+  its status, and the line of a working tree has a mark and says the most
   pressing of what its tabs say, with those few words: an agent that waits
   comes before one that is done, and that one before one at work. The
   desktop application sends a system notification when a session starts
@@ -973,9 +973,16 @@ many tabs it has when there are several, and the most pressing of what they
 say. A click on the line shows the place, with the tab that was looked at
 last there. A tab is drawn as a place of the list is: purple where the user
 is, gold where an agent waits, and with a purple edge when it shares the
-screen with the one that has the keys. Tabs that are too many for the bar
-have only their mark, then scroll, and the one that is shown is brought into
-sight. From the list and the tabs:
+screen with the one that has the keys. The marks of Gypaete are those of the
+list. A tab has the one its agent puts before the title of its terminal, and
+no other: Claude Code has a half circle there while it works, which it turns,
+though it was seen to stay still too. Its shape is the same whether Claude
+Code waits, is done or has nothing to do, so it is drawn in the colour of the
+state. Where a title has no mark, as that of a shell, the name of the
+tab has that colour. It was made for Claude Code: what other agents put in
+their title was not looked at. Tabs that are too many for the bar have only
+their mark, or the start of their name, then scroll, and the one that is
+shown is brought into sight. From the list and the tabs:
 
 - **A worktree is made** with the `+` of the line of a repository. Its name
   is asked, with one that the daemon proposes already in the line: Enter

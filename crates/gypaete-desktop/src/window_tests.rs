@@ -2092,7 +2092,8 @@ fn what_is_typed_while_a_session_opens_is_not_lost() {
 #[test]
 #[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
 fn the_list_follows_what_agents_report() {
-    let mut harness = Harness::start("printf one; cat");
+    // Its tab has the mark that the agent draws, in the color of its state.
+    let mut harness = Harness::start(r"printf '\033]0;✳ Fix the tabs\007one'; cat");
     harness.wait_until("the first session", |snapshot| {
         snapshot.row_text(0) == "one"
     });
@@ -4594,8 +4595,8 @@ fn the_mark_of_an_agent_that_works_turns() {
             window.sessions[1].id.clone()
         })
         .expect("window is open");
-    let tab = harness.part(&format!("tab:{session}"));
-    // The mark, which is at the start of its tab.
+    let line = harness.part(TERMINALS);
+    // The mark, which is at the start of the line of its place.
     let mark = |harness: &mut Harness| {
         harness.draw();
         let image = harness.picture("working");
@@ -4604,8 +4605,8 @@ fn the_mark_of_an_agent_that_works_turns() {
             .update_window(harness.window.into(), |_, window, _| window.scale_factor())
             .expect("window is open");
         let at = |length: Pixels| (length.as_f32() * scale) as u32;
-        let (width, height) = (at(px(32.)), at(tab.size.height));
-        image::imageops::crop_imm(&image, at(tab.left()), at(tab.top()), width, height).to_image()
+        let (width, height) = (at(px(32.)), at(line.size.height));
+        image::imageops::crop_imm(&image, at(line.left()), at(line.top()), width, height).to_image()
     };
     // Nothing is drawn again while nothing works.
     harness.act(|window, _, _| assert!(!window.is_turning()));
@@ -5075,7 +5076,7 @@ fn the_window_has_the_buttons_that_were_chosen() {
 #[test]
 #[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
 fn too_many_tabs_scroll_and_the_one_that_is_shown_is_seen() {
-    let mut harness = Harness::start("printf one; read -r _");
+    let mut harness = Harness::start(r"printf '\033]0;◐ Fix the tabs\007one'; read -r _");
     harness.wait_until("the session", |snapshot| snapshot.row_text(0) == "one");
     harness.resize(600., 640.);
     harness.leave_the_frame_to_the_window();
@@ -5106,7 +5107,18 @@ fn too_many_tabs_scroll_and_the_one_that_is_shown_is_seen() {
     harness.wait_for_window("the first tab", |window| {
         window.selected() == Some(&window.sessions[0].id)
     });
+    let [first, second] =
+        harness.act_for(|window| [0, 1].map(|index| window.sessions[index].id.clone()));
+    harness.report(&first, AgentEvent::new(AgentEventKind::TurnStarted));
+    harness.report(&second, AgentEvent::new(AgentEventKind::TurnStarted));
+    harness.report(&second, AgentEvent::new(AgentEventKind::TurnEnded));
+    harness.wait_for_window("one works, one is done", |window| {
+        window.sessions[0].status == Status::Working && window.sessions[1].status == Status::Done
+    });
     seen(&mut harness, "many_tabs_the_first");
+    // A tab shrinks to the mark of its agent, or to the start of its name.
+    let [marked, named] = [&first, &second].map(|tab| harness.part(&format!("tab:{tab}")));
+    assert!(marked.size.width < named.size.width, "{marked:?} {named:?}");
 
     // The last one is still seen once the window gets narrower.
     harness.press("ctrl-shift-tab");
