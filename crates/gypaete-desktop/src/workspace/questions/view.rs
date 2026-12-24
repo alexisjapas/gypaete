@@ -1,16 +1,17 @@
-//! How what waits for the user is drawn: the list of all of it, and under
-//! it the one that is chosen, with what answers it.
+//! How what waits for the user is drawn: the question of an agent, beside
+//! its terminal, and the list of all that waits, under the pill at the top
+//! of the list (ADR 0046).
 
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, ElementId, FontWeight, MouseButton, MouseDownEvent,
-    Pixels, SharedString, Stateful, Window, div, list, prelude::*, px, relative,
+    AnyElement, Bounds, ClickEvent, Context, Div, ElementId, FontWeight, MouseButton,
+    MouseDownEvent, Pixels, SharedString, Stateful, Window, anchored, canvas, deferred, div, list,
+    point, prelude::*, px, relative,
 };
-use gypaete_client::{FollowUp, Question, QuestionChange, QuestionStep};
+use gypaete_client::{FollowUp, Question, QuestionChange, QuestionStep, SessionInfo};
 
 use super::super::Workspace;
 use super::super::look::{
-    Ground, Look, TERMINALS, Tip, button, chip, main_button, mark_color, small, small_said,
-    tick_box, touched,
+    Look, Tip, button, main_button, mark_color, small, small_said, tick_box, touched,
 };
 use super::{Item, Reading, Shown, ShownQuery, Way, Writing, age, box_inks, now_unix_ms};
 use super::{drafts, step_in_words};
@@ -19,14 +20,26 @@ use crate::marks;
 use crate::menu::Action;
 use crate::prose;
 use crate::status::{self, Mark};
-use crate::theme::{TITLE_FONT, Words};
+use crate::theme::{TITLE_FONT, Words as _};
 use crate::voices::Voices;
 
 const HEADER_HEIGHT: Pixels = px(44.);
-/// What the list has at most of the panel: what is chosen is under it.
-const LIST_SHARE: f32 = 0.42;
+
+/// Where something comes from, as git has it, then what Gypaete says of it.
+fn aside_in_voices(place: String, ours: impl IntoIterator<Item = String>) -> Voices {
+    ours.into_iter()
+        .fold(Voices::theirs(place), |said, part| match said.is_empty() {
+            true => Voices::ours(part),
+            false => said.and_ours(" · ").and_ours(part),
+        })
+}
 /// What is read is not wider than this, however wide the panel is.
 const TEXT_WIDTH: Pixels = px(820.);
+/// How wide the list of all that waits is, and how far from the pill.
+const OVERVIEW_WIDTH: Pixels = px(400.);
+const UNDER_THE_PILL: Pixels = px(6.);
+/// What it has of the height of the window at most.
+const OVERVIEW_SHARE: f32 = 0.7;
 
 /// Words that do something when they are clicked.
 fn link(id: impl Into<ElementId>, words: &'static str, look: Look) -> Stateful<Div> {
@@ -61,6 +74,21 @@ fn radio(ticked: bool, look: Look) -> Div {
         })
 }
 
+/// Lays over an element, of its size, what takes note of where it is drawn.
+fn measured<E: ParentElement>(
+    element: E,
+    at: &std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
+) -> E {
+    let at = at.clone();
+    element.child(
+        canvas(move |bounds, _, _| at.set(Some(bounds)), |_, (), _, _| {})
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full(),
+    )
+}
+
 impl Workspace {
     fn prose_inks(&self, look: Look) -> prose::Inks<'_> {
         prose::Inks {
@@ -69,7 +97,415 @@ impl Workspace {
         }
     }
 
-    /// The whole panel.
+    // ---------------------------------------------------------------- Pill
+
+    /// Whether there is a pill at the top of the list: something waits for
+    /// the user, or there are points they follow.
+    pub(in crate::workspace) fn has_pill(&self) -> bool {
+        self.client.is_some() && (self.how_many_wait() > 0 || self.to_follow().next().is_some())
+    }
+
+    /// How many wait for the user, in gold, or else how many points they
+    /// follow, without it. A click unfolds all of it.
+    pub(in crate::workspace) fn pill(
+        &self,
+        look: Look,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        if !self.has_pill() {
+            return None;
+        }
+        let colors = look.colors;
+        let waiting = self.how_many_wait();
+        let words = match waiting {
+            0 => format!("{} to follow", self.to_follow().count()),
+            waiting => format!("{waiting} waiting"),
+        };
+        let pill = small(words)
+            .ours()
+            .id("waiting")
+            .named(&self.drawn, || "waiting".to_owned())
+            .relative()
+            .flex_shrink_0()
+            .px(px(10.))
+            .py(px(3.))
+            .rounded_full()
+            .font_weight(FontWeight::BOLD)
+            .cursor_pointer()
+            .tooltip(Tip::of(
+                "All that waits for you (Ctrl+Shift+Q)".to_owned(),
+                look,
+            ))
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.toggle_overview(window, cx);
+            }));
+        let pill = if waiting > 0 {
+            pill.bg(colors.gold)
+                .text_color(colors.on_gold)
+                .hover(move |style| style.bg(colors.gold.opacity(0.85)))
+        } else {
+            pill.border_1()
+                .border_color(colors.wash_line)
+                .text_color(colors.gold_text)
+                .hover(move |style| style.bg(touched(&colors)))
+        };
+        Some(measured(pill, &self.questions.pill))
+    }
+
+    // ------------------------------------------------------------ Overview
+
+    /// The list of all that waits, under the pill, while it is unfolded.
+    pub(in crate::workspace) fn overview_box(
+        &self,
+        look: Look,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if !self.questions.overview || self.client.is_none() {
+            return None;
+        }
+        let colors = look.colors;
+        let pill = self.questions.pill.get();
+        let at = pill.map_or(point(px(8.), HEADER_HEIGHT), |pill| {
+            point(pill.left(), pill.bottom() + UNDER_THE_PILL)
+        });
+        let height = window.viewport_size().height * OVERVIEW_SHARE;
+        let content = div()
+            .id("overview")
+            .named(&self.drawn, || "overview".to_owned())
+            .occlude()
+            .w(OVERVIEW_WIDTH)
+            .max_h(height)
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .p(px(6.))
+            .bg(colors.raised)
+            .border_1()
+            .border_color(colors.line)
+            .rounded(px(10.))
+            .shadow_lg()
+            .line_height(relative(1.3))
+            .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                // The pill folds it by itself.
+                let on_pill = this.questions.pill.get();
+                if on_pill.is_some_and(|pill| pill.contains(&event.position)) {
+                    return;
+                }
+                this.fold_overview(window, cx);
+            }))
+            .children(self.overview_rows(look, cx));
+        Some(
+            deferred(
+                anchored()
+                    .position(at)
+                    .snap_to_window_with_margin(px(8.))
+                    .child(content),
+            )
+            .into_any_element(),
+        )
+    }
+
+    fn overview_rows(&self, look: Look, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let colors = look.colors;
+        let now = now_unix_ms();
+        let group = |words: SharedString| {
+            div()
+                .pt(px(8.))
+                .pb(px(2.))
+                .px(px(10.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    small(words)
+                        .flex_1()
+                        .min_w_0()
+                        .text_color(colors.dim)
+                        .ours(),
+                )
+        };
+        let mut rows: Vec<AnyElement> = Vec::new();
+        let blocked: Vec<AnyElement> = self
+            .blocked()
+            .map(|session| self.blocked_row(session, look, cx))
+            .collect();
+        let pending: Vec<AnyElement> = self
+            .pending()
+            .map(|question| self.question_row(question, look, cx))
+            .collect();
+        let to_answer = blocked.len() + pending.len();
+        if to_answer == 0 {
+            let words = match &self.questions.refused {
+                Some(reason) => format!("The questions cannot be listed: {reason}."),
+                None => "Nothing waits for you.".to_owned(),
+            };
+            rows.push(
+                small(words)
+                    .px(px(10.))
+                    .py(px(6.))
+                    .text_color(colors.dim)
+                    .into_any_element(),
+            );
+        } else {
+            rows.push(group(format!("To answer · {to_answer}").into()).into_any_element());
+            rows.extend(blocked);
+            rows.extend(pending);
+        }
+        // About no project, there is nothing to follow.
+        let can_add = !self.place.is_loose() && self.questions.adding.is_none();
+        let add = can_add.then(|| {
+            link("add-point", "Add a point", look)
+                .named(&self.drawn, || "add-point".to_owned())
+                .relative()
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.start_adding(window, cx);
+                }))
+        });
+        let points: Vec<AnyElement> = self
+            .to_follow()
+            .map(|point| self.point_row(point, now, look, cx))
+            .collect();
+        let followed = match points.len() {
+            0 => "To follow".to_owned(),
+            count => format!("To follow · {count}"),
+        };
+        rows.push(group(followed.into()).children(add).into_any_element());
+        if let Some(adding) = &self.questions.adding {
+            rows.push(
+                div()
+                    .px(px(10.))
+                    .pb(px(4.))
+                    .child(self.box_of(adding, "new-point", look, cx))
+                    .into_any_element(),
+            );
+        }
+        rows.extend(points);
+        let over = self.over();
+        if !over.is_empty() {
+            let unfolded = self.questions.unfolded;
+            let words = if unfolded { "Hide" } else { "Show" };
+            rows.push(
+                group(format!("Answered and put away · {}", over.len()).into())
+                    .mt(px(4.))
+                    .border_t_1()
+                    .border_color(colors.line)
+                    .child(
+                        link("show-over", words, look)
+                            .named(&self.drawn, || "show-over".to_owned())
+                            .relative()
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.questions.unfolded = !this.questions.unfolded;
+                                cx.notify();
+                            })),
+                    )
+                    .into_any_element(),
+            );
+            if unfolded {
+                rows.extend(over.iter().filter_map(|item| match item {
+                    Item::Question(id) => {
+                        Some(self.question_row(self.questions.question(*id)?, look, cx))
+                    }
+                    Item::Point(id) => {
+                        Some(self.point_row(self.questions.point(*id)?, now, look, cx))
+                    }
+                }));
+            }
+        }
+        rows
+    }
+
+    /// A line of the list, with nothing on it yet but its ground: what it
+    /// is about, under what it is.
+    fn item_row(&self, id: ElementId, name: String, is_over: bool, look: Look) -> Stateful<Div> {
+        let colors = look.colors;
+        div()
+            .id(id)
+            .named(&self.drawn, || name)
+            .relative()
+            .px(px(10.))
+            .py(px(6.))
+            .flex()
+            .items_center()
+            .gap(px(9.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .when(is_over, |row| row.text_color(colors.dim))
+            .cursor_pointer()
+            .hover(move |style| style.border_color(colors.accent.opacity(0.45)))
+    }
+
+    /// Two lines: what it is, and where it comes from.
+    fn item_words(title: Voices, aside: Voices, gold: bool, look: Look) -> Div {
+        let colors = look.colors;
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .truncate()
+                    .when(gold, |title| title.font_weight(FontWeight::BOLD))
+                    .child(title),
+            )
+            .child(small_said(aside).truncate().text_color(if gold {
+                colors.gold_text
+            } else {
+                colors.dim
+            }))
+    }
+
+    /// An agent that cannot go on: the line leads to its terminal.
+    fn blocked_row(&self, session: &SessionInfo, look: Look, cx: &mut Context<Self>) -> AnyElement {
+        let colors = look.colors;
+        let id = session.id.clone();
+        let place = self.name_of_origin(&session.repository, &session.worktree, true);
+        let words = status::label_without_sign(session);
+        let detail = Voices::ours("waiting").then_theirs(&session.status_detail);
+        self.item_row(
+            ElementId::Name(format!("blocked:{id}").into()),
+            format!("blocked:{id}"),
+            false,
+            look,
+        )
+        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+            this.go_to_session(id.clone(), window, cx);
+        }))
+        .child(div().flex_shrink_0().child(self.mark(
+            Mark::Waiting,
+            mark_color(Mark::Waiting, &colors, colors.dim),
+            look,
+        )))
+        .child(Self::item_words(
+            detail,
+            Voices::theirs(place).then_theirs(words),
+            true,
+            look,
+        ))
+        .into_any_element()
+    }
+
+    fn question_row(&self, question: &Question, look: Look, cx: &mut Context<Self>) -> AnyElement {
+        let colors = look.colors;
+        let id = question.id;
+        let place = self.name_of_origin(&question.repository, &question.worktree, true);
+        let gone = question
+            .session
+            .as_ref()
+            .is_none_or(|session| self.session(session).is_none());
+        let mut aside = Vec::new();
+        match &question.step {
+            QuestionStep::Held(_) | QuestionStep::Written => aside.push("sent".to_owned()),
+            QuestionStep::Open if question.queries.len() > 1 => {
+                aside.push(format!("{} questions", question.queries.len()));
+            }
+            _ => {}
+        }
+        if gone && question.is_open() {
+            aside.push("its session is closed".to_owned());
+        }
+        aside.push(age(question.asked_unix_ms, now_unix_ms()));
+        let mark = match &question.step {
+            QuestionStep::PutAway | QuestionStep::Unknown => None,
+            QuestionStep::Open => Some(Mark::Waiting),
+            _ => Some(Mark::Done),
+        };
+        let mark = match mark {
+            Some(Mark::Waiting) if !question.document.is_empty() => {
+                marks::page(colors.gold).into_any_element()
+            }
+            Some(mark) => {
+                let color = mark_color(mark, &colors, colors.dim);
+                self.mark(mark, color, look).into_any_element()
+            }
+            None => div().size(marks::MARK).into_any_element(),
+        };
+        let actions = match &question.step {
+            QuestionStep::PutAway => vec![Action::BringBack(id)],
+            step if step.is_over() => Vec::new(),
+            _ => vec![Action::PutAway(id)],
+        };
+        let is_over = question.step.is_over();
+        self.item_row(
+            ("question", id).into(),
+            format!("question:{id}"),
+            is_over,
+            look,
+        )
+        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+            this.go_to_question(id, window, cx);
+        }))
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                this.open_menu(event.position, actions.clone(), window, cx);
+            }),
+        )
+        .child(div().flex_shrink_0().child(mark))
+        .child(Self::item_words(
+            Voices::theirs(question.title.as_str()),
+            aside_in_voices(place, aside),
+            question.is_open(),
+            look,
+        ))
+        .into_any_element()
+    }
+
+    fn point_row(
+        &self,
+        point: &FollowUp,
+        now: u64,
+        look: Look,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let colors = look.colors;
+        let id = point.id;
+        let done = point.done_unix_ms.is_some();
+        let when = age(point.done_unix_ms.unwrap_or(point.created_unix_ms), now);
+        let place = match &point.session {
+            Some(_) => self.name_of_origin(&point.repository, &point.worktree, true),
+            None => point.repository.clone(),
+        };
+        let aside = aside_in_voices(place, [when]);
+        let tip = if done {
+            "Follow it again"
+        } else {
+            "It is done"
+        };
+        self.item_row(("point", id).into(), format!("point:{id}"), done, look)
+            .cursor_default()
+            .child(
+                div()
+                    .id("tick-point")
+                    .named(&self.drawn, || format!("tick:{id}"))
+                    .relative()
+                    .flex_shrink_0()
+                    .rounded(px(4.))
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(touched(&colors)))
+                    .tooltip(Tip::of(tip.to_owned(), look))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.tick(id, !done, window, cx);
+                    }))
+                    .child(tick_box(done, look)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(SharedString::from(point.text.clone()))
+                    .child(small_said(aside).truncate().text_color(colors.dim)),
+            )
+            .into_any_element()
+    }
+
+    // ---------------------------------------------------------------- Panel
+
+    /// The panel: the question that is shown, and what answers it.
     pub(in crate::workspace) fn questions_page(
         &self,
         look: Look,
@@ -93,30 +529,74 @@ impl Workspace {
                 .child(self.document(reading, look, cx))
                 .into_any_element();
         }
-        page.child(self.questions_list(look, cx))
-            .children(self.chosen(look, cx))
-            .into_any_element()
+        page.children(self.chosen(look, cx)).into_any_element()
     }
 
+    /// Who asks, which of its questions this is, and what closes it.
     fn questions_header(&self, look: Look, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let colors = look.colors;
-        let everywhere = self.questions.everywhere;
-        let loose = self.place.repository.is_empty();
-        let here = match self.place.repository.as_str() {
-            "" => TERMINALS,
-            repository => repository,
-        };
-        let chip = |name: &'static str, words: String, ours: bool, chosen: bool| {
-            chip(name, chosen, look)
-                .named(&self.drawn, || name.to_owned())
-                .relative()
-                .min_w_0()
-                .truncate()
-                .child(
-                    small(SharedString::from(words))
-                        .truncate()
-                        .when(!ours, Words::theirs),
+        let question = self
+            .questions
+            .panel
+            .and_then(|id| self.questions.question(id));
+        let words = question.map_or_else(String::new, |question| {
+            let name = self.name_of_origin(&question.repository, &question.worktree, false);
+            let asks = if question.is_open() { "asks" } else { "asked" };
+            format!("{name} {asks}")
+        });
+        let mark = question.map(|question| {
+            let color = if question.is_open() {
+                colors.gold
+            } else {
+                colors.dim
+            };
+            div()
+                .flex_shrink_0()
+                .child(self.mark(Mark::Waiting, color, look))
+        });
+        // Of the questions of the same agent, which one.
+        let of = question
+            .and_then(|question| question.session.as_ref())
+            .map(|session| {
+                let ids: Vec<u64> = self.to_show_of(session).map(|known| known.id).collect();
+                let at = ids.iter().position(|id| Some(*id) == self.questions.panel);
+                (at, ids.len())
+            });
+        let steps = match of {
+            Some((Some(at), count)) if count > 1 => {
+                let step = |name: &'static str, words: &'static str, step: isize, can: bool| {
+                    small(words)
+                        .id(name)
+                        .named(&self.drawn, || name.to_owned())
+                        .relative()
+                        .px(px(6.))
+                        .rounded(px(4.))
+                        .text_color(if can { colors.text } else { colors.line })
+                        .when(can, |button| {
+                            button
+                                .cursor_pointer()
+                                .hover(move |style| style.bg(touched(&colors)))
+                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                    this.step_question(step, window, cx);
+                                }))
+                        })
+                };
+                Some(
+                    div()
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(2.))
+                        .child(step("previous-question", "‹", -1, at > 0))
+                        .child(
+                            small(format!("{} of {count}", at + 1))
+                                .ours()
+                                .text_color(colors.dim),
+                        )
+                        .child(step("next-question", "›", 1, at + 1 < count)),
                 )
+            }
+            _ => None,
         };
         div()
             .flex_shrink_0()
@@ -128,326 +608,28 @@ impl Workspace {
             .bg(colors.raised)
             .border_b_1()
             .border_color(colors.line)
+            .children(mark)
             .child(
                 div()
-                    .flex_shrink_0()
-                    .pr(px(6.))
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
                     .font_family(TITLE_FONT)
                     .text_size(px(17.))
-                    .child("Waiting for you"),
+                    .child(SharedString::from(words)),
             )
-            .child(
-                chip("questions-here", here.to_owned(), loose, !everywhere).on_click(cx.listener(
-                    |this, _: &ClickEvent, window, cx| this.list_everywhere(false, window, cx),
-                )),
-            )
-            .child(
-                chip(
-                    "questions-everywhere",
-                    "All projects".to_owned(),
-                    true,
-                    everywhere,
-                )
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                    this.list_everywhere(true, window, cx);
-                })),
-            )
-            .child(div().flex_1())
-            .child(self.side_signs("Close the questions (Ctrl+Shift+Q)", look, cx))
-    }
-
-    // ---------------------------------------------------------------- List
-
-    fn questions_list(&self, look: Look, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let colors = look.colors;
-        let now = now_unix_ms();
-        let group = |words: SharedString| {
-            div()
-                .pt(px(8.))
-                .pb(px(2.))
-                .px(px(10.))
-                .flex()
-                .items_center()
-                .child(
-                    small(words)
-                        .flex_1()
-                        .min_w_0()
-                        .text_color(colors.dim)
-                        .ours(),
-                )
-        };
-        let pending: Vec<AnyElement> = self
-            .pending()
-            .map(|question| self.question_row(question, look, cx))
-            .collect();
-        let points: Vec<AnyElement> = self
-            .to_follow()
-            .map(|point| self.point_row(point, now, look, cx))
-            .collect();
-        let over = self.over();
-        let unfolded = self.questions.unfolded;
-        let rows_over: Vec<AnyElement> = over
-            .iter()
-            .filter(|_| unfolded)
-            .filter_map(|item| match item {
-                Item::Question(id) => {
-                    Some(self.question_row(self.questions.question(*id)?, look, cx))
-                }
-                Item::Point(id) => Some(self.point_row(self.questions.point(*id)?, now, look, cx)),
-            })
-            .collect();
-        // About no project, there is nothing to follow.
-        let can_add = !self.place.is_loose() && self.questions.adding.is_none();
-        let add = can_add.then(|| {
-            link("add-point", "Add a point", look)
-                .named(&self.drawn, || "add-point".to_owned())
-                .relative()
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                    this.start_adding(window, cx);
-                }))
-        });
-        let nothing = pending.is_empty().then(|| {
-            let words = match &self.questions.refused {
-                Some(reason) => format!("The questions cannot be listed: {reason}."),
-                None => "No agent asks you anything.".to_owned(),
-            };
-            small(words)
-                .px(px(10.))
-                .pb(px(4.))
-                .child(div())
-                .into_any_element()
-        });
-        let fold = (!over.is_empty()).then(|| {
-            let words = if unfolded { "Hide" } else { "Show" };
-            group(format!("Over · {}", over.len()).into()).child(
-                link("show-over", words, look)
-                    .named(&self.drawn, || "show-over".to_owned())
-                    .relative()
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.questions.unfolded = !this.questions.unfolded;
-                        this.attend(window, cx);
-                        cx.notify();
-                    })),
-            )
-        });
-        let is_alone = self.questions.chosen.is_none();
-        div()
-            .id("questions-list")
-            .min_h_0()
-            .when(!is_alone, |list| {
-                list.flex_shrink_0().max_h(relative(LIST_SHARE))
-            })
-            .overflow_y_scroll()
-            .px(px(10.))
-            .pb(px(10.))
-            .child(group("To answer".into()))
-            .children(nothing)
-            .children(pending)
-            .child(group("To follow".into()).children(add))
-            .children(self.questions.adding.as_ref().map(|adding| {
-                div()
-                    .px(px(10.))
-                    .pb(px(4.))
-                    .child(self.box_of(adding, "new-point", look, cx))
-            }))
-            .children(points)
-            .children(fold)
-            .children(rows_over)
-    }
-
-    /// A line of the list, with nothing on it yet but its ground.
-    fn item_row(
-        &self,
-        item: Item,
-        is_over: bool,
-        look: Look,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let colors = look.colors;
-        let selected = self.questions.chosen == Some(item);
-        let ground = Ground::of(selected, false, &colors);
-        let (kind, id) = match item {
-            Item::Question(id) => ("question", id),
-            Item::Point(id) => ("point", id),
-        };
-        div()
-            .id((kind, id))
-            .named(&self.drawn, || format!("{kind}:{id}"))
-            .relative()
-            .h(px(34.))
-            .px(px(10.))
-            .flex()
-            .items_center()
-            .gap(px(9.))
-            .rounded(px(6.))
-            .border_1()
-            .border_color(ground.border)
-            .when_some(ground.background, |row, color| row.bg(color))
-            .text_color(if is_over && !selected {
-                colors.dim
-            } else {
-                ground.text
-            })
-            .cursor_pointer()
-            .when(!selected, |row| {
-                row.hover(move |style| style.border_color(colors.accent.opacity(0.45)))
-            })
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                this.choose_item(item, window, cx);
-            }))
-    }
-
-    fn question_row(&self, question: &Question, look: Look, cx: &mut Context<Self>) -> AnyElement {
-        let colors = look.colors;
-        let id = question.id;
-        let selected = self.questions.chosen == Some(Item::Question(id));
-        let dim = if selected {
-            colors.dim_on_accent
-        } else {
-            colors.dim
-        };
-        let place = self.name_of_origin(&question.repository, &question.worktree);
-        let aside = match &question.step {
-            QuestionStep::Held(_) | QuestionStep::Written => {
-                Voices::ours("sent").then_theirs(place)
-            }
-            QuestionStep::Open if question.queries.len() > 1 => {
-                Voices::ours(format!("{} questions", question.queries.len())).then_theirs(place)
-            }
-            _ => Voices::theirs(place),
-        };
-        let mark = match &question.step {
-            QuestionStep::PutAway | QuestionStep::Unknown => None,
-            QuestionStep::Open => Some(Mark::Waiting),
-            _ => Some(Mark::Done),
-        };
-        let mark = match mark {
-            Some(Mark::Waiting) if !question.document.is_empty() => marks::page(if selected {
-                colors.on_accent
-            } else {
-                colors.gold
-            })
-            .into_any_element(),
-            Some(mark) => {
-                let color = match mark {
-                    Mark::Done if selected => colors.on_accent,
-                    mark => mark_color(mark, &colors, dim),
-                };
-                self.mark(mark, color, look).into_any_element()
-            }
-            None => div().size(marks::MARK).into_any_element(),
-        };
-        let actions = match &question.step {
-            QuestionStep::PutAway => vec![Action::BringBack(id)],
-            step if step.is_over() => Vec::new(),
-            _ => vec![Action::PutAway(id)],
-        };
-        self.item_row(Item::Question(id), question.step.is_over(), look, cx)
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                    this.open_menu(event.position, actions.clone(), window, cx);
-                }),
-            )
-            .child(div().flex_shrink_0().child(mark))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .child(SharedString::from(question.title.clone())),
-            )
-            .child(
-                small_said(aside)
-                    .max_w(relative(0.45))
-                    .truncate()
-                    .text_color(dim),
-            )
-            .into_any_element()
-    }
-
-    fn point_row(
-        &self,
-        point: &FollowUp,
-        now: u64,
-        look: Look,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let colors = look.colors;
-        let id = point.id;
-        let done = point.done_unix_ms.is_some();
-        let selected = self.questions.chosen == Some(Item::Point(id));
-        let dim = if selected {
-            colors.dim_on_accent
-        } else {
-            colors.dim
-        };
-        let when = age(point.done_unix_ms.unwrap_or(point.created_unix_ms), now);
-        let aside = if self.questions.everywhere {
-            Voices::ours(when).then_theirs(&point.repository)
-        } else {
-            Voices::ours(when)
-        };
-        self.item_row(Item::Point(id), done, look, cx)
-            .child(
-                div()
-                    .id("tick-point")
-                    .named(&self.drawn, || format!("tick:{id}"))
-                    .relative()
-                    .flex_shrink_0()
-                    .rounded(px(4.))
-                    // Seen on the line that is chosen too.
-                    .when(selected, |tick| tick.bg(colors.on_accent))
-                    .hover(move |style| style.bg(touched(&colors)))
-                    .tooltip(Tip::of(
-                        if done {
-                            "Follow it again"
-                        } else {
-                            "It is done"
-                        }
-                        .to_owned(),
-                        look,
-                    ))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        // The line under it is not what was clicked.
-                        cx.stop_propagation();
-                        this.tick(id, !done, window, cx);
-                    }))
-                    .child(tick_box(done, look)),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .child(SharedString::from(point.text.replace('\n', " "))),
-            )
-            .child(small_said(aside).flex_shrink_0().text_color(dim))
-            .into_any_element()
+            .children(steps)
+            .child(self.side_signs("Close the question (Ctrl+Shift+Q)", look, cx))
     }
 
     // ------------------------------------------------------ What is chosen
 
     fn chosen(&self, look: Look, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (id, content, footer) = match self.questions.chosen? {
-            Item::Question(id) => {
-                let question = self.questions.question(id)?;
-                let shown = self.questions.shown.as_ref()?;
-                (
-                    ("detail-of-question", id),
-                    self.question_detail(question, shown, look, cx),
-                    self.question_footer(question, look, cx),
-                )
-            }
-            Item::Point(id) => {
-                let point = self.questions.point(id)?;
-                (
-                    ("detail-of-point", id),
-                    self.point_detail(point, look, cx),
-                    self.point_footer(point, look, cx),
-                )
-            }
-        };
+        let id = self.questions.panel?;
+        let question = self.questions.question(id)?;
+        let shown = self.questions.shown.as_ref()?;
+        let content = self.question_detail(question, shown, look, cx);
+        let footer = self.question_footer(question, look, cx);
         let colors = look.colors;
         Some(
             div()
@@ -456,8 +638,6 @@ impl Workspace {
                 .flex()
                 .flex_col()
                 .bg(colors.raised)
-                .border_t_1()
-                .border_color(colors.line)
                 .child(
                     div()
                         .named(&self.drawn, || "detail".to_owned())
@@ -466,7 +646,7 @@ impl Workspace {
                         .min_h_0()
                         .child(
                             div()
-                                .id(id)
+                                .id(("detail-of-question", id))
                                 .size_full()
                                 .overflow_y_scroll()
                                 .px(px(20.))
@@ -486,7 +666,8 @@ impl Workspace {
         )
     }
 
-    /// Who something comes from, and when, with what leads to its terminal.
+    /// Who something comes from, and when, with what leads to its terminal
+    /// when it is not beside it.
     fn origin(
         &self,
         place: String,
@@ -497,21 +678,24 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Div {
         let colors = look.colors;
-        let when = age(when, now_unix_ms());
-        let words = if place.is_empty() {
-            Voices::ours(when)
-        } else {
-            Voices::theirs(place).and_ours(" · ").and_ours(when)
+        let words = aside_in_voices(place, [age(when, now_unix_ms())]);
+        let is_beside = |session: &&gypaete_client::SessionId| {
+            self.selected() == Some(*session) && !self.is_side_whole()
         };
         let to_it = session
-            .filter(|session| self.session(session).is_some())
+            .filter(|session| self.session(session).is_some() && !is_beside(session))
             .cloned()
             .map(|session| {
                 link("show-its-terminal", "Show its terminal", look)
                     .named(&self.drawn, || "show-its-terminal".to_owned())
                     .relative()
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.select(session.clone(), window, cx);
+                        // In the place of its terminal, it leaves it there.
+                        if this.selected() == Some(&session) {
+                            this.dismiss_question(window, cx);
+                        } else {
+                            this.select(session.clone(), window, cx);
+                        }
                     }))
             });
         div()
@@ -543,7 +727,7 @@ impl Workspace {
         let colors = look.colors;
         let id = question.id;
         let inks = self.prose_inks(look);
-        let place = self.name_of_origin(&question.repository, &question.worktree);
+        let place = self.name_of_origin(&question.repository, &question.worktree, true);
         let context = shown.context.iter().enumerate();
         let context = context.map(|(index, block)| prose::block(index, block, inks));
         let document = (!question.document.is_empty()).then(|| {
@@ -814,7 +998,7 @@ impl Workspace {
                 session: session.id.clone(),
                 label: format!(
                     "{} · {}",
-                    self.name_of_origin(&session.repository, &session.worktree),
+                    self.name_of_origin(&session.repository, &session.worktree, false),
                     status::label_without_sign(session)
                 ),
             })
@@ -932,51 +1116,6 @@ impl Workspace {
                 }
             }
         }
-    }
-
-    fn point_detail(&self, point: &FollowUp, look: Look, cx: &mut Context<Self>) -> Div {
-        let place = match &point.session {
-            Some(_) => self.name_of_origin(&point.repository, &point.worktree),
-            None if self.questions.everywhere => point.repository.clone(),
-            None => String::new(),
-        };
-        let inks = self.prose_inks(look);
-        let blocks = prose::parse(&point.text);
-        let blocks = blocks.iter().enumerate();
-        let blocks: Vec<AnyElement> = blocks
-            .map(|(index, block)| prose::block(index, block, inks))
-            .collect();
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(6.))
-            .child(self.origin(
-                place,
-                "",
-                point.session.as_ref(),
-                point.created_unix_ms,
-                look,
-                cx,
-            ))
-            .child(div().id("point").children(blocks))
-    }
-
-    fn point_footer(&self, point: &FollowUp, look: Look, cx: &mut Context<Self>) -> Div {
-        let (id, done) = (point.id, point.done_unix_ms.is_some());
-        let words = if done { "Done." } else { "" };
-        Self::footer_words(words, look).child(
-            button(
-                "point-done",
-                if done { "Follow it again" } else { "Done" },
-                !done,
-                look,
-            )
-            .named(&self.drawn, || "point-done".to_owned())
-            .relative()
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                this.tick(id, !done, window, cx);
-            })),
-        )
     }
 
     // ------------------------------------------------------------ Document

@@ -1105,9 +1105,10 @@ sign an agent puts before the title of its terminal, as Claude Code does, is
 left out.
 
 The tab of an agent also has the colour of that agent: a light tint under its
-name, and an edge on its left, which stays when the tab is purple or gold.
-Claude Code is orange and Mistral Vibe has the bands of its logo, from yellow
-to red, both as their makers publish them. Codex and OpenCode have no colour
+name, and an edge on its left, which stays when the tab is gold. The tab of
+an agent that is shown is all of the colour of that agent, in the place of the
+purple, which would hide its edge. Claude Code is orange and Mistral Vibe has
+the bands of its logo, from yellow to red, both as their makers publish them. Codex and OpenCode have no colour
 of their own in their brands: Codex has the magenta that its terminal
 interface keeps for it, OpenCode a grey chosen here. The agent is known by
 what the session was started with: one that is typed in a shell leaves the
@@ -1197,22 +1198,32 @@ one that is shown is brought into sight. From the list and the tabs:
   Right fold and unfold, R compares again and Escape closes the
   changes. Only the rows near the screen are drawn, and the lines of a file
   are asked for when it comes near.
-- **What waits for the user** is in "Questions", beside "Changes", which
-  Ctrl+Shift+Q opens and closes. It takes the same place as the changes, one
-  of the two at a time. A list has what is to be answered and what is to be
-  followed, in the project or in all of them, and what is over, folded; the
-  detail of the one that is chosen is under it. The arrows choose. Each
+- **A question is shown beside the agent that asks it**
+  ([ADR-0046](adr/0046-a-question-is-shown-beside-the-agent-that-asks-it.md)).
+  The window does not keep whether the panel is open: it works out each time
+  which question to show, the one the user asked for, or else the first of the
+  session that is looked at, unless the changes are open, there is no room for
+  both, or the user closed it while staying on that session. It takes the
+  place of the changes on the right, which come back when it goes. A question
+  that is not shown has a gold button among the tabs. "‹" and "›" go through
+  those of one agent. Each
   question has a choice, other words or both, and all those of one command are
   sent together, with the button or Ctrl+Enter. The panel then says why the
   agent was not given the answer yet, with "Take back", and offers to give it
   again when the agent did not start on it. When its session was closed, the
   answer goes to another agent of the project, chosen in a menu, or is copied.
   "Put away without an answer" is in the menu of the line, and "Bring it back"
-  undoes it. The panel opens by itself when the agent whose terminal is on the
-  screen of the active window asks, if both fit and nothing is open on the
-  right; the terminal keeps the keys. Otherwise the desktop is notified, by
-  the icon when there is one. The
-  line of the project and the tab have the count of what is open, in gold. The
+  undoes it. The terminal keeps the keys when the panel opens. The desktop is
+  notified of a question, by the icon when there is one, unless its session is
+  the one looked at in the active window, or the list of all that waits is
+  unfolded there.
+- **All that waits for the user** is under the pill at the top of the list,
+  which is there when something waits, or, without gold, when points are
+  followed. A click, Ctrl+Shift+Q where the agent on the screen asks nothing,
+  or the gold count of a project unfolds it, over the list: the agents that
+  cannot go on, the questions of every project, those of closed sessions too,
+  the points to follow, with "Add a point", and what is over, folded. A click
+  outside or Escape folds it. The
   questions asked before a tab is closed, or a worktree merged or removed,
   say how many are left open.
 - **A branch is told from its remote.** The line of a place has how many
@@ -1631,7 +1642,7 @@ What milestone 1 leaves out, short of what a terminal user would expect:
 - Only Claude Code is told of `gypaete ask`, and can be given an answer. That
   of another agent is copied by hand.
 - What an agent asks in the text of its conversation, without the command, is
-  not in "Questions". Nothing tells it from work that is finished: the line of
+  under the pill. Nothing tells it from work that is finished: the line of
   its worktree says "turn over" for both, with its last words.
 - An answer is given a second time when the daemon ends between writing it in
   the terminal and taking note of it.

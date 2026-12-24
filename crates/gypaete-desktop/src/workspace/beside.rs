@@ -1,5 +1,5 @@
 //! What shares the window with the terminals (ADR 0036): the changes of a
-//! place or what waits for the user (ADR 0043), one of the two at a time. It
+//! place or the question of an agent (ADR 0046), one of the two at a time. It
 //! is to the right of them, as wide as the user makes it by dragging its
 //! edge, or has all the room when it is asked to. A window that is too narrow
 //! for both only has it.
@@ -30,7 +30,8 @@ pub(crate) struct SideEdge;
 pub(crate) enum Side {
     /// The changes of the place that is shown.
     Changes,
-    /// What waits for the user.
+    /// A question: that of the agent that is looked at, or one the user
+    /// asked for.
     Questions,
 }
 
@@ -108,7 +109,7 @@ impl Workspace {
     pub(crate) fn side(&self) -> Option<Side> {
         if self.in_settings {
             None
-        } else if self.questions.open {
+        } else if self.questions.panel.is_some() {
             Some(Side::Questions)
         } else {
             self.review().map(|_| Side::Changes)
@@ -134,12 +135,17 @@ impl Workspace {
     /// beside them.
     pub(super) fn leave_side(&mut self) {
         self.reviews.open = false;
-        self.questions.open = false;
+        self.questions.picked_away();
         self.beside.reset();
     }
 
-    /// The same for the user, who goes on with the terminal.
+    /// The same for the user, who goes on with the terminal. A question
+    /// that is closed is not answered, and what was under it comes back.
     pub(crate) fn close_side(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.side() == Some(Side::Questions) {
+            self.dismiss_question(window, cx);
+            return;
+        }
         self.leave_side();
         self.show_selection(window, cx);
     }
@@ -181,7 +187,12 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let was_whole = self.is_side_whole();
+        let was_alone = self.beside.extent() == Extent::Alone;
         self.beside.room = room;
+        // A question opens by itself only where it covers no terminal.
+        if was_alone != (self.beside.extent() == Extent::Alone) {
+            cx.defer_in(window, |this, window, cx| this.show_selection(window, cx));
+        }
         let is_focused = match self.side() {
             None => return,
             Some(Side::Changes) => {
@@ -271,7 +282,8 @@ impl Workspace {
         )
     }
 
-    /// The tab of what can be on the side, before those of the sessions.
+    /// The tab of what can be on the side, before those of the sessions:
+    /// the changes, and the gold button of a question that is not shown.
     /// `name` is what the tests call it, `group` what lights up under the
     /// pointer.
     pub(super) fn side_tab(
@@ -289,21 +301,25 @@ impl Workspace {
                 "What changed here, file by file (Ctrl+Shift+D)",
             ),
             Side::Questions => (
-                "questions",
-                "Questions",
-                "What agents ask you, and what you follow (Ctrl+Shift+Q)",
+                "question",
+                "Question",
+                "What its agent asks you (Ctrl+Shift+Q)",
             ),
         };
         let is_open = self.side() == Some(side);
         let shown = is_open && self.is_side_whole();
-        let mut ground = Ground::of(shown, false, &colors);
+        // A question that waits is gold, as what waits for the user is.
+        let waits = side == Side::Questions;
+        let mut ground = Ground::of(shown, waits, &colors);
         if is_open {
             // As a tab that shares the screen with the one that has the keys.
             ground.border = colors.accent;
         }
         let count = match side {
             Side::Changes => 0,
-            Side::Questions => self.asked_in(&self.place.repository),
+            Side::Questions => self.selected().map_or(0, |session| {
+                self.open_questions_where(|known| known.session.as_ref() == Some(session))
+            }),
         };
         div()
             .id(name)
@@ -329,8 +345,8 @@ impl Workspace {
                             style.border_color(colors.accent.opacity(0.45))
                         })
                     })
-                    .child(tab_label(words.into(), shown).ours())
-                    .children((count > 0).then(|| gold_count(count, look))),
+                    .child(tab_label(words.into(), shown || waits).ours())
+                    .children((count > 1).then(|| gold_count(count, look))),
             )
     }
 

@@ -62,7 +62,7 @@ you open there.
 | Ctrl+Shift+PageDown, Ctrl+Shift+PageUp | The next working tree, the one before |
 | Ctrl+Shift+N | Asks for a branch and a command, and starts them as a task |
 | Ctrl+Shift+D | Shows the changes of the working tree |
-| Ctrl+Shift+Q | Shows what waits for you in the project |
+| Ctrl+Shift+Q | Shows or hides the question of the agent on the screen; else all that waits for you |
 | Ctrl+Shift+C, Ctrl+Shift+V | Copy, paste |
 
 - `exit` in a terminal closes its tab. Any other session whose program ended
@@ -188,9 +188,26 @@ terminal can be started too.
 ## What agents ask you
 
 An agent that needs a decision of yours asks with `gypaete ask`, and ends its
-turn. "Questions", beside "Changes" or with Ctrl+Shift+Q, lists what waits for
-you in the project: what is asked, with its context, choices and what the agent
-recommends, documents to accept, and the points you want to follow.
+turn. Its line in the list turns gold and says what it asks. Go to it, by its
+line or its tab, and its question opens to the right of its terminal, which
+keeps the keys: the context, the choices and what the agent recommends, or a
+document to accept. On another agent the question is not there, and what you
+chose and did not send stays for when you come back. Once the agent has your
+answer, the question goes.
+
+- **Closed** with its cross, Escape or Ctrl+Shift+Q, a question is not answered:
+  a gold "Question" button stays above the terminal. It opens again with that
+  button, the next time you go to that agent, or when it asks something new.
+- **Over the changes**, or in a window too narrow for both, a question does not
+  open by itself: the gold button shows it.
+- **Several terminals on the screen**: the question is that of the one that has
+  the keys.
+- **All that waits for you**, in every project, is under the pill at the top of
+  the list ("3 waiting"), which is only there when something waits: what is
+  asked, the agents that cannot go on, the questions whose session was closed,
+  the points you follow, and what was answered, folded. A line leads to its
+  agent, and opens its question. When only points to follow are left, the pill
+  says how many, without gold.
 
 Your answer is given to the agent as a message once it is at rest, and you can
 take it back until then. All of it is kept on disk: a question outlives its
