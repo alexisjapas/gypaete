@@ -665,6 +665,8 @@ message ClientMessage {
     HandOver hand_over = 51;
     // Reply: `Ok`, also when it is no longer there.
     EndHandover end_handover = 52;
+    // Reply: `Ok`.
+    MoveWorktree move_worktree = 53;
     // Only when attached, and with a numbering that a frame of the session
     // gave: a host that gives none does not answer. Reply: `Lines`.
     ReadLines read_lines = 60;
@@ -775,6 +777,18 @@ message MoveRepository {
   string name = 1;
   // The name of the one it goes before. Empty: after all the others.
   string before = 2;
+}
+
+// Gives a worktree another place among those of its repository, which are
+// listed in the order its users gave them. The main working tree is always
+// the first one.
+message MoveWorktree {
+  // The repository: its name, or an absolute path anywhere inside it.
+  string repository = 1;
+  // The name of the worktree.
+  string name = 2;
+  // The name of the one it goes before. Empty: after all the others.
+  string before = 3;
 }
 
 message ListRepositories {}
