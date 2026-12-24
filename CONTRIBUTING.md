@@ -51,7 +51,8 @@ It has two consequences:
   development shell sets `CARGO_TARGET_DIR` to a directory outside the tree:
   `~/.cache/gypaete/target`, and for a worktree one of its own in
   `~/.cache/gypaete/worktrees`, named after it, so that two can be built at
-  once. The first build of a worktree is thus a whole one, and takes several
+  once. The first build of a worktree takes the dependencies from a shared
+  cache (see [What a build costs](#what-a-build-costs)), and still several
   gigabytes. Gypaete deletes that directory when it
   removes the worktree, by `.gypaete/teardown`; for a worktree you remove
   with git, do it by hand. A `CARGO_TARGET_DIR` you set elsewhere is kept,
@@ -72,7 +73,7 @@ Run these inside the development shell.
 | `run-gypaete list` | Builds and runs the command-line client; `--help` lists its commands |
 | `cargo build --workspace` | Builds the three programs. `cargo run -p gypaete-desktop` alone builds neither `gypaete` nor `gypaete-tray`, which the window needs next to it; `run-desktop` does |
 | `cargo test --workspace` | Runs the tests that need neither a display nor a graphics adapter |
-| `cargo test -p gypaete-desktop -- --ignored` | Runs the window tests (see below) |
+| `cargo test --workspace -- --ignored` | Runs the window tests (see below) |
 | `cargo fmt --all` | Formats the code |
 | `cargo clippy --workspace --all-targets -- --deny warnings` | Lints, as CI does |
 | `cargo deny check` | Licenses, banned crates, sources and security advisories |
@@ -89,6 +90,45 @@ on every push: see [Tags and CI](#tags-and-ci).
 
 `GYPAETE_LOG=info` (or `debug`, `trace`) makes the application print what GPUI
 and its dependencies log, for example which graphics adapter was selected.
+
+### What a build costs
+
+Several worktrees are often built at once, on one machine. Three things keep
+that affordable:
+
+- **The development profile is made to compile fast** (`Cargo.toml`).
+  Dependencies are not optimized, except those a window spends its time in:
+  the terminal, text and GPUI. Debug information stops at line numbers.
+  `CARGO_PROFILE_DEV_DEBUG=full` brings the rest back for a debugger.
+- **Worktrees share the dependencies they compile**, through
+  [sccache](https://github.com/mozilla/sccache), which the development shell
+  sets as `RUSTC_WRAPPER` with a cache in `~/.cache/gypaete/sccache`. Our own
+  crates are not shared. Set `RUSTC_WRAPPER` to another program before you
+  enter the shell to do without it; `$RUSTC_WRAPPER --show-stats` says what it
+  did. The cache can be deleted at any time.
+- **Lints and tests of `nix flake check` use the development profile** as
+  well. Only the package is a release build, with link-time optimization. The
+  tests thus also run with debug assertions and overflow checks.
+
+Keep `--workspace` in cargo commands, even to test one crate. With `-p`, cargo
+chooses other features for some dependencies, and compiles them again.
+
+Measured on 2026-12-24 on the machine described in
+[docs/performance.md](docs/performance.md#reference-setup), with nothing else
+compiling, before and after these three were in place. CPU time is that of all
+the processors together. The 259 s were taken with sccache filling an empty
+cache, which adds about 3% to the work.
+
+| | Before | After |
+|---|---|---|
+| `cargo test --workspace --no-run` in a new worktree | 259 s (CPU 3,637 s) | 24 s (CPU 247 s) |
+| The same with an empty cache, once for all worktrees | 259 s (CPU 3,637 s) | 96 s (CPU 1,159 s) |
+| `nix flake check` after a change to one file | 172 s (CPU 1,791 s) | 75 s (CPU 665 s) |
+| `nix flake check` after a change of dependencies | 354 s (CPU 3,508 s) | 274 s (CPU 3,351 s) |
+
+The window of a development build is as quick to use as before: a frame is
+built in 0.85 ms (p50, `--bench-typing`), against 0.69 ms with every
+dependency optimized, and 3.3 ms with none.
 
 ### The daemon while you develop
 
