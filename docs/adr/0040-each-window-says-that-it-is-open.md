@@ -1,6 +1,6 @@
 # ADR-0040: Each window says that it is open, and the icon hides it
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-24
 - Refines: [ADR-0022](0022-an-icon-in-the-notification-area-as-a-client-of-its-own.md)
 

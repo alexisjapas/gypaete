@@ -659,6 +659,14 @@ pub enum ClientRequest {
     /// Puts a repository before another one in the list, or after all of
     /// them when `before` is empty. Answered with [`ServerReply::Ok`].
     MoveRepository { name: String, before: String },
+    /// Puts a worktree before another one of its repository, or after all of
+    /// them when `before` is empty. The main working tree stays the first.
+    /// Answered with [`ServerReply::Ok`].
+    MoveWorktree {
+        repository: String,
+        name: String,
+        before: String,
+    },
     /// Answered with [`ServerReply::Repositories`].
     ListRepositories,
     /// The worktrees of one repository, named or given by an absolute path
@@ -1056,6 +1064,18 @@ impl WireMessage for ClientMessage {
                     path: path.clone(),
                 }),
             ),
+            ClientRequest::MoveWorktree {
+                repository,
+                name,
+                before,
+            } => (
+                None,
+                Body::MoveWorktree(wire::MoveWorktree {
+                    repository: repository.clone(),
+                    name: name.clone(),
+                    before: before.clone(),
+                }),
+            ),
             ClientRequest::MoveRepository { name, before } => (
                 None,
                 Body::MoveRepository(wire::MoveRepository {
@@ -1336,6 +1356,11 @@ impl WireMessage for ClientMessage {
             Some(Body::RelocateRepository(relocate)) => ClientRequest::RelocateRepository {
                 name: relocate.name,
                 path: relocate.path,
+            },
+            Some(Body::MoveWorktree(moved)) => ClientRequest::MoveWorktree {
+                repository: moved.repository,
+                name: moved.name,
+                before: moved.before,
             },
             Some(Body::MoveRepository(moved)) => ClientRequest::MoveRepository {
                 name: moved.name,
@@ -2483,6 +2508,16 @@ mod tests {
             },
             ClientRequest::MoveRepository {
                 name: "gypaete".to_owned(),
+                before: String::new(),
+            },
+            ClientRequest::MoveWorktree {
+                repository: "gypaete".to_owned(),
+                name: "fix-scroll".to_owned(),
+                before: "tarn".to_owned(),
+            },
+            ClientRequest::MoveWorktree {
+                repository: "gypaete".to_owned(),
+                name: "fix-scroll".to_owned(),
                 before: String::new(),
             },
             ClientRequest::ProposeWorktree {

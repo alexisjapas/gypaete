@@ -2414,6 +2414,87 @@ fn repositories_are_listed_in_the_order_they_are_given() {
 }
 
 #[test]
+fn worktrees_are_listed_in_the_order_they_are_given() {
+    let directory = TestDir::new();
+    let daemon = directory.start();
+    let mut client = directory.client();
+    let app = directory.repository("app");
+    client.add_repository(&app, "").expect("added");
+    let place = |name: &str, before: &str| ClientRequest::MoveWorktree {
+        repository: "app".to_owned(),
+        name: name.to_owned(),
+        before: before.to_owned(),
+    };
+    let names = |client: &mut TestClient| -> Vec<String> {
+        let mut listed = client.worktrees("app").into_iter().map(|tree| tree.name);
+        assert_eq!(listed.next().as_deref(), Some(""), "the main one is first");
+        listed.collect()
+    };
+    let make = |client: &mut TestClient, name: &str| {
+        let made = client.create_in_worktree(branch("app", name), "exec cat");
+        made.expect("the session starts").id
+    };
+
+    // A new one goes last, whatever it is called, also when nobody listed
+    // those before it.
+    let ids = ["tarn", "fix", "moss"].map(|name| make(&mut client, name));
+    assert_eq!(names(&mut client), ["tarn", "fix", "moss"]);
+    // So does one that was made with git.
+    let by_hand = directory.0.path().join("by-hand");
+    git(
+        &app,
+        &["worktree", "add", "--quiet", "-b", "aa", &text(&by_hand)],
+    );
+    assert_eq!(names(&mut client), ["tarn", "fix", "moss", "by-hand"]);
+
+    // Up, down, and to the end. Everybody is told.
+    let mut watcher = directory.client();
+    watcher.expect_ok(ClientRequest::Subscribe);
+    client.expect_ok(place("moss", "tarn"));
+    watcher.event(|event| *event == ServerEvent::WorktreesChanged);
+    assert_eq!(names(&mut client), ["moss", "tarn", "fix", "by-hand"]);
+    client.expect_ok(place("moss", "by-hand"));
+    assert_eq!(names(&mut client), ["tarn", "fix", "moss", "by-hand"]);
+    client.expect_ok(place("tarn", ""));
+    assert_eq!(names(&mut client), ["fix", "moss", "by-hand", "tarn"]);
+    client.expect_ok(place("moss", "moss"));
+    assert_eq!(names(&mut client), ["fix", "moss", "by-hand", "tarn"]);
+
+    // What is not there, and the main one: nothing moves.
+    for request in [place("other", "fix"), place("tarn", "other")] {
+        let error = client.expect_error(request);
+        assert_eq!(error.code, ErrorCode::NotFound);
+        assert_eq!(error.message, "app has no worktree called other");
+    }
+    let error = client.expect_error(place("", "fix"));
+    assert_eq!(error.code, ErrorCode::Invalid);
+    assert_eq!(names(&mut client), ["fix", "moss", "by-hand", "tarn"]);
+
+    // One that is removed leaves nothing, by Gypaete or with git: made
+    // again, it is a new one.
+    let kept = || {
+        let list = directory.data_dir().join("repositories.json");
+        std::fs::read_to_string(list).expect("read the list")
+    };
+    client.expect_ok(ClientRequest::CloseSession(ids[1].clone()));
+    assert_eq!(client.remove_worktree("app", "fix", false), ServerReply::Ok);
+    assert!(!kept().contains("\"fix\""), "{}", kept());
+    make(&mut client, "fix");
+    assert_eq!(names(&mut client), ["moss", "by-hand", "tarn", "fix"]);
+    git(&app, &["worktree", "remove", &text(&by_hand)]);
+    assert_eq!(names(&mut client), ["moss", "tarn", "fix"]);
+    assert!(!kept().contains("by-hand"), "{}", kept());
+
+    // The order outlasts the daemon.
+    client.expect_ok(place("fix", "moss"));
+    drop((client, watcher));
+    drop(daemon);
+    let _daemon = directory.start();
+    let mut client = directory.client();
+    assert_eq!(names(&mut client), ["fix", "moss", "tarn"]);
+}
+
+#[test]
 fn a_repository_without_a_name_is_called_after_its_directory() {
     let directory = TestDir::new();
     let _daemon = directory.start();

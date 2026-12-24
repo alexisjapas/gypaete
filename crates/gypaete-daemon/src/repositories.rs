@@ -3,8 +3,9 @@
 //! Git is the record of which worktrees exist, and the host of each session
 //! keeps where its session was started. All that is stored here is the list
 //! of repositories: a name and a path each, in one file, in the order its
-//! users gave them (ADR 0037). What was said to be ready to be merged is kept
-//! beside it, by [`crate::ready`].
+//! users gave them (ADR 0037), and for each the names of its worktrees in
+//! their order (ADR 0041), which says nothing of which there are. What was
+//! said to be ready to be merged is kept beside it, by [`crate::ready`].
 //!
 //! Everything here runs git or touches the disk, which can take time: it is
 //! called from a thread of its own, never from the one that owns the state
@@ -12,7 +13,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 
 use gypaete_git::{Checkout, Git, GitError, Worktree};
 use gypaete_proto::{
@@ -162,6 +163,9 @@ pub(crate) struct Known {
     pub(crate) name: String,
     /// Its main working tree.
     pub(crate) path: PathBuf,
+    /// The names of its other worktrees, in the order they are listed in.
+    /// Git says which there are: one that is not here goes last.
+    pub(crate) order: Vec<String>,
 }
 
 impl Known {
@@ -284,6 +288,7 @@ impl Repositories {
             let added = Known {
                 name,
                 path: main.path.clone(),
+                order: Vec::new(),
             };
             let info = added.info();
             known.push(added);
@@ -384,6 +389,88 @@ impl Repositories {
         })
     }
 
+    /// Puts a worktree of a repository before the one called `before`, or
+    /// after all of them when it is empty. The main working tree is always
+    /// the first one.
+    pub(crate) fn reorder_worktree(
+        &self,
+        repository: &str,
+        name: &str,
+        before: &str,
+    ) -> Result<(), ErrorReply> {
+        let known = self.resolve(repository, None)?;
+        if name.is_empty() {
+            return Err(invalid(
+                "the main working tree of a repository stays above its worktrees",
+            ));
+        }
+        let listed = self.listed(&known.path)?;
+        called(&listed, &known.name, name)?;
+        if !before.is_empty() {
+            called(&listed, &known.name, before)?;
+        }
+        self.change_order(&known.name, |order| {
+            add_unseen(order, &attached(&listed));
+            if name == before {
+                return;
+            }
+            order.retain(|other| other != name);
+            let to = order.iter().position(|other| other == before);
+            order.insert(to.unwrap_or(order.len()), name.to_owned());
+        })
+    }
+
+    /// The names of the worktrees of a repository in their order: `listed`,
+    /// which git gave, with those that have no place yet at the end. It is
+    /// kept when it is not what was known, so that those stay where they are
+    /// and one that is gone leaves nothing.
+    fn order_of(&self, known: &Known, listed: &[Worktree]) -> Vec<String> {
+        let settled = |mut order: Vec<String>, names: &[String]| {
+            order.retain(|name| names.contains(name));
+            add_unseen(&mut order, names);
+            order
+        };
+        let order = settled(known.order.clone(), &attached(listed));
+        if order == known.order {
+            return order;
+        }
+        // Whoever makes or removes a worktree says so in the order, and git
+        // may have been asked before that. Nobody waits here: what is not
+        // kept now is when they are listed again.
+        let _changing = match self.changing.try_lock() {
+            Ok(changing) => changing,
+            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(TryLockError::WouldBlock) => return order,
+        };
+        let kept = self.listed(&known.path).and_then(|listed| {
+            let names = attached(&listed);
+            self.change_order(&known.name, |order| {
+                *order = settled(std::mem::take(order), &names);
+            })
+        });
+        if let Err(error) = kept {
+            log::warn!(
+                "the order of the worktrees of {} is not kept: {}",
+                known.name,
+                error.message
+            );
+        }
+        order
+    }
+
+    /// Changes the order of the worktrees of the repository `name`.
+    fn change_order(
+        &self,
+        name: &str,
+        change: impl FnOnce(&mut Vec<String>),
+    ) -> Result<(), ErrorReply> {
+        self.change(|known| {
+            let known = known.iter_mut().find(|known| known.name == name);
+            change(&mut known.ok_or_else(|| no_repository(name))?.order);
+            Ok(())
+        })
+    }
+
     pub(crate) fn list(&self) -> Result<Vec<RepositoryInfo>, ErrorReply> {
         Ok(self.load()?.iter().map(Known::info).collect())
     }
@@ -456,6 +543,7 @@ impl Repositories {
             match self.git.worktrees(&known.path) {
                 Ok(listed) => {
                     let published = self.published(&known);
+                    let order = self.order_of(&known, &listed);
                     let described = listed.iter().enumerate().map(|(index, worktree)| {
                         // Nothing is merged into another than the main one.
                         let readiness = (index > 0)
@@ -478,6 +566,12 @@ impl Repositories {
                                 .starts_with(self.together_dir())
                                 .then(Together::default),
                         }
+                    });
+                    let mut described: Vec<WorktreeInfo> = described.collect();
+                    // The main one has no name, and is the first.
+                    described.sort_by_key(|worktree| {
+                        let place = order.iter().position(|name| *name == worktree.name);
+                        (!worktree.name.is_empty(), place)
                     });
                     worktrees.extend(described);
                 }
@@ -690,6 +784,16 @@ impl Repositories {
         self.git
             .add_worktree(&known.path, &path, checkout)
             .map_err(git_error)?;
+        // It goes last, also after those that nobody listed yet. It is there
+        // whether this is written or not.
+        let last = self.change_order(&known.name, |order| {
+            add_unseen(order, &attached(&listed));
+            order.retain(|other| *other != name);
+            order.push(name.clone());
+        });
+        if let Err(error) = last {
+            log::warn!("{}", error.message);
+        }
 
         let setup = known.path.join(SETUP_SCRIPT);
         Ok(Entered {
@@ -1129,6 +1233,11 @@ impl Repositories {
         if let Err(error) = self.ready.forget(&worktree.path) {
             log::warn!("{}", error.message);
         }
+        let gone = name_of(1, worktree);
+        let forgotten = self.change_order(&known.name, |order| order.retain(|name| *name != gone));
+        if let Err(error) = forgotten {
+            log::warn!("{}", error.message);
+        }
         // The directory of the repository's worktrees goes with the last of
         // them. It is only removed when empty, and only when it is ours.
         if let Some(parent) = worktree.path.parent()
@@ -1234,6 +1343,15 @@ fn parse(text: &str) -> Result<Vec<Known>, String> {
             Ok(Known {
                 name: text("name")?.to_owned(),
                 path: PathBuf::from(text("path")?),
+                // Not there in what was written before there was an order.
+                // Without it they are listed all the same.
+                order: entry
+                    .get("worktrees")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|name| name.as_str().map(str::to_owned))
+                    .collect(),
             })
         })
         .collect()
@@ -1242,7 +1360,13 @@ fn parse(text: &str) -> Result<Vec<Known>, String> {
 fn render(known: &[Known]) -> String {
     let repositories: Vec<Value> = known
         .iter()
-        .map(|known| json!({ "name": known.name, "path": known.path.to_string_lossy() }))
+        .map(|known| {
+            json!({
+                "name": known.name,
+                "path": known.path.to_string_lossy(),
+                "worktrees": known.order,
+            })
+        })
         .collect();
     let mut text = format!(
         "{:#}",
@@ -1280,6 +1404,24 @@ fn name_of(index: usize, worktree: &Worktree) -> String {
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default()
+}
+
+/// The names of the worktrees attached to a repository, in the order git
+/// lists them.
+fn attached(listed: &[Worktree]) -> Vec<String> {
+    let named = listed.iter().enumerate().skip(1);
+    named
+        .map(|(index, worktree)| name_of(index, worktree))
+        .collect()
+}
+
+/// Puts the names that `order` does not have at its end.
+fn add_unseen(order: &mut Vec<String>, names: &[String]) {
+    for name in names {
+        if !order.contains(name) {
+            order.push(name.clone());
+        }
+    }
 }
 
 /// The worktree `directory` is in, with its place among those git listed. A
@@ -1423,19 +1565,26 @@ mod tests {
         Known {
             name: name.to_owned(),
             path: PathBuf::from(path),
+            order: Vec::new(),
         }
     }
 
     #[test]
     fn the_list_survives_being_written_and_read() {
         let list = vec![
-            known("gypaete", "/home/someone/Code/gypaete"),
+            Known {
+                order: vec!["tarn".to_owned(), "fix".to_owned()],
+                ..known("gypaete", "/home/someone/Code/gypaete")
+            },
             known("site.v2", "/srv/the site/\"quoted\""),
         ];
         let text = render(&list);
         assert!(text.ends_with("}\n"));
         assert_eq!(parse(&text), Ok(list));
         assert_eq!(parse(&render(&[])), Ok(Vec::new()));
+        // Written before the worktrees had an order.
+        let before = r#"{"version": 1, "repositories": [{"name": "a", "path": "/a"}]}"#;
+        assert_eq!(parse(before), Ok(vec![known("a", "/a")]));
     }
 
     #[test]

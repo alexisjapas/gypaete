@@ -363,6 +363,42 @@ pub(crate) fn reorder(worktrees: &mut Vec<WorktreeInfo>, repository: &str, befor
     *worktrees = others;
 }
 
+/// The worktrees of a repository that the daemon listed, in its order,
+/// without the main working tree.
+pub(crate) fn attached<'a>(worktrees: &'a [WorktreeInfo], repository: &str) -> Vec<&'a str> {
+    let known = worktrees
+        .iter()
+        .filter(|worktree| worktree.repository == repository && !worktree.name.is_empty());
+    known.map(|worktree| worktree.name.as_str()).collect()
+}
+
+/// Puts a worktree before another one of its repository, or after all of
+/// them when `before` is empty, as the daemon does.
+pub(crate) fn reorder_attached(worktrees: &mut Vec<WorktreeInfo>, moved: &Place, before: &str) {
+    let at = |worktrees: &[WorktreeInfo], place: &Place| {
+        let mut places = worktrees.iter().map(Place::of_worktree);
+        places.position(|known| known == *place)
+    };
+    if !moved.is_attached() || moved.worktree == before {
+        return;
+    }
+    let Some(from) = at(worktrees, moved) else {
+        return;
+    };
+    let worktree = worktrees.remove(from);
+    let to = (!before.is_empty())
+        .then(|| at(worktrees, &Place::new(&moved.repository, before)))
+        .flatten();
+    let end = || {
+        let last = worktrees
+            .iter()
+            .rposition(|known| known.repository == moved.repository);
+        last.map_or(from, |last| last + 1)
+    };
+    let to = to.unwrap_or_else(end);
+    worktrees.insert(to, worktree);
+}
+
 /// The places of the list, from its first line to its last.
 pub(crate) fn places(rows: &[Row]) -> Vec<Place> {
     rows.iter()
@@ -486,6 +522,35 @@ mod tests {
         assert_eq!(moved("a", ""), order("bca", "yx"));
         assert_eq!(moved("b", "b"), order("abc", "xy"));
         assert_eq!(moved("d", "a"), order("abc", "xy"));
+    }
+
+    #[test]
+    fn a_worktree_goes_before_another_of_its_repository() {
+        let listed = [
+            ("a", ""),
+            ("a", "x"),
+            ("a", "y"),
+            ("a", "z"),
+            ("b", ""),
+            ("b", "x"),
+        ];
+        let moved = |repository: &str, name: &str, before: &str| {
+            let mut worktrees = listed.map(|(of, name)| worktree(of, name)).to_vec();
+            reorder_attached(&mut worktrees, &Place::new(repository, name), before);
+            assert_eq!(repositories(&worktrees), ["a", "b"]);
+            assert_eq!(worktrees[0].name, "", "the main one is the first");
+            assert_eq!(attached(&worktrees, "b"), ["x"]);
+            assert_eq!(worktrees.len(), listed.len());
+            attached(&worktrees, "a").concat()
+        };
+        assert_eq!(moved("a", "z", "x"), "zxy");
+        assert_eq!(moved("a", "x", "z"), "yxz");
+        assert_eq!(moved("a", "x", ""), "yzx");
+        assert_eq!(moved("a", "y", "y"), "xyz");
+        // The last one of the list, one that is not there, and the main one.
+        assert_eq!(moved("b", "x", ""), "xyz");
+        assert_eq!(moved("a", "w", "x"), "xyz");
+        assert_eq!(moved("a", "", "z"), "xyz");
     }
 
     fn session(id: &str, created: u64, repository: &str, worktree: &str) -> SessionInfo {
