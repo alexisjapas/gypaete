@@ -283,10 +283,13 @@ pub struct Proposal {
     pub summary: String,
     /// What the new agent is asked: all it is told.
     pub message: String,
-    /// The agent that is started, by its name. Chosen by the daemon.
+    /// The agent that is started, by its name. Empty in a request that says
+    /// none: the daemon then takes the one that proposes.
     pub agent: String,
     /// The model it is started with. Empty: the default of the agent.
     pub model: String,
+    /// The effort it is started with. Empty: the default of the agent.
+    pub effort: String,
     /// The worktree to start it in, by its name, when it is there already:
     /// [`Self::name`] is then the same. Empty for a new one.
     pub worktree: String,
@@ -317,6 +320,37 @@ pub struct AgentInfo {
     /// It can be handed a message of the user
     /// ([`ClientRequest::TellAgent`]).
     pub can_be_told: bool,
+    /// The models to choose from where it is started on a first message.
+    /// None when they are not known.
+    pub models: Vec<AgentModel>,
+    /// It can be started on a first message: a session can be proposed for
+    /// it.
+    pub takes_a_request: bool,
+}
+
+/// A model of an agent.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AgentModel {
+    /// What the agent calls it.
+    pub name: String,
+    /// What it is called for a person to read.
+    pub label: String,
+    /// What it is for, in a few words. Empty when it is not known.
+    pub about: String,
+    /// Its efforts, from the least. Empty when it has none.
+    pub efforts: Vec<String>,
+    /// The one it has where none is given.
+    pub usual_effort: String,
+}
+
+/// What an agent runs with (ADR 0042). An empty model or effort is the
+/// default one.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AgentChoice {
+    /// [`AgentInfo::name`].
+    pub agent: String,
+    pub model: String,
+    pub effort: String,
 }
 
 /// A git repository the daemon was told about: it can create worktrees of
@@ -517,6 +551,9 @@ pub struct CreateSession {
     /// those of the proposal, and the program is where the client found the
     /// agent, or empty for its name. 0 for none.
     pub proposal: u64,
+    /// What the user chose to start it with, in the place of what was
+    /// proposed. `None`: what was proposed.
+    pub choice: Option<AgentChoice>,
 }
 
 /// What a session that is started again is given anew: the rest is what it
@@ -743,9 +780,8 @@ pub enum ClientRequest {
         /// An absolute path anywhere inside the worktree.
         directory: String,
     },
-    /// Proposes to start a session, from another one. The identifier and
-    /// the agent are the daemon's to give. Answered with
-    /// [`ServerReply::Ok`].
+    /// Proposes to start a session, from another one. The identifier is the
+    /// daemon's to give. Answered with [`ServerReply::Ok`].
     Propose {
         session: SessionId,
         proposal: Proposal,
@@ -1001,6 +1037,11 @@ impl WireMessage for ClientMessage {
                     }),
                     palette: create.palette.as_ref().map(palette_to_wire),
                     proposal: create.proposal,
+                    choice: create.choice.as_ref().map(|choice| wire::AgentChoice {
+                        agent: choice.agent.clone(),
+                        model: choice.model.clone(),
+                        effort: choice.effort.clone(),
+                    }),
                 }),
             ),
             ClientRequest::Attach(session) => (Some(session), Body::Attach(wire::Attach {})),
@@ -1303,6 +1344,11 @@ impl WireMessage for ClientMessage {
                 }),
                 palette: create.palette.map(palette_from_wire).transpose()?,
                 proposal: create.proposal,
+                choice: create.choice.map(|choice| AgentChoice {
+                    agent: choice.agent,
+                    model: choice.model,
+                    effort: choice.effort,
+                }),
             }),
             Some(Body::Attach(_)) => ClientRequest::Attach(session()?),
             Some(Body::Detach(_)) => ClientRequest::Detach(session()?),
@@ -1552,6 +1598,8 @@ impl WireMessage for ServerMessage {
                                 preferred: agent.preferred,
                                 reports_status: agent.reports_status,
                                 can_be_told: agent.can_be_told,
+                                models: agent.models.iter().map(model_to_wire).collect(),
+                                takes_a_request: agent.takes_a_request,
                             })
                             .collect(),
                     }),
@@ -1687,6 +1735,8 @@ impl WireMessage for ServerMessage {
                         preferred: agent.preferred,
                         reports_status: agent.reports_status,
                         can_be_told: agent.can_be_told,
+                        models: agent.models.into_iter().map(model_from_wire).collect(),
+                        takes_a_request: agent.takes_a_request,
                     })
                     .collect(),
             )),
@@ -1908,6 +1958,26 @@ fn handover_from_wire(handover: wire::Handover) -> Result<Handover, ProtocolErro
     })
 }
 
+fn model_to_wire(model: &AgentModel) -> wire::AgentModel {
+    wire::AgentModel {
+        name: model.name.clone(),
+        label: model.label.clone(),
+        about: model.about.clone(),
+        efforts: model.efforts.clone(),
+        usual_effort: model.usual_effort.clone(),
+    }
+}
+
+fn model_from_wire(model: wire::AgentModel) -> AgentModel {
+    AgentModel {
+        name: model.name,
+        label: model.label,
+        about: model.about,
+        efforts: model.efforts,
+        usual_effort: model.usual_effort,
+    }
+}
+
 fn proposal_to_wire(proposal: &Proposal) -> wire::Proposal {
     wire::Proposal {
         id: proposal.id,
@@ -1916,6 +1986,7 @@ fn proposal_to_wire(proposal: &Proposal) -> wire::Proposal {
         message: proposal.message.clone(),
         agent: proposal.agent.clone(),
         model: proposal.model.clone(),
+        effort: proposal.effort.clone(),
         worktree: proposal.worktree.clone(),
     }
 }
@@ -1928,6 +1999,7 @@ fn proposal_from_wire(proposal: wire::Proposal) -> Proposal {
         message: proposal.message,
         agent: proposal.agent,
         model: proposal.model,
+        effort: proposal.effort,
         worktree: proposal.worktree,
     }
 }
@@ -2205,6 +2277,7 @@ mod tests {
                 message: "Draw it first.\nThen wait.".to_owned(),
                 agent: "claude".to_owned(),
                 model: "opus".to_owned(),
+                effort: "high".to_owned(),
                 worktree: "falling-bones".to_owned(),
             }],
             handovers: [
@@ -2337,6 +2410,11 @@ mod tests {
                 worktree: None,
                 palette: Some(Palette::marble()),
                 proposal: 1_798_000_000_001,
+                choice: Some(AgentChoice {
+                    agent: "codex".to_owned(),
+                    model: "gpt-6-luna".to_owned(),
+                    effort: "low".to_owned(),
+                }),
             }),
             ClientRequest::CreateSession(CreateSession {
                 worktree: Some(InWorktree {
@@ -2739,6 +2817,14 @@ mod tests {
                     preferred: true,
                     reports_status: true,
                     can_be_told: true,
+                    models: vec![AgentModel {
+                        name: "opus".to_owned(),
+                        label: "Opus".to_owned(),
+                        about: "Most coding".to_owned(),
+                        efforts: vec!["low".to_owned(), "high".to_owned()],
+                        usual_effort: "high".to_owned(),
+                    }],
+                    takes_a_request: true,
                 },
                 AgentInfo {
                     name: "codex".to_owned(),
