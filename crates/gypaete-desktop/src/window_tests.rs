@@ -44,6 +44,7 @@ use crate::workspace::{
 };
 
 mod gallery;
+mod readme;
 
 /// The line of what is in no repository, in the list.
 const TERMINALS: &str = "place:/";

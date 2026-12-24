@@ -544,7 +544,7 @@ impl Workspace {
             resizing: false,
             spines: Spines::default(),
             removed: HashSet::new(),
-            opened: Instant::now(),
+            opened: cx.background_executor().now(),
             turns: Cell::new(false),
             turning: None,
             prompt: None,
@@ -2516,9 +2516,18 @@ impl Workspace {
     }
 
     /// How far what turns is, from 0 to 1.
-    fn turn(&self) -> f32 {
-        let turns = self.opened.elapsed().as_secs_f64() / TURN.as_secs_f64();
+    fn turn(&self, cx: &App) -> f32 {
+        let since = cx.background_executor().now().duration_since(self.opened);
+        let turns = since.as_secs_f64() / TURN.as_secs_f64();
         turns.fract() as f32
+    }
+
+    /// Leaves nothing to chance: the marble of the window, and what the bird
+    /// does when a line falls. A film is then the same each time it is made.
+    #[cfg(test)]
+    pub(crate) fn leave_nothing_to_chance(&mut self, stone: u32, visit: u16) {
+        self.stone = stone;
+        self.bones.visit = Some(visit);
     }
 
     /// Something is being started, and did not fail.

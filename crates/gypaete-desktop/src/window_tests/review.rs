@@ -318,7 +318,7 @@ fn comments(harness: &mut Harness) -> Vec<(String, String)> {
         .collect()
 }
 
-fn type_words(harness: &mut Harness, words: &str) {
+pub(super) fn type_words(harness: &mut Harness, words: &str) {
     harness
         .cx
         .update_window(harness.window.into(), |_, window, cx| {

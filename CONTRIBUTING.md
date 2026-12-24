@@ -301,6 +301,7 @@ There are six kinds, from the cheapest to the most complete:
   so they are marked `#[ignore]`: `nix flake check` and CI do not run them.
   Run them yourself when you touch the desktop crate. Set
   `GYPAETE_SCREENSHOT_DIR` to a directory to keep the images they render.
+  The pictures of the README are window tests as well: see below.
 - **Icon tests** (`crates/gypaete-tray/tests/`): the real `gypaete-tray` on
   a session bus the test starts for itself, so that nothing reaches the bus
   of your desktop, read and clicked as the panel of a desktop would. They
@@ -315,6 +316,21 @@ Rules:
 - Performance claims come with a measurement and the command that reproduces
   it. [docs/performance.md](docs/performance.md) holds the current numbers and
   the budgets.
+
+### The pictures of the README
+
+`scripts/readme-images` makes them again, in `docs/images/`: the real window,
+drawn off screen, on a project that does not exist and with programs that
+stand for the agents. What happens in them is written in
+`crates/gypaete-desktop/src/window_tests/readme.rs`. It needs what the window
+tests need, and the development shell for `img2webp`. Never use a picture of
+real sessions.
+
+Make them again when the window has changed enough for the README to show
+something else, not at each change: every version of them stays in the history
+of the repository, and `path:.` copies those that are there to the Nix store.
+`README_IMAGES_TO=/tmp/pictures scripts/readme-images feast` makes some of them,
+elsewhere, to look at.
 
 ### Dependencies
 

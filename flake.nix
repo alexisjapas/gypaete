@@ -299,6 +299,8 @@
             ++ project.testInputs
             ++ (with pkgs; [
               cargo-deny
+              # `img2webp`, for the pictures of the README.
+              libwebp
               nixfmt
             ]);
 

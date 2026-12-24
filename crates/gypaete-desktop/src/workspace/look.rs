@@ -3698,7 +3698,11 @@ impl Workspace {
             folded: self.panel.folded,
             around: Around::of(window, settings, cx),
             moves: settings.animations,
-            turn: if settings.animations { self.turn() } else { 0. },
+            turn: if settings.animations {
+                self.turn(cx)
+            } else {
+                0.
+            },
         }
     }
 }

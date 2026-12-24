@@ -141,7 +141,7 @@ fn tab_in(
     harness.act_for(|window| window.selected().cloned().expect("a tab is shown"))
 }
 
-fn path_of(harness: &mut Harness, place: &Place) -> std::path::PathBuf {
+pub(super) fn path_of(harness: &mut Harness, place: &Place) -> std::path::PathBuf {
     harness.act_for(|window| {
         window
             .worktrees
@@ -157,7 +157,7 @@ fn commit(directory: &std::path::Path) {
     git(directory, &words);
 }
 
-fn client(harness: &Harness) -> Client {
+pub(super) fn client(harness: &Harness) -> Client {
     let socket = harness.connector.runtime_dir.daemon_socket();
     Client::connect(&socket, "test", |_| {}).expect("connect to the daemon")
 }

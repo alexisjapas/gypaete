@@ -57,6 +57,9 @@ pub(super) struct Bones {
     /// done: their lines fall once they are not in the list any more.
     leaving: HashMap<Place, bool>,
     playing: Option<Playing>,
+    /// The visit of the bird a test asks for, instead of any.
+    #[cfg(test)]
+    pub(super) visit: Option<u16>,
 }
 
 struct Playing {
@@ -114,10 +117,12 @@ impl Bones {
         if room.size.height < LEAST_ROOM || room.size.width <= px(0.) {
             return;
         }
+        // No two visits are the same.
+        let seed = RandomState::new().hash_one(now) as u16;
+        #[cfg(test)]
+        let seed = self.visit.unwrap_or(seed);
         let playing = self.playing.get_or_insert_with(|| {
             let (wide, high) = (room.size.width, room.size.height);
-            // No two visits are the same.
-            let seed = RandomState::new().hash_one(now) as u16;
             Playing {
                 scene: Scene::new(seed, wide.as_f32().into(), high.as_f32().into()),
                 since: now,

@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Makes the pictures and the films of the README again, in docs/images/. They
+# are drawn off screen, on a project that does not exist: see
+# crates/gypaete-desktop/src/window_tests/readme.rs.
+#
+# Run it in the development shell, on a machine with a graphics adapter:
+#
+#   scripts/readme-images            # all of them
+#   scripts/readme-images feast      # those whose name contains "feast"
+#
+# README_IMAGES_TO chooses another directory than docs/images.
+set -euo pipefail
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+to=$(realpath -m "${README_IMAGES_TO:-$root/docs/images}")
+pictures=$(mktemp -d)
+trap 'rm -rf "$pictures"' EXIT
+mkdir -p "$to"
+cd "$root"
+
+# The environment of the shell it is run from is not for the sessions of the
+# film. Our crate and the one of the pictures are optimized: every pixel of
+# every picture goes through them.
+env -u DIRENV_DIFF -u GYPAETE_SESSION -u GYPAETE_WORKTREE \
+  -u GYPAETE_REPOSITORY -u GYPAETE_RUNTIME_DIR -u GYPAETE_DATA_DIR \
+  GYPAETE_README_DIR="$pictures" \
+  cargo test --workspace \
+  --config 'profile.dev.package.gypaete-desktop.opt-level=2' \
+  --config 'profile.dev.package.image.opt-level=3' \
+  "window_tests::readme::${1:-}" -- --ignored
+
+encode() {
+  local film=$1 name count
+  name=$(basename "$film")
+  count=$(wc -l < "$film/list")
+  if [ "$count" = 1 ]; then
+    cwebp -quiet -preset text -q 88 -m 6 "$film"/*.ppm -o "$to/$name.webp"
+  else
+    {
+      echo "-loop 0 -lossy -q 80 -m 4"
+      cat "$film/list"
+      echo "-o $to/$name.webp"
+    } > "$film/args"
+    img2webp "$film/args" > /dev/null
+  fi
+}
+# At the same time: one film keeps one processor busy.
+encoders=()
+for film in "$pictures"/*/; do
+  encode "${film%/}" &
+  encoders+=($!)
+done
+for encoder in "${encoders[@]}"; do
+  wait "$encoder"
+done
+du -bc "$to"/*.webp
