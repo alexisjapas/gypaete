@@ -628,8 +628,9 @@ sequenceDiagram
   end of a turn of Claude Code says how many commands, sub-agents, monitors
   and workflows still run. With any, the session stays *working*, with what
   they are, and whatever waits for the agent to be done waits for them too. A
-  command whose description starts with `Server:` is left out. Codex does not
-  tell what it left running, and is *done* at the end of its turn.
+  command whose description starts with `Server:` is left out, and so is the
+  watch that Claude Code starts by itself on a published artifact. Codex does
+  not tell what it left running, and is *done* at the end of its turn.
 - **Showing it.** `gypaete list` shows the status and a few words that came
   with it: what is waited for, or the first line of what the agent last
   said. In the desktop application the tab of a session has a mark in the
