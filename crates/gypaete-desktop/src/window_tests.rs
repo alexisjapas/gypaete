@@ -2216,7 +2216,7 @@ fn repositories_and_worktrees_are_managed_from_the_window() {
     harness.wait_for_window("the refusal is said", |window| {
         said(
             window,
-            "The repository was not added.",
+            "The repository was not added",
             "is not in a git repository",
         )
     });
@@ -2407,7 +2407,7 @@ fn repositories_and_worktrees_are_managed_from_the_window() {
     harness.wait_for_window("the refusal is said", |window| {
         said(
             window,
-            "app / old was not removed.",
+            "app › old was not removed",
             "holds changes that are not committed",
         )
     });
@@ -3253,7 +3253,7 @@ fn a_worktree_says_that_its_work_is_ready_to_be_merged() {
         matches!(
             &window.said,
             Some(Said::Refusal { what, why })
-                if *what == format!("{name} is not ready to merge.")
+                if *what == format!("{name} is not ready to merge")
                     && why.contains("there is nothing to merge")
         )
     });
@@ -3505,7 +3505,7 @@ fn a_worktree_is_made_from_the_line_of_its_repository_and_its_branch_is_renamed(
         matches!(
             &window.said,
             Some(Said::Refusal { what, why })
-                if what == "The branch scroll was not renamed."
+                if what == "The branch scroll was not renamed"
                     && why.contains("cannot be the name of a branch")
         )
     });
@@ -4182,7 +4182,7 @@ fn a_repository_that_moved_is_looked_for() {
         matches!(
             &window.said,
             Some(Said::Refusal { what, why })
-                if what == "app was not found there." && why.contains("not in a git repository")
+                if what == "app was not found there" && why.contains("not in a git repository")
         )
     });
     harness.press("enter");

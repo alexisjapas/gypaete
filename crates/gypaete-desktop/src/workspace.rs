@@ -651,6 +651,16 @@ impl Workspace {
         format!("{} › {name}", place.repository)
     }
 
+    /// The same, for what is said or asked about a whole repository or one
+    /// of its worktrees: the main working tree is the repository itself.
+    fn heading_of(&self, place: &Place) -> String {
+        if place.is_attached() {
+            self.place_label(place)
+        } else {
+            place.repository.clone()
+        }
+    }
+
     /// Keeps the place that is shown the one of the session that is: where
     /// a session is can be learnt after the session itself.
     fn follow(&mut self) {
@@ -967,7 +977,7 @@ impl Workspace {
                         describe(&error)
                     };
                     let refusal = Said::Refusal {
-                        what: "The daemon was not restarted.".to_owned(),
+                        what: "The daemon was not restarted".to_owned(),
                         why,
                     };
                     this.say(refusal, window, cx);
@@ -1211,7 +1221,7 @@ impl Workspace {
             if let Err(error) = setting.await {
                 let _ = this.update_in(cx, |this, window, cx| {
                     let refusal = Said::Refusal {
-                        what: "The choice of agents cannot be kept.".to_owned(),
+                        what: "The choice of agents cannot be kept".to_owned(),
                         why: describe(&error),
                     };
                     this.say(refusal, window, cx);
@@ -1338,7 +1348,7 @@ impl Workspace {
                     // the prompt would be, rather than nothing happening.
                     Err(error) => {
                         let refusal = Said::Refusal {
-                            what: "The repositories cannot be listed.".to_owned(),
+                            what: "The repositories cannot be listed".to_owned(),
                             why: describe(&error),
                         };
                         this.say(refusal, window, cx);
@@ -1889,7 +1899,7 @@ impl Workspace {
                     Err(error) if error.is_unsupported() => String::new(),
                     Err(error) => {
                         let refusal = Said::Refusal {
-                            what: format!("No worktree can be made of {repository}."),
+                            what: format!("No worktree can be made of {repository}"),
                             why: describe(&error),
                         };
                         this.say(refusal, window, cx);
@@ -1966,9 +1976,9 @@ impl Workspace {
                 Err(error) => {
                     let refusal = Said::Refusal {
                         what: if ready {
-                            format!("{name} is not ready to merge.")
+                            format!("{name} is not ready to merge")
                         } else {
-                            format!("{name} is still marked as ready.")
+                            format!("{name} is still marked as ready")
                         },
                         why: describe(&error),
                     };
@@ -2004,7 +2014,7 @@ impl Workspace {
                 Ok(()) => this.list_worktrees(window, cx),
                 Err(error) => {
                     let refusal = Said::Refusal {
-                        what: format!("The branch {before} was not renamed."),
+                        what: format!("The branch {before} was not renamed"),
                         why: describe(&error),
                     };
                     this.say(refusal, window, cx);
@@ -2034,7 +2044,7 @@ impl Workspace {
                 Ok(()) => this.list_worktrees(window, cx),
                 Err(error) => {
                     let refusal = Said::Refusal {
-                        what: format!("{repository} was not forgotten."),
+                        what: format!("{repository} was not forgotten"),
                         why: describe(&error),
                     };
                     this.say(refusal, window, cx);
@@ -2067,8 +2077,8 @@ impl Workspace {
             (false, true) => "fully removed",
             (false, false) => "removed",
         };
-        let heading = places::heading(&repository, &worktree);
         let place = Place::new(&repository, &worktree);
+        let heading = self.heading_of(&place);
         self.bones.leaves(place.clone());
         // Those the user was told of. The daemon refuses if there are more.
         let (mut close, inactive) = self.inside(&repository, &worktree);
@@ -2095,7 +2105,7 @@ impl Workspace {
                 Err(error) => {
                     this.bones.left(place, false);
                     let refusal = Said::Refusal {
-                        what: format!("{heading} was not {done}."),
+                        what: format!("{heading} was not {done}"),
                         why: describe(&error),
                     };
                     this.say(refusal, window, cx);
@@ -2157,7 +2167,7 @@ impl Workspace {
                 Ok(Ok(None)) | Err(_) => {}
                 Ok(Err(error)) => {
                     let refusal = Said::Refusal {
-                        what: "No folder could be asked for.".to_owned(),
+                        what: "No folder could be asked for".to_owned(),
                         why: format!("{error}{otherwise}"),
                     };
                     this.say(refusal, window, cx);
@@ -2198,7 +2208,7 @@ impl Workspace {
                 Ok(_) => this.list_worktrees(window, cx),
                 Err(why) => {
                     let refusal = Said::Refusal {
-                        what: "The repository was not added.".to_owned(),
+                        what: "The repository was not added".to_owned(),
                         why,
                     };
                     this.say(refusal, window, cx);
@@ -2239,7 +2249,7 @@ impl Workspace {
                 Ok(_) => this.list_worktrees(window, cx),
                 Err(why) => {
                     let refusal = Said::Refusal {
-                        what: format!("{repository} was not found there."),
+                        what: format!("{repository} was not found there"),
                         why,
                     };
                     this.say(refusal, window, cx);

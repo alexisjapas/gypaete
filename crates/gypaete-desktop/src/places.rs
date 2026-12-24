@@ -314,8 +314,8 @@ pub(crate) fn initials(name: &str) -> String {
         .collect()
 }
 
-/// A place in a few words, for what is said or asked about it: its
-/// repository, then its worktree unless it is the main one.
+/// What the stone of the page of a place is chosen by. It does not change when
+/// the branch there does; what is said of the place has the branch.
 pub(crate) fn heading(repository: &str, worktree: &str) -> String {
     if worktree.is_empty() {
         repository.to_owned()

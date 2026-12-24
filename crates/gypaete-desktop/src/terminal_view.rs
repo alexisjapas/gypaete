@@ -738,14 +738,31 @@ impl Render for TerminalView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let State::Failed(reason) = &self.state {
             // In place of the session, the reason there is none to show.
-            let palette = theme::current(cx).palette();
+            let colors = theme::current(cx).colors();
             return div()
                 .size_full()
-                .p(PADDING)
-                .bg(to_hsla(palette.background))
-                .text_color(to_hsla(palette.foreground))
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(10.))
+                .p(px(16.))
+                .text_center()
+                .bg(colors.background)
+                .text_color(colors.text)
                 .track_focus(&self.focus_handle)
-                .child(SharedString::from(reason.clone()));
+                .child(
+                    div()
+                        .font_family(theme::TITLE_FONT)
+                        .text_size(theme::PAGE_TITLE_SIZE)
+                        .child("This tab could not be opened"),
+                )
+                .child(
+                    div()
+                        .max_w(px(560.))
+                        .text_color(colors.dim)
+                        .child(SharedString::from(format!("{reason}."))),
+                );
         }
 
         let mut root = div()

@@ -449,7 +449,11 @@ fn end_question(
             "Already removed",
             format!("Git does not have {place} any more: only its tabs are left."),
             format!("{closes}{ends}Nothing else is touched."),
-            "Close its tabs",
+            if tabs == 1 {
+                "Close its tab"
+            } else {
+                "Close its tabs"
+            },
         ),
     };
     Question {
@@ -459,7 +463,9 @@ fn end_question(
         agree: Some(agree),
         refuse: match end {
             End::Ready => "Not yet",
-            End::Merged | End::Removed => "Keep it",
+            End::Merged => "Keep it",
+            End::Removed if tabs == 1 => "Keep it",
+            End::Removed => "Keep them",
         },
         tick: branch.map(|(branch, ticked)| Tick {
             words: format!("Delete the branch {branch} too"),
@@ -1635,7 +1641,7 @@ impl Workspace {
         // by more than its name: nothing done there touches the main one.
         let (label, attached) = match making {
             Some(repository) => (format!("{repository} › new worktree"), true),
-            None if place.is_loose() => ("Terminals".to_owned(), false),
+            None if place.is_loose() => (TERMINALS.to_owned(), false),
             None => (self.place_label(place), place.is_attached()),
         };
         let end = match making {
@@ -1770,7 +1776,12 @@ impl Workspace {
                         self.is_starting(cx)
                             .then(|| self.mark(Mark::Working, colors.working, look)),
                     )
-                    .child("starting…"),
+                    .child(if self.is_starting(cx) {
+                        "starting…"
+                    } else {
+                        // Its place says why.
+                        "not started"
+                    }),
             );
         }
         // What opens a tab here: one thing to start needs no menu, and
@@ -2132,7 +2143,7 @@ impl Workspace {
                 .items_center()
                 .gap(px(12.))
                 .child(done)
-                .child(small("Escape closes this too.").text_color(colors.dim)),
+                .child(small("Esc closes this too").text_color(colors.dim)),
         );
         div()
             .id("settings-page")
@@ -2516,7 +2527,7 @@ impl Workspace {
             |place: &Place| stone_of(&places::heading(&place.repository, &place.worktree));
         if let Some(place) = gone {
             let path = self.worktree(place).map_or("", |known| known.path.as_str());
-            let heading = places::heading(&place.repository, &place.worktree);
+            let heading = self.heading_of(place);
             let content = if place.is_attached() {
                 content(
                     format!("{heading} is gone"),
@@ -2572,7 +2583,7 @@ impl Workspace {
                 } else if place.is_attached() {
                     "What you open here runs in this worktree."
                 } else {
-                    "A terminal or an agent opened here works in the folder of the project. A new \
+                    "A terminal or an agent opened here works in the folder of the repository. A new \
                      worktree is a folder and a branch of its own, to work in parallel."
                 };
                 let content = content("No tab here".to_owned(), words.to_owned())
@@ -2631,7 +2642,10 @@ impl Workspace {
                     ""
                 };
                 Question {
-                    title: format!("Remove {}?", places::heading(repository, worktree)),
+                    title: format!(
+                        "Remove {}?",
+                        self.heading_of(&Place::new(repository, worktree))
+                    ),
                     first: match compared {
                         // Its line is there from the start: what is under
                         // does not move when it is told.
@@ -3308,6 +3322,15 @@ mod tests {
         assert_eq!(
             asked.text,
             "Its tab closes. What runs in its terminal is ended. Nothing else is touched."
+        );
+        assert_eq!(
+            (asked.agree, asked.refuse),
+            (Some("Close its tab"), "Keep it")
+        );
+        let asked = end_question(End::Removed, "app › fix", "main", 0, 2, 0, None);
+        assert_eq!(
+            (asked.agree, asked.refuse),
+            (Some("Close its tabs"), "Keep them")
         );
 
         assert_eq!(removed_in_words(None), "removed");

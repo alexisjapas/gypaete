@@ -199,7 +199,7 @@ impl Workspace {
                 // is gone.
                 if let Err(error) = started {
                     let refusal = Said::Refusal {
-                        what: format!("{name} was not started."),
+                        what: format!("{name} was not started"),
                         why: describe(&error),
                     };
                     this.say(refusal, window, cx);
@@ -219,7 +219,7 @@ impl Workspace {
             if let Err(error) = dismissing.await {
                 let _ = this.update_in(cx, |this, window, cx| {
                     let refusal = Said::Refusal {
-                        what: "The proposal is still there.".to_owned(),
+                        what: "The proposal is still there".to_owned(),
                         why: describe(&error),
                     };
                     this.say(refusal, window, cx);
