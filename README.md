@@ -247,11 +247,13 @@ What it does and does not do:
   gained and lost, for a program that asks to be told. Holding Shift keeps
   the wheel for the terminal's own scrollback.
 - Text is selected with the mouse in the terminal: a drag, a double click
-  for a word, a triple click for a line. Releasing the button makes it the
-  primary selection, which a middle click pastes, and Ctrl+Shift+C copies it
-  to the clipboard. Under a program that asked for the mouse, holding Shift
-  selects. A selection holds no more than the screen shows. Covered by the
-  same tests.
+  for a word, a triple click for a line. A drag past the top or the bottom
+  scrolls and goes on selecting, the wheel scrolls without losing what is
+  selected, and Shift with a click extends it to there. Releasing the button
+  makes it the primary selection, which a middle click pastes, and
+  Ctrl+Shift+C copies it to the clipboard, with what the screen does not
+  show. Under a program that asked for the mouse, holding Shift selects.
+  Covered by the same tests.
 - Not there yet: showing text while an input method composes it, the kitty
   keyboard protocol, settings. The font of terminals is the first installed
   one from a built-in list; `GYPAETE_FONT` chooses another.

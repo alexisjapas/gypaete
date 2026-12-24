@@ -20,6 +20,7 @@ mod changes;
 mod frame;
 mod framing;
 pub mod handshake;
+mod lines;
 pub mod local;
 mod message;
 
@@ -40,6 +41,7 @@ pub use changes::{
 };
 pub use frame::{Frame, FrameError};
 pub use framing::{MAX_MESSAGE_BYTES, ProtocolError, Receiver, Sender, WireMessage};
+pub use lines::ReadLines;
 pub use message::{
     AgentEvent, AgentEventKind, AgentInfo, ClientMessage, ClientRequest, Comparison, CreateSession,
     ErrorCode, ErrorReply, Exit, HostMessage, HostRequest, InWorktree, Input, Proposal, Readiness,

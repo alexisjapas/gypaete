@@ -1,14 +1,17 @@
 //! The terminal of a session one is attached to.
 
 use std::fmt;
+use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use gypaete_proto::{ClientRequest, Exit, Input, Resize, ServerReply, SessionId, SessionInfo};
-use gypaete_term::{GridSize, Modes, Snapshot};
+use gypaete_proto::{
+    ClientRequest, Exit, Input, ReadLines, Resize, ServerReply, SessionId, SessionInfo,
+};
+use gypaete_term::{GridSize, LineText, Modes, Snapshot};
 use parking_lot::Mutex;
 
-use crate::Inner;
+use crate::{ClientError, Inner, unexpected};
 
 /// Something that happened to a session one is attached to.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -256,6 +259,53 @@ impl RemoteTerminal {
             session: self.shared.session.clone(),
             lines,
         });
+    }
+
+    /// What reads the lines of this terminal that its screen does not show.
+    /// It waits for the daemon, so it can be taken to another thread.
+    pub fn line_reader(&self) -> LineReader {
+        LineReader {
+            client: Arc::clone(&self.shared.client),
+            session: self.shared.session.clone(),
+        }
+    }
+}
+
+/// Reads lines of a session one is attached to, by the numbers the
+/// snapshots give them ([`Snapshot::lines`]).
+#[derive(Clone)]
+pub struct LineReader {
+    client: Arc<Inner>,
+    session: SessionId,
+}
+
+impl fmt::Debug for LineReader {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LineReader")
+            .field("session", &self.session)
+            .finish_non_exhaustive()
+    }
+}
+
+impl LineReader {
+    /// The text of `lines`, from the first on: as many as the host gives at
+    /// once, and none when the terminal does not hold the first one, or
+    /// when `numbering` is over. Blocks until the daemon answers. Only for
+    /// a numbering that a snapshot of the session gave.
+    pub fn read(&self, numbering: u32, lines: Range<u64>) -> Result<Vec<LineText>, ClientError> {
+        let count = lines.end.saturating_sub(lines.start);
+        let request = ClientRequest::ReadLines {
+            session: self.session.clone(),
+            read: ReadLines {
+                numbering,
+                first: lines.start,
+                count: u32::try_from(count).unwrap_or(u32::MAX),
+            },
+        };
+        match self.client.request(request)? {
+            ServerReply::Lines(lines) => Ok(lines),
+            other => Err(unexpected(other)),
+        }
     }
 }
 

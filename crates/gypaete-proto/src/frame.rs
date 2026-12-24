@@ -7,9 +7,11 @@
 
 use std::fmt;
 
-use gypaete_term::{Cell, CellFlags, Cursor, CursorShape, GridSize, Modes, Rgb, Snapshot};
+use gypaete_term::{
+    Cell, CellFlags, Cursor, CursorShape, GridSize, LineNumbers, Modes, Rgb, Snapshot,
+};
 
-use crate::wire;
+use crate::{lines, wire};
 
 /// Bytes one cell takes on the wire (see `Row.cells` in the schema).
 const CELL_BYTES: usize = 12;
@@ -78,7 +80,7 @@ impl Frame {
     /// every row.
     pub fn diff(previous: Option<&Snapshot>, current: &Snapshot) -> Option<Frame> {
         let previous = previous.filter(|previous| previous.size == current.size);
-        if previous == Some(current) {
+        if previous.is_some_and(|previous| shows_the_same(previous, current)) {
             return None;
         }
 
@@ -116,6 +118,7 @@ impl Frame {
             foreground: rgb_to_wire(current.foreground),
             background: rgb_to_wire(current.background),
             modes: u32::from(current.modes.bits()),
+            lines: current.lines.map(lines::numbers_to_wire),
         }))
     }
 
@@ -157,6 +160,7 @@ impl Frame {
             .cursor
             .and_then(|cursor| cursor_from_wire(cursor, size));
         snapshot.display_offset = frame.display_offset as usize;
+        snapshot.lines = frame.lines.and_then(lines::numbers_from_wire);
         snapshot.foreground = foreground;
         snapshot.background = background;
         // Bits this version does not know are dropped.
@@ -173,6 +177,33 @@ impl Frame {
     pub fn row_count(&self) -> usize {
         self.0.rows.len()
     }
+}
+
+/// Whether a client that has one screen needs no frame for the other. Which
+/// lines the rows are is not a reason for one: a program that prints the
+/// same line over and over changes nothing on the screen.
+fn shows_the_same(one: &Snapshot, other: &Snapshot) -> bool {
+    let Snapshot {
+        size,
+        cells,
+        combining,
+        cursor,
+        display_offset,
+        lines,
+        foreground,
+        background,
+        modes,
+    } = one;
+    let numbering = |lines: &Option<LineNumbers>| lines.map(|lines| lines.numbering);
+    *size == other.size
+        && *cursor == other.cursor
+        && *display_offset == other.display_offset
+        && numbering(lines) == numbering(&other.lines)
+        && *foreground == other.foreground
+        && *background == other.background
+        && *modes == other.modes
+        && *combining == other.combining
+        && *cells == other.cells
 }
 
 /// The combining characters of one row of a snapshot.
@@ -405,6 +436,41 @@ mod tests {
         assert!(!frame.is_full());
         assert_eq!(frame.row_count(), 1);
         assert_eq!(client, after);
+    }
+
+    #[test]
+    fn the_numbers_of_the_lines_travel_with_the_screen_they_are_of() {
+        let mut emulator = emulator(20, 3);
+        emulator.advance(b"same\r\nsame\r\nsame\r\nsame");
+        let before = snapshot_of(&emulator);
+        let mut client = Snapshot::default();
+        sync(&mut client, None, &before);
+        assert_eq!(client.lines, before.lines);
+        assert_eq!(client.lines.map(|lines| lines.first), Some(1));
+
+        // What shows did not change: there is nothing to send.
+        emulator.advance(b"\r\nsame");
+        let after = snapshot_of(&emulator);
+        assert_ne!(after.lines, before.lines);
+        assert_eq!(Frame::diff(Some(&before), &after), None);
+        // Something did: the numbers go with it.
+        emulator.advance(b"\r\nother");
+        let after = snapshot_of(&emulator);
+        sync(&mut client, Some(&before), &after);
+        assert_eq!(client.lines.map(|lines| lines.first), Some(3));
+
+        // Those the client has mean nothing any more: it is told.
+        emulator.advance(b"\x1b[3J");
+        let cleared = snapshot_of(&emulator);
+        let frame = sync(&mut client, Some(&after), &cleared);
+        assert_eq!(frame.row_count(), 0);
+        assert_eq!(client, cleared);
+
+        // A sender that knows no numbers.
+        let mut old = frame;
+        old.0.lines = None;
+        old.apply(&mut client).expect("it applies");
+        assert_eq!(client.lines, None);
     }
 
     #[test]

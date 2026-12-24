@@ -203,9 +203,10 @@ the program.
   Going through the tabs or the list with the keyboard starts nothing, and
   closing a stopped session asks first, as closing one that runs does. Text
   is selected in the terminal
-  with the mouse and copied
-  ([ADR-0020](adr/0020-text-is-selected-by-each-client.md)): what is
-  selected is view state, of this window alone. It holds no state of its own
+  with the mouse and copied, into the history as well
+  ([ADR-0020](adr/0020-text-is-selected-by-each-client.md),
+  [ADR-0034](adr/0034-a-selection-reaches-into-the-history-by-line-numbers.md)):
+  what is selected is view state, of this window alone. It holds no state of its own
   beyond view state:
   closing the window ends no session, and the next window finds them all, and
   opens as this one was left: its size, the tab it showed, how tabs shared the
@@ -376,7 +377,12 @@ rots.
   the screen differs from what it has. A client that draws slowly therefore
   skips states instead of falling behind, and one that connects late gets
   the exact current screen. The screen is that of the client: the last
-  lines, or the part of the history it scrolled back to. Keys and mouse
+  lines, or the part of the history it scrolled back to. It says which lines
+  those are, by numbers that stay theirs in the history, and a client can ask
+  for the text of others, which it does to copy what is selected and not on
+  its screen
+  ([ADR-0034](adr/0034-a-selection-reaches-into-the-history-by-line-numbers.md)).
+  Keys and mouse
   events are turned into bytes by the client, with the input modes it was
   sent.
 
@@ -705,11 +711,18 @@ How it is organized:
   shown, a prompt of the window is open, or another window of the desktop
   is typed in. A window that opens on a session whose program listens tells
   it once that it has the focus.
-- What a user selected on a snapshot is a `Selection`: two positions and
-  what it is made of, cells, words or lines. Pure functions give the cells
-  it covers and the text to copy, with a line that the screen cut as one
-  line. Every client selects by these rules, and none needs the emulator
-  for it ([ADR-0020](adr/0020-text-is-selected-by-each-client.md)).
+- The emulator numbers its lines, and a snapshot says which ones it shows.
+  The numbers start over when lines cannot be followed any more: another
+  size, a history that was cleared, the alternate screen.
+- What a user selected is a `Selection`: two positions in those lines, what
+  it is made of, cells, words or lines, and the text it is of. Pure
+  functions give the cells it covers on a snapshot, the lines to read
+  because no snapshot showed them, and the text to copy, with a line that
+  the screen cut as one line. It is over when a snapshot, or a line that was
+  read, has another text there. Every client selects by these rules, and
+  none needs the emulator for it
+  ([ADR-0020](adr/0020-text-is-selected-by-each-client.md),
+  [ADR-0034](adr/0034-a-selection-reaches-into-the-history-by-line-numbers.md)).
 
 **Exists today:** the session host is what runs a `Terminal`. When the screen
 changed and a client is waiting for a frame, the host takes a snapshot and
@@ -1332,12 +1345,17 @@ What milestone 1 leaves out, short of what a terminal user would expect:
   before the themes existed stays dark in a light window until it is
   stopped and started again
   ([ADR-0026](adr/0026-each-client-says-the-colors-of-its-terminals.md)).
-- A selection of text, in the desktop application, holds no more than the
-  screen shows: it does not reach into the history, and dragging past an
-  edge does not scroll. It is lost when the program writes over it. There
-  is no rectangular selection
-  ([ADR-0020](adr/0020-text-is-selected-by-each-client.md)). `gypaete
-  attach` has no selection of its own.
+- A selection of text, in the desktop application, is lost when the program
+  writes over it, when the history forgets its first line, when the size of
+  the terminal changes and when a program takes or leaves the alternate
+  screen. A program on the alternate screen has no history to select in, and
+  what it scrolls by itself is not followed. There is no rectangular
+  selection, and no search
+  ([ADR-0034](adr/0034-a-selection-reaches-into-the-history-by-line-numbers.md)).
+  In a session whose host was started before 2026-12-24, or behind a daemon
+  of before, a selection holds no more than the screen shows and is lost when
+  it scrolls, as [ADR-0020](adr/0020-text-is-selected-by-each-client.md) has
+  it. `gypaete attach` has no selection of its own.
 - What is ready to be merged is asked of git when the worktrees are listed.
   The window asks again when the daemon changed something and when an agent
   ends its turn: a commit or a merge made in a terminal shows at the next of

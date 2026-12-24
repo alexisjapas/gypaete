@@ -199,7 +199,9 @@ What came out of it so far:
   which sessions run in a host of another build than the daemon.
 - The same day also closed gaps that using it meets first. Text is selected
   with the mouse in the terminal and copied
-  ([ADR-0020](adr/0020-text-is-selected-by-each-client.md)).
+  ([ADR-0020](adr/0020-text-is-selected-by-each-client.md)), into the history
+  as well since 2026-12-24
+  ([ADR-0034](adr/0034-a-selection-reaches-into-the-history-by-line-numbers.md)).
   A program is told when its terminal gains
   and loses the focus. The prompt for a task is edited where its cursor is,
   pasted into, and takes an argument in quotes. A repository whose directory

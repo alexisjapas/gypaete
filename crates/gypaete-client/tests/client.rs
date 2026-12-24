@@ -12,7 +12,7 @@ use gypaete_client::{
     RuntimeDir, SessionId, StartSession,
 };
 use gypaete_daemon::{Daemon, DaemonConfig, GitCli, ThreadLauncher};
-use gypaete_term::{GridSize, Modes, Snapshot};
+use gypaete_term::{GridSize, Modes, Pointed, Selection, Snapshot, Unit};
 
 /// How long a test waits for something before it is declared missing.
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -432,6 +432,43 @@ fn scrolling_moves_the_view_and_typing_brings_it_back() {
     watched.terminal.send_input(b"x".to_vec());
     watched.screen_until(|screen| screen.display_offset == 0);
     watched.screen_until(|screen| screen.row_text(5) == "report x");
+}
+
+#[test]
+fn a_selection_that_no_screen_showed_whole_is_copied() {
+    let directory = TestDir::new();
+    let _daemon = directory.start();
+    let (client, _events) = directory.client();
+    let session = client
+        .create_session(script(
+            r"i=0; while [ $i -lt 3000 ]; do printf 'line %s\r\n' $i; i=$((i + 1)); done; cat",
+        ))
+        .expect("create");
+    let mut watched = Watched::attach(&client, &session.id);
+    watched.screen_until(|screen| screen.row_text(4) == "line 2999");
+    let at = |col, row, right_half| Pointed {
+        col,
+        row,
+        right_half,
+    };
+    let mut selection =
+        Selection::new(&watched.screen, at(8, 4, true), Unit::Cell).expect("a screen");
+
+    watched.terminal.scroll(2980);
+    watched.screen_until(|screen| screen.display_offset == 2980);
+    assert_eq!(watched.screen.row_text(0), "line 15");
+    selection.follow(&watched.screen).expect("still there");
+    selection.extend(&watched.screen, at(0, 0, false));
+
+    let reader = watched.terminal.line_reader();
+    while let Some(wanted) = selection.wants() {
+        let lines = reader
+            .read(selection.numbering(), wanted.clone())
+            .expect("the daemon answers");
+        selection.fill(&wanted, lines).expect("still there");
+    }
+    let expected: Vec<String> = (15..3000).map(|line| format!("line {line}")).collect();
+    assert_eq!(selection.text(), Some(expected.join("\n")));
 }
 
 #[test]
