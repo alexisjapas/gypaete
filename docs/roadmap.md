@@ -309,8 +309,8 @@ What came out of it so far:
     Planned.
 - The changes of a worktree, file by file, against the branch of the main
   working tree, opened before it is merged
-  ([ADR-0032](adr/0032-the-changes-of-a-worktree-are-read-in-its-place.md),
-  proposed and not accepted yet). **Exists** since 2026-12-24, tried in tests
+  ([ADR-0032](adr/0032-the-changes-of-a-worktree-are-read-in-its-place.md)).
+  **Exists** since 2026-12-24, tried in tests
   and not in daily work.
 - Comments on specific lines, sent back to the agent as feedback, all at once
   and only while it is at rest (the same decision). **Exists** since

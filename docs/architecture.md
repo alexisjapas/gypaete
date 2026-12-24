@@ -630,8 +630,8 @@ the clients.
 ### What an agent is told
 
 **Exists today, for Claude Code**
-([ADR-0032](adr/0032-the-changes-of-a-worktree-are-read-in-its-place.md),
-proposed). `TellAgent` has two parts: what the user asks for, on one line,
+([ADR-0032](adr/0032-the-changes-of-a-worktree-are-read-in-its-place.md)).
+`TellAgent` has two parts: what the user asks for, on one line,
 and what goes with it. The daemon refuses unless the status of the agent is
 *idle* or *done*, and keeps nothing for later; a message has 256 KiB at most.
 The adapter says what to write in the terminal. For Claude Code, the line is
@@ -866,8 +866,8 @@ command line, and from the window for what is said at the end:
   (`git rev-list --count`), and names both branches. Only the window asks for
   it today, before a removal.
 - **What changed**
-  ([ADR-0032](adr/0032-the-changes-of-a-worktree-are-read-in-its-place.md),
-  proposed). `ListChanges` compares a worktree with the common ancestor it
+  ([ADR-0032](adr/0032-the-changes-of-a-worktree-are-read-in-its-place.md)).
+  `ListChanges` compares a worktree with the common ancestor it
   has with what the main working tree has checked out, and tells the files,
   what became of each and how many lines came and went; then the same for
   what is not committed, with the files git does not follow and does not

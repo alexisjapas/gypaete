@@ -1,6 +1,6 @@
 # ADR-0032: The changes of a worktree are read in the window, before it is merged
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-24
 - Refines: [ADR-0009](0009-git-and-github-through-clis-behind-traits.md),
   [ADR-0024](0024-the-window-shows-worktrees-with-tabs.md) and
