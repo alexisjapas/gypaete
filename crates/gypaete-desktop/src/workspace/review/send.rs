@@ -37,8 +37,11 @@ fn hindrance(tab: &SessionInfo, can_be_told: bool) -> Option<&'static str> {
         return Some("cannot be sent comments yet");
     }
     match tab.status {
-        Status::Idle | Status::Done => None,
-        Status::Working => Some("is at work: they can be sent once it is done"),
+        // Also with tasks in the background: it takes them meanwhile.
+        _ if tab.is_at_rest() => None,
+        Status::Idle | Status::Done | Status::Working => {
+            Some("is at work: they can be sent once it is done")
+        }
         Status::Waiting => Some("waits for an answer: they can be sent once it has it"),
         Status::None => Some("has not said yet that it is there"),
     }
@@ -125,11 +128,13 @@ impl Workspace {
     }
 
     /// Lets go of the comments an agent was handed once it works: it was at
-    /// rest, and has started on them. What was changed since is kept.
+    /// rest, if only between two turns, and has started on them. What was
+    /// changed since is kept.
     pub(crate) fn note_what_was_taken(&mut self, info: &SessionInfo, cx: &mut Context<Self>) {
         let is_over = |sent: &mut Sent| {
             let is_refused = matches!(sent.answer, Answer::Refused(_));
-            sent.session == info.id && (is_refused || info.status == Status::Working)
+            let works = info.status == Status::Working && !info.is_at_rest();
+            sent.session == info.id && (is_refused || works)
         };
         let Some(sent) = self.reviews.sent.take_if(is_over) else {
             return;

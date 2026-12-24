@@ -137,8 +137,11 @@ it was seen working on, unless the user is looking at that very session.
   nothing in between. A long command that was just approved looks like it
   waits. The error is on the side that makes the user look, not on the side
   that hides a wait.
-- A turn that starts without a prompt, such as one woken by a background
-  task, shows *working* from its first tool call only.
+- A turn that starts without a prompt shows *working* from its first tool
+  call only. One woken by a background task was thought to be such a turn, and
+  is not: see
+  [ADR-0039](0039-tasks-in-the-background-keep-an-agent-at-work.md), which
+  also has an agent that waits for such a task stay *working*.
 - `StopFailure` could not be provoked and is mapped from its documentation
   alone.
 - The mapping depends on what Claude Code sends. It was observed with one

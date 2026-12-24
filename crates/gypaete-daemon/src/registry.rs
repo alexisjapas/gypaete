@@ -1471,7 +1471,8 @@ impl Registry {
         }
     }
 
-    /// Hands a message of the user to an agent that is at rest. One that
+    /// Hands a message of the user to an agent that is at rest, be it with
+    /// tasks in the background: it takes what it is told meanwhile. One that
     /// works would mix it with what it does, and one that waits would take
     /// it for the answer: nothing is kept for later, whoever asks is told.
     fn tell_agent(&mut self, request: Request, id: &SessionId, words: &str, besides: &str) {
@@ -1482,8 +1483,8 @@ impl Registry {
         let info = &session.info;
         let refusal = match info.status {
             _ if info.exit.is_some() => Some("its program has ended"),
-            Status::Idle | Status::Done => None,
-            Status::Working => Some("it is at work"),
+            _ if info.is_at_rest() => None,
+            Status::Idle | Status::Done | Status::Working => Some("it is at work"),
             Status::Waiting => Some("it waits for an answer"),
             Status::None => Some("nothing is known of what it does"),
         };

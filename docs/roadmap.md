@@ -173,6 +173,9 @@ What came out of it so far:
   one permission and one question, and each state showed when expected. It
   has not been used for real work.
 - One hook costs 1.6 ms; see [performance.md](performance.md).
+- An agent that ends its turn with tasks in the background was shown as done.
+  It stays at work until they end, for Claude Code only
+  ([ADR-0039](adr/0039-tasks-in-the-background-keep-an-agent-at-work.md)).
 - How repositories and worktrees are kept is recorded in
   [ADR-0018](adr/0018-git-is-the-record-of-worktrees.md).
   Git is the record of the worktrees, the daemon only

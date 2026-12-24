@@ -80,6 +80,8 @@ message GridSize {
 enum Status {
   // Nothing was reported: a plain program, or an agent that says nothing.
   STATUS_UNSPECIFIED = 0;
+  // At work, or done with its turn while tasks it waits for still run in the
+  // background (`Session.background_tasks`).
   STATUS_WORKING = 1;
   // It cannot go on without its user: a permission to give, a question to
   // answer.
@@ -142,6 +144,10 @@ message Session {
   // The sessions its agent proposed to start, which the user neither started
   // nor dismissed. Set by the daemon; a host leaves it empty.
   repeated Proposal proposals = 20;
+  // The agent ended its turn, and so many tasks it left in the background
+  // still run: it goes on once they end. Its status is `STATUS_WORKING`
+  // meanwhile, and it can be told something. 0 in every other case.
+  uint32 background_tasks = 22;
 }
 
 // A session an agent proposes to start in a new worktree, for something that
@@ -479,6 +485,10 @@ message AgentEvent {
   // a name: what it is given to take the conversation up again, in a
   // session that is started again. Empty when it gave none.
   string conversation = 4;
+  // For the end of a turn: how many tasks the agent left in the background
+  // and waits for. With any, it is not done: it goes on once they end, and
+  // `detail` says what they are.
+  uint32 background_tasks = 5;
 }
 
 enum AgentEventKind {
@@ -494,8 +504,8 @@ enum AgentEventKind {
   AGENT_EVENT_KIND_BLOCKED = 4;
   // What `key` waited for was given or refused.
   AGENT_EVENT_KIND_UNBLOCKED = 5;
-  // It finished its turn and waits for the next request. The waits of `key`
-  // are over.
+  // It finished its turn and waits for the next request, or for what it left
+  // in the background (`background_tasks`). The waits of `key` are over.
   AGENT_EVENT_KIND_TURN_ENDED = 6;
   // The agent is gone: there is no status any more.
   AGENT_EVENT_KIND_ENDED = 7;

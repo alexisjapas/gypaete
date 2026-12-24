@@ -470,12 +470,20 @@ fn lines_are_commented_on_and_the_comments_are_sent_to_the_agent_at_once() {
     // It is at work: nothing is sent, by a click nor by a key.
     harness.click_on(&format!("send-comments:{claude}"));
     harness.press("ctrl-enter");
-    status(
-        &mut harness,
+    // It is between two turns while its tests run: it can be told already.
+    let in_background = |harness: &mut Harness, count| {
+        harness.wait_for_window("its tasks are known", |window| {
+            let mut sessions = window.sessions.iter();
+            sessions.any(|known| known.id == claude && known.background_tasks == count)
+        });
+    };
+    harness.report(
         &claude,
-        AgentEventKind::TurnEnded,
-        Status::Done,
+        AgentEvent::new(AgentEventKind::TurnEnded)
+            .background_tasks(1)
+            .detail("in background: Run the tests"),
     );
+    in_background(&mut harness, 1);
     assert_eq!(comments(&mut harness).len(), 3);
     harness.picture("comments_to_send");
     harness.click_on(&format!("send-comments:{claude}"));
@@ -486,12 +494,8 @@ fn lines_are_commented_on_and_the_comments_are_sent_to_the_agent_at_once() {
     harness.draw();
     harness.picture("comments_on_their_way");
     assert_eq!(comments(&mut harness).len(), 3);
-    status(
-        &mut harness,
-        &claude,
-        AgentEventKind::TurnStarted,
-        Status::Working,
-    );
+    harness.report(&claude, AgentEvent::new(AgentEventKind::TurnStarted));
+    in_background(&mut harness, 0);
     assert_eq!(comments(&mut harness), []);
     harness.click_on(&format!("tab:{claude}"));
     harness.wait_until("the message was sent", |snapshot| {

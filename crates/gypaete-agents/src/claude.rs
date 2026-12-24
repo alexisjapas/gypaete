@@ -71,6 +71,20 @@ const ENVIRONMENT_FILES: &str = "environment.";
 /// Code runs before each command.
 pub(crate) const PREAMBLE_VARIABLE: &str = "CLAUDE_ENV_FILE";
 
+/// What the description of a command starts with when the command does not
+/// end by itself, as [`ABOUT_BACKGROUND_TASKS`] asks for. Claude Code tells a
+/// server and a build the same way.
+const SERVER_MARK: &str = "Server:";
+
+/// What Claude Code is told of the tasks it leaves in the background, for
+/// those that never end not to show it at work for ever.
+pub(crate) const ABOUT_BACKGROUND_TASKS: &str = "As long as a command you started in the \
+    background runs, Gypaete shows its user that you are still at work, and does not say that \
+    you are done. So when you start one in the background that does not end by itself, such as \
+    a development server, a watcher or an application left open for the user, begin its \
+    `description` with `Server:`: it is then not waited for. Never do so for one that ends, \
+    such as a build or tests.";
+
 /// The option that makes Claude Code go on with a conversation.
 const RESUME_OPTION: &str = "--resume";
 
@@ -310,16 +324,52 @@ pub(crate) fn event(payload: &[u8]) -> Option<AgentEvent> {
         // for is waited for any more.
         "PostToolBatch" => event(AgentEventKind::Unblocked),
         "Stop" if own => {
-            event(AgentEventKind::TurnEnded).detail(first_line(text("last_assistant_message")))
+            let tasks = awaited(&payload);
+            let detail = match tasks[..] {
+                [] => first_line(text("last_assistant_message")),
+                [task] => format!("in background: {}", described(task)),
+                _ => format!("{} background tasks", tasks.len()),
+            };
+            event(AgentEventKind::TurnEnded)
+                .detail(detail)
+                .background_tasks(u32::try_from(tasks.len()).unwrap_or(u32::MAX))
         }
         "StopFailure" if own => {
             event(AgentEventKind::TurnEnded).detail("The turn ended on an error.")
         }
-        // The user stopped the turn, or refused a permission.
+        // The user stopped the turn, or refused a permission. What still
+        // runs in the background is not told here.
         "Interrupt" if own => event(AgentEventKind::TurnEnded).detail("Interrupted."),
         "SessionEnd" if own => event(AgentEventKind::Ended),
         _ => return None,
     })
+}
+
+/// The tasks a turn that ends leaves in the background and that wake Claude
+/// Code once they end, with a turn of their own.
+///
+/// Those of another kind are left out: whether they end, and what follows
+/// then, was not seen. So are the prompts that are scheduled for later
+/// (`session_crons`): nothing is at work until then.
+fn awaited(payload: &Value) -> Vec<&Value> {
+    let tasks = payload.get("background_tasks").and_then(Value::as_array);
+    let is_awaited = |task: &&Value| {
+        let kind = task.get("type").and_then(Value::as_str).unwrap_or("");
+        matches!(kind, "shell" | "subagent" | "monitor" | "workflow")
+            && !described(task).starts_with(SERVER_MARK)
+    };
+    tasks.into_iter().flatten().filter(is_awaited).collect()
+}
+
+/// What a background task is, in the words of the agent, or else the command
+/// it runs.
+fn described(task: &Value) -> String {
+    let field = |name: &str| first_line(task.get(name).and_then(Value::as_str).unwrap_or(""));
+    ["description", "name", "command"]
+        .into_iter()
+        .map(field)
+        .find(|what| !what.is_empty())
+        .unwrap_or_else(|| "a task".to_owned())
 }
 
 pub(crate) fn environment_event(payload: &[u8]) -> Option<EnvironmentEvent> {
@@ -788,6 +838,66 @@ mod tests {
                 r#"{"prompt_id":"1fef3eea","hook_event_name":"SessionEnd","reason":"prompt_input_exit"}"#
             ),
             plain(AgentEventKind::Ended)
+        );
+    }
+
+    #[test]
+    fn a_turn_that_leaves_tasks_running_says_so() {
+        let ended = |tasks: &str| {
+            said(&format!(
+                r#"{{"hook_event_name":"Stop","stop_hook_active":false,"last_assistant_message":"The tests run.","background_tasks":[{tasks}],"session_crons":[{{"id":"393c6c28","schedule":"18 16 24 12 *","recurring":false,"prompt":"say cron","next_fire_at":1798125480000}}]}}"#
+            ))
+            .expect("an event")
+        };
+        let left = |count, detail: &str| {
+            AgentEvent::new(AgentEventKind::TurnEnded)
+                .background_tasks(count)
+                .detail(detail)
+        };
+        let shell = r#"{"id":"bugdvdwdt","type":"shell","status":"running","description":"Build it","command":"sleep 25; echo built"}"#;
+        let agent = r#"{"id":"a08ec763e0ca6c667","type":"subagent","status":"running","description":"Run sleep and report done","agent_type":"general-purpose"}"#;
+        let monitor = r#"{"id":"b8g5auzep","type":"monitor","status":"running","description":"ticks","command":"sleep 20; echo tick; sleep 15"}"#;
+        let server = r#"{"id":"bl06qfl3s","type":"shell","status":"running","description":"Server: the site","command":"npm run dev"}"#;
+
+        assert_eq!(ended(shell), left(1, "in background: Build it"));
+        assert_eq!(
+            ended(agent),
+            left(1, "in background: Run sleep and report done")
+        );
+        assert_eq!(ended(monitor), left(1, "in background: ticks"));
+        assert_eq!(
+            ended(&format!("{shell},{agent}")),
+            left(2, "2 background tasks")
+        );
+        // What does not end by itself is not waited for, nor is what is not
+        // known to end.
+        assert_eq!(ended(server), left(0, "The tests run."));
+        assert_eq!(
+            ended(&format!("{server},{shell}")),
+            left(1, "in background: Build it")
+        );
+        assert_eq!(
+            ended(r#"{"id":"1","type":"teammate","status":"running","description":"x"}"#),
+            left(0, "The tests run.")
+        );
+        // Without a description, the command says what it is.
+        assert_eq!(
+            ended(r#"{"type":"shell","command":"make\ncheck"}"#),
+            left(1, "in background: make")
+        );
+        assert_eq!(
+            ended(r#"{"type":"shell"}, 7"#),
+            left(1, "in background: a task")
+        );
+    }
+
+    #[test]
+    fn a_turn_woken_by_a_background_task_starts_as_any_other() {
+        assert_eq!(
+            said(
+                r#"{"hook_event_name":"UserPromptSubmit","prompt":"<task-notification>\n<task-id>bugdvdwdt</task-id>\n<status>completed</status>\n<summary>Background command \"Build it\" completed (exit code 0)</summary>\n</task-notification>"}"#
+            ),
+            plain(AgentEventKind::TurnStarted)
         );
     }
 
