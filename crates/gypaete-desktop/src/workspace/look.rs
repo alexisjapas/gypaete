@@ -662,6 +662,37 @@ fn focus_mark(color: Hsla) -> impl IntoElement {
         .bg(color)
 }
 
+/// What is drawn of a tab: a card on the stone, as a place is in the list.
+fn tab_face(ground: &Ground, narrow: bool, look: Look) -> Div {
+    div()
+        .h(if look.compact { px(26.) } else { px(34.) })
+        .min_w_0()
+        .overflow_hidden()
+        .px(px(if narrow { 5. } else { 11. }))
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .rounded(px(6.))
+        .border_1()
+        .border_color(ground.border)
+        .when_some(ground.background, |face, color| face.bg(color))
+        .text_color(ground.text)
+}
+
+/// What a tab is called. It is as wide as when it is bold whether it is or
+/// not: the tabs beside it do not move when another one is shown.
+fn tab_label(label: SharedString, bold: bool) -> Div {
+    let line = |weight| div().truncate().font_weight(weight).child(label.clone());
+    div()
+        .min_w_0()
+        .child(line(FontWeight::BOLD).h(px(0.)))
+        .child(line(if bold {
+            FontWeight::BOLD
+        } else {
+            FontWeight::NORMAL
+        }))
+}
+
 /// Lays something over the part of a terminal a tab that is dropped there
 /// would have.
 fn part_of(zone: Zone, over: Div) -> Div {
@@ -1768,6 +1799,28 @@ impl Workspace {
 
     // ---------------------------------------------------------------- Main
 
+    /// Brings the tab that is shown into sight when another one is, or when
+    /// the `room` of the tabs changes: they are left where the user scrolled
+    /// them otherwise.
+    fn follow_the_tab(&mut self, room: Pixels) {
+        let shown = match &self.selection {
+            Selection::Starting(..) => None,
+            _ => self.selected().cloned(),
+        };
+        if self.tab_followed == (shown.clone(), room) {
+            return;
+        }
+        let at = match &shown {
+            Some(shown) => self.tabs().position(|tab| tab.id == *shown),
+            // The one that starts is the last.
+            None => Some(self.tabs().count()),
+        };
+        if let Some(at) = at {
+            self.tabs_scroll.scroll_to_item(at);
+        }
+        self.tab_followed = (shown, room);
+    }
+
     /// What is above the terminal: where the tabs are, the tabs of that
     /// place, and what opens another. It is there before a session is, so
     /// that the terminal has its size from the start.
@@ -1847,16 +1900,6 @@ impl Workspace {
                 )
             })
             .children(end_button);
-        // A part of the bar, set apart from the one before it.
-        let part = || {
-            div()
-                .flex()
-                .items_center()
-                .px(px(14.))
-                .border_l_1()
-                .border_color(colors.line_on_stone)
-        };
-
         let selected = self.selected();
         // A worktree that is being made has no tab but the one that starts.
         let tabs: Vec<&SessionInfo> = match making {
@@ -1877,6 +1920,14 @@ impl Workspace {
             .border_b_1()
             .border_color(colors.line_on_stone)
             .child(heading);
+        // Too many for the room there is, they scroll: what is after them
+        // stays in the window.
+        let mut row = div()
+            .id("tabs-row")
+            .min_w_0()
+            .flex()
+            .overflow_x_scroll()
+            .track_scroll(&self.tabs_scroll);
         for (index, tab) in tabs.iter().enumerate() {
             let mark = status::mark(tab);
             let to_open = tab.id.clone();
@@ -1885,23 +1936,29 @@ impl Workspace {
             let actions = menu::of_tab(&tab.id, !panes.is_empty());
             let label = SharedString::from(status::label(tab).to_owned());
             let dragged = label.clone();
-            bar = bar.child(
-                part()
+            let group = SharedString::from(format!("tab-{index}"));
+            // What a place looks like in the list, a tab does here.
+            let waiting = mark == Mark::Waiting;
+            let mut ground = Ground::of(is_selected, waiting, &colors);
+            if on_screen {
+                // Those that share the screen with the one that has the keys.
+                ground.border = colors.accent;
+            }
+            row = row.child(
+                div()
                     .id(("tab", index))
                     .named(&self.drawn, || format!("tab:{}", tab.id))
-                    .relative()
-                    .min_w_0()
+                    .group(group.clone())
+                    // As high as the bar, around what is drawn: a tab is
+                    // reached at the very top of the screen too.
+                    .h_full()
+                    // Its mark at least, with as much room on both sides.
+                    .min_w(MARK + px(if narrow { 16. } else { 28. }))
                     .max_w(TAB_WIDTH)
-                    .gap(px(8.))
+                    .px(px(2.))
+                    .flex()
+                    .items_center()
                     .cursor_pointer()
-                    // Nothing runs in it, or it is not looked at: it stands
-                    // back.
-                    .text_color(if on_screen && !tab.stopped {
-                        colors.text
-                    } else {
-                        colors.dim_on_stone
-                    })
-                    .hover(move |style| style.bg(colors.background).text_color(colors.text))
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         this.open_session(to_open.clone(), window, cx);
                     }))
@@ -1916,54 +1973,76 @@ impl Workspace {
                             this.open_menu(event.position, actions.clone(), window, cx);
                         }),
                     )
-                    .child(div().flex_shrink_0().child(self.mark(
-                        mark,
-                        mark_color(mark, &colors, colors.dim),
-                        look,
-                    )))
-                    .child(div().min_w_0().truncate().child(label))
-                    // A tab that is shown is of a piece with its terminal,
-                    // and the one that has the keys is marked.
-                    .when(on_screen, |tab| tab.bg(colors.background))
-                    .when(is_selected, |tab| tab.child(focus_mark(colors.accent))),
+                    .child(
+                        tab_face(&ground, narrow, look)
+                            // Nothing runs in it: it stands back.
+                            .when(tab.stopped && !waiting, |face| face.text_color(ground.dim))
+                            .when(!on_screen, |face| {
+                                face.group_hover(group, move |style| {
+                                    style.border_color(colors.accent.opacity(0.45))
+                                })
+                            })
+                            .child(self.mark_of_line(
+                                MARK,
+                                Some(mark),
+                                is_selected,
+                                ground.dim,
+                                look,
+                            ))
+                            .child(tab_label(label, is_selected || waiting)),
+                    ),
             );
         }
         if matches!(self.selection, Selection::Starting(..)) {
-            bar = bar.child(
-                part()
+            let starting = self.is_starting(cx);
+            // It is the one that is shown.
+            let ground = Ground::of(true, false, &colors);
+            row = row.child(
+                div()
                     .flex_shrink_0()
-                    .gap(px(8.))
-                    .bg(colors.background)
-                    .text_color(colors.dim)
-                    .children(
-                        self.is_starting(cx)
-                            .then(|| self.mark(Mark::Working, colors.working, look)),
-                    )
-                    .child(if self.is_starting(cx) {
-                        "starting…"
-                    } else {
-                        // Its place says why.
-                        "not started"
-                    }),
+                    .px(px(2.))
+                    .flex()
+                    .items_center()
+                    .child(
+                        tab_face(&ground, narrow, look)
+                            .children(starting.then(|| self.mark(Mark::Working, ground.text, look)))
+                            .child(if starting {
+                                "starting…"
+                            } else {
+                                // Its place says why.
+                                "not started"
+                            }),
+                    ),
             );
         }
+        bar = bar.child(row);
         // What opens a tab here: one thing to start needs no menu, and
         // nothing starts where the directory is gone.
         if making.is_none() && self.client.is_some() && !self.is_missing(place) {
             let actions = menu::to_start(place, &self.agents);
             bar = bar.child(
-                part().flex_shrink_0().px(px(10.)).child(
-                    plus("new-tab", false, "New tab".to_owned(), look)
-                        .named(&self.drawn, || "new-tab".to_owned())
-                        .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                            match actions.as_slice() {
-                                [only] => this.choose(only.clone(), window, cx),
-                                several => {
-                                    this.open_menu(event.position(), several.to_vec(), window, cx);
+                div()
+                    .flex_shrink_0()
+                    .px(px(6.))
+                    .flex()
+                    .items_center()
+                    .child(
+                        plus("new-tab", false, "New tab".to_owned(), look)
+                            .named(&self.drawn, || "new-tab".to_owned())
+                            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                                match actions.as_slice() {
+                                    [only] => this.choose(only.clone(), window, cx),
+                                    several => {
+                                        this.open_menu(
+                                            event.position(),
+                                            several.to_vec(),
+                                            window,
+                                            cx,
+                                        );
+                                    }
                                 }
-                            }
-                        })),
-                ),
+                            })),
+                    ),
             );
         }
         bar = bar.child(
@@ -3282,6 +3361,7 @@ impl Render for Workspace {
         self.drop_what_left(look, cx);
 
         let list_width = self.panel.width(window.viewport_size().width);
+        self.follow_the_tab(window.viewport_size().width - list_width);
         let list = div()
             .relative()
             .w(list_width)

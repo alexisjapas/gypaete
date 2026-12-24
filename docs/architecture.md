@@ -936,7 +936,11 @@ A place of the list holds tabs: its sessions, each an agent or a shell,
 above the terminal of the one that is shown. The line of a place says how
 many tabs it has when there are several, and the most pressing of what they
 say. A click on the line shows the place, with the tab that was looked at
-last there. From the list and the tabs:
+last there. A tab is drawn as a place of the list is: purple where the user
+is, gold where an agent waits, and with a purple edge when it shares the
+screen with the one that has the keys. Tabs that are too many for the bar
+have only their mark, then scroll, and the one that is shown is brought into
+sight. From the list and the tabs:
 
 - **A worktree is made** with the `+` of the line of a repository. Its name
   is asked, with one that the daemon proposes already in the line: Enter

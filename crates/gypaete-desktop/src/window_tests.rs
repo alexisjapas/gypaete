@@ -5036,6 +5036,52 @@ fn the_window_has_the_buttons_that_were_chosen() {
 
 #[test]
 #[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn too_many_tabs_scroll_and_the_one_that_is_shown_is_seen() {
+    let mut harness = Harness::start("printf one; read -r _");
+    harness.wait_until("the session", |snapshot| snapshot.row_text(0) == "one");
+    harness.resize(600., 640.);
+    harness.leave_the_frame_to_the_window();
+    for count in 2..=9 {
+        harness.press("ctrl-shift-t");
+        harness.wait_for_window("another tab", |window| {
+            window.sessions.len() == count
+                && window.selected() == Some(&window.sessions[count - 1].id)
+        });
+    }
+    let seen = |harness: &mut Harness, name: &str| {
+        harness.draw();
+        harness.draw();
+        harness.wait_for_marble();
+        harness.picture(name);
+        let shown = harness.act_for(|window| window.selected().cloned().expect("a tab"));
+        let tab = harness.part(&format!("tab:{shown}"));
+        let (list, new) = (harness.part("list-edge"), harness.part("new-tab"));
+        assert!(
+            tab.left() > list.left() && tab.right() <= new.left(),
+            "{tab:?} {new:?}"
+        );
+        assert!(harness.part("close-window").right() <= px(600.));
+    };
+    seen(&mut harness, "many_tabs_the_last");
+    // The first comes after the last.
+    harness.press("ctrl-tab");
+    harness.wait_for_window("the first tab", |window| {
+        window.selected() == Some(&window.sessions[0].id)
+    });
+    seen(&mut harness, "many_tabs_the_first");
+
+    // The last one is still seen once the window gets narrower.
+    harness.press("ctrl-shift-tab");
+    harness.wait_for_window("the last tab", |window| {
+        window.selected() == Some(&window.sessions[8].id)
+    });
+    harness.resize(1100., 640.);
+    harness.resize(600., 640.);
+    seen(&mut harness, "many_tabs_in_a_narrower_window");
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
 fn a_folded_list_stacks_the_worktrees_under_their_repository() {
     let mut harness = Harness::start("printf one; cat");
     harness.resize(1000., 700.);

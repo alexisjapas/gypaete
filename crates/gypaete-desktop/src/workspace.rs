@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     App, Bounds, Context, Entity, FocusHandle, Focusable, KeyDownEvent, PathPromptOptions, Pixels,
-    Point, SharedString, Subscription, SystemNotification, Task, Window, prelude::*,
+    Point, ScrollHandle, SharedString, Subscription, SystemNotification, Task, Window, prelude::*,
 };
 use gypaete_client::{
     AgentInfo, Client, ClientError, ClientEvent, Comparison, CreateSession, InWorktree, RuntimeDir,
@@ -424,6 +424,11 @@ pub(crate) struct Workspace {
     /// terminal.
     list_surface: Entity<Surface>,
     page_surface: Entity<Surface>,
+    /// How far the tabs are scrolled, when they are too many for the room
+    /// there is, and the one that was last brought into sight, in what
+    /// room.
+    tabs_scroll: ScrollHandle,
+    tab_followed: (Option<SessionId>, Pixels),
     eyes: Eyes,
     wordmark: Wordmark,
     /// Since when what is being started is.
@@ -522,6 +527,8 @@ impl Workspace {
             stone: RandomState::new().hash_one(WINDOW_TITLE) as u32,
             list_surface,
             page_surface,
+            tabs_scroll: ScrollHandle::new(),
+            tab_followed: (None, Pixels::ZERO),
             eyes: Eyes::new(),
             wordmark: Wordmark::new(),
             starting_since: Instant::now(),

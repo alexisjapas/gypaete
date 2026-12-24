@@ -281,6 +281,22 @@ fn a_tour_of_the_list_and_of_what_is_asked() {
     harness.click_on(&fix);
     harness.click_on(&format!("tab:{tabs}"));
     show(&mut harness, "list", ALL);
+    // Showing another tab moves none of them, and a tab is reached at the
+    // very top of the window.
+    let other = harness.part(&format!("tab:{beside}"));
+    assert_eq!(other.top(), px(0.));
+    harness.click_on(&format!("tab:{beside}"));
+    harness.draw();
+    assert_eq!(harness.part(&format!("tab:{beside}")), other);
+    turn(&mut harness, &tabs, Some((AgentEventKind::Blocked, "Bash")));
+    let waits = tabs.clone();
+    harness.wait_for_window("the tab beside waits", move |window| {
+        let tab = window.sessions.iter().find(|tab| tab.id == waits);
+        tab.is_some_and(|tab| tab.status == Status::Waiting)
+    });
+    show(&mut harness, "tab-beside-waiting", WIDE);
+    turn(&mut harness, &tabs, None);
+    harness.click_on(&format!("tab:{tabs}"));
     harness.click_on("eye");
     show(&mut harness, "list-folded", ALL);
     show_under_the_pointer(&mut harness, "tip-folded-place", &fix);
