@@ -1,15 +1,18 @@
 //! What waits for the user (ADR 0043): what agents ask them, and the points
-//! they follow. The daemon keeps all of it. The window lists it on the right
-//! side, and keeps what was chosen and not sent.
+//! they follow. The daemon keeps all of it. A question is shown beside the
+//! terminal of the agent that asks it, and all of it under the pill at the top
+//! of the list (ADR 0046). The window keeps what was chosen and not sent.
 
 mod view;
 
+use std::cell::Cell;
 use std::collections::HashSet;
+use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui::{
-    App, ClipboardItem, Context, Entity, FocusHandle, Focusable, KeyDownEvent, ListAlignment,
-    ListState, Pixels, Subscription, Window, prelude::*, px,
+    App, Bounds, ClipboardItem, Context, Entity, FocusHandle, Focusable, KeyDownEvent,
+    ListAlignment, ListState, Pixels, Subscription, Window, prelude::*, px,
 };
 use gypaete_client::{
     self as client, Client, ClientError, Document, FollowUp, QueryAnswer, Question, QuestionChange,
@@ -31,18 +34,9 @@ const BEYOND: Pixels = px(800.);
 
 /// One line of the list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum Item {
+enum Item {
     Question(u64),
     Point(u64),
-}
-
-/// What the window counts as waiting: an agent that cannot go on, or one that
-/// asks something.
-#[derive(Clone, Debug)]
-pub(super) struct Waits {
-    /// Where it is asked, which may be closed since.
-    session: Option<SessionId>,
-    question: Option<u64>,
 }
 
 /// A box that is written in, and what keeps the window listening to it.
@@ -83,14 +77,23 @@ pub(super) struct Questions {
     /// It is being asked for, and is to be again: it changed since.
     listing: bool,
     listing_again: bool,
-    /// The panel is on the side.
-    pub(super) open: bool,
-    /// It lists what is about every project, and not that of the place that
-    /// is shown alone.
-    everywhere: bool,
+    /// The question the panel shows, beside the terminal (ADR 0046).
+    pub(super) panel: Option<u64>,
+    /// One the user asked for: from the list of all that waits, with the
+    /// gold button, or as the next one of its agent. It is shown whatever
+    /// else is on the side.
+    picked: Option<u64>,
+    /// The session whose panel the user closed, while they stay on it.
+    dismissed: Option<SessionId>,
+    /// The session that was looked at the last time the panel was seen to.
+    seen: Option<SessionId>,
+    /// The list of all that waits is unfolded, under the pill.
+    pub(super) overview: bool,
+    /// Where the pill was last drawn: the list is under it, and a click on
+    /// it is not one outside the list.
+    pub(super) pill: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// What is over is listed too.
     unfolded: bool,
-    chosen: Option<Item>,
     shown: Option<Shown>,
     drafts: Drafts,
     /// What the daemon was told of, and has not answered.
@@ -111,10 +114,13 @@ impl Questions {
             refused: None,
             listing: false,
             listing_again: false,
-            open: false,
-            everywhere: false,
+            panel: None,
+            picked: None,
+            dismissed: None,
+            seen: None,
+            overview: false,
+            pill: Rc::default(),
             unfolded: false,
-            chosen: None,
             shown: None,
             drafts,
             sending: HashSet::new(),
@@ -123,6 +129,12 @@ impl Questions {
             focus_handle: cx.focus_handle(),
             last_focus: None,
         }
+    }
+
+    /// Lets go of the question the user asked for: the side is left to the
+    /// terminals.
+    pub(super) fn picked_away(&mut self) {
+        self.picked = None;
     }
 
     /// What was chosen and not sent, for the next window.
@@ -192,11 +204,10 @@ fn age(then: u64, now: u64) -> String {
 pub(super) fn left_open(count: usize) -> String {
     match count {
         0 => String::new(),
-        1 => {
-            "It asks you something that you have not answered: that stays in Questions. ".to_owned()
-        }
+        1 => "It asks you something that you have not answered: it waits for you all the same. "
+            .to_owned(),
         _ => format!(
-            "It asks you {count} things that you have not answered: they stay in Questions. "
+            "It asks you {count} things that you have not answered: they wait for you all the same. "
         ),
     }
 }
@@ -205,23 +216,12 @@ pub(super) fn left_open(count: usize) -> String {
 pub(super) fn left_open_by_several(count: usize) -> String {
     match count {
         0 => String::new(),
-        1 => "One of them asks you something that you have not answered: that stays in Questions. "
+        1 => "One of them asks you something that you have not answered: it waits for you all the same. "
             .to_owned(),
         _ => format!(
-            "They ask you {count} things that you have not answered: they stay in Questions. "
+            "They ask you {count} things that you have not answered: they wait for you all the same. "
         ),
     }
-}
-
-/// Where the user has a question in front of them, in the active window.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Sight {
-    /// The panel lists it.
-    Listed,
-    /// The panel opens for it.
-    Opens,
-    /// It has to be told.
-    Elsewhere,
 }
 
 /// What the user can do so that an agent is given their answer.
@@ -288,24 +288,39 @@ impl Workspace {
             .filter(is_new)
             .cloned()
             .collect();
-        // What it replaces is what was shown.
-        if let Some(Item::Question(chosen)) = questions.chosen
-            && questions.question(chosen).is_none()
-            && let Some(old) = before.questions.iter().find(|known| known.id == chosen)
-            && let Some(again) = news
-                .iter()
-                .find(|new| new.session == old.session && new.title == old.title)
-        {
-            questions.chosen = Some(Item::Question(again.id));
+        if let Some(picked) = questions.picked {
+            let was = before.questions.iter().find(|known| known.id == picked);
+            let now = questions.question(picked);
+            match (was, now) {
+                // What the user asked for is over: it goes, as one that
+                // opened by itself does. One that was over already stays,
+                // to be read.
+                (Some(was), Some(now)) if !was.step.is_over() && now.step.is_over() => {
+                    questions.picked = None;
+                }
+                // What replaces it is what was shown.
+                (Some(old), None) => {
+                    let again = news
+                        .iter()
+                        .find(|new| new.session == old.session && new.title == old.title);
+                    questions.picked = again.map(|again| again.id);
+                }
+                _ => {}
+            }
         }
         for question in &news {
             self.tell_of_question(question, window, cx);
         }
+        let shown = self.questions.panel;
         self.attend(window, cx);
+        // The keys go back to the terminal when the panel goes.
+        if self.questions.panel != shown {
+            self.show_selection(window, cx);
+        }
     }
 
-    /// An agent asks something: the panel opens in front of the terminal it
-    /// asks from, and the user is told through the system when they do not
+    /// An agent asks something: its panel opens if it is the one that is
+    /// looked at, and the user is told through the system when they do not
     /// have it before them.
     fn tell_of_question(
         &mut self,
@@ -316,15 +331,12 @@ impl Workspace {
         let Some(session) = &question.session else {
             return;
         };
-        if window.is_window_active() {
-            match self.sight_of(session, &question.repository) {
-                Sight::Listed => return,
-                Sight::Opens => {
-                    self.open_questions(Some(Item::Question(question.id)), window, cx);
-                    return;
-                }
-                Sight::Elsewhere => {}
-            }
+        // Something new opens it again, though it was closed.
+        if self.selected() == Some(session) {
+            self.questions.dismissed = None;
+        }
+        if self.shows_questions_of(window).contains(session) {
+            return;
         }
         if let Some(info) = self.session(session) {
             let place = Place::of(info);
@@ -332,49 +344,30 @@ impl Workspace {
         }
     }
 
-    /// The sessions whose questions the user is shown as they are asked: the
-    /// panel lists them, or opens for them.
+    /// The sessions whose questions the user has before them as they are
+    /// asked: the one that is looked at, whose question is beside its
+    /// terminal or behind its gold button, and all of them while the list of
+    /// what waits is unfolded.
     pub(crate) fn shows_questions_of(&self, window: &Window) -> Vec<SessionId> {
         if !window.is_window_active() {
             return Vec::new();
         }
-        let sessions = self.sessions.iter();
-        sessions
-            .filter(|known| self.sight_of(&known.id, &known.repository) != Sight::Elsewhere)
-            .map(|known| known.id.clone())
-            .collect()
-    }
-
-    /// Where a user of this window has what the agent of a session asks.
-    fn sight_of(&self, session: &SessionId, repository: &str) -> Sight {
-        if self.side() == Some(Side::Questions) && self.lists(repository) {
-            return Sight::Listed;
+        if self.questions.overview {
+            let sessions = self.sessions.iter();
+            return sessions.map(|known| known.id.clone()).collect();
         }
-        let on_screen =
-            self.selected() == Some(session) || self.panes().iter().any(|pane| pane.id == *session);
         let is_asking = self.prompt.is_some()
             || self.naming.is_some()
             || self.renaming.is_some()
             || self.said.is_some()
             || self.menu.is_some();
-        let opens = on_screen
-            && !is_asking
-            && !self.in_settings
-            && self.side().is_none()
-            && self.beside.extent() == Extent::Beside;
-        if opens {
-            Sight::Opens
-        } else {
-            Sight::Elsewhere
+        if is_asking || self.in_settings {
+            return Vec::new();
         }
+        self.selected().into_iter().cloned().collect()
     }
 
     // ----------------------------------------------------- What is listed
-
-    /// Whether the panel lists what is about a project.
-    fn lists(&self, repository: &str) -> bool {
-        self.questions.everywhere || self.place.repository == repository
-    }
 
     /// How many questions of a project wait for an answer.
     pub(super) fn asked_in(&self, repository: &str) -> usize {
@@ -393,60 +386,28 @@ impl Workspace {
             .collect()
     }
 
-    /// All that waits for the user: the agents that cannot go on, then what
-    /// the others ask, once for each. A question whose session was closed
-    /// waits all the same, as the icon counts them.
-    pub(super) fn what_waits(&self) -> Vec<Waits> {
-        let blocked = self
-            .sessions
-            .iter()
-            .filter(|session| status::mark(session) == Mark::Waiting);
-        let mut waits: Vec<Waits> = blocked
-            .map(|session| Waits {
-                session: Some(session.id.clone()),
-                question: None,
-            })
-            .collect();
+    /// How many wait for the user: the agents that cannot go on, and the
+    /// others that ask, once for each. A question whose session was closed
+    /// waits all the same.
+    pub(super) fn how_many_wait(&self) -> usize {
+        let mut waiting: Vec<Option<&SessionId>> =
+            self.blocked().map(|session| Some(&session.id)).collect();
         let questions = self.questions.list.questions.iter();
         for question in questions.filter(|question| question.is_open()) {
-            if waits.iter().all(|known| known.session != question.session) {
-                waits.push(Waits {
-                    session: question.session.clone(),
-                    question: Some(question.id),
-                });
+            // As the icon counts them: those whose session is gone, once.
+            let session = question.session.as_ref();
+            if !waiting.contains(&session) {
+                waiting.push(session);
             }
         }
-        waits
+        waiting.len()
     }
 
-    /// Which of those the window shows.
-    pub(super) fn which_waits(&self, waits: &[Waits]) -> Option<usize> {
-        let shown = match self.questions.chosen {
-            Some(Item::Question(id)) if self.side() == Some(Side::Questions) => Some(id),
-            _ => None,
-        };
-        let asked = |one: &Waits| shown.is_some() && one.question == shown;
-        let selected =
-            |one: &Waits| one.session.is_some() && one.session.as_ref() == self.selected();
-        let mut both = waits.iter();
-        both.position(asked)
-            .or_else(|| waits.iter().position(selected))
-    }
-
-    /// Shows one of those: its terminal, and what it asks.
-    pub(super) fn go_to_what_waits(
-        &mut self,
-        one: &Waits,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let there = one.session.clone();
-        if let Some(session) = there.filter(|id| self.session(id).is_some()) {
-            self.select(session, window, cx);
-        }
-        if let Some(question) = one.question {
-            self.open_questions(Some(Item::Question(question)), window, cx);
-        }
+    /// The agents that cannot go on, and ask nothing: what the list of all
+    /// that waits has above the questions.
+    fn blocked(&self) -> impl Iterator<Item = &SessionInfo> {
+        let sessions = self.sessions.iter();
+        sessions.filter(|session| status::mark(session) == Mark::Waiting)
     }
 
     pub(super) fn open_questions_where(&self, is_it: impl Fn(&Question) -> bool) -> usize {
@@ -459,12 +420,13 @@ impl Workspace {
     /// The questions that are not over, in the order they were asked.
     fn pending(&self) -> impl Iterator<Item = &Question> {
         let questions = self.questions.list.questions.iter();
-        questions.filter(|question| !question.step.is_over() && self.lists(&question.repository))
+        questions.filter(|question| !question.step.is_over())
     }
 
-    fn to_follow(&self) -> impl Iterator<Item = &FollowUp> {
+    /// The points that are still followed.
+    pub(super) fn to_follow(&self) -> impl Iterator<Item = &FollowUp> {
         let points = self.questions.list.follow_ups.iter();
-        points.filter(|point| point.done_unix_ms.is_none() && self.lists(&point.repository))
+        points.filter(|point| point.done_unix_ms.is_none())
     }
 
     /// What is over, the last one first.
@@ -473,60 +435,90 @@ impl Workspace {
         let questions = list
             .questions
             .iter()
-            .filter(|question| question.step.is_over() && self.lists(&question.repository))
+            .filter(|question| question.step.is_over())
             .map(|question| (question.step_unix_ms, Item::Question(question.id)));
         let points = list
             .follow_ups
             .iter()
-            .filter(|point| self.lists(&point.repository))
             .filter_map(|point| Some((point.done_unix_ms?, Item::Point(point.id))));
         let mut over: Vec<(u64, Item)> = questions.chain(points).collect();
         over.sort_by_key(|(when, _)| std::cmp::Reverse(*when));
         over.into_iter().map(|(_, item)| item).collect()
     }
 
-    /// The lines of the list, from top to bottom.
-    fn items(&self) -> Vec<Item> {
-        let questions = self.pending().map(|question| Item::Question(question.id));
-        let points = self.to_follow().map(|point| Item::Point(point.id));
-        let mut items: Vec<Item> = questions.chain(points).collect();
-        if self.questions.unfolded {
-            items.extend(self.over());
+    // ------------------------------------------------------ What is shown
+
+    /// The questions of a session that are not over, the oldest first: those
+    /// its panel shows, one at a time.
+    fn to_show_of<'a>(&'a self, session: &'a SessionId) -> impl Iterator<Item = &'a Question> {
+        let questions = self.pending();
+        questions.filter(move |question| question.session.as_ref() == Some(session))
+    }
+
+    /// The question the panel shows, as things are: the one the user asked
+    /// for, or else the first of the agent that is looked at. That one is
+    /// not shown over the changes, where the terminal would be covered for
+    /// it, nor once the user closed it while they stay there.
+    fn question_to_show(&self) -> Option<u64> {
+        let questions = &self.questions;
+        if let Some(picked) = questions
+            .picked
+            .filter(|id| questions.question(*id).is_some())
+        {
+            return Some(picked);
         }
-        items
+        let session = self.selected()?;
+        let is_away = questions.dismissed.as_ref() == Some(session)
+            || self.in_settings
+            || self.changes_are_open()
+            || self.beside.extent() == Extent::Alone;
+        if is_away {
+            return None;
+        }
+        self.to_show_of(session).next().map(|question| question.id)
     }
 
-    /// Whether something can be shown under the list, also when what is over
-    /// is folded.
-    fn is_there(&self, item: Item) -> bool {
-        let repository = match item {
-            Item::Question(id) => self.questions.question(id).map(|known| &known.repository),
-            Item::Point(id) => self.questions.point(id).map(|known| &known.repository),
-        };
-        repository.is_some_and(|repository| self.lists(repository))
+    /// The question of the agent that is looked at that waits behind its
+    /// gold button: it asks, and the panel shows none of its questions.
+    pub(super) fn question_behind(&self) -> Option<u64> {
+        let session = self.selected()?;
+        let shown = self
+            .questions
+            .panel
+            .and_then(|id| self.questions.question(id));
+        if shown.is_some_and(|shown| shown.session.as_ref() == Some(session)) {
+            return None;
+        }
+        let mut asked = self
+            .to_show_of(session)
+            .filter(|question| question.is_open());
+        asked.next().map(|question| question.id)
     }
 
-    /// Brings what is shown in line with the list, and with the project the
-    /// window is in.
+    /// Brings what is shown in line with what is looked at and with the
+    /// list: the question of the panel, laid out.
     pub(super) fn attend(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.questions.open {
-            return;
+        // Another session is looked at: what was closed or asked for there
+        // is not for this one.
+        let looked_at = self.selected().cloned();
+        if looked_at != self.questions.seen {
+            self.questions.seen = looked_at;
+            self.questions.dismissed = None;
+            self.questions.picked = None;
         }
-        let chosen = self.questions.chosen;
-        let chosen = chosen
-            .filter(|chosen| self.is_there(*chosen))
-            .or_else(|| self.items().first().copied());
-        self.questions.chosen = chosen;
-        let question = match chosen {
-            Some(Item::Question(id)) => self.questions.question(id).cloned(),
-            _ => None,
-        };
+        let before = self.questions.panel;
+        let id = self.question_to_show();
+        self.questions.panel = id;
+        if id != before {
+            // The terminal keeps the keys, when there is one beside it.
+            self.beside.has_keys = id.is_some() && self.shown_view().is_none();
+        }
         let reading = self.questions.reading.as_ref();
-        let id = question.as_ref().map(|question| question.id);
         if reading.is_some_and(|reading| Some(reading.question) != id) {
             self.questions.reading = None;
         }
-        let Some(question) = question else {
+        let question = id.and_then(|id| self.questions.question(id));
+        let Some(question) = question.cloned() else {
             self.questions.shown = None;
             return;
         };
@@ -591,52 +583,77 @@ impl Workspace {
 
     // ------------------------------------------------------ Opening, moving
 
-    /// Shows what waits for the user, on the side: `item`, or what was shown
-    /// last. The terminal keeps the keys.
-    pub(crate) fn open_questions(
-        &mut self,
-        item: Option<Item>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.side() != Some(Side::Questions) {
-            self.leave_side();
-        }
+    /// Shows a question in the panel, whatever else is on the side. The
+    /// terminal keeps the keys.
+    pub(crate) fn show_question(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         self.in_settings = false;
-        self.questions.open = true;
-        if let Some(item) = item {
-            self.questions.chosen = Some(item);
-            // It can be about another project than the place that is shown.
-            if !self.is_there(item) {
-                self.questions.everywhere = true;
-            }
-        }
-        self.beside.has_keys = self.shown_view().is_none();
+        self.questions.overview = false;
+        self.questions.picked = Some(id);
+        self.questions.dismissed = None;
         self.show_selection(window, cx);
     }
 
+    /// Closes the panel. It does not answer: the gold button stays, and the
+    /// panel is there again the next time the user comes to that agent, or
+    /// when it asks something new.
+    pub(super) fn dismiss_question(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.questions.picked = None;
+        self.questions.dismissed = self.selected().cloned();
+        self.beside.reset();
+        self.show_selection(window, cx);
+    }
+
+    /// Ctrl+Shift+Q: the question of the agent that is looked at, shown or
+    /// hidden, or else the list of all that waits.
     pub(crate) fn toggle_questions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.side() == Some(Side::Questions) {
-            self.close_side(window, cx);
+            self.dismiss_question(window, cx);
+        } else if let Some(id) = self.question_behind() {
+            self.show_question(id, window, cx);
         } else {
-            self.open_questions(None, window, cx);
+            self.toggle_overview(window, cx);
         }
     }
 
-    /// Shows what the agents of a project ask, from its line in the list.
-    pub(super) fn open_questions_of(
-        &mut self,
-        repository: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let mut questions = self.questions.list.questions.iter();
-        let first = questions.find(|known| known.is_open() && known.repository == repository);
-        let first = first.map(|question| Item::Question(question.id));
-        self.open_questions(first, window, cx);
+    /// Unfolds the list of all that waits under the pill, or folds it.
+    pub(super) fn toggle_overview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.questions.overview = !self.questions.overview;
+        self.questions.adding = None;
+        self.show_selection(window, cx);
     }
 
-    /// Shows what the agent of a session asks, if it does.
+    pub(super) fn open_overview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.questions.overview {
+            self.toggle_overview(window, cx);
+        }
+    }
+
+    pub(super) fn fold_overview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.questions.overview {
+            self.toggle_overview(window, cx);
+        }
+    }
+
+    /// Goes to a question of the list: to its agent, beside which it opens,
+    /// or, without one, beside what is shown.
+    fn go_to_question(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let session = self
+            .questions
+            .question(id)
+            .and_then(|known| known.session.clone());
+        if let Some(session) = session.filter(|session| self.session(session).is_some()) {
+            self.select(session, window, cx);
+        }
+        self.show_question(id, window, cx);
+    }
+
+    /// Goes to an agent that waits.
+    fn go_to_session(&mut self, session: SessionId, window: &mut Window, cx: &mut Context<Self>) {
+        self.questions.overview = false;
+        self.select(session, window, cx);
+    }
+
+    /// Shows what the agent of a session asks, if it does: the last of it.
     pub(super) fn open_question_of(
         &mut self,
         session: &SessionId,
@@ -647,20 +664,32 @@ impl Workspace {
         let mut asked =
             questions.filter(|known| known.is_open() && known.session.as_ref() == Some(session));
         if let Some(id) = asked.next().map(|question| question.id) {
-            self.open_questions(Some(Item::Question(id)), window, cx);
+            self.show_question(id, window, cx);
         }
     }
 
-    fn choose_item(&mut self, item: Item, window: &mut Window, cx: &mut Context<Self>) {
-        self.questions.chosen = Some(item);
-        self.attend(window, cx);
-        cx.notify();
-    }
-
-    fn list_everywhere(&mut self, everywhere: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.questions.everywhere = everywhere;
-        self.attend(window, cx);
-        cx.notify();
+    /// Shows the question of the same agent before or after the one in the
+    /// panel.
+    fn step_question(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(shown) = self
+            .questions
+            .panel
+            .and_then(|id| self.questions.question(id))
+        else {
+            return;
+        };
+        let Some(session) = shown.session.clone() else {
+            return;
+        };
+        let ids: Vec<u64> = self
+            .to_show_of(&session)
+            .map(|question| question.id)
+            .collect();
+        let at = ids.iter().position(|id| Some(*id) == self.questions.panel);
+        let next = at.and_then(|at| at.checked_add_signed(step));
+        if let Some(id) = next.and_then(|next| ids.get(next)) {
+            self.show_question(*id, window, cx);
+        }
     }
 
     fn on_questions_key(
@@ -673,31 +702,10 @@ impl Workspace {
         if !self.questions.focus_handle.is_focused(window) || event.keystroke.modifiers.modified() {
             return;
         }
-        let step = match event.keystroke.key.as_str() {
-            "escape" if self.questions.reading.is_some() => {
-                self.questions.reading = None;
-                0
-            }
-            "escape" => {
-                self.close_side(window, cx);
-                0
-            }
-            "up" => -1,
-            "down" => 1,
+        match event.keystroke.key.as_str() {
+            "escape" if self.questions.reading.is_some() => self.questions.reading = None,
+            "escape" => self.dismiss_question(window, cx),
             _ => return,
-        };
-        if step != 0 && self.questions.reading.is_none() {
-            let items = self.items();
-            let at = items
-                .iter()
-                .position(|item| Some(*item) == self.questions.chosen);
-            let next = match at {
-                Some(at) => at.checked_add_signed(step),
-                None => Some(0),
-            };
-            if let Some(item) = next.and_then(|next| items.get(next)) {
-                self.choose_item(*item, window, cx);
-            }
         }
         cx.stop_propagation();
         cx.notify();
@@ -716,7 +724,7 @@ impl Workspace {
             return;
         }
         cx.stop_propagation();
-        if let Some(Item::Question(id)) = self.questions.chosen
+        if let Some(id) = self.questions.panel
             && let Some(question) = self.questions.question(id)
             && question.is_open()
             && let Way::Agent(agent) = self.way_to(question)
@@ -893,8 +901,7 @@ impl Workspace {
                 TextBoxEvent::Done => this.add_point(window, cx),
                 TextBoxEvent::Cancelled => {
                     this.questions.adding = None;
-                    window.focus(&this.questions.focus_handle, cx);
-                    cx.notify();
+                    this.show_selection(window, cx);
                 }
             });
         window.focus(&text.focus_handle(cx), cx);
@@ -914,8 +921,7 @@ impl Workspace {
         let text = adding.text.read(cx).text().trim().to_owned();
         if text.is_empty() {
             self.questions.adding = None;
-            window.focus(&self.questions.focus_handle, cx);
-            cx.notify();
+            self.show_selection(window, cx);
             return;
         }
         let repository = self.place.repository.clone();
@@ -933,7 +939,7 @@ impl Workspace {
                         if let Some(adding) = adding
                             && adding.text.focus_handle(cx).is_focused(window)
                         {
-                            window.focus(&this.questions.focus_handle, cx);
+                            this.show_selection(window, cx);
                         }
                     }
                     Err(error) => {
@@ -987,20 +993,30 @@ impl Workspace {
         cx.notify();
     }
 
-    /// What the place a question or a point comes from is called.
-    fn name_of_origin(&self, repository: &str, worktree: &str) -> String {
+    /// What the place a question or a point comes from is called: with its
+    /// project, in the list of all that waits.
+    fn name_of_origin(&self, repository: &str, worktree: &str, with_project: bool) -> String {
         let place = Place::new(repository, worktree);
         let name = places::name(&place, self.worktree(&place));
-        if self.questions.everywhere && !repository.is_empty() {
+        if with_project && !repository.is_empty() {
             format!("{repository} › {name}")
         } else {
             name
         }
     }
 
+    /// Whether the list of all that waits is unfolded.
     #[cfg(test)]
-    pub(crate) fn chosen_item(&self) -> Option<Item> {
-        self.questions.chosen
+    pub(crate) fn is_overview_open(&self) -> bool {
+        self.questions.overview
+    }
+
+    /// The question the panel shows, if it is there.
+    #[cfg(test)]
+    pub(crate) fn question_shown(&self) -> Option<u64> {
+        self.questions
+            .panel
+            .filter(|_| self.side() == Some(Side::Questions))
     }
 
     #[cfg(test)]

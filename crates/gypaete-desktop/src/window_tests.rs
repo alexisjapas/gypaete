@@ -3412,11 +3412,12 @@ fn a_window_with_room_says_how_many_agents_wait_and_leads_to_them() {
     });
     harness.render("window_dark");
 
-    // Each click on how many wait shows the next one that does.
+    // How many wait unfolds them, and each leads to its terminal.
     for waiting in [0, 1, 0] {
         harness.click_on("waiting");
+        harness.click_on(&format!("blocked:{}", sessions[waiting]));
         harness.wait_for_window("an agent that waits is shown", |window| {
-            window.selected() == Some(&window.sessions[waiting].id)
+            window.selected() == Some(&window.sessions[waiting].id) && !window.is_overview_open()
         });
     }
     harness.press("ctrl-shift-w");
