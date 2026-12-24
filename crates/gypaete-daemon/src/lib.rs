@@ -21,6 +21,7 @@ mod launcher;
 mod messages;
 mod names;
 mod proposals;
+mod questions;
 mod ready;
 mod records;
 mod registry;
@@ -48,6 +49,7 @@ use gypaete_proto::{
 
 use crate::agents::Agents;
 use crate::connection::{Identity, accept_clients, connect_host};
+use crate::questions::Questions;
 use crate::records::Records;
 use crate::registry::{Event, Parts, Registry};
 use crate::repositories::Repositories;
@@ -256,6 +258,7 @@ impl Daemon {
             program: config.program,
             build: identity.build.clone(),
             records: Records::open(&config.data_dir, directory.path()),
+            questions: Questions::open(&config.data_dir, directory.path(), events.clone()),
             agents: Agents::new(config.data_dir.clone()),
             repositories: Repositories::new(config.git, config.data_dir),
             events: events.clone(),

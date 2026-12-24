@@ -29,6 +29,8 @@ pub(crate) enum Topic {
     /// A request that the agent of another session passes on, by its number
     /// (ADR 0038).
     Handover(u64),
+    /// What the user answers to a question, by its number (ADR 0043).
+    Answer(u64),
 }
 
 impl Topic {
@@ -38,7 +40,7 @@ impl Topic {
     fn waits_for_the_end(self) -> bool {
         match self {
             Topic::Update => true,
-            Topic::Handover(_) => false,
+            Topic::Handover(_) | Topic::Answer(_) => false,
         }
     }
 }
@@ -193,6 +195,15 @@ impl Messages {
     pub(crate) fn withdraw(&mut self, session: &SessionId, topic: Topic) {
         self.held
             .retain(|message| message.session != *session || message.topic != topic);
+    }
+
+    /// Forgets the answers that were not written, but for those `keep` holds
+    /// for, given the session and the question.
+    pub(crate) fn retain_answers(&mut self, keep: impl Fn(&SessionId, u64) -> bool) {
+        self.held.retain(|message| match message.topic {
+            Topic::Answer(id) => keep(&message.session, id),
+            Topic::Update | Topic::Handover(_) => true,
+        });
     }
 
     /// Whether a message about this is held for a session.

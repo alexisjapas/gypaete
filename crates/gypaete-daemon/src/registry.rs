@@ -16,8 +16,8 @@ use gypaete_proto::local::{
 };
 use gypaete_proto::{
     AgentEvent, AgentEventKind, ClientMessage, ClientRequest, CreateSession, ErrorCode, ErrorReply,
-    HostMessage, HostRequest, InWorktree, Input, Proposal, ReadLines, ServerEvent, ServerMessage,
-    ServerReply, SessionId, SessionInfo, StartSession, Status, WorktreeInfo,
+    HostMessage, HostRequest, InWorktree, Input, Proposal, QuestionRequest, ReadLines, ServerEvent,
+    ServerMessage, ServerReply, SessionId, SessionInfo, StartSession, Status, WorktreeInfo,
 };
 use gypaete_term::pty::Command;
 use gypaete_term::{EmulatorConfig, Palette};
@@ -29,6 +29,7 @@ use crate::handovers::{Handovers, can_be_handed_one};
 use crate::launcher::{HostLauncher, Launch, Report};
 use crate::messages::{Messages, Topic};
 use crate::proposals::{Proposals, Waiting};
+use crate::questions::Questions;
 use crate::records::{Record, Records};
 use crate::repositories::{Pending, Relocated, Removal, Repositories, Running, moved};
 use crate::updates::Updates;
@@ -96,6 +97,9 @@ pub(crate) enum Event {
     /// A thread took note that the directory of a repository was moved:
     /// what is kept of the sessions follows it.
     Relocated(Relocated),
+    /// What agents ask was written to disk, or could not be: what came of it
+    /// is there to be taken.
+    QuestionsWritten,
     HostMessage {
         link: u64,
         session: SessionId,
@@ -190,8 +194,8 @@ enum Work {
 /// A request waiting for its reply: who asked, and under which identifier.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Request {
-    client: u64,
-    id: u64,
+    pub(crate) client: u64,
+    pub(crate) id: u64,
 }
 
 struct Client {
@@ -285,6 +289,8 @@ pub(crate) struct Registry {
     /// What agents proposed to start, and the user has not answered.
     proposals: Proposals,
     handovers: Handovers,
+    /// What agents ask the user, and what the user follows.
+    questions: Questions,
     /// Those that are being started, each with the request for it.
     accepted: Vec<(Request, u64)>,
     /// What is to be written to the agents that run.
@@ -319,6 +325,7 @@ pub(crate) struct Parts {
     pub(crate) program: PathBuf,
     pub(crate) build: String,
     pub(crate) records: Records,
+    pub(crate) questions: Questions,
     pub(crate) repositories: Repositories,
     pub(crate) agents: Agents,
     pub(crate) events: SyncSender<Event>,
@@ -333,6 +340,7 @@ impl Registry {
             program,
             build,
             records,
+            questions,
             repositories,
             agents,
             events,
@@ -355,6 +363,7 @@ impl Registry {
             resuming: Vec::new(),
             proposals: Proposals::new(now_ms()),
             handovers: Handovers::new(now_ms()),
+            questions,
             accepted: Vec::new(),
             messages: Messages::default(),
             updates: Updates::default(),
@@ -531,6 +540,8 @@ impl Registry {
                     self.clearing.push((sessions, closed));
                 }
                 Event::Relocated(relocated) => self.follow(&relocated),
+                // Looked at after each event: see `answer_what_is_written`.
+                Event::QuestionsWritten => {}
                 Event::HostMessage {
                     link,
                     session,
@@ -547,6 +558,7 @@ impl Registry {
                 }
                 Event::Stop => break,
             }
+            self.answer_what_is_written();
             self.forget_the_lost();
             self.go_on_with_updates();
             self.tell_what_is_cleared();
@@ -918,6 +930,11 @@ impl Registry {
                     Err(error) => self.reply(request, ServerReply::Error(error)),
                 }
             }
+            ClientRequest::Questions(about) => {
+                if let Err(error) = self.about_questions(request, about) {
+                    self.reply(request, ServerReply::Error(error));
+                }
+            }
             ClientRequest::Propose { session, proposal } => {
                 let taken = self.propose(&session, proposal, "");
                 let reply = taken.map_or_else(ServerReply::Error, |()| ServerReply::Ok);
@@ -982,6 +999,79 @@ impl Registry {
                 format!("{} does not know this request", crate::SOFTWARE),
             ),
         }
+    }
+
+    /// Does what is asked about what waits for the user. What changes it is
+    /// answered once it is on disk.
+    fn about_questions(
+        &mut self,
+        request: Request,
+        about: QuestionRequest,
+    ) -> Result<(), ErrorReply> {
+        let now = now_ms();
+        let named = |id: &SessionId, why: &str| {
+            let known = self.listed().into_iter().find(|known| known.id == *id);
+            known.ok_or_else(|| ErrorReply::new(ErrorCode::NotFound, why))
+        };
+        let not_a_session = "this is not typed in a session";
+        match about {
+            QuestionRequest::List => {
+                let list = self.questions.list();
+                self.reply(request, ServerReply::Questions(list));
+                Ok(())
+            }
+            QuestionRequest::ReadDocument(id) => {
+                let document = self.questions.document(id)?;
+                self.reply(request, ServerReply::Document(document));
+                Ok(())
+            }
+            QuestionRequest::Ask { session, ask } => {
+                let from = named(&session, not_a_session)?;
+                self.questions.ask(request, &from, ask, now)
+            }
+            QuestionRequest::Answer { id, answers, to } => {
+                let gone = "the session that was to be given the answer is closed";
+                let to = to.map(|to| named(&to, gone)).transpose()?;
+                self.questions
+                    .answer(request, id, answers, to.as_ref(), now)
+            }
+            QuestionRequest::AnsweredInTerminal {
+                session,
+                id,
+                answer,
+            } => self
+                .questions
+                .answered_in_terminal(request, &session, id, &answer, now),
+            QuestionRequest::Change { id, change } => {
+                self.questions.change_step(request, id, change, now)
+            }
+            QuestionRequest::Follow {
+                session,
+                repository,
+                text,
+            } => {
+                let from = session.map(|session| named(&session, not_a_session));
+                let from = from.transpose()?;
+                self.questions
+                    .follow(request, from.as_ref(), &repository, &text, now)
+            }
+            QuestionRequest::TickFollowUp { id, done } => {
+                self.questions.tick(request, id, done, now)
+            }
+        }
+    }
+
+    /// Answers those whose change to what is asked is on disk by now, or
+    /// could not be written, and tells what changed.
+    fn answer_what_is_written(&mut self) {
+        let answers = self.questions.take_written();
+        if answers.is_empty() {
+            return;
+        }
+        for (request, reply) in answers {
+            self.reply(request, reply);
+        }
+        self.announce(&ServerEvent::QuestionsChanged, Vec::new());
     }
 
     /// Takes in a request that the agent of a session passes on to that of
@@ -1518,6 +1608,9 @@ impl Registry {
         // reports does not hold its agent up.
         let turn_ended = event.kind == AgentEventKind::TurnEnded;
         self.messages.reported(session, event.kind);
+        if event.kind == AgentEventKind::TurnStarted && self.questions.begun(session, now_ms()) {
+            self.announce(&ServerEvent::QuestionsChanged, Vec::new());
+        }
         self.send_to_host(session, HostRequest::AgentEvent(event));
         self.reply(request, ServerReply::Ok);
         // Nothing watches the repositories, and what an agent did there in
@@ -1611,10 +1704,13 @@ impl Registry {
     /// to be written to agents, after something happened.
     fn go_on_with_updates(&mut self) {
         let to_write = self.messages.sessions();
-        if (self.updates.is_empty() && to_write.is_empty()) || self.quitting.is_some() {
+        let is_nothing =
+            self.updates.is_empty() && to_write.is_empty() && !self.questions.has_held();
+        if is_nothing || self.quitting.is_some() {
             return;
         }
         let sessions = self.listed();
+        self.questions.settle(&sessions, &mut self.messages);
         let next_ticket = self.next_ticket.load(Ordering::Relaxed);
         let to_list =
             self.updates
@@ -1623,6 +1719,7 @@ impl Registry {
             self.list_to_update(repository, Listing::Changed);
         }
         let mut changed = Vec::new();
+        let mut answered = false;
         for id in self.messages.sessions() {
             let info = self.sessions.get(&id).map(|session| &session.info);
             let advance = self
@@ -1634,11 +1731,18 @@ impl Registry {
             match advance.written {
                 Some(Topic::Update) => self.updates.written(&id),
                 Some(Topic::Handover(number)) => changed.extend(self.handovers.written(number)),
+                Some(Topic::Answer(number)) => {
+                    self.questions.written(number, now_ms());
+                    answered = true;
+                }
                 None => {}
             }
         }
         changed.extend(self.handovers.describe(&sessions, &self.messages));
         self.tell_handovers(changed);
+        if self.questions.describe(&sessions, &self.messages) || answered {
+            self.announce(&ServerEvent::QuestionsChanged, Vec::new());
+        }
         if self.updates.describe(&sessions, &self.messages) {
             self.announce(&ServerEvent::WorktreesChanged, Vec::new());
         }
@@ -1759,14 +1863,16 @@ impl Registry {
             .unwrap_or(1);
         // Never below a session that is running, whatever the file says,
         // nor below one that is stopped: the file goes when the machine is
-        // restarted, and what is kept of the sessions does not.
+        // restarted, and what is kept of the sessions does not. Nor below
+        // one that asked something, which its answer still goes to.
         let highest = self
             .sessions
             .keys()
             .filter_map(|id| id.as_str().parse::<u64>().ok())
             .max()
             .unwrap_or(0)
-            .max(self.records.highest());
+            .max(self.records.highest())
+            .max(self.questions.highest_session());
         let next = stored.max(highest + 1);
         std::fs::write(&path, (next + 1).to_string())
             .map_err(|error| format!("failed to write {}: {error}", path.display()))?;

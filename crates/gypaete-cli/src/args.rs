@@ -78,6 +78,17 @@ Repositories and worktrees:
                                 is called this, with its branch
       -m, --model <model>       The model of an agent to start, instead of
                                 the default one
+  ask [--read <file>] <title>
+                            Ask the user of the session this is typed in to
+                            decide something: for its agent to type. What
+                            they have to know, the questions and their
+                            choices are on the standard input; ask --help
+                            says how they are written. Returns at once: the
+                            answer comes to the agent as a message
+  ask --answered <number> <answer>
+                            Say what the user answered in the terminal
+  follow <point>            Write down something the user wants to come back
+                            to, among what waits for them in the window
 
   daemon                    Run the daemon in the foreground; the other
                             commands start one when none is running
@@ -162,6 +173,20 @@ pub(crate) enum Command {
         model: String,
         summary: String,
     },
+    AskHelp,
+    /// Ask the user something, which the standard input says.
+    Ask {
+        title: String,
+        /// What to read before answering.
+        document: Option<PathBuf>,
+    },
+    /// Say what the user answered to a question in the terminal.
+    Answered {
+        id: u64,
+        answer: String,
+    },
+    /// Write down something to come back to.
+    Follow(String),
     Daemon {
         /// In the place of the daemon that runs, instead of leaving it
         /// alone.
@@ -284,6 +309,8 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command,
         "worktree" => parse_worktree(rest),
         "ready" => parse_ready(rest),
         "propose" => parse_propose(rest),
+        "ask" => parse_ask(rest),
+        "follow" => parse_follow(rest),
         _ => Err(format!("{command:?} is not a command")),
     }
 }
@@ -535,6 +562,67 @@ fn parse_propose(args: Vec<String>) -> Result<Command, String> {
     })
 }
 
+fn parse_ask(args: Vec<String>) -> Result<Command, String> {
+    if args.is_empty() {
+        return Ok(Command::AskHelp);
+    }
+    let mut document = None;
+    let mut answered = None;
+    let mut words = Vec::new();
+    let mut args = Arguments::new("ask", args);
+    while let Some(argument) = args.next() {
+        match argument {
+            Argument::Option(option, inline) => match option.as_str() {
+                "-h" | "--help" => return Ok(Command::AskHelp),
+                "--read" => document = Some(PathBuf::from(args.value(&option, inline)?)),
+                "--answered" => {
+                    let number = args.value(&option, inline)?;
+                    let id = number
+                        .parse()
+                        .map_err(|_| format!("{number:?} is not the number of a question"))?;
+                    answered = Some(id);
+                }
+                _ => return Err(args.unknown(&option)),
+            },
+            Argument::Word(word) => words.push(word),
+            Argument::End => words.extend(args.rest.by_ref()),
+        }
+    }
+    let words = words.join(" ");
+    match answered {
+        Some(_) if words.is_empty() => {
+            Err("ask --answered expects what the user decided".to_owned())
+        }
+        Some(_) if document.is_some() => {
+            Err("ask --answered takes nothing to read: the question has it".to_owned())
+        }
+        Some(id) => Ok(Command::Answered { id, answer: words }),
+        None if words.is_empty() => {
+            Err("ask expects what it is about, in one line; ask --help says the rest".to_owned())
+        }
+        None => Ok(Command::Ask {
+            title: words,
+            document,
+        }),
+    }
+}
+
+fn parse_follow(args: Vec<String>) -> Result<Command, String> {
+    let mut words = Vec::new();
+    let mut args = Arguments::new("follow", args);
+    while let Some(argument) = args.next() {
+        match argument {
+            Argument::Option(option, _) => return Err(args.unknown(&option)),
+            Argument::Word(word) => words.push(word),
+            Argument::End => words.extend(args.rest.by_ref()),
+        }
+    }
+    if words.is_empty() {
+        return Err("follow expects what to come back to".to_owned());
+    }
+    Ok(Command::Follow(words.join(" ")))
+}
+
 fn parse_ready(args: Vec<String>) -> Result<Command, String> {
     let mut directory = None;
     let mut undo = false;
@@ -571,6 +659,38 @@ mod tests {
 
     fn parse_words(words: &[&str]) -> Result<Command, String> {
         parse(words.iter().map(OsString::from))
+    }
+
+    #[test]
+    fn a_question_is_asked_or_said_to_be_answered() {
+        let ask = |words: &[&str]| parse_words(&[&["ask"], words].concat());
+        assert_eq!(ask(&[]), Ok(Command::AskHelp));
+        assert_eq!(ask(&["Merge", "--help"]), Ok(Command::AskHelp));
+        assert_eq!(
+            ask(&["--read", "docs/adr/0043.md", "Accept", "it"]),
+            Ok(Command::Ask {
+                title: "Accept it".to_owned(),
+                document: Some(PathBuf::from("docs/adr/0043.md")),
+            })
+        );
+        assert_eq!(
+            ask(&["--answered", "12", "Yes, both"]),
+            Ok(Command::Answered {
+                id: 12,
+                answer: "Yes, both".to_owned(),
+            })
+        );
+        assert!(ask(&["--answered", "12"]).is_err());
+        assert!(ask(&["--answered", "one", "Yes"]).is_err());
+        assert!(ask(&["--answered=12", "--read", "a", "Yes"]).is_err());
+        assert!(ask(&["--read", "a"]).is_err());
+        assert!(ask(&["--now", "Yes"]).is_err());
+
+        let follow = |words: &[&str]| parse_words(&[&["follow"], words].concat());
+        let point = Ok(Command::Follow("Try the icon".to_owned()));
+        assert_eq!(follow(&["Try the", "icon"]), point);
+        assert!(follow(&[]).is_err());
+        assert!(follow(&["--done", "1"]).is_err());
     }
 
     #[test]

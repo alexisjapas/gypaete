@@ -14,7 +14,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use gypaete_client::{
-    Client, ClientEvent, CreateSession, RemoteEvent, RemoteTerminal, SessionId, SessionInfo, Status,
+    Client, ClientEvent, CreateSession, QuestionStep, RemoteEvent, RemoteTerminal, SessionId,
+    SessionInfo, Status,
 };
 use gypaete_daemon::DATA_DIR_VARIABLE;
 use gypaete_proto::handshake::{self, Protocol, Told};
@@ -2540,4 +2541,74 @@ fn the_environment_of_an_agent_that_runs_follows_its_project() {
     std::fs::remove_file(app.join("preamble")).expect("forgotten by the agent");
     assert_eq!(watched(&tell("CwdChanged")), [".envrc", "tools"]);
     assert_eq!(command(), ("second".to_owned(), String::new()));
+}
+
+#[test]
+fn an_agent_asks_and_a_daemon_that_is_killed_loses_nothing() {
+    let sandbox = Sandbox::new();
+    let agent = sandbox.fake_agent();
+    let app = sandbox.repository("app");
+    assert_eq!(sandbox.run_in(&app, &["repo", "add"]).code, Some(0));
+    let new = ["new", "-d", "-r", "app", "-w", "fix", "--", &agent];
+    assert_eq!(sandbox.run(&new).code, Some(0));
+    let gypaete = |session: Option<&str>, args: &[&str], input: &str| {
+        let mut command = sandbox.command(args);
+        command.stdin(Stdio::piped()).stdout(Stdio::piped());
+        command.stderr(Stdio::piped()).env_remove(SESSION_VARIABLE);
+        if let Some(session) = session {
+            command.env(SESSION_VARIABLE, session);
+        }
+        let mut child = command.spawn().expect("gypaete runs");
+        let mut stdin = child.stdin.take().expect("it is piped");
+        // One that refuses before it reads hangs up.
+        let _ = stdin.write_all(input.as_bytes());
+        drop(stdin);
+        Run::from(child.wait_with_output().expect("it ends"))
+    };
+
+    let help = gypaete(None, &["ask", "--help"], "");
+    assert_eq!(help.code, Some(0), "{help:?}");
+    assert!(help.stdout.contains("* Yes, only when"), "{help:?}");
+    let document = app.join("0043.md");
+    std::fs::write(&document, "# One panel\n").expect("write");
+    let read = document.to_str().expect("a path that is text");
+    let ask = ["ask", "--read", read, "Accept ADR-0043"];
+    let asked = "What it changes.\n\n?\n* Yes\n- No\n";
+    assert_eq!(gypaete(None, &ask, asked).code, Some(1));
+    let refused = gypaete(Some("1"), &ask, "Do you agree?");
+    assert!(refused.stderr.contains("starts with ?"), "{refused:?}");
+    let said = gypaete(Some("1"), &ask, asked);
+    assert_eq!(said.code, Some(0), "{said:?}");
+    assert!(said.stdout.contains("ask --answered 1 "), "{said:?}");
+    assert!(said.stdout.contains("comes to you as a message"));
+    let point = ["follow", "Try the icon"];
+    assert_eq!(gypaete(Some("1"), &point, "").code, Some(0));
+
+    // Whoever was answered can count on it.
+    sandbox.kill_daemon();
+    assert_eq!(sandbox.run(&["list"]).code, Some(0));
+    let (client, _events) = sandbox.client();
+    let list = client.list_questions().expect("list");
+    let [question] = &list.questions[..] else {
+        panic!("one is asked: {list:?}");
+    };
+    assert_eq!(question.title, "Accept ADR-0043");
+    assert_eq!(question.context, "What it changes.");
+    assert_eq!(
+        (&*question.worktree, &*question.document),
+        ("fix", "0043.md")
+    );
+    // As it was then.
+    std::fs::remove_file(&document).expect("remove it");
+    let kept = client.read_document(question.id).expect("it is kept");
+    assert_eq!(kept.text, "# One panel");
+    assert_eq!(list.follow_ups[0].text, "Try the icon");
+    assert_eq!(list.follow_ups[0].worktree, "fix");
+
+    let answered = ["ask", "--answered", "1", "Yes, for now"];
+    assert_eq!(gypaete(Some("1"), &answered, "").code, Some(0));
+    assert_eq!(gypaete(Some("1"), &answered, "").code, Some(1));
+    let list = client.list_questions().expect("list");
+    let step = QuestionStep::InTerminal("Yes, for now".to_owned());
+    assert_eq!(list.questions[0].step, step);
 }

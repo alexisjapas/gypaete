@@ -2,7 +2,9 @@
 //! words, and its menu. Nothing here knows how a notification area is
 //! spoken to.
 
-use gypaete_client::{SessionId, SessionInfo, Status};
+use std::collections::HashSet;
+
+use gypaete_client::{Question, SessionId, SessionInfo, Status};
 use gypaete_eye::Eye;
 
 /// What a line of the menu that names a session is cut to, in characters:
@@ -74,6 +76,8 @@ pub(crate) enum Daemon<'a> {
     Absent,
     Running {
         sessions: &'a [SessionInfo],
+        /// What agents ask and the user has not answered.
+        questions: &'a [Question],
         build: Build,
     },
 }
@@ -86,7 +90,12 @@ pub(crate) fn shown(daemon: Daemon<'_>, window: bool, failure: Option<&str>) -> 
         .map(|failure| Entry::Said(failure.to_owned()))
         .into_iter()
         .collect();
-    let Daemon::Running { sessions, build } = daemon else {
+    let Daemon::Running {
+        sessions,
+        questions,
+        build,
+    } = daemon
+    else {
         menu.extend([
             Entry::Said("Gypaete is stopped.".to_owned()),
             Entry::Separator,
@@ -134,6 +143,21 @@ pub(crate) fn shown(daemon: Daemon<'_>, window: bool, failure: Option<&str>) -> 
         label: waits(session),
         action: Action::Open(Some(session.id.clone())),
     }));
+    // A question waits for the user also when nothing runs where it was
+    // asked.
+    menu.extend(questions.iter().map(|question| {
+        let there = |session: &&SessionInfo| Some(&session.id) == question.session.as_ref();
+        Entry::Line {
+            label: asks(question),
+            action: Action::Open(sessions.iter().find(there).map(|one| one.id.clone())),
+        }
+    }));
+    let asking = questions
+        .iter()
+        .map(|question| question.session.as_ref())
+        .filter(|session| !waiting.iter().any(|known| Some(&known.id) == *session));
+    // A session waits once, whatever it asks.
+    let waiting = waiting.len() + asking.collect::<HashSet<_>>().len();
     if !menu.is_empty() {
         menu.push(Entry::Separator);
     }
@@ -162,13 +186,13 @@ pub(crate) fn shown(daemon: Daemon<'_>, window: bool, failure: Option<&str>) -> 
         1 => "1 session".to_owned(),
         count => format!("{count} sessions"),
     };
-    match waiting.len() {
+    match waiting {
         0 => {}
         1 => summary.push_str(", 1 waits for you"),
         count => summary.push_str(&format!(", {count} wait for you")),
     }
     Shown {
-        eye: Eye::open(waiting.len(), working),
+        eye: Eye::open(waiting, working),
         summary,
         menu,
     }
@@ -204,6 +228,21 @@ fn waits(session: &SessionInfo) -> String {
     } else {
         format!("{name} waits: {}", session.status_detail)
     };
+    cut(line)
+}
+
+/// The line of a question: where it is asked, and what it is about.
+fn asks(question: &Question) -> String {
+    let place = [&question.worktree, &question.repository]
+        .into_iter()
+        .find(|place| !place.is_empty());
+    cut(match place {
+        Some(place) => format!("{place} asks: {}", question.title),
+        None => format!("An agent asks: {}", question.title),
+    })
+}
+
+fn cut(line: String) -> String {
     if line.chars().count() <= LINE_CHARACTERS {
         return line;
     }
@@ -262,6 +301,7 @@ mod tests {
     fn running(sessions: &[SessionInfo]) -> Shown {
         let daemon = Daemon::Running {
             sessions,
+            questions: &[],
             build: Build::Same,
         };
         shown(daemon, false, None)
@@ -281,6 +321,50 @@ mod tests {
                     line("Remove this icon", Action::Quit),
                 ],
             }
+        );
+    }
+
+    #[test]
+    fn a_question_waits_for_the_user_as_an_agent_does() {
+        let question = |session: &str, title: &str| Question {
+            session: Some(SessionId::new(session)),
+            repository: "gypaete".to_owned(),
+            worktree: "bones".to_owned(),
+            title: title.to_owned(),
+            ..Question::default()
+        };
+        let sessions = [
+            session("1", Status::Done, "I need an answer."),
+            session("2", Status::Waiting, ""),
+        ];
+        let questions = [
+            question("1", "Merge together"),
+            question("1", "And then?"),
+            question("2", "Which color?"),
+            // Its session was closed: it still waits.
+            Question {
+                worktree: String::new(),
+                ..question("9", "Which name?")
+            },
+        ];
+        let daemon = Daemon::Running {
+            sessions: &sessions,
+            questions: &questions,
+            build: Build::Same,
+        };
+        let told = shown(daemon, false, None);
+        assert_eq!(told.summary, "2 sessions, 3 wait for you");
+        assert_eq!(told.eye, Eye::open(3, 0));
+        let open = |session: Option<&str>| Action::Open(session.map(SessionId::new));
+        assert_eq!(
+            told.menu[1..6],
+            [
+                line("bones asks: Merge together", open(Some("1"))),
+                line("bones asks: And then?", open(Some("1"))),
+                line("bones asks: Which color?", open(Some("2"))),
+                line("gypaete asks: Which name?", open(None)),
+                Entry::Separator,
+            ]
         );
     }
 
@@ -398,6 +482,7 @@ mod tests {
         let other = shown(
             Daemon::Running {
                 sessions: &[],
+                questions: &[],
                 build: Build::Other,
             },
             false,
@@ -418,6 +503,7 @@ mod tests {
         let successor = shown(
             Daemon::Running {
                 sessions: &[],
+                questions: &[],
                 build: Build::Successor,
             },
             false,
@@ -439,6 +525,7 @@ mod tests {
         let sessions = [session("2", Status::Waiting, "")];
         let daemon = Daemon::Running {
             sessions: &sessions,
+            questions: &[],
             build: Build::Same,
         };
         let open = shown(daemon, true, None);
@@ -479,6 +566,7 @@ mod tests {
         assert_eq!(failed.menu.len(), 3);
         let daemon = Daemon::Running {
             sessions: &[],
+            questions: &[],
             build: Build::Same,
         };
         let failed = shown(daemon, false, Some("Gypaete was not restarted: too old"));

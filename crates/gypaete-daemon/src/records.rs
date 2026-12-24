@@ -158,26 +158,8 @@ impl Records {
     /// cannot be used is put aside rather than written over: the sessions
     /// it tells of are not listed, and nothing of it is lost.
     pub(crate) fn open(data_dir: &Path, runtime_dir: &Path) -> Self {
-        let directory = data_dir.join("sessions").join(name_of(runtime_dir));
-        let file = directory.join(FILE_NAME);
-        let known = match std::fs::read_to_string(&file) {
-            Ok(text) => parse(&text).unwrap_or_else(|reason| {
-                let aside = directory.join(format!("{FILE_NAME}.unusable"));
-                log::warn!(
-                    "the list of sessions, {}, cannot be used ({reason}): it is now {}",
-                    file.display(),
-                    aside.display()
-                );
-                let _ = std::fs::rename(&file, &aside);
-                Vec::new()
-            }),
-            Err(error) => {
-                if error.kind() != io::ErrorKind::NotFound {
-                    log::warn!("cannot read {}: {error}", file.display());
-                }
-                Vec::new()
-            }
-        };
+        let directory = directory(data_dir, runtime_dir);
+        let known = read_or_put_aside(&directory, FILE_NAME, parse).unwrap_or_default();
         let (lists, to_write) = mpsc::channel::<String>();
         let writer = {
             let directory = directory.clone();
@@ -189,7 +171,7 @@ impl Records {
                         while let Ok(newer) = to_write.try_recv() {
                             list = newer;
                         }
-                        write(&directory, &list);
+                        write_or_say_why(&directory, &list);
                     }
                 })
         };
@@ -286,37 +268,89 @@ impl Records {
             // Fails only when the thread is gone, which it is not before
             // the records are.
             Some((lists, _)) => drop(lists.send(list)),
-            None => write(&self.directory, &list),
+            None => write_or_say_why(&self.directory, &list),
+        }
+    }
+}
+
+/// Where what is kept of the sessions of `runtime_dir` is.
+pub(crate) fn directory(data_dir: &Path, runtime_dir: &Path) -> PathBuf {
+    data_dir.join("sessions").join(name_of(runtime_dir))
+}
+
+/// Reads a file of that directory; `None` when there is nothing to use in
+/// it. One that `parse` cannot read is put aside rather than written over.
+pub(crate) fn read_or_put_aside<T>(
+    directory: &Path,
+    name: &str,
+    parse: impl FnOnce(&str) -> Result<T, String>,
+) -> Option<T> {
+    let file = directory.join(name);
+    match std::fs::read_to_string(&file) {
+        Ok(text) => parse(&text)
+            .inspect_err(|reason| {
+                let aside = directory.join(format!("{name}.unusable"));
+                log::warn!(
+                    "{} cannot be used ({reason}): it is now {}",
+                    file.display(),
+                    aside.display()
+                );
+                let _ = std::fs::rename(&file, &aside);
+            })
+            .ok(),
+        Err(error) => {
+            if error.kind() != io::ErrorKind::NotFound {
+                log::warn!("cannot read {}: {error}", file.display());
+            }
+            None
         }
     }
 }
 
 /// Writes the list in its directory. What prevents it is said and no more:
 /// the sessions run all the same, and are only not found again later.
-fn write(directory: &Path, list: &str) {
-    let file = directory.join(FILE_NAME);
-    // Written beside the file, then put in its place: a crash leaves the
-    // list as it was, never half of one.
-    let beside = directory.join(format!("{FILE_NAME}.new"));
-    let written = DirBuilder::new()
+fn write_or_say_why(directory: &Path, list: &str) {
+    if let Err(error) = write(directory, FILE_NAME, list) {
+        let file = directory.join(FILE_NAME);
+        log::warn!("cannot write {}: {error}", file.display());
+    }
+}
+
+/// Writes a file of that directory, for the user alone. It is written beside
+/// the file, then put in its place: a crash leaves the file as it was, never
+/// half of one.
+pub(crate) fn write(directory: &Path, name: &str, text: &str) -> io::Result<()> {
+    let file = directory.join(name);
+    let beside = directory.join(format!("{name}.new"));
+    DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(directory)
         .and_then(|()| {
-            // For the user alone: what was asked of an agent is in the
-            // arguments of its session.
             let mut file = File::options()
                 .create(true)
                 .truncate(true)
                 .write(true)
                 .mode(0o600)
                 .open(&beside)?;
-            file.write_all(list.as_bytes())?;
+            file.write_all(text.as_bytes())?;
             file.sync_all()
         })
-        .and_then(|()| std::fs::rename(&beside, &file));
-    if let Err(error) = written {
-        log::warn!("cannot write {}: {error}", file.display());
+        .and_then(|()| std::fs::rename(&beside, &file))
+}
+
+/// Whether what is kept in a file is of the version this Gypaete reads.
+pub(crate) fn check_version(value: &Value, expected: u64) -> Result<(), String> {
+    let version = value
+        .get("version")
+        .and_then(Value::as_u64)
+        .ok_or("it does not say which version it is")?;
+    if version == expected {
+        Ok(())
+    } else {
+        Err(format!(
+            "it is of version {version}, and this Gypaete reads version {expected}"
+        ))
     }
 }
 
@@ -370,15 +404,7 @@ fn fnv1a(bytes: &[u8]) -> u64 {
 
 fn parse(text: &str) -> Result<Vec<Record>, String> {
     let value: Value = serde_json::from_str(text).map_err(|error| error.to_string())?;
-    let version = value
-        .get("version")
-        .and_then(Value::as_u64)
-        .ok_or("it does not say which version it is")?;
-    if version != FILE_VERSION {
-        return Err(format!(
-            "it is of version {version}, and this Gypaete reads version {FILE_VERSION}"
-        ));
-    }
+    check_version(&value, FILE_VERSION)?;
     let entries = value
         .get("sessions")
         .and_then(Value::as_array)
