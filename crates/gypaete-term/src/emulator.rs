@@ -21,6 +21,7 @@ use alacritty_terminal::vte::ansi::{
 use parking_lot::Mutex;
 
 use crate::color::{Palette, Rgb};
+use crate::lines::{FILLER, LineNumbers, LineText, SECOND_HALF};
 use crate::scheme::{self, Listener};
 use crate::snapshot::{Cell, CellFlags, Cursor, CursorShape, GridSize, Modes, Snapshot};
 
@@ -70,6 +71,30 @@ pub struct Emulator {
     size: GridSize,
     /// Cell size in pixels, reported to programs that ask for it.
     cell_pixels: (u16, u16),
+    numbers: Numbers,
+}
+
+/// What the numbers of the lines are counted from (see [`LineNumbers`]).
+#[derive(Debug)]
+struct Numbers {
+    numbering: u32,
+    /// The number of the line in the first row of the screen when the view
+    /// is at the bottom: how many lines came before it.
+    above: u64,
+    /// The most lines the history holds.
+    limit: usize,
+    /// While a program has the alternate screen: where the view of the main
+    /// one was.
+    main_view: usize,
+}
+
+impl Numbers {
+    /// Lines cannot be followed from before to now: the numbers given so
+    /// far name nothing any more.
+    fn start_again(&mut self, history: usize) {
+        self.numbering = self.numbering.wrapping_add(1).max(1);
+        self.above = history as u64;
+    }
 }
 
 impl fmt::Debug for Emulator {
@@ -99,6 +124,12 @@ impl Emulator {
             scheme: Listener::default(),
             size,
             cell_pixels: (0, 0),
+            numbers: Numbers {
+                numbering: 1,
+                above: 0,
+                limit: config.scrollback_lines,
+                main_view: 0,
+            },
         }
     }
 
@@ -123,7 +154,7 @@ impl Emulator {
     /// Feeds program output to the emulator.
     pub fn advance(&mut self, bytes: &[u8]) {
         let asked = self.scheme.read(bytes);
-        self.parser.advance(&mut self.term, bytes);
+        self.counting_lines(|this| this.parser.advance(&mut this.term, bytes));
         self.collect_events();
         for _ in 0..asked {
             let answer = scheme::report(self.palette.is_dark());
@@ -151,7 +182,7 @@ impl Emulator {
     pub fn end_expired_sync(&mut self, now: Instant) -> bool {
         match self.sync_deadline() {
             Some(deadline) if deadline <= now => {
-                self.parser.stop_sync(&mut self.term);
+                self.counting_lines(|this| this.parser.stop_sync(&mut this.term));
                 self.collect_events();
                 true
             }
@@ -171,7 +202,117 @@ impl Emulator {
         if size != self.size {
             self.size = size;
             self.term.resize(TermSize(size));
+            // Lines are cut elsewhere, or came back from the history.
+            self.numbers.start_again(self.history_size());
         }
+    }
+
+    /// Runs `change`, which writes to the terminal, and counts the lines it
+    /// adds to the history, which is what the numbers of the lines follow.
+    ///
+    /// The emulator does not tell how many it added, and the length of the
+    /// history stops telling once it is full. A view that is scrolled back
+    /// tells: it moves back by as many. So the view is one line back
+    /// meanwhile, and is then put where it would have been.
+    fn counting_lines(&mut self, change: impl FnOnce(&mut Self)) {
+        let was_alternate = self.on_alternate_screen();
+        let (placed, history) = (self.display_offset(), self.history_size());
+        // The alternate screen has no history: nothing to count there.
+        let watched = !was_alternate && history > 0;
+        if watched {
+            self.move_view(1);
+        }
+        change(self);
+
+        let (moved, now) = (self.display_offset(), self.history_size());
+        match (was_alternate, self.on_alternate_screen()) {
+            (false, false) if watched => {
+                // At the bottom: the history was cleared. At the start of a
+                // full history: all it held is gone, and more may be.
+                if moved == 0 || moved >= self.numbers.limit {
+                    self.numbers.start_again(now);
+                } else {
+                    self.numbers.above += (moved - 1) as u64;
+                }
+                self.move_view(followed(placed, moved));
+            }
+            (false, false) => {
+                self.numbers.above += now as u64;
+                // It filled up: how many came before is not known.
+                if now > 0 && now >= self.numbers.limit {
+                    self.numbers.start_again(now);
+                }
+            }
+            (false, true) => {
+                self.numbers.main_view = placed;
+                self.numbers.start_again(now);
+            }
+            (true, false) => {
+                self.move_view(followed(self.numbers.main_view, moved));
+                self.numbers.start_again(now);
+            }
+            (true, true) => {}
+        }
+    }
+
+    fn on_alternate_screen(&self) -> bool {
+        self.term.mode().contains(TermMode::ALT_SCREEN)
+    }
+
+    /// Moves the view without announcing it, unlike [`Self::scroll_to`].
+    fn move_view(&mut self, offset: usize) {
+        let grid = self.term.grid_mut();
+        grid.scroll_display(Scroll::Bottom);
+        grid.scroll_display(Scroll::Delta(i32::try_from(offset).unwrap_or(i32::MAX)));
+    }
+
+    fn line_numbers(&self) -> LineNumbers {
+        let above = self.numbers.above;
+        LineNumbers {
+            numbering: self.numbers.numbering,
+            first: above.saturating_sub(self.display_offset() as u64),
+            oldest: above.saturating_sub(self.history_size() as u64),
+        }
+    }
+
+    /// The text of the lines from `first` on, `count` of them or as many as
+    /// there are down to the last row of the screen. Nothing when `first` is
+    /// not a line the terminal holds, or when `numbering` is over.
+    pub fn read_lines(&self, numbering: u32, first: u64, count: usize) -> Vec<LineText> {
+        let above = self.numbers.above;
+        let end = above + u64::from(self.size.rows);
+        if numbering != self.numbers.numbering
+            || !(self.line_numbers().oldest..end).contains(&first)
+        {
+            return Vec::new();
+        }
+        (first..end.min(first.saturating_add(count as u64)))
+            // Lines of the history are below zero.
+            .map(|number| self.line_text(Line((number as i64 - above as i64) as i32)))
+            .collect()
+    }
+
+    fn line_text(&self, line: Line) -> LineText {
+        let row = &self.term.grid()[line];
+        let mut text = LineText {
+            cells: Vec::with_capacity(usize::from(self.size.cols)),
+            ..LineText::default()
+        };
+        for col in 0..self.size.cols {
+            let cell = &row[Column(usize::from(col))];
+            text.cells.push(match cell.c {
+                _ if cell.flags.contains(Flags::WIDE_CHAR_SPACER) => SECOND_HALF,
+                _ if cell.flags.contains(Flags::LEADING_WIDE_CHAR_SPACER) => FILLER,
+                // As on the screen: see `convert_cell`.
+                '\t' => ' ',
+                ch => ch,
+            });
+            let marks = cell.zerowidth().into_iter().flatten();
+            text.combining.extend(marks.map(|mark| (col, *mark)));
+            text.goes_on = cell.flags.contains(Flags::WRAPLINE);
+        }
+        text.trim();
+        text
     }
 
     /// Scrolls the view by `lines`: positive moves back into history.
@@ -324,6 +465,7 @@ impl Emulator {
 
         out.size = self.size;
         out.display_offset = display_offset;
+        out.lines = Some(self.line_numbers());
         out.foreground = foreground;
         out.background = background;
         out.modes = convert_modes(content.mode);
@@ -492,6 +634,17 @@ impl Emulator {
                 | Event::ChildExit(_) => {}
             }
         }
+    }
+}
+
+/// Where a view that was `placed` lines back is, now that one that was one
+/// line back is `moved` lines back: on the lines it showed, or at the bottom
+/// if it was there or if the history was cleared.
+fn followed(placed: usize, moved: usize) -> usize {
+    if placed == 0 || moved == 0 {
+        0
+    } else {
+        placed + (moved - 1)
     }
 }
 
@@ -941,6 +1094,139 @@ mod tests {
         let after = snapshot(&emulator);
         assert_eq!(after.text(), before.text());
         assert_eq!(after.display_offset, 4);
+    }
+
+    /// An emulator with a history of at most `limit` lines.
+    fn emulator_keeping(limit: usize) -> Emulator {
+        let config = EmulatorConfig {
+            scrollback_lines: limit,
+            ..EmulatorConfig::default()
+        };
+        Emulator::new(GridSize::new(10, 3), config)
+    }
+
+    /// The line a number names, and the row that shows it.
+    fn numbered(emulator: &Emulator, number: u64) -> Option<String> {
+        let numbering = emulator.line_numbers().numbering;
+        let lines = emulator.read_lines(numbering, number, 1);
+        Some(lines.first()?.cells.iter().collect())
+    }
+
+    #[test]
+    fn a_line_keeps_its_number_from_the_screen_to_the_end_of_the_history() {
+        let mut emulator = emulator_keeping(20);
+        emulator.advance(b"line0\r\nline1\r\nline2");
+        let start = emulator.line_numbers();
+        assert_eq!((start.first, start.oldest), (0, 0));
+        assert_ne!(start.numbering, 0);
+
+        // Past the point where the history is full, which is where its
+        // length stops telling anything, and with views anywhere.
+        for number in 3..200_u64 {
+            emulator.scroll_to((number % 7) as usize);
+            let offset = emulator.display_offset();
+            emulator.advance(format!("\r\nline{number}").as_bytes());
+
+            let numbers = emulator.line_numbers();
+            assert_eq!(numbers.numbering, start.numbering);
+            assert_eq!(numbers.oldest, (number - 2).saturating_sub(20));
+            // The view is where it would be without the count.
+            let expected = if offset == 0 { 0 } else { offset + 1 };
+            assert_eq!(emulator.display_offset(), expected.min(20));
+            let shown = snapshot(&emulator);
+            assert_eq!(shown.lines, Some(numbers));
+            assert_eq!(shown.row_text(0), format!("line{}", numbers.first));
+            for held in numbers.oldest..=number {
+                assert_eq!(numbered(&emulator, held), Some(format!("line{held}")));
+            }
+            assert_eq!(numbered(&emulator, number + 1), None);
+            if numbers.oldest > 0 {
+                assert_eq!(numbered(&emulator, numbers.oldest - 1), None);
+            }
+        }
+        // Numbers of another numbering name nothing.
+        assert_eq!(emulator.read_lines(0, 199, 1), Vec::new());
+        // No more than there are.
+        let last = emulator.read_lines(start.numbering, 198, 1000);
+        assert_eq!(last.len(), 2);
+    }
+
+    #[test]
+    fn lines_that_go_up_under_a_fixed_row_are_counted_as_well() {
+        // A program that keeps its last row in place, as one with a prompt.
+        let mut emulator = emulator_keeping(20);
+        emulator.advance(b"a\r\nb\r\nprompt\x1b[1;2r\x1b[2;1H");
+        emulator.advance(b"\r\nc\r\nd\r\ne");
+        assert_eq!(snapshot(&emulator).text(), "d\ne\nprompt");
+        assert_eq!(emulator.line_numbers().first, 3);
+        assert_eq!(numbered(&emulator, 0).as_deref(), Some("a"));
+        assert_eq!(numbered(&emulator, 2).as_deref(), Some("c"));
+    }
+
+    #[test]
+    fn a_new_numbering_starts_when_lines_cannot_be_followed() {
+        let mut emulator = emulator_keeping(20);
+        let changes = |emulator: &mut Emulator, output: &[u8]| {
+            let before = emulator.line_numbers().numbering;
+            emulator.advance(output);
+            emulator.line_numbers().numbering != before
+        };
+        assert!(!changes(&mut emulator, b"1\r\n2\r\n3\r\n4\r\n5\r\n6"));
+        assert!(!changes(&mut emulator, b"\x1b[2J\x1b[H7\r\n8"));
+        // More than the history holds, all at once.
+        assert!(changes(&mut emulator, &b"x\r\n".repeat(50)));
+        assert!(!changes(&mut emulator, b"x\r\n"));
+        assert!(changes(&mut emulator, b"\x1b[3J"));
+        // Nothing is left to clear.
+        assert!(!changes(&mut emulator, b"\x1b[3J"));
+        assert!(!changes(&mut emulator, b"9\r\n10\r\n11\r\n12\r\n13"));
+        emulator.resize(GridSize::new(10, 3), (8, 16));
+        assert!(!changes(&mut emulator, b""));
+        assert!(changes(&mut emulator, b"\x1b[?1049h"));
+        assert!(!changes(&mut emulator, b"an editor\r\n\r\n\r\n\r\n"));
+        assert!(changes(&mut emulator, b"\x1b[?1049l"));
+        assert!(changes(&mut emulator, b"\x1bc"));
+    }
+
+    #[test]
+    fn the_alternate_screen_leaves_the_view_where_it_was() {
+        for placed in [0, 2] {
+            let mut emulator = emulator(10, 3);
+            emulator.advance(b"1\r\n2\r\n3\r\n4\r\n5\r\n6");
+            emulator.scroll_to(placed);
+            let before = snapshot(&emulator);
+            emulator.advance(b"\x1b[?1049han editor");
+            let numbers = emulator.line_numbers();
+            assert_eq!((numbers.first, numbers.oldest), (0, 0));
+            emulator.advance(b"\r\nstill\x1b[?1049l");
+            assert_eq!(emulator.display_offset(), placed);
+            assert_eq!(snapshot(&emulator).text(), before.text());
+
+            // In and out in one go, with lines before and after.
+            emulator.advance(b"\r\n7\x1b[?1049hx\x1b[?1049l\r\n8");
+            let expected = if placed == 0 { 0 } else { placed + 2 };
+            assert_eq!(emulator.display_offset(), expected);
+            let numbers = emulator.line_numbers();
+            let row = snapshot(&emulator).row_text(0);
+            assert_eq!(numbered(&emulator, numbers.first), Some(row));
+        }
+    }
+
+    #[test]
+    fn a_line_that_is_read_is_the_one_a_screen_shows() {
+        let mut emulator = emulator(10, 4);
+        emulator.advance(
+            "a\u{301}b\t日本日本 x\u{301}\r\n\x1b[41mred   \x1b[0m\r\n  \r\n012345678日".as_bytes(),
+        );
+        let screen = snapshot(&emulator);
+        let numbers = emulator.line_numbers();
+        for row in 0..4 {
+            assert_eq!(
+                emulator.read_lines(numbers.numbering, numbers.first + u64::from(row), 1),
+                [LineText::of(&screen, row)],
+                "row {row}"
+            );
+        }
     }
 
     #[test]

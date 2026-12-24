@@ -44,7 +44,7 @@ pub use crate::start::{
     OwnProgram, PROGRAM_VARIABLE, REPLACE_OPTION, daemon_program, replace_daemon, start_daemon,
     start_tray, tray_program, wait_for_starting_daemon, window_program,
 };
-pub use crate::terminal::{RemoteEvent, RemoteTerminal};
+pub use crate::terminal::{LineReader, RemoteEvent, RemoteTerminal};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ClientError {
@@ -672,7 +672,7 @@ impl Inner {
     }
 
     /// Sends a request and waits for its reply.
-    fn request(&self, request: ClientRequest) -> Result<ServerReply, ClientError> {
+    pub(crate) fn request(&self, request: ClientRequest) -> Result<ServerReply, ClientError> {
         self.request_with(request, None)
     }
 
@@ -853,7 +853,7 @@ impl Drop for Inner {
     }
 }
 
-fn unexpected(reply: ServerReply) -> ClientError {
+pub(crate) fn unexpected(reply: ServerReply) -> ClientError {
     log::warn!("unexpected reply from the daemon: {reply:?}");
     ClientError::UnexpectedReply
 }

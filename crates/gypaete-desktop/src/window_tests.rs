@@ -659,8 +659,50 @@ impl Harness {
     /// The text selected in the terminal shown.
     fn selected(&mut self) -> Option<String> {
         let view = self.view();
-        self.cx
-            .update(|cx| view.read(cx).selected_text().map(str::to_owned))
+        self.cx.update(|cx| view.read(cx).selected_text())
+    }
+
+    /// Whether a drag that selects makes the terminal scroll.
+    fn scrolls_to_select(&mut self) -> bool {
+        let view = self.view();
+        self.cx.update(|cx| view.read(cx).is_scrolling_to_select())
+    }
+
+    /// Moves the pointer to a point given in cells, with the left button
+    /// held.
+    fn drag_on_to(&mut self, to: (f32, f32), modifiers: Modifiers) {
+        let position = self.in_cells(to);
+        self.dispatch(PlatformInput::MouseMove(MouseMoveEvent {
+            position,
+            pressed_button: Some(MouseButton::Left),
+            modifiers,
+        }));
+    }
+
+    /// Lets the time go on, a frame after the other, until the terminal
+    /// shows what `done` says.
+    fn scroll_until(&mut self, what: &str, done: impl Fn(&Snapshot) -> bool) {
+        let deadline = Instant::now() + TIMEOUT;
+        while !done(&self.screen()) {
+            assert!(Instant::now() < deadline, "never reached: {what}");
+            self.cx.advance_clock(Duration::from_millis(40));
+            self.draw();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// Draws frames until the primary selection holds something else than
+    /// `before`: what is out of sight is read from the host first.
+    fn primary_after(&mut self, before: Option<&str>) -> String {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            self.draw();
+            match self.primary() {
+                Some(text) if Some(text.as_str()) != before => return text,
+                _ => assert!(Instant::now() < deadline, "nothing was copied"),
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     /// What the primary selection holds.
@@ -1274,6 +1316,275 @@ fn a_selection_goes_away_with_the_text_it_was_made_on() {
     // Nothing to copy any more: the clipboard is not written to.
     harness.press("ctrl-shift-c");
     assert_eq!(harness.clipboard(), None);
+}
+
+/// Prints `line 1` to `line 500`, then waits for lines to be typed, and
+/// runs what follows after the first one.
+macro_rules! five_hundred_lines {
+    ($then:literal) => {
+        concat!(
+            r"i=1; while [ $i -le 500 ]; do printf 'line %s\r\n' $i; i=$((i + 1)); done; ",
+            "read -r _; ",
+            $then,
+            "; read -r _"
+        )
+    };
+}
+
+/// The lines `line <first>` to `line <last>`, as they are copied.
+fn numbered_lines(first: usize, last: usize) -> String {
+    let lines: Vec<String> = (first..=last).map(|line| format!("line {line}")).collect();
+    lines.join("\n")
+}
+
+const SHIFT: Modifiers = Modifiers {
+    shift: true,
+    control: false,
+    alt: false,
+    platform: false,
+    function: false,
+};
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_drag_past_the_top_scrolls_and_selects_until_it_is_released() {
+    let mut harness = Harness::start(five_hundred_lines!(":"));
+    harness.wait_until("the last line", |screen| {
+        screen.text().ends_with("line 500")
+    });
+    let rows = harness.screen().size.rows;
+    let last = f32::from(rows) - 1.5;
+
+    harness.press_on((7.9, last), MouseButton::Left, 1, Modifiers::default());
+    harness.drag_on_to((0.2, 3.5), Modifiers::default());
+    assert!(!harness.scrolls_to_select(), "not from inside the grid");
+    // Above the terminal, where the window has something else.
+    harness.drag_on_to((0.2, -1.5), Modifiers::default());
+    assert!(harness.scrolls_to_select());
+    harness.scroll_until("some way back", |screen| screen.display_offset >= 40);
+    // Back inside, it stops: time goes on, and nothing moves.
+    harness.drag_on_to((0.2, 0.5), Modifiers::default());
+    assert!(!harness.scrolls_to_select());
+    harness.draw();
+    std::thread::sleep(Duration::from_millis(50));
+    harness.draw();
+    let stopped = harness.screen();
+    harness.cx.advance_clock(Duration::from_secs(2));
+    std::thread::sleep(Duration::from_millis(50));
+    harness.draw();
+    assert_eq!(harness.screen().display_offset, stopped.display_offset);
+
+    // What is on the screen is highlighted to its last row.
+    let rendering = harness.render("a_drag_past_the_top_scrolls_and_selects");
+    assert!(rendering.cell_is(20, rows - 1, stopped.foreground));
+
+    harness.release_on((0.2, 0.5), MouseButton::Left, Modifiers::default());
+    let first: usize = stopped.row_text(0)["line ".len()..]
+        .parse()
+        .expect("a number");
+    assert!(first < 500 - usize::from(rows));
+    let copied = harness.primary_after(None);
+    assert_eq!(copied, numbered_lines(first, 500));
+    assert_eq!(harness.selected().as_deref(), Some(copied.as_str()));
+
+    // Further away, to the very first line, where there is nothing more to
+    // scroll to: nothing runs any more, with the button still held.
+    harness.press_on((7.9, 5.5), MouseButton::Left, 1, Modifiers::default());
+    harness.drag_on_to((0.2, -30.), Modifiers::default());
+    harness.scroll_until("the first line", |screen| screen.row_text(0) == "line 1");
+    harness.cx.advance_clock(Duration::from_millis(100));
+    harness.draw();
+    assert!(!harness.scrolls_to_select());
+    // And down again, past the bottom.
+    harness.drag_on_to((30., f32::from(rows) + 20.), Modifiers::default());
+    assert!(harness.scrolls_to_select());
+    harness.scroll_until("the last line", |screen| screen.display_offset == 0);
+    harness.release_on(
+        (30., f32::from(rows) + 20.),
+        MouseButton::Left,
+        Modifiers::default(),
+    );
+    assert!(!harness.scrolls_to_select());
+    let copied = harness.primary_after(Some(&copied));
+    assert!(copied.ends_with("line 499\nline 500\n"), "{copied:?}");
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_drag_stops_scrolling_when_its_terminal_is_not_shown_any_more() {
+    let mut harness = Harness::start(five_hundred_lines!(":"));
+    harness.wait_until("the last line", |screen| {
+        screen.text().ends_with("line 500")
+    });
+    harness.press_on((7.9, 5.5), MouseButton::Left, 1, Modifiers::default());
+    harness.drag_on_to((0.2, -0.3), Modifiers::default());
+    assert!(harness.scrolls_to_select());
+    let first = harness.view();
+
+    // Another session takes its place, with the button still held.
+    harness.start_session("printf other; read -r _");
+    harness.wait_until("the other session", |screen| screen.text() == "other");
+    for _ in 0..200 {
+        harness.cx.advance_clock(Duration::from_millis(40));
+        harness.draw();
+    }
+    let scrolls = harness
+        .cx
+        .update(|cx| first.read(cx).is_scrolling_to_select());
+    assert!(!scrolls);
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_selection_is_kept_while_the_wheel_scrolls_and_shift_extends_it() {
+    let mut harness = Harness::start(five_hundred_lines!(":"));
+    harness.wait_until("the last line", |screen| {
+        screen.text().ends_with("line 500")
+    });
+    let rows = harness.screen().size.rows;
+    let last = f32::from(rows) - 1.5;
+    harness.drag((5.2, last), (7.8, last), Modifiers::default());
+    assert_eq!(harness.selected().as_deref(), Some("500"));
+
+    // Out of sight: nothing is highlighted, and it can still be copied.
+    harness.turn_wheel(2, 1, 400.);
+    harness.wait_until("scrolled back", |screen| screen.display_offset == 400);
+    let top = harness.screen().row_text(0);
+    let first: usize = top["line ".len()..].parse().expect("a number");
+    let rendering = harness.render("a_selection_is_kept_while_the_wheel_scrolls");
+    let background = harness.screen().background;
+    assert_eq!(rendering.ink(rows - 2, 10, 40, background), 0);
+    harness.press("ctrl-shift-c");
+    let deadline = Instant::now() + TIMEOUT;
+    while harness.clipboard().as_deref() != Some("500") {
+        assert!(Instant::now() < deadline, "it was never copied");
+        harness.draw();
+    }
+
+    // Extended to there, from where it started.
+    harness.press_on((0.2, 0.5), MouseButton::Left, 1, SHIFT);
+    harness.release_on((0.2, 0.5), MouseButton::Left, SHIFT);
+    let copied = harness.primary_after(Some("500"));
+    assert_eq!(copied, numbered_lines(first, 499) + "\nline ");
+
+    // The wheel, during a drag: the text comes to the pointer.
+    harness.press_on((0.2, 0.5), MouseButton::Left, 1, Modifiers::default());
+    harness.turn_wheel(0, 3, -10.);
+    harness.wait_until("scrolled down", |screen| screen.display_offset == 390);
+    harness.drag_on_to((0.2, 0.6), Modifiers::default());
+    harness.release_on((0.2, 0.6), MouseButton::Left, Modifiers::default());
+    let copied = harness.primary_after(Some(&copied));
+    assert_eq!(copied, numbered_lines(first, first + 9));
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_word_is_taken_whole_past_the_edge_of_the_screen() {
+    // One line without a blank, far longer than what the window shows.
+    let mut harness = Harness::start(concat!(
+        r"printf 'before\r\nsee '; printf '%05000d' 7; printf ' end\r\n'; ",
+        r"i=0; while [ $i -lt 9 ]; do printf 'after\r\n'; i=$((i + 1)); done; read -r _",
+    ));
+    harness.wait_until("all of it", |screen| {
+        screen.cursor.is_some_and(|cursor| cursor.col == 0) && screen.text().ends_with("after")
+    });
+    harness.turn_wheel(2, 1, 12.);
+    harness.wait_until("scrolled back", |screen| screen.display_offset == 12);
+    harness.click_times((6.5, 4.5), 2);
+    let word = harness.primary_after(None);
+    assert_eq!(word, format!("{:05000}", 7));
+    harness.click_times((6.5, 4.5), 3);
+    // The second of the three clicks copied the word again.
+    let line = harness.primary_after(Some(&word));
+    assert_eq!(line, format!("see {word} end"));
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn what_was_written_over_out_of_sight_is_not_copied() {
+    // The program writes over the last line, which the window does not show.
+    let mut harness = Harness::start(five_hundred_lines!(r"printf '\033[2A\rLINE\r\n\n'"));
+    harness.wait_until("the last line", |screen| {
+        screen.text().ends_with("line 500")
+    });
+    let last = f32::from(harness.screen().size.rows) - 1.5;
+    harness.drag((7.8, last), (0.2, last), Modifiers::default());
+    assert_eq!(harness.primary().as_deref(), Some("line 500"));
+    let view = harness.view();
+    harness.press("enter");
+    harness.cx.update(|cx| {
+        // Before the window hears of what the program wrote.
+        let view = view.read(cx);
+        assert_eq!(view.snapshot.display_offset, 0);
+    });
+    harness.turn_wheel(2, 1, 100.);
+    harness.wait_until("scrolled back", |screen| screen.display_offset >= 100);
+    std::thread::sleep(Duration::from_millis(100));
+
+    harness.press("ctrl-shift-c");
+    let deadline = Instant::now() + TIMEOUT;
+    while harness.selected().is_some() {
+        assert!(Instant::now() < deadline, "the selection stayed");
+        harness.draw();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(harness.clipboard(), None);
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_selection_is_over_when_the_terminal_changes_under_it() {
+    for (what, then) in [
+        ("history", five_hundred_lines!(r"printf '\033[3Jdone'")),
+        (
+            "alternate",
+            five_hundred_lines!(r"printf '\033[?1049hdone'"),
+        ),
+        ("size", five_hundred_lines!("printf done")),
+    ] {
+        let mut harness = Harness::start(then);
+        harness.wait_until("the last line", |screen| {
+            screen.text().ends_with("line 500")
+        });
+        harness.turn_wheel(2, 1, 100.);
+        harness.wait_until("scrolled back", |screen| screen.display_offset == 100);
+        harness.drag((0.2, 3.5), (3.8, 3.5), Modifiers::default());
+        assert_eq!(harness.selected().as_deref(), Some("line"));
+        if what == "size" {
+            harness.resize(700., 500.);
+            harness.wait_until("the other size", |screen| screen.size.cols < 85);
+        }
+        harness.press("enter");
+        harness.wait_until("the program went on", |screen| {
+            screen.text().contains("done")
+        });
+        assert_eq!(harness.selected(), None, "{what}");
+        harness.press("ctrl-shift-c");
+        harness.draw();
+        assert_eq!(harness.clipboard(), None, "{what}");
+    }
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn shift_and_a_click_extend_even_when_the_program_has_the_mouse() {
+    let mut harness = Harness::start(
+        r"printf '\033[?1002h\033[?1006hready to go\r\n\nmore of it\r\n'; read -r _",
+    );
+    harness.wait_for_cursor(0, 3);
+    harness.drag((0.2, 0.5), (4.8, 0.5), SHIFT);
+    assert_eq!(harness.primary().as_deref(), Some("ready"));
+    harness.press_on((3.8, 2.5), MouseButton::Left, 1, SHIFT);
+    harness.release_on((3.8, 2.5), MouseButton::Left, SHIFT);
+    assert_eq!(harness.primary().as_deref(), Some("ready to go\n\nmore"));
+    // Dragged, it selects anew: nothing else does for such a program.
+    harness.drag((6.2, 0.5), (7.8, 0.5), SHIFT);
+    assert_eq!(harness.primary().as_deref(), Some("to"));
+    assert_eq!(
+        harness.screen().row_text(3),
+        "",
+        "the program heard nothing"
+    );
 }
 
 #[test]

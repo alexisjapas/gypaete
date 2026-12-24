@@ -10,10 +10,11 @@
 
 use std::fmt;
 
-use gypaete_term::{GridSize, Palette, Rgb};
+use gypaete_term::{GridSize, LineText, Palette, Rgb};
 
 use crate::frame::Frame;
 use crate::framing::{ProtocolError, WireMessage};
+use crate::lines::{self, ReadLines};
 use crate::wire;
 
 /// Identifies a session on one daemon.
@@ -498,6 +499,10 @@ pub enum ClientRequest {
         session: SessionId,
         palette: Palette,
     },
+    /// The text of lines of a session this client is attached to, wherever
+    /// they are. The numbering is one that a frame gave: a host that gives
+    /// none does not answer. Answered with [`ServerReply::Lines`].
+    ReadLines { session: SessionId, read: ReadLines },
     /// Hangs up on the program if it still runs, and forgets the session:
     /// what the daemon kept of it is gone, and so is what its terminal
     /// showed. Answered with [`ServerReply::Ok`].
@@ -658,10 +663,6 @@ pub struct ClientMessage {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "they are passed on one at a time, never kept in numbers"
-)]
 pub enum ServerReply {
     Ok,
     Error(ErrorReply),
@@ -678,6 +679,9 @@ pub enum ServerReply {
     Agents(Vec<AgentInfo>),
     ProposedName(String),
     Comparison(Comparison),
+    /// The lines from the first one asked for on; none when the terminal
+    /// does not hold it.
+    Lines(Vec<LineText>),
 }
 
 /// Something the daemon tells a client without being asked.
@@ -753,6 +757,12 @@ pub enum HostRequest {
         subscription: u64,
         palette: Palette,
     },
+    /// The text of lines, for the client of `subscription`. Each is answered
+    /// in its turn, with [`HostMessage::Lines`].
+    ReadLines {
+        subscription: u64,
+        read: ReadLines,
+    },
     /// Hangs up on the program if it still runs, then exits.
     Close,
     /// What the agent of the session reports about itself.
@@ -763,10 +773,6 @@ pub enum HostRequest {
 
 /// Host to daemon.
 #[derive(Clone, Debug, PartialEq)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "they are passed on one at a time, never kept in numbers"
-)]
 pub enum HostMessage {
     /// Sent first, then again whenever the title, the size, the exit status
     /// or the status of the agent changes.
@@ -777,6 +783,10 @@ pub enum HostMessage {
     },
     Bell,
     ClipboardStore(String),
+    Lines {
+        subscription: u64,
+        lines: Vec<LineText>,
+    },
     /// A message this version does not know.
     Unknown,
 }
@@ -828,6 +838,9 @@ impl WireMessage for ClientMessage {
             }
             ClientRequest::SetPalette { session, palette } => {
                 (Some(session), Body::SetPalette(palette_to_wire(palette)))
+            }
+            ClientRequest::ReadLines { session, read } => {
+                (Some(session), Body::ReadLines(lines::read_to_wire(*read)))
             }
             ClientRequest::CloseSession(session) => {
                 (Some(session), Body::CloseSession(wire::CloseSession {}))
@@ -1047,6 +1060,10 @@ impl WireMessage for ClientMessage {
                 session: session()?,
                 palette: palette_from_wire(palette)?,
             },
+            Some(Body::ReadLines(read)) => ClientRequest::ReadLines {
+                session: session()?,
+                read: lines::read_from_wire(read),
+            },
             Some(Body::CloseSession(_)) => ClientRequest::CloseSession(session()?),
             Some(Body::AgentEvent(event)) => ClientRequest::AgentEvent {
                 session: session()?,
@@ -1186,6 +1203,7 @@ impl WireMessage for ServerMessage {
                         base: comparison.base.clone(),
                         ahead: comparison.ahead,
                     }),
+                    ServerReply::Lines(lines) => Body::Lines(lines::to_wire(lines)),
                     ServerReply::Worktrees(worktrees) => Body::Worktrees(wire::WorktreeList {
                         worktrees: worktrees
                             .iter()
@@ -1310,6 +1328,7 @@ impl WireMessage for ServerMessage {
                 base: comparison.base,
                 ahead: comparison.ahead,
             })),
+            Some(Body::Lines(lines)) => reply(ServerReply::Lines(lines::from_wire(lines))),
             Some(Body::Worktrees(list)) => reply(ServerReply::Worktrees(
                 list.worktrees
                     .into_iter()
@@ -1402,6 +1421,9 @@ impl WireMessage for HostRequest {
                 subscription,
                 palette,
             } => (*subscription, Body::SetPalette(palette_to_wire(palette))),
+            HostRequest::ReadLines { subscription, read } => {
+                (*subscription, Body::ReadLines(lines::read_to_wire(*read)))
+            }
             HostRequest::Close => (0, Body::Close(wire::Close {})),
             HostRequest::AgentEvent(event) => (0, Body::AgentEvent(agent_event_to_wire(event))),
             HostRequest::Unknown => return wire::ToHost::default(),
@@ -1431,6 +1453,10 @@ impl WireMessage for HostRequest {
                 subscription,
                 palette: palette_from_wire(palette)?,
             },
+            Some(Body::ReadLines(read)) => HostRequest::ReadLines {
+                subscription,
+                read: lines::read_from_wire(read),
+            },
             Some(Body::Close(_)) => HostRequest::Close,
             Some(Body::AgentEvent(event)) => HostRequest::AgentEvent(agent_event_from_wire(event)),
             None => HostRequest::Unknown,
@@ -1451,6 +1477,10 @@ impl WireMessage for HostMessage {
             } => (*subscription, Body::Frame(frame.0.clone())),
             HostMessage::Bell => (0, Body::Bell(wire::Bell {})),
             HostMessage::ClipboardStore(text) => (0, Body::ClipboardStore(text.clone())),
+            HostMessage::Lines {
+                subscription,
+                lines,
+            } => (*subscription, Body::Lines(lines::to_wire(lines))),
             HostMessage::Unknown => return wire::FromHost::default(),
         };
         wire::FromHost {
@@ -1469,6 +1499,10 @@ impl WireMessage for HostMessage {
             },
             Some(Body::Bell(_)) => HostMessage::Bell,
             Some(Body::ClipboardStore(text)) => HostMessage::ClipboardStore(text),
+            Some(Body::Lines(lines)) => HostMessage::Lines {
+                subscription: proto.subscription,
+                lines: lines::from_wire(lines),
+            },
             None => HostMessage::Unknown,
         })
     }
@@ -1932,6 +1966,10 @@ mod tests {
                 session: id.clone(),
                 palette: Palette::porphyry(),
             },
+            ClientRequest::ReadLines {
+                session: id.clone(),
+                read: read(),
+            },
             ClientRequest::CloseSession(id.clone()),
             ClientRequest::AgentEvent {
                 session: id.clone(),
@@ -2094,6 +2132,8 @@ mod tests {
             ServerReply::Repositories(vec![repository()]),
             ServerReply::Repositories(Vec::new()),
             ServerReply::ProposedName("marmot".to_owned()),
+            ServerReply::Lines(some_lines()),
+            ServerReply::Lines(Vec::new()),
             ServerReply::Comparison(Comparison {
                 branch: "tarn".to_owned(),
                 base: "main".to_owned(),
@@ -2187,6 +2227,25 @@ mod tests {
         round_trip(messages);
     }
 
+    fn read() -> ReadLines {
+        ReadLines {
+            numbering: 3,
+            first: u64::from(u32::MAX) + 7,
+            count: 1000,
+        }
+    }
+
+    fn some_lines() -> Vec<LineText> {
+        let mut emulator = gypaete_term::Emulator::new(
+            GridSize::new(10, 4),
+            gypaete_term::EmulatorConfig::default(),
+        );
+        emulator.advance("a\u{301}b  日本日本語\r\n\r\n  x".as_bytes());
+        let lines = emulator.read_lines(1, 0, 10);
+        assert_eq!(lines.len(), 4);
+        lines
+    }
+
     #[test]
     fn host_messages_round_trip() {
         round_trip(vec![
@@ -2217,6 +2276,10 @@ mod tests {
                 subscription: 7,
                 palette: Palette::marble(),
             },
+            HostRequest::ReadLines {
+                subscription: 7,
+                read: read(),
+            },
             HostRequest::Close,
             HostRequest::AgentEvent(blocked()),
             HostRequest::AgentEvent(AgentEvent::new(AgentEventKind::Started)),
@@ -2236,6 +2299,10 @@ mod tests {
             },
             HostMessage::Bell,
             HostMessage::ClipboardStore("copied".to_owned()),
+            HostMessage::Lines {
+                subscription: 7,
+                lines: some_lines(),
+            },
             HostMessage::Unknown,
         ]);
     }
