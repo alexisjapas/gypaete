@@ -2095,7 +2095,8 @@ impl Workspace {
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 this.switch_theme(cx);
             }))
-            .child(marks::sign(look.theme, colors.title_on_stone));
+            // The same color as the sign of the settings and the words beside it.
+            .child(marks::sign(look.theme, colors.dim_on_stone));
         let settings = div()
             .id("settings")
             .named(&self.drawn, || "settings".to_owned())
