@@ -17,9 +17,10 @@ use gypaete_daemon::{
 use gypaete_proto::handshake::{self, Peer, Protocol};
 use gypaete_proto::local::{REPOSITORY_VARIABLE, RuntimeDir, WORKTREE_VARIABLE, build_of};
 use gypaete_proto::{
-    AgentEvent, AgentEventKind, Candidate, ChangedFile, ClientMessage, ClientRequest, Combination,
-    CombinedMember, Comparison, Conflict, CreateSession, ErrorCode, ErrorReply, Exit, FileExtent,
-    HandoverStep, InWorktree, Input, LineChange, MergeTogether, MergedTogether, Proposal,
+    AgentEvent, AgentEventKind, Ask, Candidate, ChangedFile, ClientMessage, ClientRequest,
+    Combination, CombinedMember, Comparison, Conflict, CreateSession, Document, ErrorCode,
+    ErrorReply, Exit, FileExtent, HandoverStep, InWorktree, Input, LineChange, MergeTogether,
+    MergedTogether, Proposal, Query, QueryAnswer, Question, QuestionRequest, QuestionStep,
     ReadChange, ReadLines, Readiness, Receiver, RemoteBranch, RepositoryInfo, Resize, Sender,
     ServerEvent, ServerMessage, ServerReply, SessionId, SessionInfo, StartSession, Status,
     Together, TogetherRequest, TogetherStep, UpdateStep, WorktreeInfo,
@@ -5161,4 +5162,138 @@ fn an_agent_is_asked_to_write_the_script_that_is_missing() {
     assert_eq!(session.worktree, "check-script");
     let asked = session.args.last().expect("a message");
     assert!(asked.contains("`.gypaete/check`"), "{asked}");
+}
+
+/// What is asked in one repository, once something changed.
+fn questions(client: &mut TestClient) -> Vec<Question> {
+    match client.request(ClientRequest::Questions(QuestionRequest::List)) {
+        ServerReply::Questions(list) => list.questions,
+        other => panic!("not what is asked: {other:?}"),
+    }
+}
+
+/// Waits until a question is this far.
+fn wait_for_question(client: &mut TestClient, id: u64, step: &QuestionStep) {
+    loop {
+        let all = questions(client);
+        let question = all.iter().find(|question| question.id == id);
+        if question.expect("it is there").step == *step {
+            return;
+        }
+        client.event(|event| *event == ServerEvent::QuestionsChanged);
+    }
+}
+
+#[test]
+fn a_question_is_answered_after_the_daemon_was_started_again() {
+    let directory = TestDir::new();
+    let daemon = directory.start();
+    let mut client = directory.client();
+    let app = directory.repository("app");
+    client.add_repository(&app, "").expect("added");
+    let claude = text(&write_program(
+        &directory.0.path().join("bin").join("claude"),
+        FAKE_CLAUDE,
+    ));
+    client.expect_ok(ClientRequest::Subscribe);
+    let here = client
+        .try_create(CreateSession {
+            program: claude,
+            env: vec![("PATH".to_owned(), std::env::var("PATH").expect("a PATH"))],
+            cwd: "/".to_owned(),
+            size: GridSize::new(80, 8),
+            worktree: Some(branch("app", "here")),
+            ..CreateSession::default()
+        })
+        .expect("the agent starts")
+        .id;
+    client.report(&here, AgentEvent::new(AgentEventKind::TurnStarted));
+    client.status(&here, Status::Working);
+
+    let about = ClientRequest::Questions;
+    let ask = about(QuestionRequest::Ask {
+        session: here.clone(),
+        ask: Ask {
+            title: "Merge together".to_owned(),
+            queries: vec![Query {
+                text: "One commit each?".to_owned(),
+                choices: vec!["Yes".to_owned(), "No".to_owned()],
+                ..Query::default()
+            }],
+            document: Some(Document {
+                name: "0043.md".to_owned(),
+                text: "# One panel".to_owned(),
+            }),
+            ..Ask::default()
+        },
+    });
+    let ServerReply::Number(id) = client.request(ask) else {
+        panic!("it has no number");
+    };
+    // It is on disk by then: a daemon that ends loses nothing.
+    client.event(|event| *event == ServerEvent::QuestionsChanged);
+    drop(daemon);
+    let daemon = directory.start();
+    let mut client = directory.client();
+    client.expect_ok(ClientRequest::Subscribe);
+    let asked = questions(&mut client);
+    assert_eq!(asked.len(), 1);
+    assert_eq!((asked[0].id, &*asked[0].worktree), (id, "here"));
+    assert!(asked[0].is_open());
+    let document = client.request(about(QuestionRequest::ReadDocument(id)));
+    assert!(
+        matches!(&document, ServerReply::Document(document) if document.text == "# One panel"),
+        "{document:?}"
+    );
+
+    client.expect_ok(about(QuestionRequest::Answer {
+        id,
+        answers: vec![QueryAnswer {
+            choice: Some(1),
+            note: "Not yet.".to_owned(),
+        }],
+        to: Some(here.clone()),
+    }));
+    let held = QuestionStep::Held("its agent is at work".to_owned());
+    wait_for_question(&mut client, id, &held);
+    drop(daemon);
+    let _daemon = directory.start();
+    let mut client = directory.client();
+    client.expect_ok(ClientRequest::Subscribe);
+    client.report(&here, AgentEvent::new(AgentEventKind::TurnEnded));
+    wait_for_question(&mut client, id, &QuestionStep::Written);
+    let file = directory.data_dir().join("worktrees/app/here.asked");
+    let deadline = Instant::now() + PATIENCE;
+    let said = loop {
+        let said = std::fs::read_to_string(&file).unwrap_or_default();
+        if said.ends_with("\r\n") {
+            break said;
+        }
+        assert!(Instant::now() < deadline, "it was not told: {said:?}");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    let start = format!("The user answered question {id}, ");
+    assert!(said.starts_with(&start), "{said:?}");
+    let end =
+        ": \x1b[200~Merge together\n\nOne commit each?\nAnswer: No\nNote: Not yet.\x1b[201~\r\n";
+    assert!(said.ends_with(end), "{said:?}");
+    client.report(&here, AgentEvent::new(AgentEventKind::TurnStarted));
+    wait_for_question(&mut client, id, &QuestionStep::Taken);
+
+    // One whose session is closed is still there.
+    let follow = about(QuestionRequest::Follow {
+        session: Some(here.clone()),
+        repository: String::new(),
+        text: "Try the icon".to_owned(),
+    });
+    client.expect_ok(follow);
+    client.expect_ok(ClientRequest::CloseSession(here.clone()));
+    let refusal = client.expect_error(about(QuestionRequest::Ask {
+        session: here,
+        ask: Ask::default(),
+    }));
+    assert_eq!(refusal.code, ErrorCode::NotFound);
+    assert_eq!(questions(&mut client).len(), 1);
+    let unknown = about(QuestionRequest::ReadDocument(id + 9));
+    assert_eq!(client.expect_error(unknown).code, ErrorCode::NotFound);
 }

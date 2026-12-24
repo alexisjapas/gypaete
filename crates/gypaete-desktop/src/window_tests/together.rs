@@ -3,9 +3,10 @@
 
 use std::path::PathBuf;
 
-use gypaete_client::TogetherStep;
+use gypaete_client::{Ask, Query, TogetherStep};
 
 use super::*;
+use crate::status::Mark;
 use crate::workspace::Picks;
 
 /// The folder where worktrees are put together, by the name the daemon
@@ -405,4 +406,50 @@ fn a_repository_that_does_not_say_how_it_is_tested_is_told_so() {
     assert!(bench.app.join("tabs").exists());
     assert!(!bench.app.join("tray").exists());
     assert!(bench.titles().is_empty());
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_question_is_shown_before_what_a_worktree_conflicts_with() {
+    let mut bench = Bench::new(Some("exit 0"));
+    bench.review_all();
+    let route = Place::new("app", ROUTE);
+    let says = |bench: &mut Bench, words: &str| {
+        let words = words.to_owned();
+        bench.harness.wait_for_window("the line says it", |window| {
+            let (_, told) = window.told_of(&route);
+            told.is_some_and(|told| told.starts_with(&words))
+        });
+    };
+    says(&mut bench, "ready to merge · conflicts with");
+
+    let session = bench
+        .client
+        .create_session(CreateSession {
+            program: "cat".to_owned(),
+            cwd: "/".to_owned(),
+            env: vec![("PATH".to_owned(), std::env::var("PATH").expect("a PATH"))],
+            worktree: Some(InWorktree {
+                repository: "app".to_owned(),
+                branch: ROUTE.to_owned(),
+                base: String::new(),
+            }),
+            ..CreateSession::default()
+        })
+        .expect("the session starts");
+    let ask = Ask {
+        title: "Which name?".to_owned(),
+        context: "It has two.".to_owned(),
+        queries: vec![Query {
+            choices: vec!["This one".to_owned(), "That one".to_owned()],
+            ..Query::default()
+        }],
+        document: None,
+    };
+    bench.client.ask(&session.id, ask).expect("it is asked");
+    says(&mut bench, "asks · Which name?");
+    let (mark, _) = bench.harness.act_for(|window| window.told_of(&route));
+    assert_eq!(mark, Some(Mark::Waiting));
+    // It still goes with nobody, and the others with each other.
+    bench.wait_for_the_button();
 }

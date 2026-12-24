@@ -142,26 +142,8 @@ impl Records {
     /// cannot be used is put aside rather than written over: the sessions
     /// it tells of are not listed, and nothing of it is lost.
     pub(crate) fn open(data_dir: &Path, runtime_dir: &Path) -> Self {
-        let directory = data_dir.join("sessions").join(name_of(runtime_dir));
-        let file = directory.join(FILE_NAME);
-        let known = match std::fs::read_to_string(&file) {
-            Ok(text) => parse(&text).unwrap_or_else(|reason| {
-                let aside = directory.join(format!("{FILE_NAME}.unusable"));
-                log::warn!(
-                    "the list of sessions, {}, cannot be used ({reason}): it is now {}",
-                    file.display(),
-                    aside.display()
-                );
-                let _ = std::fs::rename(&file, &aside);
-                Vec::new()
-            }),
-            Err(error) => {
-                if error.kind() != io::ErrorKind::NotFound {
-                    log::warn!("cannot read {}: {error}", file.display());
-                }
-                Vec::new()
-            }
-        };
+        let directory = directory(data_dir, runtime_dir);
+        let known = read_or_put_aside(&directory, FILE_NAME, parse).unwrap_or_default();
         let file = Keeper::new(&directory, FILE_NAME);
         Self {
             directory,
@@ -261,6 +243,55 @@ impl Records {
     }
 }
 
+/// Where what is kept of the sessions of `runtime_dir` is.
+pub(crate) fn directory(data_dir: &Path, runtime_dir: &Path) -> PathBuf {
+    data_dir.join("sessions").join(name_of(runtime_dir))
+}
+
+/// Reads a file of that directory; `None` when there is nothing to use in
+/// it. One that `parse` cannot read is put aside rather than written over.
+pub(crate) fn read_or_put_aside<T>(
+    directory: &Path,
+    name: &str,
+    parse: impl FnOnce(&str) -> Result<T, String>,
+) -> Option<T> {
+    let file = directory.join(name);
+    match std::fs::read_to_string(&file) {
+        Ok(text) => parse(&text)
+            .inspect_err(|reason| {
+                let aside = directory.join(format!("{name}.unusable"));
+                log::warn!(
+                    "{} cannot be used ({reason}): it is now {}",
+                    file.display(),
+                    aside.display()
+                );
+                let _ = std::fs::rename(&file, &aside);
+            })
+            .ok(),
+        Err(error) => {
+            if error.kind() != io::ErrorKind::NotFound {
+                log::warn!("cannot read {}: {error}", file.display());
+            }
+            None
+        }
+    }
+}
+
+/// Whether what is kept in a file is of the version this Gypaete reads.
+pub(crate) fn check_version(value: &Value, expected: u64) -> Result<(), String> {
+    let version = value
+        .get("version")
+        .and_then(Value::as_u64)
+        .ok_or("it does not say which version it is")?;
+    if version == expected {
+        Ok(())
+    } else {
+        Err(format!(
+            "it is of version {version}, and this Gypaete reads version {expected}"
+        ))
+    }
+}
+
 /// An identifier that names one file in a directory and nothing else.
 fn is_plain(id: &SessionId) -> bool {
     let name = id.as_str();
@@ -311,15 +342,7 @@ fn fnv1a(bytes: &[u8]) -> u64 {
 
 fn parse(text: &str) -> Result<Vec<Record>, String> {
     let value: Value = serde_json::from_str(text).map_err(|error| error.to_string())?;
-    let version = value
-        .get("version")
-        .and_then(Value::as_u64)
-        .ok_or("it does not say which version it is")?;
-    if version != FILE_VERSION {
-        return Err(format!(
-            "it is of version {version}, and this Gypaete reads version {FILE_VERSION}"
-        ));
-    }
+    check_version(&value, FILE_VERSION)?;
     let entries = value
         .get("sessions")
         .and_then(Value::as_array)

@@ -18,6 +18,7 @@ use gypaete_client::{
 use super::look::{
     Look, Tip, asked, button, main_button, small, tick_box, tree_line, under_the_pointer,
 };
+use super::questions::{left_open, left_open_by_several};
 use super::{Said, Selection, Workspace};
 use crate::describe;
 use crate::drawn::Named as _;
@@ -980,6 +981,15 @@ impl Workspace {
             let mut active = active.iter().filter_map(|id| self.session(id));
             active.any(|session| status::mark(session) == Mark::Program)
         });
+        let asks = self.open_questions_where(|known| {
+            known.repository == picks.repository
+                && going.iter().any(|pick| pick.name == known.worktree)
+        });
+        let asks = if going.len() == 1 {
+            left_open(asks)
+        } else {
+            left_open_by_several(asks)
+        };
         let ends = match (runs, going.len() == 1) {
             (false, _) => "",
             (true, true) => " What runs in its terminals is ended.",
@@ -1030,6 +1040,8 @@ impl Workspace {
                 "Check and merge",
             )
         };
+
+        let text = if has_check { asks + &text } else { text };
 
         let rows = picks.rows.iter().enumerate().map(|(at, pick)| {
             let fate = self.fate(picks, pick);

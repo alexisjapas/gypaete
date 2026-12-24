@@ -12,7 +12,7 @@
 use std::path::Path;
 
 use gpui::{Pixels, px};
-use gypaete_client::{SessionId, SessionInfo, WorktreeInfo};
+use gypaete_client::{MERGING_FOLDER, SessionId, SessionInfo, WorktreeInfo};
 
 /// Where sessions are: one working tree of a repository, or outside of
 /// every repository.
@@ -442,6 +442,10 @@ pub(crate) fn name(place: &Place, worktree: Option<&WorktreeInfo>) -> String {
             base => base,
         };
         return format!("Merging into {base}");
+    }
+    // A question that was asked there outlives the merge.
+    if place.worktree == MERGING_FOLDER {
+        return "worktrees merged together".to_owned();
     }
     match worktree {
         Some(worktree) if !worktree.branch.is_empty() => worktree.branch.clone(),

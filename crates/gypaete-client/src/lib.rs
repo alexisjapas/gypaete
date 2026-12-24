@@ -27,22 +27,25 @@ use std::time::Duration;
 
 use gypaete_proto::handshake::{self, Protocol};
 use gypaete_proto::{
-    ClientMessage, ClientRequest, ErrorReply, ProtocolError, Receiver, Sender, ServerEvent,
-    ServerMessage, ServerReply,
+    ClientMessage, ClientRequest, ErrorReply, ProtocolError, QuestionRequest, Receiver, Sender,
+    ServerEvent, ServerMessage, ServerReply,
 };
 use gypaete_term::Palette;
 use parking_lot::Mutex;
 
 use crate::terminal::Shared;
 
-pub use gypaete_proto::local::{RUNTIME_DIR_VARIABLE, RuntimeDir, build_of, data_dir_from_env};
+pub use gypaete_proto::local::{
+    MERGING_FOLDER, RUNTIME_DIR_VARIABLE, RuntimeDir, build_of, data_dir_from_env,
+};
 pub use gypaete_proto::{
-    AgentChoice, AgentEvent, AgentEventKind, AgentInfo, AgentModel, Candidate, ChangedFile,
+    AgentChoice, AgentEvent, AgentEventKind, AgentInfo, AgentModel, Ask, Candidate, ChangedFile,
     ChangedLine, ChangedLines, Combination, CombinedMember, Comparison, Conflict, CreateSession,
-    ErrorCode, Exit, FileChange, FileExtent, Handover, HandoverStep, InWorktree, LineChange,
-    MergeTogether, MergedTogether, Proposal, ReadChange, Readiness, RemoteBranch, RepositoryInfo,
-    SessionId, SessionInfo, StartSession, Status, Together, TogetherMember, TogetherRequest,
-    TogetherStep, Update, UpdateStep, WorktreeChanges, WorktreeInfo,
+    Document, ErrorCode, Exit, FileChange, FileExtent, FollowUp, Handover, HandoverStep,
+    InWorktree, LineChange, MergeTogether, MergedTogether, Proposal, Query, QueryAnswer, Question,
+    QuestionChange, QuestionList, QuestionStep, ReadChange, Readiness, RemoteBranch,
+    RepositoryInfo, SessionId, SessionInfo, StartSession, Status, Together, TogetherMember,
+    TogetherRequest, TogetherStep, Update, UpdateStep, WorktreeChanges, WorktreeInfo,
 };
 
 pub use crate::report::report;
@@ -128,6 +131,10 @@ pub enum ClientEvent {
     /// longer what [`Client::list_agents`] answered. Only after
     /// [`Client::subscribe`].
     AgentsChanged,
+    /// What agents ask, or what the user follows, is no longer what
+    /// [`Client::list_questions`] answered. Only after
+    /// [`Client::subscribe`].
+    QuestionsChanged,
     /// Worktrees were merged at once. Only after [`Client::subscribe`].
     MergedTogether(MergedTogether),
     /// The daemon was asked to stop every session and to stop, and does it
@@ -665,6 +672,99 @@ impl Client {
         self.inner.request_ok(ClientRequest::DismissProposal(id))
     }
 
+    /// What agents ask the user and what the user follows, with what is kept
+    /// of what is over. [`ClientEvent::QuestionsChanged`] tells when to ask
+    /// again.
+    pub fn list_questions(&self) -> Result<QuestionList, ClientError> {
+        match self.about_questions(QuestionRequest::List)? {
+            ServerReply::Questions(list) => Ok(list),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// Asks the user something, for the agent of `session`. Returns the
+    /// number of the question, once it is on disk: the answer comes to that
+    /// agent as a message.
+    pub fn ask(&self, session: &SessionId, ask: Ask) -> Result<u64, ClientError> {
+        let request = QuestionRequest::Ask {
+            session: session.clone(),
+            ask,
+        };
+        match self.about_questions(request)? {
+            ServerReply::Number(number) => Ok(number),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// Answers a question, for the agent of the session `to` to be given it
+    /// once it is at rest, or for the user to pass it on by themselves.
+    /// Returns once it is on disk.
+    pub fn answer(
+        &self,
+        id: u64,
+        answers: Vec<QueryAnswer>,
+        to: Option<SessionId>,
+    ) -> Result<(), ClientError> {
+        self.change_questions(QuestionRequest::Answer { id, answers, to })
+    }
+
+    /// Says what the user answered in the terminal of `session` to what its
+    /// agent asked.
+    pub fn answered_in_terminal(
+        &self,
+        session: &SessionId,
+        id: u64,
+        answer: &str,
+    ) -> Result<(), ClientError> {
+        self.change_questions(QuestionRequest::AnsweredInTerminal {
+            session: session.clone(),
+            id,
+            answer: answer.to_owned(),
+        })
+    }
+
+    /// Takes the answer to a question back, puts the question away without
+    /// one, or brings it back.
+    pub fn change_question(&self, id: u64, change: QuestionChange) -> Result<(), ClientError> {
+        self.change_questions(QuestionRequest::Change { id, change })
+    }
+
+    /// The document that goes with a question, as it was when it was asked.
+    pub fn read_document(&self, id: u64) -> Result<Document, ClientError> {
+        match self.about_questions(QuestionRequest::ReadDocument(id))? {
+            ServerReply::Document(document) => Ok(document),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// Writes down something to come back to: about the repository of
+    /// `session`, or else about `repository`.
+    pub fn follow(
+        &self,
+        session: Option<SessionId>,
+        repository: &str,
+        text: &str,
+    ) -> Result<(), ClientError> {
+        self.change_questions(QuestionRequest::Follow {
+            session,
+            repository: repository.to_owned(),
+            text: text.to_owned(),
+        })
+    }
+
+    /// Says that something to come back to is done, or is not after all.
+    pub fn tick_follow_up(&self, id: u64, done: bool) -> Result<(), ClientError> {
+        self.change_questions(QuestionRequest::TickFollowUp { id, done })
+    }
+
+    fn about_questions(&self, request: QuestionRequest) -> Result<ServerReply, ClientError> {
+        self.inner.request(ClientRequest::Questions(request))
+    }
+
+    fn change_questions(&self, request: QuestionRequest) -> Result<(), ClientError> {
+        self.inner.request_ok(ClientRequest::Questions(request))
+    }
+
     /// Merges a worktree that is ready into what the main working tree of
     /// its repository has checked out, and removes it with the sessions in
     /// `close`: only for a user who asked for it. `head` is the commit they
@@ -1006,6 +1106,7 @@ impl Inner {
             }
             ServerEvent::WorktreesChanged => (self.on_event)(ClientEvent::WorktreesChanged),
             ServerEvent::AgentsChanged => (self.on_event)(ClientEvent::AgentsChanged),
+            ServerEvent::QuestionsChanged => (self.on_event)(ClientEvent::QuestionsChanged),
             ServerEvent::MergedTogether(merged) => {
                 (self.on_event)(ClientEvent::MergedTogether(merged));
             }

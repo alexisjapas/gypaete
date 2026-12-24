@@ -17,9 +17,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use gypaete_client::{
-    Client, ClientEvent, OwnProgram, RUNTIME_DIR_VARIABLE, RuntimeDir, SessionId, SessionInfo,
-    WindowLink, WindowRequest, animations_in, daemon_program, is_window_socket, settings_file,
-    wait_for_starting_daemon, window_program, window_sockets,
+    Client, ClientEvent, OwnProgram, Question, QuestionList, RUNTIME_DIR_VARIABLE, RuntimeDir,
+    SessionId, SessionInfo, WindowLink, WindowRequest, animations_in, daemon_program,
+    is_window_socket, settings_file, wait_for_starting_daemon, window_program, window_sockets,
 };
 
 use crate::blinks::Blinks;
@@ -88,6 +88,8 @@ enum Flow {
 struct Connected {
     client: Client,
     sessions: Vec<SessionInfo>,
+    /// What agents ask the user and is not answered.
+    questions: Vec<Question>,
     build: Build,
 }
 
@@ -265,6 +267,20 @@ fn wait(inbox: &Receiver<Event>, wakes: Option<Instant>) -> Next {
     }
 }
 
+/// What agents ask the user and is not answered. Nothing from a daemon that
+/// cannot tell: it is older than the request.
+fn open_questions(client: &Client) -> Vec<Question> {
+    let list = client.list_questions().unwrap_or_else(|error| {
+        if !error.is_unsupported() {
+            log::warn!("cannot tell what is asked: {}", describe(&error));
+        }
+        QuestionList::default()
+    });
+    let mut questions = list.questions;
+    questions.retain(Question::is_open);
+    questions
+}
+
 /// Whether the user lets things move, which they choose in the window. Read
 /// when the eye is about to blink, and at no other time.
 fn may_move() -> bool {
@@ -284,6 +300,7 @@ impl Tray {
             None => Daemon::Absent,
             Some(daemon) => Daemon::Running {
                 sessions: &daemon.sessions,
+                questions: &daemon.questions,
                 build: daemon.build,
             },
         };
@@ -314,9 +331,10 @@ impl Tray {
                 // other way round it would be in neither.
                 client.subscribe()?;
                 let sessions = client.list_sessions()?;
-                Ok((client, sessions))
+                let questions = open_questions(&client);
+                Ok((client, sessions, questions))
             });
-        let (client, sessions) = match connected {
+        let (client, sessions, questions) = match connected {
             Ok(connected) => connected,
             Err(error) => {
                 if !error.is_not_running() {
@@ -340,6 +358,7 @@ impl Tray {
         self.daemon = Some(Connected {
             client,
             sessions,
+            questions,
             build,
         });
 
@@ -441,6 +460,11 @@ impl Tray {
             ClientEvent::SessionRemoved(session) => {
                 if let Some(daemon) = &mut self.daemon {
                     daemon.sessions.retain(|known| known.id != session);
+                }
+            }
+            ClientEvent::QuestionsChanged => {
+                if let Some(daemon) = &mut self.daemon {
+                    daemon.questions = open_questions(&daemon.client);
                 }
             }
             ClientEvent::WorktreesChanged

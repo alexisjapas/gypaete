@@ -15,6 +15,7 @@ use gypaete_client::SessionId;
 use serde_json::{Value, json};
 
 use crate::comments::Comment;
+use crate::drafts::{self, Drafts};
 use crate::places::Place;
 use crate::split::{Axis, Layout, Part, Split};
 
@@ -50,8 +51,12 @@ pub(crate) struct Left {
     pub(crate) reviewed: HashMap<Place, String>,
     /// The comments that no agent was handed yet.
     pub(crate) comments: HashMap<Place, Vec<Comment>>,
-    /// What the changes were given of the room, beside the terminals.
-    pub(crate) review_share: Option<f32>,
+    /// What was chosen and written for the questions of agents, and was not
+    /// sent.
+    pub(crate) answers: Drafts,
+    /// What the changes, or the questions, were given of the room, beside the
+    /// terminals.
+    pub(crate) side_share: Option<f32>,
 }
 
 impl Left {
@@ -119,7 +124,8 @@ impl Left {
             "layouts": layouts,
             "reviewed": reviewed,
             "comments": comments,
-            "review_share": self.review_share,
+            "answers": drafts::to_json(&self.answers),
+            "review_share": self.side_share,
         })
     }
 
@@ -171,7 +177,8 @@ impl Left {
                 .iter()
                 .filter_map(comments)
                 .collect(),
-            review_share: kept["review_share"].as_f64().map(|share| share as f32),
+            answers: drafts::from_json(&kept["answers"]),
+            side_share: kept["review_share"].as_f64().map(|share| share as f32),
         }
     }
 
@@ -289,7 +296,7 @@ pub(crate) fn kept(cx: &App) -> Left {
 mod tests {
     use super::*;
     use crate::comments::tests::{comment, quoted};
-    use gypaete_client::LineChange;
+    use gypaete_client::{LineChange, QueryAnswer};
 
     fn id(name: &str) -> SessionId {
         SessionId::new(name)
@@ -329,7 +336,14 @@ mod tests {
                     "Why?",
                 )],
             )]),
-            review_share: Some(0.375),
+            answers: Drafts::from([(
+                12,
+                vec![QueryAnswer {
+                    choice: Some(1),
+                    note: "Not yet.".to_owned(),
+                }],
+            )]),
+            side_share: Some(0.375),
         };
         let written = left.to_json().to_string();
         let read = serde_json::from_str(&written).expect("it is JSON");

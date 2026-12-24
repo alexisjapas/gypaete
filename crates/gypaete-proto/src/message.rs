@@ -19,6 +19,7 @@ use crate::changes::{
 use crate::frame::Frame;
 use crate::framing::{ProtocolError, WireMessage};
 use crate::lines::{self, ReadLines};
+use crate::questions::{self, Document, QuestionList, QuestionRequest};
 use crate::together::{
     Combination, MergedTogether, Together, TogetherRequest, combination_from_wire,
     combination_to_wire, merged_from_wire, merged_to_wire, request_from_wire, request_to_wire,
@@ -870,6 +871,8 @@ pub enum ClientRequest {
         offered: Vec<String>,
         preferred: String,
     },
+    /// About what waits for the user (ADR 0043).
+    Questions(QuestionRequest),
     /// Stops the daemon, which hangs up on its clients; the sessions go on.
     /// Answered with [`ServerReply::Ok`] before it stops.
     StopDaemon,
@@ -914,6 +917,10 @@ pub enum ServerReply {
     /// The lines from the first one asked for on; none when the terminal
     /// does not hold it.
     Lines(Vec<LineText>),
+    Questions(QuestionList),
+    /// The number of what was taken in.
+    Number(u64),
+    Document(Document),
 }
 
 /// Something the daemon tells a client without being asked.
@@ -935,6 +942,9 @@ pub enum ServerEvent {
     /// The agents that are offered, or the one that is preferred, changed:
     /// a list that was asked for is out of date.
     AgentsChanged,
+    /// What waits for the user changed: a list that was asked for is out of
+    /// date.
+    QuestionsChanged,
     /// Worktrees were merged at once.
     MergedTogether(MergedTogether),
     /// The daemon was asked to stop every session and to stop, and does it
@@ -1274,6 +1284,10 @@ impl WireMessage for ClientMessage {
                     withdraw: *withdraw,
                 }),
             ),
+            ClientRequest::Questions(request) => {
+                let (session, body) = questions::request_to_wire(request);
+                (session, Body::Questions(body))
+            }
             ClientRequest::DismissProposal(id) => (
                 None,
                 Body::DismissProposal(wire::DismissProposal { id: *id }),
@@ -1475,6 +1489,8 @@ impl WireMessage for ClientMessage {
                 session: session()?,
                 proposal: proposal_from_wire(proposal),
             },
+            Some(Body::Questions(request)) => questions::request_from_wire(request, session)?
+                .map_or(ClientRequest::Unknown, ClientRequest::Questions),
             Some(Body::DismissProposal(dismiss)) => ClientRequest::DismissProposal(dismiss.id),
             Some(Body::HandOver(handed)) => ClientRequest::HandOver {
                 from: session()?,
@@ -1570,6 +1586,11 @@ impl WireMessage for ServerMessage {
                         Body::Combination(combination_to_wire(combination))
                     }
                     ServerReply::Lines(lines) => Body::Lines(lines::to_wire(lines)),
+                    ServerReply::Questions(list) => Body::Questions(questions::to_wire(list)),
+                    ServerReply::Number(number) => Body::Number(*number),
+                    ServerReply::Document(document) => {
+                        Body::Document(questions::document_to_wire(document))
+                    }
                     ServerReply::Worktrees(worktrees) => Body::Worktrees(wire::WorktreeList {
                         worktrees: worktrees
                             .iter()
@@ -1650,6 +1671,9 @@ impl WireMessage for ServerMessage {
                         Body::WorktreesChanged(wire::WorktreesChanged {})
                     }
                     ServerEvent::AgentsChanged => Body::AgentsChanged(wire::AgentsChanged {}),
+                    ServerEvent::QuestionsChanged => {
+                        Body::QuestionsChanged(wire::QuestionsChanged {})
+                    }
                     ServerEvent::MergedTogether(merged) => {
                         Body::MergedTogether(merged_to_wire(merged))
                     }
@@ -1716,6 +1740,13 @@ impl WireMessage for ServerMessage {
                 reply(ServerReply::Combination(combination_from_wire(combination)))
             }
             Some(Body::Lines(lines)) => reply(ServerReply::Lines(lines::from_wire(lines))),
+            Some(Body::Questions(list)) => {
+                reply(ServerReply::Questions(questions::from_wire(list)?))
+            }
+            Some(Body::Number(number)) => reply(ServerReply::Number(number)),
+            Some(Body::Document(document)) => reply(ServerReply::Document(
+                questions::document_from_wire(document),
+            )),
             Some(Body::Worktrees(list)) => reply(ServerReply::Worktrees(
                 list.worktrees
                     .into_iter()
@@ -1788,6 +1819,7 @@ impl WireMessage for ServerMessage {
             }
             Some(Body::WorktreesChanged(_)) => ServerMessage::Event(ServerEvent::WorktreesChanged),
             Some(Body::AgentsChanged(_)) => ServerMessage::Event(ServerEvent::AgentsChanged),
+            Some(Body::QuestionsChanged(_)) => ServerMessage::Event(ServerEvent::QuestionsChanged),
             Some(Body::MergedTogether(merged)) => {
                 ServerMessage::Event(ServerEvent::MergedTogether(merged_from_wire(merged)))
             }
@@ -2164,7 +2196,7 @@ fn agent_event_from_wire(event: wire::AgentEvent) -> AgentEvent {
     }
 }
 
-fn session_id_from_wire(id: String) -> Result<SessionId, ProtocolError> {
+pub(crate) fn session_id_from_wire(id: String) -> Result<SessionId, ProtocolError> {
     if id.is_empty() {
         Err(ProtocolError::malformed("a session without an identifier"))
     } else {
@@ -2250,11 +2282,11 @@ fn resize_from_wire(resize: wire::Resize) -> Result<Resize, ProtocolError> {
 }
 
 /// A session that may not be there, as it is written: nothing for none.
-fn name_of_session(session: Option<&SessionId>) -> String {
+pub(crate) fn name_of_session(session: Option<&SessionId>) -> String {
     session.map(ToString::to_string).unwrap_or_default()
 }
 
-fn session_named(name: String) -> Option<SessionId> {
+pub(crate) fn session_named(name: String) -> Option<SessionId> {
     (!name.is_empty()).then(|| SessionId::new(name))
 }
 
@@ -2698,9 +2730,11 @@ mod tests {
             },
             ClientRequest::Unknown,
         ];
+        let questions = questions::tests::requests();
         round_trip(
             requests
                 .into_iter()
+                .chain(questions.into_iter().map(ClientRequest::Questions))
                 .zip(1..)
                 .map(|(request, id)| ClientMessage { id, request })
                 .collect(),
@@ -2834,6 +2868,12 @@ mod tests {
             ServerReply::Repositories(Vec::new()),
             ServerReply::ProposedName("marmot".to_owned()),
             ServerReply::Lines(some_lines()),
+            ServerReply::Questions(questions::tests::list()),
+            ServerReply::Number(12),
+            ServerReply::Document(Document {
+                name: "0043.md".to_owned(),
+                text: "# ADR\n".to_owned(),
+            }),
             ServerReply::Lines(Vec::new()),
             ServerReply::Comparison(Comparison {
                 branch: "tarn".to_owned(),
@@ -2992,6 +3032,7 @@ mod tests {
                 },
                 ServerEvent::WorktreesChanged,
                 ServerEvent::AgentsChanged,
+                ServerEvent::QuestionsChanged,
                 ServerEvent::MergedTogether(MergedTogether {
                     repository: "gypaete".to_owned(),
                     base: "main".to_owned(),

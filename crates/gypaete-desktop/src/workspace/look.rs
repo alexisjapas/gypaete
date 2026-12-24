@@ -14,11 +14,12 @@ use gpui::{
 };
 use gypaete_client::{AgentInfo, Comparison, SessionId, SessionInfo, Status, WorktreeInfo};
 
+use super::beside::{Side, SideEdge};
 use super::bones::GROUND;
 use super::frame::{Around, to_the_last_pixel};
 use super::order;
+use super::questions::left_open;
 use super::remotes;
-use super::review::ReviewEdge;
 use super::together::Thread;
 use super::{
     Compared, DaemonBuild, Divider, DraggedTab, End, ListEdge, Said, Selection, Workspace,
@@ -52,7 +53,7 @@ const WAITING_WIDTH: Pixels = px(96.);
 const LONG_START: Duration = Duration::from_millis(400);
 
 /// What the place of what is in no repository is called.
-const TERMINALS: &str = "Terminals";
+pub(super) const TERMINALS: &str = "Terminals";
 /// What is under the list.
 const ADD_A_REPOSITORY: &str = "+ Add a repository";
 const SETTINGS: &str = "Settings";
@@ -88,9 +89,10 @@ const AROUND_CELLS: Pixels = px(7.);
 const AROUND_SPINE: Pixels = px(4.);
 /// How high a `+` is.
 const PLUS: Pixels = px(20.);
-/// What is under a folded list: how high the buttons with a sign are, with
-/// the room around it, and what is between two of them.
-const FOLDED_BUTTON: Pixels = px(24.);
+/// What is under a folded list: how high the buttons of the settings and of
+/// the theme are together, with the room around their signs, and what is
+/// between two buttons.
+const FOLDED_BUTTONS: Pixels = px(24. + 26.);
 const FOLDED_FOOTER_GAP: Pixels = px(6.);
 /// How wide what is between two terminals is for the pointer, and between
 /// the list and them. What is drawn is one line.
@@ -428,7 +430,7 @@ fn face(
 }
 
 /// One of several things to choose from, of which one is.
-fn chip(id: impl Into<ElementId>, chosen: bool, look: Look) -> Stateful<Div> {
+pub(super) fn chip(id: impl Into<ElementId>, chosen: bool, look: Look) -> Stateful<Div> {
     let colors = look.colors;
     let chip = div()
         .id(id)
@@ -569,7 +571,7 @@ fn width_of(
 /// numbers are the room around them, as it is laid out below.
 fn footer_in_words(window: &Window) -> Pixels {
     let text = |words: &str| width_of(words, TEXT_FONT, FontWeight::NORMAL, TEXT_SIZE, window);
-    text(ADD_A_REPOSITORY) + text(SETTINGS) + px(18. + 30. + 24. + 15.)
+    text(ADD_A_REPOSITORY) + text(SETTINGS) + marks::SIGN + px(18. + 30. + 6. + 15.)
 }
 
 /// What is in the box of what is asked, one thing under the other.
@@ -578,6 +580,19 @@ pub(super) fn asked(look: Look) -> Div {
         .flex()
         .flex_col()
         .gap(if look.compact { px(6.) } else { px(12.) })
+}
+
+/// How many questions wait for the user.
+pub(super) fn gold_count(count: usize, look: Look) -> Div {
+    small(count.to_string())
+        .flex_shrink_0()
+        .min_w(px(20.))
+        .px(px(6.))
+        .rounded_full()
+        .text_center()
+        .font_weight(FontWeight::BOLD)
+        .bg(look.colors.gold)
+        .text_color(look.colors.on_gold)
 }
 
 /// Words that are said besides others.
@@ -862,11 +877,11 @@ fn name_of_part(place: &Place) -> String {
 /// What the line of a place is drawn with: the one that is shown and those
 /// where an agent waits stand out from the stone.
 pub(super) struct Ground {
-    background: Option<Hsla>,
+    pub(super) background: Option<Hsla>,
     pub(super) border: Hsla,
-    text: Hsla,
+    pub(super) text: Hsla,
     /// What is said besides, and the mark of what has no color.
-    dim: Hsla,
+    pub(super) dim: Hsla,
 }
 
 impl Ground {
@@ -898,7 +913,7 @@ pub(super) fn mark_color(mark: Mark, colors: &Colors, otherwise: Hsla) -> Hsla {
     match mark {
         Mark::Waiting => colors.gold,
         Mark::Working => colors.working,
-        Mark::Done => colors.done,
+        Mark::Over | Mark::Done => colors.done,
         Mark::Failed => colors.failed,
         Mark::Program | Mark::Idle | Mark::Ended | Mark::Stopped => otherwise,
     }
@@ -1017,6 +1032,9 @@ impl Workspace {
             let badge = status::of_place(tabs.iter().copied());
             return Some(removed_in_words(badge.as_ref().map(|badge| &*badge.text)));
         }
+        if let Some(asks) = status::asking(tabs, &self.questions_of(place)) {
+            return Some(asks);
+        }
         // One that is merged with others, or that could be if it were not for
         // one of them.
         if let Some(words) = self.together_in_words(place) {
@@ -1040,15 +1058,39 @@ impl Workspace {
         status::of_line(tabs, readiness).map(|badge| badge.text)
     }
 
-    /// The mark of a place. One that came to its end has that of what is
-    /// done, whatever its tabs are.
+    /// The mark of a place. A question that is open there comes first: what
+    /// is ready stays so meanwhile. One that came to its end has that of what
+    /// is done, whatever its tabs are.
     fn mark_of(&self, place: &Place, tabs: &[&SessionInfo]) -> Option<Mark> {
         if let Some(mark) = self.mark_of_merge(place) {
             return Some(mark);
         }
         match self.end_of(place) {
+            Some(End::Removed) => Some(Mark::Done),
+            _ if !self.questions_of(place).is_empty() => Some(Mark::Waiting),
             Some(_) => Some(Mark::Done),
             None => status::mark_of_place(tabs),
+        }
+    }
+
+    /// The mark of a place and the words of its line.
+    #[cfg(test)]
+    pub(crate) fn told_of(&self, place: &Place) -> (Option<Mark>, Option<String>) {
+        let tabs: Vec<&SessionInfo> = places::tabs(&self.sessions, place).collect();
+        (
+            self.mark_of(place, &tabs),
+            self.words_of_place(place, &tabs),
+        )
+    }
+
+    /// The mark of a tab: that of its session, unless its agent asks
+    /// something, or said that the work is ready.
+    fn mark_of_tab(&self, tab: &SessionInfo) -> Mark {
+        let asks = |question: &gypaete_client::Question| question.session.as_ref() == Some(&tab.id);
+        match status::mark(tab) {
+            _ if self.open_questions_where(asks) > 0 => Mark::Waiting,
+            Mark::Over if self.end_of(&Place::of(tab)).is_some() => Mark::Done,
+            mark => mark,
         }
     }
 
@@ -1073,9 +1115,7 @@ impl Workspace {
                 .filter(|session| !session.stopped && session.exit.is_none())
                 .filter(move |session| session.status == status)
         };
-        let waiting: Vec<_> = with(Status::Waiting)
-            .map(|session| session.id.clone())
-            .collect();
+        let waiting = self.what_waits();
         let eye = if self.client.is_none() {
             Eye::Asleep
         } else {
@@ -1083,10 +1123,9 @@ impl Workspace {
         };
         // The one after what is shown: clicking again goes through them.
         let next = self
-            .selected()
-            .and_then(|selected| waiting.iter().position(|session| session == selected))
+            .which_waits(&waiting)
             .map_or(0, |at| (at + 1) % waiting.len());
-        let pill = waiting.get(next).cloned().map(|session| {
+        let pill = waiting.get(next).cloned().map(|one| {
             div()
                 .id("waiting")
                 .named(&self.drawn, || "waiting".to_owned())
@@ -1101,7 +1140,7 @@ impl Workspace {
                 .cursor_pointer()
                 .hover(move |style| style.bg(colors.gold.opacity(0.85)))
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    this.select(session.clone(), window, cx);
+                    this.go_to_what_waits(&one, window, cx);
                 }))
                 .child(SharedString::from(format!("{} waiting", waiting.len())))
         });
@@ -1310,7 +1349,7 @@ impl Workspace {
     /// scrolled: what the window has besides the eye and the buttons.
     fn room_when_folded(&self, look: Look, window: &Window) -> Pixels {
         let mut footer =
-            look.around_the_footer() * 2. + PLUS + FOLDED_BUTTON * 2. + FOLDED_FOOTER_GAP * 2.;
+            look.around_the_footer() * 2. + PLUS + FOLDED_BUTTONS + FOLDED_FOOTER_GAP * 2.;
         if self.daemon != DaemonBuild::Same {
             // What is said of it is a line of words.
             footer += TEXT_SIZE * 1.3 + FOLDED_FOOTER_GAP;
@@ -1629,7 +1668,7 @@ impl Workspace {
             return 0;
         }
         match mark {
-            Some(Mark::Done | Mark::Failed) => 1,
+            Some(Mark::Over | Mark::Done | Mark::Failed) => 1,
             Some(Mark::Working) => 2,
             Some(Mark::Stopped) => 4,
             Some(_) => 3,
@@ -1731,11 +1770,7 @@ impl Workspace {
 
         // The numbers are the room around the words, as they are laid out
         // above and below.
-        let waits = self
-            .sessions
-            .iter()
-            .any(|tab| tab.status == Status::Waiting);
-        let brand = Self::brand_width(waits);
+        let brand = Self::brand_width(!self.what_waits().is_empty());
         let footer = footer_in_words(window);
         let rows = places::rows(&self.sessions, &self.worktrees);
         let lines = rows.iter().map(|row| {
@@ -1869,6 +1904,23 @@ impl Workspace {
                 this.open_menu(event.position, actions.clone(), window, cx);
             }),
         );
+        let asked = self.asked_in(&name);
+        let to_show = name.clone();
+        let line = line.children((asked > 0).then(|| {
+            div()
+                .id(("asked", index))
+                .named(&self.drawn, || format!("asked:{name}"))
+                .relative()
+                .flex_shrink_0()
+                .mr(px(6.))
+                .font_family(TEXT_FONT)
+                .cursor_pointer()
+                .tooltip(Tip::of("Show what its agents ask you".to_owned(), look))
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.open_questions_of(&to_show, window, cx);
+                }))
+                .child(gold_count(asked, look))
+        }));
         if missing {
             return line;
         }
@@ -2068,7 +2120,7 @@ impl Workspace {
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 this.switch_theme(cx);
             }))
-            .child(marks::sign(look.theme, colors.dim_on_stone));
+            .child(marks::sign(look.theme, colors.title_on_stone));
         let settings = div()
             .id("settings")
             .named(&self.drawn, || "settings".to_owned())
@@ -2195,10 +2247,13 @@ impl Workspace {
     /// the `room` of the tabs changes: they are left where the user scrolled
     /// them otherwise.
     fn follow_the_tab(&mut self, room: Pixels) {
-        // The changes have the first tab, where there are any to show.
-        let before = usize::from(self.has_changes_tab());
+        // The changes have the first tab, where there are any to show, and
+        // the questions the next one.
+        let sides = self.side_tabs();
+        let before = sides.len();
+        let whole = self.side().filter(|_| self.is_side_whole());
         let at = match &self.selection {
-            _ if self.is_review_whole() => Some(0),
+            _ if whole.is_some() => sides.iter().position(|side| Some(*side) == whole),
             // A worktree that is being made has no other tab.
             Selection::Starting(_, Some(_)) => Some(0),
             // The one that starts is the last.
@@ -2215,6 +2270,13 @@ impl Workspace {
             self.tabs_scroll.scroll_to_item(at);
         }
         self.tab_followed = (at, room);
+    }
+
+    /// What can be opened on the side from where the window is.
+    fn side_tabs(&self) -> Vec<Side> {
+        let changes = self.has_changes_tab().then_some(Side::Changes);
+        let questions = self.client.is_some().then_some(Side::Questions);
+        changes.into_iter().chain(questions).collect()
     }
 
     /// What is above the terminal: where the tabs are, the tabs of that
@@ -2327,13 +2389,15 @@ impl Workspace {
             .flex()
             .overflow_x_scroll()
             .track_scroll(&self.tabs_scroll)
-            .children(match making {
-                Some(_) => None,
-                None => self.changes_tab(narrow, look, cx),
-            });
-        let is_covered = self.is_review_whole();
+            .children(
+                self.side_tabs()
+                    .into_iter()
+                    .filter(|_| making.is_none())
+                    .map(|side| self.side_tab(side, narrow, look, cx)),
+            );
+        let is_covered = self.is_side_whole();
         for (index, tab) in tabs.iter().enumerate() {
-            let mark = status::mark(tab);
+            let mark = self.mark_of_tab(tab);
             let to_open = tab.id.clone();
             let is_selected = !is_covered && selected == Some(&tab.id);
             let on_screen =
@@ -3123,8 +3187,8 @@ impl Workspace {
         let without_marble = if self.in_settings {
             // In the place of the terminal, until the user has chosen.
             Some(self.settings_page(look, cx))
-        } else if self.is_review_whole() {
-            self.review_page(look, cx)
+        } else if self.is_side_whole() {
+            self.side_page(look, window, cx)
         } else if gone.is_some() {
             None
         } else {
@@ -3293,8 +3357,9 @@ impl Workspace {
                         Compared::Unknown => None,
                     },
                     text: format!(
-                        "{tabs}{branch}If it holds work that is not committed, nothing is \
-                         removed."
+                        "{tabs}{}{branch}If it holds work that is not committed, nothing is \
+                         removed.",
+                        self.left_open_in(repository, worktree)
                     ),
                     agree: Some("Remove worktree"),
                     takes_away: true,
@@ -3338,9 +3403,14 @@ impl Workspace {
                     self.branch_to_delete(&place)
                         .map(|branch| (branch, *delete_branch)),
                 );
-                match self.to_read(&place) {
+                let question = match self.to_read(&place) {
                     Some(_) => question.with_words_to_read(),
                     None => question,
+                };
+                let asks = self.left_open_in(repository, worktree);
+                Question {
+                    text: format!("{asks}{}", question.text),
+                    ..question
                 }
             }
             Said::Forgetting { repository } => Question {
@@ -3377,12 +3447,15 @@ impl Workspace {
             },
             // A session to close while its program runs, or not.
             Said::Closing(session) => {
+                let asks =
+                    |known: &gypaete_client::Question| known.session.as_ref() == Some(session);
+                let asks = left_open(self.open_questions_where(asks));
                 let session = self.session(session);
                 let label = session.map_or("", status::label);
                 Question {
                     title: format!("Close {label}?"),
                     first: None,
-                    text: session.map_or("", status::before_closing).to_owned(),
+                    text: format!("{asks}{}", session.map_or("", status::before_closing)),
                     agree: Some("Close tab"),
                     takes_away: true,
                     refuse: "Keep it",
@@ -3390,6 +3463,14 @@ impl Workspace {
                 }
             }
         }
+    }
+
+    /// What is said of the questions asked from a worktree that is about to
+    /// go.
+    fn left_open_in(&self, repository: &str, worktree: &str) -> String {
+        left_open(self.open_questions_where(|known| {
+            known.repository == repository && known.worktree == worktree
+        }))
     }
 
     /// The box of what is asked, over a veil on the whole window: a click
@@ -3739,9 +3820,9 @@ impl Workspace {
             Action::ShowChanges(place) if *place == self.place && self.review().is_none() => {
                 Some("Ctrl+Shift+D")
             }
-            // It closes the changes while they have the keys.
+            // It closes what is on the side while that has the keys.
             Action::CloseSession(tab)
-                if self.selected() == Some(tab) && !self.keys_are_for_review() =>
+                if self.selected() == Some(tab) && !self.keys_are_for_side() =>
             {
                 Some("Ctrl+Shift+W")
             }
@@ -3920,8 +4001,8 @@ impl Render for Workspace {
                     .min_h_0()
                     .flex()
                     .on_drag_move(cx.listener(
-                        |this, event: &DragMoveEvent<ReviewEdge>, window, cx| {
-                            this.drag_review_edge(event, cx);
+                        |this, event: &DragMoveEvent<SideEdge>, window, cx| {
+                            this.drag_side_edge(event, cx);
                             cx.set_active_drag_cursor_style(CursorStyle::ResizeColumn, window);
                         },
                     ))
@@ -3932,7 +4013,7 @@ impl Render for Workspace {
                             .h_full()
                             .child(self.shown(look, window, cx)),
                     )
-                    .children(self.review_beside(look, cx)),
+                    .children(self.side_beside(look, window, cx)),
             );
 
         // One stone behind the list and the tabs.
@@ -4070,7 +4151,7 @@ mod tests {
         assert_eq!(removed_in_words(None), "removed");
         assert_eq!(removed_in_words(Some("idle")), "removed");
         assert_eq!(
-            removed_in_words(Some("done · Merged · pushed.")),
+            removed_in_words(Some("turn over · Merged · pushed.")),
             "removed · Merged · pushed."
         );
     }

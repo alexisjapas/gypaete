@@ -23,6 +23,7 @@ pub mod handshake;
 mod lines;
 pub mod local;
 mod message;
+mod questions;
 mod together;
 
 /// The types `prost` generates from `proto/gypaete.proto`.
@@ -49,6 +50,10 @@ pub use message::{
     HostRequest, InWorktree, Input, Proposal, Readiness, RemoteBranch, RepositoryInfo, Resize,
     ServerEvent, ServerMessage, ServerReply, SessionId, SessionInfo, StartSession, Status, Update,
     UpdateStep, WorktreeInfo,
+};
+pub use questions::{
+    Ask, Document, FollowUp, Query, QueryAnswer, Question, QuestionChange, QuestionList,
+    QuestionRequest, QuestionStep,
 };
 pub use together::{
     Candidate, Combination, CombinedMember, Conflict, MergeTogether, MergedTogether, Together,

@@ -4,6 +4,7 @@
 //! daemon, and an agent the program that reports for it.
 
 mod args;
+mod ask;
 mod attach;
 mod elsewhere;
 mod environment;
@@ -21,9 +22,9 @@ use std::time::Duration;
 
 use gypaete_agents::Agent;
 use gypaete_client::{
-    Client, ClientEvent, Comparison, CreateSession, InWorktree, Proposal, Readiness, SessionId,
-    SessionInfo, StartSession, Status, Together, TogetherStep, Update, UpdateStep, WorktreeInfo,
-    build_of, daemon_program, replace_daemon,
+    Client, ClientEvent, Comparison, CreateSession, Document, InWorktree, Proposal, Readiness,
+    SessionId, SessionInfo, StartSession, Status, Together, TogetherStep, Update, UpdateStep,
+    WorktreeInfo, build_of, daemon_program, replace_daemon,
 };
 use gypaete_daemon::{Daemon, DaemonConfig, DaemonError, GitCli, ProcessLauncher, Report};
 use gypaete_host::HostConfig;
@@ -243,12 +244,7 @@ fn run(command: Command) -> Result<ExitCode, String> {
                     "what the other agent is asked is expected on the standard input".to_owned(),
                 );
             }
-            let mut message = String::new();
-            io::stdin()
-                .lock()
-                .take(MESSAGE_INPUT_BYTES)
-                .read_to_string(&mut message)
-                .map_err(|error| format!("cannot read the standard input: {error}"))?;
+            let message = read_message()?;
             let client = connect()?;
             let (name, worktree) = match destination {
                 Destination::Session(to) => {
@@ -282,6 +278,43 @@ fn run(command: Command) -> Result<ExitCode, String> {
                  to them, and go on with the work here.",
             );
         }
+        Command::AskHelp => print(ask::HELP.trim_end()),
+        Command::Ask { title, document } => {
+            let session = proposing_session()?;
+            if io::stdin().is_terminal() {
+                return Err(
+                    "what is asked is expected on the standard input; ask --help says how"
+                        .to_owned(),
+                );
+            }
+            let mut ask = ask::parse(&title, &read_message()?)?;
+            ask.document = document.as_deref().map(read_document).transpose()?;
+            let client = connect()?;
+            let number = client.ask(&session, ask).map_err(explain)?;
+            let sessions = client.list_sessions().map_err(explain)?;
+            let is_told = sessions
+                .iter()
+                .find(|known| known.id == session)
+                .and_then(|known| Agent::from_name(&known.agent))
+                .is_some_and(Agent::takes_messages);
+            let program = std::env::args().next().unwrap_or_default();
+            let again = format!("{} ask", gypaete_agents::shell_word(&program));
+            print(&ask::taken(number, is_told, &again));
+        }
+        Command::Answered { id, answer } => {
+            let session = proposing_session()?;
+            connect()?
+                .answered_in_terminal(&session, id, &answer)
+                .map_err(explain)?;
+            print("Noted. It does not wait for the user any more.");
+        }
+        Command::Follow(point) => {
+            let session = proposing_session()?;
+            connect()?
+                .follow(Some(session), "", &point)
+                .map_err(explain)?;
+            print("Noted. The user finds it in Gypaete, among what waits for them.");
+        }
         Command::Ready {
             directory,
             undo,
@@ -306,12 +339,40 @@ fn run(command: Command) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// What is given on the standard input, for another agent or for the user.
+fn read_message() -> Result<String, String> {
+    let mut message = String::new();
+    io::stdin()
+        .lock()
+        .take(MESSAGE_INPUT_BYTES)
+        .read_to_string(&mut message)
+        .map_err(|error| format!("cannot read the standard input: {error}"))?;
+    Ok(message)
+}
+
+/// A document that goes with a question. No more of it is read than the
+/// daemon takes, which says when it is too long.
+fn read_document(path: &std::path::Path) -> Result<Document, String> {
+    let cannot = |error| format!("cannot read {}: {error}", path.display());
+    let mut text = String::new();
+    std::fs::File::open(path)
+        .map_err(cannot)?
+        .take(MESSAGE_INPUT_BYTES)
+        .read_to_string(&mut text)
+        .map_err(cannot)?;
+    let name = path.file_name().unwrap_or(path.as_os_str());
+    Ok(Document {
+        name: name.to_string_lossy().into_owned(),
+        text,
+    })
+}
+
 /// The session this is typed in, for its agent to pass something on.
 fn proposing_session() -> Result<SessionId, String> {
     let session = std::env::var(SESSION_VARIABLE).unwrap_or_default();
     if session.is_empty() {
         return Err(format!(
-            "a request is passed on from a session, by its agent: {SESSION_VARIABLE} is not set"
+            "this is for the agent of a session to type: {SESSION_VARIABLE} is not set"
         ));
     }
     Ok(SessionId::new(session))

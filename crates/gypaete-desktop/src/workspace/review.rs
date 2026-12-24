@@ -3,31 +3,26 @@
 //! merged once its changes were opened and the last words of its agent were
 //! seen (ADR 0032).
 
-mod beside;
 mod send;
 mod view;
 
 use std::collections::HashMap;
 
 use gpui::{
-    AnyElement, ClickEvent, Context, Entity, FocusHandle, SharedString, Subscription, Window, div,
-    prelude::*, px,
+    AnyElement, ClickEvent, Context, Entity, SharedString, Subscription, Window, div, prelude::*,
+    px,
 };
 use gypaete_client::SessionInfo;
 
-use self::beside::Beside;
-pub(crate) use self::beside::ReviewEdge;
 use self::send::Sent;
 use self::view::{ReviewEvent, ReviewView};
-use super::look::{Ground, Look, Tip, button, mark_color, small, tab_face, tab_label};
+use super::beside::Side;
+use super::look::{Look, Tip, button, mark_color, small};
 use super::{End, Workspace};
 use crate::comments::Comment;
 use crate::drawn::Named as _;
 use crate::places::{self, Place};
 use crate::status::{self, Mark};
-
-/// What the tab of the changes is called.
-const CHANGES: &str = "Changes";
 
 /// The changes the window shows, or showed last.
 #[derive(Default)]
@@ -36,9 +31,7 @@ pub(super) struct Reviews {
     /// left when they are returned to.
     last: Option<(Entity<ReviewView>, Place, Subscription)>,
     /// They are shown where their place is.
-    open: bool,
-    /// How they share the window with the terminals.
-    pub(super) beside: Beside,
+    pub(super) open: bool,
     /// The commit whose changes were opened, by worktree.
     pub(super) reviewed: HashMap<Place, String>,
     /// The comments that no agent took in yet.
@@ -51,29 +44,11 @@ impl Reviews {
     pub(super) fn new(
         reviewed: HashMap<Place, String>,
         comments: HashMap<Place, Vec<Comment>>,
-        share: Option<f32>,
     ) -> Self {
         Self {
-            beside: Beside::new(share),
             reviewed,
             comments,
             ..Self::default()
-        }
-    }
-
-    /// Leaves the window to the terminals. They are beside them the next
-    /// time.
-    pub(super) fn close(&mut self) {
-        self.open = false;
-        self.beside.reset();
-    }
-
-    /// Lets a terminal be seen: the changes stay where there is room for
-    /// both.
-    pub(super) fn make_way(&mut self) {
-        self.beside.reset();
-        if self.beside.is_whole() {
-            self.open = false;
         }
     }
 }
@@ -82,13 +57,9 @@ impl Workspace {
     /// The changes that are shown, if they are.
     pub(crate) fn review(&self) -> Option<&Entity<ReviewView>> {
         let (view, place, _) = self.reviews.last.as_ref()?;
-        let shown = self.reviews.open && *place == self.place && !self.in_settings;
+        let is_open = self.reviews.open && !self.questions.open;
+        let shown = is_open && *place == self.place && !self.in_settings;
         shown.then_some(view)
-    }
-
-    /// Whether something else is in the place of the terminals.
-    pub(crate) fn is_covered(&self) -> bool {
-        self.in_settings || self.is_review_whole()
     }
 
     /// Whether a place has changes that can be shown: git is there.
@@ -112,11 +83,11 @@ impl Workspace {
             self.select_place(place.clone(), window, cx);
         }
         if !was_there {
-            self.reviews.beside.reset();
+            self.leave_side();
         }
         self.in_settings = false;
         self.reviews.open = true;
-        self.reviews.beside.has_keys = self.shown_view().is_none();
+        self.beside.has_keys = self.shown_view().is_none();
         match &self.reviews.last {
             // As it was left, and with what changed since.
             Some((view, last, _)) if last == place => {
@@ -140,8 +111,8 @@ impl Workspace {
                 }
                 let subscription =
                     cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
-                        ReviewEvent::Left => this.close_review(window, cx),
-                        ReviewEvent::Spread => this.spread_review(window, cx),
+                        ReviewEvent::Left => this.close_side(window, cx),
+                        ReviewEvent::Spread => this.spread_side(window, cx),
                         ReviewEvent::Commented => {
                             this.note_comments(cx);
                             cx.notify();
@@ -154,16 +125,10 @@ impl Workspace {
         self.show_selection(window, cx);
     }
 
-    /// Leaves the changes for the terminals alone.
-    pub(super) fn close_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.reviews.close();
-        self.show_selection(window, cx);
-    }
-
     /// Opens the changes of the place that is shown, or closes them.
     pub(crate) fn toggle_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.review().is_some() {
-            self.close_review(window, cx);
+        if self.side() == Some(Side::Changes) {
+            self.close_side(window, cx);
         } else {
             self.open_review(&self.place.clone(), window, cx);
         }
@@ -204,12 +169,6 @@ impl Workspace {
             self.reviews.last = None;
             self.reviews.open = false;
         }
-    }
-
-    /// What has the keys in the changes, when the keys are for them.
-    pub(super) fn focus_of_review(&self, cx: &Context<Self>) -> Option<FocusHandle> {
-        let view = self.review().filter(|_| self.keys_are_for_review())?;
-        Some(view.read(cx).focus(cx))
     }
 
     /// Whether the changes of a worktree that is ready are to be opened
@@ -260,58 +219,10 @@ impl Workspace {
         self.can_be_reviewed(&self.place) && self.client.is_some()
     }
 
-    /// The tab of the changes, before those of the sessions: it is there in
-    /// every place that git knows.
-    pub(super) fn changes_tab(
-        &self,
-        narrow: bool,
-        look: Look,
-        cx: &mut Context<Self>,
-    ) -> Option<impl IntoElement + use<>> {
-        if !self.has_changes_tab() {
-            return None;
-        }
-        let colors = look.colors;
-        let shown = self.is_review_whole();
-        let mut ground = Ground::of(shown, false, &colors);
-        if self.review().is_some() {
-            // As a tab that shares the screen with the one that has the keys.
-            ground.border = colors.accent;
-        }
-        Some(
-            div()
-                .id("changes-tab")
-                .named(&self.drawn, || "changes".to_owned())
-                .group("changes-tab")
-                .flex_shrink_0()
-                .h_full()
-                .px(px(2.))
-                .flex()
-                .items_center()
-                .cursor_pointer()
-                .tooltip(Tip::of(
-                    "What changed here, file by file (Ctrl+Shift+D)".to_owned(),
-                    look,
-                ))
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                    this.toggle_review(window, cx);
-                }))
-                .child(
-                    tab_face(&ground, narrow, look)
-                        .when(!shown, |face| {
-                            face.group_hover("changes-tab", move |style| {
-                                style.border_color(colors.accent.opacity(0.45))
-                            })
-                        })
-                        .child(tab_label(CHANGES.into(), shown)),
-                ),
-        )
-    }
-
     /// The changes with what goes with them, where they are open.
     pub(super) fn review_page(&self, look: Look, cx: &mut Context<Self>) -> Option<AnyElement> {
         let view = self.review()?.clone();
-        let beside = &self.reviews.beside;
+        let beside = &self.beside;
         view.update(cx, |view, _| {
             view.fit(look, beside.width(), beside.extent())
         });
@@ -338,7 +249,7 @@ impl Workspace {
             .filter(|tab| {
                 matches!(
                     status::mark(tab),
-                    Mark::Idle | Mark::Working | Mark::Waiting | Mark::Done
+                    Mark::Idle | Mark::Working | Mark::Waiting | Mark::Over
                 )
             })
             .max_by_key(|tab| tab.status_unix_ms)
@@ -352,7 +263,7 @@ impl Workspace {
         // Its terminal says it, next to the changes.
         let on_screen =
             self.selected() == Some(&tab.id) || self.panes().iter().any(|pane| pane.id == tab.id);
-        if on_screen && !self.is_review_whole() {
+        if on_screen && !self.is_side_whole() {
             return None;
         }
         let words = status::badge(tab)?.text;

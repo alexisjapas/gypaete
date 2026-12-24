@@ -38,7 +38,7 @@ fn open_whole(harness: &mut Harness) {
     harness.draw();
     harness.press("ctrl-shift-f");
     harness.draw();
-    assert!(harness.act_for(|window| window.is_review_whole()));
+    assert!(harness.act_for(|window| window.is_side_whole()));
 }
 
 /// Whether all there is to read of what is not folded is there.
@@ -224,7 +224,7 @@ fn the_changes_of_a_worktree_are_shown_in_the_place_of_its_terminal_when_asked()
     harness.click_on(&format!("tab:{session}"));
     harness.draw();
     assert!(changes(&mut harness, |_| ()).is_some());
-    assert!(!harness.act_for(|window| window.is_review_whole()));
+    assert!(!harness.act_for(|window| window.is_side_whole()));
     harness.click_on(&place("app", ""));
     assert_eq!(changes(&mut harness, |_| ()), None);
     harness.click_on("changes");
@@ -240,7 +240,7 @@ fn the_changes_of_a_worktree_are_shown_in_the_place_of_its_terminal_when_asked()
     harness.click_on("changes");
     harness.draw();
     // There is no room for the terminal too.
-    assert!(harness.act_for(|window| window.is_review_whole()));
+    assert!(harness.act_for(|window| window.is_side_whole()));
     wait_for_changes(&mut harness, "all of it is read", all_is_read);
     harness.picture("changes_small");
 }
@@ -628,41 +628,41 @@ fn the_changes_are_beside_the_terminal_which_keeps_the_keys() {
     // A click gives the keys to what it is on.
     harness.click_on("change:notes.txt");
     harness.draw();
-    assert!(harness.act_for(|window| window.keys_are_for_review()));
+    assert!(harness.act_for(|window| window.keys_are_for_side()));
     let columns = harness.screen().size.cols;
     harness.click(1, 1);
     harness.draw();
-    assert!(!harness.act_for(|window| window.keys_are_for_review()));
+    assert!(!harness.act_for(|window| window.keys_are_for_side()));
 
     // Their edge is dragged, and two clicks put it back.
-    let before = harness.part("review-beside");
-    let edge = harness.middle_of_part("review-edge");
+    let before = harness.part("side");
+    let edge = harness.middle_of_part("side-edge");
     harness.press_button_at(edge);
     harness.drag_to(point(edge.x + px(20.), edge.y));
     harness.drag_to(point(edge.x + px(100.), edge.y));
     harness.release_button_at(point(edge.x + px(100.), edge.y));
     harness.draw();
-    let after = harness.part("review-beside");
+    let after = harness.part("side");
     assert!(before.size.width - after.size.width > px(80.));
     harness.wait_until("the terminal has more room", |snapshot| {
         snapshot.size.cols > columns
     });
-    harness.click_twice_on("review-edge");
+    harness.click_twice_on("side-edge");
     harness.draw();
-    assert_eq!(harness.part("review-beside"), before);
+    assert_eq!(harness.part("side"), before);
 
     // All the room, and back, from their buttons.
-    harness.click_on("spread-changes");
+    harness.click_on("spread-side");
     harness.draw();
-    assert!(harness.act_for(|window| window.is_review_whole() && window.is_covered()));
-    harness.click_on("changes-beside");
+    assert!(harness.act_for(|window| window.is_side_whole() && window.is_covered()));
+    harness.click_on("side-beside");
     harness.draw();
     assert!(!harness.act_for(|window| window.is_covered()));
     // They stay when another tab is shown, and go with their button.
     harness.click_on(&format!("tab:{session}"));
     harness.draw();
     assert!(changes(&mut harness, |_| ()).is_some());
-    harness.click_on("close-changes");
+    harness.click_on("close-side");
     harness.draw();
     assert_eq!(changes(&mut harness, |_| ()), None);
 
@@ -673,7 +673,7 @@ fn the_changes_are_beside_the_terminal_which_keeps_the_keys() {
     harness.resize(700., 500.);
     harness.draw();
     harness.draw();
-    assert!(harness.act_for(|window| window.is_review_whole()));
+    assert!(harness.act_for(|window| window.is_side_whole()));
     harness.press("escape");
     harness.draw();
     assert_eq!(changes(&mut harness, |_| ()), None);

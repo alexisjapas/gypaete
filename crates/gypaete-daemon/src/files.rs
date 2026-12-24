@@ -100,7 +100,7 @@ impl Keeper {
                         while let Ok(newer) = to_write.try_recv() {
                             text = newer;
                         }
-                        write(&directory, name, &text);
+                        write_or_say_why(&directory, name, &text);
                     }
                 })
         };
@@ -117,19 +117,25 @@ impl Keeper {
             // Fails only when the thread is gone, which it is not before
             // this is.
             Some((texts, _)) => drop(texts.send(text)),
-            None => write(&self.directory, self.name, &text),
+            None => write_or_say_why(&self.directory, self.name, &text),
         }
     }
 }
 
 /// Writes a file for the user alone. What prevents it is said and no more:
 /// everything goes on all the same, and is only not found again later.
-fn write(directory: &Path, name: &str, text: &str) {
+fn write_or_say_why(directory: &Path, name: &str, text: &str) {
+    if let Err(error) = write(directory, name, text) {
+        log::warn!("cannot write {}: {error}", directory.join(name).display());
+    }
+}
+
+/// Writes a file for the user alone. It is written beside the file, then put
+/// in its place: a crash leaves the file as it was, never half of one.
+pub(crate) fn write(directory: &Path, name: &str, text: &str) -> io::Result<()> {
     let file = directory.join(name);
-    // Written beside the file, then put in its place: a crash leaves the
-    // file as it was, never half of one.
     let beside = directory.join(format!("{name}.new"));
-    let written = DirBuilder::new()
+    DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(directory)
@@ -143,8 +149,5 @@ fn write(directory: &Path, name: &str, text: &str) {
             file.write_all(text.as_bytes())?;
             file.sync_all()
         })
-        .and_then(|()| std::fs::rename(&beside, &file));
-    if let Err(error) = written {
-        log::warn!("cannot write {}: {error}", file.display());
-    }
+        .and_then(|()| std::fs::rename(&beside, &file))
 }

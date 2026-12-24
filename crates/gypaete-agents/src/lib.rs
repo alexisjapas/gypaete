@@ -20,7 +20,7 @@ use std::io;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
-use gypaete_proto::{AgentEvent, AgentModel};
+use gypaete_proto::{AgentEvent, AgentModel, Question};
 use gypaete_term::Snapshot;
 use serde_json::{Value, json};
 
@@ -278,6 +278,10 @@ impl Agent {
             });
             parts.push(about_other_work(program));
         }
+        // It asks no other agent how it takes to it yet.
+        if self == Agent::Claude && in_a_worktree.is_some() {
+            parts.push(about_questions(program));
+        }
         // Codex does not say what runs in its background.
         if self == Agent::Claude {
             parts.push(claude::ABOUT_BACKGROUND_TASKS.to_owned());
@@ -428,6 +432,47 @@ impl Agent {
         (words, format!("{summary}\n\n{message}"))
     }
 
+    /// What an agent is told of the answer to a `question`: the line that
+    /// says so, and what goes with it. `is_its_own` for the agent that
+    /// asked. Another one, which the user chose because the first is gone,
+    /// is told all that was asked too: it knows nothing of it.
+    ///
+    /// The number of the question is said: the same answer can be given
+    /// twice, when the daemon ended before it took note of the first. The
+    /// line has plain words only, for Claude Code to take it as typed: what
+    /// it was asked in its own words goes with the rest.
+    pub fn answered(question: &Question, is_its_own: bool) -> (String, String) {
+        let Question {
+            id, title, context, ..
+        } = question;
+        let answers = question.answers_in_words();
+        if is_its_own {
+            let words = format!(
+                "The user answered question {id}, which you asked in Gypaete. Go on with the work \
+                 as they say, unless you were given this answer already:"
+            );
+            return (words, format!("{title}\n\n{answers}"));
+        }
+        let place = if question.worktree.is_empty() {
+            "the main working tree".to_owned()
+        } else {
+            format!("the worktree {}", question.worktree)
+        };
+        let words = format!(
+            "The user answered question {id}, which the agent of {place} asked. That agent is \
+             gone, and the user gives you the answer: act on it, unless you were given it \
+             already, or tell them if it has nothing to do with your work:"
+        );
+        let mut besides = title.clone();
+        for part in [context.as_str(), answers.as_str()] {
+            if !part.is_empty() {
+                besides.push_str("\n\n");
+                besides.push_str(part);
+            }
+        }
+        (words, besides)
+    }
+
     /// What the agent says of the environment of its project with one hook
     /// that is there for it. Only Claude Code has any.
     pub fn environment_event(self, payload: &[u8]) -> Option<EnvironmentEvent> {
@@ -529,6 +574,23 @@ fn about_other_work(program: &str) -> String {
     )
 }
 
+/// What an agent is told to do when it needs a decision of its user (ADR
+/// 0043). The format is what `gypaete ask --help` answers.
+///
+/// Most of it is about when not to, as for [`about_other_work`].
+fn about_questions(program: &str) -> String {
+    let program = shell_word(program);
+    format!(
+        "When a decision is the user's, neither their request nor the repository settles it, and \
+         the work would go another way without it, ask it with `{program} ask`, not with a \
+         dialog or in your text, where it gets lost: `{program} ask --help` has the format. Ask \
+         at once all that you know to need, with what you recommend, then end your turn: the \
+         answer comes as a message. Not for what has a usual answer, nor to confirm or report. \
+         Only when the user asks to come back to something later, note it with `{program} \
+         follow \"<it>\"`."
+    )
+}
+
 /// How much of what an agent said is passed on, in characters.
 const MAX_DETAIL_CHARS: usize = 300;
 
@@ -562,6 +624,8 @@ pub fn shell_word(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use gypaete_proto::{Query, QueryAnswer};
+
     use super::*;
 
     #[test]
@@ -775,6 +839,55 @@ mod tests {
             );
             assert_eq!(told("nothing"), None);
         }
+    }
+
+    #[test]
+    fn only_claude_code_is_told_to_ask_and_only_in_a_repository() {
+        let start = br#"{"hook_event_name":"SessionStart","source":"startup"}"#;
+        let program = Path::new("/bin/gypaete");
+        for in_a_worktree in [Some(true), Some(false), None] {
+            for agent in Agent::ALL {
+                let told = agent.told_at_start(start, program, in_a_worktree);
+                let is_told = told.is_some_and(|told| told.contains("`/bin/gypaete ask`"));
+                assert_eq!(is_told, *agent == Agent::Claude && in_a_worktree.is_some());
+            }
+        }
+        // Each conversation pays for it.
+        let words = about_questions("gypaete");
+        assert!(words.split_whitespace().count() <= 110, "{words}");
+    }
+
+    #[test]
+    fn an_answer_is_given_with_what_its_agent_does_not_know() {
+        let question = Question {
+            id: 12,
+            worktree: "bones".to_owned(),
+            title: "Merge together".to_owned(),
+            context: "Main moves alone.".to_owned(),
+            queries: vec![Query {
+                text: "One commit each?".to_owned(),
+                choices: vec!["Yes".to_owned(), "No".to_owned()],
+                ..Query::default()
+            }],
+            answers: vec![QueryAnswer {
+                choice: Some(1),
+                note: String::new(),
+            }],
+            ..Question::default()
+        };
+        let answers = "One commit each?\nAnswer: No";
+        let (words, besides) = Agent::answered(&question, true);
+        assert!(words.contains("question 12, "), "{words}");
+        assert_eq!(besides, format!("Merge together\n\n{answers}"));
+        // Claude Code takes the line as typed, and the rest as pasted.
+        let told = Agent::Claude.told(&words, &besides).expect("it is told");
+        assert!(told.starts_with(words.as_bytes()));
+        let (words, besides) = Agent::answered(&question, false);
+        assert!(words.contains("the worktree bones"), "{words}");
+        assert_eq!(
+            besides,
+            format!("Merge together\n\nMain moves alone.\n\n{answers}")
+        );
     }
 
     #[test]

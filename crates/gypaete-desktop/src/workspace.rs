@@ -6,6 +6,7 @@
 //! opening it again finds them as they are. If the daemon itself goes away,
 //! the window connects to the next one, which has found the same sessions.
 
+mod beside;
 mod bones;
 mod company;
 mod frame;
@@ -13,6 +14,7 @@ mod handovers;
 mod look;
 mod order;
 mod proposals;
+mod questions;
 mod remotes;
 mod review;
 mod together;
@@ -34,7 +36,8 @@ use gpui::{
 };
 use gypaete_client::{
     AgentChoice, AgentInfo, Client, ClientError, ClientEvent, Comparison, CreateSession,
-    InWorktree, RuntimeDir, SessionId, SessionInfo, WindowRequest, WorktreeInfo, replace_daemon,
+    InWorktree, Question, QuestionChange, RuntimeDir, SessionId, SessionInfo, WindowRequest,
+    WorktreeInfo, replace_daemon,
 };
 
 use crate::cli::Options;
@@ -57,8 +60,14 @@ use crate::terminal_view::{Open, SharedMetrics, TerminalView, ViewEvent, pick_fo
 use crate::theme;
 use crate::{Failure, describe};
 
+use self::beside::Beside;
+#[cfg(test)]
+pub(crate) use self::beside::Side;
 use self::bones::Bones;
 use self::order::Landing;
+#[cfg(test)]
+pub(crate) use self::questions::Item;
+use self::questions::Questions;
 use self::remotes::{Exchange, Remotes};
 use self::review::Reviews;
 use self::together::Groups;
@@ -385,6 +394,10 @@ pub(crate) struct Workspace {
     /// The changes of a worktree, which are shown in the place of a
     /// terminal too.
     reviews: Reviews,
+    /// What waits for the user, which is shown there as well.
+    questions: Questions,
+    /// How either shares the window with the terminals.
+    beside: Beside,
     /// Which worktrees can be merged at once.
     groups: Groups,
     /// What goes on with the remotes.
@@ -539,11 +552,9 @@ impl Workspace {
             listing_agents: false,
             listing_agents_again: false,
             in_settings: false,
-            reviews: Reviews::new(
-                left.reviewed.clone(),
-                left.comments.clone(),
-                left.review_share,
-            ),
+            reviews: Reviews::new(left.reviewed.clone(), left.comments.clone()),
+            questions: Questions::new(left.answers.clone(), cx),
+            beside: Beside::new(left.side_share),
             groups: Groups::default(),
             remotes: Remotes::default(),
             place: Place::default(),
@@ -868,6 +879,7 @@ impl Workspace {
         }
         self.client = Some(client);
         self.reconnect_review(cx);
+        self.list_questions(window, cx);
         self.show_selection(window, cx);
         self.list_agents(window, cx);
         self.keep_fetching(cx);
@@ -904,6 +916,7 @@ impl Workspace {
                 self.refresh_review(cx);
             }
             ClientEvent::AgentsChanged => self.list_agents(window, cx),
+            ClientEvent::QuestionsChanged => self.list_questions(window, cx),
             ClientEvent::MergedTogether(merged) => {
                 self.were_merged(&merged, cx);
                 self.list_worktrees(window, cx);
@@ -1087,10 +1100,9 @@ impl Workspace {
             // As its own button does. What it shows is kept for the next.
             WindowRequest::Hide => window.remove_window(),
             WindowRequest::Show(session) => {
-                if let Some(session) = session
-                    && self.sessions.iter().any(|known| known.id == session)
-                {
-                    self.select(session, window, cx);
+                if let Some(session) = session {
+                    self.select(session.clone(), window, cx);
+                    self.open_question_of(&session, window, cx);
                 }
                 window.activate_window();
             }
@@ -1104,18 +1116,20 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match status::about_of_tag(tag) {
-            Some(About::Session(session)) => {
-                if self.sessions.iter().any(|known| known.id == session) {
-                    self.select(session, window, cx);
-                    window.activate_window();
-                }
-            }
+        let session = match status::about_of_tag(tag) {
+            Some(About::Session(session)) => session,
             Some(About::Merge(repository)) => {
                 self.select_place(self.place_of_merge(&repository), window, cx);
                 window.activate_window();
+                return;
             }
-            None => {}
+            None => return,
+        };
+        let asks = |question: &Question| question.session.as_ref() == Some(&session);
+        if self.session(&session).is_some() || self.open_questions_where(asks) > 0 {
+            self.select(session.clone(), window, cx);
+            self.open_question_of(&session, window, cx);
+            window.activate_window();
         }
     }
 
@@ -1397,9 +1411,9 @@ impl Workspace {
         self.in_settings = false;
         // A worktree that is being made has no changes to be beside.
         if making.is_some() {
-            self.reviews.close();
+            self.leave_side();
         } else {
-            self.reviews.make_way();
+            self.make_way();
         }
         let metrics = self.metrics.clone();
         let view = cx.new(|cx| {
@@ -1584,7 +1598,7 @@ impl Workspace {
             .and_then(|known| known.readiness.as_ref()?.session.as_ref());
         self.sessions_of(place)
             .filter(|session| {
-                status::mark(session) == Mark::Done
+                status::mark(session) == Mark::Over
                     && self.read.get(&session.id) != Some(&session.status_unix_ms)
             })
             .max_by_key(|session| (by == Some(&session.id), session.status_unix_ms))
@@ -1615,7 +1629,7 @@ impl Workspace {
                     .into_iter()
                     .flatten(),
             )
-            .filter(|session| status::mark(session) == Mark::Done)
+            .filter(|session| status::mark(session) == Mark::Over)
             .map(|session| (session.id.clone(), session.status_unix_ms))
             .collect();
         self.read.extend(on_screen);
@@ -1893,6 +1907,15 @@ impl Workspace {
                 self.ask_for_worktree(repository, runs, window, cx);
             }
             Action::ShowChanges(place) => self.open_review(&place, window, cx),
+            Action::GiveAnswer {
+                question, session, ..
+            } => self.send_answer(question, Some(session), window, cx),
+            Action::PutAway(id) => {
+                self.change_question(id, QuestionChange::PutAway, window, cx);
+            }
+            Action::BringBack(id) => {
+                self.change_question(id, QuestionChange::BringBack, window, cx);
+            }
             Action::Push { place, .. } => self.exchange(place, Exchange::Push, window, cx),
             Action::Pull { place, .. } => self.exchange(place, Exchange::Pull, window, cx),
             Action::Fetch(place) => self.exchange(place, Exchange::Fetch, window, cx),
@@ -2439,7 +2462,7 @@ impl Workspace {
             return;
         }
         self.in_settings = false;
-        self.reviews.make_way();
+        self.make_way();
         self.selection = Selection::Session(session);
         self.show_selection(window, cx);
     }
@@ -2826,6 +2849,7 @@ impl Workspace {
                 },
             );
         }
+        self.attend(window, cx);
         // What is typed goes to what is shown, unless the window is asking
         // something: the answer has the keys until it is given.
         let asking = self.prompt.is_some()
@@ -2836,7 +2860,7 @@ impl Workspace {
             || self.in_settings;
         let terminal = || Some(self.shown_view()?.read(cx).focus_handle.clone());
         let focus = (!asking)
-            .then(|| self.focus_of_review(cx).or_else(terminal))
+            .then(|| self.focus_of_side(cx).or_else(terminal))
             .flatten()
             .unwrap_or_else(|| self.focus_handle.clone());
         window.focus(&focus, cx);
@@ -2946,7 +2970,8 @@ impl Workspace {
         self.left.layouts = self.layouts.clone();
         self.left.reviewed = self.reviews.reviewed.clone();
         self.left.comments = self.reviews.comments.clone();
-        self.left.review_share = self.reviews.beside.share;
+        self.left.answers = self.questions.drafts();
+        self.left.side_share = self.beside.share;
         self.left.note_bounds(window.inner_window_bounds());
         if self.left == self.written || self.writing.is_some() {
             return;
@@ -3106,7 +3131,7 @@ impl Workspace {
         if event.keystroke.key == "enter"
             && !held.modified()
             && !self.is_covered()
-            && !self.keys_are_for_review()
+            && !self.keys_are_for_side()
             && self.stopped_shown(cx).is_some()
         {
             self.start_shown(window, cx);
@@ -3123,9 +3148,10 @@ impl Workspace {
             }
             ("n", true) => self.ask_for_task(None, window, cx),
             ("d", true) => self.toggle_review(window, cx),
-            ("f", true) if self.review().is_some() => self.spread_review(window, cx),
-            // The changes are what has the keys, and not the tab next to them.
-            ("w", true) if self.keys_are_for_review() => self.close_review(window, cx),
+            ("q", true) => self.toggle_questions(window, cx),
+            ("f", true) if self.side().is_some() => self.spread_side(window, cx),
+            // The side is what has the keys, and not the tab next to it.
+            ("w", true) if self.keys_are_for_side() => self.close_side(window, cx),
             ("w", true) => self.close_selected(window, cx),
             ("tab", false) => self.select_neighbour(1, window, cx),
             ("tab", true) => self.select_neighbour(-1, window, cx),

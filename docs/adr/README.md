@@ -81,4 +81,5 @@ changed in an afternoon does not need one.
 | [0040](0040-each-window-says-that-it-is-open.md) | Each window says that it is open, and the icon hides it (refines 0022) | Accepted |
 | [0041](0041-the-daemon-keeps-the-order-of-the-worktrees.md) | The daemon keeps the order of the worktrees of a repository, which the window changes by dragging one (refines 0018 and 0037) | Accepted |
 | [0042](0042-a-proposal-says-what-it-runs-with.md) | A proposal says its agent, model and effort, and the user can change them (refines 0025, 0031 and 0038) | Accepted |
+| [0043](0043-what-waits-for-the-user-is-kept-in-one-panel.md) | What waits for the user is asked with a command, and kept in one panel (refines 0033, 0036 and 0038) | Accepted |
 | [0044](0044-worktrees-are-merged-together-once-tested-together.md) | Worktrees that go together are merged at once, after one test of the result (refines 0018, 0028, 0029 and 0033) | Accepted |

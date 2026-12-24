@@ -70,6 +70,7 @@ including the closest existing project, OxiMux.
 | Several worktrees that are ready, merged one after the other | 3 | Planned |
 | Several worktrees that go together, tested as one with `.gypaete/check` and merged at once; an agent repairs when the tests fail | 3 | Implemented for Claude Code, tried in tests only |
 | A request that is off topic handed over to the agent that is on its subject, or proposed as a session in its worktree or in a new one | 3 | Implemented; Claude Code did its part in a few tries, on a throwaway repository |
+| What agents ask, the documents to accept and the points to follow, in one panel by project, kept on disk; the answers given to the agent as a message | 3 | Implemented for Claude Code, tried in tests; the real one asked, and went on with the answer, in a few tries on a throwaway repository |
 | A word in the window when a second agent is opened in a folder where one runs | 3 | Implemented, tried in tests only |
 | The changes of a worktree, file by file, opened before it is merged | 3 | Implemented, tried in tests only |
 | Comments on the lines of these changes, sent to an agent of the worktree at once | 3 | Implemented for Claude Code, tried in tests; the real one took such a message whole |
@@ -187,8 +188,9 @@ What it does and does not do:
   `close`. Two clients can show the same session at once, and each scrolls
   back through its history without moving the other.
 - A session whose program is `claude` or `codex` shows what the agent is
-  doing: idle, working, waiting or done, with what it waits for or the first line of its
-  last answer. The window sends a desktop notification when an agent starts
+  doing: idle, working, waiting, asking you something, or "turn over", with what it
+  waits for or the first line of its last answer. In the list, a gold eye marks all
+  that waits for you, and a check only what was said to be ready to merge. The window sends a desktop notification when an agent starts
   waiting or finishes, unless you are looking at it. The agent is given its
   hooks on its command line for that; none of your files is modified. An
   agent you type yourself in a shell session is not followed.
@@ -232,6 +234,15 @@ What it does and does not do:
   agent would get, and nothing starts until you click "Start". Claude Code and
   Codex are told of it when they start in a repository Gypaete knows; only
   Claude Code can be handed a request.
+- An agent that needs a decision of yours asks with `gypaete ask`, and ends
+  its turn. "Questions", beside "Changes" or with Ctrl+Shift+Q, lists what
+  waits for you in the project: what is asked, with its context, choices and
+  what the agent recommends, documents to accept, and the points you want to
+  follow. Your answer is given to the agent as a message once it is at rest,
+  and you can take it back until then. The daemon writes all of it to disk: a
+  question outlives its conversation, its worktree and the daemon. Only Claude
+  Code is told of the command, and only it can be given an answer: for
+  another agent, you copy it.
 - You merge, from the window. "Review" on the line leads to what the agent said
   last. "Merge" takes its place once that was on your screen: one answer
   brings the branch of the main working tree forward, on your machine only,
