@@ -151,6 +151,13 @@ impl Messages {
         });
     }
 
+    /// Forgets the messages about this that were not written, but for the
+    /// sessions to `keep`.
+    pub(crate) fn keep_only(&mut self, topic: Topic, keep: &[SessionId]) {
+        self.held
+            .retain(|message| message.topic != topic || keep.contains(&message.session));
+    }
+
     /// Forgets a message that was not written.
     pub(crate) fn withdraw(&mut self, session: &SessionId, topic: Topic) {
         self.held

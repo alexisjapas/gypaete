@@ -199,7 +199,7 @@ impl Updates {
 
     /// Takes a worktree out of the line of its repository, or all of them
     /// when `name` is empty.
-    pub(crate) fn leave(&mut self, repository: &str, name: &str, messages: &mut Messages) {
+    pub(crate) fn leave(&mut self, repository: &str, name: &str) {
         let Some(line) = self.lines.get_mut(repository) else {
             return;
         };
@@ -208,7 +208,6 @@ impl Updates {
             .partition(|entry| name.is_empty() || entry.name == name);
         line.entries = stay;
         for entry in out {
-            entry.withdraw(messages);
             // The commit that was said to be ready: its agent may have made
             // others since it was asked.
             let listed = line.worktree(&entry.name);
@@ -249,10 +248,8 @@ impl Updates {
         next_ticket: u64,
     ) -> Vec<String> {
         let mut to_list = Vec::new();
+        let mut to_ask = Vec::new();
         for (repository, line) in &mut self.lines {
-            for waiting in line.entries.iter_mut().skip(1) {
-                waiting.withdraw(messages);
-            }
             let base = line.listed.first().map(|main| main.branch.clone());
             let listed = &line.listed;
             let Some(first) = line.entries.first_mut() else {
@@ -286,7 +283,6 @@ impl Updates {
             if first.step == Step::Due {
                 let chosen = agent_of(worktree, first.session.as_ref(), sessions);
                 if chosen != first.session || !first.is_posted(messages) {
-                    first.withdraw(messages);
                     first.session = chosen;
                     if let Some(session) = &first.session {
                         let base = base.filter(|base| !base.is_empty());
@@ -295,8 +291,12 @@ impl Updates {
                         messages.post(session, Topic::Update, &text);
                     }
                 }
+                to_ask.extend(first.session.clone());
             }
         }
+        // Whatever took the others out of the line, or out of its first place:
+        // what was not written is not to be any more.
+        messages.keep_only(Topic::Update, &to_ask);
         to_list
     }
 
@@ -439,13 +439,6 @@ impl Entry {
         self.session
             .as_ref()
             .is_some_and(|session| messages.holds(session, Topic::Update))
-    }
-
-    /// Takes back a message that was not written.
-    fn withdraw(&self, messages: &mut Messages) {
-        if let Some(session) = &self.session {
-            messages.withdraw(session, Topic::Update);
-        }
     }
 
     /// What is to be said of the first of a line. Nothing of one that is
@@ -728,9 +721,24 @@ mod tests {
         bench.status("b", Status::Done);
         assert_eq!(bench.told()[0], ("b", over));
         // Or left out: the next one has its turn.
-        bench.updates.leave("app", "b", &mut bench.messages);
+        bench.updates.leave("app", "b");
         bench.go_on();
         assert_eq!(bench.told(), [("c", UpdateStep::Asked)]);
+    }
+
+    #[test]
+    fn one_that_leaves_the_line_by_itself_is_not_asked() {
+        let mut bench = Bench::new(&["a", "b"], &["b"]);
+        bench.session("b").status = Status::Working;
+        bench.merge("a");
+        let id = SessionId::new("b");
+        assert!(bench.messages.holds(&id, Topic::Update));
+        // Its agent took main in without being asked.
+        bench.is("b", "2", Some(0));
+        bench.listed(None);
+        assert!(!bench.messages.holds(&id, Topic::Update));
+        bench.status("b", Status::Done);
+        assert!(bench.told().is_empty());
     }
 
     #[test]
@@ -782,7 +790,7 @@ mod tests {
     fn those_the_user_stopped_stay_out_until_they_are_ready_anew() {
         let mut bench = Bench::new(&["a", "b", "c", "d"], &["b", "c"]);
         bench.merge("a");
-        bench.updates.leave("app", "", &mut bench.messages);
+        bench.updates.leave("app", "");
         bench.go_on();
         assert!(bench.told().is_empty());
         bench.merge("d");

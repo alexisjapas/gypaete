@@ -779,7 +779,7 @@ impl Registry {
                 self.list_to_update(repository, Listing::Asked { request, name });
             }
             ClientRequest::LeaveWorktree { repository, name } => {
-                self.updates.leave(&repository, &name, &mut self.messages);
+                self.updates.leave(&repository, &name);
                 self.reply(request, ServerReply::Ok);
             }
             ClientRequest::ProposeWorktree { repository } => {

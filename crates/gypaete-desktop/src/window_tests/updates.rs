@@ -90,7 +90,6 @@ fn what_a_merge_made_late_is_followed_helped_and_left_out() {
     client
         .merge_worktree("app", "tarn", &head, &made[..1], true)
         .expect("it is merged");
-    // Shown while its agent is at work on something else, then asked.
     harness.wait_for_window("the next one is asked", |window| {
         step(window, "ibex") == Some(UpdateStep::Asked)
             && step(window, "wren") == Some(UpdateStep::After("ibex".to_owned()))
