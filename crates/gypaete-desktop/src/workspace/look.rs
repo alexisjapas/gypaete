@@ -618,6 +618,12 @@ impl Workspace {
         {
             return Some(proposed);
         }
+        // An agent that waits for the user comes first, whatever it is about.
+        if status::mark_of_place(tabs) != Some(Mark::Waiting)
+            && let Some(update) = self.update_in_words(place)
+        {
+            return Some(update);
+        }
         let readiness = self
             .worktree(place)
             .and_then(|known| known.readiness.as_ref());
@@ -3180,6 +3186,7 @@ impl Render for Workspace {
             .child(self.tab_bar(look, window, cx))
             // Under the tabs, which stay on their marble.
             .children(disconnected)
+            .children(self.update_shown(look, cx))
             .children(self.proposed(look, cx))
             .child(div().flex_1().min_h_0().child(self.shown(look, window, cx)));
 

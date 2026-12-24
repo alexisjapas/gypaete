@@ -21,7 +21,8 @@ use std::time::Duration;
 use gypaete_agents::Agent;
 use gypaete_client::{
     Client, ClientEvent, Comparison, CreateSession, InWorktree, Proposal, Readiness, SessionId,
-    SessionInfo, StartSession, Status, WorktreeInfo, build_of, daemon_program, replace_daemon,
+    SessionInfo, StartSession, Status, Update, UpdateStep, WorktreeInfo, build_of, daemon_program,
+    replace_daemon,
 };
 use gypaete_daemon::{Daemon, DaemonConfig, DaemonError, GitCli, ProcessLauncher, Report};
 use gypaete_host::HostConfig;
@@ -816,14 +817,16 @@ fn worktree_table(worktrees: &[WorktreeInfo], sessions: &[SessionInfo], home: &s
             or_dash(&there.join(", ")),
             directory,
             worktree
-                .readiness
+                .update
                 .as_ref()
-                .map_or_else(String::new, readiness_in_words),
+                .and_then(update_in_words)
+                .or_else(|| worktree.readiness.as_ref().map(readiness_in_words))
+                .unwrap_or_default(),
         ]
     }));
     if worktrees
         .iter()
-        .any(|worktree| worktree.readiness.is_some())
+        .any(|worktree| worktree.readiness.is_some() || worktree.update.is_some())
     {
         columns(&rows)
     } else {
@@ -835,6 +838,17 @@ fn worktree_table(worktrees: &[WorktreeInfo], sessions: &[SessionInfo], home: &s
             .collect();
         columns(&rows)
     }
+}
+
+/// Where a worktree is in the line of those that a merge made late.
+fn update_in_words(update: &Update) -> Option<String> {
+    Some(match &update.step {
+        UpdateStep::After(branch) => format!("to update after {branch}"),
+        UpdateStep::Held(why) => format!("to update: {why}"),
+        UpdateStep::Asked => "being updated by its agent".to_owned(),
+        UpdateStep::Blocked(why) => format!("not updated: {why}"),
+        UpdateStep::Unknown => return None,
+    })
 }
 
 fn readiness_in_words(readiness: &Readiness) -> String {
@@ -1382,6 +1396,13 @@ gone        -           -           -         ~/Code/gone (missing)
             worktree("ibex", Some((3, 2, "colors"))),
             worktree("lynx", Some((0, 2, "paws"))),
             worktree("avens", None),
+            WorktreeInfo {
+                update: Some(Update {
+                    step: UpdateStep::After("ibex".to_owned()),
+                    session: None,
+                }),
+                ..worktree("wren", Some((1, 2, "")))
+            },
         ];
         assert_eq!(
             worktree_table(&worktrees, &[], "/home/me"),
@@ -1392,6 +1413,7 @@ app         tarn      tarn    -         /data/tarn   3 commits
 app         ibex      ibex    -         /data/ibex   no more: 2 commits behind
 app         lynx      lynx    -         /data/lynx   merged: paws
 app         avens     avens   -         /data/avens
+app         wren      wren    -         /data/wren   to update after ibex
 "
         );
     }

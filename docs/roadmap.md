@@ -305,8 +305,9 @@ What came out of it so far:
     proposed and not accepted yet). **Exists** since that day. The
     owner merged a first worktree with it the same day.
   - Several that are ready, merged one at a time: after each merge the agent
-    of the next one is asked to take it in and to run the tests again.
-    Planned.
+    of the next one is asked to take it in and to run the tests again
+    ([ADR-0033](adr/0033-the-agents-of-late-worktrees-are-asked-one-at-a-time.md)).
+    **Exists** since 2026-12-24, for Claude Code.
 - Diff view per worktree, against the base branch.
 - Comments on specific lines, sent back to the agent as feedback.
 - Commit and push from the tool.

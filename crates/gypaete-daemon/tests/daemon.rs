@@ -19,7 +19,7 @@ use gypaete_proto::{
     AgentEvent, AgentEventKind, ClientMessage, ClientRequest, Comparison, CreateSession, ErrorCode,
     ErrorReply, Exit, InWorktree, Input, Readiness, Receiver, RepositoryInfo, Resize, Sender,
     ServerEvent, ServerMessage, ServerReply, SessionId, SessionInfo, StartSession, Status,
-    WorktreeInfo,
+    UpdateStep, WorktreeInfo,
 };
 use gypaete_term::{GridSize, Modes, Snapshot};
 
@@ -65,6 +65,26 @@ exec cat
 const FAKE_AGENT: &str = r#"#!/bin/sh
 printf '%s\r\n' "args: $*" "session: $GYPAETE_SESSION" "directory: $GYPAETE_RUNTIME_DIR"
 exec cat
+"#;
+
+/// A program that shows the line Claude Code takes its requests on, with what
+/// is typed on it, which the key that erases empties. Each request is added to
+/// a file next to the worktree it runs in.
+const FAKE_CLAUDE: &str = r#"#!/bin/sh
+stty raw -echo
+rule='────────────────────'
+line=
+printf '\033[?2004h'
+while :; do
+    printf '\033[2J\033[H%s\r\n❯ %s\r\n%s\033[2;3H' "$rule" "$line" "$rule"
+    typed=$(dd bs=4096 count=1 2>/dev/null) || exit
+    case $typed in
+        '') exit ;;
+        *$(printf '\177')) line= ;;
+        *$(printf '\r')) printf '%s\n' "$line$typed" >>"$PWD.asked"; line= ;;
+        *) line=$line$typed ;;
+    esac
+done
 "#;
 
 /// Runs git in `directory` the way the tests need it: without the
@@ -3553,6 +3573,158 @@ fn a_worktree_that_is_ready_is_merged_and_removed_with_its_sessions() {
     assert_eq!(client.worktrees("app").len(), 1);
     // Its branch stays.
     assert_eq!(git(&app, &["rev-parse", "fix"]), work);
+}
+
+/// Waits until this is said of the update of a worktree of `app`, as a
+/// client that subscribed sees it.
+fn wait_for_update(client: &mut TestClient, name: &str, step: Option<&UpdateStep>) {
+    loop {
+        let worktrees = client.worktrees("app");
+        let worktree = worktrees.iter().find(|worktree| worktree.name == name);
+        let update = worktree.and_then(|worktree| worktree.update.as_ref());
+        if update.map(|update| &update.step) == step {
+            return;
+        }
+        client.event(|event| *event == ServerEvent::WorktreesChanged);
+    }
+}
+
+#[test]
+fn the_agents_of_those_a_merge_makes_late_are_asked_one_at_a_time() {
+    let directory = TestDir::new();
+    let _daemon = directory.start();
+    let mut client = directory.client();
+    let app = directory.repository("app");
+    client.add_repository(&app, "").expect("added");
+    let claude = text(&write_program(
+        &directory.0.path().join("bin").join("claude"),
+        FAKE_CLAUDE,
+    ));
+    client.expect_ok(ClientRequest::Subscribe);
+    let at_rest = |client: &mut TestClient, session: &SessionId, kind, status| {
+        client.report(session, AgentEvent::new(kind));
+        client.status(session, status);
+    };
+    let ready = |client: &mut TestClient, name: &str, session: &SessionId| {
+        let mark = ClientRequest::MarkReady {
+            directory: text(&directory.worktree("app", name)),
+            summary: String::new(),
+            session: Some(session.clone()),
+        };
+        let reply = client.request(mark);
+        assert!(matches!(reply, ServerReply::Comparison(_)), "{reply:?}");
+    };
+    let merge = |client: &mut TestClient, name: &str, session: &SessionId| {
+        let head = git(&directory.worktree("app", name), &["rev-parse", "HEAD"]);
+        client.expect_ok(ClientRequest::MergeWorktree {
+            repository: "app".to_owned(),
+            name: name.to_owned(),
+            head,
+            close: vec![session.clone()],
+            delete_branch: false,
+        });
+    };
+    let asked = |name: &str| {
+        let file = directory.data_dir().join("worktrees/app");
+        std::fs::read_to_string(file.join(format!("{name}.asked"))).unwrap_or_default()
+    };
+    let asked_once = |name: &str| {
+        let deadline = Instant::now() + PATIENCE;
+        while asked(name).is_empty() {
+            assert!(Instant::now() < deadline, "{name} was not asked");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let said = asked(name);
+        let start = format!(
+            "\x1b[200~Gypaete: main has moved on since you said that this worktree is ready to \
+             be merged. Merge main into {name}, resolve the conflicts"
+        );
+        assert!(said.starts_with(&start), "{said:?}");
+        assert!(said.ends_with("the user does.\x1b[201~\r\n"), "{said:?}");
+        assert_eq!(said.matches('\r').count(), 1, "{said:?}");
+    };
+
+    let mut sessions = Vec::new();
+    for name in ["a", "b", "c"] {
+        let session = client
+            .try_create(CreateSession {
+                program: claude.clone(),
+                // That of whoever runs the tests can be one of another project.
+                env: vec![("PATH".to_owned(), std::env::var("PATH").expect("a PATH"))],
+                cwd: "/".to_owned(),
+                size: GridSize::new(80, 8),
+                worktree: Some(branch("app", name)),
+                ..CreateSession::default()
+            })
+            .expect("the agent starts");
+        let path = directory.worktree("app", name);
+        std::fs::write(path.join(name), "work\n").expect("write a file");
+        git(&path, &["add", name]);
+        git(&path, &["commit", "--quiet", "--message", name]);
+        at_rest(
+            &mut client,
+            &session.id,
+            AgentEventKind::Started,
+            Status::Idle,
+        );
+        ready(&mut client, name, &session.id);
+        sessions.push(session.id);
+    }
+    let [a, b, c] = &sessions[..] else {
+        unreachable!("three of them");
+    };
+
+    // What the user is typing is not sent with the message.
+    client.type_text(b, "half a tho");
+    client.screen(b, |screen| screen.text().contains("half a tho"));
+    merge(&mut client, "a", a);
+    let typed = UpdateStep::Held("something is typed or open in its terminal".to_owned());
+    wait_for_update(&mut client, "b", Some(&typed));
+    wait_for_update(&mut client, "c", Some(&UpdateStep::After("b".to_owned())));
+    assert_eq!(asked("b"), "");
+    client.type_text(b, "\x7f");
+    wait_for_update(&mut client, "b", Some(&UpdateStep::Asked));
+    asked_once("b");
+
+    // Its agent does what it was asked, and the next one waits for the merge.
+    at_rest(&mut client, b, AgentEventKind::TurnStarted, Status::Working);
+    git(
+        &directory.worktree("app", "b"),
+        &["merge", "--quiet", "--no-edit", "main"],
+    );
+    ready(&mut client, "b", b);
+    at_rest(&mut client, b, AgentEventKind::TurnEnded, Status::Done);
+    wait_for_update(&mut client, "b", None);
+    wait_for_update(&mut client, "c", Some(&UpdateStep::After("b".to_owned())));
+    assert_eq!(asked("c"), "");
+
+    // An agent that waits for an answer is not given this one.
+    at_rest(&mut client, c, AgentEventKind::Blocked, Status::Waiting);
+    merge(&mut client, "b", b);
+    let waits = UpdateStep::Held("its agent waits for you".to_owned());
+    wait_for_update(&mut client, "c", Some(&waits));
+    assert_eq!(asked("c"), "");
+    at_rest(&mut client, c, AgentEventKind::TurnEnded, Status::Done);
+    wait_for_update(&mut client, "c", Some(&UpdateStep::Asked));
+    asked_once("c");
+
+    // It ends its turn without being ready, and the user leaves it there.
+    at_rest(&mut client, c, AgentEventKind::TurnStarted, Status::Working);
+    at_rest(&mut client, c, AgentEventKind::TurnEnded, Status::Done);
+    let stopped = "its agent stopped without saying that it is ready";
+    let stopped = UpdateStep::Blocked(stopped.to_owned());
+    wait_for_update(&mut client, "c", Some(&stopped));
+    client.expect_ok(ClientRequest::LeaveWorktree {
+        repository: "app".to_owned(),
+        name: String::new(),
+    });
+    wait_for_update(&mut client, "c", None);
+    asked_once("c");
+    let refusal = client.expect_error(ClientRequest::UpdateWorktree {
+        repository: "app".to_owned(),
+        name: "nothing".to_owned(),
+    });
+    assert_eq!(refusal.code, ErrorCode::NotFound);
 }
 
 #[test]
