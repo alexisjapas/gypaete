@@ -391,6 +391,7 @@ impl Repositories {
                             locked: worktree.locked,
                             missing: worktree.prunable,
                             readiness,
+                            update: None,
                         }
                     });
                     worktrees.extend(described);

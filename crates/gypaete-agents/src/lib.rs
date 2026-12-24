@@ -13,6 +13,7 @@
 mod claude;
 mod codex;
 mod options;
+mod prompt;
 
 use std::ffi::OsStr;
 use std::io;
@@ -20,6 +21,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
 use gypaete_proto::AgentEvent;
+use gypaete_term::Snapshot;
 use serde_json::{Value, json};
 
 /// What a client asks for when a program must be started as it is, whatever
@@ -276,6 +278,41 @@ impl Agent {
             // Not tried yet.
             Agent::Codex => None,
         }
+    }
+
+    /// Whether Gypaete can write a message to the agent while it runs: it
+    /// knows how to tell that nothing is being typed there. Only Claude Code
+    /// so far.
+    pub fn takes_messages(self) -> bool {
+        match self {
+            Agent::Claude => true,
+            Agent::Codex => false,
+        }
+    }
+
+    /// Whether the agent, which is not at work, shows an empty line for its
+    /// next request: nothing was begun there, and no dialog is open.
+    pub fn shows_an_empty_line(self, screen: &Snapshot) -> bool {
+        match self {
+            Agent::Claude => prompt::claude_shows_an_empty_one(screen),
+            Agent::Codex => false,
+        }
+    }
+
+    /// What the agent of a worktree that was ready is asked, once what the
+    /// main working tree has checked out, `base`, moved on: to take it in
+    /// and to say again that it is ready. `branch` is that of the worktree,
+    /// and `program` the `gypaete` to say it with.
+    pub fn asked_to_update(branch: &str, base: &str, program: &Path) -> String {
+        let ready = format!("{} ready", shell_word(&program.to_string_lossy()));
+        format!(
+            "Gypaete: {base} has moved on since you said that this worktree is ready to be \
+             merged. Merge {base} into {branch}, resolve the conflicts, run the tests again, \
+             commit, and run `{ready} \"<what was done, in one line>\"` from the worktree. If it \
+             refuses, do what it says and run it again. This answers nothing you asked the user: \
+             ask it again at the end. Do not merge into {base} and do not remove the worktree: \
+             the user does."
+        )
     }
 
     /// What the agent says of the environment of its project with one hook

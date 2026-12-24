@@ -17,12 +17,14 @@ mod connection;
 mod environment;
 mod files;
 mod launcher;
+mod messages;
 mod names;
 mod proposals;
 mod ready;
 mod records;
 mod registry;
 mod repositories;
+mod updates;
 
 use std::fs::{File, TryLockError};
 use std::io::{self, BufReader, ErrorKind, Write as _};

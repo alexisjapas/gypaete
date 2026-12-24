@@ -305,8 +305,9 @@ What came out of it so far:
     proposed and not accepted yet). **Exists** since that day. The
     owner merged a first worktree with it the same day.
   - Several that are ready, merged one at a time: after each merge the agent
-    of the next one is asked to take it in and to run the tests again.
-    Planned.
+    of the next one is asked to take it in and to run the tests again
+    ([ADR-0033](adr/0033-the-agents-of-late-worktrees-are-asked-one-at-a-time.md)).
+    **Exists** since 2026-12-24, for Claude Code.
 - The changes of a worktree, file by file, against the branch of the main
   working tree, opened before it is merged
   ([ADR-0032](adr/0032-the-changes-of-a-worktree-are-read-in-its-place.md)).

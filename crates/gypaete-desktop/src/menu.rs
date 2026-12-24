@@ -6,7 +6,7 @@
 //! be taken back. This is what the menus hold, with nothing of the window in
 //! it.
 
-use gypaete_client::{AgentInfo, SessionId, WorktreeInfo};
+use gypaete_client::{AgentInfo, SessionId, UpdateStep, WorktreeInfo};
 
 use crate::places::Place;
 
@@ -63,6 +63,19 @@ pub(crate) enum Action {
         path: String,
         ready: bool,
     },
+    /// Has the agent of a worktree that was ready, and that is late, asked
+    /// to take in what was merged.
+    AskToUpdate {
+        repository: String,
+        worktree: String,
+    },
+    /// Leaves a worktree out of those whose agents are asked that one after
+    /// the other, or stops it for all those of the repository when
+    /// `worktree` is empty.
+    LeaveOut {
+        repository: String,
+        worktree: String,
+    },
     /// Asks what to call the branch of a worktree.
     RenameBranch {
         repository: String,
@@ -103,6 +116,9 @@ impl Action {
             Self::NewTask { .. } => "New task in a worktree…".to_owned(),
             Self::MarkReady { ready: true, .. } => "Mark as ready to merge".to_owned(),
             Self::MarkReady { ready: false, .. } => "Mark as not ready".to_owned(),
+            Self::AskToUpdate { .. } => "Ask its agent to update it".to_owned(),
+            Self::LeaveOut { worktree, .. } if worktree.is_empty() => "Stop all updates".to_owned(),
+            Self::LeaveOut { .. } => "Leave out of the updates".to_owned(),
             Self::RenameBranch { .. } => "Rename branch…".to_owned(),
             Self::ShowAlone(_) => "Show alone".to_owned(),
             Self::CloseSession(_) => "Close tab".to_owned(),
@@ -138,6 +154,8 @@ impl Action {
             | Self::NewTask { .. }
             | Self::ShowChanges(_)
             | Self::MarkReady { .. }
+            | Self::AskToUpdate { .. }
+            | Self::LeaveOut { .. }
             | Self::RenameBranch { .. }
             | Self::ShowAlone(_)
             | Self::FindRepository { .. } => false,
@@ -238,6 +256,34 @@ pub(crate) fn of_tab(tab: &SessionId, shared: bool) -> Vec<Action> {
     actions
 }
 
+/// What can be done about the update of a worktree: asking for it where it
+/// is late or where it went no further, and leaving it out, alone or with
+/// the others, where it is to have one.
+fn to_update(worktree: &WorktreeInfo) -> Vec<Action> {
+    let leave_out = |name: &str| Action::LeaveOut {
+        repository: worktree.repository.clone(),
+        worktree: name.to_owned(),
+    };
+    let can_be_asked = match &worktree.update {
+        Some(update) => matches!(update.step, UpdateStep::Blocked(_)) && update.session.is_some(),
+        None => worktree
+            .readiness
+            .as_ref()
+            .is_some_and(|readiness| !readiness.is_ready() && !readiness.is_merged()),
+    };
+    let mut actions = Vec::new();
+    if can_be_asked {
+        actions.push(Action::AskToUpdate {
+            repository: worktree.repository.clone(),
+            worktree: worktree.name.clone(),
+        });
+    }
+    if worktree.update.is_some() {
+        actions.extend([leave_out(&worktree.name), leave_out("")]);
+    }
+    actions
+}
+
 /// Everything that can be done from the line of a worktree: a tab there,
 /// what changed in it and, for one that is attached to its repository, whether its work is
 /// ready to be merged, another name for its branch and its removal. The main working tree is not one that is
@@ -263,6 +309,7 @@ pub(crate) fn of_worktree(worktree: &WorktreeInfo, agents: &[AgentInfo]) -> Vec<
                 path: worktree.path.clone(),
                 ready: worktree.readiness.is_none(),
             });
+            actions.extend(to_update(worktree));
             actions.push(Action::RenameBranch {
                 repository: worktree.repository.clone(),
                 worktree: worktree.name.clone(),
@@ -279,7 +326,7 @@ pub(crate) fn of_worktree(worktree: &WorktreeInfo, agents: &[AgentInfo]) -> Vec<
 
 #[cfg(test)]
 mod tests {
-    use gypaete_client::Readiness;
+    use gypaete_client::{Readiness, Update};
 
     use super::*;
 
@@ -480,14 +527,40 @@ mod tests {
                 "Remove worktree…"
             ]
         );
-        // What was said to be ready is taken back, behind or not.
+        // What was said to be ready is taken back, behind or not. Behind, its
+        // agent can be asked to take in what it lacks, until it is.
         let ready = WorktreeInfo {
             readiness: Some(Readiness {
+                ahead: 1,
+                ..Readiness::default()
+            }),
+            ..fix.clone()
+        };
+        let late = WorktreeInfo {
+            readiness: Some(Readiness {
+                ahead: 1,
                 behind: 1,
                 ..Readiness::default()
             }),
             ..fix.clone()
         };
+        let updating = |step, session| {
+            let worktree = WorktreeInfo {
+                update: Some(Update { step, session }),
+                ..late.clone()
+            };
+            labels(&to_update(&worktree))
+        };
+        assert!(to_update(&ready).is_empty());
+        assert_eq!(labels(&to_update(&late)), ["Ask its agent to update it"]);
+        let leave = ["Leave out of the updates", "Stop all updates"];
+        assert_eq!(updating(UpdateStep::Asked, None), leave);
+        let blocked = || UpdateStep::Blocked(String::new());
+        assert_eq!(updating(blocked(), None), leave);
+        assert_eq!(
+            updating(blocked(), Some(SessionId::new("3"))),
+            ["Ask its agent to update it", leave[0], leave[1]]
+        );
         assert_eq!(
             labels(&of_worktree(&ready, &[])),
             [

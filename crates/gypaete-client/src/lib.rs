@@ -36,8 +36,8 @@ pub use gypaete_proto::local::{RUNTIME_DIR_VARIABLE, RuntimeDir, build_of, data_
 pub use gypaete_proto::{
     AgentEvent, AgentEventKind, AgentInfo, ChangedFile, ChangedLine, ChangedLines, Comparison,
     CreateSession, ErrorCode, Exit, FileChange, FileExtent, InWorktree, LineChange, Proposal,
-    ReadChange, Readiness, RepositoryInfo, SessionId, SessionInfo, StartSession, Status,
-    WorktreeChanges, WorktreeInfo,
+    ReadChange, Readiness, RepositoryInfo, SessionId, SessionInfo, StartSession, Status, Update,
+    UpdateStep, WorktreeChanges, WorktreeInfo,
 };
 
 pub use crate::report::report;
@@ -600,6 +600,25 @@ impl Client {
     pub fn unmark_ready(&self, directory: &str) -> Result<(), ClientError> {
         self.inner.request_ok(ClientRequest::UnmarkReady {
             directory: directory.to_owned(),
+        })
+    }
+
+    /// Has the agent of a worktree that was ready, and that a merge made
+    /// late, asked to take in what the main working tree has, when it is
+    /// its turn. One whose agent was asked already is asked again.
+    pub fn update_worktree(&self, repository: &str, name: &str) -> Result<(), ClientError> {
+        self.inner.request_ok(ClientRequest::UpdateWorktree {
+            repository: repository.to_owned(),
+            name: name.to_owned(),
+        })
+    }
+
+    /// Takes a worktree out of the line of those to update, or all those of
+    /// the repository when `name` is empty. What was asked already goes on.
+    pub fn leave_worktree(&self, repository: &str, name: &str) -> Result<(), ClientError> {
+        self.inner.request_ok(ClientRequest::LeaveWorktree {
+            repository: repository.to_owned(),
+            name: name.to_owned(),
         })
     }
 

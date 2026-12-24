@@ -44,5 +44,5 @@ pub use message::{
     AgentEvent, AgentEventKind, AgentInfo, ClientMessage, ClientRequest, Comparison, CreateSession,
     ErrorCode, ErrorReply, Exit, HostMessage, HostRequest, InWorktree, Input, Proposal, Readiness,
     RepositoryInfo, Resize, ServerEvent, ServerMessage, ServerReply, SessionId, SessionInfo,
-    StartSession, Status, WorktreeInfo,
+    StartSession, Status, Update, UpdateStep, WorktreeInfo,
 };
