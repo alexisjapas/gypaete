@@ -8,6 +8,7 @@ mod cli;
 mod drawn;
 mod environment;
 mod feast;
+mod gaze;
 mod left;
 mod marble;
 mod marks;

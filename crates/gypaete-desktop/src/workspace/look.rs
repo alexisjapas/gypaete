@@ -20,6 +20,7 @@ use super::{
     Compared, DaemonBuild, Divider, DraggedTab, End, ListEdge, Said, Selection, Workspace,
 };
 use crate::drawn::Named as _;
+use crate::gaze::Gaze;
 use crate::marble::{LIST, PAGE, marble};
 use crate::marks::{self, Eye, LARGE_EYE, MARK, SMALL_EYE, WORDMARK};
 use crate::menu::{self, Action, Runs};
@@ -685,15 +686,28 @@ impl Workspace {
                 }))
                 .child(SharedString::from(format!("{} waiting", waiting.len())))
         });
+        // It is only drawn by the window while it is not at rest.
+        let now = cx.background_executor().now();
+        let pose = self.gaze.pose(now).filter(|_| look.moves);
+        let drawn = match pose.and_then(|pose| marks::moving_eye(eye, pose)) {
+            Some(moving) => moving.into_any_element(),
+            None => img(self.eyes.small(eye)).size(SMALL_EYE).into_any_element(),
+        };
         let eye = div()
             .id("eye")
             .named(&self.drawn, || "eye".to_owned())
             .flex_shrink_0()
             .rounded_full()
             .cursor_pointer()
-            .hover(move |style| style.bg(colors.accent.opacity(0.18)))
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_list(cx)))
-            .child(img(self.eyes.small(eye)).size(SMALL_EYE));
+            .on_hover(cx.listener(|this, over: &bool, _, cx| {
+                this.gaze.watch(*over, cx.background_executor().now());
+                cx.notify();
+            }))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.gaze.blink(cx.background_executor().now());
+                this.toggle_list(cx);
+            }))
+            .child(drawn);
         if look.folded {
             return div()
                 .h(HEADER_HEIGHT)
@@ -3093,6 +3107,13 @@ impl Render for Workspace {
         let look = self.look(window, cx);
         let colors = look.colors;
         self.drop_what_left(look, cx);
+        let has_eye = !look.compact || look.folded;
+        if !has_eye {
+            // Nothing says that the pointer left what is not drawn.
+            self.gaze = Gaze::default();
+        } else if look.moves && self.gaze.is_moving(cx.background_executor().now()) {
+            window.request_animation_frame();
+        }
 
         let list_width = self.panel.width(window.viewport_size().width);
         let list = div()
@@ -3111,9 +3132,7 @@ impl Render for Workspace {
                     .flex_col()
                     // Folded, the eye is there whatever the room: it is what
                     // unfolds the list.
-                    .when(!look.compact || look.folded, |list| {
-                        list.child(self.brand(list_width, look, cx))
-                    })
+                    .when(has_eye, |list| list.child(self.brand(list_width, look, cx)))
                     .child(
                         div()
                             .relative()

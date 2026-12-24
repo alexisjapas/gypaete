@@ -1017,6 +1017,14 @@ directory, for the next window. GPUI writes from left to right only: the
 names of a folded list are drawn from the outlines of the font of titles,
 and one that font cannot write has its first two letters.
 
+Under the pointer that eye looks harder: its globe grows, and its lids and
+its pupil narrow. It goes back to rest more slowly, and blinks when it is
+clicked on. At rest it is the drawing the notification area has, and the
+window draws the same shapes itself only while it moves. Each of those frames
+asks for the next one, at the pace of the display and for less than half a
+second, and none is asked for once the eye is still. Without animations it
+does nothing. The closed eye, when there is no daemon, does nothing either.
+
 The mark of an agent at work is that eye in one color, whose lids go half
 way round it, rest, and go on. It is in the list and on its tab, on the tab
 of a session that starts, and large in the place of the terminal when a

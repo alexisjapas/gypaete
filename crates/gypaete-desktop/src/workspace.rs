@@ -32,6 +32,7 @@ use gypaete_client::{
 
 use crate::cli::Options;
 use crate::drawn::Drawn;
+use crate::gaze::Gaze;
 use crate::left::{self, Left};
 use crate::marble::Surface;
 use crate::marks::{Eyes, Wordmark};
@@ -425,6 +426,8 @@ pub(crate) struct Workspace {
     page_surface: Entity<Surface>,
     eyes: Eyes,
     wordmark: Wordmark,
+    /// What the eye next to the name of the window does.
+    pub(crate) gaze: Gaze,
     /// Since when what is being started is.
     starting_since: Instant,
     metrics: SharedMetrics,
@@ -523,6 +526,7 @@ impl Workspace {
             page_surface,
             eyes: Eyes::new(),
             wordmark: Wordmark::new(),
+            gaze: Gaze::default(),
             starting_since: Instant::now(),
             metrics,
             print_metrics: options.metrics,

@@ -4954,3 +4954,107 @@ fn a_line_falls_in_a_folded_list_and_not_where_there_is_no_room() {
     harness.draw();
     harness.act(|window, _, _| assert!(!window.has_bones()));
 }
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn the_eye_looks_harder_under_the_pointer_and_blinks_when_clicked_on() {
+    let mut harness = Harness::start("printf one; cat");
+    harness.resize(1000., 600.);
+    harness.wait_until("the first session", |snapshot| {
+        snapshot.row_text(0) == "one"
+    });
+    harness.wait_for_marble();
+    let bounds = harness.part("eye");
+    // The eye alone, and as large as it takes to be looked at.
+    let eye = |harness: &mut Harness, name: &str| {
+        let image = harness.picture("window_with_an_eye");
+        let scale = image.width() as f32 / 1000.;
+        let at = |length: Pixels| (length.as_f32() * scale) as u32;
+        let (side, left, top) = (at(bounds.size.width), at(bounds.left()), at(bounds.top()));
+        let eye = image::imageops::crop_imm(&image, left, top, side, side).to_image();
+        if let Some(directory) = std::env::var_os("GYPAETE_SCREENSHOT_DIR") {
+            let nearest = image::imageops::FilterType::Nearest;
+            image::imageops::resize(&eye, side * 6, side * 6, nearest)
+                .save(std::path::Path::new(&directory).join(format!("eye_{name}.png")))
+                .expect("the eye is saved");
+        }
+        eye
+    };
+    let point_at = |harness: &mut Harness, position| {
+        harness.dispatch(PlatformInput::MouseMove(MouseMoveEvent {
+            position,
+            pressed_button: None,
+            modifiers: Modifiers::default(),
+        }));
+        harness.draw();
+    };
+    let later = |harness: &mut Harness, milliseconds| {
+        harness
+            .cx
+            .advance_clock(Duration::from_millis(milliseconds));
+        harness.draw();
+    };
+    // Whether the window asked for its next frame.
+    let asks = |harness: &mut Harness| {
+        harness
+            .cx
+            .update_window(harness.window.into(), |_, window, cx| {
+                window.simulate_next_frame(cx) > 0
+            })
+            .expect("window is open")
+    };
+    asks(&mut harness);
+    harness.draw();
+    let at_rest = eye(&mut harness, "at_rest");
+    assert!(!asks(&mut harness));
+
+    point_at(&mut harness, bounds.center());
+    assert!(asks(&mut harness));
+    later(&mut harness, 40);
+    let coming = eye(&mut harness, "hover_1");
+    later(&mut harness, 200);
+    let harder = eye(&mut harness, "hover_2");
+    assert!(coming != at_rest && harder != coming);
+    // It stays so, and nothing is drawn for it.
+    asks(&mut harness);
+    later(&mut harness, 1000);
+    assert!(!asks(&mut harness));
+    assert!(eye(&mut harness, "hover_3") == harder);
+
+    // It closes where it is, while the list folds, and opens again.
+    harness.click_at(bounds.center());
+    harness.draw();
+    harness.act(|window, _, _| assert!(window.panel.folded));
+    assert!(asks(&mut harness));
+    for step in 1..=12 {
+        later(&mut harness, 40);
+        let blinks = eye(&mut harness, &format!("click_{step:02}"));
+        assert_eq!(blinks != harder, step < 12, "{step}");
+    }
+    asks(&mut harness);
+    later(&mut harness, 1000);
+    assert!(!asks(&mut harness));
+
+    // The pointer leaves: it is as it was.
+    point_at(&mut harness, NOTHING);
+    assert!(asks(&mut harness));
+    for step in 1..=3 {
+        later(&mut harness, 80);
+        let going = eye(&mut harness, &format!("leaves_{step}"));
+        assert!(going != at_rest && going != harder);
+    }
+    later(&mut harness, 200);
+    assert!(eye(&mut harness, "after") == at_rest);
+    asks(&mut harness);
+    harness.draw();
+    assert!(!asks(&mut harness));
+
+    // Without animations it does nothing.
+    harness.act(|window, w, cx| window.set(|settings| settings.animations = false, w, cx));
+    point_at(&mut harness, bounds.center());
+    harness.click_at(bounds.center());
+    later(&mut harness, 100);
+    harness.act(|window, _, _| assert!(!window.panel.folded));
+    assert!(!asks(&mut harness));
+    assert!(eye(&mut harness, "without_animations") == at_rest);
+}
