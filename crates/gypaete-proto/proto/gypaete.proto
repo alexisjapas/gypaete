@@ -196,6 +196,24 @@ message Worktree {
   // Where it is in the line of those that were ready and that a merge made
   // late. Absent when it is in none, and once it is ready again.
   Update update = 9;
+  // The branch it is pushed to, as of the last time the remote was heard of.
+  // Absent when it is on no branch, and when nothing says which remote its
+  // branch goes to.
+  RemoteBranch remote = 10;
+}
+
+// The branch of a remote that has the name of a local one.
+message RemoteBranch {
+  // The name of the remote, such as `origin`.
+  string remote = 1;
+  // The remote has such a branch. The counts are zero when it does not.
+  bool exists = 2;
+  // How many commits the worktree has that it does not, and the other way.
+  uint64 ahead = 3;
+  uint64 behind = 4;
+  // Why the remotes of the repository could not be asked the last time they
+  // were; empty when they answered, or were not asked yet.
+  string trouble = 5;
 }
 
 // What becomes of a worktree that was ready to be merged and that a merge
@@ -582,6 +600,13 @@ message ClientMessage {
     UpdateWorktree update_worktree = 45;
     // Reply: `Ok`, also when it is in no line.
     LeaveWorktree leave_worktree = 46;
+    // Reply: `Ok`, once the remote has it.
+    PushBranch push_branch = 47;
+    // Reply: `Ok`, once the worktree has it.
+    PullBranch pull_branch = 48;
+    // Reply: `Ok`, once the remotes answered or, unless a user asked, could
+    // not. The clients that subscribed are told when something changed.
+    FetchRemotes fetch_remotes = 49;
     // Reply: `Ok`.
     MoveRepository move_repository = 50;
     // Only when attached, and with a numbering that a frame of the session
@@ -752,6 +777,33 @@ message ListChanges {
   // The name of the worktree. Empty for the main working tree, which only
   // has what is not committed.
   string name = 2;
+}
+
+// Sends the branch a worktree has checked out to the branch of the same name
+// on its remote. Refused when that one has commits the worktree does not.
+message PushBranch {
+  // As in `ListChanges`.
+  string repository = 1;
+  string name = 2;
+}
+
+// Brings a worktree forward to the branch of the same name on its remote, as
+// of the last time it was heard of. Refused when the worktree has commits
+// that one does not: nothing is merged.
+message PullBranch {
+  // As in `ListChanges`.
+  string repository = 1;
+  string name = 2;
+}
+
+// Asks the remotes what they have.
+message FetchRemotes {
+  // The repository, as in `ListChanges`. Empty for all of them.
+  string repository = 1;
+  // Leave out the repositories whose remotes were asked less than this many
+  // seconds ago. Zero when a user asks: they are told what goes wrong, and
+  // can be asked for a password.
+  uint64 unless_within_seconds = 2;
 }
 
 // Asks for the lines of a file `ListChanges` told of. The daemon answers with

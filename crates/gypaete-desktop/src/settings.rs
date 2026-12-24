@@ -1,5 +1,5 @@
 //! What the user can choose of the window itself: who draws what is around
-//! it, and whether anything moves in it.
+//! it, whether anything moves in it, and whether it has the remotes asked.
 //!
 //! The settings are those of the application, as the theme is, and are kept
 //! in a file: one word and its value on each line. A line that is not
@@ -47,6 +47,9 @@ pub(crate) struct Settings {
     pub(crate) frame: Frame,
     /// Whether what goes on is shown by something that moves.
     pub(crate) animations: bool,
+    /// Whether the remotes of the repositories are asked now and then what
+    /// they have.
+    pub(crate) fetches: bool,
 }
 
 impl Default for Settings {
@@ -54,6 +57,7 @@ impl Default for Settings {
         Self {
             frame: Frame::default(),
             animations: true,
+            fetches: true,
         }
     }
 }
@@ -68,6 +72,7 @@ impl Settings {
                     settings.frame = named.unwrap_or_default();
                 }
                 Some(("animations", value)) => settings.animations = value != "off",
+                Some(("fetches", value)) => settings.fetches = value != "off",
                 _ => {}
             }
         }
@@ -75,8 +80,13 @@ impl Settings {
     }
 
     fn in_words(self) -> String {
-        let animations = if self.animations { "on" } else { "off" };
-        format!("frame {}\nanimations {animations}\n", self.frame.name())
+        let word = |is_on| if is_on { "on" } else { "off" };
+        format!(
+            "frame {}\nanimations {}\nfetches {}\n",
+            self.frame.name(),
+            word(self.animations),
+            word(self.fetches)
+        )
     }
 
     fn write(self, file: &Path) -> io::Result<()> {
@@ -135,8 +145,12 @@ mod tests {
     #[test]
     fn settings_are_kept_in_words() {
         for frame in Frame::ALL {
-            for animations in [true, false] {
-                let settings = Settings { frame, animations };
+            for (animations, fetches) in [(true, false), (false, true)] {
+                let settings = Settings {
+                    frame,
+                    animations,
+                    fetches,
+                };
                 assert_eq!(Settings::from_words(&settings.in_words()), settings);
             }
         }

@@ -70,7 +70,8 @@ including the closest existing project, OxiMux.
 | Several worktrees that are ready, merged one after the other | 3 | Planned |
 | The changes of a worktree, file by file, opened before it is merged | 3 | Implemented, tried in tests only |
 | Comments on the lines of these changes, sent to an agent of the worktree at once | 3 | Implemented for Claude Code, tried in tests; the real one took such a message whole |
-| Commit and push from the window | 3 | Planned |
+| Push, pull and fetch from the window, and how far a branch is from its remote | 3 | Implemented, tried in tests only |
+| Commit from the window | 3 | Planned |
 | Remote access over iroh, QR pairing, Android client | 4 | Planned |
 | GitHub pull requests and CI status | 6 | Planned |
 | macOS, push notifications, Windows, structured (ACP) mode, minimal editor, plugins | 7 | Planned |
@@ -231,7 +232,7 @@ What it does and does not do:
   list changes it, for the terminals too, and the next window opens with it.
 - "Settings" under the list chooses the title and the buttons of the window:
   those of the desktop, those of Gypaete at the end of the tabs, or none. It
-  also stops what moves. The next window opens as the last one was left: its
+  also stops what moves, and the fetch of the remotes every five minutes. The next window opens as the last one was left: its
   size, the tab it showed, and the tabs that shared the screen.
 - An agent has the environment of its project, in the main working tree as in
   every worktree, when an `.envrc` makes it and `direnv` is installed. An

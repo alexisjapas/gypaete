@@ -17,6 +17,8 @@ use gypaete_client::{AgentInfo, Comparison, SessionId, SessionInfo, Status, Work
 use super::bones::GROUND;
 use super::frame::{Around, to_the_last_pixel};
 use super::order;
+use super::remotes;
+use super::review::ReviewEdge;
 use super::{
     Compared, DaemonBuild, Divider, DraggedTab, End, ListEdge, Said, Selection, Workspace,
 };
@@ -91,7 +93,7 @@ const FOLDED_BUTTON: Pixels = px(24.);
 const FOLDED_FOOTER_GAP: Pixels = px(6.);
 /// How wide what is between two terminals is for the pointer, and between
 /// the list and them. What is drawn is one line.
-const DIVIDER_WIDTH: Pixels = px(7.);
+pub(super) const DIVIDER_WIDTH: Pixels = px(7.);
 /// The widest a tab gets: the title a program sets can be long.
 const TAB_WIDTH: Pixels = px(210.);
 /// What the list has besides its words: the line between it and the
@@ -775,7 +777,7 @@ fn name_of_part(place: &Place) -> String {
 /// where an agent waits stand out from the stone.
 pub(super) struct Ground {
     background: Option<Hsla>,
-    border: Hsla,
+    pub(super) border: Hsla,
     text: Hsla,
     /// What is said besides, and the mark of what has no color.
     dim: Hsla,
@@ -1402,10 +1404,13 @@ impl Workspace {
         let selected = self.place == *place;
         let on = Ground::of(selected, mark == Some(Mark::Waiting), &colors);
         let noted = self.note_line(place, &name, None, mark);
-        let tip = match self.words_of_place(place, &tabs) {
+        let mut tip = match self.words_of_place(place, &tabs) {
             Some(words) => format!("{name}: {words}"),
             None => name,
         };
+        if let Some(distance) = remotes::on_the_line(worktree) {
+            tip = format!("{tip} {distance}");
+        }
         let actions = match worktree {
             Some(worktree) => menu::of_worktree(worktree, &self.agents),
             None => menu::to_start(place, &self.agents),
@@ -1591,6 +1596,8 @@ impl Workspace {
                 0 | 1 => Pixels::ZERO,
                 count => small(&count.to_string()) + px(9.),
             };
+            let distance = remotes::on_the_line(worktree)
+                .map_or(Pixels::ZERO, |distance| small(&distance) + px(9.));
             let tie = if place.is_attached() { px(28.) } else { px(0.) };
             let plus = if place.is_loose() { px(29.) } else { px(0.) };
             // As wide before the last words were read as after.
@@ -1598,7 +1605,7 @@ impl Workspace {
                 Some(_) => small(REVIEW).max(small(MERGE)) + px(16. + 9.),
                 None => Pixels::ZERO,
             };
-            name.max(badge) + count + tie + plus + end + px(16. + 20. + 16. + 9.)
+            name.max(badge) + distance + count + tie + plus + end + px(16. + 20. + 16. + 9.)
         });
         lines.fold(brand.max(footer), Pixels::max) + AROUND_WORDS
     }
@@ -1758,6 +1765,18 @@ impl Workspace {
             );
         }
 
+        // How far it is from where it is pushed.
+        let distance = remotes::on_the_line(worktree).map(|distance| {
+            let there = worktree.and_then(|worktree| worktree.remote.as_ref());
+            let tip = there.map_or_else(String::new, |there| {
+                format!("{}: {}", there.remote, remotes::in_a_sentence(there))
+            });
+            div()
+                .id(("distance", index))
+                .flex_shrink_0()
+                .tooltip(Tip::of(tip, look))
+                .child(small(distance).text_color(dim))
+        });
         let actions = match worktree {
             Some(worktree) => menu::of_worktree(worktree, &self.agents),
             None => menu::to_start(place, &self.agents),
@@ -1800,6 +1819,7 @@ impl Workspace {
             )
             .child(mark)
             .child(words)
+            .children(distance)
             .when(tabs.len() > 1, |row| {
                 row.child(
                     small(tabs.len().to_string())
@@ -1994,7 +2014,7 @@ impl Workspace {
         // The changes have the first tab, where there are any to show.
         let before = usize::from(self.has_changes_tab());
         let at = match &self.selection {
-            _ if self.review().is_some() => Some(0),
+            _ if self.is_review_whole() => Some(0),
             // A worktree that is being made has no other tab.
             Selection::Starting(_, Some(_)) => Some(0),
             // The one that starts is the last.
@@ -2124,7 +2144,7 @@ impl Workspace {
                 Some(_) => None,
                 None => self.changes_tab(narrow, look, cx),
             });
-        let is_covered = self.review().is_some();
+        let is_covered = self.is_review_whole();
         for (index, tab) in tabs.iter().enumerate() {
             let mark = status::mark(tab);
             let to_open = tab.id.clone();
@@ -2564,6 +2584,7 @@ impl Workspace {
         let window = vec![
             self.frame_setting(look, cx),
             self.animations_setting(look, cx),
+            self.fetches_setting(look, cx),
         ];
         let done = button("settings-done", "Done", true, look).on_click(
             cx.listener(|this, _: &ClickEvent, window, cx| this.close_settings(window, cx)),
@@ -2665,6 +2686,25 @@ impl Workspace {
             );
         }))
         .child(chooses().child(tick_box(look.moves, look)))
+        .into_any_element()
+    }
+
+    fn fetches_setting(&self, look: Look, cx: &mut Context<Self>) -> AnyElement {
+        let fetches = settings::current(cx).fetches;
+        ticked_by_a_click(
+            setting(
+                "Fetch from remotes",
+                "Every five minutes, so that what others pushed is known. Nothing is pulled.",
+                look,
+            ),
+            look,
+        )
+        .id("fetches")
+        .named(&self.drawn, || "fetches".to_owned())
+        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+            this.set(|settings| settings.fetches = !settings.fetches, window, cx);
+        }))
+        .child(chooses().child(tick_box(fetches, look)))
         .into_any_element()
     }
 
@@ -2870,8 +2910,8 @@ impl Workspace {
         let without_marble = if self.in_settings {
             // In the place of the terminal, until the user has chosen.
             Some(self.settings_page(look, cx))
-        } else if let Some(changes) = self.review_page(look, window, cx) {
-            Some(changes)
+        } else if self.is_review_whole() {
+            self.review_page(look, cx)
         } else if gone.is_some() {
             None
         } else {
@@ -3461,9 +3501,9 @@ impl Workspace {
             Action::ShowChanges(place) if *place == self.place && self.review().is_none() => {
                 Some("Ctrl+Shift+D")
             }
-            // It closes the changes while they are shown.
+            // It closes the changes while they have the keys.
             Action::CloseSession(tab)
-                if self.selected() == Some(tab) && self.review().is_none() =>
+                if self.selected() == Some(tab) && !self.keys_are_for_review() =>
             {
                 Some("Ctrl+Shift+W")
             }
@@ -3578,7 +3618,9 @@ impl Render for Workspace {
         }
 
         let list_width = self.panel.width(window.viewport_size().width);
-        self.follow_the_tab(window.viewport_size().width - list_width);
+        let main_width = window.viewport_size().width - list_width;
+        self.note_the_room(main_width, window, cx);
+        self.follow_the_tab(main_width);
         let list = div()
             .relative()
             .w(list_width)
@@ -3640,12 +3682,31 @@ impl Render for Workspace {
             .h_full()
             .flex()
             .flex_col()
-            .child(self.tab_bar(window.viewport_size().width - list_width, look, window, cx))
+            .child(self.tab_bar(main_width, look, window, cx))
             // Under the tabs, which stay on their marble.
             .children(disconnected)
             .children(self.update_shown(look, cx))
             .children(self.proposed(look, cx))
-            .child(div().flex_1().min_h_0().child(self.shown(look, window, cx)));
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .on_drag_move(cx.listener(
+                        |this, event: &DragMoveEvent<ReviewEdge>, window, cx| {
+                            this.drag_review_edge(event, cx);
+                            cx.set_active_drag_cursor_style(CursorStyle::ResizeColumn, window);
+                        },
+                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .child(self.shown(look, window, cx)),
+                    )
+                    .children(self.review_beside(look, cx)),
+            );
 
         // One stone behind the list and the tabs.
         let room = to_the_last_pixel(window.viewport_size(), window.scale_factor());

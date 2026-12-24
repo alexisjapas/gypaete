@@ -50,6 +50,8 @@ pub(crate) struct Left {
     pub(crate) reviewed: HashMap<Place, String>,
     /// The comments that no agent was handed yet.
     pub(crate) comments: HashMap<Place, Vec<Comment>>,
+    /// What the changes were given of the room, beside the terminals.
+    pub(crate) review_share: Option<f32>,
 }
 
 impl Left {
@@ -117,6 +119,7 @@ impl Left {
             "layouts": layouts,
             "reviewed": reviewed,
             "comments": comments,
+            "review_share": self.review_share,
         })
     }
 
@@ -168,6 +171,7 @@ impl Left {
                 .iter()
                 .filter_map(comments)
                 .collect(),
+            review_share: kept["review_share"].as_f64().map(|share| share as f32),
         }
     }
 
@@ -325,6 +329,7 @@ mod tests {
                     "Why?",
                 )],
             )]),
+            review_share: Some(0.375),
         };
         let written = left.to_json().to_string();
         let read = serde_json::from_str(&written).expect("it is JSON");

@@ -1,0 +1,279 @@
+//! How far a place is from the branch it is pushed to, and what brings the
+//! two together (ADR 0035): the daemon runs git. While the window is open it
+//! has the remotes asked what they have every few minutes, unless the user
+//! turned it off: nothing else tells what others pushed.
+
+use std::time::Duration;
+
+use gpui::{AnyElement, ClickEvent, Context, SharedString, Task, Window, div, prelude::*, px};
+use gypaete_client::{Client, ClientError, RemoteBranch, WorktreeInfo};
+
+use super::look::{Look, Tip, button, small};
+use super::{Said, Workspace};
+use crate::drawn::Named as _;
+use crate::places::Place;
+use crate::{describe, settings, status};
+
+/// How long what a remote said is good for.
+const FETCHED_EVERY: Duration = Duration::from_secs(5 * 60);
+
+/// What goes on between the repositories and their remotes.
+#[derive(Default)]
+pub(super) struct Remotes {
+    /// What the user asked for, and that is not done yet.
+    asked: Vec<(Place, Exchange)>,
+    /// What asks the remotes from time to time.
+    asking: Option<Task<()>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Exchange {
+    Push,
+    Pull,
+    /// For the whole repository of the place.
+    Fetch,
+}
+
+impl Exchange {
+    fn run(self, client: &Client, place: &Place) -> Result<(), ClientError> {
+        match self {
+            Self::Push => client.push_branch(&place.repository, &place.worktree),
+            Self::Pull => client.pull_branch(&place.repository, &place.worktree),
+            Self::Fetch => client.fetch_remotes(&place.repository, None),
+        }
+    }
+
+    fn going_on(self) -> &'static str {
+        match self {
+            Self::Push => "Pushing…",
+            Self::Pull => "Pulling…",
+            Self::Fetch => "Fetching…",
+        }
+    }
+
+    fn failed(self, name: &str) -> String {
+        match self {
+            Self::Push => format!("{name} was not pushed"),
+            Self::Pull => format!("{name} was not pulled"),
+            Self::Fetch => format!("{name} was not fetched"),
+        }
+    }
+}
+
+/// What the line of a place says of the branch it is pushed to: how many
+/// commits are to go each way. Nothing for a branch that is only here, as
+/// most are until they are merged.
+pub(super) fn on_the_line(worktree: Option<&WorktreeInfo>) -> Option<String> {
+    let remote = worktree?.remote.as_ref()?;
+    match (remote.ahead, remote.behind) {
+        (0, 0) => None,
+        (ahead, 0) => Some(format!("↑{ahead}")),
+        (0, behind) => Some(format!("↓{behind}")),
+        (ahead, behind) => Some(format!("↑{ahead} ↓{behind}")),
+    }
+}
+
+/// The same in a sentence.
+pub(super) fn in_a_sentence(remote: &RemoteBranch) -> String {
+    let commits = status::commits_in_words;
+    match (remote.ahead, remote.behind) {
+        _ if !remote.exists => format!("not on {} yet", remote.remote),
+        (0, 0) => "up to date".to_owned(),
+        (ahead, 0) => format!("{} to push", commits(ahead)),
+        (0, behind) => format!("{} to pull", commits(behind)),
+        (ahead, behind) => format!("{} to push, {behind} to take in first", commits(ahead)),
+    }
+}
+
+impl Workspace {
+    /// Pushes, pulls or fetches, away from the UI thread. What goes wrong is
+    /// said.
+    pub(crate) fn exchange(
+        &mut self,
+        place: Place,
+        exchange: Exchange,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        // One thing at a time for a place.
+        if self.exchange_of(&place).is_some() {
+            return;
+        }
+        self.remotes.asked.push((place.clone(), exchange));
+        cx.notify();
+        let of = place.clone();
+        let running = cx.background_spawn(async move { exchange.run(&client, &of) });
+        cx.spawn_in(window, async move |this, cx| {
+            let done = running.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.remotes.asked.retain(|(asked, _)| *asked != place);
+                cx.notify();
+                // The daemon says that its worktrees changed: asked without
+                // waiting to be told, all the same.
+                this.list_worktrees(window, cx);
+                if let Err(error) = done {
+                    let why = if error.is_unsupported() {
+                        "The daemon is of an earlier build, which does not talk to remotes. \
+                         Restart it: the sessions keep running."
+                            .to_owned()
+                    } else {
+                        describe(&error)
+                    };
+                    let what = exchange.failed(&this.heading_of(&place));
+                    this.say(Said::Refusal { what, why }, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Whether something the user asked of a remote is not done yet.
+    #[cfg(test)]
+    pub(crate) fn is_exchanging(&self) -> bool {
+        !self.remotes.asked.is_empty()
+    }
+
+    fn exchange_of(&self, place: &Place) -> Option<Exchange> {
+        let mut asked = self.remotes.asked.iter();
+        let (_, exchange) = asked.find(|(asked, _)| asked == place)?;
+        Some(*exchange)
+    }
+
+    /// Has the remotes asked now and then for as long as the window is
+    /// connected, if that is what the user wants. The daemon leaves alone
+    /// those that were asked for another window.
+    pub(crate) fn keep_fetching(&mut self, cx: &mut Context<Self>) {
+        self.remotes.asking = None;
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        if !settings::current(cx).fetches {
+            return;
+        }
+        self.remotes.asking = Some(cx.background_spawn({
+            let executor = cx.background_executor().clone();
+            async move {
+                loop {
+                    let client = client.clone();
+                    let asking = executor
+                        .spawn(async move { client.fetch_remotes("", Some(FETCHED_EVERY)) });
+                    // A daemon that cannot, or that is gone: the next
+                    // connection starts again.
+                    if let Err(error) = asking.await {
+                        log::info!("the remotes are not asked: {}", describe(&error));
+                        return;
+                    }
+                    executor.timer(FETCHED_EVERY).await;
+                }
+            }
+        }));
+    }
+
+    /// Where the place that is shown is compared with the branch it is
+    /// pushed to, under its changes.
+    pub(super) fn remote_bar(&self, look: Look, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let worktree = self.worktree(&self.place)?;
+        let remote = worktree.remote.as_ref()?;
+        let colors = look.colors;
+        let going_on = self.exchange_of(&self.place);
+        let does = |id: &'static str, words: String, main: bool, exchange: Exchange| {
+            let place = self.place.clone();
+            button(id, words, main && going_on.is_none(), look)
+                .named(&self.drawn, || id.to_owned())
+                .relative()
+                .py(px(2.))
+                .map(|button| match going_on {
+                    Some(_) => button.opacity(0.5).cursor_default(),
+                    None => {
+                        button.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            this.exchange(place.clone(), exchange, window, cx);
+                        }))
+                    }
+                })
+        };
+        let said = match going_on {
+            Some(exchange) => exchange.going_on().to_owned(),
+            None => in_a_sentence(remote),
+        };
+        let branches = format!(
+            "{} → {}/{}",
+            worktree.branch, remote.remote, worktree.branch
+        );
+        let main = if remote.can_be_pushed() {
+            Some(does("push", "Push".to_owned(), true, Exchange::Push))
+        } else if remote.can_be_pulled() {
+            Some(does("pull", "Pull".to_owned(), true, Exchange::Pull))
+        } else {
+            None
+        };
+        let trouble = (!remote.trouble.is_empty()).then(|| {
+            div()
+                .id("remote-trouble")
+                .flex_shrink_0()
+                .tooltip(Tip::of(remote.trouble.clone(), look))
+                .child(small("no answer").text_color(colors.failed))
+        });
+        Some(
+            div()
+                .flex_shrink_0()
+                .px(px(18.))
+                .py(px(6.))
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .bg(colors.raised)
+                .border_t_1()
+                .border_color(colors.line)
+                .child(
+                    small(SharedString::from(branches))
+                        .min_w_0()
+                        .truncate()
+                        .text_color(colors.dim),
+                )
+                .child(small(said).flex_shrink_0())
+                .children(trouble)
+                .child(div().flex_1())
+                .child(does("fetch", "Fetch".to_owned(), false, Exchange::Fetch))
+                .children(main)
+                .into_any_element(),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_branch_is_told_from_its_remote_in_a_few_words() {
+        let told = |exists, ahead, behind| {
+            let remote = RemoteBranch {
+                remote: "origin".to_owned(),
+                exists,
+                ahead,
+                behind,
+                trouble: String::new(),
+            };
+            let sentence = in_a_sentence(&remote);
+            let worktree = WorktreeInfo {
+                remote: Some(remote),
+                ..WorktreeInfo::default()
+            };
+            (on_the_line(Some(&worktree)).unwrap_or_default(), sentence)
+        };
+        let words = |line: &str, sentence: &str| (line.to_owned(), sentence.to_owned());
+        assert_eq!(told(false, 0, 0), words("", "not on origin yet"));
+        assert_eq!(told(true, 0, 0), words("", "up to date"));
+        assert_eq!(told(true, 1, 0), words("↑1", "1 commit to push"));
+        assert_eq!(told(true, 0, 3), words("↓3", "3 commits to pull"));
+        assert_eq!(
+            told(true, 2, 3),
+            words("↑2 ↓3", "2 commits to push, 3 to take in first")
+        );
+        assert_eq!(on_the_line(Some(&WorktreeInfo::default())), None);
+        assert_eq!(on_the_line(None), None);
+    }
+}

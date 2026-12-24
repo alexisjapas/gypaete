@@ -31,6 +31,16 @@ fn wait_for_changes(harness: &mut Harness, what: &str, done: impl Fn(&Changes) -
     }
 }
 
+/// Opens the changes of the place that is shown, with all the room: the keys
+/// are for them then.
+fn open_whole(harness: &mut Harness) {
+    harness.press("ctrl-shift-d");
+    harness.draw();
+    harness.press("ctrl-shift-f");
+    harness.draw();
+    assert!(harness.act_for(|window| window.is_review_whole()));
+}
+
 /// Whether all there is to read of what is not folded is there.
 fn all_is_read(changes: &Changes) -> bool {
     !changes.rows().is_empty()
@@ -116,7 +126,7 @@ fn a_worktree_with_changes(harness: &mut Harness) -> (PathBuf, PathBuf, SessionI
 
 #[test]
 #[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
-fn the_changes_of_a_worktree_are_shown_in_the_place_of_its_terminal() {
+fn the_changes_of_a_worktree_are_shown_in_the_place_of_its_terminal_when_asked() {
     let mut harness = Harness::start("printf one; cat");
     harness.resize(1200., 760.);
     harness.wait_until("the first session", |snapshot| {
@@ -124,7 +134,7 @@ fn the_changes_of_a_worktree_are_shown_in_the_place_of_its_terminal() {
     });
     let (_, work, session) = a_worktree_with_changes(&mut harness);
 
-    harness.press("ctrl-shift-d");
+    open_whole(&mut harness);
     wait_for_changes(&mut harness, "all of it is read", all_is_read);
     let told = changes(&mut harness, |changes| {
         let files = changes.files.iter();
@@ -184,8 +194,8 @@ fn the_changes_of_a_worktree_are_shown_in_the_place_of_its_terminal() {
     harness.press("left");
     assert_eq!(rows(&mut harness), before);
 
-    // The keys are not for the terminal: Escape puts it back, and the tab
-    // of the changes leads to them again.
+    // The keys are not for the terminal: Escape puts it back, and the changes
+    // are opened again.
     harness.press("escape");
     harness.draw();
     assert_eq!(changes(&mut harness, |_| ()), None);
@@ -193,8 +203,7 @@ fn the_changes_of_a_worktree_are_shown_in_the_place_of_its_terminal() {
     harness.wait_until("the terminal has the keys", |snapshot| {
         snapshot.row_text(0) == "twohi"
     });
-    harness.click_on("changes");
-    assert!(changes(&mut harness, |_| ()).is_some());
+    open_whole(&mut harness);
 
     // An agent ends its turn: what changed since is there.
     write(&work, "one more", "one more\n");
@@ -210,10 +219,12 @@ fn the_changes_of_a_worktree_are_shown_in_the_place_of_its_terminal() {
         changes.files.len() == 8
     });
 
-    // Its tab puts its terminal back, and another place has its own.
+    // Its tab brings its terminal back beside them, and another place has its
+    // own.
     harness.click_on(&format!("tab:{session}"));
-    assert_eq!(changes(&mut harness, |_| ()), None);
-    harness.click_on("changes");
+    harness.draw();
+    assert!(changes(&mut harness, |_| ()).is_some());
+    assert!(!harness.act_for(|window| window.is_review_whole()));
     harness.click_on(&place("app", ""));
     assert_eq!(changes(&mut harness, |_| ()), None);
     harness.click_on("changes");
@@ -227,6 +238,9 @@ fn the_changes_of_a_worktree_are_shown_in_the_place_of_its_terminal() {
     harness.resize(640., 420.);
     harness.click_on(&place("app", "fix"));
     harness.click_on("changes");
+    harness.draw();
+    // There is no room for the terminal too.
+    assert!(harness.act_for(|window| window.is_review_whole()));
     wait_for_changes(&mut harness, "all of it is read", all_is_read);
     harness.picture("changes_small");
 }
@@ -249,7 +263,7 @@ fn a_large_change_is_read_as_it_is_looked_at() {
     write(&work, "zlong", long);
     git(&work, &["add", "."]);
     git(&work, &["commit", "--quiet", "--message", "a lot"]);
-    harness.press("ctrl-shift-d");
+    open_whole(&mut harness);
     let read = |changes: &Changes| {
         let files = changes.files.iter();
         files.filter(|file| !file.lines.is_empty()).count()
@@ -331,7 +345,7 @@ fn lines_are_commented_on_and_the_comments_are_sent_to_the_agent_at_once() {
         snapshot.row_text(0) == "one"
     });
     let (_, work, _) = a_worktree_with_changes(&mut harness);
-    harness.press("ctrl-shift-d");
+    open_whole(&mut harness);
     wait_for_changes(&mut harness, "all of it is read", all_is_read);
 
     // A click on a line opens a box under it. What is typed is for it, and
@@ -449,7 +463,8 @@ fn lines_are_commented_on_and_the_comments_are_sent_to_the_agent_at_once() {
         AgentEventKind::TurnStarted,
         Status::Working,
     );
-    harness.click_on("changes");
+    // The terminal that was opened is beside them.
+    harness.press("ctrl-shift-f");
     harness.draw();
     harness.picture("comments_agent_at_work");
     // It is at work: nothing is sent, by a click nor by a key.
@@ -494,7 +509,7 @@ fn lines_are_commented_on_and_the_comments_are_sent_to_the_agent_at_once() {
     );
     let other = start(&mut harness);
     status(&mut harness, &other, AgentEventKind::Started, Status::Idle);
-    harness.click_on("changes");
+    harness.press("ctrl-shift-f");
     harness.draw();
     harness.press("n n n n");
     harness.click_on("change-line:3:4");
@@ -504,7 +519,7 @@ fn lines_are_commented_on_and_the_comments_are_sent_to_the_agent_at_once() {
     harness.click_on("changes");
     harness.draw();
     harness.click_on(&place("app", "fix"));
-    harness.click_on("changes");
+    open_whole(&mut harness);
     wait_for_changes(&mut harness, "all of it is read", all_is_read);
     assert_eq!(comments(&mut harness).len(), 1);
     harness.press("ctrl-enter");
@@ -547,7 +562,7 @@ fn what_a_large_change_costs_is_printed() {
     git(&work, &["commit", "--quiet", "--message", "a lot"]);
     print_draws(&mut harness, "the terminal", |_| {});
     let asked = Instant::now();
-    harness.press("ctrl-shift-d");
+    open_whole(&mut harness);
     wait_for_changes(&mut harness, "the list is there", |changes| {
         !changes.files.is_empty()
     });
@@ -578,4 +593,165 @@ fn print_draws(harness: &mut Harness, what: &str, before: impl Fn(&mut Harness))
         .collect();
     times.sort();
     println!("{what}: p50 {:?}, p99 {:?}", times[100], times[198]);
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn the_changes_are_beside_the_terminal_which_keeps_the_keys() {
+    let mut harness = Harness::start("printf one; cat");
+    harness.resize(1400., 760.);
+    harness.wait_until("the first session", |snapshot| {
+        snapshot.row_text(0) == "one"
+    });
+    let (_, _, session) = a_worktree_with_changes(&mut harness);
+    let columns = harness.screen().size.cols;
+
+    harness.press("ctrl-shift-d");
+    wait_for_changes(&mut harness, "all of it is read", all_is_read);
+    harness.wait_until("the terminal has less room", |snapshot| {
+        snapshot.size.cols < columns
+    });
+    harness.press("h i enter");
+    harness.wait_until("the terminal has the keys", |snapshot| {
+        (0..snapshot.size.rows).any(|row| snapshot.row_text(row).ends_with("hi"))
+    });
+    harness.picture("changes_beside");
+    harness.act(|window, _, cx| window.switch_theme(cx));
+    harness.draw();
+    harness.picture("changes_beside_dark");
+    harness.act(|window, _, cx| window.switch_theme(cx));
+
+    // A click gives the keys to what it is on.
+    harness.click_on("change:notes.txt");
+    harness.draw();
+    assert!(harness.act_for(|window| window.keys_are_for_review()));
+    let columns = harness.screen().size.cols;
+    harness.click(1, 1);
+    harness.draw();
+    assert!(!harness.act_for(|window| window.keys_are_for_review()));
+
+    // Their edge is dragged, and two clicks put it back.
+    let before = harness.part("review-beside");
+    let edge = harness.middle_of_part("review-edge");
+    harness.press_button_at(edge);
+    harness.drag_to(point(edge.x + px(20.), edge.y));
+    harness.drag_to(point(edge.x + px(100.), edge.y));
+    harness.release_button_at(point(edge.x + px(100.), edge.y));
+    harness.draw();
+    let after = harness.part("review-beside");
+    assert!(before.size.width - after.size.width > px(80.));
+    harness.wait_until("the terminal has more room", |snapshot| {
+        snapshot.size.cols > columns
+    });
+    harness.click_twice_on("review-edge");
+    harness.draw();
+    assert_eq!(harness.part("review-beside"), before);
+
+    // All the room, and back, from their buttons.
+    harness.click_on("spread-changes");
+    harness.draw();
+    assert!(harness.act_for(|window| window.is_review_whole() && window.is_covered()));
+    harness.click_on("changes-beside");
+    harness.draw();
+    assert!(!harness.act_for(|window| window.is_covered()));
+    // They stay when another tab is shown, and go with their button.
+    harness.click_on(&format!("tab:{session}"));
+    harness.draw();
+    assert!(changes(&mut harness, |_| ()).is_some());
+    harness.click_on("close-changes");
+    harness.draw();
+    assert_eq!(changes(&mut harness, |_| ()), None);
+
+    // A window that becomes too narrow for both keeps them, and the keys
+    // are for what is seen.
+    harness.press("ctrl-shift-d");
+    harness.draw();
+    harness.resize(700., 500.);
+    harness.draw();
+    harness.draw();
+    assert!(harness.act_for(|window| window.is_review_whole()));
+    harness.press("escape");
+    harness.draw();
+    assert_eq!(changes(&mut harness, |_| ()), None);
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_branch_is_pushed_from_the_window_and_what_others_pushed_is_fetched() {
+    let mut harness = Harness::start("printf one; cat");
+    harness.resize(1400., 760.);
+    harness.wait_until("the first session", |snapshot| {
+        snapshot.row_text(0) == "one"
+    });
+    let (app, _, _) = a_worktree_with_changes(&mut harness);
+    let shared = app.join("../shared.git");
+    let shared_path = shared.to_string_lossy().into_owned();
+    git(&app, &["init", "--quiet", "--bare", &shared_path]);
+    git(&app, &["remote", "add", "origin", &shared_path]);
+    git(
+        &app,
+        &["push", "--quiet", "--set-upstream", "origin", "main"],
+    );
+    write(&app, "more", "more\n");
+    git(&app, &["add", "."]);
+    git(&app, &["commit", "--quiet", "--message", "more"]);
+    let of_main = |window: &Workspace| window.worktrees[0].remote.clone().unwrap_or_default();
+
+    harness.click_on(&place("app", ""));
+    harness.wait_for_window("there is something to push", |window| {
+        of_main(window).ahead == 1
+    });
+    harness.press("ctrl-shift-d");
+    harness.draw();
+    harness.picture("branch_to_push");
+    harness.click_on("push");
+    harness.wait_for_window("it was pushed", |window| {
+        let there = of_main(window);
+        there.exists && there.ahead == 0
+    });
+    assert_eq!(
+        git_says(&shared, &["rev-parse", "main"]),
+        git_says(&app, &["rev-parse", "main"])
+    );
+
+    // Somebody else pushes.
+    let other = app.join("../other");
+    let other_path = other.to_string_lossy().into_owned();
+    git(
+        &app,
+        &[
+            "clone",
+            "--quiet",
+            "--branch",
+            "main",
+            &shared_path,
+            &other_path,
+        ],
+    );
+    git(&other, &["config", "user.name", "Other"]);
+    git(&other, &["config", "user.email", "other@example.com"]);
+    write(&other, "theirs", "theirs\n");
+    git(&other, &["add", "."]);
+    git(&other, &["commit", "--quiet", "--message", "theirs"]);
+    git(&other, &["push", "--quiet", "origin", "HEAD:main"]);
+    harness.wait_for_window("nothing goes on", |window| !window.is_exchanging());
+    harness.draw();
+    harness.click_on("fetch");
+    harness.wait_for_window("it is known", |window| of_main(window).behind == 1);
+    harness.wait_for_window("nothing goes on", |window| !window.is_exchanging());
+    harness.draw();
+    harness.picture("branch_to_pull");
+    harness.click_on("pull");
+    harness.wait_for_window("it was pulled", |window| of_main(window).behind == 0);
+    assert!(app.join("theirs").exists());
+
+    // What goes wrong is said.
+    std::fs::remove_dir_all(&shared).expect("remove it");
+    harness.wait_for_window("nothing goes on", |window| !window.is_exchanging());
+    harness.draw();
+    harness.click_on("fetch");
+    harness.wait_for_window("it is said", |window| {
+        matches!(window.said, Some(Said::Refusal { .. }))
+    });
+    harness.picture("branch_not_fetched");
 }

@@ -21,6 +21,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, SyncSender};
 use std::sync::{Arc, Weak};
 use std::thread;
+use std::time::Duration;
 
 use gypaete_proto::handshake::{self, Protocol};
 use gypaete_proto::{
@@ -36,8 +37,8 @@ pub use gypaete_proto::local::{RUNTIME_DIR_VARIABLE, RuntimeDir, build_of, data_
 pub use gypaete_proto::{
     AgentEvent, AgentEventKind, AgentInfo, ChangedFile, ChangedLine, ChangedLines, Comparison,
     CreateSession, ErrorCode, Exit, FileChange, FileExtent, InWorktree, LineChange, Proposal,
-    ReadChange, Readiness, RepositoryInfo, SessionId, SessionInfo, StartSession, Status, Update,
-    UpdateStep, WorktreeChanges, WorktreeInfo,
+    ReadChange, Readiness, RemoteBranch, RepositoryInfo, SessionId, SessionInfo, StartSession,
+    Status, Update, UpdateStep, WorktreeChanges, WorktreeInfo,
 };
 
 pub use crate::report::report;
@@ -513,6 +514,40 @@ impl Client {
             ServerReply::Changes(changes) => Ok(changes),
             other => Err(unexpected(other)),
         }
+    }
+
+    /// Sends the branch of a worktree to the one of the same name on its
+    /// remote, and returns once it is there. The worktree is given as for
+    /// [`Self::list_changes`].
+    pub fn push_branch(&self, repository: &str, name: &str) -> Result<(), ClientError> {
+        self.inner.request_ok(ClientRequest::PushBranch {
+            repository: repository.to_owned(),
+            name: name.to_owned(),
+        })
+    }
+
+    /// Brings a worktree forward to the branch of the same name on its
+    /// remote, as of the last time that one was heard of.
+    pub fn pull_branch(&self, repository: &str, name: &str) -> Result<(), ClientError> {
+        self.inner.request_ok(ClientRequest::PullBranch {
+            repository: repository.to_owned(),
+            name: name.to_owned(),
+        })
+    }
+
+    /// Asks the remotes of a repository what they have, or of every one when
+    /// `repository` is empty. With `unless_within`, those that were asked
+    /// less than that ago are left alone, and one that does not answer is
+    /// no error; without, a user asks.
+    pub fn fetch_remotes(
+        &self,
+        repository: &str,
+        unless_within: Option<Duration>,
+    ) -> Result<(), ClientError> {
+        self.inner.request_ok(ClientRequest::FetchRemotes {
+            repository: repository.to_owned(),
+            unless_within_seconds: unless_within.map_or(0, |age| age.as_secs().max(1)),
+        })
     }
 
     /// The lines of a file [`Self::list_changes`] told of, or as many as the

@@ -261,6 +261,62 @@ pub(crate) fn window_sign(sign: WindowSign, color: Hsla) -> impl IntoElement {
     })
 }
 
+/// What a button of the changes does to them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PanelSign {
+    /// They get all the room.
+    Spread,
+    /// They go back beside the terminals.
+    Beside,
+    Close,
+}
+
+impl PanelSign {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Spread => "spread-changes",
+            Self::Beside => "changes-beside",
+            Self::Close => "close-changes",
+        }
+    }
+}
+
+pub(crate) fn panel_sign(sign: PanelSign, color: Hsla) -> impl IntoElement {
+    drawing(px(SIDE), move |pen| {
+        pen.line(1.4, color, |pen, path| match sign {
+            // Two corners that go away from each other.
+            PanelSign::Spread => {
+                path.move_to(pen.at(9., 3.5));
+                path.line_to(pen.at(12.5, 3.5));
+                path.line_to(pen.at(12.5, 7.));
+                path.move_to(pen.at(7., 12.5));
+                path.line_to(pen.at(3.5, 12.5));
+                path.line_to(pen.at(3.5, 9.));
+                path.move_to(pen.at(12.5, 3.5));
+                path.line_to(pen.at(9., 7.));
+                path.move_to(pen.at(3.5, 12.5));
+                path.line_to(pen.at(7., 9.));
+            }
+            // A window in two parts.
+            PanelSign::Beside => {
+                path.move_to(pen.at(3., 3.75));
+                path.line_to(pen.at(13., 3.75));
+                path.line_to(pen.at(13., 12.25));
+                path.line_to(pen.at(3., 12.25));
+                path.close();
+                path.move_to(pen.at(8.5, 3.75));
+                path.line_to(pen.at(8.5, 12.25));
+            }
+            PanelSign::Close => {
+                path.move_to(pen.at(4., 4.));
+                path.line_to(pen.at(12., 12.));
+                path.move_to(pen.at(12., 4.));
+                path.line_to(pen.at(4., 12.));
+            }
+        });
+    })
+}
+
 /// The sign of the settings, where there is no room for the word: three
 /// lines, each with what is moved along it.
 pub(crate) fn sliders(color: Hsla) -> impl IntoElement {

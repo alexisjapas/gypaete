@@ -11,6 +11,7 @@ mod frame;
 mod look;
 mod order;
 mod proposals;
+mod remotes;
 mod review;
 mod updates;
 
@@ -55,6 +56,7 @@ use crate::{Failure, describe};
 
 use self::bones::Bones;
 use self::order::Landing;
+use self::remotes::{Exchange, Remotes};
 use self::review::Reviews;
 
 pub(crate) const WINDOW_TITLE: &str = "Gypaete";
@@ -369,6 +371,8 @@ pub(crate) struct Workspace {
     /// The changes of a worktree, which are shown in the place of a
     /// terminal too.
     reviews: Reviews,
+    /// What goes on with the remotes.
+    remotes: Remotes,
     /// The place whose tabs are shown.
     pub(crate) place: Place,
     /// The tabs that were looked at, the last one at the end. The last one
@@ -510,7 +514,12 @@ impl Workspace {
             listing_agents: false,
             listing_agents_again: false,
             in_settings: false,
-            reviews: Reviews::new(left.reviewed.clone(), left.comments.clone()),
+            reviews: Reviews::new(
+                left.reviewed.clone(),
+                left.comments.clone(),
+                left.review_share,
+            ),
+            remotes: Remotes::default(),
             place: Place::default(),
             looked_at: left.looked_at.clone(),
             layouts: left.layouts.clone(),
@@ -829,6 +838,7 @@ impl Workspace {
         self.reconnect_review(cx);
         self.show_selection(window, cx);
         self.list_agents(window, cx);
+        self.keep_fetching(cx);
 
         // A daemon of another build took the place of the build of this
         // window. When that build, or a later one, is also where the window
@@ -1317,7 +1327,12 @@ impl Workspace {
             return;
         };
         self.in_settings = false;
-        self.reviews.close();
+        // A worktree that is being made has no changes to be beside.
+        if making.is_some() {
+            self.reviews.close();
+        } else {
+            self.reviews.make_way();
+        }
         let metrics = self.metrics.clone();
         let view = cx.new(|cx| {
             TerminalView::new(
@@ -1782,6 +1797,9 @@ impl Workspace {
                 self.ask_for_worktree(repository, runs, window, cx);
             }
             Action::ShowChanges(place) => self.open_review(&place, window, cx),
+            Action::Push { place, .. } => self.exchange(place, Exchange::Push, window, cx),
+            Action::Pull { place, .. } => self.exchange(place, Exchange::Pull, window, cx),
+            Action::Fetch(place) => self.exchange(place, Exchange::Fetch, window, cx),
             Action::NewTask { repository } => self.ask_for_task(Some(repository), window, cx),
             Action::MarkReady { name, path, ready } => {
                 self.mark_ready(name, path, ready, window, cx);
@@ -2325,7 +2343,7 @@ impl Workspace {
             return;
         }
         self.in_settings = false;
-        self.reviews.close();
+        self.reviews.make_way();
         self.selection = Selection::Session(session);
         self.show_selection(window, cx);
     }
@@ -2832,6 +2850,7 @@ impl Workspace {
         self.left.layouts = self.layouts.clone();
         self.left.reviewed = self.reviews.reviewed.clone();
         self.left.comments = self.reviews.comments.clone();
+        self.left.review_share = self.reviews.beside.share;
         self.left.note_bounds(window.inner_window_bounds());
         if self.left == self.written || self.writing.is_some() {
             return;
@@ -2860,10 +2879,13 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let before = settings::current(cx).frame.decorations();
+        let before = settings::current(cx);
         let settings = settings::change(change, cx);
-        if settings.frame.decorations() != before {
+        if settings.frame.decorations() != before.frame.decorations() {
             frame::ask_for(settings.frame, window, cx);
+        }
+        if settings.fetches != before.fetches {
+            self.keep_fetching(cx);
         }
         cx.refresh_windows();
     }
@@ -2979,6 +3001,7 @@ impl Workspace {
         if event.keystroke.key == "enter"
             && !held.modified()
             && !self.is_covered()
+            && !self.keys_are_for_review()
             && self.stopped_shown(cx).is_some()
         {
             self.start_shown(window, cx);
@@ -2995,8 +3018,9 @@ impl Workspace {
             }
             ("n", true) => self.ask_for_task(None, window, cx),
             ("d", true) => self.toggle_review(window, cx),
-            // The changes are what is seen, and not the tab under them.
-            ("w", true) if self.review().is_some() => self.close_review(window, cx),
+            ("f", true) if self.review().is_some() => self.spread_review(window, cx),
+            // The changes are what has the keys, and not the tab next to them.
+            ("w", true) if self.keys_are_for_review() => self.close_review(window, cx),
             ("w", true) => self.close_selected(window, cx),
             ("tab", false) => self.select_neighbour(1, window, cx),
             ("tab", true) => self.select_neighbour(-1, window, cx),
