@@ -582,9 +582,10 @@ sequenceDiagram
   blocked, unblocked, turn ended, ended) and sends it to the daemon. It
   always succeeds, and prints nothing, so that it does not change what the
   agent does; without a daemon it gives up at once. There is one exception:
-  in a worktree, the hook that starts a conversation answers with a few
-  sentences for the agent, on how to say that its work there is ready to be
-  merged (see [Worktrees](#worktrees)).
+  the hook that starts a conversation answers with a few sentences for the
+  agent: in a worktree, on how to say that its work there is ready to be
+  merged (see [Worktrees](#worktrees)), and for Claude Code, on how to mark a
+  command that does not end by itself.
 - **Taking a conversation up again.** What Claude Code reports carries the
   identifier of its conversation, which the daemon keeps with the session.
   A session that is started again is given the options it was first started
@@ -598,6 +599,13 @@ sequenceDiagram
   is not over, whatever else happens, and otherwise it is what the last turn
   event said. Sub-agents wait under a key of their own, so that what one of
   them does never hides that another waits.
+- **Tasks in the background**
+  ([ADR-0039](adr/0039-tasks-in-the-background-keep-an-agent-at-work.md)). The
+  end of a turn of Claude Code says how many commands, sub-agents, monitors
+  and workflows still run. With any, the session stays *working*, with what
+  they are, and whatever waits for the agent to be done waits for them too. A
+  command whose description starts with `Server:` is left out. Codex does not
+  tell what it left running, and is *done* at the end of its turn.
 - **Showing it.** `gypaete list` shows the status and a few words that came
   with it: what is waited for, or the first line of what the agent last
   said. In the desktop application the tab of a session has a mark in the
@@ -656,7 +664,8 @@ the clients.
 ([ADR-0032](adr/0032-the-changes-of-a-worktree-are-read-in-its-place.md)).
 `TellAgent` has two parts: what the user asks for, on one line,
 and what goes with it. The daemon refuses unless the status of the agent is
-*idle* or *done*, and keeps nothing for later; a message has 256 KiB at most.
+*idle* or *done*, or *working* with nothing but tasks in the background, and
+keeps nothing for later; a message has 256 KiB at most.
 The adapter says what to write in the terminal. For Claude Code, the line is
 typed, the rest is a bracketed paste without control characters, and Enter
 ends it, all in one write. A line that is more than plain words is pasted as

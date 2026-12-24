@@ -58,6 +58,8 @@ pub enum Status {
     None,
     /// It is there, and nothing was asked of it yet.
     Idle,
+    /// At work, or done with its turn while tasks it waits for still run in
+    /// the background ([`SessionInfo::background_tasks`]).
     Working,
     /// It cannot go on without its user: a permission to give, a question to
     /// answer.
@@ -93,8 +95,9 @@ pub enum AgentEventKind {
     Blocked,
     /// What `key` waited for was given or refused.
     Unblocked,
-    /// It finished its turn and waits for the next request. The waits of
-    /// `key` are over.
+    /// It finished its turn and waits for the next request, or for what it
+    /// left in the background ([`AgentEvent::background_tasks`]). The waits
+    /// of `key` are over.
     TurnEnded,
     /// The agent is gone: there is no status any more.
     Ended,
@@ -116,6 +119,10 @@ pub struct AgentEvent {
     /// such a name: what it is given to take the conversation up again, in
     /// a session that is started again. Empty when it gave none.
     pub conversation: String,
+    /// For the end of a turn: how many tasks the agent left in the
+    /// background and waits for. With any, it is not done: it goes on once
+    /// they end, and `detail` says what they are.
+    pub background_tasks: u32,
 }
 
 impl AgentEvent {
@@ -126,6 +133,7 @@ impl AgentEvent {
             detail: String::new(),
             key: String::new(),
             conversation: String::new(),
+            background_tasks: 0,
         }
     }
 
@@ -141,6 +149,11 @@ impl AgentEvent {
 
     pub fn conversation(mut self, conversation: impl Into<String>) -> Self {
         self.conversation = conversation.into();
+        self
+    }
+
+    pub fn background_tasks(mut self, count: u32) -> Self {
+        self.background_tasks = count;
         self
     }
 }
@@ -174,6 +187,11 @@ pub struct SessionInfo {
     /// When the status or its detail last changed, in milliseconds since the
     /// Unix epoch; 0 when nothing was ever reported.
     pub status_unix_ms: u64,
+    /// The agent ended its turn, and so many tasks it left in the background
+    /// still run: it goes on once they end. Its status is
+    /// [`Status::Working`] meanwhile, and it can be told something
+    /// ([`SessionInfo::is_at_rest`]). 0 in every other case.
+    pub background_tasks: u32,
     /// The repository the session was started in, by its name; empty
     /// outside the repositories the daemon knows.
     pub repository: String,
@@ -197,6 +215,19 @@ pub struct SessionInfo {
     /// The sessions its agent proposed to start, which the user neither
     /// started nor dismissed. Said by the daemon.
     pub proposals: Vec<Proposal>,
+}
+
+impl SessionInfo {
+    /// Whether the agent is between two turns, and would take what it is
+    /// told now for its next request. It can still have tasks in the
+    /// background, and is then not done.
+    pub fn is_at_rest(&self) -> bool {
+        match self.status {
+            Status::Idle | Status::Done => true,
+            Status::Working => self.background_tasks > 0,
+            Status::None | Status::Waiting => false,
+        }
+    }
 }
 
 /// A session an agent proposes to start in a new worktree (ADR 0031), for
@@ -633,7 +664,8 @@ pub enum ClientRequest {
     /// [`ServerReply::ChangedLines`].
     ReadChange(ReadChange),
     /// Hands a message of the user to the agent of a session, as if they had
-    /// typed it there. Refused unless the agent is at rest. Answered with
+    /// typed it there. Refused unless the agent is at rest
+    /// ([`SessionInfo::is_at_rest`]). Answered with
     /// [`ServerReply::Ok`] once it is on its way.
     TellAgent {
         session: SessionId,
@@ -1706,6 +1738,7 @@ fn session_to_wire(session: &SessionInfo) -> wire::Session {
         } as i32,
         status_detail: session.status_detail.clone(),
         status_unix_ms: session.status_unix_ms,
+        background_tasks: session.background_tasks,
         agent: session.agent.clone(),
         repository: session.repository.clone(),
         worktree: session.worktree.clone(),
@@ -1791,6 +1824,7 @@ fn session_from_wire(session: wire::Session) -> Result<SessionInfo, ProtocolErro
         },
         status_detail: session.status_detail,
         status_unix_ms: session.status_unix_ms,
+        background_tasks: session.background_tasks,
         repository: session.repository,
         worktree: session.worktree,
         host_is_another_build: session.host_is_another_build,
@@ -1819,6 +1853,7 @@ fn agent_event_to_wire(event: &AgentEvent) -> wire::AgentEvent {
         detail: event.detail.clone(),
         key: event.key.clone(),
         conversation: event.conversation.clone(),
+        background_tasks: event.background_tasks,
     }
 }
 
@@ -1838,6 +1873,7 @@ fn agent_event_from_wire(event: wire::AgentEvent) -> AgentEvent {
         detail: event.detail,
         key: event.key,
         conversation: event.conversation,
+        background_tasks: event.background_tasks,
     }
 }
 
@@ -1990,6 +2026,7 @@ mod tests {
             status: Status::None,
             status_detail: String::new(),
             status_unix_ms: 0,
+            background_tasks: 0,
             repository: String::new(),
             worktree: String::new(),
             host_is_another_build: false,
@@ -2027,6 +2064,7 @@ mod tests {
             status,
             status_detail: detail.to_owned(),
             status_unix_ms: 1_798_000_060_000,
+            background_tasks: u32::from(status == Status::Working),
             ..session(id)
         }
     }
@@ -2588,6 +2626,7 @@ mod tests {
             HostRequest::AgentEvent(AgentEvent::new(AgentEventKind::Active)),
             HostRequest::AgentEvent(AgentEvent::new(AgentEventKind::Unblocked).key("a96863dc")),
             HostRequest::AgentEvent(AgentEvent::new(AgentEventKind::TurnEnded).detail("ok")),
+            HostRequest::AgentEvent(AgentEvent::new(AgentEventKind::TurnEnded).background_tasks(2)),
             HostRequest::AgentEvent(AgentEvent::new(AgentEventKind::Ended)),
             HostRequest::Unknown,
         ]);

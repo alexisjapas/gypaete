@@ -3,7 +3,9 @@
 //! An agent says what happens to it, one event at a time, and the events of
 //! its sub-agents arrive mixed with its own. The status is what remains true
 //! whatever the order: the session waits as long as one wait is not over,
-//! and otherwise it is what the last turn event said.
+//! and otherwise it is what the last turn event said. A turn that ended with
+//! tasks still running in the background is not the end of the work: the
+//! agent goes on once they are over.
 
 use gypaete_proto::{AgentEvent, AgentEventKind, Status};
 
@@ -22,6 +24,9 @@ pub(crate) struct Tracker {
     /// What the last turn event said: none, idle, working or done.
     turn: Status,
     turn_detail: String,
+    /// How many tasks the agent waits for since its turn ended. None once a
+    /// turn has started: how that one ends says what is left.
+    background_tasks: u32,
     /// Who cannot go on without the user, the latest last.
     waits: Vec<Wait>,
 }
@@ -41,6 +46,16 @@ impl Tracker {
         }
     }
 
+    /// How many tasks run in the background of an agent that is at rest
+    /// otherwise.
+    pub(crate) fn background_tasks(&self) -> u32 {
+        if self.waits.is_empty() {
+            self.background_tasks
+        } else {
+            0
+        }
+    }
+
     pub(crate) fn apply(&mut self, event: AgentEvent) {
         let detail = line(&event.detail, MAX_DETAIL_CHARS);
         let key = line(&event.key, MAX_KEY_CHARS);
@@ -49,11 +64,17 @@ impl Tracker {
             AgentEventKind::TurnStarted => self.turn(Status::Working, detail),
             AgentEventKind::Active => {
                 // Said at every step of the work: only the first one is news.
-                if self.turn != Status::Working {
+                if self.turn != Status::Working || self.background_tasks > 0 {
                     self.turn = Status::Working;
                     self.turn_detail = detail;
+                    self.background_tasks = 0;
                 }
             }
+            // The agent says of itself that something waits, and not what,
+            // when one of its sub-agents already said it: once that one is
+            // answered, nothing would end this second wait.
+            AgentEventKind::Blocked
+                if key.is_empty() && detail.is_empty() && !self.waits.is_empty() => {}
             AgentEventKind::Blocked => {
                 // The same key waits for one thing at a time, and a wait
                 // said twice keeps what was said of it the first time.
@@ -74,7 +95,11 @@ impl Tracker {
             AgentEventKind::Unblocked => self.waits.retain(|wait| wait.key != key),
             AgentEventKind::TurnEnded => {
                 self.waits.retain(|wait| wait.key != key);
-                self.turn = Status::Done;
+                self.background_tasks = event.background_tasks;
+                self.turn = match event.background_tasks {
+                    0 => Status::Done,
+                    _ => Status::Working,
+                };
                 self.turn_detail = detail;
             }
             AgentEventKind::Ended => *self = Self::default(),
@@ -88,6 +113,7 @@ impl Tracker {
         self.waits.clear();
         self.turn = status;
         self.turn_detail = detail;
+        self.background_tasks = 0;
     }
 }
 
@@ -239,6 +265,70 @@ mod tests {
                 Status::Done,
                 "Started the build in the background.".to_owned()
             )
+        );
+    }
+
+    #[test]
+    fn a_turn_that_leaves_tasks_running_is_not_the_end() {
+        let mut tracker = Tracker::default();
+        let mut after = |event| {
+            tracker.apply(event);
+            let (status, detail) = tracker.status();
+            (status, detail.to_owned(), tracker.background_tasks())
+        };
+        let working = |detail: &str, tasks| (Status::Working, detail.to_owned(), tasks);
+        let left = |tasks, detail: &str| event(TurnEnded).background_tasks(tasks).detail(detail);
+
+        after(event(TurnStarted));
+        assert_eq!(
+            after(left(2, "2 background tasks")),
+            working("2 background tasks", 2)
+        );
+        // One of them ends, which wakes the agent; the other still runs.
+        assert_eq!(after(event(TurnStarted)), working("", 0));
+        assert_eq!(
+            after(left(1, "in background: Build it")),
+            working("in background: Build it", 1)
+        );
+        // A sub-agent that waits for the user comes first, and is where it
+        // was once it is answered.
+        let asks = event(Blocked).key("one").detail("Bash: rm -r build");
+        assert_eq!(
+            after(asks),
+            (Status::Waiting, "Bash: rm -r build".to_owned(), 0)
+        );
+        assert_eq!(
+            after(event(Unblocked).key("one")),
+            working("in background: Build it", 1)
+        );
+        assert_eq!(after(event(Active)), working("", 0));
+        assert_eq!(
+            after(left(0, "All done.")),
+            (Status::Done, "All done.".to_owned(), 0)
+        );
+    }
+
+    #[test]
+    fn a_wait_without_words_adds_nothing_to_that_of_a_sub_agent() {
+        // As Claude Code 2.1.347 has it when a sub-agent in the background
+        // asks for a permission: the notification is of Claude Code itself.
+        let asked = vec![
+            event(TurnStarted),
+            event(Blocked).key("one").detail("Bash: touch a.txt"),
+            event(TurnEnded)
+                .background_tasks(1)
+                .detail("in background: Touch"),
+            event(Blocked),
+        ];
+        assert_eq!(
+            after(asked.clone()),
+            (Status::Waiting, "Bash: touch a.txt".to_owned())
+        );
+        let mut answered = asked;
+        answered.push(event(Unblocked).key("one"));
+        assert_eq!(
+            after(answered),
+            (Status::Working, "in background: Touch".to_owned())
         );
     }
 

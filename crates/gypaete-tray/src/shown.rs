@@ -224,6 +224,7 @@ mod tests {
             status,
             status_detail: detail.to_owned(),
             status_unix_ms: 0,
+            background_tasks: 0,
             repository: String::new(),
             worktree: String::new(),
             host_is_another_build: false,

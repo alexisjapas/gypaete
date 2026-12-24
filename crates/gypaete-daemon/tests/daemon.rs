@@ -2188,6 +2188,17 @@ fn an_agent_is_handed_a_message_only_while_it_is_at_rest() {
     refused(&mut client, ": it waits for an answer");
     client.report(&session, AgentEvent::new(AgentEventKind::TurnEnded));
     client.status(&session, Status::Done);
+    // Between two turns, it is told what it is told; it is not done.
+    client.report(
+        &session,
+        AgentEvent::new(AgentEventKind::TurnEnded)
+            .background_tasks(1)
+            .detail("in background: Run the tests"),
+    );
+    let waits = client.status(&session, Status::Working);
+    assert_eq!(waits.background_tasks, 1);
+    assert_eq!(waits.status_detail, "in background: Run the tests");
+    assert!(waits.is_at_rest());
     let error = client.expect_error(tell(&"x".repeat(300 << 10)));
     assert_eq!(error.code, ErrorCode::Invalid);
 

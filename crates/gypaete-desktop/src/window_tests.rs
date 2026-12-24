@@ -4846,6 +4846,21 @@ fn a_worktree_that_is_ready_is_read_then_merged_and_removed_with_its_tabs() {
     harness.report(&session, AgentEvent::new(AgentEventKind::TurnStarted));
     harness.wait_for_window("it is asked no more", |window| window.said.is_none());
     assert!(!has_button(&mut harness));
+    // It ends its turn and waits for its tests: it is still not the end.
+    harness.report(
+        &session,
+        AgentEvent::new(AgentEventKind::TurnEnded)
+            .background_tasks(1)
+            .detail("in background: Run the tests"),
+    );
+    harness.wait_for_window("it waits for its tests", |window| {
+        window
+            .sessions
+            .iter()
+            .any(|known| known.background_tasks == 1)
+    });
+    assert!(!has_button(&mut harness));
+    harness.picture("worktree_ready_in_background");
     // What it says next is on the screen: there is nothing to go and read.
     harness.report(&session, AgentEvent::new(AgentEventKind::TurnEnded));
     harness.wait_for_window("the turn is over", |window| {
