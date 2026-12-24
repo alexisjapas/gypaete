@@ -874,8 +874,8 @@ command line, and from the window for what is said at the end:
   commit the user agreed to, no agent works or waits there, and nothing
   prevents the removal. Nothing is pushed. Only the window asks for it.
 - **Those a merge made late**
-  ([ADR-0033](adr/0033-the-agents-of-late-worktrees-are-asked-one-at-a-time.md),
-  proposed). After a merge, the worktrees of the repository that were ready
+  ([ADR-0033](adr/0033-the-agents-of-late-worktrees-are-asked-one-at-a-time.md)).
+  After a merge, the worktrees of the repository that were ready
   and that it made late form a line, in the order they are listed in. The
   agent of the first one is asked, in its terminal, to take in the main
   branch, to resolve the conflicts, to run the tests, to commit and to run
