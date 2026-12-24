@@ -1,0 +1,54 @@
+# Status
+
+What exists today, and how far each part was tried. Gypaete is pre-alpha: it is
+in development, and what it does changes from one day to the next. The
+milestones are those of the [roadmap](roadmap.md); how to use what is there is in
+the [user guide](guide.md).
+
+| Feature | Milestone | Status |
+|---|---|---|
+| Cargo workspace, Nix flake, CI, GPUI terminal prototype | 0 | Done |
+| Daemon, session host processes, attach and detach, CLI | 1 | Implemented, not proven in daily work yet |
+| Agent status for Claude Code, shown in the window and in the list of sessions, with desktop notifications | 2 | Implemented, tried in one short session |
+| Repositories, a worktree and a branch per task, setup scripts; tasks started from the window | 2 | Implemented, tried on a throwaway repository |
+| Adding a repository, finding one that was moved, opening and removing a worktree from the window | 2 | Implemented, tried in tests only |
+| The window arranged by working tree, with tabs in each (agents and terminals), dragged beside or above one another; a worktree made under a name that is proposed; agents found on the machine and chosen in the window | 2 | Implemented, tried in tests only, with stand-ins for the agents |
+| Replacing the daemon without ending a session; a client says when the daemon is another build, when its own build was replaced, and which sessions run in a host of another build | 2 | Implemented, tried from the command line |
+| Sessions that come back after everything was stopped, or after a restart of the machine: listed as stopped, and started again by a click, with what their terminals showed | 2 | Implemented, tried without a real restart of the machine and with a stand-in for the agent |
+| Codex as a second agent: its status, and its conversation taken up again | 2 | Implemented, tried with the real Codex against a stand-in for its model |
+| An agent says that its worktree is ready to be merged, checked against git and shown in the window and in the list of worktrees | 3 | Implemented; Claude Code did its part in one try, on a throwaway repository |
+| Merging a worktree that is ready from the window, once what its agent said was read, and removing it with its tabs | 3 | Implemented, tried in tests; a first worktree was merged with it on 2026-12-23 |
+| Several worktrees that are ready, merged one after the other | 3 | Implemented for Claude Code: the agents of those that fell behind are asked, one at a time, to take the merge in |
+| A request that is off topic handed over to the agent that is on its subject, or proposed as a session in its worktree or in a new one | 3 | Implemented; Claude Code did its part in a few tries, on a throwaway repository |
+| A word in the window when a second agent is opened in a folder where one runs | 3 | Implemented, tried in tests only |
+| The changes of a worktree, file by file, opened before it is merged | 3 | Implemented, tried in tests only |
+| Comments on the lines of these changes, sent to an agent of the worktree at once | 3 | Implemented for Claude Code, tried in tests; the real one took such a message whole |
+| Push, pull and fetch from the window, and how far a branch is from its remote | 3 | Implemented, tried in tests only |
+| Commit from the window | 3 | Planned |
+| Remote access over iroh, QR pairing, Android client | 4 | Planned |
+| GitHub pull requests and CI status | 6 | Planned |
+| macOS, push notifications, Windows, structured (ACP) mode, minimal editor, plugins | 7 | Planned |
+
+## How far it was tried
+
+Gypaete has been exercised on NixOS under Wayland only, by tests and benchmarks.
+The X11 backend is compiled in but has not been tried.
+
+- **By automated tests:** the daemon killed under running sessions, with real
+  processes; and, driving a real window off screen: colors and text styles, wide
+  and combining characters, box drawing, typing, control keys, scrollback with
+  the wheel and with Shift+PageUp and Shift+PageDown, paste, selection, copies
+  requested by the program (OSC 52), the mouse events a program asks for: wheel,
+  clicks and drags, and the focus gained and lost, for a program that asks to be
+  told.
+- **The status of agents** was tried with Claude Code 2.1.347 in one short
+  session, and with Codex 0.177.4 against a stand-in for its model. OpenCode and
+  Mistral Vibe were not tried.
+- **Worktrees** were tried on a throwaway repository.
+- **Sessions that come back** were tried with the processes told to terminate as
+  a machine that shuts down tells them, not with a real restart, and with a
+  stand-in for Claude Code, not with the real one.
+- **The icon of the notification area** is tested on a session bus of its own, and
+  was seen in one panel only, that of COSMIC, before its last changes.
+- **In daily work:** the prototype of milestone 0 ran one working session of
+  Claude Code. The [roadmap](roadmap.md) says what came out of using it since.

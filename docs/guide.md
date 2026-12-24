@@ -1,0 +1,278 @@
+# User guide
+
+How to use Gypaete as it is today. How far each part was tried is in
+[status.md](status.md), what comes next in [roadmap.md](roadmap.md), and how
+it works inside in [architecture.md](architecture.md).
+
+- [Install and run](#install-and-run)
+- [The window](#the-window)
+- [Worktrees](#worktrees)
+- [Agents](#agents)
+- [Review and merge](#review-and-merge)
+- [Requests that are about something else](#requests-that-are-about-something-else)
+- [Sessions that outlive the window](#sessions-that-outlive-the-window)
+- [The icon of the notification area](#the-icon-of-the-notification-area)
+- [The terminal](#the-terminal)
+- [The command line](#the-command-line)
+- [Settings and environment](#settings-and-environment)
+- [What is not there yet](#what-is-not-there-yet)
+
+## Install and run
+
+Gypaete runs on Linux and is built by a Nix flake. A setup without Nix is not
+documented yet. Git 2.36 or later is needed.
+
+Without cloning the repository:
+
+```sh
+nix run "https://github.com/alexisjapas/gypaete/archive/refs/heads/main.tar.gz"
+```
+
+The first run compiles everything. If Nix answers that `nix-command` is
+disabled, flakes are not enabled in its configuration: add
+`--extra-experimental-features 'nix-command flakes'` after `nix`.
+
+From a clone:
+
+```sh
+nix run path:.                     # the window
+nix run path:.#gypaete -- list     # the command-line client
+```
+
+The `path:.` and the long URL are not optional for now: this repository uses
+git's SHA-256 object format, which released versions of Nix cannot read. The
+usual `nix run github:alexisjapas/gypaete` only works with Nix 2.37, which is
+not released yet. [CONTRIBUTING.md](../CONTRIBUTING.md#why-path) explains what
+that changes, and how to work on the code.
+
+## The window
+
+The window lists working trees: "Terminals" for what is in no repository, then
+each repository with its main working tree and, drawn under it as a tree, its
+worktrees. "Add a repository" is under the list. The sessions of the working
+tree that is chosen are tabs above the terminal, as many agents and shells as
+you open there.
+
+| Keys | What they do |
+|---|---|
+| Ctrl+Shift+T | Opens a terminal tab |
+| Ctrl+Shift+W | Closes the tab shown |
+| Ctrl+Tab, Ctrl+Shift+Tab | The next tab, the one before |
+| Ctrl+Shift+PageDown, Ctrl+Shift+PageUp | The next working tree, the one before |
+| Ctrl+Shift+N | Asks for a branch and a command, and starts them as a task |
+| Ctrl+Shift+D | Shows the changes of the working tree |
+| Ctrl+Shift+C, Ctrl+Shift+V | Copy, paste |
+
+- `exit` in a terminal closes its tab. Any other session whose program ended
+  stays, with its last screen, until it is closed. Closing one whose program
+  still runs is asked first.
+- **Several tabs share the screen.** Drag a tab onto a terminal, near an edge
+  to put it on that side, in the middle to put it in its place. The tab that
+  is shown can be dragged to a side of its own terminal: the one you looked at
+  before it takes the rest. Drag what is between two terminals to give one
+  more room, and double-click it to make them even again. "Show alone" in the
+  menu of a tab goes back to one.
+- **The list.** Drag its edge to give it another width, and double-click the
+  edge to fit the list to its words, or to give it back its standard width. A
+  click on the eye folds the list to the names of the repositories, written
+  upwards, and unfolds it.
+- A right click on a line or a tab opens a menu. What closes, removes or
+  forgets something is there.
+- The window has a light theme and a dark one: the sun or the moon under the
+  list changes it, for the terminals too.
+- The next window opens as the last one was left: its size, its theme, the tab
+  it showed, and the tabs that shared the screen.
+
+## Worktrees
+
+A task can have a worktree of its own, so that two agents never edit the same
+files.
+
+- **From the window.** The `+` of a repository makes a worktree on a new branch
+  and starts your preferred agent in it. It asks for a name, and proposes one,
+  such as `tarn`: Enter takes it, and typing replaces it. "Rename branch" in
+  the menu of its line gives it another one later.
+- **With a command.** Ctrl+Shift+N asks for a branch and a command and starts
+  that task. Quotes keep an argument with blanks together, as in
+  `fix/wheel claude "the wheel scrolls the wrong way"`.
+- **From a terminal.** `gypaete repo add`, typed in a repository, makes it
+  known. `gypaete new --worktree fix/scroll -- claude` then starts the program
+  in the worktree of that branch: both are created if need be, under
+  `~/.local/share/gypaete/worktrees`, and the same command typed again opens
+  another terminal in the same worktree. `gypaete worktree list` shows the
+  worktrees with their sessions, and `gypaete worktree remove` deletes one,
+  unless a session still runs in it or, without `--force`, it holds work that
+  is not committed.
+
+A repository can have two executable scripts:
+
+- `.gypaete/setup` runs in each new worktree, in the terminal of the session
+  and before its program, to copy a `.env` or install dependencies.
+- `.gypaete/teardown` runs once a worktree was removed, to clear what is kept
+  for it elsewhere, as a directory of builds.
+
+The menu of the line of a worktree removes it with its tabs, once it has said
+whether its commits are in the branch of the main working tree. The menu of a
+repository forgets it. A repository whose folder was moved says so, and asks
+where it is now. [architecture.md](architecture.md#worktrees) has the details.
+
+## Agents
+
+Agents run as their own programs in a real terminal, with the account or the
+API key they already use. "Settings" shows which of Claude Code, Codex,
+OpenCode and Mistral Vibe are installed, and lets you choose those the `+`
+above the tabs offers and the one you prefer. Anything else that runs in a
+terminal can be started too.
+
+- **Status.** A session whose program is `claude` or `codex` shows what the
+  agent is doing: idle, working, waiting or done, with what it waits for or the
+  first line of its last answer. OpenCode and Mistral Vibe are started as plain
+  programs, without a status.
+- **Notifications.** The window sends a desktop notification when an agent
+  starts waiting or finishes, unless you are looking at it.
+- **Your files are not touched.** The agent is given its hooks on its command
+  line. An agent you type yourself in a shell session is therefore not
+  followed. [architecture.md](architecture.md#status-from-hooks) says how it
+  works and what it gets wrong.
+- **Two agents in one folder.** The window says so when a second one is opened
+  where one runs.
+
+## Review and merge
+
+- **The changes** of a worktree are read file by file, beside its terminal or
+  with all the room, against the branch of the main working tree.
+- **Comments.** Click a line, or drag over several, and write. The comments are
+  sent to an agent of the worktree at once, while it is at rest. This is for
+  Claude Code only.
+- **Ready.** An agent says that its worktree is ready to be merged with
+  `gypaete ready "what was done"`. It is refused while something is not
+  committed or while the branch of the main working tree has commits the
+  worktree does not have. The line of the worktree then says so, until one of
+  the two branches moves; the menu of the line does the same by hand. Claude
+  Code and Codex are told of it when they start in a worktree; what your
+  `AGENTS.md` or `CLAUDE.md` says about committing and merging comes first.
+- **Merge.** You merge, from the window. "Review" on the line leads to the
+  changes and to what the agent said last. "Merge" takes its place once that
+  was on your screen: one answer brings the branch of the main working tree
+  forward, on your machine only, and removes the worktree with its tabs, and
+  its branch unless you untick that. Then a bearded vulture comes for the
+  bones.
+- **Push, pull and fetch** are in the window, with how far a branch is from its
+  remote. The remotes are fetched every five minutes while a window is open;
+  "Settings" stops that.
+
+## Requests that are about something else
+
+When you ask an agent for something that has nothing to do with its work, it
+passes it on with `gypaete propose` instead of mixing the two.
+
+- If an agent is on that subject already, in another worktree, it is given your
+  request once it is at rest: both worktrees show it above the terminal, and
+  you can withdraw it until then.
+- If a worktree is on that subject and has no agent, starting one there is
+  proposed to you.
+- Otherwise a session in a new worktree is proposed, made from what the main
+  working tree has checked out.
+
+You see the message the new agent would get, with the agent, the model and the
+effort, which you can change. Nothing starts until you click "Start". Claude
+Code and Codex are told of it when they start in a repository Gypaete knows;
+only Claude Code can be handed a request.
+
+## Sessions that outlive the window
+
+Sessions belong to a daemon that the first client starts and that keeps running
+afterwards. Closing the window ends no session: the next window lists them all.
+Each session has a process of its own that holds its terminal, so a session
+also survives the daemon being stopped or killed, and comes back with the exact
+screen it had.
+
+**After an upgrade.** `gypaete daemon restart` replaces the daemon by the one of
+the program that is installed now. The window and `gypaete list` say when the
+daemon is another build than they are, and which sessions still run in a host of
+another build than the daemon.
+
+**After everything was stopped**, or after a restart of the machine, sessions
+are listed as stopped, and nothing runs in them. A click on one starts it again,
+as does `gypaete attach`, in a terminal that shows what it showed, history and
+colours included:
+
+- a session started as `claude` or `codex` goes on with its conversation;
+- a shell is a new shell in the same directory;
+- any other program waits for Enter before it runs again.
+
+What ran inside a shell does not come back, a `claude` you typed there included,
+and a terminal is only kept when its session ends in order: not after a power
+cut. Closing a session forgets it.
+
+## The icon of the notification area
+
+The window starts an icon in the notification area of the desktop, which stays
+when the window is closed: the eye of a bearded vulture, open while the daemon
+runs and closed when nothing does. Its red globe grows with the number of agents
+that work, and is largest when one waits for you. It blinks once in a while,
+unless the animations are off in the settings.
+
+A click opens its menu, which:
+
+- opens the window, on a session that waits when one does, or hides the one that
+  is open;
+- restarts Gypaete as the build that is installed: the daemon, the icon and the
+  windows. The sessions keep running;
+- stops everything: the sessions are then stopped, and kept.
+
+`--no-tray` opens the window without it. It needs a desktop with a notification
+area that speaks StatusNotifierItem.
+
+## The terminal
+
+- Text is selected with the mouse: a drag, a double click for a word, a triple
+  click for a line. A drag past the top or the bottom scrolls and goes on
+  selecting, the wheel scrolls without losing what is selected, and Shift with a
+  click extends it to there. Releasing the button makes it the primary
+  selection, which a middle click pastes, and Ctrl+Shift+C copies it to the
+  clipboard, with what the screen does not show.
+- Under a program that asked for the mouse, holding Shift selects, and keeps the
+  wheel for the terminal's own scrollback.
+- Shift+PageUp and Shift+PageDown scroll back.
+- Programs can copy to the clipboard (OSC 52), ask for the mouse, and be told
+  when the terminal gains or loses the focus.
+- The font is the first installed one from a built-in list; `GYPAETE_FONT`
+  chooses another.
+
+## The command line
+
+`gypaete` does the same from a terminal:
+
+```sh
+gypaete list         # the sessions, by worktree
+gypaete new          # a session: `gypaete new --worktree fix/scroll -- claude`
+gypaete attach 1     # session 1 in this terminal; Ctrl+\ detaches
+gypaete close 1
+gypaete --help       # the other commands
+```
+
+Two clients can show the same session at once, and each scrolls back through its
+history without moving the other.
+
+## Settings and environment
+
+- "Settings" under the list chooses the agents, and the title and the buttons of
+  the window: those of the desktop, those of Gypaete at the end of the tabs, or
+  none. It also stops what moves, and the fetch of the remotes.
+- An agent has the environment of its project, in the main working tree as in
+  every worktree, when an `.envrc` makes it and `direnv` is installed. An
+  `.envrc` you allowed in the main working tree is allowed in its worktrees
+  while it is the same. When that file or the flake changes, the next command of
+  a Claude Code that runs has the new environment.
+- `--metrics` prints timing and memory statistics at exit, and `--bench-typing`
+  types by itself to measure input latency. The results and the budgets derived
+  from them are in [performance.md](performance.md).
+
+## What is not there yet
+
+- Showing text while an input method composes it, and the kitty keyboard
+  protocol.
+- Scrolling back in `gypaete attach`.
+- Commit from the window.
+- The rest of [the known gaps](architecture.md#known-gaps).
