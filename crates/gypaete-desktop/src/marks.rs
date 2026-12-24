@@ -375,26 +375,54 @@ pub(crate) fn sliders(color: Hsla) -> impl IntoElement {
     })
 }
 
-/// The sign of a theme: a sun, or a moon.
+/// The side of the sign of a theme.
+pub(crate) const SIGN: Pixels = px(20.);
+
+/// The sign of a theme: a sun that is the eye of the bird, among blades, or
+/// a Roman crescent, horns up, that holds a pupil narrowed to a slit.
+///
+/// Both are filled: an outline this small looks like a ring that loads.
 pub(crate) fn sign(theme: Theme, color: Hsla) -> impl IntoElement {
-    drawing(px(18.), move |pen| match theme {
+    drawing(SIGN, move |pen| match theme {
         Theme::Light => {
-            pen.line(1.4, color, |pen, path| pen.circle(path, (8., 8.), 3.));
-            pen.line(1.4, color, |pen, path| {
-                for ray in 0..8 {
-                    let (sin, cos) = (ray as f32 * TAU / 8.).sin_cos();
-                    path.move_to(pen.at(8. + 5.2 * cos, 8. + 5.2 * sin));
-                    path.line_to(pen.at(8. + 6.9 * cos, 8. + 6.9 * sin));
+            /// Where a blade starts and ends, from the middle, and where its
+            /// sides are drawn in; then half its width, in degrees, at its
+            /// start and where it is drawn in.
+            const BLADE: [f32; 3] = [4.3, 8., 5.6];
+            const HALF: [f32; 2] = [17., 4.8];
+            let [start, end, drawn_in] = BLADE;
+            pen.fill(color, |pen, path| {
+                for blade in 0..8 {
+                    let at = |radius: f32, aside: f32| {
+                        let angle = blade as f32 * TAU / 8. + aside.to_radians();
+                        pen.at(8. + radius * angle.cos(), 8. + radius * angle.sin())
+                    };
+                    path.move_to(at(start, -HALF[0]));
+                    path.curve_to(at(end, 0.), at(drawn_in, -HALF[1]));
+                    path.curve_to(at(start, HALF[0]), at(drawn_in, HALF[1]));
+                    path.close();
                 }
             });
+            pen.line(1.2, color, |pen, path| pen.circle(path, (8., 8.), 2.9));
+            pen.fill(color, |pen, path| pen.circle(path, (8., 8.), 1.15));
         }
-        Theme::Dark => pen.line(1.4, color, |pen, path| {
-            let radii = |radius: f32| point(px(radius * pen.unit), px(radius * pen.unit));
-            path.move_to(pen.at(9., 2.));
-            path.arc_to(radii(6.), px(0.), true, false, pen.at(14., 9.5));
-            path.arc_to(radii(5.2), px(0.), true, true, pen.at(9., 2.));
-            path.close();
-        }),
+        Theme::Dark => {
+            pen.fill(color, |pen, path| {
+                let radii = |radius: f32| point(px(radius * pen.unit), px(radius * pen.unit));
+                let [left, right] = [1., 15.].map(|x| pen.at(x, 6.2));
+                path.move_to(right);
+                path.arc_to(radii(7.18), px(0.), true, true, left);
+                path.arc_to(radii(7.5), px(0.), false, false, right);
+                path.close();
+            });
+            pen.fill(color, |pen, path| {
+                let [top, bottom] = [0.6, 9.4].map(|y| pen.at(8., y));
+                path.move_to(top);
+                path.curve_to(bottom, pen.at(10.9, 5.));
+                path.curve_to(top, pen.at(5.1, 5.));
+                path.close();
+            });
+        }
     })
 }
 
