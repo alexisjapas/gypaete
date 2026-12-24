@@ -10,6 +10,12 @@ use gpui::{
     MouseDownEvent, MouseMoveEvent, Pixels, ResizeEdge, Window, WindowControls, div, prelude::*,
     px,
 };
+#[cfg(target_os = "linux")]
+use gpui::{
+    Bounds, Empty, WindowBounds, WindowKind, WindowOptions,
+    layer_shell::{KeyboardInteractivity, Layer, LayerShellOptions},
+    point, size,
+};
 
 use super::Workspace;
 use super::look::{Look, Tip};
@@ -70,6 +76,69 @@ impl Around {
             },
         }
     }
+}
+
+/// Asks the desktop for what was chosen to be around the window, which is
+/// open already.
+pub(super) fn ask_for(frame: Frame, window: &Window, cx: &mut App) {
+    window.request_decorations(frame.decorations());
+    #[cfg(target_os = "linux")]
+    if keeps_the_size(
+        cx.compositor_name(),
+        std::env::var("XDG_CURRENT_DESKTOP").ok().as_deref(),
+    ) {
+        have_the_desktop_measure_again(cx);
+    }
+}
+
+/// Whether the desktop leaves a window at the size it had when what is
+/// around it changes.
+///
+/// COSMIC does, on Wayland: read in cosmic-comp 1.12.0, in `request_mode` of
+/// `wayland/handlers/decoration.rs`. It answers with the size the window had,
+/// and only counts its own title in or out the next time it lays the windows
+/// out. Until then the room of a title that went stays empty under the
+/// window, tiled or maximized, and one that came back pushes its bottom out
+/// of sight. GPUI takes the size it is given, which is the wrong one.
+#[cfg(target_os = "linux")]
+fn keeps_the_size(compositor: &str, desktop: Option<&str>) -> bool {
+    let is_cosmic = |name: &str| name.eq_ignore_ascii_case("cosmic");
+    compositor == "Wayland" && desktop.is_some_and(|names| names.split(':').any(is_cosmic))
+}
+
+/// Has COSMIC lay the windows out again, each with the title it has by now.
+///
+/// It does so when a surface that is part of the desktop, as a panel or a
+/// wallpaper, comes or goes. One of a single pixel is opened, behind
+/// everything and out of reach of the keyboard, and closed before anything is
+/// drawn in it. What is asked on a connection is done in its order: the title
+/// has changed by the time it comes.
+#[cfg(target_os = "linux")]
+fn have_the_desktop_measure_again(cx: &mut App) {
+    let one_pixel = Bounds::new(point(px(0.), px(0.)), size(px(1.), px(1.)));
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(one_pixel)),
+        titlebar: None,
+        focus: false,
+        kind: WindowKind::LayerShell(LayerShellOptions {
+            namespace: "gypaete-measure".to_owned(),
+            layer: Layer::Background,
+            keyboard_interactivity: KeyboardInteractivity::None,
+            ..LayerShellOptions::default()
+        }),
+        ..WindowOptions::default()
+    };
+    let surface = cx.open_window(options, |_, cx| cx.new(|_| Empty));
+    cx.spawn(async move |cx| {
+        let closed = match surface.await {
+            Ok(surface) => surface.update(cx, |_, window, _| window.remove_window()),
+            Err(error) => Err(error),
+        };
+        if let Err(error) = closed {
+            log::warn!("the desktop may leave the window at the size it had: {error:#}");
+        }
+    })
+    .detach();
 }
 
 impl Workspace {
@@ -211,5 +280,20 @@ impl Workspace {
                 it.bottom_0().left_0().size(CORNER)
             }),
         ]
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_cosmic_on_wayland_is_asked_to_measure_again() {
+        assert!(keeps_the_size("Wayland", Some("COSMIC")));
+        assert!(keeps_the_size("Wayland", Some("pop:COSMIC")));
+        assert!(!keeps_the_size("X11", Some("COSMIC")));
+        assert!(!keeps_the_size("headless", Some("COSMIC")));
+        assert!(!keeps_the_size("Wayland", Some("KDE")));
+        assert!(!keeps_the_size("Wayland", None));
     }
 }

@@ -2800,10 +2800,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let before = settings::current(cx).frame;
+        let before = settings::current(cx).frame.decorations();
         let settings = settings::change(change, cx);
-        if settings.frame != before {
-            window.request_decorations(settings.frame.decorations());
+        if settings.frame.decorations() != before {
+            frame::ask_for(settings.frame, window, cx);
         }
         cx.refresh_windows();
     }

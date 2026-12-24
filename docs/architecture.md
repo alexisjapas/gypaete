@@ -218,7 +218,10 @@ the program.
   the window is moved by what is empty beside the tabs and by its name, where
   two clicks maximize it and a right click opens the menu the desktop has
   for it, and its edges give it another size. A desktop that draws none has
-  the last word: the window then has buttons of its own. Another setting
+  the last word: the window then has buttons of its own. COSMIC leaves a
+  tiled or maximized window at the size it had when its title comes or goes:
+  a surface of one pixel, opened and closed at once and never drawn, has it
+  lay the windows out again (`workspace/frame.rs`). Another setting
   stops all that moves in it.
   The marble behind the list and the tabs, which is one stone, and behind a
   page that shows no terminal, is
