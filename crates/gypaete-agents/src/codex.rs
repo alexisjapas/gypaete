@@ -20,9 +20,9 @@
 //! stand-in for its model; the tests hold what it sent, and its options are
 //! those its `--help` listed.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use gypaete_proto::{AgentEvent, AgentEventKind};
+use gypaete_proto::{AgentEvent, AgentEventKind, AgentModel};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
@@ -31,6 +31,13 @@ use crate::{Agent, PrepareError, Start, first_line, shell_word};
 
 /// The option that gives Codex one more value of its configuration.
 const CONFIG_OPTION: &str = "-c";
+
+/// What its configuration calls the effort of the model: it has no option of
+/// its own, and the help of `codex exec` names this one.
+pub(crate) const EFFORT_KEY: &str = "model_reasoning_effort";
+
+/// Where Codex keeps the models its account has, in its own directory.
+const MODELS_FILE: &str = "models_cache.json";
 
 /// The command that makes Codex go on with a conversation.
 const RESUME_COMMAND: &str = "resume";
@@ -119,6 +126,56 @@ const KEPT_OPTIONS: &[(&str, Takes)] = &[
     ("--search", Takes::Nothing),
     ("--strict-config", Takes::Nothing),
 ];
+
+/// The models Codex would list for its user. What it keeps is its own, and
+/// can change: what cannot be read lists none.
+pub(crate) fn models() -> Vec<AgentModel> {
+    let directory = std::env::var_os("CODEX_HOME")
+        .filter(|directory| !directory.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".codex")));
+    directory
+        .and_then(|directory| std::fs::read(directory.join(MODELS_FILE)).ok())
+        .map(|kept| listed(&kept))
+        .unwrap_or_default()
+}
+
+/// The models of that file that are to be listed.
+fn listed(kept: &[u8]) -> Vec<AgentModel> {
+    let kept: Value = serde_json::from_slice(kept).unwrap_or_default();
+    let text = |value: &Value, name: &str| {
+        let text = value.get(name).and_then(Value::as_str);
+        text.unwrap_or_default().to_owned()
+    };
+    let models = kept.get("models").and_then(Value::as_array);
+    models
+        .into_iter()
+        .flatten()
+        .filter(|model| text(model, "visibility") == "list" && !text(model, "slug").is_empty())
+        .map(|model| {
+            let name = text(model, "slug");
+            let label = text(model, "display_name");
+            let efforts = model.get("supported_reasoning_levels");
+            AgentModel {
+                label: if label.is_empty() {
+                    name.clone()
+                } else {
+                    label
+                },
+                name,
+                about: text(model, "description").trim_end_matches('.').to_owned(),
+                efforts: efforts
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .map(|effort| text(effort, "effort"))
+                    .filter(|effort| !effort.is_empty())
+                    .collect(),
+                usual_effort: text(model, "default_reasoning_level"),
+            }
+        })
+        .collect()
+}
 
 pub(crate) fn prepare(start: Start<'_>) -> Result<Vec<String>, PrepareError> {
     let program = start
@@ -294,6 +351,31 @@ fn failure(error: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_models_to_choose_from_are_those_codex_lists() {
+        // As Codex 0.177.4 keeps them, without what is not read.
+        let kept = br#"{"client_version":"0.177.4","models":[
+            {"slug":"gpt-reserve","display_name":"GPT-Reserve","visibility":"hide"},
+            {"slug":"gpt-6-luna","display_name":"GPT-6-Luna",
+             "description":"Fast and affordable model for easier tasks.",
+             "default_reasoning_level":"medium","visibility":"list",
+             "supported_reasoning_levels":[
+                {"effort":"low","description":"Fast"},{"effort":"medium"}]}]}"#;
+        assert_eq!(
+            listed(kept),
+            [AgentModel {
+                name: "gpt-6-luna".to_owned(),
+                label: "GPT-6-Luna".to_owned(),
+                about: "Fast and affordable model for easier tasks".to_owned(),
+                efforts: words(&["low", "medium"]),
+                usual_effort: "medium".to_owned(),
+            }]
+        );
+        for odd in ["", "[]", r#"{"models":3}"#, r#"{"models":[1,{}]}"#] {
+            assert_eq!(listed(odd.as_bytes()), [], "{odd:?}");
+        }
+    }
 
     fn words(words: &[&str]) -> Vec<String> {
         words.iter().map(|word| (*word).to_owned()).collect()

@@ -33,8 +33,8 @@ use gpui::{
     Point, ScrollHandle, SharedString, Subscription, SystemNotification, Task, Window, prelude::*,
 };
 use gypaete_client::{
-    AgentInfo, Client, ClientError, ClientEvent, Comparison, CreateSession, InWorktree, RuntimeDir,
-    SessionId, SessionInfo, WindowRequest, WorktreeInfo, replace_daemon,
+    AgentChoice, AgentInfo, Client, ClientError, ClientEvent, Comparison, CreateSession,
+    InWorktree, RuntimeDir, SessionId, SessionInfo, WindowRequest, WorktreeInfo, replace_daemon,
 };
 
 use crate::cli::Options;
@@ -265,6 +265,9 @@ pub(crate) struct Menu {
     /// Where the click that opened it was.
     at: Point<Pixels>,
     pub(crate) actions: Vec<Action>,
+    /// The proposal it chooses for, by its number, instead of the actions:
+    /// it is then under the button that opened it.
+    choice: Option<u64>,
 }
 
 impl Connector {
@@ -481,6 +484,9 @@ pub(crate) struct Workspace {
     /// started, until they are gone.
     unfolded: HashSet<(&'static str, u64)>,
     accepted: HashSet<u64>,
+    /// What the user chose to start a proposal with, by its number, where it
+    /// is not what was proposed.
+    chosen: HashMap<u64, AgentChoice>,
     /// The agents of one folder of which the user knows that they are there
     /// together: it is not said again until another one is opened.
     company_seen: HashSet<SessionId>,
@@ -587,6 +593,7 @@ impl Workspace {
             writing: None,
             unfolded: HashSet::new(),
             accepted: HashSet::new(),
+            chosen: HashMap::new(),
             company_seen: HashSet::new(),
             moving: None,
             drawn: Drawn::default(),
@@ -932,6 +939,7 @@ impl Workspace {
                     self.show_title(window);
                 }
                 self.withdraw_what_goes_on(window, cx);
+                self.forget_choices(window, cx);
                 // Whoever is looking at the session sees what it does.
                 if let Some(notice) = notice
                     && !(selected && !self.is_covered() && window.is_window_active())
@@ -943,6 +951,7 @@ impl Workspace {
             ClientEvent::SessionRemoved(session) => {
                 let neighbour = self.forget(&session);
                 self.removed.insert(session.clone());
+                self.forget_choices(window, cx);
                 // Nothing is left to ask about it.
                 let asked = Said::Closing(session.clone());
                 if self.said.as_ref() == Some(&asked) {
@@ -1862,7 +1871,11 @@ impl Workspace {
         self.naming = None;
         self.renaming = None;
         self.said = None;
-        self.menu = Some(Menu { at, actions });
+        self.menu = Some(Menu {
+            at,
+            actions,
+            choice: None,
+        });
         // The next key closes it, and is not for the terminal.
         window.focus(&self.focus_handle, cx);
         cx.notify();

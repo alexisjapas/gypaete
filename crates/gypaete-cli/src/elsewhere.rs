@@ -7,7 +7,7 @@
 use std::fmt::Write as _;
 
 use gypaete_agents::{Agent, shell_word};
-use gypaete_client::{SessionInfo, Status, WorktreeInfo};
+use gypaete_client::{AgentInfo, SessionInfo, Status, WorktreeInfo};
 
 use crate::shorten;
 
@@ -16,12 +16,13 @@ use crate::shorten;
 const ABOUT: usize = 160;
 
 /// What the agent of the session `here` is to know to pass a request on.
-/// `worktrees` are those of its repository, and `program` is what it typed
-/// to run this one.
+/// `worktrees` are those of its repository, `agents` are those there are, and
+/// `program` is what it typed to run this one.
 pub(crate) fn told(
     here: &SessionInfo,
     sessions: &[SessionInfo],
     worktrees: &[WorktreeInfo],
+    agents: &[AgentInfo],
     program: &str,
 ) -> String {
     let there = places(here, sessions, worktrees);
@@ -62,10 +63,67 @@ pub(crate) fn told(
          <the message for the other agent>\n\
          END\n\n\
          That message is all the other agent will know of this conversation: give what the user \
-         asked for, in their words, and what you know that it needs. With --in and --name, add \
-         --model <model> only if the task clearly calls for another one than usual. Then tell \
-         the user in one line where the request went, and go on with the work here."
+         asked for, in their words, and what you know that it needs.\n\n\
+         {}\n\n\
+         Then tell the user in one line where the request went, and go on with the work here.",
+        what_it_runs_with(here, agents)
     );
+    told
+}
+
+/// How to choose what an agent to start runs with, and what there is to
+/// choose from (ADR 0042).
+fn what_it_runs_with(here: &SessionInfo, agents: &[AgentInfo]) -> String {
+    let kept: Vec<&AgentInfo> = agents
+        .iter()
+        .filter(|agent| agent.offered && agent.takes_a_request)
+        .collect();
+    let own = kept.iter().find(|agent| agent.name == here.agent);
+    let preferred = kept.iter().find(|agent| agent.preferred);
+    let Some(usual) = own.or(preferred).or(kept.first()) else {
+        return "--in and --name cannot be used: the user keeps no agent that can be started on a \
+                message. Tell them."
+            .to_owned();
+    };
+    let whose = if own.is_some() {
+        "your own agent"
+    } else {
+        "the agent the user starts most"
+    };
+    let mut told = format!(
+        "With --in and --name, say also what the new agent runs with: --agent, --model and \
+         --effort, all three. The user reads them before they start it, to judge what it costs \
+         and whether it is enough. Take --agent {}, {whose}, unless the user named another one. \
+         Take the smallest model that does this task well, and the lowest effort: medium for a \
+         feature with a clear scope, less for a small change, more for what is hard or has to be \
+         verified. Do not take what you run with yourself for that reason alone.",
+        usual.name
+    );
+    for agent in kept {
+        let _ = write!(told, "\n--agent {}", agent.name);
+        if agent.models.is_empty() {
+            let _ = write!(
+                told,
+                ": its models are not known here, give the name of one that you know it has"
+            );
+        }
+        // Said once where all of them have the same.
+        let shared = agent.models.first().map(|model| &model.efforts);
+        let shared =
+            shared.filter(|efforts| agent.models.iter().all(|model| model.efforts == **efforts));
+        for model in &agent.models {
+            let _ = write!(told, "\n  --model {}", shell_word(&model.name));
+            if !model.about.is_empty() {
+                let _ = write!(told, ": {}", shorten(&model.about, ABOUT));
+            }
+            if shared.is_none() {
+                let _ = write!(told, "; --effort {}", model.efforts.join(", "));
+            }
+        }
+        if let Some(efforts) = shared {
+            let _ = write!(told, "\n  --effort {}", efforts.join(", "));
+        }
+    }
     told
 }
 
@@ -157,7 +215,7 @@ fn of_agent(session: &SessionInfo) -> String {
 
 #[cfg(test)]
 mod tests {
-    use gypaete_client::Readiness;
+    use gypaete_client::{AgentModel, Readiness};
 
     use super::*;
     use crate::tests::session;
@@ -238,15 +296,80 @@ mod tests {
                  there",
             ]
         );
-        let told = told(&here, &sessions, &worktrees, "/opt/some where/gypaete");
+        let told = told(&here, &sessions, &worktrees, &[], "/opt/some where/gypaete");
         assert!(told.contains("\n'/opt/some where/gypaete' propose <one of these> "));
+        assert!(told.contains("cannot be used"), "{told}");
+    }
+
+    #[test]
+    fn what_there_is_to_choose_from_is_told_with_how_to_choose() {
+        let model = |name: &str, about: &str, efforts: &[&str]| AgentModel {
+            name: name.to_owned(),
+            about: about.to_owned(),
+            efforts: efforts.iter().map(|effort| (*effort).to_owned()).collect(),
+            ..AgentModel::default()
+        };
+        let kept = |name: &str, models: Vec<AgentModel>| AgentInfo {
+            name: name.to_owned(),
+            offered: true,
+            takes_a_request: true,
+            models,
+            ..AgentInfo::default()
+        };
+        let agents = [
+            kept(
+                "claude",
+                vec![
+                    model("opus", "most coding", &["low", "high"]),
+                    model("opus[1m]", "", &["low", "high"]),
+                ],
+            ),
+            kept(
+                "codex",
+                vec![
+                    model("small", "easier tasks", &["low"]),
+                    model("large", "", &["low", "max"]),
+                ],
+            ),
+            // One that is known, and that the user does not keep.
+            AgentInfo {
+                offered: false,
+                ..kept("vibe", Vec::new())
+            },
+        ];
+        let here = agent("1", "scroll", Status::Working);
+        let told = what_it_runs_with(&here, &agents);
+        assert!(
+            told.contains("Take --agent claude, your own agent, unless"),
+            "{told}"
+        );
+        assert!(
+            told.ends_with(
+                "\n--agent claude\n  --model opus: most coding\n  --model 'opus[1m]'\n  \
+                 --effort low, high\n--agent codex\n  --model small: easier tasks; --effort \
+                 low\n  --model large; --effort low, max"
+            ),
+            "{told}"
+        );
+        // Its own is not kept.
+        let told = what_it_runs_with(&here, &agents[1..]);
+        assert!(
+            told.contains("Take --agent codex, the agent the user"),
+            "{told}"
+        );
     }
 
     #[test]
     fn with_nobody_else_there_is_only_a_new_one_to_propose() {
         let here = agent("1", "scroll", Status::Working);
         let worktrees = [worktree(""), worktree("scroll")];
-        let told = told(&here, std::slice::from_ref(&here), &worktrees, "gypaete");
+        let told = told(
+            &here,
+            std::slice::from_ref(&here),
+            &worktrees,
+            &[],
+            "gypaete",
+        );
         assert!(told.contains("with --name."), "{told}");
         assert!(!told.contains("--to"), "{told}");
     }

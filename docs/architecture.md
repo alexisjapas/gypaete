@@ -433,8 +433,10 @@ with the remotes. `UpdateWorktree` has the agent of a worktree that was ready, a
 that a merge made late, asked to take in what was merged, when it is its
 turn, and `LeaveWorktree` takes it out of that line, or all those of the
 repository; what a listing says of each worktree says where it is there. `Propose` puts a session to start to the user, which is then
-part of what is told of the session it comes from; a session is created from
-it by its number, and `DismissProposal` forgets it. `HandOver` passes a
+part of what is told of the session it comes from, with the agent, the model
+and the effort it would run with; a session is created from it by its number,
+with those or with what the user chose instead, and `DismissProposal` forgets
+it. `ListAgents` says which models and efforts there are to choose from. `HandOver` passes a
 request of the user on from one session to the agent of another, which the
 daemon holds until it can write it, and tells of in both sessions;
 `EndHandover` withdraws it, or puts away one that is over. A client that subscribed is told
@@ -1031,7 +1033,14 @@ command line, and from the window for what is said at the end:
   of the user. Only Claude Code can be handed one. `--in <worktree>` proposes
   to the user to start an agent in a worktree that has none, and `--name
   <name>` in a new worktree made from what the main working tree has checked
-  out. Nothing starts until the user says so in the window. The daemon holds what is
+  out. Nothing starts until the user says so in the window. Both need
+  `--agent`, `--model` and `--effort`
+  ([ADR-0042](adr/0042-a-proposal-says-what-it-runs-with.md)): the list also
+  says what there is to choose from, and to take the least that does the task
+  well, with the agent's own program unless the user named another. The daemon
+  refuses an agent the user does not keep, and an effort the model does not
+  have. `gypaete-agents` has the models of Claude Code in its code, and reads
+  those of Codex in the file it keeps them in. The daemon holds what is
   proposed in memory, while the session runs. Claude Code and Codex are told
   when to do it as their conversation starts, in any working tree of a
   repository Gypaete knows: for a request that has nothing to do with the
@@ -1106,8 +1115,12 @@ one that is shown is brought into sight. From the list and the tabs:
   worktree stays where it is.
 - **A session that an agent proposes** is shown between the tabs and the
   terminal of the place that agent is in: what it is about, the agent, the
-  name of the worktree and the whole message. "Start" creates it, and leaves
-  on the screen what is there; "Dismiss" forgets it. No key does either.
+  name of the worktree and the whole message. The button that starts it says
+  the model and the effort, as in "Start Opus, high", in the color of the
+  agent; it leaves on the screen what is there. The arrow beside it opens a
+  menu to change the agent, the model and the effort, for this proposal only,
+  which stays open while they are chosen. "Dismiss" forgets the proposal. No
+  key does any of it.
   From another place, the line of the worktree says that something is
   proposed, unless an agent waits there.
 - **A request that is handed over** is shown in the same place, in both

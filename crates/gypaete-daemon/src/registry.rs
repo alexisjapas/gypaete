@@ -17,9 +17,10 @@ use gypaete_proto::local::{
     REPOSITORY_VARIABLE, RUNTIME_DIR_VARIABLE, RuntimeDir, SESSION_VARIABLE, WORKTREE_VARIABLE,
 };
 use gypaete_proto::{
-    AgentEvent, AgentEventKind, ClientMessage, ClientRequest, CreateSession, ErrorCode, ErrorReply,
-    HostMessage, HostRequest, InWorktree, Input, Proposal, ReadLines, ServerEvent, ServerMessage,
-    ServerReply, SessionId, SessionInfo, StartSession, Status, WorktreeInfo,
+    AgentChoice, AgentEvent, AgentEventKind, AgentInfo, ClientMessage, ClientRequest,
+    CreateSession, ErrorCode, ErrorReply, HostMessage, HostRequest, InWorktree, Input, Proposal,
+    ReadLines, ServerEvent, ServerMessage, ServerReply, SessionId, SessionInfo, StartSession,
+    Status, WorktreeInfo,
 };
 use gypaete_term::pty::Command;
 use gypaete_term::{EmulatorConfig, Palette};
@@ -30,7 +31,7 @@ use crate::environment::About;
 use crate::handovers::{Handovers, can_be_handed_one};
 use crate::launcher::{HostLauncher, Launch, Report};
 use crate::messages::{Messages, Topic};
-use crate::proposals::{Proposals, Waiting};
+use crate::proposals::{Proposals, Waiting, checked_choice, choose};
 use crate::records::{Record, Records};
 use crate::repositories::{Closing, Pending, Relocated, Removal, Repositories, Running, moved};
 use crate::updates::{Merged, Updates};
@@ -94,6 +95,8 @@ pub(crate) enum Event {
     /// A thread kept another choice of agents: whoever lists them is to be
     /// told.
     AgentsChanged,
+    /// A thread looked up what a proposal is to be checked with.
+    Proposed(Box<Proposed>),
     /// A thread asks what runs, before it removes a worktree.
     Running {
         reply: mpsc::SyncSender<Running>,
@@ -195,12 +198,16 @@ pub(crate) enum Listing {
     MergedTogether,
     /// The user wants the agent of this one asked.
     Asked { request: Request, name: String },
-    /// An agent proposes to start another one in a worktree that is there.
-    Proposed {
-        request: Request,
-        session: SessionId,
-        proposal: Proposal,
-    },
+}
+
+/// What an agent proposes, with what it takes to say whether it can be: the
+/// agents, and the worktrees of the repository when it is in one of them.
+pub(crate) struct Proposed {
+    request: Request,
+    session: SessionId,
+    proposal: Proposal,
+    agents: Result<Vec<AgentInfo>, ErrorReply>,
+    worktrees: Result<Vec<WorktreeInfo>, ErrorReply>,
 }
 
 /// What a request about repositories does to them.
@@ -551,6 +558,7 @@ impl Registry {
                 Event::AgentsChanged => {
                     self.announce(&ServerEvent::AgentsChanged, Vec::new());
                 }
+                Event::Proposed(proposed) => self.take_proposal(*proposed),
                 Event::Running { reply } => {
                     // Whoever asked may have given up: nothing to do then.
                     let _ = reply.try_send(Running {
@@ -946,24 +954,6 @@ impl Registry {
                         .map(ServerReply::Comparison)
                 });
             }
-            ClientRequest::Propose { session, proposal } if !proposal.worktree.is_empty() => {
-                let known = self.sessions.get(&session);
-                match known.map(|known| known.info.repository.clone()) {
-                    // Git knows where the worktree is.
-                    Some(repository) if !repository.is_empty() => {
-                        let about = Listing::Proposed {
-                            request,
-                            session,
-                            proposal,
-                        };
-                        self.list_to_update(repository, about);
-                    }
-                    _ => {
-                        let why = "this is not typed in a session of a repository Gypaete knows";
-                        self.fail(request, ErrorCode::NotFound, why);
-                    }
-                }
-            }
             ClientRequest::Together {
                 repository,
                 request: asked,
@@ -988,9 +978,7 @@ impl Registry {
                 }
             }
             ClientRequest::Propose { session, proposal } => {
-                let taken = self.propose(&session, proposal, "");
-                let reply = taken.map_or_else(ServerReply::Error, |()| ServerReply::Ok);
-                self.reply(request, reply);
+                self.look_up_proposal(request, session, proposal);
             }
             ClientRequest::DismissProposal(id) => {
                 self.forget_proposal(id);
@@ -1092,6 +1080,71 @@ impl Registry {
         }
     }
 
+    /// Looks up on a thread what a proposal is to be checked with: which
+    /// agents the user keeps is on the disk, and git knows the worktrees.
+    fn look_up_proposal(&mut self, request: Request, session: SessionId, proposal: Proposal) {
+        let known = self.sessions.get(&session);
+        let repository = known.map(|known| known.info.repository.clone());
+        let Some(repository) = repository.filter(|repository| !repository.is_empty()) else {
+            let why = "this is not typed in a session of a repository Gypaete knows";
+            self.fail(request, ErrorCode::NotFound, why);
+            return;
+        };
+        let events = self.events.clone();
+        let agents = Arc::clone(&self.agents);
+        let repositories = Arc::clone(&self.repositories);
+        let spawned = thread::Builder::new()
+            .name("gypaete-git".to_owned())
+            .spawn(move || {
+                let worktrees = if proposal.worktree.is_empty() {
+                    Ok(Vec::new())
+                } else {
+                    repositories.worktrees(&repository)
+                };
+                let _ = events.send(Event::Proposed(Box::new(Proposed {
+                    request,
+                    session,
+                    proposal,
+                    agents: agents.to_propose(),
+                    worktrees,
+                })));
+            });
+        if let Err(error) = spawned {
+            let why = format!("failed to start a thread for the request: {error}");
+            self.fail(request, ErrorCode::Failed, why);
+        }
+    }
+
+    /// Takes in what an agent proposes, or says why it cannot be.
+    fn take_proposal(&mut self, proposed: Proposed) {
+        let Proposed {
+            request,
+            session,
+            mut proposal,
+            agents,
+            worktrees,
+        } = proposed;
+        let taken = agents.and_then(|agents| {
+            let worktrees = worktrees?;
+            // It may have ended meanwhile.
+            let by = self.sessions.get(&session).map(|by| by.info.agent.as_str());
+            let Some(by) = by else {
+                return Err(ErrorReply::new(
+                    ErrorCode::NotFound,
+                    "this is not typed in a session",
+                ));
+            };
+            choose(&mut proposal, by, &agents)?;
+            if proposal.worktree.is_empty() {
+                self.propose(&session, proposal, "")
+            } else {
+                self.propose_there(&session, proposal, &worktrees)
+            }
+        });
+        let reply = taken.map_or_else(ServerReply::Error, |()| ServerReply::Ok);
+        self.reply(request, reply);
+    }
+
     /// Takes in that the agent of a session proposes to start another in a
     /// worktree that is there, given those of its repository.
     fn propose_there(
@@ -1139,32 +1192,7 @@ impl Registry {
         proposal: Proposal,
         directory: &str,
     ) -> Result<(), ErrorReply> {
-        let refused = |code, why: &str| Err(ErrorReply::new(code, why));
-        let Some(known) = self.sessions.get(session) else {
-            return refused(ErrorCode::NotFound, "this is not typed in a session");
-        };
-        if known.info.repository.is_empty() {
-            return refused(
-                ErrorCode::Invalid,
-                "this session is in no repository Gypaete knows: there is nothing to make a \
-                 worktree of",
-            );
-        }
-        // The one that proposes. One that Gypaete does not know how to ask
-        // something of proposes for the one the user prefers.
-        let agent = Agent::from_name(&known.info.agent).or_else(|| {
-            let agents = self.agents.list("").ok()?;
-            let preferred = agents.iter().find(|agent| agent.preferred)?;
-            Agent::from_name(&preferred.name)
-        });
-        let Some(agent) = agent else {
-            return refused(
-                ErrorCode::Failed,
-                "Gypaete can start no agent with a first message here: Claude Code or Codex has \
-                 to be the preferred one, in its settings",
-            );
-        };
-        self.proposals.add(session, agent, proposal, directory)?;
+        self.proposals.add(session, proposal, directory)?;
         self.tell_proposals(session);
         Ok(())
     }
@@ -1197,6 +1225,7 @@ impl Registry {
     /// whatever the number of windows that show it.
     fn create_proposed(&mut self, request: Request, mut create: CreateSession) {
         let id = std::mem::take(&mut create.proposal);
+        let choice = create.choice.take();
         if self.accepted.iter().any(|(_, known)| *known == id) {
             self.fail(request, ErrorCode::Failed, "it is being started already");
             return;
@@ -1207,16 +1236,10 @@ impl Registry {
                 proposal,
                 directory,
             } = known;
-            let agent = Agent::from_name(&proposal.agent)?;
             let repository = &self.sessions.get(by)?.info.repository;
-            Some((
-                repository.clone(),
-                agent,
-                proposal.clone(),
-                directory.clone(),
-            ))
+            Some((repository.clone(), proposal.clone(), directory.clone()))
         });
-        let Some((repository, agent, proposal, directory)) = proposed else {
+        let Some((repository, proposal, directory)) = proposed else {
             self.fail(
                 request,
                 ErrorCode::NotFound,
@@ -1224,9 +1247,22 @@ impl Registry {
             );
             return;
         };
+        // What the user chose instead, or what was proposed.
+        let choice = choice.unwrap_or_else(|| AgentChoice {
+            agent: proposal.agent.clone(),
+            model: proposal.model.clone(),
+            effort: proposal.effort.clone(),
+        });
+        let agent = match checked_choice(&choice) {
+            Ok(agent) => agent,
+            Err(error) => {
+                self.reply(request, ServerReply::Error(error));
+                return;
+            }
+        };
         let is_new = directory.is_empty();
         let create = CreateSession {
-            args: agent.first_request(&proposal.model, &proposal.message),
+            args: agent.first_request(&choice.model, &choice.effort, &proposal.message),
             cwd: directory,
             agent: agent.name().to_owned(),
             worktree: is_new.then(|| InWorktree {
@@ -1605,7 +1641,7 @@ impl Registry {
         // Taken here: what this thread knows by now is in the listing.
         let ticket = self.next_ticket.fetch_add(1, Ordering::Relaxed);
         let request = match &about {
-            Listing::Asked { request, .. } | Listing::Proposed { request, .. } => Some(*request),
+            Listing::Asked { request, .. } => Some(*request),
             _ => None,
         };
         let spawned = thread::Builder::new()
@@ -1648,19 +1684,7 @@ impl Registry {
                 let reply = asked.map_or_else(ServerReply::Error, |()| ServerReply::Ok);
                 self.reply(request, reply);
             }
-            (
-                Ok(worktrees),
-                Listing::Proposed {
-                    request,
-                    session,
-                    proposal,
-                },
-            ) => {
-                let taken = self.propose_there(&session, proposal, &worktrees);
-                let reply = taken.map_or_else(ServerReply::Error, |()| ServerReply::Ok);
-                self.reply(request, reply);
-            }
-            (Err(error), Listing::Asked { request, .. } | Listing::Proposed { request, .. }) => {
+            (Err(error), Listing::Asked { request, .. }) => {
                 self.reply(request, ServerReply::Error(error));
             }
             (Err(error), _) if error.code == ErrorCode::NotFound => {

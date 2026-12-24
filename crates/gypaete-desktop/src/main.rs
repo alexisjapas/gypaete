@@ -5,6 +5,7 @@
 //! them and passes on what is typed; closing it ends none of them.
 
 mod changes;
+mod choice;
 mod cli;
 mod comments;
 mod drawn;

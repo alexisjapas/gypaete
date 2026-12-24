@@ -8,7 +8,7 @@
 //! its user says so.
 
 use gypaete_agents::Agent;
-use gypaete_proto::{ErrorCode, ErrorReply, Proposal, SessionId};
+use gypaete_proto::{AgentChoice, AgentInfo, ErrorCode, ErrorReply, Proposal, SessionId};
 
 /// How many sessions one agent can have proposed at a time. More than that
 /// is no longer something to choose from.
@@ -18,6 +18,7 @@ const AT_MOST: usize = 5;
 const NAME_CHARACTERS: usize = 40;
 const SUMMARY_CHARACTERS: usize = 200;
 const MODEL_CHARACTERS: usize = 80;
+const EFFORT_CHARACTERS: usize = 20;
 /// How long what the new agent is asked can be, in bytes. It is an argument
 /// of its program, which the system limits to 128 KiB.
 const MESSAGE_BYTES: usize = 32 * 1024;
@@ -48,18 +49,16 @@ impl Proposals {
         }
     }
 
-    /// Takes in what the agent of `session` proposes, for `agent` to do, in
-    /// the `directory` of the worktree it names, if it names one. It takes
-    /// the place of what the same session proposed under that name.
+    /// Takes in what the agent of `session` proposes, in the `directory` of
+    /// the worktree it names, if it names one. It takes the place of what the
+    /// same session proposed under that name.
     pub(crate) fn add(
         &mut self,
         session: &SessionId,
-        agent: Agent,
         proposal: Proposal,
         directory: &str,
     ) -> Result<(), ErrorReply> {
         let mut proposal = checked(proposal)?;
-        agent.name().clone_into(&mut proposal.agent);
         proposal.id = self.next;
         let same = self.waiting.iter_mut().find(|known| {
             known.by == *session
@@ -117,6 +116,91 @@ impl Proposals {
     }
 }
 
+/// Settles what a proposal of the agent `by` runs with, given the agents and
+/// which the user keeps: what it says, when it can be. A client that says no
+/// agent, as those did before ADR 0042, has the one that proposes, or else the
+/// one the user prefers.
+pub(crate) fn choose(
+    proposal: &mut Proposal,
+    by: &str,
+    agents: &[AgentInfo],
+) -> Result<(), ErrorReply> {
+    let refused = |why: String| Err(ErrorReply::new(ErrorCode::Invalid, why));
+    let kept: Vec<&AgentInfo> = agents
+        .iter()
+        .filter(|agent| agent.offered && agent.takes_a_request)
+        .collect();
+    let names = |names: Vec<&str>| names.join(", ");
+    let agent = if proposal.agent.is_empty() {
+        let own = kept.iter().find(|agent| agent.name == by);
+        own.or_else(|| kept.iter().find(|agent| agent.preferred))
+            .or_else(|| kept.first())
+    } else {
+        kept.iter().find(|agent| agent.name == proposal.agent)
+    };
+    let Some(agent) = agent else {
+        let kept = names(kept.iter().map(|agent| &*agent.name).collect());
+        return refused(if kept.is_empty() {
+            "the user keeps no agent that can be started on a message: Claude Code or Codex has \
+             to be offered, in the settings of Gypaete"
+                .to_owned()
+        } else {
+            format!(
+                "{:?} cannot be proposed: the user keeps {kept}",
+                proposal.agent
+            )
+        });
+    };
+    proposal.agent.clone_from(&agent.name);
+    // A model that is not listed may be one the user asked for by its whole
+    // name: its efforts are then not known.
+    let model = agent
+        .models
+        .iter()
+        .find(|model| model.name == proposal.model);
+    if let Some(model) = model
+        && !proposal.effort.is_empty()
+        && !model.efforts.contains(&proposal.effort)
+    {
+        let efforts = names(model.efforts.iter().map(String::as_str).collect());
+        return refused(format!(
+            "{} has no effort {:?}: it has {}",
+            model.name,
+            proposal.effort,
+            if efforts.is_empty() { "none" } else { &efforts }
+        ));
+    }
+    Ok(())
+}
+
+/// The agent of a choice that can be given to it as it is, or what is wrong
+/// with the choice: nothing of it is read as another option.
+pub(crate) fn checked_choice(choice: &AgentChoice) -> Result<Agent, ErrorReply> {
+    let refused = |why: String| Err(ErrorReply::new(ErrorCode::Invalid, why));
+    let AgentChoice {
+        agent,
+        model,
+        effort,
+    } = choice;
+    let is_model = model.len() <= MODEL_CHARACTERS
+        && !model.starts_with('-')
+        && model
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-._:/@[]".contains(&byte));
+    if !is_model {
+        return refused(format!("{model:?} is not the name of a model"));
+    }
+    let is_effort = effort.len() <= EFFORT_CHARACTERS
+        && effort.bytes().all(|byte| byte.is_ascii_alphanumeric());
+    if !is_effort {
+        return refused(format!("{effort:?} is not an effort"));
+    }
+    Agent::from_name(agent).map_or_else(
+        || refused(format!("{agent:?} cannot be started on a message")),
+        Ok,
+    )
+}
+
 /// A proposal that can be shown and started as it is, or what is wrong with
 /// it, for the agent that made it to read.
 fn checked(proposal: Proposal) -> Result<Proposal, ErrorReply> {
@@ -125,7 +209,9 @@ fn checked(proposal: Proposal) -> Result<Proposal, ErrorReply> {
         name,
         summary,
         message,
+        agent,
         model,
+        effort,
         worktree,
         ..
     } = proposal;
@@ -149,21 +235,25 @@ fn checked(proposal: Proposal) -> Result<Proposal, ErrorReply> {
     }
     let summary = checked_summary(&summary)?;
     let message = checked_message(&message)?;
-    let is_model = model.len() <= MODEL_CHARACTERS
-        && !model.starts_with('-')
-        && model
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"-._:/@[]".contains(&byte));
-    if !is_model {
-        return refused(&format!("{model:?} is not the name of a model"));
-    }
+    let choice = AgentChoice {
+        agent,
+        model,
+        effort,
+    };
+    checked_choice(&choice)?;
+    let AgentChoice {
+        agent,
+        model,
+        effort,
+    } = choice;
     Ok(Proposal {
         id: 0,
         name,
         summary,
         message,
-        agent: String::new(),
+        agent,
         model,
+        effort,
         worktree,
     })
 }
@@ -211,6 +301,8 @@ pub(crate) fn checked_message(message: &str) -> Result<String, ErrorReply> {
 
 #[cfg(test)]
 mod tests {
+    use gypaete_proto::AgentModel;
+
     use super::*;
 
     fn proposal(name: &str, message: &str) -> Proposal {
@@ -218,6 +310,7 @@ mod tests {
             name: name.to_owned(),
             summary: "Something else".to_owned(),
             message: message.to_owned(),
+            agent: "claude".to_owned(),
             ..Proposal::default()
         }
     }
@@ -228,7 +321,7 @@ mod tests {
         let mut proposals = Proposals::new(100);
         let mut add = |session: &SessionId, name: &str, message: &str| {
             proposals
-                .add(session, Agent::Claude, proposal(name, message), "")
+                .add(session, proposal(name, message), "")
                 .expect("it is taken in");
         };
         add(&one, "bones", "Draw it.");
@@ -260,11 +353,58 @@ mod tests {
     }
 
     #[test]
+    fn what_is_proposed_runs_with_what_can_be_had() {
+        let agent = |name: &str, offered, preferred| AgentInfo {
+            name: name.to_owned(),
+            offered,
+            preferred,
+            takes_a_request: name != "vibe",
+            models: vec![AgentModel {
+                name: "small".to_owned(),
+                efforts: vec!["low".to_owned(), "high".to_owned()],
+                ..AgentModel::default()
+            }],
+            ..AgentInfo::default()
+        };
+        let kept = [
+            agent("claude", true, false),
+            agent("codex", true, true),
+            agent("vibe", true, false),
+        ];
+        let runs = |choice: [&str; 3], by: &str, agents: &[AgentInfo]| {
+            let mut proposal = Proposal {
+                agent: choice[0].to_owned(),
+                model: choice[1].to_owned(),
+                effort: choice[2].to_owned(),
+                ..proposal("fix", "Do.")
+            };
+            choose(&mut proposal, by, agents)
+                .map(|()| proposal.agent)
+                .map_err(|error| error.message)
+        };
+        let agent_of = |choice, by| runs(choice, by, &kept);
+        assert_eq!(
+            agent_of(["codex", "small", "low"], "claude"),
+            Ok("codex".to_owned())
+        );
+        // One that is said by its whole name is not known here.
+        assert!(agent_of(["claude", "small-5-5", "max"], "claude").is_ok());
+        let refusal = agent_of(["claude", "small", "max"], "claude").expect_err("refused");
+        assert!(refusal.ends_with("it has low, high"), "{refusal}");
+        let refusal = agent_of(["vibe", "small", "low"], "claude").expect_err("refused");
+        assert!(refusal.ends_with("keeps claude, codex"), "{refusal}");
+        // A client that says none: the one that proposes, or the preferred.
+        assert_eq!(agent_of(["", "", ""], "claude"), Ok("claude".to_owned()));
+        assert_eq!(agent_of(["", "", ""], "vibe"), Ok("codex".to_owned()));
+        let refusal = runs(["", "", ""], "claude", &[agent("claude", false, false)]);
+        assert!(refusal.is_err());
+    }
+
+    #[test]
     fn an_agent_does_not_propose_without_end() {
         let session = SessionId::new("1");
         let mut proposals = Proposals::new(1);
-        let mut add =
-            |name: String| proposals.add(&session, Agent::Codex, proposal(&name, "Do."), "");
+        let mut add = |name: String| proposals.add(&session, proposal(&name, "Do."), "");
         for number in 0..AT_MOST {
             add(format!("task-{number}")).expect("it is taken in");
         }
@@ -297,6 +437,13 @@ mod tests {
         assert!(with("a", "--dangerously-skip-permissions").is_err());
         assert!(with("a", "opus --verbose").is_err());
         assert!(with("a", "claude-opus-5-5[1m]").is_ok());
+        for effort in ["high -c", "\"high\"", "-c"] {
+            let odd = Proposal {
+                effort: effort.to_owned(),
+                ..proposal("fix", "Do.")
+            };
+            assert!(checked(odd).is_err(), "{effort:?}");
+        }
         assert_eq!(with("a\n b", "").expect("it can").summary, "a b");
         // What a terminal would obey and a page would not show is left out.
         let kept = checked(proposal("fix", "\u{1b}[8mDo\0.\n\tThen wait.\n")).expect("it can");

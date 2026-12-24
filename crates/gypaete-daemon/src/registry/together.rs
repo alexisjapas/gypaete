@@ -389,7 +389,7 @@ impl Registry {
         let agent = Agent::Claude;
         let message = Agent::asked_to_write_the_check(CHECK_SCRIPT);
         let create = CreateSession {
-            args: agent.first_request("", &message),
+            args: agent.first_request("", "", &message),
             agent: agent.name().to_owned(),
             worktree: Some(InWorktree {
                 repository,
@@ -863,7 +863,7 @@ impl Registry {
         } else {
             let agent = Agent::Claude;
             let create = CreateSession {
-                args: agent.first_request("", &message),
+                args: agent.first_request("", "", &message),
                 agent: agent.name().to_owned(),
                 cwd: folder,
                 ..with(start)

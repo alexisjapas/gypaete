@@ -404,5 +404,6 @@ Also expected, but not placed on the roadmap yet:
   yet, in particular whether tasks live only in Gypaete or mirror GitHub
   issues.
 
+What is small, thought through and put off is in [backlog.md](backlog.md).
 What is neither planned nor expected, and only kept so that it is not lost,
 is in [ideas.md](ideas.md).

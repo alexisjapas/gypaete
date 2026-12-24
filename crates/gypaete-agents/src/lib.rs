@@ -20,7 +20,7 @@ use std::io;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
-use gypaete_proto::AgentEvent;
+use gypaete_proto::{AgentEvent, AgentModel};
 use gypaete_term::Snapshot;
 use serde_json::{Value, json};
 
@@ -218,17 +218,32 @@ impl Agent {
         }
     }
 
-    /// The arguments that start the agent on `message`, with `model` if one
-    /// is given. Nothing in the message is read as an option.
-    ///
-    /// Claude Code and Codex read the same ones.
-    pub fn first_request(self, model: &str, message: &str) -> Vec<String> {
+    /// The arguments that start the agent on `message`, with `model` and
+    /// `effort` if they are given. Nothing in the message is read as an
+    /// option.
+    pub fn first_request(self, model: &str, effort: &str, message: &str) -> Vec<String> {
         let mut args = Vec::new();
         if !model.is_empty() {
             args.extend(["--model".to_owned(), model.to_owned()]);
         }
+        if !effort.is_empty() {
+            args.extend(match self {
+                Agent::Claude => ["--effort".to_owned(), effort.to_owned()],
+                Agent::Codex => ["-c".to_owned(), format!("{}={effort}", codex::EFFORT_KEY)],
+            });
+        }
         args.extend(["--".to_owned(), message.to_owned()]);
         args
+    }
+
+    /// The models to choose from when it is started on a first message, with
+    /// what each is for (ADR 0042). Those of Codex are what it keeps on the
+    /// disk of what its account has: none when that cannot be read.
+    pub fn models(self) -> Vec<AgentModel> {
+        match self {
+            Agent::Claude => claude::models(),
+            Agent::Codex => codex::models(),
+        }
     }
 
     /// What to answer to a hook of an agent, on its standard output. In a
@@ -696,12 +711,20 @@ mod tests {
     #[test]
     fn an_agent_is_asked_something_from_its_command_line() {
         for agent in Agent::ALL {
-            assert_eq!(agent.first_request("", "Fix it."), ["--", "Fix it."]);
+            assert_eq!(agent.first_request("", "", "Fix it."), ["--", "Fix it."]);
             assert_eq!(
-                agent.first_request("opus", "--help"),
+                agent.first_request("opus", "", "--help"),
                 ["--model", "opus", "--", "--help"]
             );
         }
+        assert_eq!(
+            Agent::Claude.first_request("opus", "high", "Fix it."),
+            ["--model", "opus", "--effort", "high", "--", "Fix it."]
+        );
+        assert_eq!(
+            Agent::Codex.first_request("", "low", "Fix it."),
+            ["-c", "model_reasoning_effort=low", "--", "Fix it."]
+        );
     }
 
     #[test]
