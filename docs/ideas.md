@@ -239,3 +239,8 @@ nothing tells when it changes: it would be done when the user looks, and not
 again and again. The use of the processor can only be read at intervals. The
 project has no periodic timer and does not want one: such a monitor could
 only read while it is on the screen, and that needs a decision.
+
+## Several users
+
+Thought of by the owner on 2026-12-24, for much later and to be discussed
+again: another person using the sessions of a machine that is not theirs.
