@@ -25,6 +25,21 @@ list is always the same: `bones_of` in `crates/gypaete-desktop/src/feast.rs`.
 The bird has to come for all of them, and the owner approves drawings before
 anything changes in the window.
 
+### The latest model of each kind in a proposal
+
+Asked for on 2026-12-25. A new agent is proposed with the latest model of the
+kind that suits the task, not with an older one. It holds for every vendor,
+Claude first.
+
+Today `MODELS` in `crates/gypaete-agents/src/claude.rs` has the short names of
+Claude Code, taken to stand for the latest of each kind. They do not always:
+on 2026-12-24, `--model opus` of Claude Code 2.1.347 ran `claude-opus-5-5`,
+while `claude-opus-5-6` was there and ran in other sessions. A full name is
+accepted by `gypaete propose` and by Claude Code. What is not known is where to
+learn the latest ones from: Claude Code has no command that lists them, and a
+list written in the code gets old. The choice of a proposal should also show
+the version, which "Opus" alone hides.
+
 ## Quick fixes
 
 ### A window test that depends on time
