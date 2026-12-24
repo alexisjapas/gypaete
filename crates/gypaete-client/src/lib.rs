@@ -705,10 +705,16 @@ impl Client {
 
     /// Asks for something about the worktrees of a repository that are merged
     /// at once, and returns once it is on its way: what comes of it is in
-    /// [`WorktreeInfo::together`].
-    pub fn together(&self, repository: &str, asked: TogetherRequest) -> Result<(), ClientError> {
+    /// [`WorktreeInfo::together`]. Returns the session that was started for it,
+    /// if one was that the user can talk to.
+    pub fn together(
+        &self,
+        repository: &str,
+        asked: TogetherRequest,
+    ) -> Result<Option<SessionInfo>, ClientError> {
         match self.inner.request(together(repository, asked))? {
-            ServerReply::Ok | ServerReply::Session(_) => Ok(()),
+            ServerReply::Ok => Ok(None),
+            ServerReply::Session(session) => Ok(Some(session)),
             other => Err(unexpected(other)),
         }
     }

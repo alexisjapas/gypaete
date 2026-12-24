@@ -275,32 +275,45 @@ pub(crate) const WHEN_STOPPED: &str =
 /// Enter is for that one.
 pub(crate) const WHEN_STOPPED_BESIDE: &str = "This tab is stopped. A click here starts it again.";
 
-/// Something worth telling a user who is not looking at the session.
+/// What a notification is about.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum About {
+    Session(SessionId),
+    /// The worktrees of a repository that are merged at once.
+    Merge(String),
+}
+
+/// Something worth telling a user who is not looking at it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Notice {
-    pub(crate) session: SessionId,
+    pub(crate) about: About,
     pub(crate) title: String,
     pub(crate) body: String,
 }
 
 impl Notice {
-    /// Identifies the notification of a session to the system: the next one
+    /// Identifies the notification to the system: the next one
     /// replaces it where the system can, and a click on it comes back with
     /// this.
     pub(crate) fn tag(&self) -> String {
-        tag(&self.session)
+        match &self.about {
+            About::Session(session) => format!("{TAG_PREFIX}{session}"),
+            About::Merge(repository) => format!("{MERGE_PREFIX}{repository}"),
+        }
     }
 }
 
 const TAG_PREFIX: &str = "session-";
+const MERGE_PREFIX: &str = "merge-";
 
-fn tag(session: &SessionId) -> String {
-    format!("{TAG_PREFIX}{session}")
-}
-
-/// The session a notification was about, from its tag.
-pub(crate) fn session_of_tag(tag: &str) -> Option<SessionId> {
-    tag.strip_prefix(TAG_PREFIX).map(SessionId::new)
+/// What a notification was about, from its tag.
+pub(crate) fn about_of_tag(tag: &str) -> Option<About> {
+    let session = tag.strip_prefix(TAG_PREFIX);
+    let session = session.map(|session| About::Session(SessionId::new(session)));
+    session.or_else(|| {
+        let repository = tag.strip_prefix(MERGE_PREFIX)?;
+        Some(About::Merge(repository.to_owned()))
+    })
 }
 
 /// What to tell the user when a session goes from `before` to `after`:
@@ -318,7 +331,7 @@ pub(crate) fn notice(
     let known = |id: u64| before.proposals.iter().any(|proposal| proposal.id == id);
     if let Some(proposal) = after.proposals.iter().find(|proposal| !known(proposal.id)) {
         return Some(Notice {
-            session: after.id.clone(),
+            about: About::Session(after.id.clone()),
             title: format!("{} proposes a new session", name(after, place)),
             body: proposal.summary.clone(),
         });
@@ -334,7 +347,7 @@ pub(crate) fn notice(
         _ => return None,
     };
     Some(Notice {
-        session: after.id.clone(),
+        about: About::Session(after.id.clone()),
         title: format!("{} {what}", name(after, place)),
         body: after.status_detail.clone(),
     })
@@ -811,8 +824,13 @@ mod tests {
         let notice = notice(Some(&session(Status::Working, "")), &named, "").expect("news");
         assert_eq!(notice.title, "api is waiting for you");
         assert_eq!(notice.tag(), "session-3");
-        assert_eq!(session_of_tag(&notice.tag()), Some(SessionId::new("3")));
-        assert_eq!(session_of_tag("something else"), None);
+        assert_eq!(about_of_tag(&notice.tag()), Some(notice.about.clone()));
+        assert_eq!(about_of_tag("something else"), None);
+        let of_a_merge = Notice {
+            about: About::Merge("app".to_owned()),
+            ..notice
+        };
+        assert_eq!(about_of_tag(&of_a_merge.tag()), Some(of_a_merge.about));
 
         // Where it is tells it from the others that have the same name.
         let working = session(Status::Working, "");

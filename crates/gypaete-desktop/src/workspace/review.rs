@@ -216,9 +216,14 @@ impl Workspace {
     /// before it is merged: they never were, or not since its last commit,
     /// or there are comments on them that no agent was handed.
     pub(crate) fn to_review(&self, place: &Place) -> bool {
-        self.end_of(place) == Some(End::Ready)
-            && (self.reviews.comments.contains_key(place)
-                || self.reviews.reviewed.get(place) != Some(&self.head_of(place)))
+        self.end_of(place) == Some(End::Ready) && self.is_unreviewed(place)
+    }
+
+    /// Whether the last commit of a place was never opened, or has comments
+    /// that no agent was handed.
+    pub(crate) fn is_unreviewed(&self, place: &Place) -> bool {
+        self.reviews.comments.contains_key(place)
+            || self.reviews.reviewed.get(place) != Some(&self.head_of(place))
     }
 
     /// Notes that the changes on the screen were opened, in the window the
@@ -246,6 +251,12 @@ impl Workspace {
 
     /// Whether the changes have a tab where the window is.
     pub(super) fn has_changes_tab(&self) -> bool {
+        // Nothing changed where worktrees are put together, until an agent
+        // repairs there.
+        let merge = self.merge_at(&self.place);
+        if merge.is_some_and(|merge| merge.agent.is_none() && merge.repairs == 0) {
+            return false;
+        }
         self.can_be_reviewed(&self.place) && self.client.is_some()
     }
 

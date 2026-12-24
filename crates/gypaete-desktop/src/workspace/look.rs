@@ -19,6 +19,7 @@ use super::frame::{Around, to_the_last_pixel};
 use super::order;
 use super::remotes;
 use super::review::ReviewEdge;
+use super::together::Thread;
 use super::{
     Compared, DaemonBuild, Divider, DraggedTab, End, ListEdge, Said, Selection, Workspace,
 };
@@ -267,7 +268,7 @@ impl Look {
 }
 
 /// A box that is ticked, or not.
-fn tick_box(ticked: bool, look: Look) -> Div {
+pub(super) fn tick_box(ticked: bool, look: Look) -> Div {
     let colors = look.colors;
     div()
         .flex_shrink_0()
@@ -344,7 +345,7 @@ pub(super) fn button(
 /// The main button of what is asked, which is red when it takes something
 /// away. Until the user can agree it stands back, and nothing about it
 /// changes under the pointer.
-fn main_button(
+pub(super) fn main_button(
     id: impl Into<ElementId>,
     words: impl Into<SharedString>,
     can_agree: bool,
@@ -549,7 +550,7 @@ fn footer_in_words(window: &Window) -> Pixels {
 }
 
 /// What is in the box of what is asked, one thing under the other.
-fn asked(look: Look) -> Div {
+pub(super) fn asked(look: Look) -> Div {
     div()
         .flex()
         .flex_col()
@@ -566,7 +567,7 @@ pub(super) fn small(words: impl Into<SharedString>) -> Div {
 /// others under the pointer, only the ground gets lighter: GPUI gives words
 /// their color under the pointer once it moves, and a line can change under
 /// one that does not. They would not be seen on a ground of their color.
-fn under_the_pointer(selected: bool, colors: &Colors) -> (Hsla, Hsla) {
+pub(super) fn under_the_pointer(selected: bool, colors: &Colors) -> (Hsla, Hsla) {
     if selected {
         (colors.on_accent.opacity(0.22), colors.on_accent)
     } else {
@@ -709,6 +710,43 @@ fn tie(last: bool, color: Hsla) -> impl IntoElement {
                 .flex_1()
                 .when(!last, |below| below.border_l_1().border_color(color)),
         )
+}
+
+/// Whether a place can be dragged among those of its repository. Where some
+/// are put together has no place of its own in the order.
+fn can_be_dragged(place: &Place, worktree: Option<&WorktreeInfo>) -> bool {
+    place.is_attached() && worktree.is_some_and(|worktree| worktree.together.is_none())
+}
+
+/// The green of what is merged at once, in the tree and around its button.
+pub(super) fn tree_line(colors: &Colors, selected: bool) -> Hsla {
+    if selected {
+        colors.on_accent
+    } else {
+        colors.done
+    }
+}
+
+/// The same line as [`tie`], over it, from the button of the main working
+/// tree down to each worktree that is merged with others.
+fn thread(thread: Thread, colors: &Colors) -> impl IntoElement + use<> {
+    let color = colors.done;
+    let down = div().absolute().left(px(23.)).top_0().w(px(3.)).bg(color);
+    let (down, across) = match thread {
+        Thread::Goes { last: true } => (down.h(px(16.)), true),
+        Thread::Goes { last: false } => (down.bottom_0(), true),
+        Thread::Passes => (down.bottom_0(), false),
+    };
+    let across = across.then(|| {
+        div()
+            .absolute()
+            .left(px(23.))
+            .top(px(13.))
+            .w(px(13.))
+            .h(px(3.))
+            .bg(color)
+    });
+    div().absolute().inset_0().child(down).children(across)
 }
 
 /// What marks the tab that has the keys: a line along the top of it and,
@@ -876,6 +914,12 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<Stateful<Div>> {
         let end = self.end_of(place)?;
+        // What is being merged goes by itself, and nothing else is merged
+        // meanwhile.
+        if self.is_being_merged(place) {
+            return None;
+        }
+        let waits = self.is_merging(&place.repository);
         // In words while there is something to go through first, and a bin
         // where nothing is left but to throw away.
         let words = if self.to_review(place) {
@@ -885,6 +929,8 @@ impl Workspace {
             ))
         } else if self.to_read_first(place).is_some() {
             Some((REVIEW, "Review what the agent said last, then merge"))
+        } else if end == End::Ready && waits {
+            return None;
         } else if end == End::Ready {
             Some((MERGE, "Ready: merge it and remove this worktree"))
         } else {
@@ -948,6 +994,11 @@ impl Workspace {
             let badge = status::of_place(tabs.iter().copied());
             return Some(removed_in_words(badge.as_ref().map(|badge| &*badge.text)));
         }
+        // One that is merged with others, or that could be if it were not for
+        // one of them.
+        if let Some(words) = self.together_in_words(place) {
+            return Some(words);
+        }
         // Where it is shown, the proposal or the request itself is.
         if self.place != *place
             && let Some(proposed) = status::proposed(tabs).or_else(|| status::lost(tabs))
@@ -969,6 +1020,9 @@ impl Workspace {
     /// The mark of a place. One that came to its end has that of what is
     /// done, whatever its tabs are.
     fn mark_of(&self, place: &Place, tabs: &[&SessionInfo]) -> Option<Mark> {
+        if let Some(mark) = self.mark_of_merge(place) {
+            return Some(mark);
+        }
         match self.end_of(place) {
             Some(_) => Some(Mark::Done),
             None => status::mark_of_place(tabs),
@@ -1189,7 +1243,8 @@ impl Workspace {
             }
         };
         let order = places::attached(&self.worktrees, repository);
-        let onto = if name.is_empty() {
+        let is_merge = self.merge_at(&Place::new(repository, name)).is_some();
+        let onto = if name.is_empty() || is_merge {
             order.first()
         } else {
             let known = order.iter().find(|known| **known == name);
@@ -1537,7 +1592,7 @@ impl Workspace {
             )
             .child(self.mark_of_line(side, mark, selected, on.dim, look))
             .children(noted)
-            .when(place.is_attached() && worktree.is_some(), |cell| {
+            .when(can_be_dragged(place, worktree), |cell| {
                 order::dragged_by(cell, place.clone(), &label, look)
             })
     }
@@ -1690,7 +1745,17 @@ impl Workspace {
                 Some(_) => small(REVIEW).max(small(MERGE)) + px(16. + 9.),
                 None => Pixels::ZERO,
             };
-            name.max(badge) + distance + count + tie + plus + end + px(16. + 20. + 16. + 9.)
+            let together = self.words_of_group(&place).map_or(Pixels::ZERO, |words| {
+                wide(&words, TEXT_FONT, FontWeight::BOLD, SMALL_TEXT_SIZE) + px(18. + 9.)
+            });
+            name.max(badge)
+                + distance
+                + count
+                + tie
+                + plus
+                + end
+                + together
+                + px(16. + 20. + 16. + 9.)
         });
         lines.fold(brand.max(footer), Pixels::max) + AROUND_WORDS
     }
@@ -1835,6 +1900,9 @@ impl Workspace {
             look,
             cx,
         );
+        let together = self.group_button(index, place, selected, look, cx);
+        let thread_of_place = self.thread_of(place);
+        let lit = self.is_lit(place);
         let bold = selected || waiting;
         let mut words = div().flex_1().min_w_0().flex().flex_col().child(
             div()
@@ -1884,7 +1952,7 @@ impl Workspace {
             .py(px(4.))
             .rounded(px(6.))
             .border_1()
-            .border_color(border)
+            .border_color(if lit { colors.done } else { border })
             .when_some(background, |row, background| row.bg(background))
             .text_color(if selected || (runs && !missing) {
                 text
@@ -1898,7 +1966,7 @@ impl Workspace {
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 this.visit(to_show.clone(), window, cx);
             }))
-            .when(place.is_attached() && worktree.is_some(), |row| {
+            .when(can_be_dragged(place, worktree), |row| {
                 order::dragged_by(row, place.clone(), &label, look)
             })
             .on_mouse_down(
@@ -1918,6 +1986,7 @@ impl Workspace {
                 )
             })
             .children(end)
+            .children(together)
             .children(noted)
             // A terminal outside of the repositories is opened from its
             // line.
@@ -1934,12 +2003,14 @@ impl Workspace {
                 )
             });
         div()
+            .relative()
             .flex_shrink_0()
             .flex()
             .px(px(8.))
             .when(place.is_attached(), |line_of_place| {
                 line_of_place.child(tie(line.last, colors.title_on_stone))
             })
+            .children(thread_of_place.map(|going| thread(going, &colors)))
             .child(row)
     }
 
@@ -2190,17 +2261,20 @@ impl Workspace {
                     cx,
                 ),
             )
-            .when(attached && !narrow, |heading| {
-                heading.child(
-                    small(end.map_or("worktree", End::word))
-                        .flex_shrink_0()
-                        .px(px(8.))
-                        .rounded_full()
-                        .border_1()
-                        .border_color(colors.title_on_stone)
-                        .text_color(colors.title_on_stone),
-                )
-            })
+            .when(
+                attached && !narrow && self.merge_at(place).is_none(),
+                |heading| {
+                    heading.child(
+                        small(end.map_or("worktree", End::word))
+                            .flex_shrink_0()
+                            .px(px(8.))
+                            .rounded_full()
+                            .border_1()
+                            .border_color(colors.title_on_stone)
+                            .text_color(colors.title_on_stone),
+                    )
+                },
+            )
             .children(end_button);
         let selected = self.selected();
         // A worktree that is being made has no tab but the one that starts.
@@ -3257,6 +3331,27 @@ impl Workspace {
                 refuse: "Keep it",
                 tick: None,
             },
+            // It has a dialog of its own.
+            Said::Together(_) => Question {
+                title: String::new(),
+                first: None,
+                text: String::new(),
+                agree: None,
+                takes_away: false,
+                refuse: "Close",
+                tick: None,
+            },
+            Said::GivingUp { repository } => Question {
+                title: "Give up this merge?".to_owned(),
+                first: Some("What an agent did to repair it is thrown away.".to_owned()),
+                text: format!(
+                    "Nothing was merged: the worktrees of {repository} stay as they are."
+                ),
+                agree: Some("Give it up"),
+                takes_away: true,
+                refuse: "Keep it",
+                tick: None,
+            },
             // A session to close while its program runs, or not.
             Said::Closing(session) => {
                 let session = self.session(session);
@@ -3572,7 +3667,7 @@ impl Workspace {
 
     /// What is in the box: a title, what is said or asked, then what the
     /// keys do next to the buttons that do the same.
-    fn dialog_content(
+    pub(super) fn dialog_content(
         title: String,
         content: Div,
         keys: &'static str,
@@ -3718,6 +3813,7 @@ impl Render for Workspace {
         self.turns.set(false);
         self.note_what_is_read(window);
         self.note_what_is_reviewed(window, cx);
+        self.try_groups(cx);
         // Let go of where it goes nowhere: it is no longer over anything.
         if !cx.has_active_drag() {
             self.dropping = None;
@@ -3807,6 +3903,7 @@ impl Render for Workspace {
             // Under the tabs, which stay on their marble.
             .children(disconnected)
             .children(self.company_shown(look, cx))
+            .children(self.together_shown(look, cx))
             .children(self.update_shown(look, cx))
             .children(self.handed_over(look, cx))
             .children(self.proposed(look, cx))
@@ -3849,7 +3946,10 @@ impl Render for Workspace {
 
         // Over everything else.
         let asked = if let Some(said) = &self.said {
-            Some(self.said_dialog(said, look, cx))
+            Some(match said {
+                Said::Together(picks) => self.together_dialog(picks, look, cx),
+                said => self.said_dialog(said, look, cx),
+            })
         } else if let Some(prompt) = &self.prompt {
             Some(self.task_dialog(prompt, look, cx))
         } else if let Some(prompt) = &self.naming {

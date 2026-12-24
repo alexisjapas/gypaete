@@ -351,6 +351,10 @@ fn with_the_remote(worktree: &WorktreeInfo) -> Vec<Action> {
 /// line. Nothing is started in one that is missing.
 pub(crate) fn of_worktree(worktree: &WorktreeInfo, agents: &[AgentInfo]) -> Vec<Action> {
     let place = Place::of_worktree(worktree);
+    // Where worktrees are put together: Gypaete makes it and removes it.
+    if worktree.together.is_some() {
+        return to_start(&place, agents);
+    }
     let mut actions = match (worktree.missing, place.is_attached()) {
         (false, _) => to_start(&place, agents),
         (true, true) => Vec::new(),
@@ -387,7 +391,7 @@ pub(crate) fn of_worktree(worktree: &WorktreeInfo, agents: &[AgentInfo]) -> Vec<
 
 #[cfg(test)]
 mod tests {
-    use gypaete_client::{Readiness, RemoteBranch, Update};
+    use gypaete_client::{Readiness, RemoteBranch, Together, Update};
 
     use super::*;
 
@@ -418,6 +422,20 @@ mod tests {
                 ..agent("vibe", "Mistral Vibe", true, true)
             },
         ]
+    }
+
+    #[test]
+    fn the_folder_of_a_merge_only_starts_tabs() {
+        let folder = WorktreeInfo {
+            repository: "app".to_owned(),
+            name: "merging..together".to_owned(),
+            together: Some(Together::default()),
+            ..WorktreeInfo::default()
+        };
+        assert_eq!(
+            labels(&of_worktree(&folder, &agents())),
+            ["Terminal", "Claude Code", "Mistral Vibe"]
+        );
     }
 
     #[test]

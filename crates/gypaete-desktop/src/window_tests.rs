@@ -8,6 +8,7 @@
 //! Set `GYPAETE_SCREENSHOT_DIR` to keep the rendered images.
 
 mod review;
+mod together;
 mod updates;
 
 use std::cell::RefCell;

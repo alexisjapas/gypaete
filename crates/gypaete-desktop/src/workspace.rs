@@ -15,6 +15,7 @@ mod order;
 mod proposals;
 mod remotes;
 mod review;
+mod together;
 mod updates;
 
 #[cfg(test)]
@@ -48,7 +49,7 @@ use crate::places::{self, Place};
 use crate::settings::{self, Settings};
 use crate::spine::Spines;
 use crate::split::{Axis, Layout, Zone};
-use crate::status::{self, Mark, Notice};
+use crate::status::{self, About, Mark, Notice};
 use crate::task_prompt::{
     Named, Outcome, RenamePrompt, Task as AskedTask, TaskPrompt, WorktreePrompt,
 };
@@ -60,6 +61,8 @@ use self::bones::Bones;
 use self::order::Landing;
 use self::remotes::{Exchange, Remotes};
 use self::review::Reviews;
+use self::together::Groups;
+pub(crate) use self::together::Picks;
 
 pub(crate) const WINDOW_TITLE: &str = "Gypaete";
 
@@ -184,6 +187,12 @@ pub(crate) enum Said {
     /// A repository is about to be forgotten: Enter does it, any other key
     /// does not.
     Forgetting { repository: String },
+    /// Worktrees are about to be merged at once: Enter does it, any other
+    /// key does not.
+    Together(Box<Picks>),
+    /// Such a merge is about to be given up, with what an agent did for it:
+    /// Enter does it, any other key does not.
+    GivingUp { repository: String },
     /// A session whose program still runs is about to be closed: Enter does
     /// it, any other key does not.
     Closing(SessionId),
@@ -373,6 +382,8 @@ pub(crate) struct Workspace {
     /// The changes of a worktree, which are shown in the place of a
     /// terminal too.
     reviews: Reviews,
+    /// Which worktrees can be merged at once.
+    groups: Groups,
     /// What goes on with the remotes.
     remotes: Remotes,
     /// The place whose tabs are shown.
@@ -527,6 +538,7 @@ impl Workspace {
                 left.comments.clone(),
                 left.review_share,
             ),
+            groups: Groups::default(),
             remotes: Remotes::default(),
             place: Place::default(),
             looked_at: left.looked_at.clone(),
@@ -809,6 +821,9 @@ impl Workspace {
         } = connection;
         self.sessions = sessions;
         self.worktrees = worktrees;
+        places::merges_first(&mut self.worktrees);
+        // This daemon is still to be asked.
+        self.groups = Groups::default();
         self.daemon = daemon;
         places::arrange(&mut self.sessions, &self.worktrees);
         self.note_what_was_removed();
@@ -882,7 +897,10 @@ impl Workspace {
                 self.refresh_review(cx);
             }
             ClientEvent::AgentsChanged => self.list_agents(window, cx),
-            ClientEvent::MergedTogether(_) => {}
+            ClientEvent::MergedTogether(merged) => {
+                self.were_merged(&merged, cx);
+                self.list_worktrees(window, cx);
+            }
             ClientEvent::SessionAdded(info) | ClientEvent::SessionChanged(info) => {
                 // A session in a worktree the daemon did not list: one that
                 // was made with git itself, of which the daemon tells
@@ -907,6 +925,7 @@ impl Workspace {
                 self.note_what_was_taken(&info, cx);
                 self.remember(info);
                 self.follow();
+                self.show_what_a_merge_started(window, cx);
                 if selected && stopped {
                     self.show_selection(window, cx);
                 } else if selected {
@@ -1076,12 +1095,18 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(session) = status::session_of_tag(tag) else {
-            return;
-        };
-        if self.sessions.iter().any(|known| known.id == session) {
-            self.select(session, window, cx);
-            window.activate_window();
+        match status::about_of_tag(tag) {
+            Some(About::Session(session)) => {
+                if self.sessions.iter().any(|known| known.id == session) {
+                    self.select(session, window, cx);
+                    window.activate_window();
+                }
+            }
+            Some(About::Merge(repository)) => {
+                self.select_place(self.place_of_merge(&repository), window, cx);
+                window.activate_window();
+            }
+            None => {}
         }
     }
 
@@ -1126,8 +1151,10 @@ impl Workspace {
             let _ = this.update_in(cx, |this, window, cx| {
                 this.listing = false;
                 match listed {
-                    Ok(worktrees) => {
-                        this.worktrees = worktrees;
+                    Ok(mut worktrees) => {
+                        places::merges_first(&mut worktrees);
+                        let before = std::mem::replace(&mut this.worktrees, worktrees);
+                        this.follow_merges(&before, window, cx);
                         this.forget_reviews();
                         places::arrange(&mut this.sessions, &this.worktrees);
                         // A session that came meanwhile can be in a worktree
@@ -1473,6 +1500,10 @@ impl Workspace {
                 self.forget_repository(repository, window, cx);
             }
             Some(Said::Closing(session)) if agreed => self.close(&session, cx),
+            Some(Said::Together(picks)) if agreed => self.merge_together(&picks, window, cx),
+            Some(Said::GivingUp { repository }) if agreed => {
+                self.give_up(repository, window, cx);
+            }
             _ => {}
         }
         self.show_selection(window, cx);
@@ -1534,6 +1565,11 @@ impl Workspace {
     /// its turn while nobody looked. None once all were read.
     pub(crate) fn to_read(&self, place: &Place) -> Option<SessionId> {
         self.end_of(place)?;
+        self.unread(place)
+    }
+
+    /// The same, wherever a worktree is in its life.
+    fn unread(&self, place: &Place) -> Option<SessionId> {
         let by = self
             .worktree(place)
             .and_then(|known| known.readiness.as_ref()?.session.as_ref());
@@ -1620,6 +1656,7 @@ impl Workspace {
     /// it goes on after all: an agent was given something to do, or it has
     /// changed since.
     fn withdraw_what_goes_on(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.withdraw_what_is_merged(window, cx);
         let Some(Said::Ending {
             repository,
             worktree,
@@ -1701,6 +1738,7 @@ impl Workspace {
                 let (active, _) = self.inside(repository, worktree);
                 active.iter().all(|session| ending.contains(session))
             }
+            Some(Said::Together(picks)) => self.can_merge_together(picks),
             _ => true,
         }
     }
@@ -1719,6 +1757,10 @@ impl Workspace {
     /// for what runs in the worktree now, that of a worktree that came to
     /// its end for its branch. Returns whether there is such a box.
     pub(crate) fn toggle_box(&mut self, cx: &mut Context<Self>) -> bool {
+        if matches!(self.said, Some(Said::Together(_))) {
+            self.toggle_pick_shown(cx);
+            return true;
+        }
         if let Some(Said::Ending {
             repository,
             worktree,
@@ -2960,6 +3002,15 @@ impl Workspace {
         // for what was asked to be done, any key for the rest to go away.
         if self.said.is_some() {
             let held = event.keystroke.modifiers;
+            // The arrows are for the boxes, where there are several.
+            if let (Some(Said::Together(picks)), "up" | "down") =
+                (&mut self.said, event.keystroke.key.as_str())
+            {
+                picks.step(event.keystroke.key == "down");
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
             // Space is for the box, where there is one to tick.
             if event.keystroke.key == "space" && !held.modified() && self.toggle_box(cx) {
                 cx.stop_propagation();

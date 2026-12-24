@@ -550,6 +550,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_agent_that_repairs_is_told_what_was_merged_and_what_failed() {
+        let asked = |printed: &str| {
+            Agent::asked_to_repair(
+                "main",
+                &[
+                    Combined {
+                        branch: "tabs",
+                        summary: "colors on the tabs",
+                    },
+                    Combined {
+                        branch: "tray",
+                        summary: "",
+                    },
+                ],
+                Path::new("/app/.gypaete/check"),
+                "exit code 1",
+                printed,
+                Path::new("/bin/gypaete"),
+            )
+        };
+        let told = asked("test it_works ... FAILED");
+        for part in [
+            "\n- tabs: colors on the tabs\n- tray",
+            "/app/.gypaete/check",
+            "exit code 1",
+            "test it_works ... FAILED",
+            "/bin/gypaete ready",
+        ] {
+            assert!(told.contains(part), "{part:?} is not in {told:?}");
+        }
+        assert!(asked("").contains("is not known any more"));
+        assert!(Agent::asked_to_write_the_check(".gypaete/check").contains("`.gypaete/check`"));
+    }
+
+    #[test]
     fn agents_are_told_from_their_program() {
         assert_eq!(Agent::of_program("claude"), Some(Agent::Claude));
         assert_eq!(

@@ -336,6 +336,8 @@ not the runtime directory: `$GYPAETE_DATA_DIR` if set, else
 | `worktrees/<repository>/<worktree>/` | The worktrees Gypaete created. They hold work that may not be committed, which is why they are not in the runtime directory. |
 | `sessions/<runtime directory>/sessions.json` | What it takes to start each session of that runtime directory again ([ADR-0023](adr/0023-sessions-are-kept-and-started-again-on-request.md)): the command that was asked for, the directory, the agent and its conversation, the last title. The directory is named after the path of the runtime directory, with `%2F` for each `/`, so that two daemons that share a data directory keep their sessions apart. For the user alone, like its directory: the arguments of an agent hold what was asked of it. Written beside itself and renamed. A file that cannot be read is put aside as `sessions.json.unusable`, and the list starts empty. |
 | `sessions/<runtime directory>/<session>.terminal` | What the terminal of a session held when its host ended on request: its history and its screen, as the bytes that print them again. For the user alone. Removed when the session is closed, and before a new session is given the same number. |
+| `sessions/<runtime directory>/together.json` | The worktrees that are being merged together ([ADR-0044](adr/0044-worktrees-are-merged-together-once-tested-together.md)): the commit of each, where the main branch was, what was put together, which step it is at, and the sessions of the tests and of the agent that repairs. The next daemon goes on from there. |
+| `together/<repository>/merging..together/` | The folder where they are put together: a worktree on no branch, which is there for as long as the merge lasts. No branch can have that name. |
 
 ### Threads
 
@@ -423,7 +425,10 @@ that its directory was moved. `MoveRepository` puts a repository before
 another one in the list, or last, and `MoveWorktree` does the same for a
 worktree among those of its repository. `MarkReady` says that a worktree can be
 merged, `UnmarkReady` takes it back, and `MergeWorktree` merges it and
-removes it. `PushBranch`, `PullBranch` and `FetchRemotes` are what goes on
+removes it. `Together` is what is asked about several of them: which can be
+merged at once, to do it, to give it up, to have an agent repair, to agree to
+what was repaired, and to have the script that runs the tests written; a
+`MergedTogether` event tells that they are. `PushBranch`, `PullBranch` and `FetchRemotes` are what goes on
 with the remotes. `UpdateWorktree` has the agent of a worktree that was ready, and
 that a merge made late, asked to take in what was merged, when it is its
 turn, and `LeaveWorktree` takes it out of that line, or all those of the
@@ -975,6 +980,27 @@ command line, and from the window for what is said at the end:
   prevents the removal. Nothing is pushed. A file of the main working tree
   that git does not keep, even one it ignores, is never replaced: the merge is
   refused, and names it. Only the window asks for it.
+- **Several merged at once**
+  ([ADR-0044](adr/0044-worktrees-are-merged-together-once-tested-together.md)).
+  `combine.rs` asks `git merge-tree` which worktrees go together, in the order
+  of the list, and keeps the answer for each pair of commits. Those the user
+  agreed to are put together with a merge commit for each, on no branch, in a
+  folder apart. The executable file `.gypaete/check` of the main working tree
+  runs there, after the setup script, in a session named "Tests". When it
+  succeeds, the main working tree is brought forward to exactly that commit
+  and the worktrees are removed; one that got a commit meanwhile stays. A
+  script that changes a file git keeps, or that commits, has failed. When the
+  main branch moved meanwhile, all is put together and tested again, once,
+  and then the user is asked. `registry/together.rs` decides what comes next,
+  and looks at the sessions after each event: nothing is polled. There is one
+  such merge at a time in a repository. Meanwhile no other worktree of it is
+  merged, and no agent is asked to take anything in.
+- **When their tests fail**, the main branch has not moved. An agent can be
+  started in the folder apart, with the end of what the tests printed and what
+  each branch was for. It says that it is done with `gypaete ready`, and the
+  tests are run again. What it committed is for the user to review before
+  anything is merged; when it changed nothing, as for a test that fails now
+  and then, the merge goes on by itself.
 - **Those a merge made late**
   ([ADR-0033](adr/0033-the-agents-of-late-worktrees-are-asked-one-at-a-time.md)).
   After a merge, the worktrees of the repository that were ready
@@ -1145,6 +1171,17 @@ one that is shown is brought into sight. From the list and the tabs:
   "Ask again" where the line stopped for that, "Leave out", and "Stop all"
   when there are others. The menu of the line has them too, and "Ask its
   agent to update it" for one that is late and in no line.
+- **Those that go together** are tied to the main working tree by a thick
+  green line, as soon as two that were reviewed can be merged at once, and the
+  line of the main working tree has the button "Merge 2 together". One that is
+  left out says which one it conflicts with. The question lists them with a
+  box each, and those that cannot go with the reason; to untick one can free
+  another. Where `.gypaete/check` is missing, it offers to have an agent write
+  it instead. Then "Merging into main" is in the list, with a page that says
+  what each brings, which step it is at, and what the user can do next. A
+  notification tells when they are merged, or when something waits for the
+  user. The window does the asking (`together.rs`), because it knows what was
+  reviewed.
 - **It is read, then merged.** Once no agent there works or waits, its line
   has a button "Review", which opens its changes; then it leads to the tab of
   the agent that said it is ready, and to any other tab there whose agent
@@ -1500,6 +1537,14 @@ What milestone 1 leaves out, short of what a terminal user would expect:
   The window asks again when the daemon changed something and when an agent
   ends its turn: a commit or a merge made in a terminal shows at the next of
   those. The merge checks it again.
+- Worktrees that conflict are not merged together: one is left out, and its
+  agent takes the main branch in afterwards. Only Claude Code repairs what
+  fails in the folder apart, and writes the script that runs the tests.
+- The button "Merge 2 together" is not in the folded list.
+- Worktrees merged together were tried in tests only, with stand-ins for the
+  agents. The folder apart is built from nothing each time.
+- Tests that a daemon has to run again as it starts have its environment, and
+  not that of the window that asked for the merge.
 - Only Claude Code can be asked to take in what was merged. Codex and the
   others are not written to: what tells that nothing is being typed there is
   only known of Claude Code. A worktree with another agent stops the line,
