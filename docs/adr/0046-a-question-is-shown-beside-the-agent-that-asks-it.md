@@ -1,6 +1,6 @@
 # ADR-0046: A question is shown beside the agent that asks it, and all that waits behind the pill
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-24
 - Refines: [ADR-0043](0043-what-waits-for-the-user-is-kept-in-one-panel.md),
   whose tab "Questions" it takes away, and
