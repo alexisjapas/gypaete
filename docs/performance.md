@@ -335,6 +335,36 @@ over and over by a change made for the measurement.
 That is 4.6% of one core while it plays. What the graphics adapter and the
 compositor do for it was not measured.
 
+## The eye of the icon that blinks
+
+The icon of the notification area blinks when its menu is opened, and by
+itself after two to eight minutes. Measured on 2026-12-24 on the same
+machine, **while other programs were compiling**, with a release build of
+the icon, in the panel of COSMIC 1.12.0 (`cosmic-panel` and its status
+applet) on a session bus and in a compositor without a screen started for
+this (sway 1.12, 120 Hz, a scale of 1.5). The menu was said to open ten
+times, a second apart, twice. CPU time is the sum over the threads, from
+`/proc/<pid>/task/*/schedstat`.
+
+| CPU time | For one blink | At rest, per 60 s |
+|---|---|---|
+| Icon | 24 ms | 1.6 ms |
+| Status applet of COSMIC | 70 and 71 ms | 0.4 ms |
+| Panel of COSMIC | 31 and 33 ms | not told apart from what followed the blinks |
+
+At one blink every five minutes, which is the average, that is less than
+0.05% of one core for the three together. At rest the icon does not wake up
+more than the build before did: a thread of a library wakes up twice a
+second in both. Resident memory is 7.7 MB.
+
+The lids close in eight steps, and are looked at sixty times a second: a
+blink is about thirteen pictures in half a second. In pictures of the panel
+taken every 6 to 10 ms, eleven or twelve changes were seen for a blink, 15
+to 26 ms apart but for the time the lids stay closed. The applet reads the
+pixels of each step, though it draws the file. With all six sizes, a blink
+took 66 ms of the icon and about 150 ms of the applet: the steps are given
+at one size only.
+
 ## The changes of a worktree
 
 Measured on 2026-12-24 on the same machine, while it was busy with other

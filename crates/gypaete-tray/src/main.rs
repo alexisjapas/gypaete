@@ -5,6 +5,7 @@
 //! opens the window, restarts Gypaete or stops everything. It stays when
 //! the windows are closed, and when the daemon stops.
 
+mod blinks;
 mod eye;
 mod notifier;
 mod shown;

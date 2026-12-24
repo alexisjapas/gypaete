@@ -251,7 +251,16 @@ the program.
   runtime directory, and it becomes the build of the window opened last. It
   starts no daemon: the kernel tells it when the socket of one appears. It
   speaks the StatusNotifierItem protocol on the session bus, and leaves
-  when that bus is gone.
+  when that bus is gone. The eye blinks when its menu is opened, and by
+  itself after two to eight minutes, another time each time: the same blink
+  as that of the eye next to the name of the window, which both take from
+  `gypaete-eye`. Each of the eight steps of the lids is a drawing with a name
+  of its own, since an area remembers what a name looked like. This is the
+  one timer of the icon, and it observes nothing. There is none while the
+  eye is closed or no notification area is there. The setting that stops
+  what moves in the window stops the blink too: the icon reads it when it is
+  about to blink, and once it finds it off it waits for the next thing that
+  happens to it rather than for another time.
 - **Android**, planned: a Kotlin and Jetpack Compose application on top of the
   shared Rust client core
   ([ADR-0008](adr/0008-android-client-on-shared-rust-core.md)).
@@ -1303,6 +1312,7 @@ power, leaves what the stop before wrote, or nothing.
 | `gypaete-cli` | Binary `gypaete`: the command-line client, `gypaete daemon`, `gypaete host`, `gypaete hook`, `gypaete after-setup` and `gypaete with-environment`. | Exists today |
 | `gypaete-desktop` | GPUI application, binary `gypaete-desktop`. | Exists today |
 | `gypaete-marble` | The marble of the desktop application, as pixels. No UI dependency. | Exists today |
+| `gypaete-eye` | The eye that the window and the icon show: its shape, and how it blinks. No dependency. | Exists today |
 | `gypaete-tray` | Binary `gypaete-tray`: the icon of the notification area, with its drawings. | Exists today, on Linux |
 | `gypaete-agents` | Agent adapters: how to start an agent so that it reports its status, and what its reports mean. | Exists today, for Claude Code |
 | `gypaete-git` | Git and GitHub layer: the `git` program behind a trait. | Exists today, for worktrees; the rest in milestones 3 and 6 |
