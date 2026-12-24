@@ -40,6 +40,8 @@ use crate::workspace::{
     Compared, Connector, DaemonBuild, End, NoFrame, Reopen, Said, Workspace, session_to_create,
 };
 
+mod gallery;
+
 /// The line of what is in no repository, in the list.
 const TERMINALS: &str = "place:/";
 

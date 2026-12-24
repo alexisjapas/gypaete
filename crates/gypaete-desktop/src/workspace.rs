@@ -722,11 +722,14 @@ impl Workspace {
         self.client.is_some()
     }
 
-    /// Whether the marble of what is shown is drawn.
+    /// Whether the marble of what is shown is drawn. Tabs that share the screen
+    /// have none, even those that are stopped.
     #[cfg(test)]
     pub(crate) fn has_its_marble(&self, cx: &App) -> bool {
         self.list_surface.read(cx).is_complete()
-            && (self.shown_view().is_some() || self.page_surface.read(cx).is_complete())
+            && (self.shown_view().is_some()
+                || self.panes().len() > 1
+                || self.page_surface.read(cx).is_complete())
     }
 
     /// Whether something that turns was drawn, and will be again.
