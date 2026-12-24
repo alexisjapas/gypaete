@@ -1537,6 +1537,14 @@ impl Workspace {
             .map(|session| session.id.clone())
     }
 
+    /// The same, where it stands in the way of the end. It does not once the
+    /// work is merged: nothing is left to decide, and the question says that
+    /// there are words to read.
+    pub(crate) fn to_read_first(&self, place: &Place) -> Option<SessionId> {
+        self.to_read(place)
+            .filter(|_| self.end_of(place) != Some(End::Merged))
+    }
+
     /// Notes that what the agents on the screen last said is read: their
     /// terminals are shown, in the window the user works in.
     fn note_what_is_read(&mut self, window: &Window) {
@@ -1561,7 +1569,8 @@ impl Workspace {
 
     /// Asks whether to do away with a worktree that came to its end. Its
     /// changes are opened first when it is to be merged, and then what its
-    /// agents said is read: each is shown instead when it was not.
+    /// agents said is read: each is shown instead when it was not. One that
+    /// is merged already is asked about at once.
     pub(crate) fn ask_to_end(
         &mut self,
         place: &Place,
@@ -1572,7 +1581,7 @@ impl Workspace {
             self.open_review(place, window, cx);
             return;
         }
-        if let Some(session) = self.to_read(place) {
+        if let Some(session) = self.to_read_first(place) {
             self.select(session, window, cx);
             return;
         }

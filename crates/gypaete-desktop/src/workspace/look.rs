@@ -217,6 +217,18 @@ struct Question {
     tick: Option<Tick>,
 }
 
+impl Question {
+    /// Says too that what an agent said last goes away unread.
+    fn with_words_to_read(mut self) -> Self {
+        let first = self.first.get_or_insert_default();
+        if !first.is_empty() {
+            first.push(' ');
+        }
+        first.push_str("You have not read what its agent said last.");
+        self
+    }
+}
+
 /// A box of what the window asks.
 struct Tick {
     /// What it is ticked for.
@@ -864,7 +876,7 @@ impl Workspace {
                 REVIEW,
                 "Review what changed and what the agent said last, then merge",
             ))
-        } else if self.to_read(place).is_some() {
+        } else if self.to_read_first(place).is_some() {
             Some((REVIEW, "Review what the agent said last, then merge"))
         } else if end == End::Ready {
             Some((MERGE, "Ready: merge it and remove this worktree"))
@@ -3140,7 +3152,7 @@ impl Workspace {
                     .filter(|session| status::mark(session) == Mark::Program)
                     .count();
                 let main = self.worktree(&Place::new(repository, ""));
-                end_question(
+                let question = end_question(
                     // It is asked no more once there is no such end.
                     self.end_of(&place).unwrap_or(End::Merged),
                     &self.place_label(&place),
@@ -3152,7 +3164,11 @@ impl Workspace {
                     terminals,
                     self.branch_to_delete(&place)
                         .map(|branch| (branch, *delete_branch)),
-                )
+                );
+                match self.to_read(&place) {
+                    Some(_) => question.with_words_to_read(),
+                    None => question,
+                }
             }
             Said::Forgetting { repository } => Question {
                 title: format!("Forget {repository}?"),
@@ -3837,6 +3853,13 @@ mod tests {
         );
         assert_eq!(asked.text, "Its folder is removed. Its tabs close.");
         assert!(asked.tick.is_none());
+        assert_eq!(
+            asked.with_words_to_read().first.as_deref(),
+            Some(
+                "app › fix is finished: everything committed there is in main. \
+                 You have not read what its agent said last."
+            )
+        );
         let asked = end_question(End::Merged, "app › fix", "", 0, 0, 0, None);
         assert!(
             asked

@@ -1146,7 +1146,10 @@ one that is shown is brought into sight. From the list and the tabs:
 - **A worktree that was merged or removed with git**, by an agent or by hand,
   says "merged", when it had been said to be ready, or "removed", when it
   still has tabs. A bin is there in the place of "Merge", to remove it or to
-  close its tabs.
+  close its tabs. One that is merged has it at once, whether or not it was
+  reviewed: the question then says that its agent said something that was not
+  read. One that is in the main branch without having been said to be ready
+  says nothing: it cannot be told for sure from one whose work begins.
 - **Tabs share the screen** once one is dragged onto a terminal: near an
   edge it goes on that side, left, right, above or below, and in the middle
   it takes the place of what is there; where it would go is shown before it
