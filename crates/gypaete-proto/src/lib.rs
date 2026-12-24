@@ -45,6 +45,6 @@ pub use lines::ReadLines;
 pub use message::{
     AgentEvent, AgentEventKind, AgentInfo, ClientMessage, ClientRequest, Comparison, CreateSession,
     ErrorCode, ErrorReply, Exit, Handover, HandoverStep, HostMessage, HostRequest, InWorktree,
-    Input, Proposal, Readiness, RepositoryInfo, Resize, ServerEvent, ServerMessage, ServerReply,
-    SessionId, SessionInfo, StartSession, Status, Update, UpdateStep, WorktreeInfo,
+    Input, Proposal, Readiness, RemoteBranch, RepositoryInfo, Resize, ServerEvent, ServerMessage,
+    ServerReply, SessionId, SessionInfo, StartSession, Status, Update, UpdateStep, WorktreeInfo,
 };

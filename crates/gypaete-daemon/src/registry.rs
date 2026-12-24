@@ -836,6 +836,31 @@ impl Registry {
                         .map(ServerReply::Changes)
                 });
             }
+            ClientRequest::PushBranch { repository, name } => {
+                self.work(request, Work::Changes, move |all| {
+                    all.push(&repository, &name).map(|()| ServerReply::Ok)
+                });
+            }
+            ClientRequest::PullBranch { repository, name } => {
+                self.work(request, Work::Changes, move |all| {
+                    all.pull(&repository, &name).map(|()| ServerReply::Ok)
+                });
+            }
+            ClientRequest::FetchRemotes {
+                repository,
+                unless_within_seconds,
+            } => {
+                let events = self.events.clone();
+                self.work(request, Work::Reads, move |all| {
+                    let age = Duration::from_secs(unless_within_seconds);
+                    let (news, done) = all.fetch(&repository, (!age.is_zero()).then_some(age));
+                    // Some can have answered when another did not.
+                    if news {
+                        let _ = events.send(Event::WorktreesChanged);
+                    }
+                    done.map(|()| ServerReply::Ok)
+                });
+            }
             ClientRequest::ReadChange(read) => {
                 self.work(request, Work::Reads, move |all| {
                     all.read_change(&read).map(ServerReply::ChangedLines)

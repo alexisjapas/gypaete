@@ -1,7 +1,7 @@
 //! What the window says of the status of a session: on its tab, on the
 //! line of its place in the list, and to a user who is looking elsewhere.
 
-use gypaete_client::{Readiness, SessionId, SessionInfo, Status};
+use gypaete_client::{Handover, HandoverStep, Readiness, SessionId, SessionInfo, Status};
 
 /// How much a state asks for the user's attention.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,6 +105,22 @@ pub(crate) fn proposed(tabs: &[&SessionInfo]) -> Option<String> {
         [one] => Some(format!("proposes a session · {}", one.summary)),
         _ => Some(format!("proposes {} sessions", proposals.len())),
     }
+}
+
+/// What the line of a place says when something that was asked there, and
+/// that its agent passed on, reached nobody. It could be forgotten: nothing
+/// else says it.
+pub(crate) fn lost(tabs: &[&SessionInfo]) -> Option<String> {
+    if tabs.iter().any(|tab| mark(tab) == Mark::Waiting) {
+        return None;
+    }
+    let of_tab = |tab: &&SessionInfo| {
+        let lost =
+            |one: &&Handover| one.from == tab.id && matches!(one.step, HandoverStep::Lost(_));
+        tab.handovers.iter().find(lost).cloned()
+    };
+    let one = tabs.iter().find_map(of_tab)?;
+    Some(format!("not handed over · {}", one.summary))
 }
 
 /// Whether any agent of a place works, or waits for the user.
@@ -333,6 +349,25 @@ pub(crate) fn label(session: &SessionInfo) -> &str {
         .map_or_else(|| program(session), String::as_str)
 }
 
+/// The same without the sign an agent puts before its title to say that it is
+/// at work, for where the mark of the session says so already. Claude Code
+/// does not always have it turn.
+pub(crate) fn label_without_sign(session: &SessionInfo) -> &str {
+    let label = label(session);
+    match label.split_once(' ') {
+        Some((sign, rest))
+            if sign.chars().count() == 1
+                && !sign
+                    .chars()
+                    .any(|sign| sign.is_alphanumeric() || sign.is_ascii())
+                && !rest.trim().is_empty() =>
+        {
+            rest.trim_start()
+        }
+        _ => label,
+    }
+}
+
 /// The program of a session, by the name of its file: an agent is started
 /// from where it was found, which says nothing to who reads a tab.
 fn program(session: &SessionInfo) -> &str {
@@ -391,6 +426,25 @@ mod tests {
             proposals: Vec::new(),
             handovers: Vec::new(),
         }
+    }
+
+    #[test]
+    fn the_sign_an_agent_puts_before_its_title_is_left_out() {
+        let called = |title: &str| {
+            let session = SessionInfo {
+                title: title.to_owned(),
+                ..session(Status::Working, "")
+            };
+            label_without_sign(&session).to_owned()
+        };
+        assert_eq!(called("✳ Review the parser"), "Review the parser");
+        assert_eq!(called("◐ Review the parser"), "Review the parser");
+        // A word of one letter, what is typed in a shell, and a sign alone.
+        assert_eq!(called("À faire"), "À faire");
+        assert_eq!(called("à faire"), "à faire");
+        assert_eq!(called("~ sh"), "~ sh");
+        assert_eq!(called("✳ "), "✳ ");
+        assert_eq!(called(""), "claude");
     }
 
     #[test]

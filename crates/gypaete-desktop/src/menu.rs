@@ -9,6 +9,7 @@
 use gypaete_client::{AgentInfo, SessionId, UpdateStep, WorktreeInfo};
 
 use crate::places::Place;
+use crate::status::commits_in_words;
 
 /// What a new tab runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -51,6 +52,22 @@ pub(crate) enum Action {
     NewWorktree { repository: String, runs: Runs },
     /// Shows what changed in a place.
     ShowChanges(Place),
+    /// Sends the branch of a place to its remote.
+    Push {
+        place: Place,
+        /// What the remote is called, and how many commits it lacks: none
+        /// when it does not have the branch.
+        remote: String,
+        commits: u64,
+    },
+    /// Brings a place forward to what its remote has.
+    Pull {
+        place: Place,
+        remote: String,
+        commits: u64,
+    },
+    /// Asks the remotes of the repository of a place what they have.
+    Fetch(Place),
     /// Asks for a branch of a repository, and for what to start in its
     /// worktree.
     NewTask { repository: String },
@@ -112,6 +129,16 @@ impl Action {
                 Runs::Agent { label, .. } => format!("New worktree with {label}"),
             },
             Self::ShowChanges(_) => "Show changes".to_owned(),
+            Self::Push {
+                remote, commits: 0, ..
+            } => format!("Push the branch to {remote}"),
+            Self::Push {
+                remote, commits, ..
+            } => format!("Push {} to {remote}", commits_in_words(*commits)),
+            Self::Pull {
+                remote, commits, ..
+            } => format!("Pull {} from {remote}", commits_in_words(*commits)),
+            Self::Fetch(_) => "Fetch".to_owned(),
             Self::NewTask { .. } => "New task in a worktree".to_owned(),
             Self::MarkReady { ready: true, .. } => "Mark as ready to merge".to_owned(),
             Self::MarkReady { ready: false, .. } => "Mark as not ready".to_owned(),
@@ -152,6 +179,9 @@ impl Action {
             | Self::NewWorktree { .. }
             | Self::NewTask { .. }
             | Self::ShowChanges(_)
+            | Self::Push { .. }
+            | Self::Pull { .. }
+            | Self::Fetch(_)
             | Self::MarkReady { .. }
             | Self::AskToUpdate { .. }
             | Self::LeaveOut { .. }
@@ -285,6 +315,35 @@ fn to_update(worktree: &WorktreeInfo) -> Vec<Action> {
     actions
 }
 
+/// What can be done between a worktree and the remote its branch goes to:
+/// what would be refused is not offered. All the remotes of a repository are
+/// asked from its main working tree.
+fn with_the_remote(worktree: &WorktreeInfo) -> Vec<Action> {
+    let Some(there) = &worktree.remote else {
+        return Vec::new();
+    };
+    let place = Place::of_worktree(worktree);
+    let remote = there.remote.clone();
+    let mut actions = Vec::new();
+    if there.can_be_pushed() {
+        actions.push(Action::Push {
+            place: place.clone(),
+            remote,
+            commits: there.ahead,
+        });
+    } else if there.can_be_pulled() {
+        actions.push(Action::Pull {
+            place: place.clone(),
+            remote,
+            commits: there.behind,
+        });
+    }
+    if !place.is_attached() {
+        actions.push(Action::Fetch(place));
+    }
+    actions
+}
+
 /// Everything that can be done from the line of a worktree: a tab there,
 /// what changed in it and, for one that is attached to its repository, whether its work is
 /// ready to be merged, another name for its branch and its removal. The main working tree is not one that is
@@ -301,6 +360,7 @@ pub(crate) fn of_worktree(worktree: &WorktreeInfo, agents: &[AgentInfo]) -> Vec<
     };
     if !worktree.missing {
         actions.push(Action::ShowChanges(place.clone()));
+        actions.extend(with_the_remote(worktree));
     }
     if place.is_attached() {
         // On no branch, there is none to merge or to rename.
@@ -327,7 +387,7 @@ pub(crate) fn of_worktree(worktree: &WorktreeInfo, agents: &[AgentInfo]) -> Vec<
 
 #[cfg(test)]
 mod tests {
-    use gypaete_client::{Readiness, Update};
+    use gypaete_client::{Readiness, RemoteBranch, Update};
 
     use super::*;
 
@@ -591,6 +651,36 @@ mod tests {
         assert_eq!(
             Action::CloseSession(SessionId::new("1")).label(),
             "Close tab"
+        );
+    }
+
+    #[test]
+    fn a_branch_is_pushed_or_pulled_where_neither_would_be_refused() {
+        let offered = |name: &str, exists, ahead, behind| {
+            let worktree = WorktreeInfo {
+                repository: "app".to_owned(),
+                name: name.to_owned(),
+                branch: "fix".to_owned(),
+                remote: Some(RemoteBranch {
+                    remote: "origin".to_owned(),
+                    exists,
+                    ahead,
+                    behind,
+                    trouble: String::new(),
+                }),
+                ..WorktreeInfo::default()
+            };
+            labels(&with_the_remote(&worktree))
+        };
+        assert_eq!(offered("fix", false, 0, 0), ["Push the branch to origin"]);
+        assert_eq!(offered("fix", true, 2, 0), ["Push 2 commits to origin"]);
+        assert_eq!(offered("fix", true, 0, 1), ["Pull 1 commit from origin"]);
+        // What was done on both sides is first brought together by hand.
+        assert!(offered("fix", true, 1, 1).is_empty());
+        assert_eq!(offered("", true, 0, 0), ["Fetch"]);
+        assert_eq!(
+            offered("", true, 1, 0),
+            ["Push 1 commit to origin", "Fetch"]
         );
     }
 

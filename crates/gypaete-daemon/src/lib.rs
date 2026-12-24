@@ -24,6 +24,7 @@ mod proposals;
 mod ready;
 mod records;
 mod registry;
+mod remotes;
 mod repositories;
 mod updates;
 

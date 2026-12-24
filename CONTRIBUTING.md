@@ -229,7 +229,9 @@ it superseded.
   Logic placed in the UI crate has to be rewritten for the daemon and for the
   Android client.
 - No polling. React to events (PTY readiness, hooks, filesystem notifications).
-  A timer that wakes up to check something is a bug to design away.
+  A timer that wakes up to check something is a bug to design away. The one
+  exception is what git remotes have
+  ([ADR-0035](docs/adr/0035-the-daemon-talks-to-remotes.md)).
 - Wrap what is hard to replace (terminal emulation, PTY, UI toolkit, git,
   later the transport) behind our own types, so a dependency can be swapped
   without touching its users.

@@ -1,3 +1,5 @@
+| [0035](0035-the-daemon-talks-to-remotes.md) | The daemon pushes, pulls and fetches, and fetches on a timer while a window is open (refines 0009 and 0018) | Proposed |
+| [0036](0036-the-changes-are-beside-the-terminal.md) | The changes are shown beside the terminal, or with all the room (refines 0032) | Proposed |
 # Architecture decision records
 
 An architecture decision record (ADR) is a short document that captures one

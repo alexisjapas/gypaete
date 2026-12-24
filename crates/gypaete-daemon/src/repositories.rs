@@ -11,7 +11,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use gypaete_git::{Checkout, Git, GitError, Worktree};
 use gypaete_proto::{
@@ -25,6 +25,7 @@ use crate::files;
 use crate::launcher::Report;
 use crate::names;
 use crate::ready::{Mark, Marks};
+use crate::remotes::Remotes;
 
 const FILE_NAME: &str = "repositories.json";
 
@@ -157,6 +158,8 @@ pub(crate) struct Repositories {
     data_dir: PathBuf,
     /// The worktrees that were said to be ready to be merged.
     ready: Marks,
+    /// When the remotes were asked last, and what came of it.
+    pub(crate) remotes: Remotes,
     /// One change at a time: two requests for the same new worktree must
     /// not both create it.
     changing: Mutex<()>,
@@ -171,9 +174,15 @@ impl Repositories {
         Self {
             git,
             ready: Marks::new(data_dir.clone()),
+            remotes: Remotes::default(),
             data_dir,
             changing: Mutex::new(()),
         }
+    }
+
+    /// Held by whoever changes the repositories or their worktrees.
+    pub(crate) fn changing(&self) -> MutexGuard<'_, ()> {
+        self.changing.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Where the worktrees this daemon creates go: a directory per
@@ -249,7 +258,7 @@ impl Repositories {
         if !Path::new(path).is_absolute() {
             return Err(invalid(format!("{path:?} is not an absolute path")));
         }
-        let _changing = self.changing.lock().unwrap_or_else(PoisonError::into_inner);
+        let _changing = self.changing();
         let listed = self.listed(Path::new(path))?;
         let to = usable(&listed[0])?.path.clone();
 
@@ -377,6 +386,7 @@ impl Repositories {
         for known in repositories {
             match self.git.worktrees(&known.path) {
                 Ok(listed) => {
+                    let published = self.published(&known);
                     let described = listed.iter().enumerate().map(|(index, worktree)| {
                         // Nothing is merged into another than the main one.
                         let readiness = (index > 0)
@@ -392,6 +402,7 @@ impl Repositories {
                             missing: worktree.prunable,
                             readiness,
                             update: None,
+                            remote: self.remote_branch(&known, worktree, &published),
                         }
                     });
                     worktrees.extend(described);
@@ -506,7 +517,7 @@ impl Repositories {
         fresh: bool,
         names_from: usize,
     ) -> Result<Entered, ErrorReply> {
-        let _changing = self.changing.lock().unwrap_or_else(PoisonError::into_inner);
+        let _changing = self.changing();
         let known = self.resolve(&wanted.repository, Some(directory))?;
         if !wanted.branch.is_empty()
             && !self.git.is_branch_name(&wanted.branch).map_err(git_error)?
@@ -686,7 +697,7 @@ impl Repositories {
         summary: &str,
         session: Option<SessionId>,
     ) -> Result<Comparison, ErrorReply> {
-        let _changing = self.changing.lock().unwrap_or_else(PoisonError::into_inner);
+        let _changing = self.changing();
         let (known, listed, index) = self.place_of(directory)?;
         let (main, worktree) = (usable(&listed[0])?, &listed[index]);
         if index == 0 {
@@ -749,7 +760,7 @@ impl Repositories {
 
     /// Takes [`Self::mark_ready`] back.
     pub(crate) fn unmark_ready(&self, directory: &str) -> Result<(), ErrorReply> {
-        let _changing = self.changing.lock().unwrap_or_else(PoisonError::into_inner);
+        let _changing = self.changing();
         let (_, listed, index) = self.place_of(directory)?;
         self.ready.forget(&listed[index].path)
     }
@@ -781,7 +792,7 @@ impl Repositories {
         name: &str,
         branch: &str,
     ) -> Result<(), ErrorReply> {
-        let _changing = self.changing.lock().unwrap_or_else(PoisonError::into_inner);
+        let _changing = self.changing();
         let known = self.resolve(repository, None)?;
         if name.is_empty() {
             return Err(invalid(
@@ -862,7 +873,7 @@ impl Repositories {
             close,
             delete_branch,
         } = removal;
-        let _changing = self.changing.lock().unwrap_or_else(PoisonError::into_inner);
+        let _changing = self.changing();
         let known = self.resolve(repository, None)?;
         if name.is_empty() {
             return Err(invalid(
@@ -1051,7 +1062,7 @@ impl Repositories {
     // ----------------------------------------------------------- The file
 
     /// Reads the list. A file that is not there is an empty list.
-    fn load(&self) -> Result<Vec<Known>, ErrorReply> {
+    pub(crate) fn load(&self) -> Result<Vec<Known>, ErrorReply> {
         let path = self.data_dir.join(FILE_NAME);
         let Some(text) = files::read(&path)? else {
             return Ok(Vec::new());
@@ -1324,7 +1335,7 @@ pub(crate) fn git_error(error: GitError) -> ErrorReply {
 
 #[cfg(test)]
 mod tests {
-    use gypaete_git::{Against, Change, Changes, Lines, Part};
+    use gypaete_git::{Against, Change, Changes, Lines, Part, Published};
 
     use super::*;
 
@@ -1537,6 +1548,18 @@ mod tests {
             _: Part,
         ) -> Result<Lines, GitError> {
             Ok(Lines::default())
+        }
+
+        fn published(&self, _: &Path) -> Result<Vec<Published>, GitError> {
+            Ok(Vec::new())
+        }
+
+        fn push(&self, _: &Path, _: &Published) -> Result<(), GitError> {
+            Ok(())
+        }
+
+        fn fetch(&self, _: &Path, _: bool) -> Result<bool, GitError> {
+            Ok(false)
         }
     }
 

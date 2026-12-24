@@ -2024,6 +2024,24 @@ fn an_agent_proposes_a_session_that_only_the_user_starts() {
     assert_eq!(said.code, Some(0), "{said:?}");
     assert!(said.stdout.contains("leave it to them"), "{said:?}");
 
+    // Alone, it says where a request can go: nobody else is there, and once
+    // a worktree is, an agent can be proposed in it or asked there.
+    let said = propose(Some("1"), &[], "");
+    assert_eq!(said.code, Some(0), "{said:?}");
+    assert!(said.stdout.contains("with --name."), "{said:?}");
+    assert_eq!(propose(None, &[], "").code, Some(1));
+    let there = sandbox.worktree("app", "there");
+    let there = there.to_str().expect("a path that is text");
+    git(&app, &["worktree", "add", "--quiet", "-b", "there", there]);
+    let said = propose(Some("1"), &[], "");
+    assert!(
+        said.stdout.contains("- there; no agent; --in there\n"),
+        "{said:?}"
+    );
+    let to = ["--to", "7", "Animate the bones"];
+    let said = propose(Some("1"), &to, "Draw it.");
+    assert!(said.stderr.contains("there is no session 7"), "{said:?}");
+
     // Nothing started, and every client is told of it.
     let sessions = client.list_sessions().expect("list");
     assert_eq!(sessions.len(), 1);

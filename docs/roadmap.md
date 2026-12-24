@@ -6,8 +6,8 @@ finished when its exit criterion is met, not when its list is ticked.
 
 **Current status: milestone 0 done; milestone 1 implemented, its decisions
 accepted, not proven in daily work yet; milestone 2 in progress.** Of what is
-beyond milestone 2, only the merge of a worktree, the view of its changes and
-the comments on them, of milestone 3, are implemented.
+beyond milestone 2, only the merge of a worktree, the view of its changes, the
+comments on them and the push of a branch, of milestone 3, are implemented.
 
 | # | Milestone | Exit criterion |
 |---|---|---|
@@ -319,7 +319,11 @@ What came out of it so far:
   and only while it is at rest (the same decision). **Exists** since
   2026-12-24, for Claude Code only. The real one took such a message whole in
   a throwaway repository; it was not used in daily work.
-- Commit and push from the tool.
+- Push from the tool, with where each branch stands against its remote, and the
+  remotes fetched every five minutes while a window is open
+  ([ADR-0035](adr/0035-the-daemon-talks-to-remotes.md), proposed). **Exists**
+  since 2026-12-24, tried in tests only.
+- Commit from the tool.
 
 **Exit criterion:** you review an agent's work and send it corrections without
 leaving the tool.

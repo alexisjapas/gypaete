@@ -7,8 +7,8 @@ use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::{
-    Against, Change, Changes, Checkout, Git, GitError, Lines, MINIMUM_VERSION, Part, Worktree,
-    porcelain,
+    Against, Change, Changes, Checkout, Git, GitError, Lines, MINIMUM_VERSION, Part, Published,
+    Worktree, porcelain,
 };
 
 /// Variables that point git at a repository. Whoever started the daemon may
@@ -289,6 +289,18 @@ impl Git for GitCli {
         part: Part,
     ) -> Result<Lines, GitError> {
         self.read_changed_lines(path, from, against, file, part)
+    }
+
+    fn published(&self, directory: &Path) -> Result<Vec<Published>, GitError> {
+        self.list_published(directory)
+    }
+
+    fn push(&self, directory: &Path, branch: &Published) -> Result<(), GitError> {
+        self.push_branch(directory, branch)
+    }
+
+    fn fetch(&self, directory: &Path, attended: bool) -> Result<bool, GitError> {
+        self.fetch_remotes(directory, attended)
     }
 }
 

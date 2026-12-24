@@ -210,7 +210,8 @@ as coming after milestone 3 at the earliest. Nothing of it was built.
 
 ## What worktrees and agents take of the machine
 
-Asked for by the owner on 2026-12-23, for later. That day the builds of this
+Asked for by the owner on 2026-12-23, for later, and again the day after as
+an idea without priority. On the first day the builds of this
 repository took 74 GB in `~/.cache/gypaete`, 29 GB of them for two branches
 that were already merged. What a worktree leaves behind is since cleared when
 Gypaete removes it, by the script of its repository
@@ -224,6 +225,14 @@ think through:
   delete it.
 - **The machine**: the memory and the processor that each session takes,
   with the programs its agent started.
+- **Where it is shown.** The owner came back to it on 2026-12-24: all of it,
+  the disk, the processor and the memory, for each project and each worktree,
+  to see at a glance which one takes too much. In the list when it is wide,
+  next to each worktree, a small bar for the processor and one for the
+  memory, drawn in the style of the rest. By tab is possible, and not asked
+  for.
+- **The graphics card**, perhaps. On a machine with several, the one that the
+  worktree uses most is the one to show.
 
 Adding up the size of a directory of builds reads every file of it, and
 nothing tells when it changes: it would be done when the user looks, and not

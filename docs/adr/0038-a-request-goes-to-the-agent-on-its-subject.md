@@ -1,0 +1,114 @@
+# ADR-0038: A request that is off topic goes to the agent that is on its subject
+
+- Status: Proposed
+- Date: 2026-12-24
+- Refines: [ADR-0031](0031-an-agent-proposes-a-session-for-what-is-off-topic.md),
+  which had every such request go to a new worktree, and
+  [ADR-0033](0033-the-agents-of-late-worktrees-are-asked-one-at-a-time.md)
+
+**In short.** An agent that is asked for something off topic runs `gypaete
+propose`. It answers with the agents and the worktrees that are there, what
+each is about, and how to pass the request on, in this order: to the agent
+that is on that subject, which is given it without a click; to one that the
+user is proposed to start in the worktree on that subject, when it has none;
+to one in a new worktree. The daemon holds a request for an agent that works,
+and writes it once that agent is at rest. The window shows it on both sides,
+and the user can withdraw it until it is written.
+
+## Context
+
+With ADR-0031 every request that is off topic becomes a proposal of a new
+worktree. When another worktree is on that subject already, two agents then
+change the same code, and somebody resolves the conflicts.
+
+On 2026-12-24 an agent passed such a request on to the session of another
+worktree, with a tool of Claude Code that it found by itself. The owner asked
+for exactly that, every time, and that an agent be proposed in the worktree
+when it has none. Nothing in Gypaete asked for it, other agents have no such
+tool, and the window showed nothing of it.
+
+What constrains it:
+
+- What is told at the start of a conversation is paid for by all of them, and
+  the worktrees that are there change while a conversation goes on.
+- ADR-0032 refuses to keep a message for an agent that works, for comments:
+  the lines they are about may have changed by then. ADR-0033 since has a way
+  to hold one until the agent can take it, without mixing it with what the
+  user types.
+
+## Decision
+
+**The agent judges the subject, and cannot do it without looking.** What it
+is told at the start is when to pass a request on, and to run `gypaete
+propose`. How is only said by the answer of that command, after the list: for
+each agent of the repository, what it calls its conversation and what it said
+last; for each worktree, what was said to be ready there. Each line ends with
+the option to give: `--to <session>`, `--in <worktree>`; `--name <name>` is
+for when none is on the subject.
+
+**To an agent, it goes by itself.** The owner chose this over a click:
+nothing is started, and the request is the user's. The words are those of the
+agent that passes it on. The line that asks says so, and where it was asked,
+and the rest is pasted after it, which Claude Code tells its model apart from
+what its user typed. It also says not to pass it on again, so that no request
+goes round.
+
+**An agent that works gets it afterwards.** The module that writes the
+updates of ADR-0033 holds it, with the same conditions: the agent is at rest,
+and its line is empty. One whose session is stopped gets it once it is
+started again, which only the user does.
+
+**Without an agent there, one is proposed there.** It is a proposal as in
+ADR-0031, which names a worktree: "Start" starts the agent in it as it is.
+The daemon refuses it for a worktree that has an agent, and says which
+session to give it to.
+
+**It is shown on both sides.** Where it comes from, between the tabs and the
+terminal: to which worktree it goes, why it is not given yet, then that it
+was, until the user dismisses it. Where it goes: the same, until it is
+written, as the terminal shows it then. The whole message can be read, "Show"
+leads to the other agent, and "Withdraw" takes it back until it is written.
+One whose agent was closed first reached nobody, and says so on the line of
+the worktree it comes from too.
+
+**The daemon holds all of it in memory**, five for one session at most.
+
+## Consequences
+
+- An agent that takes the wrong one for the subject gives it a request that
+  is not for it. The user sees where it went, and the agent that gets it is
+  told to say so.
+- What the conversations are told at their start is a little shorter than
+  before. One that passes something on reads the list, some tens of words for
+  each worktree, and makes one more call.
+- A request that waits is lost when the daemon restarts. It is still in the
+  conversation it comes from.
+- A worktree can be merged, and its sessions closed, while a request waits
+  for its agent. The request is then said to be lost where it comes from.
+- That it was written does not tell that the agent took it, as in ADR-0033.
+- Only Claude Code can be handed a request. For a worktree with another agent
+  the list says to tell the user. Codex can pass one on, which was not tried.
+- Agents that run since before are told what ADR-0031 had them told. What
+  they type still works, and proposes a new worktree.
+
+## Alternatives considered
+
+- **A click for each request that is handed over.** No mistake would go
+  through. The owner put it aside: what they liked is that nothing had to be
+  done.
+- **The list in what is told at the start.** One call less. It is paid for by
+  every conversation, and wrong as soon as a worktree comes or goes.
+- **Only telling agents to look first**, with the way to propose told as
+  before. One that does not look would not be noticed.
+- **The daemon, or a model it asks, finds who is on the subject.** It would
+  be judged with less than what the agent has read, and cost another call.
+- **The tool of Claude Code that sends messages between sessions.** It is
+  there already. It gives the message in the middle of a turn, only exists
+  for Claude Code, and Gypaete neither sees nor shows what goes through it.
+- **Refusing while the agent works**, as for comments. The user would have to
+  come back for it, which is when things are forgotten.
+
+## References
+
+- `crates/gypaete-cli/src/elsewhere.rs`,
+  `crates/gypaete-daemon/src/handovers.rs` and `messages.rs`
