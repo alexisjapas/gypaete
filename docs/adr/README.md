@@ -73,3 +73,4 @@ changed in an afternoon does not need one.
 | [0032](0032-the-changes-of-a-worktree-are-read-in-its-place.md) | The changes of a worktree are read in the window, before it is merged (refines 0009, 0024 and 0029) | Accepted |
 | [0033](0033-the-agents-of-late-worktrees-are-asked-one-at-a-time.md) | After a merge, the agents of those it made late are asked to take it in, one at a time (refines 0018, 0028 and 0029) | Accepted |
 | [0034](0034-a-selection-reaches-into-the-history-by-line-numbers.md) | A selection reaches into the history, by numbers the session host gives to lines (refines 0015, 0020 and 0021) | Accepted |
+| [0037](0037-the-daemon-keeps-the-order-of-the-repositories.md) | The daemon keeps the order of the repositories, which the window changes by dragging one (refines 0018 and 0024) | Accepted |

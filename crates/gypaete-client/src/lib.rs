@@ -414,6 +414,15 @@ impl Client {
         }
     }
 
+    /// Puts a repository, given by its name, before another one in the list
+    /// of the daemon, or after all of them when `before` is empty.
+    pub fn move_repository(&self, name: &str, before: &str) -> Result<(), ClientError> {
+        self.inner.request_ok(ClientRequest::MoveRepository {
+            name: name.to_owned(),
+            before: before.to_owned(),
+        })
+    }
+
     pub fn list_repositories(&self) -> Result<Vec<RepositoryInfo>, ClientError> {
         match self.inner.request(ClientRequest::ListRepositories)? {
             ServerReply::Repositories(repositories) => Ok(repositories),
