@@ -22,6 +22,7 @@ use super::{Said, Workspace};
 use crate::drafts::{self, Drafts};
 use crate::places::{self, Place};
 use crate::prose::{self, Block, Words};
+use crate::status::Mark;
 use crate::text_box::{Inks, TextBox, TextBoxEvent};
 use crate::{describe, status};
 
@@ -33,6 +34,15 @@ const BEYOND: Pixels = px(800.);
 pub(crate) enum Item {
     Question(u64),
     Point(u64),
+}
+
+/// What the window counts as waiting: an agent that cannot go on, or one that
+/// asks something.
+#[derive(Clone, Debug)]
+pub(super) struct Waits {
+    /// Where it is asked, which may be closed since.
+    session: Option<SessionId>,
+    question: Option<u64>,
 }
 
 /// A box that is written in, and what keeps the window listening to it.
@@ -321,6 +331,74 @@ impl Workspace {
     /// How many questions of a project wait for an answer.
     pub(super) fn asked_in(&self, repository: &str) -> usize {
         self.open_questions_where(|question| question.repository == repository)
+    }
+
+    /// The questions that wait for an answer in a place, the oldest first.
+    pub(super) fn questions_of(&self, place: &Place) -> Vec<&Question> {
+        let questions = self.questions.list.questions.iter();
+        questions
+            .filter(|question| {
+                question.is_open()
+                    && question.repository == place.repository
+                    && question.worktree == place.worktree
+            })
+            .collect()
+    }
+
+    /// All that waits for the user: the agents that cannot go on, then what
+    /// the others ask, once for each. A question whose session was closed
+    /// waits all the same, as the icon counts them.
+    pub(super) fn what_waits(&self) -> Vec<Waits> {
+        let blocked = self
+            .sessions
+            .iter()
+            .filter(|session| status::mark(session) == Mark::Waiting);
+        let mut waits: Vec<Waits> = blocked
+            .map(|session| Waits {
+                session: Some(session.id.clone()),
+                question: None,
+            })
+            .collect();
+        let questions = self.questions.list.questions.iter();
+        for question in questions.filter(|question| question.is_open()) {
+            if waits.iter().all(|known| known.session != question.session) {
+                waits.push(Waits {
+                    session: question.session.clone(),
+                    question: Some(question.id),
+                });
+            }
+        }
+        waits
+    }
+
+    /// Which of those the window shows.
+    pub(super) fn which_waits(&self, waits: &[Waits]) -> Option<usize> {
+        let shown = match self.questions.chosen {
+            Some(Item::Question(id)) if self.side() == Some(Side::Questions) => Some(id),
+            _ => None,
+        };
+        let asked = |one: &Waits| shown.is_some() && one.question == shown;
+        let selected =
+            |one: &Waits| one.session.is_some() && one.session.as_ref() == self.selected();
+        let mut both = waits.iter();
+        both.position(asked)
+            .or_else(|| waits.iter().position(selected))
+    }
+
+    /// Shows one of those: its terminal, and what it asks.
+    pub(super) fn go_to_what_waits(
+        &mut self,
+        one: &Waits,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let there = one.session.clone();
+        if let Some(session) = there.filter(|id| self.session(id).is_some()) {
+            self.select(session, window, cx);
+        }
+        if let Some(question) = one.question {
+            self.open_questions(Some(Item::Question(question)), window, cx);
+        }
     }
 
     pub(super) fn open_questions_where(&self, is_it: impl Fn(&Question) -> bool) -> usize {

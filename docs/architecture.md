@@ -1128,6 +1128,13 @@ one that is shown is brought into sight. From the list and the tabs:
   is opened there. The folder is the working tree, wherever in it they were
   started, and the same directory outside of every repository. Terminals and
   sessions that are stopped do not count.
+- **What waits for the user** has the open eye, in gold, on its line, in the
+  folded list and on its tab: an agent that cannot go on, "waiting" with what
+  for, and a question that is open, "asks" with its title. "Review" and
+  "Merge" stay beside it. The check is only for what was said to be ready. A
+  turn that ended without that has a dot, and "turn over". The count at the
+  top of the list has them all, once for each session, as the icon has; a
+  click goes from one to the next, and opens what is asked.
 - **A worktree that is ready to be merged** says so on its line, with what
   was done and the mark of what is done, or that the main working tree moved
   on since. An agent that works or that waits there is told first. "Mark as
@@ -1273,8 +1280,8 @@ place that is shown has them all, up to two thirds of the height of the list.
 The others have four lines of them at most, and fewer when there is not room
 for that, down to one; the list scrolls when that is still too much. Of the worktrees there
 is no room for, the last cell says how many they are, and a click on it
-unfolds the list: the one that is shown and those where an agent waits are
-always there, then come those that are done, that work, and the others. A click on the eye again, or dragging the
+unfolds the list: the one that is shown and those where the user is waited for are
+always there, then come those that are ready or whose turn is over, that work, and the others. A click on the eye again, or dragging the
 edge back, unfolds it. Under a list that is too narrow for its words,
 "Settings" is the first to have only its sign, then "Add a repository" is
 cut. The width is kept in the file `list` of the data
@@ -1562,9 +1569,8 @@ What milestone 1 leaves out, short of what a terminal user would expect:
 - Only Claude Code is told of `gypaete ask`, and can be given an answer. That
   of another agent is copied by hand.
 - What an agent asks in the text of its conversation, without the command, is
-  not in "Questions". Nothing tells it from a turn that is finished.
-- The line of a worktree does not say that a question is open there, against
-  what ADR-0043 decides: only the count of its project and the icon do.
+  not in "Questions". Nothing tells it from work that is finished: the line of
+  its worktree says "turn over" for both, with its last words.
 - An answer is given a second time when the daemon ends between writing it in
   the terminal and taking note of it.
 - An agent that is typed in a terminal is not known as one: the program of the

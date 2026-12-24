@@ -238,7 +238,7 @@ impl Workspace {
             .filter(|tab| {
                 matches!(
                     status::mark(tab),
-                    Mark::Idle | Mark::Working | Mark::Waiting | Mark::Done
+                    Mark::Idle | Mark::Working | Mark::Waiting | Mark::Over
                 )
             })
             .max_by_key(|tab| tab.status_unix_ms)

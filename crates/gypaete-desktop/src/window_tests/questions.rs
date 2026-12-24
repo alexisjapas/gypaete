@@ -4,6 +4,7 @@ use gypaete_client::{Ask, Document, Query, QueryAnswer, QuestionStep};
 
 use super::gallery::{ALL, WIDE, WIDE_AND_NARROW, client, show, turn};
 use super::*;
+use crate::status::Mark;
 use crate::workspace::{Item, Side};
 
 /// Shows the line Claude Code takes its requests on, always empty.
@@ -25,6 +26,36 @@ each: the history keeps a line for each task, and `git revert` takes one of them
 - If one fails, those before it stay merged.
 
 The drawings are at https://example.org/drawings.
+";
+
+const DOCUMENT: &str = "\
+# ADR-0043: What waits for the user is kept in one panel
+
+- Status: Proposed
+- Date: 2026-12-24
+
+**In short.** An agent that needs a decision of the user runs `gypaete ask`, and ends its turn. \
+An answer reaches it as a message, once it is at rest.
+
+## Context
+
+Agents ask in the text of their conversation. What one asked is found again only by going back \
+to its terminal, and is gone with its worktree.
+
+1. The panel lists what waits, by project.
+2. The daemon writes it to disk before it says that it has it.
+
+## Decision
+
+**An agent asks with a command that returns at once.** It reads a text on its standard input:
+
+```text
+? One merge commit for each branch?
+* Yes, only when several are merged together
+- No, find another way
+```
+
+> Nothing leaves the list without an answer.
 ";
 
 fn merge_together() -> Ask {
@@ -70,10 +101,7 @@ fn one_panel() -> Ask {
         }],
         document: Some(Document {
             name: "0043-one-panel.md".to_owned(),
-            text: include_str!(
-                "../../../../docs/adr/0043-what-waits-for-the-user-is-kept-in-one-panel.md"
-            )
-            .to_owned(),
+            text: DOCUMENT.to_owned(),
         }),
     }
 }
@@ -224,6 +252,9 @@ fn a_question_opens_in_front_of_its_terminal_and_is_answered_there() {
     );
     harness.press("ctrl-enter");
     wait_for_step(&mut harness, id, &held());
+    // Nothing waits for the user there any more.
+    let told = harness.act_for(|window| window.told_of(&Place::new("app", "merge-together")));
+    assert_eq!(told, (Some(Mark::Working), Some("working".to_owned())));
     harness.picture("question_sent");
 
     // Taken back, it is as it was sent, to be changed.
@@ -264,6 +295,29 @@ fn a_question_asked_elsewhere_is_told_and_opens_nothing() {
         assert_eq!(notice.body, "Merge together");
         assert_eq!(notice.session, agents[0]);
     });
+    // Its line says so, with the eye of what waits, and is one of those
+    // that the window counts.
+    let place = Place::new("app", "merge-together");
+    harness.act(|window, _, _| {
+        assert_eq!(
+            window.told_of(&place),
+            (
+                Some(Mark::Waiting),
+                Some("asks · Merge together, 2 questions".to_owned())
+            )
+        );
+        assert_eq!(
+            window.told_of(&Place::new("app", "bones")).0,
+            Some(Mark::Idle)
+        );
+    });
+    harness.click_on("waiting");
+    harness.wait_for_window("its terminal and the question are shown", |window| {
+        window.selected() == Some(&agents[0]) && window.side() == Some(Side::Questions)
+    });
+    harness.press("ctrl-shift-q");
+    harness.act(|window, w, cx| window.select(agents[1].clone(), w, cx));
+    harness.draw();
     // Its count is on the line of its project, and leads to it.
     harness.picture("question_elsewhere");
     harness.click_on("asked:app");
@@ -530,4 +584,93 @@ fn a_tour_of_what_waits_for_the_user() {
     harness.click_on("add-point");
     harness.press("a space p o i n t");
     show(&mut harness, "questions-adding", WIDE);
+}
+
+/// The list, as the owner chose it on drawings: one eye for all that waits
+/// for them, a check for what was said to be ready, a dot for a turn that is
+/// over.
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn the_list_tells_who_asks_from_who_is_ready_and_from_a_turn_that_is_over() {
+    let mut harness = Harness::start(r"printf '\033]0;~\007$ \r\n'; cat");
+    let names = [
+        "at-work",
+        "blocked",
+        "asks",
+        "asks-ready",
+        "asks-at-work",
+        "ready",
+        "over",
+    ];
+    let agents = agents_in(&mut harness, &names);
+    let client = client(&harness);
+    let turn_over = |harness: &mut Harness, session: &SessionId, words: &str| {
+        harness.report(session, AgentEvent::new(AgentEventKind::TurnStarted));
+        harness.report(
+            session,
+            AgentEvent::new(AgentEventKind::TurnEnded).detail(words),
+        );
+    };
+    harness.report(&agents[0], AgentEvent::new(AgentEventKind::TurnStarted));
+    harness.report(&agents[1], AgentEvent::new(AgentEventKind::TurnStarted));
+    let blocked = AgentEvent::new(AgentEventKind::Blocked).detail("Bash: cargo test");
+    harness.report(&agents[1], blocked);
+    for at in [2, 3, 5, 6] {
+        turn_over(
+            &mut harness,
+            &agents[at],
+            "The wheel scrolls, the speed is to be seen.",
+        );
+    }
+    harness.report(&agents[4], AgentEvent::new(AgentEventKind::TurnStarted));
+    for at in [3, 5] {
+        let cwd = harness.act_for(|window| {
+            window
+                .sessions
+                .iter()
+                .find(|known| known.id == agents[at])
+                .expect("it")
+                .cwd
+                .clone()
+        });
+        let path = std::path::PathBuf::from(&cwd);
+        std::fs::write(path.join("work"), names[at]).expect("write a file");
+        git(&path, &["add", "work"]);
+        git(&path, &["commit", "--quiet", "--message", "work"]);
+        let session = Some(agents[at].clone());
+        client
+            .mark_ready(&cwd, "the tabs have a color", session)
+            .expect("it is ready");
+    }
+    ask(&mut harness, &agents[2], merge_together());
+    ask(&mut harness, &agents[3], one_panel());
+    ask(&mut harness, &agents[4], merge_together());
+    ask(&mut harness, &agents[4], one_panel());
+    harness.press("ctrl-shift-t");
+    let expected = [
+        (Mark::Working, "working"),
+        (Mark::Waiting, "waiting · Bash: cargo test"),
+        (Mark::Waiting, "asks · Merge together, 2 questions"),
+        (
+            Mark::Waiting,
+            "asks · ADR-0043: what waits for you is kept in one panel",
+        ),
+        (Mark::Waiting, "working, asks · Merge together, and 1 more"),
+        (Mark::Done, "ready to merge · the tabs have a color"),
+        (
+            Mark::Over,
+            "turn over · The wheel scrolls, the speed is to be seen.",
+        ),
+    ];
+    for (name, (mark, words)) in names.into_iter().zip(expected) {
+        let place = Place::new("app", name);
+        harness.wait_for_window(&format!("{name}: {words}"), |window| {
+            window.told_of(&place) == (Some(mark), Some(words.to_owned()))
+        });
+    }
+    // What is ready can be reviewed while it asks.
+    assert!(is_drawn(&mut harness, "end:place:app/asks-ready"));
+    show(&mut harness, "list-who-asks", WIDE_AND_NARROW);
+    harness.act(|window, _, cx| window.toggle_list(cx));
+    show(&mut harness, "list-who-asks-folded", WIDE);
 }

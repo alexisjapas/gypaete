@@ -862,7 +862,7 @@ pub(super) fn mark_color(mark: Mark, colors: &Colors, otherwise: Hsla) -> Hsla {
     match mark {
         Mark::Waiting => colors.gold,
         Mark::Working => colors.working,
-        Mark::Done => colors.done,
+        Mark::Over | Mark::Done => colors.done,
         Mark::Failed => colors.failed,
         Mark::Program | Mark::Idle | Mark::Ended | Mark::Stopped => otherwise,
     }
@@ -973,6 +973,9 @@ impl Workspace {
             let badge = status::of_place(tabs.iter().copied());
             return Some(removed_in_words(badge.as_ref().map(|badge| &*badge.text)));
         }
+        if let Some(asks) = status::asking(tabs, &self.questions_of(place)) {
+            return Some(asks);
+        }
         // Where it is shown, the proposal or the request itself is.
         if self.place != *place
             && let Some(proposed) = status::proposed(tabs).or_else(|| status::lost(tabs))
@@ -991,12 +994,36 @@ impl Workspace {
         status::of_line(tabs, readiness).map(|badge| badge.text)
     }
 
-    /// The mark of a place. One that came to its end has that of what is
-    /// done, whatever its tabs are.
+    /// The mark of a place. A question that is open there comes first: what
+    /// is ready stays so meanwhile. One that came to its end has that of what
+    /// is done, whatever its tabs are.
     fn mark_of(&self, place: &Place, tabs: &[&SessionInfo]) -> Option<Mark> {
         match self.end_of(place) {
+            Some(End::Removed) => Some(Mark::Done),
+            _ if !self.questions_of(place).is_empty() => Some(Mark::Waiting),
             Some(_) => Some(Mark::Done),
             None => status::mark_of_place(tabs),
+        }
+    }
+
+    /// The mark of a place and the words of its line.
+    #[cfg(test)]
+    pub(crate) fn told_of(&self, place: &Place) -> (Option<Mark>, Option<String>) {
+        let tabs: Vec<&SessionInfo> = places::tabs(&self.sessions, place).collect();
+        (
+            self.mark_of(place, &tabs),
+            self.words_of_place(place, &tabs),
+        )
+    }
+
+    /// The mark of a tab: that of its session, unless its agent asks
+    /// something, or said that the work is ready.
+    fn mark_of_tab(&self, tab: &SessionInfo) -> Mark {
+        let asks = |question: &gypaete_client::Question| question.session.as_ref() == Some(&tab.id);
+        match status::mark(tab) {
+            _ if self.open_questions_where(asks) > 0 => Mark::Waiting,
+            Mark::Over if self.end_of(&Place::of(tab)).is_some() => Mark::Done,
+            mark => mark,
         }
     }
 
@@ -1021,9 +1048,7 @@ impl Workspace {
                 .filter(|session| !session.stopped && session.exit.is_none())
                 .filter(move |session| session.status == status)
         };
-        let waiting: Vec<_> = with(Status::Waiting)
-            .map(|session| session.id.clone())
-            .collect();
+        let waiting = self.what_waits();
         let eye = if self.client.is_none() {
             Eye::Asleep
         } else {
@@ -1031,10 +1056,9 @@ impl Workspace {
         };
         // The one after what is shown: clicking again goes through them.
         let next = self
-            .selected()
-            .and_then(|selected| waiting.iter().position(|session| session == selected))
+            .which_waits(&waiting)
             .map_or(0, |at| (at + 1) % waiting.len());
-        let pill = waiting.get(next).cloned().map(|session| {
+        let pill = waiting.get(next).cloned().map(|one| {
             div()
                 .id("waiting")
                 .named(&self.drawn, || "waiting".to_owned())
@@ -1049,7 +1073,7 @@ impl Workspace {
                 .cursor_pointer()
                 .hover(move |style| style.bg(colors.gold.opacity(0.85)))
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    this.select(session.clone(), window, cx);
+                    this.go_to_what_waits(&one, window, cx);
                 }))
                 .child(SharedString::from(format!("{} waiting", waiting.len())))
         });
@@ -1576,7 +1600,7 @@ impl Workspace {
             return 0;
         }
         match mark {
-            Some(Mark::Done | Mark::Failed) => 1,
+            Some(Mark::Over | Mark::Done | Mark::Failed) => 1,
             Some(Mark::Working) => 2,
             Some(Mark::Stopped) => 4,
             Some(_) => 3,
@@ -1678,11 +1702,7 @@ impl Workspace {
 
         // The numbers are the room around the words, as they are laid out
         // above and below.
-        let waits = self
-            .sessions
-            .iter()
-            .any(|tab| tab.status == Status::Waiting);
-        let brand = Self::brand_width(waits);
+        let brand = Self::brand_width(!self.what_waits().is_empty());
         let footer = footer_in_words(window);
         let rows = places::rows(&self.sessions, &self.worktrees);
         let lines = rows.iter().map(|row| {
@@ -2290,7 +2310,7 @@ impl Workspace {
             );
         let is_covered = self.is_side_whole();
         for (index, tab) in tabs.iter().enumerate() {
-            let mark = status::mark(tab);
+            let mark = self.mark_of_tab(tab);
             let to_open = tab.id.clone();
             let is_selected = !is_covered && selected == Some(&tab.id);
             let on_screen =
@@ -4007,7 +4027,7 @@ mod tests {
         assert_eq!(removed_in_words(None), "removed");
         assert_eq!(removed_in_words(Some("idle")), "removed");
         assert_eq!(
-            removed_in_words(Some("done · Merged · pushed.")),
+            removed_in_words(Some("turn over · Merged · pushed.")),
             "removed · Merged · pushed."
         );
     }

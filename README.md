@@ -187,8 +187,9 @@ What it does and does not do:
   `close`. Two clients can show the same session at once, and each scrolls
   back through its history without moving the other.
 - A session whose program is `claude` or `codex` shows what the agent is
-  doing: idle, working, waiting or done, with what it waits for or the first line of its
-  last answer. The window sends a desktop notification when an agent starts
+  doing: idle, working, waiting, asking you something, or "turn over", with what it
+  waits for or the first line of its last answer. In the list, a gold eye marks all
+  that waits for you, and a check only what was said to be ready to merge. The window sends a desktop notification when an agent starts
   waiting or finishes, unless you are looking at it. The agent is given its
   hooks on its command line for that; none of your files is modified. An
   agent you type yourself in a shell session is not followed.

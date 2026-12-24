@@ -195,6 +195,7 @@ pub(crate) fn mark(
             pen.fill(color, |pen, path| pen.circle(path, (8., 8.), 6.75));
             pen.fill(pupil, |pen, path| pen.circle(path, (8., 8.), 2.5));
         }
+        Mark::Over => pen.fill(color, |pen, path| pen.circle(path, (8., 8.), 2.75)),
         // The lids of the eye, which go round it.
         Mark::Working => draw_lids(pen, color, turn),
         Mark::Done => pen.line(2.2, color, |pen, path| {

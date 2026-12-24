@@ -1561,7 +1561,7 @@ impl Workspace {
             .and_then(|known| known.readiness.as_ref()?.session.as_ref());
         self.sessions_of(place)
             .filter(|session| {
-                status::mark(session) == Mark::Done
+                status::mark(session) == Mark::Over
                     && self.read.get(&session.id) != Some(&session.status_unix_ms)
             })
             .max_by_key(|session| (by == Some(&session.id), session.status_unix_ms))
@@ -1584,7 +1584,7 @@ impl Workspace {
                     .into_iter()
                     .flatten(),
             )
-            .filter(|session| status::mark(session) == Mark::Done)
+            .filter(|session| status::mark(session) == Mark::Over)
             .map(|session| (session.id.clone(), session.status_unix_ms))
             .collect();
         self.read.extend(on_screen);

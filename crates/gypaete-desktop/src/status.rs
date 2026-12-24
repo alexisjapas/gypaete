@@ -1,7 +1,7 @@
 //! What the window says of the status of a session: on its tab, on the
 //! line of its place in the list, and to a user who is looking elsewhere.
 
-use gypaete_client::{Handover, HandoverStep, Readiness, SessionId, SessionInfo, Status};
+use gypaete_client::{Handover, HandoverStep, Question, Readiness, SessionId, SessionInfo, Status};
 
 /// How much a state asks for the user's attention.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,7 +23,13 @@ pub(crate) enum Mark {
     Program,
     Idle,
     Working,
+    /// The user is waited for: by an agent that cannot go on, or by a
+    /// question that is open.
     Waiting,
+    /// Its agent ended its turn. It may have finished, or have asked
+    /// something in its text: nothing tells one from the other.
+    Over,
+    /// The work was said to be ready, or what was asked is over.
     Done,
     /// The program has ended, well or badly.
     Ended,
@@ -47,7 +53,7 @@ pub(crate) fn mark(session: &SessionInfo) -> Mark {
         Status::Idle => Mark::Idle,
         Status::Working => Mark::Working,
         Status::Waiting => Mark::Waiting,
-        Status::Done => Mark::Done,
+        Status::Done => Mark::Over,
     }
 }
 
@@ -61,7 +67,7 @@ pub(crate) fn mark_of_place(tabs: &[&SessionInfo]) -> Option<Mark> {
     Some(match told {
         Some(Tone::Attention) => Mark::Waiting,
         Some(Tone::Busy) => Mark::Working,
-        Some(Tone::Finished) => Mark::Done,
+        Some(Tone::Finished) => Mark::Over,
         Some(Tone::Quiet) if tabs.iter().all(|tab| tab.stopped) => Mark::Stopped,
         Some(Tone::Quiet) => Mark::Idle,
         None if tabs.iter().all(|tab| tab.exit.is_some()) => Mark::Ended,
@@ -105,6 +111,23 @@ pub(crate) fn proposed(tabs: &[&SessionInfo]) -> Option<String> {
         [one] => Some(format!("proposes a session · {}", one.summary)),
         _ => Some(format!("proposes {} sessions", proposals.len())),
     }
+}
+
+/// What the line of a place says of the questions that are open there, the
+/// oldest first, unless an agent waits: it cannot go on without the user.
+pub(crate) fn asking(tabs: &[&SessionInfo], questions: &[&Question]) -> Option<String> {
+    let first = questions.first()?;
+    if tabs.iter().any(|tab| mark(tab) == Mark::Waiting) {
+        return None;
+    }
+    let works = tabs.iter().any(|tab| mark(tab) == Mark::Working);
+    let asks = if works { "working, asks" } else { "asks" };
+    let more = match (questions.len(), first.queries.len()) {
+        (1, 0 | 1) => String::new(),
+        (1, asked) => format!(", {asked} questions"),
+        (count, _) => format!(", and {} more", count - 1),
+    };
+    Some(format!("{asks} · {}{more}", first.title))
 }
 
 /// What the line of a place says when something that was asked there, and
@@ -226,7 +249,12 @@ pub(crate) fn badge(session: &SessionInfo) -> Option<Badge> {
         Status::Waiting => Tone::Attention,
         Status::Done => Tone::Finished,
     };
-    let mut text = session.status.as_str().to_owned();
+    let mut text = match session.status {
+        // Not that it is done: it may have asked something in its text.
+        Status::Done => "turn over",
+        status => status.as_str(),
+    }
+    .to_owned();
     if !session.status_detail.is_empty() {
         text.push_str(" · ");
         text.push_str(&session.status_detail);
@@ -608,7 +636,7 @@ mod tests {
         );
         assert_eq!(
             said(Status::Done, "All tests pass."),
-            (Tone::Finished, "done · All tests pass.".to_owned())
+            (Tone::Finished, "turn over · All tests pass.".to_owned())
         );
 
         // A program that ended is that before anything else.
@@ -727,7 +755,7 @@ mod tests {
         );
         assert_eq!(
             said(&[working.clone(), done.clone(), idle.clone()]),
-            Some((Tone::Finished, "done · ok".to_owned()))
+            Some((Tone::Finished, "turn over · ok".to_owned()))
         );
         // Whatever came since, the one that waits is waited for.
         assert_eq!(

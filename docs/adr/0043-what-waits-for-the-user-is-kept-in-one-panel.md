@@ -117,6 +117,15 @@ there. The terminal keeps the keys. Otherwise only the count changes, in gold,
 and the desktop is notified as when an agent waits. An agent with an open
 question is shown as waiting, in the list and by the icon.
 
+**The list tells who asks from who has finished.** The owner could not tell
+them apart, and chose this on drawings on 2026-12-24, before it was coded. The
+open eye, in gold, is for all that waits for them. The words say which:
+"waiting" for an agent that cannot go on, "asks" for a question that is open.
+What is ready can be reviewed meanwhile. The check is only for work that was
+said to be ready with `gypaete ready`. A turn that ended without it has a dot
+and "turn over", with the last words of the agent: it may have finished, or
+have asked something in its text, and Gypaete does not guess which.
+
 **Agents are told in a few lines when to ask**: for a decision that is the
 user's, that neither the request nor the repository settles, and without which
 the work would go another way; with a recommendation; all that is known to be
@@ -170,6 +179,12 @@ Claude Code is told of the command at its start.
 - **In memory, as proposals are.** Simpler. It is the loss this is about.
 - **All questions on one page, or one at a time.** Both were drawn. The first
   puts the points to follow out of sight, the second everything but one.
+- **A mark of its own for a question**, a "?" at the end of the line, with the
+  eye kept for an agent that is blocked. It was drawn too. There would be two
+  signs to look for, for one thing to know: that the user is waited for.
+- **Finding the questions in the text of an agent**, by a question mark or by
+  asking a model. It would be wrong at times, and a mark that is wrong is not
+  looked at any more.
 - **Opening the panel whoever asks.** Nothing would be missed. It would shrink
   the terminal the user is typing in, for another agent.
 
