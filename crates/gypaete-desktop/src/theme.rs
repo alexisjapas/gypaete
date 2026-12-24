@@ -6,9 +6,10 @@
 //! Nothing else is drawn in those colors, but for the changes of a worktree:
 //! there, green is what came and red what went, as everywhere, always with a
 //! sign beside it. The tabs of agents have colors too, those their makers
-//! gave them: a light one under the name, and a thin edge. What starts an
-//! agent that was proposed is the one main action that is not purple: it is
-//! all of the color of that agent.
+//! gave them: a light one under the name, and a thin edge; the one that is
+//! shown is all of the color of its agent, in the place of purple. What
+//! starts an agent that was proposed is the one main action that is not
+//! purple: it is all of the color of that agent.
 //!
 //! The theme is one for the application. It is kept in a file, so that the
 //! next window opens with it.
@@ -155,6 +156,17 @@ impl Colors {
             working: self.working_on_tint,
             done: self.done_on_tint,
             failed: self.failed_on_tint,
+            ..self
+        }
+    }
+
+    /// The same colors for what is drawn on the color of an agent itself,
+    /// as the tab that is shown is: its mark is in the ink of that color,
+    /// even the eye of one that waits, which its shape tells.
+    pub(crate) fn on_full(self, agent: &AgentColors) -> Self {
+        Self {
+            on_accent: agent.on_full,
+            gold: agent.on_full,
             ..self
         }
     }

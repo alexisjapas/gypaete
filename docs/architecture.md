@@ -1104,9 +1104,10 @@ sign an agent puts before the title of its terminal, as Claude Code does, is
 left out.
 
 The tab of an agent also has the colour of that agent: a light tint under its
-name, and an edge on its left, which stays when the tab is purple or gold.
-Claude Code is orange and Mistral Vibe has the bands of its logo, from yellow
-to red, both as their makers publish them. Codex and OpenCode have no colour
+name, and an edge on its left, which stays when the tab is gold. The tab of
+an agent that is shown is all of the colour of that agent, in the place of the
+purple, which would hide its edge. Claude Code is orange and Mistral Vibe has
+the bands of its logo, from yellow to red, both as their makers publish them. Codex and OpenCode have no colour
 of their own in their brands: Codex has the magenta that its terminal
 interface keeps for it, OpenCode a grey chosen here. The agent is known by
 what the session was started with: one that is typed in a shell leaves the

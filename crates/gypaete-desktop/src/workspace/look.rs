@@ -2410,10 +2410,21 @@ impl Workspace {
             // What a place looks like in the list, a tab does here.
             let waiting = mark == Mark::Waiting;
             let mut ground = Ground::of(is_selected, waiting, &colors);
-            // Its agent is told by its color: under its name where nothing
-            // else has to be said there, and along its edge always.
+            // Its agent is told by its color: all of it when it is shown, in
+            // the place of the purple, which would drown its edge; under its
+            // name where nothing else has to be said there; and along its
+            // edge always.
             let agent = colors.agent(status::agent(tab));
             let on = match agent {
+                Some(agent) if is_selected => {
+                    ground = Ground {
+                        background: Some(agent.full),
+                        border: agent.full,
+                        text: agent.on_full,
+                        dim: agent.on_full,
+                    };
+                    colors.on_full(&agent)
+                }
                 Some(agent) if ground.background.is_none() => {
                     ground.background = Some(agent.tint);
                     colors.on_tint()
@@ -2426,7 +2437,7 @@ impl Workspace {
             } else {
                 px(0.)
             };
-            if on_screen {
+            if on_screen && !(is_selected && agent.is_some()) {
                 // Those that share the screen with the one that has the keys.
                 ground.border = colors.accent;
             }
