@@ -1,6 +1,6 @@
 # ADR-0043: What waits for the user is asked with a command, and kept in one panel
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-24
 - Refines: [ADR-0033](0033-the-agents-of-late-worktrees-are-asked-one-at-a-time.md),
   [ADR-0036](0036-the-changes-are-beside-the-terminal.md) and
