@@ -92,6 +92,10 @@ read (see CONTRIBUTING.md).
   context. Without that command, put the whole context in your answer.
 - Do not state a measurement, a compatibility claim or a feature in the docs
   unless it exists and you verified it. Mark planned things as planned.
+- `README.md` is the first screen for someone who does not know Gypaete: keep it
+  short. What a feature does goes in `docs/guide.md`, how far it was tried in
+  `docs/status.md`. Its pictures are made by `scripts/readme-images`, never from
+  real sessions.
 - Code, comments, commit messages and documentation are in English.
 - Commit messages follow Conventional Commits, scoped by crate name without the
   `gypaete-` prefix, for example `feat(term): ...`.

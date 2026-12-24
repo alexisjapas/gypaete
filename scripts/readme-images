@@ -6,7 +6,7 @@
 # Run it in the development shell, on a machine with a graphics adapter:
 #
 #   scripts/readme-images            # all of them
-#   scripts/readme-images feast      # those whose name contains "feast"
+#   scripts/readme-images cockpit    # those whose name contains "cockpit"
 #
 # README_IMAGES_TO chooses another directory than docs/images.
 set -euo pipefail
@@ -44,6 +44,19 @@ encode() {
     img2webp "$film/args" > /dev/null
   fi
 }
+# The eye and the name, side by side, from the drawings of the programs. A
+# picture in a page has no color of its own to take: each theme has its file.
+logo() {
+  local eye word
+  eye=$(sed "s/<svg /<svg x=\"0\" y=\"0\" /" crates/gypaete-tray/icons/gypaete-eye-attention.svg)
+  word=$(sed "s/<svg /<svg x=\"84\" y=\"13\" /; s/width=\"104.9\" height=\"17\"/width=\"234.5\" height=\"38\"/; s/currentColor/$2/" \
+    crates/gypaete-desktop/src/wordmark.svg)
+  printf '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="64" viewBox="0 0 320 64">\n%s\n%s\n</svg>\n' \
+    "$eye" "$word" > "$to/logo-$1.svg"
+}
+logo light "#2b1a21"
+logo dark "#f3e9e4"
+
 # At the same time: one film keeps one processor busy.
 encoders=()
 for film in "$pictures"/*/; do
@@ -53,4 +66,4 @@ done
 for encoder in "${encoders[@]}"; do
   wait "$encoder"
 done
-du -bc "$to"/*.webp
+du -bc "$to"/*

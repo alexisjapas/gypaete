@@ -9,6 +9,7 @@ it works inside in [architecture.md](architecture.md).
 - [Worktrees](#worktrees)
 - [Agents](#agents)
 - [Review and merge](#review-and-merge)
+- [What agents ask you](#what-agents-ask-you)
 - [Requests that are about something else](#requests-that-are-about-something-else)
 - [Sessions that outlive the window](#sessions-that-outlive-the-window)
 - [The icon of the notification area](#the-icon-of-the-notification-area)
@@ -20,7 +21,7 @@ it works inside in [architecture.md](architecture.md).
 ## Install and run
 
 Gypaete runs on Linux and is built by a Nix flake. A setup without Nix is not
-documented yet. Git 2.36 or later is needed.
+documented yet. Git 2.38 or later is needed.
 
 Without cloning the repository:
 
@@ -61,6 +62,7 @@ you open there.
 | Ctrl+Shift+PageDown, Ctrl+Shift+PageUp | The next working tree, the one before |
 | Ctrl+Shift+N | Asks for a branch and a command, and starts them as a task |
 | Ctrl+Shift+D | Shows the changes of the working tree |
+| Ctrl+Shift+Q | Shows what waits for you in the project |
 | Ctrl+Shift+C, Ctrl+Shift+V | Copy, paste |
 
 - `exit` in a terminal closes its tab. Any other session whose program ended
@@ -104,12 +106,14 @@ files.
   unless a session still runs in it or, without `--force`, it holds work that
   is not committed.
 
-A repository can have two executable scripts:
+A repository can have executable scripts:
 
 - `.gypaete/setup` runs in each new worktree, in the terminal of the session
   and before its program, to copy a `.env` or install dependencies.
 - `.gypaete/teardown` runs once a worktree was removed, to clear what is kept
   for it elsewhere, as a directory of builds.
+- `.gypaete/check` runs the tests before several worktrees are
+  [merged at once](#review-and-merge).
 
 The menu of the line of a worktree removes it with its tabs, once it has said
 whether its commits are in the branch of the main working tree. The menu of a
@@ -118,6 +122,11 @@ where it is now. [architecture.md](architecture.md#worktrees) has the details.
 
 ## Agents
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/waiting-dark.webp">
+  <img src="images/waiting-light.webp" alt="The list of the window: one agent waits for an answer, another one has a branch to review, two are at work. The question of the first one is in its terminal.">
+</picture>
+
 Agents run as their own programs in a real terminal, with the account or the
 API key they already use. "Settings" shows which of Claude Code, Codex,
 OpenCode and Mistral Vibe are installed, and lets you choose those the `+`
@@ -125,8 +134,10 @@ above the tabs offers and the one you prefer. Anything else that runs in a
 terminal can be started too.
 
 - **Status.** A session whose program is `claude` or `codex` shows what the
-  agent is doing: idle, working, waiting or done, with what it waits for or the
-  first line of its last answer. OpenCode and Mistral Vibe are started as plain
+  agent is doing: idle, working, waiting, asking you something, or "turn over",
+  with what it waits for or the first line of its last answer. In the list, a
+  gold eye marks all that waits for you, and a check only what was said to be
+  ready to merge. OpenCode and Mistral Vibe are started as plain
   programs, without a status.
 - **Notifications.** A desktop notification comes when an agent starts waiting,
   asks you something or finishes, unless you are looking at it, also while the
@@ -141,6 +152,11 @@ terminal can be started too.
   where one runs.
 
 ## Review and merge
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/review-dark.webp">
+  <img src="images/review-light.webp" alt="The changes of a worktree beside the terminal of its agent, with a comment on a line, to be sent to the agent.">
+</picture>
 
 - **The changes** of a worktree are read file by file, beside its terminal or
   with all the room, against the branch of the main working tree.
@@ -160,11 +176,33 @@ terminal can be started too.
   forward, on your machine only, and removes the worktree with its tabs, and
   its branch unless you untick that. Then a bearded vulture comes for the
   bones.
+- **Merge several at once.** When worktrees that are ready go together without a
+  conflict, the line of the main working tree offers to merge them together. You
+  agree once: they are put together apart, `.gypaete/check` runs on the result,
+  and the main branch only moves if it succeeds. When it fails, a Claude Code is
+  asked to repair. Without that script, nothing is merged together.
 - **Push, pull and fetch** are in the window, with how far a branch is from its
   remote. The remotes are fetched every five minutes while a window is open;
   "Settings" stops that.
 
+## What agents ask you
+
+An agent that needs a decision of yours asks with `gypaete ask`, and ends its
+turn. "Questions", beside "Changes" or with Ctrl+Shift+Q, lists what waits for
+you in the project: what is asked, with its context, choices and what the agent
+recommends, documents to accept, and the points you want to follow.
+
+Your answer is given to the agent as a message once it is at rest, and you can
+take it back until then. All of it is kept on disk: a question outlives its
+conversation, its worktree and the daemon. Only Claude Code is told of the
+command, and only it can be given an answer: for another agent, you copy it.
+
 ## Requests that are about something else
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/proposal-dark.webp">
+  <img src="images/proposal-light.webp" alt="Above the terminal of an agent, a session that it proposes for another subject, with a button to start it.">
+</picture>
 
 When you ask an agent for something that has nothing to do with its work, it
 passes it on with `gypaete propose` instead of mixing the two.

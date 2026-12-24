@@ -147,13 +147,11 @@ struct Film {
     last: Option<(image::RgbaImage, u32)>,
     pointer: Option<Point<Pixels>>,
     pressed: bool,
-    /// How much of the window is seen, from its top left corner.
-    seen: (f32, f32),
 }
 
 impl Film {
     /// The window on the project, with nothing in it yet.
-    fn start(name: &str, theme: Theme, (width, height): (f32, f32)) -> Self {
+    fn start(name: &str, theme: Theme) -> Self {
         let mut harness = Harness::start(r"printf '\033]0;~\007$ '; cat");
         harness.act(|window, _, cx| {
             window.leave_nothing_to_chance(STONE, VISIT);
@@ -162,7 +160,7 @@ impl Film {
         harness
             .cx
             .simulate_window_scale_factor_change(harness.window.into(), SCALE);
-        harness.resize(width, height);
+        harness.resize(SIZE.0, SIZE.1);
         let theme_name = if theme == Theme::Dark {
             harness.act(|window, _, cx| window.switch_theme(cx));
             "dark"
@@ -185,7 +183,6 @@ impl Film {
             last: None,
             pointer: None,
             pressed: false,
-            seen: (width, height),
         }
     }
 
@@ -374,10 +371,6 @@ impl Film {
             .expect("the frame renders to an image");
         if let Some(at) = self.pointer {
             draw_pointer(&mut picture, at, self.pressed);
-        }
-        let (width, height) = ((self.seen.0 * SCALE) as u32, (self.seen.1 * SCALE) as u32);
-        if (width, height) != picture.dimensions() {
-            picture = image::imageops::crop_imm(&picture, 0, 0, width, height).to_image();
         }
         match &mut self.last {
             Some((last, steps)) if *last == picture => *steps += 1,
@@ -665,7 +658,7 @@ fn merges(film: &mut Film) {
 /// One agent waits, and is answered; another is done: its work is read, and
 /// merged. The bird comes while the others go on.
 fn cockpit(theme: Theme) {
-    let mut film = Film::start("cockpit", theme, SIZE);
+    let mut film = Film::start("cockpit", theme);
     let Cast {
         mut alerts,
         mut zone,
@@ -717,33 +710,9 @@ fn cockpit(theme: Theme) {
     film.ends();
 }
 
-/// The list alone, from the merge to the end of the visit of the bird.
-fn feast(theme: Theme) {
-    let mut film = Film::start("feast", theme, (SIZE.0, 430.));
-    let Cast { maps, .. } = cast(&mut film);
-    is_done(&mut film, &maps);
-    let end = format!("end:{}", place(PROJECT, "offline-maps"));
-    film.harness.click_on(&end);
-    wait_for_its_changes(&mut film, &maps);
-    film.harness.click_on(&end);
-    film.harness
-        .wait_for_window("the merge is asked", |window| window.said.is_some());
-    film.harness.click_on("agree");
-    film.harness
-        .wait_for_window("its line falls", Workspace::has_bones);
-    film.seen.0 = film.harness.part("list-edge").center().x.as_f32().floor();
-    let mut left = 40.;
-    while left > 0. && film.harness.act_for(Workspace::has_bones) {
-        film.run(0.25);
-        left -= 0.25;
-    }
-    film.run(1.);
-    film.ends();
-}
-
 /// One agent waits, one is done, and the others work.
 fn waiting(theme: Theme) {
-    let mut film = Film::start("waiting", theme, SIZE);
+    let mut film = Film::start("waiting", theme);
     let Cast { mut zone, maps, .. } = cast(&mut film);
     is_done(&mut film, &maps);
     film.reports(&zone, AgentEventKind::Blocked, WANTS, Status::Waiting);
@@ -755,7 +724,7 @@ fn waiting(theme: Theme) {
 
 /// The changes of a worktree, with a comment for its agent.
 fn review(theme: Theme) {
-    let mut film = Film::start("review", theme, SIZE);
+    let mut film = Film::start("review", theme);
     let Cast { maps, .. } = cast(&mut film);
     is_done(&mut film, &maps);
     film.harness
@@ -775,7 +744,7 @@ fn review(theme: Theme) {
 
 /// What an agent proposes when it is asked for something else.
 fn proposal(theme: Theme) {
-    let mut film = Film::start("proposal", theme, SIZE);
+    let mut film = Film::start("proposal", theme);
     let Cast { mut alerts, .. } = cast(&mut film);
     let proposal = Proposal {
         name: "dark-chart".to_owned(),
@@ -825,8 +794,6 @@ macro_rules! films {
 films! {
     cockpit_light: cockpit in Light,
     cockpit_dark: cockpit in Dark,
-    feast_light: feast in Light,
-    feast_dark: feast in Dark,
     waiting_light: waiting in Light,
     waiting_dark: waiting in Dark,
     review_light: review in Light,
