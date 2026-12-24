@@ -27,18 +27,23 @@ anything changes in the window.
 
 ### The latest model of each kind in a proposal
 
-Asked for on 2026-12-25. A new agent is proposed with the latest model of the
-kind that suits the task, not with an older one. It holds for every vendor,
-Claude first.
+Asked for on 2026-12-25, for every vendor, Claude first. The agent that
+proposes another one chooses only the kind, among Haiku, Sonnet, Opus and
+Fable: the smallest that is well able to do the task. The version is not its
+choice: it is always the latest of that kind.
 
-Today `MODELS` in `crates/gypaete-agents/src/claude.rs` has the short names of
-Claude Code, taken to stand for the latest of each kind. They do not always:
-on 2026-12-24, `--model opus` of Claude Code 2.1.347 ran `claude-opus-5-5`,
-while `claude-opus-5-6` was there and ran in other sessions. A full name is
-accepted by `gypaete propose` and by Claude Code. What is not known is where to
-learn the latest ones from: Claude Code has no command that lists them, and a
-list written in the code gets old. The choice of a proposal should also show
-the version, which "Opus" alone hides.
+Gypaete already gives Claude Code the name of the kind (`MODELS` in
+`crates/gypaete-agents/src/claude.rs`), and it is Claude Code that knows which
+version it stands for. What that is depends on the version of Claude Code: with
+2.1.347, `opus` ran Opus 5.5, and its documentation says that `opus` and
+`sonnet` are the 5.6 ones from 2.1.354 on
+(<https://code.claude.com/docs/en/model-config>, read on 2026-12-25).
+
+So the way to start from is to keep these names, with no list of versions in
+Gypaete, which would get old, and to keep Claude Code up to date. What is left
+to do is to show in the window which version an agent really runs, for an old
+one to be seen. For Codex, the list has versions in its names: how to tell the
+latest of each kind was not looked at.
 
 ## Quick fixes
 
