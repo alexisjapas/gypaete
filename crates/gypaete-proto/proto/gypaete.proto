@@ -284,6 +284,53 @@ message Frame {
   //   512  gaining and losing the focus is reported
   // A receiver ignores the bits it does not know.
   uint32 modes = 8;
+  // Which lines the rows are (ADR 0034). Absent from a sender that does not
+  // number lines: `ReadLines` is then not to be asked either.
+  LineNumbers lines = 9;
+}
+
+// A line keeps its number for as long as the terminal holds it, on the
+// screen and then in the history. Numbers go up by one from a line to the
+// next. A frame is not sent for a change of `first` or `oldest` alone:
+// they are those of the moment the frame was made.
+message LineNumbers {
+  // Changes when lines cannot be followed any more: the size changed, the
+  // history was cleared, a program took or left the alternate screen. The
+  // numbers of another numbering name nothing. Never 0.
+  uint32 numbering = 1;
+  // The line in the first row of the frame.
+  uint64 first = 2;
+  // The oldest line the terminal holds.
+  uint64 oldest = 3;
+}
+
+// Asks for the text of lines, wherever they are: on the screen of the
+// client, elsewhere in the history or on the screen of the program.
+message ReadLines {
+  // As in `LineNumbers`.
+  uint32 numbering = 1;
+  // The first line asked for.
+  uint64 first = 2;
+  // How many. The answer can hold fewer.
+  uint32 count = 3;
+}
+
+// Answer to `ReadLines`: the lines from `ReadLines.first` on. None when the
+// terminal does not hold that line, or when the numbering is over.
+message Lines {
+  repeated Line lines = 1;
+}
+
+// The text of one row.
+message Line {
+  // One character for each cell from the left, without the blanks at the
+  // end. U+0000 is the second half of a wide character, and U+0001 the cell
+  // left empty at the end of a row where a wide character did not fit.
+  string cells = 1;
+  // Combining characters, in the order they apply.
+  repeated Combining combining = 2;
+  // The line goes on in the next row.
+  bool goes_on = 3;
 }
 
 message Row {
@@ -494,6 +541,9 @@ message ClientMessage {
     Proposal propose = 39;
     // Reply: `Ok`, also when it is no longer there.
     DismissProposal dismiss_proposal = 40;
+    // Only when attached, and with a numbering that a frame of the session
+    // gave: a host that gives none does not answer. Reply: `Lines`.
+    ReadLines read_lines = 60;
   }
 }
 
@@ -751,6 +801,7 @@ message ServerMessage {
     ProposedName proposed_name = 19;
     // 20 to 24 are events.
     Comparison comparison = 25;
+    Lines lines = 60;
 
     SessionEvent session_event = 20;
     TerminalEvent terminal_event = 21;
@@ -841,7 +892,7 @@ message TerminalEvent {
 message ToHost {
   // Which of the daemon's clients this is about. The host keeps, for each
   // subscription, what it last sent and where in the history it looks.
-  // For `next_frame`, `unsubscribe` and `set_palette`, and for `input` and `scroll`, where
+  // For `next_frame`, `unsubscribe`, `set_palette` and `read_lines`, and for `input` and `scroll`, where
   // 0 stands for every subscription: a daemon built before 2026-12-23 did
   // not say who typed or scrolled, and its clients shared one view.
   uint64 subscription = 1;
@@ -858,6 +909,8 @@ message ToHost {
     Close close = 15;
     AgentEvent agent_event = 16;
     Palette set_palette = 17;
+    // Answered with `FromHost.lines`, each in its turn.
+    ReadLines read_lines = 18;
   }
 }
 
@@ -866,7 +919,7 @@ message Close {}
 
 // Host to daemon.
 message FromHost {
-  // For `frame`: the subscription that asked.
+  // For `frame` and `lines`: the subscription that asked.
   uint64 subscription = 1;
 
   oneof body {
@@ -876,5 +929,6 @@ message FromHost {
     Frame frame = 11;
     Bell bell = 12;
     string clipboard_store = 13;
+    Lines lines = 14;
   }
 }

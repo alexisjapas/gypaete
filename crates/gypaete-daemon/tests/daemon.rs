@@ -17,8 +17,8 @@ use gypaete_proto::handshake::{self, Peer, Protocol};
 use gypaete_proto::local::{REPOSITORY_VARIABLE, RuntimeDir, WORKTREE_VARIABLE, build_of};
 use gypaete_proto::{
     AgentEvent, AgentEventKind, ClientMessage, ClientRequest, Comparison, CreateSession, ErrorCode,
-    ErrorReply, Exit, InWorktree, Input, Readiness, Receiver, RepositoryInfo, Resize, Sender,
-    ServerEvent, ServerMessage, ServerReply, SessionId, SessionInfo, StartSession, Status,
+    ErrorReply, Exit, InWorktree, Input, ReadLines, Readiness, Receiver, RepositoryInfo, Resize,
+    Sender, ServerEvent, ServerMessage, ServerReply, SessionId, SessionInfo, StartSession, Status,
     WorktreeInfo,
 };
 use gypaete_term::{GridSize, Modes, Snapshot};
@@ -631,6 +631,60 @@ fn a_session_is_created_listed_attached_and_typed_into() {
     client.frames_until(&session.id, &mut screen, |screen| {
         screen.row_text(1) == "abc"
     });
+}
+
+#[test]
+fn lines_are_read_by_clients_that_are_attached() {
+    let directory = TestDir::new();
+    let _daemon = directory.start();
+    let mut client = directory.client();
+    let session = client.create(concat!(
+        r"i=0; while [ $i -lt 30 ]; do printf 'line %s\r\n' $i; i=$((i + 1)); done; ",
+        "cat",
+    ));
+    let read = |first| ClientRequest::ReadLines {
+        session: session.id.clone(),
+        read: ReadLines {
+            numbering: 1,
+            first,
+            count: 2,
+        },
+    };
+    let error = client.expect_error(read(0));
+    assert_eq!(error.code, ErrorCode::Invalid);
+    assert_eq!(error.message, "not attached to session 1");
+
+    client.attach(&session.id);
+    let mut screen = Snapshot::default();
+    client.frames_until(&session.id, &mut screen, |screen| {
+        screen.row_text(4) == "line 29"
+    });
+    assert_eq!(screen.lines.map(|lines| lines.numbering), Some(1));
+
+    // Several at once, each answered with its own, while a frame is waited
+    // for.
+    let frame = client.ask(ClientRequest::NextFrame(session.id.clone()));
+    let asked: Vec<u64> = [4, 12, 1000].map(|first| client.ask(read(first))).into();
+    let mut answers = asked.into_iter().map(|id| match client.reply_to(id) {
+        ServerReply::Lines(lines) => lines
+            .iter()
+            .map(|line| line.cells.iter().collect::<String>())
+            .collect::<Vec<_>>(),
+        other => panic!("expected lines, got {other:?}"),
+    });
+    assert_eq!(answers.next(), Some(vec!["line 4".into(), "line 5".into()]));
+    assert_eq!(
+        answers.next(),
+        Some(vec!["line 12".into(), "line 13".into()])
+    );
+    assert_eq!(answers.next(), Some(vec![]));
+    drop(answers);
+    client.type_text(&session.id, "x");
+    assert!(matches!(client.reply_to(frame), ServerReply::Frame(_)));
+
+    // Those that a session leaves without an answer get one all the same.
+    client.expect_ok(ClientRequest::CloseSession(session.id.clone()));
+    assert!(matches!(client.request(read(4)), ServerReply::Error(_)));
 }
 
 #[test]
@@ -1720,6 +1774,14 @@ fn requests_that_cannot_be_served_say_why() {
     for request in [
         ClientRequest::Attach(nobody.clone()),
         ClientRequest::NextFrame(nobody.clone()),
+        ClientRequest::ReadLines {
+            session: nobody.clone(),
+            read: ReadLines {
+                numbering: 1,
+                first: 0,
+                count: 1,
+            },
+        },
         ClientRequest::CloseSession(nobody.clone()),
     ] {
         let error = client.expect_error(request);

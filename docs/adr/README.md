@@ -70,3 +70,4 @@ changed in an afternoon does not need one.
 | [0029](0029-the-window-merges-a-worktree-that-was-read.md) | The window merges a worktree that is ready, once its agent was read (refines 0017, 0024 and 0028) | Proposed |
 | [0030](0030-a-session-is-given-the-environment-of-its-project.md) | A session is given the environment of its project, by direnv (refines 0010 and 0018) | Accepted |
 | [0031](0031-an-agent-proposes-a-session-for-what-is-off-topic.md) | An agent proposes a session of its own for what is off topic, the user starts it (refines 0010, 0024 and 0028) | Proposed |
+| [0034](0034-a-selection-reaches-into-the-history-by-line-numbers.md) | A selection reaches into the history, by numbers the session host gives to lines (refines 0015, 0020 and 0021) | Proposed |
