@@ -92,6 +92,10 @@ Nothing is built for it.
 ## Consequences
 
 - One look says what a session will use, and one click still starts it.
+- Tried on 2026-12-24 with Claude Code 2.1.347 (Haiku 5.5) on a throwaway
+  repository, asked to propose two sessions: it chose Haiku and `low` to
+  rename a title, and Opus and `medium` for a bug nobody had understood, and
+  its own agent for both.
 - Whether the choice fits the task is judged by a model. No price is shown:
   Gypaete does not know what the account pays.
 - An agent that passes something on reads some more lines, and types three
@@ -111,9 +115,9 @@ Nothing is built for it.
 - `CLAUDE_CODE_EFFORT_LEVEL`, or a limit of the organization, comes before
   `--effort`: the session then runs with another one than what is shown.
 - A `gypaete` that runs since before says no effort, and maybe no model. Its
-  proposals are still taken in, and shown with "its usual model" and "its
-  usual effort". A window does not show the arrow with a daemon that lists no
-  models, which would ignore the choice.
+  proposals are still taken in: the button then only says "Start", and the
+  menu that the model is "its usual one". A window does not show the arrow
+  with a daemon from before, which would ignore the choice.
 
 ## Alternatives considered
 

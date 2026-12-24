@@ -7,6 +7,7 @@
 //! the window connects to the next one, which has found the same sessions.
 
 mod bones;
+mod company;
 mod frame;
 mod handovers;
 mod look;
@@ -387,8 +388,10 @@ pub(crate) struct Workspace {
     pub(crate) layouts: HashMap<Place, Layout>,
     /// Where the tab that is being dragged would go.
     dropping: Option<Dropping>,
-    /// Where the repository that is being dragged would go.
+    /// Where the repository or the worktree that is being dragged would go.
     landing: Option<Landing>,
+    /// It was over the place of another one since it is dragged.
+    went_elsewhere: bool,
     /// How wide the list is.
     pub(crate) panel: Panel,
     /// Its edge is being dragged: its width is kept once it is let go.
@@ -473,6 +476,9 @@ pub(crate) struct Workspace {
     /// What the user chose to start a proposal with, by its number, where it
     /// is not what was proposed.
     chosen: HashMap<u64, AgentChoice>,
+    /// The agents of one folder of which the user knows that they are there
+    /// together: it is not said again until another one is opened.
+    company_seen: HashSet<SessionId>,
     /// Where the button went down on what the window is moved by.
     moving: Option<Point<Pixels>>,
     /// Where the parts of the window were last drawn, for the tests to
@@ -533,6 +539,7 @@ impl Workspace {
             layouts: left.layouts.clone(),
             dropping: None,
             landing: None,
+            went_elsewhere: false,
             panel: Panel::kept(cx),
             resizing: false,
             spines: Spines::default(),
@@ -575,6 +582,7 @@ impl Workspace {
             unfolded: HashSet::new(),
             accepted: HashSet::new(),
             chosen: HashMap::new(),
+            company_seen: HashSet::new(),
             moving: None,
             drawn: Drawn::default(),
             #[cfg(test)]

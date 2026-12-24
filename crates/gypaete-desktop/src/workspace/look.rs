@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, AnyView, App, Bounds, ClickEvent, Context, CursorStyle, Div, DragMoveEvent,
-    ElementId, EmptyView, Entity, FontWeight, Hsla, MouseButton, MouseDownEvent, Pixels,
+    ElementId, EmptyView, Entity, FontWeight, Hsla, MouseButton, MouseDownEvent, Pixels, Point,
     SharedString, Stateful, TextRun, Window, anchored, deferred, div, font, img, point, prelude::*,
     px, relative, size,
 };
@@ -82,7 +82,7 @@ const SMALL_CELL: Pixels = px(22.);
 pub(super) const SMALL_MARK: Pixels = px(14.);
 /// What is between two cells, and what is around those of a repository
 /// and around its name.
-const CELL_GAP: Pixels = px(2.);
+pub(super) const CELL_GAP: Pixels = px(2.);
 const AROUND_CELLS: Pixels = px(7.);
 const AROUND_SPINE: Pixels = px(4.);
 /// How high a `+` is.
@@ -164,17 +164,23 @@ impl Render for Tip {
     }
 }
 
-/// What follows the pointer while a tab or a repository is dragged: its
-/// name.
+/// What follows the pointer while a tab, a repository or a worktree is
+/// dragged: its name.
 pub(super) struct Dragged {
     pub(super) label: SharedString,
     pub(super) colors: Colors,
+    /// How far it is from where it would be, as what is dragged is under the
+    /// pointer.
+    pub(super) aside: Point<Pixels>,
 }
 
 impl Render for Dragged {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let colors = self.colors;
-        div()
+        let name = div()
+            .relative()
+            .left(self.aside.x)
+            .top(self.aside.y)
             .max_w(TAB_WIDTH)
             .px(px(14.))
             .py(px(6.))
@@ -188,7 +194,8 @@ impl Render for Dragged {
             .font_family(TEXT_FONT)
             .text_size(TEXT_SIZE)
             .text_color(colors.text)
-            .child(self.label.clone())
+            .child(self.label.clone());
+        div().flex().items_start().child(name)
     }
 }
 
@@ -1115,7 +1122,7 @@ impl Workspace {
             .flex_col()
             .pt(above)
             .pb(under);
-        list = Self::takes_repositories(list, cx);
+        list = Self::takes_places(list, cx);
         let rows = places::rows(&self.sessions, &self.worktrees);
         if look.folded {
             return list
@@ -1128,6 +1135,11 @@ impl Workspace {
                 Row::Terminals | Row::Separator => (false, false),
                 Row::Repository { .. } => (true, false),
                 Row::Worktree(line) => (false, line.last),
+            };
+            let onto_worktree = self.worktree_at(&row);
+            let own = match &row {
+                Row::Worktree(line) if line.place.is_attached() => Some(line.place.clone()),
+                _ => None,
             };
             let line = match row {
                 // What is in no repository: a place like the others, which
@@ -1153,7 +1165,10 @@ impl Workspace {
                 Row::Worktree(line) => self.place_row(index, &line, look, cx).into_any_element(),
             };
             let line = div().flex_shrink_0().child(line);
-            list = list.child(self.gives_its_place(line, onto.as_deref(), ends, look, cx));
+            let line = self.gives_its_place(line, onto.as_deref(), ends, look, cx);
+            let line = self.gives_its_place_among(line, onto_worktree, cx);
+            let shown = own.and_then(|own| self.landing_beside(&own, false, look));
+            list = list.child(line.children(shown));
         }
         list.child(self.empty_part_of_the_list(look, cx))
     }
@@ -1170,6 +1185,35 @@ impl Workspace {
         };
         let known = order.iter().find(|known| **known == name);
         known.or(order.last()).copied()
+    }
+
+    /// The worktree whose place one of the same repository that is dragged
+    /// over a line takes. The main working tree stays the first: what is
+    /// over it, or over the name of the repository, is the place of the
+    /// first worktree. The daemon has an order for those it listed.
+    fn worktree_at(&self, row: &Row) -> Option<Place> {
+        let (repository, name) = match row {
+            Row::Terminals | Row::Separator => (self.repository_at(row)?, ""),
+            Row::Repository { name, .. } => (name.as_str(), ""),
+            Row::Worktree(Line { place, .. }) => {
+                (place.repository.as_str(), place.worktree.as_str())
+            }
+        };
+        let order = places::attached(&self.worktrees, repository);
+        let onto = if name.is_empty() {
+            order.first()
+        } else {
+            let known = order.iter().find(|known| **known == name);
+            known.or(order.last())
+        };
+        onto.map(|onto| Place::new(repository, onto))
+    }
+
+    /// Where one goes that is dragged under all the worktrees of its
+    /// repository.
+    fn last_worktree_of(&self, repository: &str) -> Option<Place> {
+        let order = places::attached(&self.worktrees, repository);
+        order.last().map(|last| Place::new(repository, last))
     }
 
     /// The marble under the last line: two clicks there do what they do on
@@ -1190,7 +1234,9 @@ impl Workspace {
                 }
             }));
         let last = places::repositories(&self.worktrees).last().copied();
-        self.gives_its_place(empty, last, (false, false), look, cx)
+        let empty = self.gives_its_place(empty, last, (false, false), look, cx);
+        let last = last.and_then(|repository| self.last_worktree_of(repository));
+        self.gives_its_place_among(empty, last, cx)
     }
 
     /// How high the lines of a folded list can be together without it being
@@ -1272,11 +1318,19 @@ impl Workspace {
             let mut main = None;
             let mut attached = Vec::new();
             for line in shown.iter().filter_map(|at| lines.get(*at)) {
-                let cell = self.place_cell(cells, line, look, cx).into_any_element();
-                if line.place.is_attached() {
-                    attached.push(cell);
+                let onto = self.worktree_at(&if line.place.is_loose() {
+                    Row::Terminals
                 } else {
-                    main = Some(cell);
+                    Row::Worktree(line.clone())
+                });
+                let cell = self.place_cell(cells, line, look, cx);
+                let cell = div().relative().flex_shrink_0().child(cell);
+                let cell = self.gives_its_place_among(cell, onto, cx);
+                if line.place.is_attached() {
+                    let shown = self.landing_beside(&line.place, true, look);
+                    attached.push(cell.children(shown).into_any_element());
+                } else {
+                    main = Some(cell.into_any_element());
                 }
                 cells += 1;
             }
@@ -1287,8 +1341,17 @@ impl Workspace {
                     .filter(|(at, _)| !shown.contains(at))
                     .map(|(_, line)| line)
                     .collect();
+                let onto = self.last_worktree_of(&name);
+                let more = self.more_places(index, &hidden, look, cx);
+                let more = div().relative().flex_shrink_0().child(more);
+                // They are after what is seen, and so is the end.
+                let shown = onto
+                    .as_ref()
+                    .filter(|last| hidden.iter().any(|line| line.place == **last))
+                    .and_then(|last| self.landing_beside(last, true, look));
                 attached.push(
-                    self.more_places(index, &hidden, look, cx)
+                    self.gives_its_place_among(more, onto, cx)
+                        .children(shown)
                         .into_any_element(),
                 );
             }
@@ -1314,7 +1377,7 @@ impl Workspace {
             let spine = if listed {
                 let missing = self.is_missing(&Place::new(&name, ""));
                 let actions = menu::of_repository(&name, missing, &self.agents);
-                order::dragged_by(spine, &name, look).on_mouse_down(
+                order::dragged_by(spine, Place::new(&name, ""), &name, look).on_mouse_down(
                     MouseButton::Right,
                     cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                         this.open_menu(event.position, actions.clone(), window, cx);
@@ -1433,6 +1496,7 @@ impl Workspace {
         let selected = self.place == *place;
         let on = Ground::of(selected, mark == Some(Mark::Waiting), &colors);
         let noted = self.note_line(place, &name, None, mark);
+        let label = name.clone();
         let mut tip = match self.words_of_place(place, &tabs) {
             Some(words) => format!("{name}: {words}"),
             None => name,
@@ -1484,6 +1548,9 @@ impl Workspace {
             )
             .child(self.mark_of_line(side, mark, selected, on.dim, look))
             .children(noted)
+            .when(place.is_attached() && worktree.is_some(), |cell| {
+                order::dragged_by(cell, place.clone(), &label, look)
+            })
     }
 
     /// How little a place of a folded list can be left out: those of 0 never
@@ -1718,7 +1785,8 @@ impl Workspace {
         let new = menu::new_worktree(&name, &self.agents);
         let tip = new.label();
         // Its name is what it is dragged by, to give it another place.
-        let line = order::dragged_by(line.cursor_grab(), &name, look).on_mouse_down(
+        let dragged = Place::new(&name, "");
+        let line = order::dragged_by(line.cursor_grab(), dragged, &name, look).on_mouse_down(
             MouseButton::Right,
             cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                 this.open_menu(event.position, actions.clone(), window, cx);
@@ -1764,6 +1832,7 @@ impl Workspace {
         } = Ground::of(selected, waiting, &colors);
         let badge = self.words_of_place(place, &tabs);
         let noted = self.note_line(place, &name, badge.as_deref(), mark);
+        let label = name.clone();
         // In the middle of the first line, whatever follows.
         let mark = div()
             .flex_shrink_0()
@@ -1840,6 +1909,9 @@ impl Workspace {
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 this.visit(to_show.clone(), window, cx);
             }))
+            .when(place.is_attached() && worktree.is_some(), |row| {
+                order::dragged_by(row, place.clone(), &label, look)
+            })
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
@@ -2229,7 +2301,11 @@ impl Workspace {
                     // Onto a terminal, to share the screen with it.
                     .on_drag(DraggedTab(tab.id.clone()), move |_, _, _, cx| {
                         let label = dragged.clone();
-                        cx.new(|_| Dragged { label, colors })
+                        cx.new(|_| Dragged {
+                            label,
+                            colors,
+                            aside: Point::default(),
+                        })
                     })
                     .on_mouse_down(
                         MouseButton::Right,
@@ -3637,6 +3713,7 @@ impl Render for Workspace {
         if !cx.has_active_drag() {
             self.dropping = None;
             self.landing = None;
+            self.went_elsewhere = false;
             if std::mem::take(&mut self.resizing) {
                 self.panel.keep(cx);
             }
@@ -3720,6 +3797,7 @@ impl Render for Workspace {
             .child(self.tab_bar(main_width, look, window, cx))
             // Under the tabs, which stay on their marble.
             .children(disconnected)
+            .children(self.company_shown(look, cx))
             .children(self.update_shown(look, cx))
             .children(self.handed_over(look, cx))
             .children(self.proposed(look, window.viewport_size().height, cx))
