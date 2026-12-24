@@ -3,7 +3,6 @@
 //! of the library that speaks it (ADR 0022).
 
 use std::path::Path;
-use std::thread;
 
 use gypaete_eye::Eye;
 use ksni::blocking::TrayMethods as _;
@@ -74,28 +73,6 @@ impl Notifier {
     pub(crate) fn stop(self) {
         self.item.shutdown().wait();
     }
-}
-
-/// Calls `gone` when the session bus is no more, which is when the desktop
-/// session ends: an icon nobody can show any more has to leave, or it would
-/// keep the next one out.
-pub(crate) fn when_the_bus_is_gone(gone: impl FnOnce() + Send + 'static) -> Result<(), String> {
-    let failed = |error: &dyn std::fmt::Display| format!("cannot watch the session bus: {error}");
-    let bus = zbus::blocking::Connection::session().map_err(|error| failed(&error))?;
-    thread::Builder::new()
-        .name("gypaete-tray-bus".to_owned())
-        .spawn(move || {
-            // Nothing is sent to this connection: what ends the wait is
-            // the end of the bus.
-            for message in zbus::blocking::MessageIterator::from(bus) {
-                if message.is_err() {
-                    break;
-                }
-            }
-            gone();
-        })
-        .map_err(|error| failed(&error))?;
-    Ok(())
 }
 
 /// A drawing of the eye, by its name and as pixels, for a notification area

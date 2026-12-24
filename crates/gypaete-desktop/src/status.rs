@@ -1,7 +1,9 @@
 //! What the window says of the status of a session: on its tab, on the
 //! line of its place in the list, and to a user who is looking elsewhere.
 
-use gypaete_client::{Handover, HandoverStep, Question, Readiness, SessionId, SessionInfo, Status};
+use gypaete_client::{
+    Handover, HandoverStep, Question, Readiness, SessionId, SessionInfo, Status, program_name,
+};
 
 /// How much a state asks for the user's attention.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -319,12 +321,12 @@ pub(crate) struct Notice {
     pub(crate) body: String,
 }
 
-impl Notice {
-    /// Identifies the notification to the system: the next one
+impl About {
+    /// Identifies a notification to the system: the next one
     /// replaces it where the system can, and a click on it comes back with
     /// this.
     pub(crate) fn tag(&self) -> String {
-        match &self.about {
+        match self {
             About::Session(session) => format!("{TAG_PREFIX}{session}"),
             About::Merge(repository) => format!("{MERGE_PREFIX}{repository}"),
         }
@@ -344,60 +346,13 @@ pub(crate) fn about_of_tag(tag: &str) -> Option<About> {
     })
 }
 
-/// What to tell the user when a session goes from `before` to `after`:
-/// that an agent started waiting for them, finished its turn, or proposes to
-/// start a session. Nothing for
-/// a session seen for the first time: only what changes is news. `place`
-/// is where the session is, as the list calls it, or nothing for a session
-/// that is in no repository.
-pub(crate) fn notice(
-    before: Option<&SessionInfo>,
-    after: &SessionInfo,
-    place: &str,
-) -> Option<Notice> {
-    let before = before?;
-    let known = |id: u64| before.proposals.iter().any(|proposal| proposal.id == id);
-    if let Some(proposal) = after.proposals.iter().find(|proposal| !known(proposal.id)) {
-        return Some(Notice {
-            about: About::Session(after.id.clone()),
-            title: format!("{} proposes a new session", name(after, place)),
-            body: proposal.summary.clone(),
-        });
-    }
-    if after.exit.is_some() || before.status == after.status {
-        return None;
-    }
-    let what = match after.status {
-        Status::Waiting => "is waiting for you",
-        // An agent that was doing something has finished; one that goes
-        // from idle to done was never seen at work.
-        Status::Done if matches!(before.status, Status::Working | Status::Waiting) => "is done",
-        _ => return None,
-    };
-    Some(Notice {
-        about: About::Session(after.id.clone()),
-        title: format!("{} {what}", name(after, place)),
-        body: after.status_detail.clone(),
-    })
-}
-
-/// What to tell the user when the agent of a session asks them something
-/// with a title. `place` is where it is, as for [`notice`].
-pub(crate) fn asks(session: &SessionInfo, place: &str, title: &str) -> Notice {
-    Notice {
-        about: About::Session(session.id.clone()),
-        title: format!("{} asks you", name(session, place)),
-        body: title.to_owned(),
-    }
-}
-
 /// What a tab calls its session: the name the user chose, else the title
 /// its program set, else the program.
 pub(crate) fn label(session: &SessionInfo) -> &str {
     [&session.name, &session.title]
         .into_iter()
         .find(|label| !label.is_empty())
-        .map_or_else(|| program(session), String::as_str)
+        .map_or_else(|| program_name(session), String::as_str)
 }
 
 /// The same without the sign an agent puts before its title to say that it is
@@ -423,37 +378,9 @@ pub(crate) fn label_without_sign(session: &SessionInfo) -> &str {
 /// which agent it is only of those that report what they do.
 pub(crate) fn agent(session: &SessionInfo) -> &str {
     if session.agent.is_empty() {
-        program(session)
+        program_name(session)
     } else {
         &session.agent
-    }
-}
-
-/// The program of a session, by the name of its file: an agent is started
-/// from where it was found, which says nothing to who reads a tab.
-fn program(session: &SessionInfo) -> &str {
-    std::path::Path::new(&session.program)
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or(&session.program)
-}
-
-/// What to call a session in a sentence: who it is, then where. The title
-/// a program sets changes with what it does: the name the user chose comes
-/// first, then the agent, then the program.
-fn name(session: &SessionInfo, place: &str) -> String {
-    let who = [
-        session.name.as_str(),
-        session.agent.as_str(),
-        program(session),
-    ]
-    .into_iter()
-    .find(|who| !who.is_empty())
-    .unwrap_or("A program");
-    if place.is_empty() {
-        who.to_owned()
-    } else {
-        format!("{who} in {place}")
     }
 }
 
@@ -526,7 +453,7 @@ mod tests {
     }
 
     #[test]
-    fn the_user_is_told_once_of_what_an_agent_proposes() {
+    fn a_place_says_what_its_agents_propose() {
         let proposing = |status, ids: &[u64]| SessionInfo {
             proposals: ids
                 .iter()
@@ -539,13 +466,6 @@ mod tests {
             ..session(status, "")
         };
         let [none, one, two] = [&[][..], &[7], &[7, 8]].map(|ids| proposing(Status::Working, ids));
-        let told = |before, after| notice(Some(before), after, "").map(|notice| notice.body);
-        assert_eq!(told(&none, &one), Some("Task 7".to_owned()));
-        assert_eq!(told(&one, &two), Some("Task 8".to_owned()));
-        assert_eq!(told(&one, &one), None);
-        // One that was answered is no news.
-        assert_eq!(told(&two, &one), None);
-
         assert_eq!(proposed(&[&none]), None);
         let words = proposed(&[&none, &one]).expect("it is said");
         assert_eq!(words, "proposes a session · Task 7");
@@ -687,63 +607,6 @@ mod tests {
     }
 
     #[test]
-    fn the_user_is_told_when_an_agent_waits_or_finishes() {
-        let told = |before: Status, after: Status, detail: &str| {
-            notice(Some(&session(before, "")), &session(after, detail), "")
-                .map(|notice| (notice.title, notice.body))
-        };
-        assert_eq!(
-            told(Status::Working, Status::Waiting, "Bash: Run the tests"),
-            Some((
-                "claude is waiting for you".to_owned(),
-                "Bash: Run the tests".to_owned()
-            ))
-        );
-        assert_eq!(
-            told(Status::Working, Status::Done, "All tests pass."),
-            Some(("claude is done".to_owned(), "All tests pass.".to_owned()))
-        );
-        assert!(told(Status::Waiting, Status::Done, "").is_some());
-        // A turn that left tasks in the background is no end to tell.
-        assert_eq!(
-            told(Status::Working, Status::Working, "in background: Build it"),
-            None
-        );
-        // Even one that was done and wakes up to ask something.
-        assert!(told(Status::Done, Status::Waiting, "").is_some());
-
-        // What is not news: work that starts or goes on, an agent that was
-        // never seen at work, the same state again.
-        for (before, after) in [
-            (Status::None, Status::Idle),
-            (Status::Idle, Status::Working),
-            (Status::Waiting, Status::Working),
-            (Status::Done, Status::Working),
-            (Status::Idle, Status::Done),
-            (Status::None, Status::Done),
-            (Status::Waiting, Status::Waiting),
-            (Status::Done, Status::Done),
-            (Status::Working, Status::None),
-        ] {
-            assert_eq!(told(before, after, "x"), None, "{before:?} to {after:?}");
-        }
-    }
-
-    #[test]
-    fn a_session_seen_for_the_first_time_is_not_news() {
-        assert_eq!(notice(None, &session(Status::Waiting, "x"), ""), None);
-        // Nor one whose program ended.
-        let exited = SessionInfo {
-            exit: Some(Exit { code: Some(0) }),
-            ..session(Status::Done, "")
-        };
-        assert_eq!(
-            notice(Some(&session(Status::Working, "")), &exited, ""),
-            None
-        );
-    }
-
-    #[test]
     fn the_line_of_a_place_says_what_asks_the_most_of_the_user() {
         let at = |status, detail: &str, when| SessionInfo {
             status_unix_ms: when,
@@ -828,16 +691,6 @@ mod tests {
                 text: "stopped".to_owned(),
             })
         );
-        // That an agent stops with everything else is not news of it.
-        assert_eq!(
-            notice(Some(&session(Status::Working, "")), &stopped, ""),
-            None
-        );
-        assert_eq!(
-            notice(Some(&session(Status::Waiting, "x")), &stopped, ""),
-            None
-        );
-
         // Closing it ends nothing, and forgets it.
         assert_eq!(
             before_closing(&stopped),
@@ -854,42 +707,14 @@ mod tests {
     }
 
     #[test]
-    fn a_notification_names_the_session_the_way_the_user_does() {
-        let named = SessionInfo {
-            name: "api".to_owned(),
-            ..session(Status::Waiting, "")
-        };
-        let notice = notice(Some(&session(Status::Working, "")), &named, "").expect("news");
-        assert_eq!(notice.title, "api is waiting for you");
-        assert_eq!(notice.tag(), "session-3");
-        assert_eq!(about_of_tag(&notice.tag()), Some(notice.about.clone()));
+    fn a_notification_comes_back_with_what_it_is_about() {
+        let session = About::Session(SessionId::new("3"));
+        let merge = About::Merge("app".to_owned());
+        assert_eq!(session.tag(), "session-3");
+        for about in [session, merge] {
+            assert_eq!(about_of_tag(&about.tag()), Some(about));
+        }
         assert_eq!(about_of_tag("something else"), None);
-        let of_a_merge = Notice {
-            about: About::Merge("app".to_owned()),
-            ..notice
-        };
-        assert_eq!(about_of_tag(&of_a_merge.tag()), Some(of_a_merge.about));
-
-        // Where it is tells it from the others that have the same name.
-        let working = session(Status::Working, "");
-        let waiting = session(Status::Waiting, "");
-        let placed = super::notice(Some(&working), &waiting, "app › fix/scroll").expect("news");
-        assert_eq!(
-            placed.title,
-            "claude in app › fix/scroll is waiting for you"
-        );
-        let plain = SessionInfo {
-            agent: String::new(),
-            ..session(Status::Waiting, "")
-        };
-        let notice = super::notice(Some(&working), &plain, "").expect("news");
-        assert_eq!(notice.title, "claude is waiting for you");
-        let nameless = SessionInfo {
-            program: String::new(),
-            ..plain
-        };
-        let notice = super::notice(Some(&working), &nameless, "app › main").expect("news");
-        assert_eq!(notice.title, "A program in app › main is waiting for you");
     }
 
     #[test]
@@ -911,13 +736,6 @@ mod tests {
             ..titled
         };
         assert_eq!(label(&started), "claude");
-        let working = session(Status::Working, "");
-        let waiting = SessionInfo {
-            status: Status::Waiting,
-            ..started.clone()
-        };
-        let notice = notice(Some(&working), &waiting, "").expect("news");
-        assert_eq!(notice.title, "claude is waiting for you");
         let nameless = SessionInfo {
             program: String::new(),
             ..started

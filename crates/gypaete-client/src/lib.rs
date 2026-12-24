@@ -7,6 +7,7 @@
 //! one is attached to: it keeps a copy of the screen up to date, frame by
 //! frame (ADR 0015), and offers what an in-process terminal offers.
 
+mod notices;
 mod report;
 mod settings;
 mod start;
@@ -48,6 +49,10 @@ pub use gypaete_proto::{
     TogetherRequest, TogetherStep, Update, UpdateStep, WorktreeChanges, WorktreeInfo,
 };
 
+pub use crate::notices::{
+    Known, Notice, Subject, asks, notices, notices_missed, place_label, program_name,
+    worktree_label,
+};
 pub use crate::report::report;
 pub use crate::settings::{animations_in, settings_file};
 pub use crate::start::{
@@ -56,7 +61,7 @@ pub use crate::start::{
 };
 pub use crate::terminal::{LineReader, RemoteEvent, RemoteTerminal};
 pub use crate::windows::{
-    WindowLink, WindowRequest, WindowSocket, is_window_socket, window_sockets,
+    WindowLink, WindowRequest, WindowSocket, WindowWord, is_window_socket, window_sockets,
 };
 
 #[derive(Debug, thiserror::Error)]

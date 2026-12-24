@@ -142,7 +142,8 @@ Makes Gypaete usable as the daily driver. See
   with programs that stand for the agents, and not yet by hand. OpenCode and
   Mistral Vibe are started as plain programs: their status is not shown.
 - An icon in the notification area of the desktop, to see that Gypaete runs
-  and whether an agent waits, and to restart or stop it. Not in the first
+  and whether an agent waits, to be notified while the window is closed, and
+  to restart or stop it. Not in the first
   plan of this milestone: the owner asked for it on 2026-12-23. **Exists**,
   as `gypaete-tray`, which the window starts.
 - Sessions that come back when Gypaete is opened again after everything was

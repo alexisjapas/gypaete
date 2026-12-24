@@ -12,7 +12,7 @@
 use std::path::Path;
 
 use gpui::{Pixels, px};
-use gypaete_client::{MERGING_FOLDER, SessionId, SessionInfo, WorktreeInfo};
+use gypaete_client::{SessionId, SessionInfo, WorktreeInfo, worktree_label};
 
 /// Where sessions are: one working tree of a repository, or outside of
 /// every repository.
@@ -436,27 +436,7 @@ pub(crate) fn is_listed(session: &SessionInfo, worktrees: &[WorktreeInfo]) -> bo
 /// out, which is what tells it from the others of its repository. On no
 /// branch, or when the daemon did not say, the name of the worktree.
 pub(crate) fn name(place: &Place, worktree: Option<&WorktreeInfo>) -> String {
-    if let Some(together) = worktree.and_then(|worktree| worktree.together.as_ref()) {
-        let base = match together.base.as_str() {
-            "" => "main",
-            base => base,
-        };
-        return format!("Merging into {base}");
-    }
-    // A question that was asked there outlives the merge.
-    if place.worktree == MERGING_FOLDER {
-        return "worktrees merged together".to_owned();
-    }
-    match worktree {
-        Some(worktree) if !worktree.branch.is_empty() => worktree.branch.clone(),
-        // What it has checked out is not known.
-        Some(worktree) if worktree.missing && !place.is_attached() => {
-            "main working tree".to_owned()
-        }
-        Some(_) if !place.is_attached() => "(no branch)".to_owned(),
-        None if !place.is_attached() => "main working tree".to_owned(),
-        _ => place.worktree.clone(),
-    }
+    worktree_label(&place.worktree, worktree)
 }
 
 /// The start of a name, for where there is no room for the rest.

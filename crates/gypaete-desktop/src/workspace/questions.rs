@@ -12,8 +12,8 @@ use gpui::{
     ListState, Pixels, Subscription, Window, prelude::*, px,
 };
 use gypaete_client::{
-    Client, ClientError, Document, FollowUp, QueryAnswer, Question, QuestionChange, QuestionList,
-    QuestionStep, SessionId, SessionInfo,
+    self as client, Client, ClientError, Document, FollowUp, QueryAnswer, Question, QuestionChange,
+    QuestionList, QuestionStep, SessionId, SessionInfo,
 };
 
 use super::beside::{Extent, Side};
@@ -213,6 +213,17 @@ pub(super) fn left_open_by_several(count: usize) -> String {
     }
 }
 
+/// Where the user has a question in front of them, in the active window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Sight {
+    /// The panel lists it.
+    Listed,
+    /// The panel opens for it.
+    Opens,
+    /// It has to be told.
+    Elsewhere,
+}
+
 /// What the user can do so that an agent is given their answer.
 enum Way<'a> {
     /// The agent that asked is there.
@@ -305,9 +316,39 @@ impl Workspace {
         let Some(session) = &question.session else {
             return;
         };
-        let is_active = window.is_window_active();
-        if is_active && self.side() == Some(Side::Questions) && self.lists(&question.repository) {
-            return;
+        if window.is_window_active() {
+            match self.sight_of(session, &question.repository) {
+                Sight::Listed => return,
+                Sight::Opens => {
+                    self.open_questions(Some(Item::Question(question.id)), window, cx);
+                    return;
+                }
+                Sight::Elsewhere => {}
+            }
+        }
+        if let Some(info) = self.session(session) {
+            let place = Place::of(info);
+            self.tell_of_session(client::asks(info, question), &place, cx);
+        }
+    }
+
+    /// The sessions whose questions the user is shown as they are asked: the
+    /// panel lists them, or opens for them.
+    pub(crate) fn shows_questions_of(&self, window: &Window) -> Vec<SessionId> {
+        if !window.is_window_active() {
+            return Vec::new();
+        }
+        let sessions = self.sessions.iter();
+        sessions
+            .filter(|known| self.sight_of(&known.id, &known.repository) != Sight::Elsewhere)
+            .map(|known| known.id.clone())
+            .collect()
+    }
+
+    /// Where a user of this window has what the agent of a session asks.
+    fn sight_of(&self, session: &SessionId, repository: &str) -> Sight {
+        if self.side() == Some(Side::Questions) && self.lists(repository) {
+            return Sight::Listed;
         }
         let on_screen =
             self.selected() == Some(session) || self.panes().iter().any(|pane| pane.id == *session);
@@ -316,20 +357,15 @@ impl Workspace {
             || self.renaming.is_some()
             || self.said.is_some()
             || self.menu.is_some();
-        if is_active
-            && on_screen
+        let opens = on_screen
             && !is_asking
             && !self.in_settings
             && self.side().is_none()
-            && self.beside.extent() == Extent::Beside
-        {
-            self.open_questions(Some(Item::Question(question.id)), window, cx);
-            return;
-        }
-        if let Some(info) = self.session(session) {
-            let place = self.place_label(&Place::of(info));
-            let notice = status::asks(info, &place, &question.title);
-            self.tell(notice, cx);
+            && self.beside.extent() == Extent::Beside;
+        if opens {
+            Sight::Opens
+        } else {
+            Sight::Elsewhere
         }
     }
 

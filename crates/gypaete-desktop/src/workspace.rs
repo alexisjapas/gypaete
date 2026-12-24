@@ -27,6 +27,7 @@ use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasher as _, RandomState};
 use std::path::{Path, PathBuf};
+use std::rc::Weak;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -35,9 +36,9 @@ use gpui::{
     Point, ScrollHandle, SharedString, Subscription, SystemNotification, Task, Window, prelude::*,
 };
 use gypaete_client::{
-    AgentChoice, AgentInfo, Client, ClientError, ClientEvent, Comparison, CreateSession,
-    InWorktree, Question, QuestionChange, RuntimeDir, SessionId, SessionInfo, WindowRequest,
-    WorktreeInfo, replace_daemon,
+    self as client, AgentChoice, AgentInfo, Client, ClientError, ClientEvent, Comparison,
+    CreateSession, InWorktree, Known, Question, QuestionChange, RuntimeDir, SessionId, SessionInfo,
+    WindowRequest, WindowSocket, WorktreeInfo, notices, place_label, replace_daemon,
 };
 
 use crate::cli::Options;
@@ -486,6 +487,12 @@ pub(crate) struct Workspace {
     failure: Failure,
     events_task: Option<Task<()>>,
     _quit: Subscription,
+    /// Says what the user looks at when they go to another window and come
+    /// back.
+    _activation: Subscription,
+    /// How the icon of the notification area knows of this window, once it
+    /// can.
+    socket: Weak<WindowSocket>,
     /// How the window is, as of the last frame, and as it was last written
     /// for the next window.
     left: Left,
@@ -599,6 +606,10 @@ impl Workspace {
             failure,
             events_task: None,
             _quit: quit,
+            _activation: cx.observe_window_activation(window, |this, window, _| {
+                this.say_what_is_looked_at(window);
+            }),
+            socket: Weak::new(),
             left: left.clone(),
             written: left.clone(),
             writing: None,
@@ -715,11 +726,7 @@ impl Workspace {
     /// repository, then what the list calls it. Nothing for what is in no
     /// repository.
     fn place_label(&self, place: &Place) -> String {
-        if place.is_loose() {
-            return String::new();
-        }
-        let name = places::name(place, self.worktree(place));
-        format!("{} › {name}", place.repository)
+        place_label(&place.repository, &place.worktree, self.worktree(place))
     }
 
     /// The same, for what is said or asked about a whole repository or one
@@ -930,7 +937,15 @@ impl Workspace {
                 }
                 let selected = self.selected() == Some(&info.id);
                 let before = self.sessions.iter().find(|known| known.id == info.id);
-                let notice = status::notice(before, &info, &self.place_label(&Place::of(&info)));
+                // Only what changes is news, and whoever is looking at the
+                // session sees what it does.
+                let news = match before {
+                    Some(before) if self.looks_at(window) != Some(&info.id) => {
+                        notices(&Known::from(before), &info)
+                    }
+                    _ => Vec::new(),
+                };
+                let place = Place::of(&info);
                 // A session that was stopped under its terminal has none
                 // left to show: what is shown instead says so. A view that
                 // is starting the session, or says why it could not, stays.
@@ -953,11 +968,8 @@ impl Workspace {
                 }
                 self.withdraw_what_goes_on(window, cx);
                 self.forget_choices(window, cx);
-                // Whoever is looking at the session sees what it does.
-                if let Some(notice) = notice
-                    && !(selected && !self.is_covered() && window.is_window_active())
-                {
-                    self.tell(notice, cx);
+                for notice in news {
+                    self.tell_of_session(notice, &place, cx);
                 }
                 cx.notify();
             }
@@ -1076,17 +1088,60 @@ impl Workspace {
         .detach();
     }
 
-    /// Tells the user through the system, for when the window is not what
-    /// they are looking at.
+    /// Tells the user through the system, for when the session is not what
+    /// they are looking at. The icon of the notification area does it, for
+    /// every window and without any; without the icon it is for the window
+    /// (ADR 0045).
+    fn tell_of_session(&mut self, notice: client::Notice, place: &Place, cx: &mut Context<Self>) {
+        if self
+            .socket
+            .upgrade()
+            .is_some_and(|socket| socket.leaves_to_the_icon(&notice.session, &notice.subject))
+        {
+            return;
+        }
+        let notice = Notice {
+            title: notice.title(&self.place_label(place)),
+            about: About::Session(notice.session),
+            body: notice.body,
+        };
+        self.tell(notice, cx);
+    }
+
+    /// Tells the user through the system. What is not about a session, only
+    /// the window tells.
     fn tell(&mut self, notice: Notice, cx: &mut Context<Self>) {
         #[cfg(test)]
         self.notices.push(notice.clone());
         cx.show_system_notification(SystemNotification {
-            tag: notice.tag().into(),
+            tag: notice.about.tag().into(),
             title: notice.title.into(),
             body: notice.body.into(),
             actions: Vec::new(),
         });
+    }
+
+    /// The session the user is looking at: the one that has the keys, on the
+    /// screen of the window they work in.
+    fn looks_at(&self, window: &Window) -> Option<&SessionId> {
+        let looks = window.is_window_active() && !self.is_covered();
+        self.selected().filter(|_| looks)
+    }
+
+    /// Tells the icon of the notification area what is looked at, if it
+    /// changed: it says nothing of that session, nor of what is asked in
+    /// those whose questions the user is shown.
+    pub(crate) fn say_what_is_looked_at(&self, window: &Window) {
+        if let Some(socket) = self.socket.upgrade() {
+            socket.shows_questions_of(&self.shows_questions_of(window));
+            socket.looks_at(self.looks_at(window));
+        }
+    }
+
+    /// The icon can know of this window, from here on.
+    pub(crate) fn is_known_by(&mut self, socket: Weak<WindowSocket>, window: &Window) {
+        self.socket = socket;
+        self.say_what_is_looked_at(window);
     }
 
     /// The icon of the notification area asks something of this window.

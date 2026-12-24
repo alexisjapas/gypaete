@@ -128,8 +128,11 @@ terminal can be started too.
   agent is doing: idle, working, waiting or done, with what it waits for or the
   first line of its last answer. OpenCode and Mistral Vibe are started as plain
   programs, without a status.
-- **Notifications.** The window sends a desktop notification when an agent
-  starts waiting or finishes, unless you are looking at it.
+- **Notifications.** A desktop notification comes when an agent starts waiting,
+  asks you something or finishes, unless you are looking at it, also while the
+  window is closed. A click on it opens the session, and it goes away once it is
+  out of date. The icon of the notification area sends them; without it the
+  window does, while it is open.
 - **Your files are not touched.** The agent is given its hooks on its command
   line. An agent you type yourself in a shell session is therefore not
   followed. [architecture.md](architecture.md#status-from-hooks) says how it

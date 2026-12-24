@@ -177,9 +177,10 @@ fn run(options: Options) -> anyhow::Result<()> {
         }
     }
 
-    // How the icon knows of this window, and asks it to hide or to show a
-    // session. It is no more once the application has quit: how the window
-    // was left is written by then, and the icon can open the next one.
+    // How the icon knows of this window and of what is looked at in it, and
+    // asks it to hide or to show a session. It is no more once the
+    // application has quit: how the window was left is written by then, and
+    // the icon can open the next one.
     let socket = Rc::new(RefCell::new(None));
     let opened = Rc::clone(&socket);
     // A measurement is not a window to hide.
@@ -244,7 +245,14 @@ fn run(options: Options) -> anyhow::Result<()> {
                 match WindowSocket::open(&directory, move |request| {
                     let _ = sender.send_blocking(request);
                 }) {
-                    Ok(socket) => *opened.borrow_mut() = Some(socket),
+                    Ok(socket) => {
+                        let socket = Rc::new(socket);
+                        let known_by = Rc::downgrade(&socket);
+                        *opened.borrow_mut() = Some(socket);
+                        let _ = window.update(cx, |workspace, window, _| {
+                            workspace.is_known_by(known_by, window);
+                        });
+                    }
                     Err(error) => {
                         log::warn!("the icon does not know of this window: {error}");
                     }

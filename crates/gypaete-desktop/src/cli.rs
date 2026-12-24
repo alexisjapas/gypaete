@@ -17,7 +17,9 @@ there already.
 Options:
       --session <ID>      Show this session first, instead of the most
                           recent one
-      --no-tray           Do not start the icon of the notification area
+      --no-tray           Do not start the icon of the notification area.
+                          Without one, nothing notifies you while no window
+                          is open
       --metrics           Print frame and memory statistics on exit
       --bench-typing[=N]  Type N characters (default 300) into `cat` in a
                           session of its own, print the measured input

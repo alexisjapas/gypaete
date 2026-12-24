@@ -284,6 +284,36 @@ fn a_question_opens_in_front_of_its_terminal_and_is_answered_there() {
 
 #[test]
 #[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn the_window_says_whose_questions_it_shows() {
+    let mut harness = Harness::start("printf one; cat");
+    let agents = agents_in(&mut harness, &["merge-together", "bones"]);
+    harness.act(|window, w, cx| window.select(agents[0].clone(), w, cx));
+    harness.draw();
+    let shows = |harness: &mut Harness| {
+        let mut shown = Vec::new();
+        harness.act(|window, w, _| shown = window.shows_questions_of(w));
+        agents
+            .iter()
+            .map(|id| shown.contains(id))
+            .collect::<Vec<_>>()
+    };
+    // The panel would open for the one that is on the screen.
+    assert_eq!(shows(&mut harness), [true, false]);
+    // Not over the changes, nor without room for it.
+    harness.click_on("changes");
+    harness.draw();
+    assert_eq!(shows(&mut harness), [false, false]);
+    // It lists what is asked in the whole project.
+    harness.press("ctrl-shift-q");
+    harness.draw();
+    assert_eq!(shows(&mut harness), [true, true]);
+    harness.press("ctrl-shift-q");
+    harness.resize(700., 600.);
+    assert_eq!(shows(&mut harness), [false, false]);
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
 fn a_question_asked_elsewhere_is_told_and_opens_nothing() {
     let mut harness = Harness::start("printf one; cat");
     let agents = agents_in(&mut harness, &["merge-together", "bones"]);

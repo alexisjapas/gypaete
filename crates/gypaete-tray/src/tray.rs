@@ -1,11 +1,12 @@
 //! What the icon does: it follows the daemon of its directory, shows what
-//! it finds there, and does what its menu is asked.
+//! it finds there, tells the user what they are not looking at, and does
+//! what its menu is asked.
 //!
 //! Nothing is looked at again after a delay. The daemon reports what
 //! changes, the kernel tells when the socket of a daemon or of a window
-//! appears and when a window is no more, and the
-//! desktop tells what the user clicks: each is an event of one loop. The
-//! one thing that comes with time is the eye that blinks.
+//! appears and when a window is no more, a window says what is looked at in
+//! it, and the desktop tells what the user clicks: each is an event of one
+//! loop. The one thing that comes with time is the eye that blinks.
 
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt as _;
@@ -17,14 +18,17 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use gypaete_client::{
-    Client, ClientEvent, OwnProgram, Question, QuestionList, RUNTIME_DIR_VARIABLE, RuntimeDir,
-    SessionId, SessionInfo, WindowLink, WindowRequest, animations_in, daemon_program,
-    is_window_socket, settings_file, wait_for_starting_daemon, window_program, window_sockets,
+    Client, ClientEvent, Notice, OwnProgram, Question, QuestionList, RUNTIME_DIR_VARIABLE,
+    RuntimeDir, SessionId, SessionInfo, Subject, WindowLink, WindowRequest, WindowWord,
+    animations_in, daemon_program, is_window_socket, settings_file, wait_for_starting_daemon,
+    window_program, window_sockets,
 };
 
 use crate::blinks::Blinks;
 use crate::eye::Drawing;
-use crate::notifier::{self, Notifier, Told};
+use crate::news::News;
+use crate::notifications::{Notifications, Shown as Notification, Whereabouts};
+use crate::notifier::{Notifier, Told};
 use crate::shown::{self, Action, Build, Daemon, Shown};
 use crate::{describe, eye, watch};
 
@@ -65,12 +69,17 @@ enum Event {
     Next,
     /// The socket of a window appeared: the window is open.
     WindowOpened(PathBuf),
+    /// The window of this number says something.
+    WindowSaid(u64, WindowWord),
     /// The window of this number is no more.
     WindowClosed(u64),
     /// The program of the window that was started under this number ended.
     WindowEnded(u64),
     /// The desktop told something of the icon.
     Desktop(Told),
+    /// The user clicked on a notification of this session. With it comes
+    /// what lets a window take the focus, if the desktop gave it.
+    Clicked(SessionId, Option<String>),
     /// What the user asked for could not be done.
     Failed(String),
     /// The session bus is no more: nothing can show the icon.
@@ -99,6 +108,13 @@ struct OpenWindow {
     number: u64,
     socket: PathBuf,
     link: WindowLink,
+    /// The session its user is looking at.
+    looks_at: Option<SessionId>,
+    /// Those whose questions its user is shown in it.
+    shows_questions_of: Vec<SessionId>,
+    /// It did not say what is looked at in it: it is of a build that tells
+    /// the user what happens by itself.
+    tells_by_itself: bool,
 }
 
 /// A window that was started and is not open yet.
@@ -115,6 +131,9 @@ struct Tray {
     events: Sender<Event>,
     /// `None` while no daemon runs.
     daemon: Option<Connected>,
+    /// What the user was told, and what is news to them.
+    news: News,
+    notifications: Notifications,
     /// How many connections were tried: what one of them still reports
     /// after it was given up is told apart by its number.
     connections: u64,
@@ -179,11 +198,29 @@ pub(crate) fn run(config: Config) -> Result<(), String> {
     })
     .map_err(|error| format!("cannot watch {}: {error}", windows.display()))?;
 
+    // What the program that ran in this process before knew, if it was
+    // this one: before anything can have it run again.
+    let (news, shown) = take_memory(&directory);
+    // Before the icon is there: once it is, the end of the bus is not
+    // missed, and a bus that cannot be reached shows no icon at all.
+    let (clicked, gone) = (events.clone(), events.clone());
+    let notifications = Notifications::start(
+        shown,
+        move |session, token| {
+            let _ = clicked.send(Event::Clicked(session, token));
+        },
+        move || {
+            let _ = gone.send(Event::BusGone);
+        },
+    )?;
+
     let mut tray = Tray {
         directory,
         own,
         events: events.clone(),
         daemon: None,
+        news,
+        notifications,
         connections: 0,
         windows: Vec::new(),
         opening: None,
@@ -195,17 +232,14 @@ pub(crate) fn run(config: Config) -> Result<(), String> {
         blinks: Blinks::default(),
     };
     tray.give_way();
-    tray.connect();
+    // The windows first: what they told and what is looked at in them is
+    // known when the sessions are.
     for socket in window_sockets(&tray.directory) {
         tray.window_opened(&socket);
     }
+    tray.connect();
 
-    // Before the icon is there: once it is, the end of the bus is not
-    // missed, and a bus that cannot be reached shows no icon at all.
-    let told = events.clone();
-    notifier::when_the_bus_is_gone(move || {
-        let _ = events.send(Event::BusGone);
-    })?;
+    let told = events;
     let notifier = Notifier::start(
         tray.shown(),
         &drawings,
@@ -242,6 +276,8 @@ pub(crate) fn run(config: Config) -> Result<(), String> {
         }
     }
     if !tray.bus_gone {
+        tray.notifications.take_all_back();
+        tray.notifications.settle();
         notifier.stop();
     }
     Ok(())
@@ -267,18 +303,21 @@ fn wait(inbox: &Receiver<Event>, wakes: Option<Instant>) -> Next {
     }
 }
 
-/// What agents ask the user and is not answered. Nothing from a daemon that
-/// cannot tell: it is older than the request.
-fn open_questions(client: &Client) -> Vec<Question> {
-    let list = client.list_questions().unwrap_or_else(|error| {
-        if !error.is_unsupported() {
-            log::warn!("cannot tell what is asked: {}", describe(&error));
+/// What agents ask the user and is not answered. `None` from a daemon that
+/// cannot tell, as one that is older than the request.
+fn open_questions(client: &Client) -> Option<Vec<Question>> {
+    match client.list_questions() {
+        Ok(QuestionList { mut questions, .. }) => {
+            questions.retain(Question::is_open);
+            Some(questions)
         }
-        QuestionList::default()
-    });
-    let mut questions = list.questions;
-    questions.retain(Question::is_open);
-    questions
+        Err(error) => {
+            if !error.is_unsupported() {
+                log::warn!("cannot tell what is asked: {}", describe(&error));
+            }
+            None
+        }
+    }
 }
 
 /// Whether the user lets things move, which they choose in the window. Read
@@ -286,6 +325,37 @@ fn open_questions(client: &Client) -> Vec<Question> {
 fn may_move() -> bool {
     // Without the file, nothing was chosen.
     std::fs::read_to_string(settings_file()).map_or(true, |words| animations_in(&words))
+}
+
+/// What an icon leaves for the program that runs next in its process, as
+/// lines of text. The number of the process comes first: left by another
+/// one, which was to be run again and was not, it is from another time.
+fn memory(news: &News, shown: &[Notification]) -> String {
+    let mut lines = vec![format!("{PROCESS} {}", std::process::id())];
+    lines.extend(news.to_lines());
+    lines.extend(shown.iter().filter_map(Notification::to_line));
+    lines.push(String::new());
+    lines.join("\n")
+}
+
+const PROCESS: &str = "process";
+
+/// Takes what [`memory`] wrote, which is then no longer there.
+fn take_memory(directory: &RuntimeDir) -> (News, Vec<Notification>) {
+    let file = directory.tray_memory();
+    let written = std::fs::read_to_string(&file).unwrap_or_default();
+    let _ = std::fs::remove_file(&file);
+    let (mut news, mut shown) = (News::default(), Vec::new());
+    let mut lines = written.lines();
+    if lines.next() == Some(&format!("{PROCESS} {}", std::process::id())) {
+        for line in lines {
+            match Notification::from_line(line) {
+                Some(notification) => shown.push(notification),
+                None => news.take_line(line),
+            }
+        }
+    }
+    (news, shown)
 }
 
 impl Tray {
@@ -358,7 +428,7 @@ impl Tray {
         self.daemon = Some(Connected {
             client,
             sessions,
-            questions,
+            questions: Vec::new(),
             build,
         });
 
@@ -370,6 +440,73 @@ impl Tray {
             let reason = self.start_again(&[]);
             log::warn!("the icon stays the build that was replaced: {reason}");
         }
+        self.catch_up();
+        if let Some(questions) = questions {
+            self.asked_of_the_user(questions);
+        }
+    }
+
+    /// Takes in the questions that are open: tells the user of those that
+    /// are new, and takes back those that are answered.
+    fn asked_of_the_user(&mut self, questions: Vec<Question>) {
+        let Some(daemon) = &mut self.daemon else {
+            return;
+        };
+        let news = self.news.asked(&questions, &daemon.sessions);
+        self.notifications
+            .keep_questions(|id| questions.iter().any(|question| question.id == id));
+        daemon.questions = questions;
+        let sessions = daemon.sessions.clone();
+        for notice in news {
+            if let Some(session) = sessions.iter().find(|known| known.id == notice.session) {
+                self.tell(notice, session);
+            }
+        }
+    }
+
+    /// Tells the user what happened in the sessions since they were last
+    /// followed, and takes back what is over.
+    fn catch_up(&mut self) {
+        let Some(daemon) = &self.daemon else {
+            return;
+        };
+        let sessions = daemon.sessions.clone();
+        let news = self.news.listed(&sessions);
+        self.notifications
+            .keep_those_of(|known| sessions.iter().any(|session| session.id == *known));
+        for session in &sessions {
+            self.notifications
+                .keep(&session.id, |subject| subject.is_current(session));
+        }
+        for notice in news {
+            if let Some(session) = sessions.iter().find(|known| known.id == notice.session) {
+                self.tell(notice, session);
+            }
+        }
+    }
+
+    /// Tells the user, unless they are looking at the session, or are told
+    /// by a window.
+    fn tell(&self, notice: Notice, session: &SessionInfo) {
+        let sees = |window: &OpenWindow| {
+            window.tells_by_itself
+                || match notice.subject {
+                    Subject::Question(_) => window.shows_questions_of.contains(&session.id),
+                    _ => window.looks_at.as_ref() == Some(&session.id),
+                }
+        };
+        if self.windows.iter().any(sees) {
+            return;
+        }
+        let Some(daemon) = &self.daemon else {
+            return;
+        };
+        let place = Whereabouts {
+            client: daemon.client.clone(),
+            repository: session.repository.clone(),
+            worktree: session.worktree.clone(),
+        };
+        self.notifications.show(notice, place);
     }
 
     /// Another icon was started for the directory and found this one in its
@@ -389,7 +526,7 @@ impl Tray {
             .as_ref()
             .is_some_and(|own| own.is_another_build_than(&program));
         if another {
-            let error = Command::new(&program).exec();
+            let error = self.become_program(&program, &[]);
             log::warn!(
                 "the icon stays the build it is: cannot run {}: {error}",
                 program.display()
@@ -404,8 +541,21 @@ impl Tray {
         let Some(own) = &self.own else {
             return "where this program is cannot be told".to_owned();
         };
-        let error = Command::new(own.path()).args(arguments).exec();
+        let error = self.become_program(own.path(), arguments);
         format!("cannot run {}: {error}", own.path().display())
+    }
+
+    /// Runs `program` in the place of this process, and leaves it what the
+    /// user was told. Returns only if that could not be done.
+    fn become_program(&self, program: &Path, arguments: &[&str]) -> std::io::Error {
+        let memory = memory(&self.news, &self.notifications.settle());
+        let file = self.directory.tray_memory();
+        if let Err(error) = std::fs::write(&file, memory) {
+            log::warn!("the next icon does not know what the user was told: {error}");
+        }
+        let error = Command::new(program).args(arguments).exec();
+        let _ = std::fs::remove_file(&file);
+        error
     }
 
     fn handle(&mut self, event: Event) -> Flow {
@@ -422,6 +572,7 @@ impl Tray {
             // From a connection that was given up.
             Event::Daemon(..) => {}
             Event::WindowOpened(socket) => self.window_opened(&socket),
+            Event::WindowSaid(number, word) => self.window_said(number, word),
             Event::WindowClosed(number) => self.window_closed(number),
             Event::WindowEnded(number) => {
                 log::info!("the program of a window ended");
@@ -434,6 +585,9 @@ impl Tray {
                 }
             }
             Event::Desktop(Told::Asked(action, token)) => return self.asked(action, token),
+            Event::Clicked(session, token) => {
+                return self.asked(Action::Open(Some(session)), token);
+            }
             Event::Desktop(Told::Opened) => self.blinks.clicked(may_move, Instant::now()),
             Event::Desktop(Told::Area(area)) => self.area = area,
             Event::Failed(reason) => self.failure = Some(reason),
@@ -450,6 +604,14 @@ impl Tray {
     fn heard(&mut self, event: ClientEvent) -> Flow {
         match event {
             ClientEvent::SessionAdded(info) | ClientEvent::SessionChanged(info) => {
+                // `None` for what was said before the sessions were listed.
+                if let Some(news) = self.news.reported(&info) {
+                    self.notifications
+                        .keep(&info.id, |subject| subject.is_current(&info));
+                    for notice in news {
+                        self.tell(notice, &info);
+                    }
+                }
                 if let Some(daemon) = &mut self.daemon {
                     match daemon.sessions.iter_mut().find(|known| known.id == info.id) {
                         Some(known) => *known = info,
@@ -458,13 +620,16 @@ impl Tray {
                 }
             }
             ClientEvent::SessionRemoved(session) => {
+                self.news.removed(&session);
+                self.notifications.keep(&session, |_| false);
                 if let Some(daemon) = &mut self.daemon {
                     daemon.sessions.retain(|known| known.id != session);
                 }
             }
             ClientEvent::QuestionsChanged => {
-                if let Some(daemon) = &mut self.daemon {
-                    daemon.questions = open_questions(&daemon.client);
+                let questions = self.daemon.as_ref().map(|daemon| &daemon.client);
+                if let Some(questions) = questions.and_then(open_questions) {
+                    self.asked_of_the_user(questions);
                 }
             }
             ClientEvent::WorktreesChanged
@@ -491,11 +656,18 @@ impl Tray {
         }
         self.numbered += 1;
         let (number, events) = (self.numbered, self.events.clone());
-        let link = WindowLink::connect(socket, move || {
-            let _ = events.send(Event::WindowClosed(number));
-        });
-        let link = match link {
-            Ok(link) => link,
+        let said = events.clone();
+        let link = WindowLink::connect(
+            socket,
+            move |word| {
+                let _ = said.send(Event::WindowSaid(number, word));
+            },
+            move || {
+                let _ = events.send(Event::WindowClosed(number));
+            },
+        );
+        let (link, greeting) = match link {
+            Ok(met) => met,
             Err(error) => {
                 log::info!("no window on {}: {error}", socket.display());
                 return;
@@ -510,7 +682,39 @@ impl Tray {
             number,
             socket: socket.to_owned(),
             link,
+            looks_at: None,
+            shows_questions_of: Vec::new(),
+            tells_by_itself: true,
         });
+        for word in greeting {
+            self.window_said(number, word);
+        }
+    }
+
+    fn window_said(&mut self, number: u64, word: WindowWord) {
+        match word {
+            WindowWord::Told(session, subject) => self.news.told_by_a_window(session, subject),
+            WindowWord::ShowsQuestionsOf(sessions) => {
+                for session in &sessions {
+                    self.notifications
+                        .keep(session, |subject| !matches!(subject, Subject::Question(_)));
+                }
+                if let Some(window) = self.windows.iter_mut().find(|open| open.number == number) {
+                    window.shows_questions_of = sessions;
+                }
+            }
+            WindowWord::LooksAt(session) => {
+                // They see there what they were told.
+                if let Some(session) = &session {
+                    self.notifications
+                        .keep(session, |subject| matches!(subject, Subject::Question(_)));
+                }
+                if let Some(window) = self.windows.iter_mut().find(|open| open.number == number) {
+                    window.looks_at = session;
+                    window.tells_by_itself = false;
+                }
+            }
+        }
     }
 
     fn window_closed(&mut self, number: u64) {
