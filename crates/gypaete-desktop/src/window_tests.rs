@@ -4937,7 +4937,7 @@ fn the_mark_of_an_agent_that_works_turns() {
     // Nothing is drawn again while nothing works.
     harness.act(|window, _, _| assert!(!window.is_turning()));
     let idle = mark(&mut harness);
-    std::thread::sleep(Duration::from_millis(100));
+    harness.cx.advance_clock(Duration::from_millis(100));
     assert!(mark(&mut harness) == idle);
 
     let working = AgentEvent::new(AgentEventKind::TurnStarted);
@@ -4948,7 +4948,7 @@ fn the_mark_of_an_agent_that_works_turns() {
     let before = mark(&mut harness);
     // It rests for a part of its turn.
     let moved = (0..20).any(|_| {
-        std::thread::sleep(Duration::from_millis(100));
+        harness.cx.advance_clock(Duration::from_millis(100));
         mark(&mut harness) != before
     });
     assert!(moved, "the mark did not move");
