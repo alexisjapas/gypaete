@@ -57,6 +57,9 @@ const MERGE: &str = "Merge";
 /// The height of what is above the list and above the terminal: their lower
 /// edges are one line.
 const HEADER_HEIGHT: Pixels = px(54.);
+/// How far the eye is from the side of the window: in the middle of a folded
+/// list.
+const EYE_LEFT: Pixels = px(14.);
 /// A window that is less high than this keeps its room for the list and the
 /// terminal: its name is not above the list, and the tabs are less high.
 const COMPACT_HEIGHT: Pixels = px(360.);
@@ -634,7 +637,7 @@ impl Workspace {
     /// How wide the list has to be for the eye, the name of the window and,
     /// when an agent waits, how many do.
     fn brand_width(waits: bool) -> Pixels {
-        let name = px(14.) + SMALL_EYE + px(10.) + WORDMARK.width + px(12.);
+        let name = EYE_LEFT + SMALL_EYE + px(10.) + WORDMARK.width + px(12.);
         if waits { name + WAITING_WIDTH } else { name }
     }
 
@@ -697,7 +700,9 @@ impl Workspace {
                 .flex_shrink_0()
                 .flex()
                 .items_center()
-                .justify_center()
+                // Where it is in the wide list: it stays under the pointer
+                // that clicked on it.
+                .pl(EYE_LEFT)
                 .child(eye);
         }
         let name = (Self::brand_width(pill.is_some()) <= width).then(|| {
@@ -712,7 +717,7 @@ impl Workspace {
             .flex()
             .items_center()
             .gap(px(10.))
-            .pl(px(14.))
+            .pl(EYE_LEFT)
             .pr(px(12.))
             .child(eye)
             .child(

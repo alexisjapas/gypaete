@@ -4053,11 +4053,14 @@ fn the_eye_makes_the_list_narrow_and_wide_again() {
     add_a_repository(&mut harness, "app");
     let left = |harness: &mut Harness| harness.part("shown").left();
     let wide = left(&mut harness);
+    let eye = harness.part("eye");
 
     harness.click_on("eye");
     harness.wait_for_window("the list is narrow", |window| window.panel.folded);
     let narrow = left(&mut harness);
     assert!(narrow < px(80.) && wide > px(200.), "{narrow:?} {wide:?}");
+    // It is still under the pointer, to the pixel.
+    assert_eq!(harness.part("eye"), eye);
     harness.wait_for_marble();
     harness.picture("narrow_list");
     // Its places are still there to be shown.
@@ -4072,6 +4075,7 @@ fn the_eye_makes_the_list_narrow_and_wide_again() {
     harness.wait_for_window("the list is wide", |window| !window.panel.folded);
     harness.resize(1000., 600.);
     assert_eq!(left(&mut harness), wide);
+    assert_eq!(harness.part("eye"), eye);
 }
 
 #[test]
