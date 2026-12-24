@@ -733,6 +733,11 @@ impl Registry {
                     Ok(ServerReply::Repository(repository))
                 });
             }
+            ClientRequest::MoveRepository { name, before } => {
+                self.work(request, Work::Changes, move |all| {
+                    all.reorder(&name, &before).map(|()| ServerReply::Ok)
+                });
+            }
             ClientRequest::ListRepositories => {
                 self.work(request, Work::Reads, |all| {
                     all.list().map(ServerReply::Repositories)

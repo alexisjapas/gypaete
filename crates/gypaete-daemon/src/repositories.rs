@@ -2,8 +2,9 @@
 //!
 //! Git is the record of which worktrees exist, and the host of each session
 //! keeps where its session was started. All that is stored here is the list
-//! of repositories: a name and a path each, in one file. What was said to be
-//! ready to be merged is kept beside it, by [`crate::ready`].
+//! of repositories: a name and a path each, in one file, in the order its
+//! users gave them (ADR 0037). What was said to be ready to be merged is kept
+//! beside it, by [`crate::ready`].
 //!
 //! Everything here runs git or touches the disk, which can take time: it is
 //! called from a thread of its own, never from the one that owns the state
@@ -311,6 +312,35 @@ impl Repositories {
             if known.len() == before {
                 return Err(no_repository(name));
             }
+            Ok(())
+        })
+    }
+
+    /// Puts a repository before the one called `before` in the list, or
+    /// after all of them when it is empty.
+    pub(crate) fn reorder(&self, name: &str, before: &str) -> Result<(), ErrorReply> {
+        self.change(|known| {
+            let at = |known: &[Known], name: &str| {
+                known
+                    .iter()
+                    .position(|known| known.name == name)
+                    .ok_or_else(|| no_repository(name))
+            };
+            let from = at(known, name)?;
+            if name == before {
+                return Ok(());
+            }
+            // Nothing is taken out before it is known where it goes.
+            if !before.is_empty() {
+                at(known, before)?;
+            }
+            let moved = known.remove(from);
+            let to = if before.is_empty() {
+                known.len()
+            } else {
+                at(known, before)?
+            };
+            known.insert(to, moved);
             Ok(())
         })
     }

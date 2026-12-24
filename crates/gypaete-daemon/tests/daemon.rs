@@ -2336,6 +2336,67 @@ fn repositories_are_added_listed_and_forgotten() {
 }
 
 #[test]
+fn repositories_are_listed_in_the_order_they_are_given() {
+    let directory = TestDir::new();
+    let daemon = directory.start();
+    let mut watcher = directory.client();
+    let mut client = directory.client();
+    watcher.expect_ok(ClientRequest::Subscribe);
+    let changed = |event: &ServerEvent| *event == ServerEvent::WorktreesChanged;
+    for name in ["one", "two", "three"] {
+        let path = directory.repository(name);
+        client
+            .add_repository(&path, "")
+            .expect("the repository is added");
+        watcher.event(changed);
+    }
+    let place = |name: &str, before: &str| ClientRequest::MoveRepository {
+        name: name.to_owned(),
+        before: before.to_owned(),
+    };
+    let names = |client: &mut TestClient| -> Vec<String> {
+        let repositories = client.repositories();
+        repositories.into_iter().map(|known| known.name).collect()
+    };
+
+    // Up, down, and to the end. Everybody is told.
+    client.expect_ok(place("three", "one"));
+    watcher.event(changed);
+    assert_eq!(names(&mut client), ["three", "one", "two"]);
+    client.expect_ok(place("three", "two"));
+    assert_eq!(names(&mut client), ["one", "three", "two"]);
+    client.expect_ok(place("one", ""));
+    assert_eq!(names(&mut client), ["three", "two", "one"]);
+    client.expect_ok(place("two", "two"));
+    assert_eq!(names(&mut client), ["three", "two", "one"]);
+
+    // One of them is not known: nothing moves.
+    for (request, unknown) in [
+        (place("four", "one"), "four"),
+        (place("three", "four"), "four"),
+    ] {
+        let error = client.expect_error(request);
+        assert_eq!(error.code, ErrorCode::NotFound);
+        assert_eq!(error.message, format!("no repository is called {unknown}"));
+    }
+
+    // The order outlasts the daemon, the worktrees are listed in it, and
+    // what is added comes last.
+    drop((client, watcher));
+    drop(daemon);
+    let _daemon = directory.start();
+    let mut client = directory.client();
+    let four = directory.repository("four");
+    client
+        .add_repository(&four, "")
+        .expect("the repository is added");
+    assert_eq!(names(&mut client), ["three", "two", "one", "four"]);
+    let listed = client.worktrees("");
+    let listed: Vec<&str> = listed.iter().map(|tree| tree.repository.as_str()).collect();
+    assert_eq!(listed, ["three", "two", "one", "four"]);
+}
+
+#[test]
 fn a_repository_without_a_name_is_called_after_its_directory() {
     let directory = TestDir::new();
     let _daemon = directory.start();

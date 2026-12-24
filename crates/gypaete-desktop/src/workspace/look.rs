@@ -16,6 +16,7 @@ use gypaete_client::{AgentInfo, Comparison, SessionId, SessionInfo, Status, Work
 
 use super::bones::GROUND;
 use super::frame::{Around, to_the_last_pixel};
+use super::order;
 use super::remotes;
 use super::review::ReviewEdge;
 use super::{
@@ -26,7 +27,7 @@ use crate::gaze::Gaze;
 use crate::marble::{LIST, PAGE, marble};
 use crate::marks::{self, Eye, LARGE_EYE, MARK, SMALL_EYE, WORDMARK};
 use crate::menu::{self, Action, Runs};
-use crate::places::{self, Line, Place, Row};
+use crate::places::{self, Line, Place, Row, Stack};
 use crate::settings::{self, Frame};
 use crate::spine;
 use crate::split::{Axis, Layout, Zone};
@@ -65,7 +66,7 @@ const MERGE: &str = "Merge";
 const HEADER_HEIGHT: Pixels = px(54.);
 /// How far the eye is from the side of the window: in the middle of a folded
 /// list.
-const EYE_LEFT: Pixels = px(14.);
+const EYE_LEFT: Pixels = px(22.);
 /// A window that is less high than this keeps its room for the list and the
 /// terminal: its name is not above the list, and the tabs are less high.
 const COMPACT_HEIGHT: Pixels = px(360.);
@@ -74,11 +75,22 @@ const COMPACT_TABS_HEIGHT: Pixels = px(32.);
 /// themselves: what the list says already is not said again above them.
 const NARROW_TABS: Pixels = px(480.);
 /// The cell of the main working tree of a repository in a folded list, and
-/// how high that of a worktree is.
-const CELL: Pixels = px(30.);
-const SMALL_CELL: Pixels = px(15.);
+/// those of its worktrees, in rows under it: both are squares.
+const CELL: Pixels = px(34.);
+const SMALL_CELL: Pixels = px(22.);
 /// The mark of a worktree there.
-pub(super) const SMALL_MARK: Pixels = px(11.);
+pub(super) const SMALL_MARK: Pixels = px(14.);
+/// What is between two cells, and what is around those of a repository
+/// and around its name.
+const CELL_GAP: Pixels = px(2.);
+const AROUND_CELLS: Pixels = px(7.);
+const AROUND_SPINE: Pixels = px(4.);
+/// How high a `+` is.
+const PLUS: Pixels = px(20.);
+/// What is under a folded list: how high the buttons with a sign are, with
+/// the room around it, and what is between two of them.
+const FOLDED_BUTTON: Pixels = px(24.);
+const FOLDED_FOOTER_GAP: Pixels = px(6.);
 /// How wide what is between two terminals is for the pointer, and between
 /// the list and them. What is drawn is one line.
 pub(super) const DIVIDER_WIDTH: Pixels = px(7.);
@@ -151,10 +163,11 @@ impl Render for Tip {
     }
 }
 
-/// What follows the pointer while a tab is dragged: its name.
-struct Dragged {
-    label: SharedString,
-    colors: Colors,
+/// What follows the pointer while a tab or a repository is dragged: its
+/// name.
+pub(super) struct Dragged {
+    pub(super) label: SharedString,
+    pub(super) colors: Colors,
 }
 
 impl Render for Dragged {
@@ -220,6 +233,16 @@ impl Look {
         } else {
             HEADER_HEIGHT
         }
+    }
+
+    /// The room above and under the lines of the list.
+    fn around_the_list(self) -> (Pixels, Pixels) {
+        (if self.compact { px(6.) } else { px(2.) }, px(8.))
+    }
+
+    /// The room above and under what is under the list.
+    fn around_the_footer(self) -> Pixels {
+        if self.compact { px(4.) } else { px(10.) }
     }
 }
 
@@ -459,6 +482,16 @@ fn ticked_by_a_click(line: Div, look: Look) -> Div {
         .hover(move |style| style.text_color(look.colors.title_on_stone))
 }
 
+/// The color of the name of a repository in a folded list: the one that has
+/// the place that is shown stands out.
+fn spine_color(holds_shown: bool, colors: &Colors) -> Hsla {
+    if holds_shown {
+        colors.title_on_stone
+    } else {
+        colors.dim_on_stone
+    }
+}
+
 /// What is under the pointer where a sign alone is what is clicked.
 pub(super) fn touched(colors: &Colors) -> Hsla {
     colors.accent.opacity(0.28)
@@ -528,7 +561,7 @@ fn plus(id: impl Into<ElementId>, selected: bool, tip: String, look: Look) -> St
     div()
         .id(id)
         .flex_shrink_0()
-        .size(px(20.))
+        .size(PLUS)
         .flex()
         .items_center()
         .justify_center()
@@ -1036,8 +1069,14 @@ impl Workspace {
 
     /// The list: the place of what is in no repository, then every
     /// repository with its working trees under its name.
-    fn list(&self, look: Look, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn list(
+        &self,
+        look: Look,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let colors = look.colors;
+        let (above, under) = look.around_the_list();
         let mut list = div()
             .id("places")
             .flex_1()
@@ -1045,15 +1084,22 @@ impl Workspace {
             .overflow_y_scroll()
             .flex()
             .flex_col()
-            .pt(if look.compact { px(6.) } else { px(2.) })
-            .pb(px(8.));
+            .pt(above)
+            .pb(under);
+        list = Self::takes_repositories(list, cx);
         let rows = places::rows(&self.sessions, &self.worktrees);
         if look.folded {
             return list
-                .children(self.folded_list(rows, look, cx))
-                .child(self.empty_part_of_the_list(cx));
+                .children(self.folded_list(rows, look, window, cx))
+                .child(self.empty_part_of_the_list(look, cx));
         }
         for (index, row) in rows.into_iter().enumerate() {
+            let onto = self.repository_at(&row).map(str::to_owned);
+            let ends = match &row {
+                Row::Terminals | Row::Separator => (false, false),
+                Row::Repository { .. } => (true, false),
+                Row::Worktree(line) => (false, line.last),
+            };
             let line = match row {
                 // What is in no repository: a place like the others, which
                 // is always there.
@@ -1077,15 +1123,34 @@ impl Workspace {
                     .into_any_element(),
                 Row::Worktree(line) => self.place_row(index, &line, look, cx).into_any_element(),
             };
-            list = list.child(line);
+            let line = div().flex_shrink_0().child(line);
+            list = list.child(self.gives_its_place(line, onto.as_deref(), ends, look, cx));
         }
-        list.child(self.empty_part_of_the_list(cx))
+        list.child(self.empty_part_of_the_list(look, cx))
+    }
+
+    /// The repository whose place one that is dragged over a line takes. The
+    /// daemon has an order for those it listed: what is above them is the
+    /// place of the first, and what is under them that of the last.
+    fn repository_at<'a>(&'a self, row: &'a Row) -> Option<&'a str> {
+        let order = places::repositories(&self.worktrees);
+        let name = match row {
+            Row::Terminals | Row::Separator => return order.first().copied(),
+            Row::Repository { name, .. } => name.as_str(),
+            Row::Worktree(line) => line.place.repository.as_str(),
+        };
+        let known = order.iter().find(|known| **known == name);
+        known.or(order.last()).copied()
     }
 
     /// The marble under the last line: two clicks there do what they do on
     /// the edge of the list.
-    fn empty_part_of_the_list(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        div()
+    fn empty_part_of_the_list(
+        &self,
+        look: Look,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let empty = div()
             .id("under-the-list")
             .named(&self.drawn, || "under-the-list".to_owned())
             .relative()
@@ -1094,13 +1159,37 @@ impl Workspace {
                 if event.click_count() == 2 {
                     this.fit_list(window, cx);
                 }
-            }))
+            }));
+        let last = places::repositories(&self.worktrees).last().copied();
+        self.gives_its_place(empty, last, (false, false), look, cx)
+    }
+
+    /// How high the lines of a folded list can be together without it being
+    /// scrolled: what the window has besides the eye and the buttons.
+    fn room_when_folded(&self, look: Look, window: &Window) -> Pixels {
+        let mut footer =
+            look.around_the_footer() * 2. + PLUS + FOLDED_BUTTON * 2. + FOLDED_FOOTER_GAP * 2.;
+        if self.daemon != DaemonBuild::Same {
+            // What is said of it is a line of words.
+            footer += TEXT_SIZE * 1.3 + FOLDED_FOOTER_GAP;
+        }
+        let (above, under) = look.around_the_list();
+        window.viewport_size().height - HEADER_HEIGHT - above - under - GROUND - footer
     }
 
     /// The list when it is folded: for each repository its name, written
     /// from bottom to top, and beside it the marks of its working trees.
     /// The rest of what they are called is under the pointer.
-    fn folded_list(&self, rows: Vec<Row>, look: Look, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    ///
+    /// The repository of the place that is shown has the room its worktrees
+    /// need, and the others share the rest.
+    fn folded_list(
+        &self,
+        rows: Vec<Row>,
+        look: Look,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
         // The lines of each repository together.
         let mut groups: Vec<(String, bool, Vec<Line>)> = Vec::new();
         for row in rows {
@@ -1122,17 +1211,44 @@ impl Workspace {
                 }
             }
         }
+        // The worktrees that matter most when there is no room for all.
+        let stacks: Vec<Stack> = groups
+            .iter()
+            .map(|(_, _, lines)| Stack {
+                ranks: lines.iter().map(|line| self.rank_of(&line.place)).collect(),
+                // What is in no repository has one line.
+                open: lines.iter().any(|line| line.place == self.place),
+            })
+            .collect();
+        // What is around each is as it is laid out below.
+        let spines: Vec<Pixels> = groups
+            .iter()
+            .zip(&stacks)
+            .map(|((name, ..), stack)| self.spine_length(name, stack.open, look))
+            .collect();
+        let height = |at: usize, lines: usize| {
+            let rows = lines.saturating_sub(1).div_ceil(places::ACROSS);
+            let cells = CELL + (SMALL_CELL + CELL_GAP) * rows as f32;
+            let border = if at > 0 { px(1.) } else { px(0.) };
+            spines[at].max(cells) + AROUND_CELLS * 2. + border
+        };
+        let room = self.room_when_folded(look, window);
+        let shared = places::share_the_room(&stacks, room, height);
+
         let mut drawn = Vec::new();
         let mut cells = 0;
-        for (index, (name, listed, lines)) in groups.into_iter().enumerate() {
+        for (index, ((name, listed, lines), shown)) in groups.into_iter().zip(shared).enumerate() {
             let first = lines.first().map(|line| line.place.clone());
-            let holds_shown = lines.iter().any(|line| line.place == self.place);
-            let mut marks = div().flex().flex_col().gap(px(2.));
-            // The worktrees that matter most when there is no room for all.
-            let ranks: Vec<u8> = lines.iter().map(|line| self.rank_of(&line.place)).collect();
-            let shown = places::that_fit(&ranks);
+            let holds_shown = stacks[index].open;
+            let mut main = None;
+            let mut attached = Vec::new();
             for line in shown.iter().filter_map(|at| lines.get(*at)) {
-                marks = marks.child(self.place_cell(cells, line, look, cx));
+                let cell = self.place_cell(cells, line, look, cx).into_any_element();
+                if line.place.is_attached() {
+                    attached.push(cell);
+                } else {
+                    main = Some(cell);
+                }
                 cells += 1;
             }
             if shown.len() < lines.len() {
@@ -1142,8 +1258,23 @@ impl Workspace {
                     .filter(|(at, _)| !shown.contains(at))
                     .map(|(_, line)| line)
                     .collect();
-                marks = marks.child(self.more_places(index, &hidden, look, cx));
+                attached.push(
+                    self.more_places(index, &hidden, look, cx)
+                        .into_any_element(),
+                );
             }
+            let across = places::ACROSS as f32;
+            let marks = div()
+                .w(SMALL_CELL * across + CELL_GAP * (across - 1.))
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(CELL_GAP)
+                .children(main)
+                .children((!attached.is_empty()).then(|| {
+                    let rows = div().w_full().flex().flex_wrap().gap(CELL_GAP);
+                    rows.children(attached)
+                }));
             let loose = first.as_ref().is_some_and(Place::is_loose);
             let spine = self.spine(index, &name, listed, loose, holds_shown, look);
             let spine = spine.when_some(first, |spine, first| {
@@ -1154,7 +1285,7 @@ impl Workspace {
             let spine = if listed {
                 let missing = self.is_missing(&Place::new(&name, ""));
                 let actions = menu::of_repository(&name, missing, &self.agents);
-                spine.on_mouse_down(
+                order::dragged_by(spine, &name, look).on_mouse_down(
                     MouseButton::Right,
                     cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                         this.open_menu(event.position, actions.clone(), window, cx);
@@ -1163,25 +1294,50 @@ impl Workspace {
             } else {
                 spine
             };
+            let row = if loose {
+                Row::Terminals
+            } else {
+                Row::Repository { name, listed }
+            };
+            let group = div()
+                .flex_shrink_0()
+                .mx(px(4.))
+                .py(AROUND_CELLS)
+                .flex()
+                // The name is in the middle of its marks, or they are in
+                // the middle of it.
+                .items_center()
+                .justify_between()
+                .when(index > 0, |group| {
+                    group.border_t_1().border_color(look.colors.line_on_stone)
+                })
+                .child(spine)
+                .child(marks);
+            let ends = (!loose, !loose);
+            let onto = self.repository_at(&row);
             drawn.push(
-                div()
-                    .flex_shrink_0()
-                    .mx(px(4.))
-                    .py(px(7.))
-                    .flex()
-                    // The name is in the middle of its marks, or they are in
-                    // the middle of it.
-                    .items_center()
-                    .justify_between()
-                    .when(index > 0, |group| {
-                        group.border_t_1().border_color(look.colors.line_on_stone)
-                    })
-                    .child(spine)
-                    .child(marks)
+                self.gives_its_place(group, onto, ends, look, cx)
                     .into_any_element(),
             );
         }
         drawn
+    }
+
+    /// The room a folded list was given its lines for, and the one it has.
+    #[cfg(test)]
+    pub(crate) fn rooms_when_folded(&self, window: &Window, cx: &App) -> (Pixels, Pixels) {
+        let look = self.look(window, cx);
+        let (above, under) = look.around_the_list();
+        let drawn = self.bones.list().size.height - above - under - GROUND;
+        (self.room_when_folded(look, window), drawn)
+    }
+
+    /// How high the name of a repository is there, with what is around it.
+    fn spine_length(&self, name: &str, holds_shown: bool, look: Look) -> Pixels {
+        let drawn = self.spines.of(name, spine_color(holds_shown, &look.colors));
+        // Letters that are not written upwards have the height of a line.
+        let length = drawn.map_or(SMALL_TEXT_SIZE * 1.3, |drawn| drawn.length);
+        length + AROUND_SPINE * 2.
     }
 
     /// The name of a repository from bottom to top. One the font of titles
@@ -1196,11 +1352,7 @@ impl Workspace {
         look: Look,
     ) -> Stateful<Div> {
         let colors = look.colors;
-        let color = if holds_shown {
-            colors.title_on_stone
-        } else {
-            colors.dim_on_stone
-        };
+        let color = spine_color(holds_shown, &colors);
         let spine = div()
             .id(("spine", index))
             .named(&self.drawn, || {
@@ -1213,7 +1365,7 @@ impl Workspace {
             .relative()
             .flex_shrink_0()
             .w(px(20.))
-            .py(px(4.))
+            .py(AROUND_SPINE)
             .flex()
             .items_start()
             .justify_center()
@@ -1263,11 +1415,11 @@ impl Workspace {
             Some(worktree) => menu::of_worktree(worktree, &self.agents),
             None => menu::to_start(place, &self.agents),
         };
-        // A worktree is half as high as the working tree it is attached to.
-        let (height, side, corner) = if place.is_attached() {
-            (SMALL_CELL, SMALL_MARK, px(4.))
+        // A worktree is smaller than the working tree it is attached to.
+        let (cell, side, corner) = if place.is_attached() {
+            (SMALL_CELL, SMALL_MARK, px(5.))
         } else {
-            (CELL, px(18.), px(6.))
+            (CELL, px(20.), px(6.))
         };
         let to_show = place.clone();
         div()
@@ -1275,14 +1427,17 @@ impl Workspace {
             .named(&self.drawn, || name_of_part(place))
             .relative()
             .flex_shrink_0()
-            .w(CELL)
-            .h(height)
+            .size(cell)
             .flex()
             .items_center()
             .justify_center()
             .rounded(corner)
             .border_1()
-            .border_color(on.border)
+            // One that does not stand out is seen to be a button too.
+            .border_color(match on.background {
+                Some(_) => on.border,
+                None => colors.line_on_stone,
+            })
             .when_some(on.background, |cell, background| cell.bg(background))
             .cursor_pointer()
             .when(!selected, |cell| {
@@ -1345,12 +1500,13 @@ impl Workspace {
             .named(&self.drawn, || "more-places".to_owned())
             .relative()
             .flex_shrink_0()
-            .w(CELL)
-            .h(SMALL_CELL)
+            .size(SMALL_CELL)
             .flex()
             .items_center()
             .justify_center()
-            .rounded(px(4.))
+            .rounded(px(5.))
+            .border_1()
+            .border_color(colors.line_on_stone)
             .text_size(px(11.))
             .line_height(relative(1.))
             .text_color(colors.dim_on_stone)
@@ -1532,7 +1688,8 @@ impl Workspace {
         let actions = menu::of_repository(&name, missing, &self.agents);
         let new = menu::new_worktree(&name, &self.agents);
         let tip = new.label();
-        let line = line.on_mouse_down(
+        // Its name is what it is dragged by, to give it another place.
+        let line = order::dragged_by(line.cursor_grab(), &name, look).on_mouse_down(
             MouseButton::Right,
             cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                 this.open_menu(event.position, actions.clone(), window, cx);
@@ -1772,8 +1929,8 @@ impl Workspace {
                 .flex()
                 .flex_col()
                 .items_center()
-                .gap(px(6.))
-                .py(if look.compact { px(4.) } else { px(10.) })
+                .gap(FOLDED_FOOTER_GAP)
+                .py(look.around_the_footer())
                 .text_color(colors.dim_on_stone)
                 .children(said)
                 .child(
@@ -1820,7 +1977,7 @@ impl Workspace {
             .pl(px(18.))
             // The sign has its own room around it.
             .pr(px(15.))
-            .py(if look.compact { px(4.) } else { px(10.) })
+            .py(look.around_the_footer())
             .text_color(colors.dim_on_stone)
             .children(build)
             .child(
@@ -3444,6 +3601,7 @@ impl Render for Workspace {
         // Let go of where it goes nowhere: it is no longer over anything.
         if !cx.has_active_drag() {
             self.dropping = None;
+            self.landing = None;
             if std::mem::take(&mut self.resizing) {
                 self.panel.keep(cx);
             }
@@ -3487,7 +3645,7 @@ impl Render for Workspace {
                             .min_h_0()
                             .flex()
                             .flex_col()
-                            .child(self.list(look, cx))
+                            .child(self.list(look, window, cx))
                             // What parts it from what is under it. What falls
                             // lies on it.
                             .child(div().flex_shrink_0().h(GROUND).bg(colors.line_on_stone))
