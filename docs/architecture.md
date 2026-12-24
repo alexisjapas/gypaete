@@ -648,9 +648,9 @@ of Gypaete: each only answered `--version` on the machine of the owner, on
   `agents.json`. Until a choice is made, every agent that is installed is
   offered, and the first of them is preferred.
 - **In the window**, "Settings…" under the list shows them where the terminal
-  is: a click on a name offers the agent or no longer does, and a click on
-  "prefer" makes it the one the `+` of a repository starts. Escape closes
-  it. The `+` above the tabs offers a terminal, then each agent
+  is, each on a line of the same shape as the settings of the window: a click
+  on it offers the agent or no longer does, and a click on "prefer" makes it
+  the one the `+` of a repository starts. Escape closes it. The `+` above the tabs offers a terminal, then each agent
   that is offered below a line; with no agent offered it opens a terminal at once.
 - The command line has nothing for the agents yet: they are chosen in the
   window.
