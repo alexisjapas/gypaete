@@ -896,7 +896,9 @@ worktrees, each shown by the branch it has checked out and tied to what is
 above by a line, as `tree` draws one. That line is of a colour that the
 heading above the tabs of a worktree has too, with the word "worktree":
 what is done in a worktree does not touch the main working tree, and it has
-to be seen which of the two is shown.
+to be seen which of the two is shown. Where the tabs have less than 480
+pixels, the heading is the branch alone, in that colour: what the list says
+already leaves its room to the tabs and to the buttons of the window.
 
 A place of the list holds tabs: its sessions, each an agent or a shell,
 above the terminal of the one that is shown. The line of a place says how

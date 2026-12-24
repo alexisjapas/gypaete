@@ -61,6 +61,9 @@ const HEADER_HEIGHT: Pixels = px(54.);
 /// terminal: its name is not above the list, and the tabs are less high.
 const COMPACT_HEIGHT: Pixels = px(360.);
 const COMPACT_TABS_HEIGHT: Pixels = px(32.);
+/// Tabs that have less room than this next to the list keep it for
+/// themselves: what the list says already is not said again above them.
+const NARROW_TABS: Pixels = px(480.);
 /// The cell of the main working tree of a repository in a folded list, and
 /// how high that of a worktree is.
 const CELL: Pixels = px(30.);
@@ -447,7 +450,11 @@ fn end_question(
         ),
         End::Removed => (
             "Already removed",
-            format!("Git does not have {place} any more: only its tabs are left."),
+            if tabs == 1 {
+                format!("Git does not have {place} any more: only its tab is left.")
+            } else {
+                format!("Git does not have {place} any more: only its tabs are left.")
+            },
             format!("{closes}{ends}Nothing else is touched."),
             if tabs == 1 {
                 "Close its tab"
@@ -1627,11 +1634,13 @@ impl Workspace {
     /// that the terminal has its size from the start.
     fn tab_bar(
         &self,
+        room: Pixels,
         look: Look,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let colors = look.colors;
+        let narrow = room < NARROW_TABS;
         let making = match &self.selection {
             Selection::Starting(_, making) => making.as_deref(),
             _ => None,
@@ -1642,6 +1651,10 @@ impl Workspace {
         let (label, attached) = match making {
             Some(repository) => (format!("{repository} › new worktree"), true),
             None if place.is_loose() => (TERMINALS.to_owned(), false),
+            None if narrow => (
+                places::name(place, self.worktree(place)),
+                place.is_attached(),
+            ),
             None => (self.place_label(place), place.is_attached()),
         };
         let end = match making {
@@ -1653,7 +1666,13 @@ impl Workspace {
             self.end_button("end-of-shown", part, place, false, look, cx)
         });
         let heading = div()
-            .flex_shrink_0()
+            .map(|heading| {
+                if narrow {
+                    heading.min_w(px(90.))
+                } else {
+                    heading.flex_shrink_0()
+                }
+            })
             .max_w(relative(0.45))
             .flex()
             .items_center()
@@ -1667,12 +1686,17 @@ impl Workspace {
                         .truncate()
                         .font_family(TITLE_FONT)
                         .text_size(if look.compact { HEADING_SIZE } else { px(19.) })
+                        // Without the word, its color says that it is a
+                        // worktree.
+                        .when(narrow && attached, |name| {
+                            name.text_color(colors.title_on_stone)
+                        })
                         .child(SharedString::from(label)),
                     look,
                     cx,
                 ),
             )
-            .when(attached, |heading| {
+            .when(attached && !narrow, |heading| {
                 heading.child(
                     small(end.map_or("worktree", End::word))
                         .flex_shrink_0()
@@ -1817,9 +1841,10 @@ impl Workspace {
         );
         // What was changed in the host since the session was started is
         // not in it: said of the tab that is shown.
-        if selected
-            .and_then(|selected| self.session(selected))
-            .is_some_and(status::has_another_host)
+        if !narrow
+            && selected
+                .and_then(|selected| self.session(selected))
+                .is_some_and(status::has_another_host)
         {
             bar = bar.child(
                 small(status::ANOTHER_HOST)
@@ -2306,8 +2331,11 @@ impl Workspace {
         };
         div()
             .flex()
+            // What does not fit goes on under the name.
+            .flex_wrap()
             .items_center()
-            .gap(px(12.))
+            .gap_x(px(12.))
+            .gap_y(px(4.))
             .px(px(14.))
             .py(px(8.))
             .rounded(px(6.))
@@ -2334,7 +2362,8 @@ impl Workspace {
                 } else {
                     String::new()
                 })
-                .flex_1()
+                .flex_grow(1.)
+                .flex_basis(px(140.))
                 .min_w_0()
                 .truncate()
                 .text_color(colors.dim),
@@ -3206,7 +3235,7 @@ impl Render for Workspace {
             .h_full()
             .flex()
             .flex_col()
-            .child(self.tab_bar(look, window, cx))
+            .child(self.tab_bar(window.viewport_size().width - list_width, look, window, cx))
             // Under the tabs, which stay on their marble.
             .children(disconnected)
             .children(self.proposed(look, cx))

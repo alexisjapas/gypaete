@@ -456,6 +456,14 @@ fn a_tour_of_the_list_and_of_what_is_asked() {
     harness.press("escape");
     harness.leave_the_frame_to_the_window();
     show(&mut harness, "own-frame", WIDE_AND_NARROW);
+    // The window can be closed whatever its width.
+    let (narrow, height) = Size::Narrow.of();
+    harness.resize(narrow, height);
+    harness.draw();
+    let close = harness.part("close-window");
+    assert!(close.right() <= px(narrow), "{close:?}");
+    let (width, height) = Size::Wide.of();
+    harness.resize(width, height);
     show_under_the_pointer(&mut harness, "tip-close-window", "close-window");
 }
 
