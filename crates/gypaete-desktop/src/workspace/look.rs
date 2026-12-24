@@ -301,9 +301,21 @@ pub(super) fn small(words: impl Into<SharedString>) -> Div {
     div().text_size(SMALL_TEXT_SIZE).child(words.into())
 }
 
-/// The button that starts something where it is.
-fn plus(id: impl Into<ElementId>, look: Look) -> Stateful<Div> {
-    let colors = look.colors;
+/// What a small button takes under the pointer: its ground, and what is
+/// written on it. On the line that is shown, which has the color of the
+/// others under the pointer, it is the other way round.
+fn under_the_pointer(selected: bool, colors: &Colors) -> (Hsla, Hsla) {
+    if selected {
+        (colors.on_accent, colors.accent)
+    } else {
+        (colors.accent, colors.on_accent)
+    }
+}
+
+/// The button that starts something where it is, on the line that is shown
+/// or elsewhere. `tip` is what it starts: the sign does not say it.
+fn plus(id: impl Into<ElementId>, selected: bool, tip: String, look: Look) -> Stateful<Div> {
+    let (ground, sign) = under_the_pointer(selected, &look.colors);
     div()
         .id(id)
         .flex_shrink_0()
@@ -315,7 +327,8 @@ fn plus(id: impl Into<ElementId>, look: Look) -> Stateful<Div> {
         .font_family(TEXT_FONT)
         .text_size(px(18.))
         .cursor_pointer()
-        .hover(move |style| style.bg(colors.accent).text_color(colors.on_accent))
+        .hover(move |style| style.bg(ground).text_color(sign))
+        .tooltip(Tip::of(tip, look))
         .child("+")
 }
 
@@ -540,14 +553,14 @@ impl Workspace {
     }
 
     /// What a place that came to its end offers: to read what its agent
-    /// said last and, once that was read, to do away with it. `part` is
-    /// what the tests call it.
+    /// said last and, once that was read, to do away with it. `selected` is
+    /// whether it is on the line that is shown, `part` what the tests call it.
     fn end_button(
         &self,
         id: impl Into<ElementId>,
         part: String,
         place: &Place,
-        color: Hsla,
+        selected: bool,
         look: Look,
         cx: &mut Context<Self>,
     ) -> Option<Stateful<Div>> {
@@ -562,6 +575,11 @@ impl Workspace {
             None
         };
         let colors = look.colors;
+        let color = if selected {
+            colors.on_accent
+        } else {
+            colors.text
+        };
         let ended = place.clone();
         let button = div()
             .id(id)
@@ -580,13 +598,14 @@ impl Workspace {
                 this.ask_to_end(&ended, window, cx);
             }));
         Some(if let Some((words, tip)) = words {
+            let (ground, written) = under_the_pointer(selected, &colors);
             button
                 .px(px(7.))
                 .border_1()
                 // That of the words: it is seen on the line that is shown too.
                 .border_color(color)
                 .text_color(color)
-                .hover(move |style| style.bg(colors.accent).text_color(colors.on_accent))
+                .hover(move |style| style.bg(ground).text_color(written))
                 .tooltip(Tip::of(tip.to_owned(), look))
                 .child(small(words))
         } else {
@@ -594,9 +613,10 @@ impl Workspace {
                 End::Ready | End::Merged => "Merged: remove this worktree…",
                 End::Removed => "Removed: close its tabs…",
             };
+            let (ground, _) = under_the_pointer(selected, &colors);
             button
                 .w(px(20.))
-                .hover(move |style| style.bg(colors.accent.opacity(0.28)))
+                .hover(move |style| style.bg(ground.opacity(0.28)))
                 .tooltip(Tip::of(tip.to_owned(), look))
                 .child(marks::bin(color))
         })
@@ -1125,13 +1145,13 @@ impl Workspace {
             .iter()
             .any(|tab| tab.status == Status::Waiting);
         let brand = Self::brand_width(waits);
-        let footer = text(ADD_A_REPOSITORY) + text(SETTINGS) + px(18. + 30. + 24. + 12.);
+        let footer = text(ADD_A_REPOSITORY) + text(SETTINGS) + px(18. + 30. + 24. + 15.);
         let rows = places::rows(&self.sessions, &self.worktrees);
         let lines = rows.iter().map(|row| {
             let (place, listed) = match row {
                 Row::Separator => return Pixels::ZERO,
                 Row::Repository { name, .. } => {
-                    return title(name, HEADING_SIZE) + px(18. + 20. + 14.);
+                    return title(name, HEADING_SIZE) + px(18. + 20. + 18.);
                 }
                 Row::Terminals => (Place::default(), None),
                 Row::Worktree(line) => (line.place.clone(), line.listed),
@@ -1224,8 +1244,8 @@ impl Workspace {
             .font_family(TITLE_FONT)
             .text_size(HEADING_SIZE)
             .text_color(look.colors.title_on_stone)
-            .pl(px(18.))
-            .pr(px(14.))
+            // Its button ends where what is at the end of a line does.
+            .px(px(18.))
             .child(
                 div()
                     .flex_1()
@@ -1239,6 +1259,7 @@ impl Workspace {
         let missing = self.is_missing(&Place::new(&name, ""));
         let actions = menu::of_repository(&name, missing, &self.agents);
         let new = menu::new_worktree(&name, &self.agents);
+        let tip = new.label();
         let line = line.on_mouse_down(
             MouseButton::Right,
             cx.listener(move |this, event: &MouseDownEvent, window, cx| {
@@ -1249,7 +1270,7 @@ impl Workspace {
             return line;
         }
         line.child(
-            plus(("new-worktree", index), look)
+            plus(("new-worktree", index), false, tip, look)
                 .named(&self.drawn, || format!("new-worktree:{name}"))
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     this.choose(new.clone(), window, cx);
@@ -1294,7 +1315,7 @@ impl Workspace {
             ("end", index),
             format!("end:{}", name_of_part(place)),
             place,
-            text,
+            selected,
             look,
             cx,
         );
@@ -1370,7 +1391,7 @@ impl Workspace {
             // line.
             .when(place.is_loose(), |row| {
                 row.child(
-                    plus("new-terminal", look)
+                    plus("new-terminal", selected, "New terminal".to_owned(), look)
                         .named(&self.drawn, || "new-terminal".to_owned())
                         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                             // The line under the button is not what was
@@ -1395,13 +1416,20 @@ impl Workspace {
     /// this window would have started.
     fn footer(&self, look: Look, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let colors = look.colors;
+        let other_theme = match look.theme.other() {
+            Theme::Light => "Light theme",
+            Theme::Dark => "Dark theme",
+        };
         let sign = div()
             .id("theme")
+            .named(&self.drawn, || "theme".to_owned())
+            .relative()
             .flex_shrink_0()
             .p(px(3.))
             .rounded(px(5.))
             .cursor_pointer()
             .hover(move |style| style.bg(colors.accent.opacity(0.18)))
+            .tooltip(Tip::of(other_theme.to_owned(), look))
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 this.switch_theme(cx);
             }))
@@ -1433,9 +1461,8 @@ impl Workspace {
                 .text_color(colors.dim_on_stone)
                 .children(said)
                 .child(
-                    plus("add-repository", look)
+                    plus("add-repository", false, "Add a repository".to_owned(), look)
                         .named(&self.drawn, || "add-repository".to_owned())
-                        .tooltip(Tip::of("Add a repository".to_owned(), look))
                         .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                             this.ask_for_repository(window, cx);
                         })),
@@ -1474,7 +1501,7 @@ impl Workspace {
                             .id("restart-daemon")
                             .cursor_pointer()
                             .text_color(colors.title_on_stone)
-                            .hover(move |style| style.text_color(colors.text))
+                            .hover(|style| style.underline())
                             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                 this.restart_daemon(window, cx);
                             }))
@@ -1489,7 +1516,8 @@ impl Workspace {
             .flex_col()
             .gap(px(4.))
             .pl(px(18.))
-            .pr(px(12.))
+            // The sign has its own room around it.
+            .pr(px(15.))
             .py(if look.compact { px(4.) } else { px(10.) })
             .text_color(colors.dim_on_stone)
             .children(build)
@@ -1558,7 +1586,7 @@ impl Workspace {
         };
         let end_button = end.and_then(|_| {
             let part = "end-of-shown".to_owned();
-            self.end_button("end-of-shown", part, place, colors.text, look, cx)
+            self.end_button("end-of-shown", part, place, false, look, cx)
         });
         let heading = div()
             .flex_shrink_0()
@@ -1695,7 +1723,7 @@ impl Workspace {
             let actions = menu::to_start(place, &self.agents);
             bar = bar.child(
                 part().flex_shrink_0().px(px(10.)).child(
-                    plus("new-tab", look)
+                    plus("new-tab", false, "New tab".to_owned(), look)
                         .named(&self.drawn, || "new-tab".to_owned())
                         .text_color(colors.dim_on_stone)
                         .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
