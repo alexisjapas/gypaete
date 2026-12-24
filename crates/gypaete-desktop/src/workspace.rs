@@ -385,8 +385,10 @@ pub(crate) struct Workspace {
     pub(crate) layouts: HashMap<Place, Layout>,
     /// Where the tab that is being dragged would go.
     dropping: Option<Dropping>,
-    /// Where the repository that is being dragged would go.
+    /// Where the repository or the worktree that is being dragged would go.
     landing: Option<Landing>,
+    /// It was over the place of another one since it is dragged.
+    went_elsewhere: bool,
     /// How wide the list is.
     pub(crate) panel: Panel,
     /// Its edge is being dragged: its width is kept once it is let go.
@@ -531,6 +533,7 @@ impl Workspace {
             layouts: left.layouts.clone(),
             dropping: None,
             landing: None,
+            went_elsewhere: false,
             panel: Panel::kept(cx),
             resizing: false,
             spines: Spines::default(),
