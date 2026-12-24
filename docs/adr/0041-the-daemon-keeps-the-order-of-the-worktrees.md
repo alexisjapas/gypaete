@@ -1,6 +1,6 @@
 # ADR-0041: The daemon keeps the order of the worktrees
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-24
 - Refines: [ADR-0018](0018-git-is-the-record-of-worktrees.md),
   [ADR-0037](0037-the-daemon-keeps-the-order-of-the-repositories.md)

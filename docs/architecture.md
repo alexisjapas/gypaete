@@ -881,8 +881,8 @@ command line, and from the window for what is said at the end:
   first. One that has no place yet goes last and is given it, when Gypaete
   makes it or when it is first listed, and one that is gone leaves nothing.
   `MoveWorktree` gives one another place
-  ([ADR-0041](adr/0041-the-daemon-keeps-the-order-of-the-worktrees.md),
-  proposed). Only the window asks for it today.
+  ([ADR-0041](adr/0041-the-daemon-keeps-the-order-of-the-worktrees.md)).
+  Only the window asks for it today.
 - **Another name for a branch.** `RenameBranch` renames the branch that a
   worktree has checked out, with `git branch --move`. The directory of the
   worktree, and the name the daemon calls it by, stay as they were: programs
