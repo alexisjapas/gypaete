@@ -35,7 +35,11 @@ What the programs take, looked up on 2026-12-24:
   in `models_cache.json`, in its own directory, each with a description, its
   efforts, the default one, and whether it is to be listed. `codex debug
   models` prints the same.
-- Only these two agents can be given a first message (ADR-0031).
+- Only these two agents can be given a first message (ADR-0031). Mistral Vibe
+  3.2.2 has arguments for all three: the message, `--model` and `--thinking`.
+  OpenCode 2.5.1 takes a message with `--prompt`, but a model only in its
+  minimal interface, `opencode mini`. Neither was tried, and Gypaete hears
+  nothing from either (ADR-0025).
 
 ## Decision
 
@@ -49,6 +53,13 @@ agents the user kept (ADR-0025) that can be given a first message, the models
 of each with what they are for, and their efforts. It is told to take the
 least that does the task well, and that the user judges it by its cost.
 Nothing is added to what conversations are told at their start.
+
+**It proposes its own agent, unless the user named another one.** An agent
+knows little of what the others are good at or cost, and the hooks, skills and
+permissions of the user are those of one agent. What it weighs is the model
+and the effort. When its own is not kept, or takes no first message, it is
+told to take the one the user prefers. The user can take another from the
+arrow.
 
 **`gypaete-agents` knows the models of each agent, and `ListAgents` gives
 them** to the window and to the command line alike. For Claude Code it is a
@@ -68,6 +79,12 @@ next. Another agent brings its first model, and keeps the effort if that
 model has it. All of it is the same in a new worktree and in one that is
 there.
 
+**The button says what it starts, in the color of the agent**: "Start Opus,
+high", in the color its tabs have. The color is that of the program that runs,
+and not of who made the model: the same model can be had from two agents, with
+two accounts. The arrow opens a menu, which stays open while things are
+chosen. The owner chose this among three drawings on 2026-12-24.
+
 **The machine will be one more choice behind the same arrow** (milestone 4).
 Nothing is built for it.
 
@@ -82,8 +99,14 @@ Nothing is built for it.
   so that a new model of a kind changes nothing here.
 - The file of Codex is its own, with no promise that it stays. When it cannot
   be read, no model of Codex is listed: one can still be proposed by its
-  name, and the panel offers that one only. The effort relies on an option
+  name, and the menu offers that one only. The effort relies on an option
   that is called deprecated.
+- Purple is no longer the color of every main button: this one has that of its
+  agent. The magenta of Codex is close to it in the light theme, and the grey
+  of OpenCode looks like a button that cannot be used, which is to be dealt
+  with when that agent can be proposed.
+- OpenCode and Mistral Vibe are not proposed. Each needs its first message to
+  be tried, and a way to list its models.
 - `CLAUDE_CODE_EFFORT_LEVEL`, or a limit of the organization, comes before
   `--effort`: the session then runs with another one than what is shown.
 - A `gypaete` that runs since before says no effort, and maybe no model. Its
@@ -103,6 +126,9 @@ Nothing is built for it.
   accounts, and with each new model.
 - **Changing the proposal itself in the daemon.** Every window would show the
   change. It is made seconds before "Start", by one person.
+- **The agent that fits the task best**, whichever it is. It could spare the
+  account that is nearly used up. The one that proposes knows neither that nor
+  the others, and would guess.
 - **Only named levels, such as "light" or "thorough".** Simpler to choose
   from. It hides what is paid for.
 
