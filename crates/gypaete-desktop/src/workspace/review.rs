@@ -369,7 +369,7 @@ impl Workspace {
                     look,
                 ))
                 .child(
-                    small(status::on_tab(tab).1.to_owned())
+                    small(status::label_without_sign(tab).to_owned())
                         .flex_shrink_0()
                         .max_w(px(210.))
                         .truncate(),
