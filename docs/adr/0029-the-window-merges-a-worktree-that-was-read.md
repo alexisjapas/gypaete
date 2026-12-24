@@ -1,6 +1,6 @@
 # ADR-0029: The window merges a worktree that is ready, once its agent was read
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-23
 - Refines: [ADR-0017](0017-agent-status-from-hooks-given-at-launch.md),
   [ADR-0024](0024-the-window-shows-worktrees-with-tabs.md) and

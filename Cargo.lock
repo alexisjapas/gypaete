@@ -2470,6 +2470,7 @@ dependencies = [
  "gpui_renderer_wgpu",
  "gypaete-client",
  "gypaete-daemon",
+ "gypaete-eye",
  "gypaete-marble",
  "gypaete-term",
  "image",
@@ -2477,6 +2478,10 @@ dependencies = [
  "serde_json",
  "ttf-parser",
 ]
+
+[[package]]
+name = "gypaete-eye"
+version = "0.0.0"
 
 [[package]]
 name = "gypaete-git"
@@ -2531,6 +2536,7 @@ version = "0.0.0"
 dependencies = [
  "gypaete-client",
  "gypaete-daemon",
+ "gypaete-eye",
  "gypaete-term",
  "ksni",
  "log",

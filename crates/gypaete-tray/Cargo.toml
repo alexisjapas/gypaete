@@ -13,6 +13,7 @@ workspace = true
 
 [dependencies]
 gypaete-client.workspace = true
+gypaete-eye.workspace = true
 
 ksni.workspace = true
 log.workspace = true

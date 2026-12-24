@@ -7,16 +7,13 @@
 
 use std::time::{Duration, Instant};
 
-use crate::marks::{Pose, ease};
+use gypaete_eye::{Blink, part};
+
+use crate::marks::Pose;
 
 /// How long the eye takes to look harder, and to be at rest again.
 const HARDER: Duration = Duration::from_millis(180);
 const SOFTER: Duration = Duration::from_millis(340);
-
-/// How long its lids take to close, stay closed, and take to open again.
-const CLOSES: Duration = Duration::from_millis(150);
-const STAYS: Duration = Duration::from_millis(70);
-const OPENS: Duration = Duration::from_millis(260);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Gaze {
@@ -25,14 +22,8 @@ pub(crate) struct Gaze {
     /// How hard it looked when the pointer last came or went, and when that
     /// was. `None` until it does.
     turned: Option<(f32, Instant)>,
-    /// When its lids began to close.
-    blinked: Option<Instant>,
-}
-
-/// How far a move that lasts `lasts` is, from 0 to 1.
-fn part(since: Instant, lasts: Duration, now: Instant) -> f32 {
-    let gone = now.saturating_duration_since(since);
-    (gone.as_secs_f32() / lasts.as_secs_f32()).min(1.)
+    /// What its lids do since it was clicked on.
+    blinked: Option<Blink>,
 }
 
 impl Gaze {
@@ -45,17 +36,12 @@ impl Gaze {
         }
     }
 
-    /// It was clicked on. Lids that close already go on, and those that open
-    /// close from where they are.
+    /// It was clicked on.
     pub(crate) fn blink(&mut self, now: Instant) {
-        let Some(since) = self.blinked else {
-            self.blinked = Some(now);
-            return;
-        };
-        if now.saturating_duration_since(since) > CLOSES + STAYS {
-            let open = part(since + CLOSES + STAYS, OPENS, now);
-            self.blinked = Some(now.checked_sub(CLOSES.mul_f32(1. - open)).unwrap_or(now));
-        }
+        self.blinked = Some(match self.blinked {
+            None => Blink::new(now),
+            Some(blink) => blink.again(now),
+        });
     }
 
     fn keen(&self, now: Instant) -> f32 {
@@ -73,15 +59,7 @@ impl Gaze {
     }
 
     fn closed(&self, now: Instant) -> f32 {
-        let Some(since) = self.blinked else {
-            return 0.;
-        };
-        let gone = now.saturating_duration_since(since);
-        if gone < CLOSES + STAYS {
-            ease(part(since, CLOSES, now))
-        } else {
-            1. - ease(part(since + CLOSES + STAYS, OPENS, now))
-        }
+        self.blinked.map_or(0., |blink| blink.closed(now))
     }
 
     /// How the eye is, or `None` when it is at rest.
@@ -99,9 +77,7 @@ impl Gaze {
         let turns = self
             .turned
             .is_some_and(|(_, since)| part(since, lasts, now) < 1.);
-        let blinks = self
-            .blinked
-            .is_some_and(|since| part(since, CLOSES + STAYS + OPENS, now) < 1.);
+        let blinks = self.blinked.is_some_and(|blink| !blink.is_over(now));
         turns || blinks
     }
 }
@@ -178,15 +154,18 @@ mod tests {
         let blink = poses(&gaze, start);
         assert_smooth(&blink);
         assert!(blink.iter().any(|pose| pose.closed == 1.));
-        assert_eq!(gaze.pose(start + CLOSES + STAYS + OPENS), None);
+        assert_eq!(
+            gaze.pose(start + Blink::CLOSES + Blink::STAYS + Blink::OPENS),
+            None
+        );
 
         // Clicked on again while it closes, it goes on, and while it opens,
         // it closes from there.
-        let closing = start + CLOSES / 2;
+        let closing = start + Blink::CLOSES / 2;
         let as_before = gaze;
         gaze.blink(closing);
         assert_eq!(gaze, as_before);
-        let opening = start + CLOSES + STAYS + OPENS / 2;
+        let opening = start + Blink::CLOSES + Blink::STAYS + Blink::OPENS / 2;
         let before = gaze.pose(opening).expect("it moves").closed;
         gaze.blink(opening);
         let after = gaze.pose(opening).expect("it moves").closed;

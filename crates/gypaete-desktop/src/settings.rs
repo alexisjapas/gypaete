@@ -9,6 +9,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use gpui::{App, Global, WindowDecorations};
+use gypaete_client::animations_in;
 
 /// What is around the window, and what closes it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -64,14 +65,16 @@ impl Default for Settings {
 
 impl Settings {
     fn from_words(words: &str) -> Self {
-        let mut settings = Self::default();
+        let mut settings = Self {
+            animations: animations_in(words),
+            ..Self::default()
+        };
         for line in words.lines() {
             match line.split_once(' ') {
                 Some(("frame", name)) => {
                     let named = Frame::ALL.into_iter().find(|frame| frame.name() == name);
                     settings.frame = named.unwrap_or_default();
                 }
-                Some(("animations", value)) => settings.animations = value != "off",
                 Some(("fetches", value)) => settings.fetches = value != "off",
                 _ => {}
             }

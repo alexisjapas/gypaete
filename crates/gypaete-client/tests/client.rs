@@ -2,6 +2,7 @@
 //! real programs in the sessions.
 
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver};
@@ -53,13 +54,19 @@ impl TestDir {
     /// asking: what `gypaete run-again` does once the user has pressed
     /// Enter. Returns its path.
     fn program_that_runs_again(&self) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt as _;
-
         std::fs::create_dir_all(self.0.path()).expect("create the directory");
         let program = self.0.path().join("gypaete");
-        std::fs::write(&program, "#!/bin/sh\nshift 2\nexec \"$@\"\n").expect("write the program");
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
-            .expect("make it a program");
+        // Copied by another process: a file this one wrote could still be
+        // open in a child that another test is starting, and a program that
+        // is open for writing cannot be run.
+        let text = program.with_extension("text");
+        std::fs::write(&text, "#!/bin/sh\nshift 2\nexec \"$@\"\n").expect("write the program");
+        let installed = Command::new("install")
+            .args(["-m", "755"])
+            .args([&text, &program])
+            .status()
+            .expect("install runs");
+        assert!(installed.success(), "the program could not be written");
         program
     }
 

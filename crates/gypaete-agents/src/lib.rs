@@ -231,11 +231,13 @@ impl Agent {
         args
     }
 
-    /// What to answer to a hook of an agent that is in a repository, on its
-    /// standard output, for the agent to know how to propose a session of
+    /// What to answer to a hook of an agent, on its standard output. In a
+    /// repository, it is for the agent to know how to propose a session of
     /// its own for what has nothing to do with its work, and, when it is
     /// `in_a_worktree`, how to say that its work there is ready to be
-    /// merged. `payload` is what it gave the hook. `None` for the hooks that
+    /// merged; `in_a_worktree` is `None` outside of any repository. Claude
+    /// Code is also told how to say which of its commands do not end.
+    /// `payload` is what it gave the hook. `None` for the hooks that
     /// are not about a conversation that starts, goes on or was compacted:
     /// those are answered nothing.
     ///
@@ -244,7 +246,7 @@ impl Agent {
         self,
         payload: &[u8],
         program: &Path,
-        in_a_worktree: bool,
+        in_a_worktree: Option<bool>,
     ) -> Option<String> {
         let payload: Value = serde_json::from_slice(payload).ok()?;
         let text = |name: &str| payload.get(name).and_then(Value::as_str).unwrap_or("");
@@ -252,13 +254,23 @@ impl Agent {
             return None;
         }
         let program = program.to_str()?;
-        let mut context = if in_a_worktree {
-            about_the_worktree(program)
-        } else {
-            "This session runs in Gypaete.".to_owned()
-        };
-        context.push_str("\n\n");
-        context.push_str(&about_other_work(program));
+        let mut parts = Vec::new();
+        if let Some(in_a_worktree) = in_a_worktree {
+            parts.push(if in_a_worktree {
+                about_the_worktree(program)
+            } else {
+                "This session runs in Gypaete.".to_owned()
+            });
+            parts.push(about_other_work(program));
+        }
+        // Codex does not say what runs in its background.
+        if self == Agent::Claude {
+            parts.push(claude::ABOUT_BACKGROUND_TASKS.to_owned());
+        }
+        if parts.is_empty() {
+            return None;
+        }
+        let context = parts.join("\n\n");
         let answer = json!({
             "hookSpecificOutput": {
                 "hookEventName": "SessionStart",
@@ -569,7 +581,7 @@ mod tests {
         let start = br#"{"hook_event_name":"SessionStart","source":"startup"}"#;
         for agent in Agent::ALL {
             let answer = agent
-                .told_at_start(start, Path::new("/bin/gypaete"), false)
+                .told_at_start(start, Path::new("/bin/gypaete"), Some(false))
                 .expect("it is told");
             assert!(answer.contains("/bin/gypaete propose --name "));
             // There is nothing to merge from there.
@@ -578,10 +590,20 @@ mod tests {
     }
 
     #[test]
+    fn outside_of_a_repository_only_claude_code_is_told_something() {
+        let start = br#"{"hook_event_name":"SessionStart","source":"startup"}"#;
+        let told = |agent: Agent| agent.told_at_start(start, Path::new("/bin/gypaete"), None);
+        assert_eq!(told(Agent::Codex), None);
+        let told = told(Agent::Claude).expect("it is told");
+        assert!(told.contains("`Server:`"));
+        assert!(!told.contains("/bin/gypaete"));
+    }
+
+    #[test]
     fn an_agent_is_told_how_to_say_that_its_worktree_is_ready() {
         let program = Path::new("/opt/some where/gypaete");
         for agent in Agent::ALL {
-            let told = |payload: &str| agent.told_at_start(payload.as_bytes(), program, true);
+            let told = |payload: &str| agent.told_at_start(payload.as_bytes(), program, Some(true));
             for source in ["startup", "resume", "clear", "compact"] {
                 let answer = told(&format!(
                     r#"{{"hook_event_name":"SessionStart","source":"{source}"}}"#
@@ -593,6 +615,7 @@ mod tests {
                 let context = answer["additionalContext"].as_str().expect("words");
                 assert!(context.contains("`'/opt/some where/gypaete' ready "));
                 assert!(context.contains("'/opt/some where/gypaete' propose "));
+                assert_eq!(context.contains("`Server:`"), *agent == Agent::Claude);
             }
             assert_eq!(told(r#"{"hook_event_name":"Stop"}"#), None);
             assert_eq!(

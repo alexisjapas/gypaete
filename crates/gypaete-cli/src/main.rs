@@ -532,9 +532,8 @@ fn report(args: &[OsString]) -> Result<(), Unreported> {
         .map_err(|_| Unreported::Failed(format!("{SESSION_VARIABLE} is not set")))?;
 
     let said = what_the_agent_says().map_err(Unreported::Failed)?;
-    if let Some(in_a_worktree) = is_in_a_worktree()
-        && let Ok(program) = std::env::current_exe()
-        && let Some(told) = agent.told_at_start(&said, &program, in_a_worktree)
+    if let Ok(program) = std::env::current_exe()
+        && let Some(told) = agent.told_at_start(&said, &program, is_in_a_worktree())
     {
         print(&told);
     }
@@ -1197,6 +1196,7 @@ mod tests {
             status: Status::None,
             status_detail: String::new(),
             status_unix_ms: 0,
+            background_tasks: 0,
             repository: String::new(),
             worktree: String::new(),
             host_is_another_build: false,

@@ -422,6 +422,7 @@ mod tests {
             status,
             status_detail: detail.to_owned(),
             status_unix_ms: 0,
+            background_tasks: 0,
             repository: String::new(),
             worktree: String::new(),
             host_is_another_build: false,
@@ -557,6 +558,10 @@ mod tests {
         };
         assert_eq!(said(Status::Idle, ""), (Tone::Quiet, "idle".to_owned()));
         assert_eq!(
+            said(Status::Working, "in background: Build it"),
+            (Tone::Busy, "working · in background: Build it".to_owned())
+        );
+        assert_eq!(
             said(Status::Working, ""),
             (Tone::Busy, "working".to_owned())
         );
@@ -620,6 +625,11 @@ mod tests {
             Some(("claude is done".to_owned(), "All tests pass.".to_owned()))
         );
         assert!(told(Status::Waiting, Status::Done, "").is_some());
+        // A turn that left tasks in the background is no end to tell.
+        assert_eq!(
+            told(Status::Working, Status::Working, "in background: Build it"),
+            None
+        );
         // Even one that was done and wakes up to ask something.
         assert!(told(Status::Done, Status::Waiting, "").is_some());
 

@@ -3,50 +3,12 @@
 //! spoken to.
 
 use gypaete_client::{SessionId, SessionInfo, Status};
+use gypaete_eye::Eye;
 
 /// What a line of the menu that names a session is cut to, in characters:
 /// what an agent says with its status can be long, and a menu is not where
 /// to read it.
 const LINE_CHARACTERS: usize = 72;
-
-/// The eye of the bearded vulture, as the icon draws it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Eye {
-    /// Closed: no daemon runs.
-    Asleep,
-    /// Open: a daemon runs, and no agent works.
-    Awake,
-    /// Its red globe larger: agents work.
-    Working,
-    /// Larger still: many do.
-    Busy,
-    /// Wide open, all red: an agent waits for the user.
-    Attention,
-}
-
-/// How many agents that work are many.
-const MANY: usize = 3;
-
-impl Eye {
-    pub(crate) const ALL: [Eye; 5] = [
-        Eye::Asleep,
-        Eye::Awake,
-        Eye::Working,
-        Eye::Busy,
-        Eye::Attention,
-    ];
-
-    /// The eye of a daemon that runs, with this many agents that wait for
-    /// the user and that work.
-    fn open(waiting: usize, working: usize) -> Self {
-        match (waiting, working) {
-            (0, 0) => Eye::Awake,
-            (0, working) if working < MANY => Eye::Working,
-            (0, _) => Eye::Busy,
-            _ => Eye::Attention,
-        }
-    }
-}
 
 /// Everything the icon shows at one time.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -262,6 +224,7 @@ mod tests {
             status,
             status_detail: detail.to_owned(),
             status_unix_ms: 0,
+            background_tasks: 0,
             repository: String::new(),
             worktree: String::new(),
             host_is_another_build: false,
