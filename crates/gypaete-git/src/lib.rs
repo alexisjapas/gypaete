@@ -107,6 +107,18 @@ pub enum GitError {
     /// Git ran and refused. The message is what it said.
     #[error("git refused: {0}")]
     Refused(String),
+    /// Files that git does not keep are where a commit would put its own.
+    /// They are named from the top of the working tree.
+    #[error(
+        "{} holds {}, which git does not keep and which would be lost: move or rename {} first",
+        directory.display(),
+        named(files),
+        if files.len() == 1 { "it" } else { "them" }
+    )]
+    InTheWay {
+        directory: PathBuf,
+        files: Vec<String>,
+    },
     /// Another machine did not answer in the time it was given.
     #[error("the remote did not answer in {} seconds", after.as_secs())]
     NoAnswer { after: Duration },
@@ -116,6 +128,18 @@ pub enum GitError {
     /// Git answered something this crate cannot read.
     #[error("git answered something unexpected to `git {command}`: {answer}")]
     Unexpected { command: String, answer: String },
+}
+
+/// The most files that an error names.
+const NAMED_FILES: usize = 3;
+
+/// The first of these files, and how many there are besides.
+fn named(files: &[String]) -> String {
+    let first = &files[..files.len().min(NAMED_FILES)];
+    match files.len() - first.len() {
+        0 => first.join(", "),
+        more => format!("{} and {more} more", first.join(", ")),
+    }
 }
 
 /// What Gypaete asks of git.
@@ -172,7 +196,8 @@ pub trait Git: Send + Sync + fmt::Debug + 'static {
     /// Brings the branch that the working tree at `path` has checked out
     /// forward to `commit`, with its files. Git refuses, and changes
     /// nothing, when the branch has commits that `commit` does not, or when
-    /// changes that are not committed there are in the way.
+    /// changes that are not committed there are in the way. So does a file it
+    /// does not keep, even one it ignores: [`GitError::InTheWay`].
     fn fast_forward(&self, path: &Path, commit: &str) -> Result<(), GitError>;
 
     /// Ties a repository whose main working tree was moved to `directory`

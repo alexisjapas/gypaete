@@ -934,7 +934,8 @@ command line, and from the window for what is said at the end:
   Each worktree is listed with how many commits its branch and the one of the
   same name on its remote have that the other does not, as git remembers it.
   `PushBranch` pushes that branch, never by force. `PullBranch` brings the
-  worktree forward to what was fetched, or refuses. `FetchRemotes` runs
+  worktree forward to what was fetched, or refuses, as for a file in the way
+  that git does not keep, even one it ignores. `FetchRemotes` runs
   `git fetch --all`, for one repository or for all of them, one at a time and
   two minutes at most; it can leave out those that were asked lately, and
   then asks for no password. When each was asked, and why it did not answer, is
@@ -963,7 +964,9 @@ command line, and from the window for what is said at the end:
   removes the worktree with the sessions its user was told of. Everything
   that would prevent it is looked for first: the worktree is ready at the
   commit the user agreed to, no agent works or waits there, and nothing
-  prevents the removal. Nothing is pushed. Only the window asks for it.
+  prevents the removal. Nothing is pushed. A file of the main working tree
+  that git does not keep, even one it ignores, is never replaced: the merge is
+  refused, and names it. Only the window asks for it.
 - **Those a merge made late**
   ([ADR-0033](adr/0033-the-agents-of-late-worktrees-are-asked-one-at-a-time.md)).
   After a merge, the worktrees of the repository that were ready

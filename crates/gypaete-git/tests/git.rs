@@ -490,10 +490,11 @@ fn a_branch_is_brought_forward_or_left_as_it_is() {
     // configuration of the user says.
     fixture.run(&["config", "merge.autoStash", "true"]);
     std::fs::write(repo.join("new"), "mine\n").expect("write a file");
-    assert!(matches!(
-        fixture.git.fast_forward(&repo, &work),
-        Err(GitError::Refused(_))
-    ));
+    let refused = fixture.git.fast_forward(&repo, &work);
+    assert!(
+        matches!(&refused, Err(GitError::InTheWay { files, .. }) if files == &["new"]),
+        "{refused:?}"
+    );
     assert_eq!(head("main"), main);
     assert_eq!(
         std::fs::read_to_string(repo.join("new")).expect("read it"),
@@ -515,6 +516,45 @@ fn a_branch_is_brought_forward_or_left_as_it_is() {
         Err(GitError::Refused(_))
     ));
     assert_eq!(head("apart"), apart);
+}
+
+/// Git replaces them by itself, without a word, and they are nowhere else.
+#[test]
+fn files_that_git_ignores_are_not_replaced() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo();
+    std::fs::write(repo.join(".gitignore"), ".env\nout\n").expect("write a file");
+    fixture.run(&["add", ".gitignore"]);
+    fixture.commit("ignore");
+    let main = fixture.run(&["rev-parse", "main"]);
+    fixture.run(&["checkout", "--quiet", "-b", "work"]);
+    std::fs::write(repo.join(".env"), "of the work\n").expect("write a file");
+    std::fs::write(repo.join("out"), "of the work\n").expect("write a file");
+    fixture.run(&["add", "--force", ".env", "out"]);
+    fixture.commit("second");
+    let work = fixture.run(&["rev-parse", "work"]);
+    fixture.run(&["checkout", "--quiet", "main"]);
+
+    // A file where the work has one, and a directory where it has a file.
+    std::fs::write(repo.join(".env"), "mine\n").expect("write a file");
+    std::fs::create_dir(repo.join("out")).expect("create a directory");
+    std::fs::write(repo.join("out/log"), "mine\n").expect("write a file");
+    let refused = fixture.git.fast_forward(&repo, &work);
+    let Err(GitError::InTheWay { directory, files }) = &refused else {
+        panic!("it was not refused for them: {refused:?}");
+    };
+    assert_eq!(directory, &repo);
+    assert_eq!(files, &["out", ".env"]);
+    assert_eq!(fixture.run(&["rev-parse", "main"]), main);
+    for file in [".env", "out/log"] {
+        let kept = std::fs::read_to_string(repo.join(file)).expect("read it");
+        assert_eq!(kept, "mine\n");
+    }
+
+    std::fs::rename(repo.join(".env"), repo.join("mine")).expect("move it");
+    std::fs::remove_dir_all(repo.join("out")).expect("delete it");
+    fixture.git.fast_forward(&repo, &work).expect("forward");
+    assert_eq!(fixture.run(&["rev-parse", "main"]), work);
 }
 
 const ALL: Part = Part {

@@ -3768,8 +3768,13 @@ fn a_worktree_that_is_ready_is_merged_and_removed_with_its_sessions() {
     refused(&mut client, merge(&work, &[&session.id]), "not committed");
     std::fs::remove_file(fix.join("notes")).expect("delete it");
     std::fs::write(app.join("wheel"), "mine\n").expect("write a file");
-    let in_the_way = merge(&work, &[&session.id]);
-    refused(&mut client, in_the_way, "Nothing was merged");
+    let in_the_way = || merge(&work, &[&session.id]);
+    refused(&mut client, in_the_way(), "Nothing was merged");
+    // Nor is it replaced when git ignores it.
+    std::fs::write(app.join(".git/info/exclude"), "wheel\n").expect("write a file");
+    refused(&mut client, in_the_way(), "holds wheel");
+    let mine = std::fs::read_to_string(app.join("wheel")).expect("read it");
+    assert_eq!(mine, "mine\n");
     std::fs::remove_file(app.join("wheel")).expect("delete it");
     // A main working tree on no branch, or that moved on.
     git(&app, &["checkout", "--quiet", "--detach"]);
@@ -4357,6 +4362,23 @@ fn a_branch_is_told_from_its_remote_pushed_and_pulled() {
         git(&app, &["rev-parse", "HEAD"]),
         git(&elsewhere, &["rev-parse", "HEAD"])
     );
+
+    // Somebody else committed a file that git ignores here.
+    std::fs::write(app.join(".git/info/exclude"), ".env\n").expect("write a file");
+    std::fs::write(app.join(".env"), "mine\n").expect("write a file");
+    std::fs::write(elsewhere.join(".env"), "theirs\n").expect("write a file");
+    git(&elsewhere, &["add", ".env"]);
+    git(&elsewhere, &["commit", "--quiet", "-m", "settings"]);
+    git(&elsewhere, &["push", "--quiet"]);
+    client.expect_ok(fetch(0));
+    client.event(news);
+    let refused = client.expect_error(pull());
+    assert!(refused.message.contains("holds .env"), "{refused:?}");
+    let mine = std::fs::read_to_string(app.join(".env")).expect("read it");
+    assert_eq!(mine, "mine\n");
+    std::fs::remove_file(app.join(".env")).expect("delete it");
+    client.expect_ok(pull());
+    client.event(news);
 
     // Each has what the other has not: neither is done.
     git(
