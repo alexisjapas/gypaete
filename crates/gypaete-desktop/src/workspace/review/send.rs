@@ -61,16 +61,18 @@ impl Workspace {
         }
     }
 
+    /// Whether the agent of a session can be written to, once it is at rest.
+    pub(in crate::workspace) fn can_be_told(&self, tab: &SessionInfo) -> bool {
+        let mut agents = self.agents.iter();
+        tab.exit.is_none() && agents.any(|agent| agent.name == tab.agent && agent.can_be_told)
+    }
+
     /// The agents that run in the place that is shown, with why each cannot
     /// be sent comments now.
     fn agents_here(&self) -> Vec<(&SessionInfo, Option<&'static str>)> {
-        let can_be_told = |tab: &SessionInfo| {
-            let mut agents = self.agents.iter();
-            agents.any(|agent| agent.name == tab.agent && agent.can_be_told)
-        };
         places::tabs(&self.sessions, &self.place)
             .filter(|tab| !tab.agent.is_empty() && !tab.stopped && tab.exit.is_none())
-            .map(|tab| (tab, hindrance(tab, can_be_told(tab))))
+            .map(|tab| (tab, hindrance(tab, self.can_be_told(tab))))
             .collect()
     }
 

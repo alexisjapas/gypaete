@@ -12,7 +12,7 @@
 use std::path::Path;
 
 use gpui::{Pixels, px};
-use gypaete_client::{SessionId, SessionInfo, WorktreeInfo};
+use gypaete_client::{MERGING_FOLDER, SessionId, SessionInfo, WorktreeInfo};
 
 /// Where sessions are: one working tree of a repository, or outside of
 /// every repository.
@@ -87,6 +87,21 @@ pub(crate) struct Line {
     /// No other working tree of the repository follows: where what ties
     /// the attached worktrees to the main one ends.
     pub(crate) last: bool,
+}
+
+/// Puts the folder where worktrees are put together right under the main
+/// working tree of its repository, wherever the daemon listed it.
+pub(crate) fn merges_first(worktrees: &mut Vec<WorktreeInfo>) {
+    let (merges, mut others): (Vec<_>, Vec<_>) = std::mem::take(worktrees)
+        .into_iter()
+        .partition(|worktree| worktree.together.is_some());
+    for merge in merges {
+        let main = others
+            .iter()
+            .position(|known| known.repository == merge.repository);
+        others.insert(main.map_or(others.len(), |main| main + 1), merge);
+    }
+    *worktrees = others;
 }
 
 /// Whether a session is in a worktree.
@@ -364,11 +379,12 @@ pub(crate) fn reorder(worktrees: &mut Vec<WorktreeInfo>, repository: &str, befor
 }
 
 /// The worktrees of a repository that the daemon listed, in its order,
-/// without the main working tree.
+/// without the main working tree nor the folder where some are put together.
 pub(crate) fn attached<'a>(worktrees: &'a [WorktreeInfo], repository: &str) -> Vec<&'a str> {
     let known = worktrees
         .iter()
-        .filter(|worktree| worktree.repository == repository && !worktree.name.is_empty());
+        .filter(|worktree| worktree.repository == repository && !worktree.name.is_empty())
+        .filter(|worktree| worktree.together.is_none());
     known.map(|worktree| worktree.name.as_str()).collect()
 }
 
@@ -420,6 +436,17 @@ pub(crate) fn is_listed(session: &SessionInfo, worktrees: &[WorktreeInfo]) -> bo
 /// out, which is what tells it from the others of its repository. On no
 /// branch, or when the daemon did not say, the name of the worktree.
 pub(crate) fn name(place: &Place, worktree: Option<&WorktreeInfo>) -> String {
+    if let Some(together) = worktree.and_then(|worktree| worktree.together.as_ref()) {
+        let base = match together.base.as_str() {
+            "" => "main",
+            base => base,
+        };
+        return format!("Merging into {base}");
+    }
+    // A question that was asked there outlives the merge.
+    if place.worktree == MERGING_FOLDER {
+        return "worktrees merged together".to_owned();
+    }
     match worktree {
         Some(worktree) if !worktree.branch.is_empty() => worktree.branch.clone(),
         // What it has checked out is not known.
@@ -452,10 +479,42 @@ pub(crate) fn heading(repository: &str, worktree: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use gypaete_client::Status;
+    use gypaete_client::{Status, Together};
     use gypaete_term::GridSize;
 
     use super::*;
+
+    #[test]
+    fn a_merge_is_shown_right_under_the_main_working_tree() {
+        let worktree = |repository: &str, name: &str| WorktreeInfo {
+            repository: repository.to_owned(),
+            name: name.to_owned(),
+            ..WorktreeInfo::default()
+        };
+        let mut listed = vec![
+            worktree("app", ""),
+            worktree("app", "fix"),
+            WorktreeInfo {
+                together: Some(Together::default()),
+                ..worktree("app", "merging..together")
+            },
+            worktree("site", ""),
+        ];
+        merges_first(&mut listed);
+        let names: Vec<_> = listed
+            .iter()
+            .map(|known| (known.repository.as_str(), known.name.as_str()))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                ("app", ""),
+                ("app", "merging..together"),
+                ("app", "fix"),
+                ("site", "")
+            ]
+        );
+    }
 
     #[test]
     fn a_folded_list_leaves_out_what_matters_least() {

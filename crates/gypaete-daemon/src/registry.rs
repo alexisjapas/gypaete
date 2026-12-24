@@ -1,5 +1,7 @@
 //! The state of the daemon, and the one thread that owns it.
 
+mod together;
+
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -17,8 +19,8 @@ use gypaete_proto::local::{
 use gypaete_proto::{
     AgentChoice, AgentEvent, AgentEventKind, AgentInfo, ClientMessage, ClientRequest,
     CreateSession, ErrorCode, ErrorReply, HostMessage, HostRequest, InWorktree, Input, Proposal,
-    ReadLines, ServerEvent, ServerMessage, ServerReply, SessionId, SessionInfo, StartSession,
-    Status, WorktreeInfo,
+    QuestionRequest, ReadLines, ServerEvent, ServerMessage, ServerReply, SessionId, SessionInfo,
+    StartSession, Status, WorktreeInfo,
 };
 use gypaete_term::pty::Command;
 use gypaete_term::{EmulatorConfig, Palette};
@@ -30,9 +32,13 @@ use crate::handovers::{Handovers, can_be_handed_one};
 use crate::launcher::{HostLauncher, Launch, Report};
 use crate::messages::{Messages, Topic};
 use crate::proposals::{Proposals, Waiting, checked_choice, choose};
+use crate::questions::Questions;
 use crate::records::{Record, Records};
-use crate::repositories::{Pending, Relocated, Removal, Repositories, Running, moved};
-use crate::updates::Updates;
+use crate::repositories::{Closing, Pending, Relocated, Removal, Repositories, Running, moved};
+use crate::updates::{Merged, Updates};
+
+pub(crate) use self::together::Done;
+use self::together::Merges;
 
 /// How long a daemon that stops gives what it queued for its clients and
 /// its hosts to be written. One that does not read is not waited for
@@ -81,6 +87,12 @@ pub(crate) enum Event {
         worktrees: Result<Vec<WorktreeInfo>, ErrorReply>,
         about: Listing,
     },
+    /// A thread did something for the worktrees of a repository that are
+    /// merged at once.
+    Together {
+        repository: String,
+        done: Done,
+    },
     /// A thread kept another choice of agents: whoever lists them is to be
     /// told.
     AgentsChanged,
@@ -99,6 +111,9 @@ pub(crate) enum Event {
     /// A thread took note that the directory of a repository was moved:
     /// what is kept of the sessions follows it.
     Relocated(Relocated),
+    /// What agents ask was written to disk, or could not be: what came of it
+    /// is there to be taken.
+    QuestionsWritten,
     HostMessage {
         link: u64,
         session: SessionId,
@@ -141,20 +156,39 @@ fn remove_worktree(
     removal: Removal<'_>,
     events: &SyncSender<Event>,
 ) -> Result<ServerReply, ErrorReply> {
-    let running = || {
-        let (reply, answer) = mpsc::sync_channel(1);
-        events.send(Event::Running { reply }).ok()?;
-        answer.recv().ok()
-    };
-    let end = |sessions| {
-        let (closed, answer) = mpsc::sync_channel(1);
-        events
-            .send(Event::CloseSessions { sessions, closed })
-            .ok()?;
-        answer.recv().ok()
-    };
-    all.remove_worktree(removal, running, end)
-        .map(|()| ServerReply::Ok)
+    all.remove_worktree(
+        removal,
+        || what_runs(events),
+        |sessions| close_and_wait(events, sessions),
+    )
+    .map(|()| ServerReply::Ok)
+}
+
+/// Asks what runs, from another thread than the one that owns the state.
+/// `None` when that one is no more.
+fn what_runs(events: &SyncSender<Event>) -> Option<Running> {
+    let (reply, answer) = mpsc::sync_channel(1);
+    events.send(Event::Running { reply }).ok()?;
+    answer.recv().ok()
+}
+
+/// Has sessions closed, from another thread too, and waits until they are.
+fn close_and_wait(events: &SyncSender<Event>, sessions: Vec<SessionId>) -> Option<()> {
+    let (closed, answer) = mpsc::sync_channel(1);
+    events
+        .send(Event::CloseSessions { sessions, closed })
+        .ok()?;
+    answer.recv().ok()
+}
+
+/// The environment a client gives, as a program is given it. `None` for that
+/// of the daemon, when it gives none.
+fn environ(env: Vec<(String, String)>) -> Option<Vec<(OsString, OsString)>> {
+    let env = env.into_iter();
+    let env: Vec<_> = env
+        .map(|(name, value)| (name.into(), value.into()))
+        .collect();
+    (!env.is_empty()).then_some(env)
 }
 
 /// Why the worktrees of a repository were listed for the line of those to
@@ -164,6 +198,8 @@ pub(crate) enum Listing {
     Changed,
     /// A merge was asked for, of this one.
     Merged(String),
+    /// Several were merged at once.
+    MergedTogether,
     /// The user wants the agent of this one asked.
     Asked { request: Request, name: String },
 }
@@ -197,8 +233,8 @@ enum Work {
 /// A request waiting for its reply: who asked, and under which identifier.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Request {
-    client: u64,
-    id: u64,
+    pub(crate) client: u64,
+    pub(crate) id: u64,
 }
 
 struct Client {
@@ -292,12 +328,16 @@ pub(crate) struct Registry {
     /// What agents proposed to start, and the user has not answered.
     proposals: Proposals,
     handovers: Handovers,
+    /// What agents ask the user, and what the user follows.
+    questions: Questions,
     /// Those that are being started, each with the request for it.
     accepted: Vec<(Request, u64)>,
     /// What is to be written to the agents that run.
     messages: Messages,
     /// The worktrees whose agents are asked to take in what was merged.
     updates: Updates,
+    /// The worktrees that are merged at once.
+    merges: Merges,
     /// Numbers the listings made for them, in the order they are begun.
     next_ticket: Arc<AtomicU64>,
     /// `Some` once the daemon was asked to stop every session and to stop,
@@ -326,6 +366,7 @@ pub(crate) struct Parts {
     pub(crate) program: PathBuf,
     pub(crate) build: String,
     pub(crate) records: Records,
+    pub(crate) questions: Questions,
     pub(crate) repositories: Repositories,
     pub(crate) agents: Agents,
     pub(crate) events: SyncSender<Event>,
@@ -340,11 +381,13 @@ impl Registry {
             program,
             build,
             records,
+            questions,
             repositories,
             agents,
             events,
             stop_asked,
         } = parts;
+        let merges = Merges::open(records.directory());
         Self {
             directory,
             launcher,
@@ -362,9 +405,11 @@ impl Registry {
             resuming: Vec::new(),
             proposals: Proposals::new(now_ms()),
             handovers: Handovers::new(now_ms()),
+            questions,
             accepted: Vec::new(),
             messages: Messages::default(),
             updates: Updates::default(),
+            merges,
             next_ticket: Arc::new(AtomicU64::new(1)),
             quitting: None,
             clearing: Vec::new(),
@@ -417,6 +462,7 @@ impl Registry {
     }
 
     pub(crate) fn run(mut self, inbox: &Inbox<Event>) {
+        self.take_merges_up();
         while let Ok(event) = inbox.recv() {
             match event {
                 Event::ClientConnected(link) => {
@@ -480,6 +526,7 @@ impl Registry {
                     // What was proposed is still there to be started.
                     self.answered(creator);
                     if let Some(id) = self.started(creator) {
+                        self.merge_session_failed(&id, &error.message);
                         for (request, _) in self.take_early(&id) {
                             self.not_running(request, &id);
                         }
@@ -497,9 +544,10 @@ impl Registry {
                 }
                 Event::Answer { request, mut reply } => {
                     if let ServerReply::Worktrees(worktrees) = &mut reply {
-                        for worktree in worktrees {
+                        for worktree in worktrees.iter_mut() {
                             worktree.update = self.updates.of(&worktree.repository, &worktree.name);
                         }
+                        self.merges.describe(worktrees);
                     }
                     self.reply(request, reply);
                 }
@@ -515,6 +563,7 @@ impl Registry {
                     worktrees,
                     about,
                 } => self.take_listing(&repository, ticket, worktrees, about),
+                Event::Together { repository, done } => self.take_together(&repository, done),
                 Event::AgentsChanged => {
                     self.announce(&ServerEvent::AgentsChanged, Vec::new());
                 }
@@ -539,6 +588,8 @@ impl Registry {
                     self.clearing.push((sessions, closed));
                 }
                 Event::Relocated(relocated) => self.follow(&relocated),
+                // Looked at after each event: see `answer_what_is_written`.
+                Event::QuestionsWritten => {}
                 Event::HostMessage {
                     link,
                     session,
@@ -555,7 +606,9 @@ impl Registry {
                 }
                 Event::Stop => break,
             }
+            self.answer_what_is_written();
             self.forget_the_lost();
+            self.look_at_merges();
             self.go_on_with_updates();
             self.tell_what_is_cleared();
             self.quit_once_nothing_runs();
@@ -796,8 +849,9 @@ impl Registry {
                         repository: &repository,
                         name: &name,
                         merge: None,
+                        was_merged: false,
                         force,
-                        close: &close,
+                        close: Closing::These(&close),
                         delete_branch,
                     };
                     remove_worktree(all, removal, &events)
@@ -810,6 +864,14 @@ impl Registry {
                 close,
                 delete_branch,
             } => {
+                if self.merges.has(&repository) {
+                    let why = format!(
+                        "worktrees of {repository} are being merged together: ask again once \
+                         they are"
+                    );
+                    self.fail(request, ErrorCode::Failed, why);
+                    return;
+                }
                 let events = self.events.clone();
                 let next_ticket = Arc::clone(&self.next_ticket);
                 self.work(request, Work::Merges, move |all| {
@@ -817,8 +879,9 @@ impl Registry {
                         repository: &repository,
                         name: &name,
                         merge: Some(&head),
+                        was_merged: false,
                         force: false,
-                        close: &close,
+                        close: Closing::These(&close),
                         delete_branch,
                     };
                     let done = remove_worktree(all, removal, &events);
@@ -854,8 +917,9 @@ impl Registry {
                 });
             }
             ClientRequest::ListChanges { repository, name } => {
+                let since = self.merges.read_from(&repository, &name);
                 self.work(request, Work::Reads, move |all| {
-                    all.list_changes(&repository, &name)
+                    all.list_changes(&repository, &name, since)
                         .map(ServerReply::Changes)
                 });
             }
@@ -894,11 +958,18 @@ impl Registry {
                 summary,
                 session,
             } => {
+                if self.said_repaired(request, &directory) {
+                    return;
+                }
                 self.work(request, Work::Changes, move |all| {
                     all.mark_ready(&directory, &summary, session)
                         .map(ServerReply::Comparison)
                 });
             }
+            ClientRequest::Together {
+                repository,
+                request: asked,
+            } => self.together(request, repository, asked),
             ClientRequest::HandOver {
                 from,
                 to,
@@ -916,6 +987,11 @@ impl Registry {
                         self.tell_handovers(changed);
                     }
                     Err(error) => self.reply(request, ServerReply::Error(error)),
+                }
+            }
+            ClientRequest::Questions(about) => {
+                if let Err(error) = self.about_questions(request, about) {
+                    self.reply(request, ServerReply::Error(error));
                 }
             }
             ClientRequest::Propose { session, proposal } => {
@@ -980,6 +1056,79 @@ impl Registry {
                 format!("{} does not know this request", crate::SOFTWARE),
             ),
         }
+    }
+
+    /// Does what is asked about what waits for the user. What changes it is
+    /// answered once it is on disk.
+    fn about_questions(
+        &mut self,
+        request: Request,
+        about: QuestionRequest,
+    ) -> Result<(), ErrorReply> {
+        let now = now_ms();
+        let named = |id: &SessionId, why: &str| {
+            let known = self.listed().into_iter().find(|known| known.id == *id);
+            known.ok_or_else(|| ErrorReply::new(ErrorCode::NotFound, why))
+        };
+        let not_a_session = "this is not typed in a session";
+        match about {
+            QuestionRequest::List => {
+                let list = self.questions.list();
+                self.reply(request, ServerReply::Questions(list));
+                Ok(())
+            }
+            QuestionRequest::ReadDocument(id) => {
+                let document = self.questions.document(id)?;
+                self.reply(request, ServerReply::Document(document));
+                Ok(())
+            }
+            QuestionRequest::Ask { session, ask } => {
+                let from = named(&session, not_a_session)?;
+                self.questions.ask(request, &from, ask, now)
+            }
+            QuestionRequest::Answer { id, answers, to } => {
+                let gone = "the session that was to be given the answer is closed";
+                let to = to.map(|to| named(&to, gone)).transpose()?;
+                self.questions
+                    .answer(request, id, answers, to.as_ref(), now)
+            }
+            QuestionRequest::AnsweredInTerminal {
+                session,
+                id,
+                answer,
+            } => self
+                .questions
+                .answered_in_terminal(request, &session, id, &answer, now),
+            QuestionRequest::Change { id, change } => {
+                self.questions.change_step(request, id, change, now)
+            }
+            QuestionRequest::Follow {
+                session,
+                repository,
+                text,
+            } => {
+                let from = session.map(|session| named(&session, not_a_session));
+                let from = from.transpose()?;
+                self.questions
+                    .follow(request, from.as_ref(), &repository, &text, now)
+            }
+            QuestionRequest::TickFollowUp { id, done } => {
+                self.questions.tick(request, id, done, now)
+            }
+        }
+    }
+
+    /// Answers those whose change to what is asked is on disk by now, or
+    /// could not be written, and tells what changed.
+    fn answer_what_is_written(&mut self) {
+        let answers = self.questions.take_written();
+        if answers.is_empty() {
+            return;
+        }
+        for (request, reply) in answers {
+            self.reply(request, reply);
+        }
+        self.announce(&ServerEvent::QuestionsChanged, Vec::new());
     }
 
     /// Takes in a request that the agent of a session passes on to that of
@@ -1308,17 +1457,12 @@ impl Registry {
                     build: String::new(),
                     terminal_file,
                 },
-                env: (!create.env.is_empty()).then(|| {
-                    create
-                        .env
-                        .into_iter()
-                        .map(|(name, value)| (name.into(), value.into()))
-                        .collect()
-                }),
+                env: environ(create.env),
             },
             agent,
             agent_dir,
             worktree: create.worktree,
+            setup: None,
             fresh,
             again: None,
             link: self.next_link(),
@@ -1415,18 +1559,13 @@ impl Registry {
                 },
                 // The environment is that of whoever starts the session
                 // now: the one it first had is not kept.
-                env: (!start.env.is_empty()).then(|| {
-                    start
-                        .env
-                        .into_iter()
-                        .map(|(name, value)| (name.into(), value.into()))
-                        .collect()
-                }),
+                env: environ(start.env),
             },
             agent,
             agent_dir,
             // Where it runs is there already, set up as it was.
             worktree: None,
+            setup: None,
             fresh: false,
             again: Some(Again {
                 record,
@@ -1564,6 +1703,9 @@ impl Registry {
         // reports does not hold its agent up.
         let turn_ended = event.kind == AgentEventKind::TurnEnded;
         self.messages.reported(session, event.kind);
+        if event.kind == AgentEventKind::TurnStarted && self.questions.begun(session, now_ms()) {
+            self.announce(&ServerEvent::QuestionsChanged, Vec::new());
+        }
         self.send_to_host(session, HostRequest::AgentEvent(event));
         self.reply(request, ServerReply::Ok);
         // Nothing watches the repositories, and what an agent did there in
@@ -1622,9 +1764,13 @@ impl Registry {
         about: Listing,
     ) {
         match (worktrees, about) {
-            (Ok(worktrees), Listing::Changed) => self.updates.listed(ticket, worktrees, None),
+            (Ok(worktrees), Listing::Changed) => self.updates.listed(ticket, worktrees, Merged::No),
             (Ok(worktrees), Listing::Merged(name)) => {
-                self.updates.listed(ticket, worktrees, Some(&name));
+                self.updates
+                    .listed(ticket, worktrees, Merged::IfGone(&name));
+            }
+            (Ok(worktrees), Listing::MergedTogether) => {
+                self.updates.listed(ticket, worktrees, Merged::Yes);
             }
             (Ok(worktrees), Listing::Asked { request, name }) => {
                 let asked = self.updates.ask(ticket, worktrees, &name);
@@ -1645,10 +1791,14 @@ impl Registry {
     /// to be written to agents, after something happened.
     fn go_on_with_updates(&mut self) {
         let to_write = self.messages.sessions();
-        if (self.updates.is_empty() && to_write.is_empty()) || self.quitting.is_some() {
+        self.updates.hold(self.merges.repositories());
+        let is_nothing =
+            self.updates.is_empty() && to_write.is_empty() && !self.questions.has_held();
+        if is_nothing || self.quitting.is_some() {
             return;
         }
         let sessions = self.listed();
+        self.questions.settle(&sessions, &mut self.messages);
         let next_ticket = self.next_ticket.load(Ordering::Relaxed);
         let to_list =
             self.updates
@@ -1657,6 +1807,7 @@ impl Registry {
             self.list_to_update(repository, Listing::Changed);
         }
         let mut changed = Vec::new();
+        let mut answered = false;
         for id in self.messages.sessions() {
             let info = self.sessions.get(&id).map(|session| &session.info);
             let advance = self
@@ -1667,12 +1818,20 @@ impl Registry {
             }
             match advance.written {
                 Some(Topic::Update) => self.updates.written(&id),
+                Some(Topic::Repair) => {}
                 Some(Topic::Handover(number)) => changed.extend(self.handovers.written(number)),
+                Some(Topic::Answer(number)) => {
+                    self.questions.written(number, now_ms());
+                    answered = true;
+                }
                 None => {}
             }
         }
         changed.extend(self.handovers.describe(&sessions, &self.messages));
         self.tell_handovers(changed);
+        if self.questions.describe(&sessions, &self.messages) || answered {
+            self.announce(&ServerEvent::QuestionsChanged, Vec::new());
+        }
         if self.updates.describe(&sessions, &self.messages) {
             self.announce(&ServerEvent::WorktreesChanged, Vec::new());
         }
@@ -1793,14 +1952,16 @@ impl Registry {
             .unwrap_or(1);
         // Never below a session that is running, whatever the file says,
         // nor below one that is stopped: the file goes when the machine is
-        // restarted, and what is kept of the sessions does not.
+        // restarted, and what is kept of the sessions does not. Nor below
+        // one that asked something, which its answer still goes to.
         let highest = self
             .sessions
             .keys()
             .filter_map(|id| id.as_str().parse::<u64>().ok())
             .max()
             .unwrap_or(0)
-            .max(self.records.highest());
+            .max(self.records.highest())
+            .max(self.questions.highest_session());
         let next = stored.max(highest + 1);
         std::fs::write(&path, (next + 1).to_string())
             .map_err(|error| format!("failed to write {}: {error}", path.display()))?;
@@ -2047,6 +2208,8 @@ impl Registry {
                         },
                         ServerReply::Frame(frame),
                     );
+                } else {
+                    self.frame_of_tests(id, subscription, &frame);
                 }
             }
             HostMessage::Lines {
@@ -2059,6 +2222,8 @@ impl Registry {
                     .and_then(|state| Some((state.client, state.reading.pop_front()?)));
                 if let Some((client, id)) = reading {
                     self.reply(Request { client, id }, ServerReply::Lines(lines));
+                } else {
+                    self.lines_of_tests(subscription, &lines);
                 }
             }
             HostMessage::Bell => self.tell_attached(id, ServerEvent::Bell),
@@ -2159,7 +2324,12 @@ impl Registry {
     /// where it is now. What runs there goes on, and is followed too: it is
     /// started again one day.
     fn follow(&mut self, relocated: &Relocated) {
-        let Relocated { from, to, .. } = relocated;
+        let Relocated {
+            repository,
+            from,
+            to,
+        } = relocated;
+        self.merges.follow(&repository.name, to);
         let mut changed = Vec::new();
         self.records.change_each(|record| {
             if let Some(cwd) = moved(Path::new(&record.cwd), from, to) {
@@ -2298,6 +2468,9 @@ struct Starting {
     /// Where what the agent is started with is written.
     agent_dir: PathBuf,
     worktree: Option<InWorktree>,
+    /// The script that sets up the directory it starts in, when that was just
+    /// made for it.
+    setup: Option<PathBuf>,
     /// That worktree is to be a new one: it gets another name than the one
     /// that is asked for when something has it.
     fresh: bool,
@@ -2331,6 +2504,7 @@ impl Starting {
             agent,
             agent_dir,
             worktree,
+            mut setup,
             fresh,
             again,
             link,
@@ -2378,7 +2552,6 @@ impl Starting {
 
         // Where the session works: the worktree that was asked for, which
         // is created if need be, or wherever its directory happens to be.
-        let mut setup = None;
         let place = match &worktree {
             Some(wanted) => {
                 let entered = if fresh {

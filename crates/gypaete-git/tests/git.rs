@@ -5,8 +5,8 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use gypaete_git::{
-    Against, Change, Changes, Checkout, Extent, Git, GitCli, GitError, LineKind, Lines, Part,
-    Published, Worktree,
+    Against, Change, Changes, Checkout, Combined, Extent, Git, GitCli, GitError, LineKind, Lines,
+    MergeCommit, Part, Published, Worktree,
 };
 
 /// A directory that goes away with the test, holding one repository with
@@ -490,10 +490,11 @@ fn a_branch_is_brought_forward_or_left_as_it_is() {
     // configuration of the user says.
     fixture.run(&["config", "merge.autoStash", "true"]);
     std::fs::write(repo.join("new"), "mine\n").expect("write a file");
-    assert!(matches!(
-        fixture.git.fast_forward(&repo, &work),
-        Err(GitError::Refused(_))
-    ));
+    let refused = fixture.git.fast_forward(&repo, &work);
+    assert!(
+        matches!(&refused, Err(GitError::InTheWay { files, .. }) if files == &["new"]),
+        "{refused:?}"
+    );
     assert_eq!(head("main"), main);
     assert_eq!(
         std::fs::read_to_string(repo.join("new")).expect("read it"),
@@ -515,6 +516,45 @@ fn a_branch_is_brought_forward_or_left_as_it_is() {
         Err(GitError::Refused(_))
     ));
     assert_eq!(head("apart"), apart);
+}
+
+/// Git replaces them by itself, without a word, and they are nowhere else.
+#[test]
+fn files_that_git_ignores_are_not_replaced() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo();
+    std::fs::write(repo.join(".gitignore"), ".env\nout\n").expect("write a file");
+    fixture.run(&["add", ".gitignore"]);
+    fixture.commit("ignore");
+    let main = fixture.run(&["rev-parse", "main"]);
+    fixture.run(&["checkout", "--quiet", "-b", "work"]);
+    std::fs::write(repo.join(".env"), "of the work\n").expect("write a file");
+    std::fs::write(repo.join("out"), "of the work\n").expect("write a file");
+    fixture.run(&["add", "--force", ".env", "out"]);
+    fixture.commit("second");
+    let work = fixture.run(&["rev-parse", "work"]);
+    fixture.run(&["checkout", "--quiet", "main"]);
+
+    // A file where the work has one, and a directory where it has a file.
+    std::fs::write(repo.join(".env"), "mine\n").expect("write a file");
+    std::fs::create_dir(repo.join("out")).expect("create a directory");
+    std::fs::write(repo.join("out/log"), "mine\n").expect("write a file");
+    let refused = fixture.git.fast_forward(&repo, &work);
+    let Err(GitError::InTheWay { directory, files }) = &refused else {
+        panic!("it was not refused for them: {refused:?}");
+    };
+    assert_eq!(directory, &repo);
+    assert_eq!(files, &["out", ".env"]);
+    assert_eq!(fixture.run(&["rev-parse", "main"]), main);
+    for file in [".env", "out/log"] {
+        let kept = std::fs::read_to_string(repo.join(file)).expect("read it");
+        assert_eq!(kept, "mine\n");
+    }
+
+    std::fs::rename(repo.join(".env"), repo.join("mine")).expect("move it");
+    std::fs::remove_dir_all(repo.join("out")).expect("delete it");
+    fixture.git.fast_forward(&repo, &work).expect("forward");
+    assert_eq!(fixture.run(&["rev-parse", "main"]), work);
 }
 
 const ALL: Part = Part {
@@ -806,4 +846,202 @@ fn a_branch_is_pushed_to_its_remote_and_what_others_pushed_is_fetched() {
 
     std::fs::remove_dir_all(&hub).expect("the remote goes away");
     assert!(matches!(git.fetch(&repo, false), Err(GitError::Refused(_))));
+}
+
+/// Makes `branch` from `main`, with one commit that writes `text` in `file`,
+/// and returns that commit. `main` is checked out again after.
+fn branch_that_writes(fixture: &Fixture, branch: &str, file: &str, text: &str) -> String {
+    fixture.run(&["checkout", "--quiet", "-b", branch, "main"]);
+    std::fs::write(fixture.repo().join(file), text).expect("write a file");
+    fixture.run(&["add", "--force", file]);
+    fixture.commit(branch);
+    fixture.run(&["checkout", "--quiet", "main"]);
+    fixture.run(&["rev-parse", branch])
+}
+
+fn merge<'a>(tree: &'a str, onto: &'a str, merged: &'a str) -> MergeCommit<'a> {
+    MergeCommit {
+        tree,
+        onto,
+        merged,
+        message: "Merge branch 'one'",
+        trial: false,
+    }
+}
+
+#[test]
+fn commits_are_put_together_without_touching_a_working_tree() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo();
+    fixture.run(&["config", "user.name", "Someone"]);
+    fixture.run(&["config", "user.email", "someone@example.invalid"]);
+    let main = fixture.run(&["rev-parse", "main"]);
+    let one = branch_that_writes(&fixture, "one", "one.txt", "1\n");
+    let two = branch_that_writes(&fixture, "two", "two.txt", "2\n");
+    let other = branch_that_writes(&fixture, "other", "one.txt", "not 1\n");
+
+    let combined = fixture.git.combine(&repo, &main, &one).expect("combine");
+    let Combined::Clean { tree } = combined else {
+        panic!("they do not go together: {combined:?}");
+    };
+    let first = fixture
+        .git
+        .commit_merge(&repo, merge(&tree, &main, &one))
+        .expect("a commit");
+    let Combined::Clean { tree } = fixture.git.combine(&repo, &first, &two).expect("combine")
+    else {
+        panic!("the second does not go with the first");
+    };
+    let second = fixture
+        .git
+        .commit_merge(&repo, merge(&tree, &first, &two))
+        .expect("a commit");
+    assert_eq!(
+        fixture
+            .git
+            .combine(&repo, &second, &other)
+            .expect("combine"),
+        Combined::Conflict {
+            files: vec!["one.txt".to_owned()]
+        }
+    );
+
+    assert_eq!(fixture.run(&["rev-parse", "main"]), main);
+    assert_eq!(fixture.run(&["status", "--porcelain"]), "");
+    let shown = fixture.run(&["show", "--no-patch", "--format=%P|%an|%s", &second]);
+    assert_eq!(shown, format!("{first} {two}|Someone|Merge branch 'one'"));
+    assert_eq!(
+        fixture.run(&["ls-tree", "--name-only", &second]),
+        "README\none.txt\ntwo.txt"
+    );
+
+    // A commit that is not there is not a conflict.
+    let nowhere = "0".repeat(main.len());
+    assert!(matches!(
+        fixture.git.combine(&repo, &main, &nowhere),
+        Err(GitError::Refused(_))
+    ));
+}
+
+#[test]
+fn a_trial_is_of_nobody_and_a_merge_is_of_the_user() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo();
+    let main = fixture.run(&["rev-parse", "main"]);
+    let one = branch_that_writes(&fixture, "one", "one.txt", "1\n");
+    let tree = fixture.run(&["rev-parse", "one^{tree}"]);
+    let trial = MergeCommit {
+        trial: true,
+        ..merge(&tree, &main, &one)
+    };
+
+    // It needs no name, is not signed, and is the same commit each time.
+    fixture.run(&["config", "user.useConfigOnly", "true"]);
+    fixture.run(&["config", "commit.gpgSign", "true"]);
+    fixture.run(&["config", "gpg.program", "false"]);
+    let first = fixture.git.commit_merge(&repo, trial).expect("a trial");
+    let again = fixture.git.commit_merge(&repo, trial).expect("a trial");
+    assert_eq!(first, again);
+
+    let refused = fixture.git.commit_merge(&repo, merge(&tree, &main, &one));
+    assert!(matches!(refused, Err(GitError::Refused(_))), "{refused:?}");
+
+    // That of the user is signed, or not made.
+    fixture.run(&["config", "user.name", "Someone"]);
+    fixture.run(&["config", "user.email", "someone@example.invalid"]);
+    let refused = fixture.git.commit_merge(&repo, merge(&tree, &main, &one));
+    assert!(matches!(refused, Err(GitError::Refused(_))), "{refused:?}");
+    fixture.run(&["config", "commit.gpgSign", "false"]);
+    fixture
+        .git
+        .commit_merge(&repo, merge(&tree, &main, &one))
+        .expect("a commit");
+}
+
+#[test]
+fn a_worktree_can_be_on_no_branch() {
+    let fixture = Fixture::new();
+    let one = branch_that_writes(&fixture, "one", "one.txt", "1\n");
+    let path = fixture.root.join("apart");
+    fixture
+        .git
+        .add_worktree(&fixture.repo(), &path, Checkout::Detached(&one))
+        .expect("add a worktree");
+    let listed = fixture.worktrees();
+    assert_eq!(listed[1].path, path);
+    assert_eq!(listed[1].head, one);
+    assert_eq!(listed[1].branch, None);
+    assert!(path.join("one.txt").is_file());
+
+    // And be moved to another commit, whatever became of its files.
+    let two = branch_that_writes(&fixture, "two", "two.txt", "2\n");
+    std::fs::write(path.join("one.txt"), "not 1\n").expect("write a file");
+    std::fs::write(path.join("built"), "kept\n").expect("write a file");
+    fixture.git.move_to(&path, &two).expect("move it");
+    let listed = fixture.worktrees();
+    assert_eq!((&listed[1].head, &listed[1].branch), (&two, &None));
+    assert!(!path.join("one.txt").exists());
+    assert!(path.join("two.txt").is_file() && path.join("built").is_file());
+}
+
+#[test]
+fn what_would_stop_a_branch_from_moving_forward_is_found_before() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo();
+    let write = |file: &str, text: &str| {
+        let file = repo.join(file);
+        std::fs::create_dir_all(file.parent().expect("a directory")).expect("create it");
+        std::fs::write(file, text).expect("write a file");
+    };
+    write(".gitignore", ".env\nout\n");
+    write("other", "other\n");
+    write("was/a", "a\n");
+    fixture.run(&["add", "."]);
+    fixture.commit("files");
+    let one = {
+        fixture.run(&["checkout", "--quiet", "-b", "one"]);
+        write("README", "one of the work\n");
+        write(".env", "of the work\n");
+        write("out/deep", "of the work\n");
+        std::fs::remove_dir_all(repo.join("was")).expect("delete it");
+        write("was", "a file now\n");
+        fixture.run(&["add", "--force", "--all"]);
+        fixture.commit("one");
+        fixture.run(&["checkout", "--quiet", "main"]);
+        fixture.run(&["rev-parse", "one"])
+    };
+    // What is found is what git refuses for, and nothing else.
+    let check = |expected: Option<&[&str]>, committed: bool| {
+        let found = fixture.git.in_the_way(&repo, &one);
+        match (&found, expected) {
+            (Ok(()), None) => {}
+            (Err(GitError::InTheWay { files, .. }), Some(expected)) if committed => {
+                assert_eq!(files, expected);
+            }
+            (Err(GitError::NotCommitted { files, .. }), Some(expected)) if !committed => {
+                assert_eq!(files, expected);
+            }
+            _ => panic!("{expected:?} expected, and found {found:?}"),
+        }
+        if expected.is_some() {
+            assert!(fixture.git.fast_forward(&repo, &one).is_err());
+        }
+    };
+
+    check(None, true);
+    write(".env", "mine\n");
+    check(Some(&[".env"]), true);
+    std::fs::remove_file(repo.join(".env")).expect("delete it");
+    write("out", "mine\n");
+    check(Some(&["out"]), true);
+    std::fs::remove_file(repo.join("out")).expect("delete it");
+    write("README", "mine\n");
+    check(Some(&["README"]), false);
+    write("README", "one\n");
+    // Changed and not touched by the merge, or not kept and elsewhere.
+    write("other", "mine\n");
+    write("new", "mine\n");
+    check(None, true);
+    fixture.git.fast_forward(&repo, &one).expect("forward");
+    assert_eq!(fixture.run(&["rev-parse", "main"]), one);
 }

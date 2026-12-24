@@ -16,13 +16,13 @@ use gpui::{
 };
 use gypaete_client::{Client, FileExtent, LineChange, ReadChange};
 
-use super::super::look::{Look, Tip, button, small, touched};
-use super::beside::Extent;
+use super::super::beside::{Extent, SPREAD, UNSPREAD, sign_button};
+use super::super::look::{Look, Tip, button, small};
 use crate::changes::{Changes, File, Line, Replaced, Row, in_words};
 use crate::comments::{self, Comment};
 use crate::describe;
 use crate::drawn::{Drawn, Named as _};
-use crate::marks::{self, PanelSign};
+use crate::marks::PanelSign;
 use crate::places::Place;
 use crate::status;
 use crate::text_box::{Inks, TextBox, TextBoxEvent};
@@ -444,7 +444,7 @@ impl ReviewView {
     }
 
     /// What has the keys: the comment that is being written, if one is.
-    pub(super) fn focus(&self, cx: &App) -> FocusHandle {
+    pub(in crate::workspace) fn focus(&self, cx: &App) -> FocusHandle {
         match &self.writing {
             Some(writing) => writing.text.focus_handle(cx),
             None => self.focus_handle.clone(),
@@ -716,27 +716,13 @@ impl ReviewView {
     /// What gives the changes all the room, or gives it back, and what closes
     /// them.
     fn signs(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let look = self.look;
-        let colors = look.colors;
-        let sign = |sign: PanelSign, words: &str, event: ReviewEvent| {
-            div()
-                .id(sign.name())
-                .named(&self.drawn, || sign.name().to_owned())
-                .relative()
-                .size(px(26.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(6.))
-                .cursor_pointer()
-                .hover(move |style| style.bg(touched(&colors)))
-                .tooltip(Tip::of(words.to_owned(), look))
+        let sign = |sign: PanelSign, words: &'static str, event: ReviewEvent| {
+            sign_button(sign, words, &self.drawn, self.look)
                 .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(event)))
-                .child(marks::panel_sign(sign, colors.dim))
         };
         let spread = match self.extent {
-            Extent::Beside => Some((PanelSign::Spread, "Use all the room (Ctrl+Shift+F)")),
-            Extent::Whole => Some((PanelSign::Beside, "Show beside the terminal (Ctrl+Shift+F)")),
+            Extent::Beside => Some((PanelSign::Spread, SPREAD)),
+            Extent::Whole => Some((PanelSign::Beside, UNSPREAD)),
             Extent::Alone => None,
         };
         div()

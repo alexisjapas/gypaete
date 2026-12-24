@@ -329,13 +329,16 @@ not the runtime directory: `$GYPAETE_DATA_DIR` if set, else
 | `theme` | The theme the window was left in, `light` or `dark`. Written by the window, not by the daemon. |
 | `list` | The width the user gave the list of the window, in pixels, and `folded` when it was left folded. Written by the window, not by the daemon. |
 | `settings` | Who draws the title and the buttons of the window (`frame desktop`, `own` or `bare`), and whether anything moves in it (`animations on` or `off`). Written by the window, not by the daemon, once a choice is made. |
-| `window.json` | How the last window was left: its size and whether it filled the screen, the tab it showed, the tabs that were looked at, how they shared the screen, which turns of agents were read, of which commits the changes were opened, and the comments on them that were not sent. Written by the window, not by the daemon, half a second after one of them changed and when it closes. Written beside itself and renamed. What cannot be read of it is as if it were not there. |
+| `window.json` | How the last window was left: its size and whether it filled the screen, the tab it showed, the tabs that were looked at, how they shared the screen, which turns of agents were read, of which commits the changes were opened, the comments on them that were not sent, and the answers to questions that were not. Written by the window, not by the daemon, half a second after one of them changed and when it closes. Written beside itself and renamed. What cannot be read of it is as if it were not there. |
 | `repositories.lock` | Locked while that list is changed, so that two daemons sharing the directory do not lose each other's change. |
 | `agents.json` | Which agents the user wants offered where one is started, and which one is preferred ([ADR-0025](adr/0025-the-daemon-knows-which-agents-are-offered.md)). Not there until a choice is made. Written beside itself and renamed. A file that cannot be read is left as it is: the agents are not listed until it is dealt with. |
 | `ready.json` | The worktrees that were said to be ready to be merged ([ADR-0028](adr/0028-the-agent-of-a-worktree-says-it-is-ready-to-merge.md)): the path of each, the commit it was said of, what was done, and the session it was said from. Written beside itself and renamed, under the lock `ready.lock`. A file that cannot be read is left as it is: nothing is shown as ready until it is dealt with. |
 | `worktrees/<repository>/<worktree>/` | The worktrees Gypaete created. They hold work that may not be committed, which is why they are not in the runtime directory. |
 | `sessions/<runtime directory>/sessions.json` | What it takes to start each session of that runtime directory again ([ADR-0023](adr/0023-sessions-are-kept-and-started-again-on-request.md)): the command that was asked for, the directory, the agent and its conversation, the last title. The directory is named after the path of the runtime directory, with `%2F` for each `/`, so that two daemons that share a data directory keep their sessions apart. For the user alone, like its directory: the arguments of an agent hold what was asked of it. Written beside itself and renamed. A file that cannot be read is put aside as `sessions.json.unusable`, and the list starts empty. |
+| `sessions/<runtime directory>/questions.json` | What agents ask, the answers, and the points to follow ([ADR-0043](adr/0043-what-waits-for-the-user-is-kept-in-one-panel.md)). For the user alone. Written beside itself and renamed, before the daemon says that it has what it was given. |
 | `sessions/<runtime directory>/<session>.terminal` | What the terminal of a session held when its host ended on request: its history and its screen, as the bytes that print them again. For the user alone. Removed when the session is closed, and before a new session is given the same number. |
+| `sessions/<runtime directory>/together.json` | The worktrees that are being merged together ([ADR-0044](adr/0044-worktrees-are-merged-together-once-tested-together.md)): the commit of each, where the main branch was, what was put together, which step it is at, and the sessions of the tests and of the agent that repairs. The next daemon goes on from there. |
+| `together/<repository>/merging..together/` | The folder where they are put together: a worktree on no branch, which is there for as long as the merge lasts. No branch can have that name. |
 
 ### Threads
 
@@ -344,8 +347,9 @@ threads and blocking input and output, with no asynchronous runtime. In each
 process one thread owns the state and handles events one at a time, taken
 from a bounded queue: a request, a message from a host, a connection that
 ended. Each connection has a thread that reads and a thread that writes.
-Nothing polls and nothing wakes up on a timer. The daemon has one more
-thread, which writes the list of the sessions it keeps: the thread that
+Nothing polls and nothing wakes up on a timer. The daemon has two more
+threads, one that writes the list of the sessions it keeps and one that
+writes what agents ask: the thread that
 owns the state is on the way of every key that is typed, and never waits
 for a disk.
 
@@ -423,7 +427,10 @@ that its directory was moved. `MoveRepository` puts a repository before
 another one in the list, or last, and `MoveWorktree` does the same for a
 worktree among those of its repository. `MarkReady` says that a worktree can be
 merged, `UnmarkReady` takes it back, and `MergeWorktree` merges it and
-removes it. `PushBranch`, `PullBranch` and `FetchRemotes` are what goes on
+removes it. `Together` is what is asked about several of them: which can be
+merged at once, to do it, to give it up, to have an agent repair, to agree to
+what was repaired, and to have the script that runs the tests written; a
+`MergedTogether` event tells that they are. `PushBranch`, `PullBranch` and `FetchRemotes` are what goes on
 with the remotes. `UpdateWorktree` has the agent of a worktree that was ready, and
 that a merge made late, asked to take in what was merged, when it is its
 turn, and `LeaveWorktree` takes it out of that line, or all those of the
@@ -944,7 +951,8 @@ command line, and from the window for what is said at the end:
   Each worktree is listed with how many commits its branch and the one of the
   same name on its remote have that the other does not, as git remembers it.
   `PushBranch` pushes that branch, never by force. `PullBranch` brings the
-  worktree forward to what was fetched, or refuses. `FetchRemotes` runs
+  worktree forward to what was fetched, or refuses, as for a file in the way
+  that git does not keep, even one it ignores. `FetchRemotes` runs
   `git fetch --all`, for one repository or for all of them, one at a time and
   two minutes at most; it can leave out those that were asked lately, and
   then asks for no password. When each was asked, and why it did not answer, is
@@ -973,7 +981,30 @@ command line, and from the window for what is said at the end:
   removes the worktree with the sessions its user was told of. Everything
   that would prevent it is looked for first: the worktree is ready at the
   commit the user agreed to, no agent works or waits there, and nothing
-  prevents the removal. Nothing is pushed. Only the window asks for it.
+  prevents the removal. Nothing is pushed. A file of the main working tree
+  that git does not keep, even one it ignores, is never replaced: the merge is
+  refused, and names it. Only the window asks for it.
+- **Several merged at once**
+  ([ADR-0044](adr/0044-worktrees-are-merged-together-once-tested-together.md)).
+  `combine.rs` asks `git merge-tree` which worktrees go together, in the order
+  of the list, and keeps the answer for each pair of commits. Those the user
+  agreed to are put together with a merge commit for each, on no branch, in a
+  folder apart. The executable file `.gypaete/check` of the main working tree
+  runs there, after the setup script, in a session named "Tests". When it
+  succeeds, the main working tree is brought forward to exactly that commit
+  and the worktrees are removed; one that got a commit meanwhile stays. A
+  script that changes a file git keeps, or that commits, has failed. When the
+  main branch moved meanwhile, all is put together and tested again, once,
+  and then the user is asked. `registry/together.rs` decides what comes next,
+  and looks at the sessions after each event: nothing is polled. There is one
+  such merge at a time in a repository. Meanwhile no other worktree of it is
+  merged, and no agent is asked to take anything in.
+- **When their tests fail**, the main branch has not moved. An agent can be
+  started in the folder apart, with the end of what the tests printed and what
+  each branch was for. It says that it is done with `gypaete ready`, and the
+  tests are run again. What it committed is for the user to review before
+  anything is merged; when it changed nothing, as for a test that fails now
+  and then, the merge goes on by itself.
 - **Those a merge made late**
   ([ADR-0033](adr/0033-the-agents-of-late-worktrees-are-asked-one-at-a-time.md)).
   After a merge, the worktrees of the repository that were ready
@@ -1020,6 +1051,24 @@ command line, and from the window for what is said at the end:
   subagents. In a few tries on a throwaway repository, Claude Code did all
   three, and did a follow-up where it was. Codex is answered the same, which
   was not tried.
+
+- **What waits for the user**
+  ([ADR-0043](adr/0043-what-waits-for-the-user-is-kept-in-one-panel.md)).
+  `gypaete ask`, typed by an agent in its session, reads a context and one to
+  four questions with their choices on the standard input, and returns at
+  once. `--read <file>` keeps the text of a document with it, and
+  `--answered <number>` says what the user decided in the terminal.
+  `gypaete follow` adds a point to follow. `questions.rs` keeps them, with the
+  last hundred of a project that are over: a change is answered once it is on
+  disk, by a thread that only writes them, and is undone and refused when it
+  cannot be written. An answer goes the way of a request that is handed over,
+  through `messages.rs`. One that was not written when the daemon ended is
+  held again by the next. A session has five open at most. Any program of a
+  session can ask; only Claude Code is told of the command as its conversation
+  starts, and only it can be given an answer. In three tries on a throwaway
+  repository, Claude Code asked nothing for a plain task. For one that needed
+  a decision it asked once by itself, and once only after the user said that
+  the decision was theirs. It was then given the answer, and went on with it.
 
 ### In the window
 
@@ -1108,6 +1157,13 @@ one that is shown is brought into sight. From the list and the tabs:
   is opened there. The folder is the working tree, wherever in it they were
   started, and the same directory outside of every repository. Terminals and
   sessions that are stopped do not count.
+- **What waits for the user** has the open eye, in gold, on its line, in the
+  folded list and on its tab: an agent that cannot go on, "waiting" with what
+  for, and a question that is open, "asks" with its title. "Review" and
+  "Merge" stay beside it. The check is only for what was said to be ready. A
+  turn that ended without that has a dot, and "turn over". The count at the
+  top of the list has them all, once for each session, as the icon has; a
+  click goes from one to the next, and opens what is asked.
 - **A worktree that is ready to be merged** says so on its line, with what
   was done and the mark of what is done, or that the main working tree moved
   on since. An agent that works or that waits there is told first. "Mark as
@@ -1132,6 +1188,23 @@ one that is shown is brought into sight. From the list and the tabs:
   Right fold and unfold, R compares again and Escape closes the
   changes. Only the rows near the screen are drawn, and the lines of a file
   are asked for when it comes near.
+- **What waits for the user** is in "Questions", beside "Changes", which
+  Ctrl+Shift+Q opens and closes. It takes the same place as the changes, one
+  of the two at a time. A list has what is to be answered and what is to be
+  followed, in the project or in all of them, and what is over, folded; the
+  detail of the one that is chosen is under it. The arrows choose. Each
+  question has a choice, other words or both, and all those of one command are
+  sent together, with the button or Ctrl+Enter. The panel then says why the
+  agent was not given the answer yet, with "Take back", and offers to give it
+  again when the agent did not start on it. When its session was closed, the
+  answer goes to another agent of the project, chosen in a menu, or is copied.
+  "Put away without an answer" is in the menu of the line, and "Bring it back"
+  undoes it. The panel opens by itself when the agent whose terminal is on the
+  screen of the active window asks, if both fit and nothing is open on the
+  right; the terminal keeps the keys. Otherwise the desktop is notified. The
+  line of the project and the tab have the count of what is open, in gold. The
+  questions asked before a tab is closed, or a worktree merged or removed,
+  say how many are left open.
 - **A branch is told from its remote.** The line of a place has how many
   commits it is to push (`↑`) and to pull (`↓`). Under its changes, a bar
   says it in words, with "Push" or "Pull" when it would not be refused, and
@@ -1155,6 +1228,17 @@ one that is shown is brought into sight. From the list and the tabs:
   "Ask again" where the line stopped for that, "Leave out", and "Stop all"
   when there are others. The menu of the line has them too, and "Ask its
   agent to update it" for one that is late and in no line.
+- **Those that go together** are tied to the main working tree by a thick
+  green line, as soon as two that were reviewed can be merged at once, and the
+  line of the main working tree has the button "Merge 2 together". One that is
+  left out says which one it conflicts with. The question lists them with a
+  box each, and those that cannot go with the reason; to untick one can free
+  another. Where `.gypaete/check` is missing, it offers to have an agent write
+  it instead. Then "Merging into main" is in the list, with a page that says
+  what each brings, which step it is at, and what the user can do next. A
+  notification tells when they are merged, or when something waits for the
+  user. The window does the asking (`together.rs`), because it knows what was
+  reviewed.
 - **It is read, then merged.** Once no agent there works or waits, its line
   has a button "Review", which opens its changes; then it leads to the tab of
   the agent that said it is ready, and to any other tab there whose agent
@@ -1171,7 +1255,10 @@ one that is shown is brought into sight. From the list and the tabs:
 - **A worktree that was merged or removed with git**, by an agent or by hand,
   says "merged", when it had been said to be ready, or "removed", when it
   still has tabs. A bin is there in the place of "Merge", to remove it or to
-  close its tabs.
+  close its tabs. One that is merged has it at once, whether or not it was
+  reviewed: the question then says that its agent said something that was not
+  read. One that is in the main branch without having been said to be ready
+  says nothing: it cannot be told for sure from one whose work begins.
 - **Tabs share the screen** once one is dragged onto a terminal: near an
   edge it goes on that side, left, right, above or below, and in the middle
   it takes the place of what is there; where it would go is shown before it
@@ -1236,8 +1323,8 @@ place that is shown has them all, up to two thirds of the height of the list.
 The others have four lines of them at most, and fewer when there is not room
 for that, down to one; the list scrolls when that is still too much. Of the worktrees there
 is no room for, the last cell says how many they are, and a click on it
-unfolds the list: the one that is shown and those where an agent waits are
-always there, then come those that are done, that work, and the others. A click on the eye again, or dragging the
+unfolds the list: the one that is shown and those where the user is waited for are
+always there, then come those that are ready or whose turn is over, that work, and the others. A click on the eye again, or dragging the
 edge back, unfolds it. Under a list that is too narrow for its words,
 "Settings" is the first to have only its sign, then "Add a repository" is
 cut. The width is kept in the file `list` of the data
@@ -1306,7 +1393,7 @@ listing them, telling whether a name can be a branch and whether a branch
 exists, adding and removing a worktree, telling whether one holds work that
 is not committed, counting the commits one has and another lacks, finding
 their common ancestor, telling which files changed and the lines of one of
-them, and repairing worktrees after a move. Git 2.36 or later is required, and
+them, and repairing worktrees after a move. Git 2.38 or later is required, and
 checked the first time git is needed: a machine without git still gets
 sessions, and whoever asks for a repository is told what is missing. Git is
 run without a terminal to ask anything on, and what it says when it refuses
@@ -1507,6 +1594,14 @@ What milestone 1 leaves out, short of what a terminal user would expect:
   The window asks again when the daemon changed something and when an agent
   ends its turn: a commit or a merge made in a terminal shows at the next of
   those. The merge checks it again.
+- Worktrees that conflict are not merged together: one is left out, and its
+  agent takes the main branch in afterwards. Only Claude Code repairs what
+  fails in the folder apart, and writes the script that runs the tests.
+- The button "Merge 2 together" is not in the folded list.
+- Worktrees merged together were tried in tests only, with stand-ins for the
+  agents. The folder apart is built from nothing each time.
+- Tests that a daemon has to run again as it starts have its environment, and
+  not that of the window that asked for the merge.
 - Only Claude Code can be asked to take in what was merged. Codex and the
   others are not written to: what tells that nothing is being typed there is
   only known of Claude Code. A worktree with another agent stops the line,
@@ -1522,6 +1617,13 @@ What milestone 1 leaves out, short of what a terminal user would expect:
 - A request that is handed over and not written yet is forgotten when the
   daemon restarts. Only Claude Code can be handed one: for a worktree where
   another agent works, `gypaete propose` says to tell the user.
+- Only Claude Code is told of `gypaete ask`, and can be given an answer. That
+  of another agent is copied by hand.
+- What an agent asks in the text of its conversation, without the command, is
+  not in "Questions". Nothing tells it from work that is finished: the line of
+  its worktree says "turn over" for both, with its last words.
+- An answer is given a second time when the daemon ends between writing it in
+  the terminal and taking note of it.
 - An agent that is typed in a terminal is not known as one: the program of the
   session is the shell. Nothing says then that it shares its folder with
   another agent, nor of one that was started outside of Gypaete. "Dismiss" is

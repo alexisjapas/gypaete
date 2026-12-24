@@ -11,16 +11,16 @@ use super::*;
 
 /// The sizes a state is drawn at.
 #[derive(Clone, Copy)]
-enum Size {
+pub(super) enum Size {
     Wide,
     Narrow,
     /// Less high than what the window keeps all of its parts for.
     Low,
 }
 
-const WIDE: &[Size] = &[Size::Wide];
-const WIDE_AND_NARROW: &[Size] = &[Size::Wide, Size::Narrow];
-const ALL: &[Size] = &[Size::Wide, Size::Narrow, Size::Low];
+pub(super) const WIDE: &[Size] = &[Size::Wide];
+pub(super) const WIDE_AND_NARROW: &[Size] = &[Size::Wide, Size::Narrow];
+pub(super) const ALL: &[Size] = &[Size::Wide, Size::Narrow, Size::Low];
 
 impl Size {
     fn name(self) -> &'static str {
@@ -42,7 +42,7 @@ impl Size {
 
 /// Draws the window as it is, at each size and in each theme, and leaves it
 /// wide and light.
-fn show(harness: &mut Harness, name: &str, sizes: &[Size]) {
+pub(super) fn show(harness: &mut Harness, name: &str, sizes: &[Size]) {
     if std::env::var_os("GYPAETE_SCREENSHOT_DIR").is_none() {
         harness.draw();
         return;
@@ -162,7 +162,7 @@ pub(super) fn client(harness: &Harness) -> Client {
     Client::connect(&socket, "test", |_| {}).expect("connect to the daemon")
 }
 
-fn turn(harness: &mut Harness, tab: &SessionId, ends: Option<(AgentEventKind, &str)>) {
+pub(super) fn turn(harness: &mut Harness, tab: &SessionId, ends: Option<(AgentEventKind, &str)>) {
     harness.report(tab, AgentEvent::new(AgentEventKind::TurnStarted));
     if let Some((kind, detail)) = ends {
         harness.report(tab, AgentEvent::new(kind).detail(detail));
@@ -388,7 +388,7 @@ fn a_tour_of_the_list_and_of_what_is_asked() {
     });
     show(&mut harness, "worktree-changes", WIDE_AND_NARROW);
     // They were next to its changes.
-    harness.click_on("close-changes");
+    harness.click_on("close-side");
     harness.wait_for_window("its last words are read", |window| {
         window.place == fix_wheel && window.to_read(&fix_wheel).is_none()
     });

@@ -86,7 +86,10 @@ read (see CONTRIBUTING.md).
 - Never copy code from Zed's application crates: they are GPL-licensed. GPUI
   itself is Apache-2.0 and is the only part of that code base we may depend on.
 - A structuring decision needs an ADR in `docs/adr/`. A decision that
-  contradicts an accepted ADR needs a new ADR that supersedes it.
+  contradicts an accepted ADR needs a new ADR that supersedes it. It is the
+  owner who accepts one: leave it `Proposed`, commit it, and submit it with
+  `gypaete ask --read <file>`, with all they need to know to decide in the
+  context. Without that command, put the whole context in your answer.
 - Do not state a measurement, a compatibility claim or a feature in the docs
   unless it exists and you verified it. Mark planned things as planned.
 - Code, comments, commit messages and documentation are in English.

@@ -237,7 +237,8 @@ Once a week it also checks the dependencies against the advisory database,
 and nothing else.
 
 Between two tags, then, your own run of `nix flake check path:.` is the only
-thing that says `main` is sound.
+thing that says `main` is sound. Gypaete runs it too, through `.gypaete/check`, before it
+merges several worktrees at once.
 
 A tag is created when a roadmap milestone is finished, at an intermediate
 state that matters enough to be checked and kept as a reference, or when the

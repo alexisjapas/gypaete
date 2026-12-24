@@ -29,10 +29,12 @@ const LINE_BYTES: usize = 2000;
 impl Repositories {
     /// The files that changed in a worktree: since where it left what the
     /// main working tree has checked out, then what is not committed.
+    /// With `since`, only what was committed after that commit.
     pub(crate) fn list_changes(
         &self,
         repository: &str,
         name: &str,
+        since: Option<String>,
     ) -> Result<WorktreeChanges, ErrorReply> {
         let known = self.resolve(repository, None)?;
         let listed = self.listed(&known.path)?;
@@ -48,6 +50,9 @@ impl Repositories {
         let head = worktree.head.clone();
         let (base, commits) = if name.is_empty() || head == main.head {
             (head.clone(), 0)
+        } else if let Some(since) = since {
+            let commits = self.git.commits_missing_from(&known.path, &since, &head);
+            (since, commits.map_err(git_error)?)
         } else {
             let base = self
                 .git

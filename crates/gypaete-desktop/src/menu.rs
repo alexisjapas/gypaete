@@ -46,10 +46,16 @@ impl Runs {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Action {
     /// Opens a tab in a place.
-    NewTab { place: Place, runs: Runs },
+    NewTab {
+        place: Place,
+        runs: Runs,
+    },
     /// Asks what to call a new worktree of a repository, and opens a tab
     /// there.
-    NewWorktree { repository: String, runs: Runs },
+    NewWorktree {
+        repository: String,
+        runs: Runs,
+    },
     /// Shows what changed in a place.
     ShowChanges(Place),
     /// Sends the branch of a place to its remote.
@@ -70,7 +76,9 @@ pub(crate) enum Action {
     Fetch(Place),
     /// Asks for a branch of a repository, and for what to start in its
     /// worktree.
-    NewTask { repository: String },
+    NewTask {
+        repository: String,
+    },
     /// Says that the work of a worktree is ready to be merged, or that it is
     /// not any more. Nothing is merged.
     MarkReady {
@@ -109,11 +117,24 @@ pub(crate) enum Action {
         repository: String,
         worktree: String,
     },
+    /// Gives the answer to a question to the agent of a session.
+    GiveAnswer {
+        question: u64,
+        session: SessionId,
+        label: String,
+    },
+    /// Puts a question away without an answer. It can be brought back.
+    PutAway(u64),
+    BringBack(u64),
     /// Asks for the folder a repository is in, now that it is no longer
     /// where it was.
-    FindRepository { repository: String },
+    FindRepository {
+        repository: String,
+    },
     /// Forgets a repository, after a question.
-    ForgetRepository { repository: String },
+    ForgetRepository {
+        repository: String,
+    },
 }
 
 impl Action {
@@ -128,6 +149,9 @@ impl Action {
                 Runs::Terminal => "New worktree with a terminal".to_owned(),
                 Runs::Agent { label, .. } => format!("New worktree with {label}"),
             },
+            Self::GiveAnswer { label, .. } => label.clone(),
+            Self::PutAway(_) => "Put away without an answer".to_owned(),
+            Self::BringBack(_) => "Bring it back".to_owned(),
             Self::ShowChanges(_) => "Show changes".to_owned(),
             Self::Push {
                 remote, commits: 0, ..
@@ -187,6 +211,9 @@ impl Action {
             | Self::LeaveOut { .. }
             | Self::RenameBranch { .. }
             | Self::ShowAlone(_)
+            | Self::GiveAnswer { .. }
+            | Self::PutAway(_)
+            | Self::BringBack(_)
             | Self::FindRepository { .. } => false,
             Self::CloseSession(_) | Self::RemoveWorktree { .. } | Self::ForgetRepository { .. } => {
                 true
@@ -351,6 +378,10 @@ fn with_the_remote(worktree: &WorktreeInfo) -> Vec<Action> {
 /// line. Nothing is started in one that is missing.
 pub(crate) fn of_worktree(worktree: &WorktreeInfo, agents: &[AgentInfo]) -> Vec<Action> {
     let place = Place::of_worktree(worktree);
+    // Where worktrees are put together: Gypaete makes it and removes it.
+    if worktree.together.is_some() {
+        return to_start(&place, agents);
+    }
     let mut actions = match (worktree.missing, place.is_attached()) {
         (false, _) => to_start(&place, agents),
         (true, true) => Vec::new(),
@@ -387,7 +418,7 @@ pub(crate) fn of_worktree(worktree: &WorktreeInfo, agents: &[AgentInfo]) -> Vec<
 
 #[cfg(test)]
 mod tests {
-    use gypaete_client::{Readiness, RemoteBranch, Update};
+    use gypaete_client::{Readiness, RemoteBranch, Together, Update};
 
     use super::*;
 
@@ -418,6 +449,20 @@ mod tests {
                 ..agent("vibe", "Mistral Vibe", true, true)
             },
         ]
+    }
+
+    #[test]
+    fn the_folder_of_a_merge_only_starts_tabs() {
+        let folder = WorktreeInfo {
+            repository: "app".to_owned(),
+            name: "merging..together".to_owned(),
+            together: Some(Together::default()),
+            ..WorktreeInfo::default()
+        };
+        assert_eq!(
+            labels(&of_worktree(&folder, &agents())),
+            ["Terminal", "Claude Code", "Mistral Vibe"]
+        );
     }
 
     #[test]
