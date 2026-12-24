@@ -161,7 +161,8 @@ What to know:
   checkout in different places. An entry whose checkout is nowhere says so
   in a notification of the desktop.
 - Deleting `~/.local/share/applications/gypaete-dev.desktop` removes the
-  entry.
+  entry, and `~/.local/share/icons/hicolor/scalable/apps/gypaete-dev.svg` its
+  icon.
 - For a keyboard shortcut, give your desktop the path of
   `scripts/gypaete-dev` as the command to run.
 

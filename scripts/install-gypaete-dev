@@ -13,13 +13,17 @@
 # is in now, and the entry works before the move and after it. When none is
 # there, the entry says so in a notification of the desktop.
 #
-# It writes one file and prints its name. Deleting that file undoes it.
+# The icon of the entry is the eye of a bearded vulture that the notification
+# area shows, copied from the checkout this script is in.
+#
+# It writes two files, the entry and its icon, and prints their names.
+# Deleting them undoes it.
 
 set -eu
 
 case ${1:-} in
     -h | --help)
-        sed -n '2,16s/^# \{0,1\}//p' "$0"
+        sed -n '2,20s/^# \{0,1\}//p' "$0"
         exit 0
         ;;
 esac
@@ -67,10 +71,17 @@ tell="busctl --user -- call org.freedesktop.Notifications /org/freedesktop/Notif
 # same way.
 run="/bin/sh -c \"$attempts; $tell\""
 
-applications=${XDG_DATA_HOME:-$HOME/.local/share}/applications
+data=${XDG_DATA_HOME:-$HOME/.local/share}
+applications=$data/applications
 entry=$applications/gypaete-dev.desktop
 
-mkdir -p "$applications"
+# The icon is a copy where desktops look for those of applications, so that
+# the entry keeps it when the checkout is not there.
+icons=$data/icons/hicolor/scalable/apps
+icon=$icons/gypaete-dev.svg
+
+mkdir -p "$applications" "$icons"
+cp "$(dirname "$0")/../crates/gypaete-tray/icons/gypaete-eye.svg" "$icon"
 # `StartupWMClass` is the identifier the window gives itself, which is how a
 # desktop knows that the window belongs to this entry.
 cat >"$entry" <<EOF
@@ -79,12 +90,14 @@ Type=Application
 Name=Gypaete (dev)
 Comment=Cockpit for coding agents, built from $places
 Exec=$run
+Icon=gypaete-dev
 Terminal=false
 Categories=Development;
 StartupWMClass=gypaete
 EOF
 
 echo "Installed $entry"
+echo "Installed $icon"
 if [ -n "$found" ]; then
     echo "It runs $found"
 else
