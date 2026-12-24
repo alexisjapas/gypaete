@@ -239,7 +239,11 @@ the program.
   ([ADR-0022](adr/0022-an-icon-in-the-notification-area-as-a-client-of-its-own.md)).
   A click opens its menu, and no window. The menu has a line for each
   session whose agent waits, which opens the window on that session, then
-  "Open Gypaete", "Restart Gypaete" and "Stop everything". Restarting runs
+  "Open Gypaete", "Restart Gypaete" and "Stop everything". While a window is
+  open, the line of a session leads that window to it, and "Open Gypaete" is
+  "Hide Gypaete", which closes the window
+  ([ADR-0040](adr/0040-each-window-says-that-it-is-open.md)). The icon knows
+  of a window by the socket it has while it is open. Restarting runs
   the program of
   the icon again, as the build that is installed where it was started from;
   that one replaces the daemon by the daemon of its build, and the windows
@@ -299,6 +303,7 @@ creates it readable by its owner only.
 | `tray.lock` | Locked by the icon of the notification area for as long as it runs, which is what makes it one per directory. |
 | `tray.next` | Where an icon that finds another one in its place leaves the path of its program, for a moment: the one that is there takes it, and becomes that program when it is another build. |
 | `tray.log` | What an icon started by a window logs. Put aside as `tray.log.old` like the log of the daemon. |
+| `windows/<process>-<n>.sock` | The socket of a window that is open, on which the icon asks it to hide or to show a session. The window removes it when it closes, and the icon removes that of a window that crashed. |
 | `icons/` | The drawings of the icon, which the notification area is told to look for there. Written by the icon when it starts. |
 
 The program of every session is given two variables: `GYPAETE_SESSION`, the
@@ -1503,9 +1508,12 @@ What the icon of the notification area leaves out so far:
   panel otherwise.
 - Nothing starts it with the desktop session: it appears with the first
   window. On a desktop without a notification area it shows nothing.
-- "Open Gypaete" opens one more window each time: nothing brings a window
-  that is open to the front. Whether a window it opens takes the focus was
-  not tried.
+- Whether a window takes the focus on COSMIC, when the icon opens it or
+  leads it to a session, was not seen. The sources of COSMIC 1.12.0 say that
+  it does.
+- "Hide Gypaete" closes the window, so that no notification comes while it is
+  hidden. A window that is minimized counts as open. With several windows it
+  closes them all, and "Open Gypaete" brings back one.
 - "Restart Gypaete" restarts the build the icon is, unless another one is
   where the icon was started from: a program built again in place, or
   behind a link that was moved, as `scripts/gypaete-dev` keeps one. An icon

@@ -1,5 +1,5 @@
 //! Being told when a file appears in a directory, by the kernel: the icon
-//! starts no daemon, and has to know when one is there.
+//! starts no daemon, and has to know when one is there, or a window.
 
 use std::io;
 use std::mem::MaybeUninit;
@@ -35,7 +35,9 @@ pub(crate) fn appearances(
                     }
                     Err(rustix::io::Errno::INTR) => {}
                     Err(error) => {
-                        log::warn!("no longer told when a daemon starts: {error}");
+                        log::warn!(
+                            "no longer told when a daemon starts or a window opens: {error}"
+                        );
                         return;
                     }
                 }

@@ -2,7 +2,7 @@
 //!
 //! A client of the daemon, like the window, and much smaller. An eye says
 //! whether Gypaete runs and whether an agent waits for the user; its menu
-//! opens the window, restarts Gypaete or stops everything. It stays when
+//! opens the window or hides it, restarts Gypaete or stops everything. It stays when
 //! the windows are closed, and when the daemon stops.
 
 mod blinks;
@@ -28,7 +28,8 @@ Usage: gypaete-tray [OPTIONS]
 Shows Gypaete in the notification area of the desktop: an eye that is open
 while the daemon runs, whose red globe grows as agents work and fills it
 when one waits for you, and that is closed when nothing runs. A click opens
-its menu, which opens the window, restarts Gypaete and stops everything.
+its menu, which opens the window or hides it, restarts Gypaete and stops
+everything.
 
 The window starts it. One icon is enough: a second one for the same user
 ends at once, and the one that is there becomes the build of that second

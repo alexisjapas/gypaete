@@ -41,8 +41,12 @@ pub(crate) enum Entry {
 /// What the user asks of the icon.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Action {
-    /// Open the window, on this session if one is named.
+    /// Open the window, on this session if one is named. One that is open
+    /// already comes to the front.
     Open(Option<SessionId>),
+    /// Close the windows that are open. The sessions go on, and the next
+    /// window is as the last one was left.
+    Hide,
     /// Replace the daemon and this icon by those of the build that is
     /// installed. The sessions go on.
     Restart,
@@ -74,9 +78,10 @@ pub(crate) enum Daemon<'a> {
     },
 }
 
-/// What the icon shows. `failure` is what the last thing the user asked
-/// for could not do, said first until they ask for something else.
-pub(crate) fn shown(daemon: Daemon<'_>, failure: Option<&str>) -> Shown {
+/// What the icon shows. `window` is whether one is open. `failure` is what
+/// the last thing the user asked for could not do, said first until they
+/// ask for something else.
+pub(crate) fn shown(daemon: Daemon<'_>, window: bool, failure: Option<&str>) -> Shown {
     let mut menu: Vec<Entry> = failure
         .map(|failure| Entry::Said(failure.to_owned()))
         .into_iter()
@@ -85,7 +90,7 @@ pub(crate) fn shown(daemon: Daemon<'_>, failure: Option<&str>) -> Shown {
         menu.extend([
             Entry::Said("Gypaete is stopped.".to_owned()),
             Entry::Separator,
-            open(),
+            open_or_hide(window),
             Entry::Line {
                 label: "Remove this icon".to_owned(),
                 action: Action::Quit,
@@ -132,7 +137,7 @@ pub(crate) fn shown(daemon: Daemon<'_>, failure: Option<&str>) -> Shown {
     if !menu.is_empty() {
         menu.push(Entry::Separator);
     }
-    menu.push(open());
+    menu.push(open_or_hide(window));
     // Not from a build that was replaced: it would bring that build back.
     if build != Build::Successor {
         menu.push(Entry::Line {
@@ -169,10 +174,16 @@ pub(crate) fn shown(daemon: Daemon<'_>, failure: Option<&str>) -> Shown {
     }
 }
 
-fn open() -> Entry {
+/// The line that opens the window, or that hides the one that is open.
+fn open_or_hide(window: bool) -> Entry {
+    let (label, action) = if window {
+        ("Hide Gypaete", Action::Hide)
+    } else {
+        ("Open Gypaete", Action::Open(None))
+    };
     Entry::Line {
-        label: "Open Gypaete".to_owned(),
-        action: Action::Open(None),
+        label: label.to_owned(),
+        action,
     }
 }
 
@@ -252,13 +263,13 @@ mod tests {
             sessions,
             build: Build::Same,
         };
-        shown(daemon, None)
+        shown(daemon, false, None)
     }
 
     #[test]
     fn without_a_daemon_the_eye_is_closed() {
         assert_eq!(
-            shown(Daemon::Absent, None),
+            shown(Daemon::Absent, false, None),
             Shown {
                 eye: Eye::Asleep,
                 summary: "Stopped".to_owned(),
@@ -387,6 +398,7 @@ mod tests {
                 sessions: &[],
                 build: Build::Other,
             },
+            false,
             None,
         );
         assert_eq!(
@@ -406,6 +418,7 @@ mod tests {
                 sessions: &[],
                 build: Build::Successor,
             },
+            false,
             None,
         );
         assert_eq!(
@@ -420,9 +433,40 @@ mod tests {
     }
 
     #[test]
+    fn a_window_that_is_open_can_be_hidden_and_not_opened_again() {
+        let sessions = [session("2", Status::Waiting, "")];
+        let daemon = Daemon::Running {
+            sessions: &sessions,
+            build: Build::Same,
+        };
+        let open = shown(daemon, true, None);
+        assert_eq!(
+            open.menu,
+            [
+                line(
+                    "claude (session 2) waits for you",
+                    Action::Open(Some(SessionId::new("2")))
+                ),
+                Entry::Separator,
+                line("Hide Gypaete", Action::Hide),
+                line("Restart Gypaete", Action::Restart),
+                stop("Stop the session and Gypaete"),
+            ]
+        );
+        // The rest is as without a window.
+        let hidden = shown(daemon, false, None);
+        assert_eq!(hidden.menu[2], line("Open Gypaete", Action::Open(None)));
+        assert_eq!((open.eye, open.summary), (hidden.eye, hidden.summary));
+
+        let stopped = shown(Daemon::Absent, true, None);
+        assert_eq!(stopped.menu[2], line("Hide Gypaete", Action::Hide));
+    }
+
+    #[test]
     fn what_could_not_be_done_is_said_first() {
         let failed = shown(
             Daemon::Absent,
+            false,
             Some("The window was not opened: no such file"),
         );
         assert_eq!(
@@ -435,7 +479,7 @@ mod tests {
             sessions: &[],
             build: Build::Same,
         };
-        let failed = shown(daemon, Some("Gypaete was not restarted: too old"));
+        let failed = shown(daemon, false, Some("Gypaete was not restarted: too old"));
         assert_eq!(
             failed.menu[..2],
             [

@@ -24,7 +24,7 @@ use gpui::{
 use gpui_renderer_wgpu::CosmicTextSystem;
 use gypaete_client::{
     AgentEvent, AgentEventKind, Client, Comparison, CreateSession, Exit, InWorktree, Proposal,
-    RuntimeDir, SessionId, Status,
+    RuntimeDir, SessionId, Status, WindowRequest,
 };
 use gypaete_daemon::{Daemon, DaemonConfig, GitCli, ThreadLauncher};
 use gypaete_term::{Modes, Palette, Rgb, Snapshot};
@@ -2205,6 +2205,42 @@ fn the_list_follows_what_agents_report() {
     harness.wait_for_window("it is selected", |window| {
         window.selected() == Some(&window.sessions[0].id)
     });
+
+    // And so does the line of a session in the menu of the icon. One that
+    // is gone meanwhile leaves the window on what it shows.
+    let second = harness
+        .window
+        .update(&mut harness.cx, |window, _, _| {
+            window.sessions[1].id.clone()
+        })
+        .expect("window is open");
+    for shown in [second.clone(), SessionId::new("gone")] {
+        ask(&mut harness, WindowRequest::Show(Some(shown)));
+        harness.wait_for_window("the session of the menu", |window| {
+            window.selected() == Some(&second)
+        });
+    }
+
+    // Hidden by the icon, the window is closed and its sessions go on.
+    ask(&mut harness, WindowRequest::Hide);
+    harness.cx.run_until_parked();
+    let window = harness.window;
+    assert!(window.update(&mut harness.cx, |_, _, _| ()).is_err());
+    let (connector, options) = (harness.connector.clone(), Options::default());
+    harness.window = open_window(&mut harness.cx, &connector, &options);
+    harness.wait_for_window("the sessions are there", |window| {
+        window.sessions.len() == 2
+    });
+}
+
+/// Asks something of the window, as the icon of the notification area does.
+fn ask(harness: &mut Harness, request: WindowRequest) {
+    harness
+        .window
+        .update(&mut harness.cx, |window, gpui_window, cx| {
+            window.asked(request, gpui_window, cx);
+        })
+        .expect("window is open");
 }
 
 /// Runs git in `directory` without the configuration of whoever runs the

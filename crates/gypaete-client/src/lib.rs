@@ -11,6 +11,7 @@ mod report;
 mod settings;
 mod start;
 mod terminal;
+mod windows;
 
 use std::collections::HashMap;
 use std::fmt;
@@ -49,6 +50,9 @@ pub use crate::start::{
     start_tray, tray_program, wait_for_starting_daemon, window_program,
 };
 pub use crate::terminal::{LineReader, RemoteEvent, RemoteTerminal};
+pub use crate::windows::{
+    WindowLink, WindowRequest, WindowSocket, is_window_socket, window_sockets,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ClientError {
