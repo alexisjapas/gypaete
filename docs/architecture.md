@@ -970,14 +970,15 @@ command line, and from the window for what is said at the end:
   Claude Code can be handed one. `--in <worktree>` proposes to the user to
   start an agent in a worktree that has none, and `--name <name>` in a new
   worktree made from what the main working tree has checked out. Nothing
-  starts until the user says so in the window. The daemon holds what is proposed in memory, while the
-  session runs. Claude Code and Codex are told when to do it as their
-  conversation starts, in any working tree of a repository Gypaete knows: for
-  a request that has nothing to do with the conversation and that can be
-  started on without having read it, and not in the place of their own
-  subagents. In one try on a throwaway repository, Claude Code did a
-  follow-up where it was and proposed a session for an unrelated request.
-  Codex is answered the same, which was not tried.
+  starts until the user says so in the window. The daemon holds what is
+  proposed in memory, while the session runs. Claude Code and Codex are told
+  when to do it as their conversation starts, in any working tree of a
+  repository Gypaete knows: for a request that has nothing to do with the
+  conversation and that can be started on without having read it, or that
+  speaks of something that is not there, and not in the place of their own
+  subagents. In a few tries on a throwaway repository, Claude Code did all
+  three, and did a follow-up where it was. Codex is answered the same, which
+  was not tried.
 
 ### In the window
 

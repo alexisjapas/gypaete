@@ -38,9 +38,9 @@ What constrains it:
 
 ## Decision
 
-**The agent judges the subject, and cannot do it without looking.** What it
-is told at the start is when to pass a request on, and to run `gypaete
-propose`. How is only said by the answer of that command, after the list: for
+**The agent judges the subject, and is not told how without looking.** What
+it is told at the start is when to pass a request on, and to run `gypaete
+propose`, also when the user speaks of something it does not find. How is only said by the answer of that command, after the list: for
 each agent of the repository, what it calls its conversation and what it said
 last; for each worktree, what was said to be ready there. Each line ends with
 the option to give: `--to <session>`, `--in <worktree>`; `--name <name>` is
@@ -75,12 +75,24 @@ the worktree it comes from too.
 
 ## Consequences
 
+- Tried on 2026-12-24 with Claude Code 2.1.347 (Haiku 5.5), on a throwaway
+  repository with two worktrees, the command being allowed beforehand. An
+  agent handed a request over to the other one, which was at work, was given
+  it once done, and did it. With no agent left there, the next request became
+  a proposal in that worktree, and one on a subject of nobody a proposal of a
+  new one. Two follow-ups were done where they were asked. This took three
+  wordings of what is told at the start: with the first, an agent that did
+  not find what the user spoke of asked them instead of looking, and with a
+  later one it added a license file where it was.
+- An agent that passes a second request on can go by the list it read for the
+  first. The daemon refuses a session or a worktree that is gone, and a
+  worktree that has an agent. A worktree that came since is missed.
 - An agent that takes the wrong one for the subject gives it a request that
   is not for it. The user sees where it went, and the agent that gets it is
   told to say so.
-- What the conversations are told at their start is a little shorter than
-  before. One that passes something on reads the list, some tens of words for
-  each worktree, and makes one more call.
+- What the conversations are told at their start is about as long as before.
+  One that passes something on reads the list, some tens of words for each
+  worktree, and makes one more call.
 - A request that waits is lost when the daemon restarts. It is still in the
   conversation it comes from.
 - A worktree can be merged, and its sessions closed, while a request waits

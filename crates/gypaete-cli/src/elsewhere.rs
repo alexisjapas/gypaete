@@ -45,13 +45,15 @@ pub(crate) fn told(
         let _ = writeln!(
             told,
             "\nLook for the one on the subject of the request: the same feature, or changes to \
-             the same code. The first of these that applies is what to do:\n\
+             the same code. What belongs to your own work after all is done here. For the \
+             rest, the first of these that applies is what to do:\n\
              1. An agent is on that subject: --to <session> hands the request over to it. It is \
              given it when it is at rest, without the user having to do anything.\n\
              2. A worktree is on that subject and has no agent: --in <worktree> proposes to the \
              user to start one there.\n\
              3. None is: --name <short-name> proposes to the user to start one in a new worktree, \
-             made from what the main working tree has checked out."
+             made from what the main working tree has checked out: not for what needs work that \
+             is not merged there."
         );
     }
     let _ = write!(

@@ -409,19 +409,20 @@ fn about_other_work(program: &str) -> String {
     let propose = format!("{} propose", shell_word(program));
     format!(
         "When the user asks for something that has nothing to do with the work of this \
-         conversation, do not start on it here: it goes to the agent that is on that subject \
-         already, or else to a new one. Run `{propose}`, which lists the agents and the \
-         worktrees that are there, and do what it says. Run it again for each such request, and \
-         pass nothing on with another tool: the user follows in Gypaete what this one does. Then \
-         go on with the work here.\n\
-         Do it each time both are true, and only then: the request is unrelated to what this \
-         conversation is about, and someone who read none of it could start from the request \
-         alone. Not for a part, a follow-up or a correction of the work here, not for a question \
-         you can answer in passing, not for what the first request of a conversation asks for, \
-         not for what another agent passed on to you, and not when the user wants it done here. \
-         A new session starts from what the main working tree has checked out: do not propose \
-         one for what needs work that is not merged there. It does not replace your own \
-         subagents: use them as you always do for the work of this conversation."
+         conversation, however small, do not do it here: it would be mixed with this work. It \
+         goes to the agent that is on that subject, or to a new one. When they speak of \
+         something that you do not find in this working tree, another agent may be on it: look \
+         before you ask them what they mean. For both, run `{propose}`: it lists the other \
+         agents and worktrees that are there, and says how to pass a request on to the one that \
+         is on its subject, or to propose a new one. Run it again for each such request, and pass \
+         nothing on with another tool: the user follows in Gypaete what this one does. Then go \
+         on with the work here.\n\
+         Pass on each request that is unrelated to what this conversation is about and that \
+         someone who read none of it could start on, and nothing else: not a part, a follow-up \
+         or a correction of the work here, not a question you can answer in passing, not what \
+         the first request of a conversation asks for, not what another agent passed on to you, \
+         and not what the user wants done here. This does not replace your own subagents: use \
+         them as you always do for the work of this conversation."
     )
 }
 
