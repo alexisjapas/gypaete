@@ -313,6 +313,9 @@ What came out of it so far:
     of the next one is asked to take it in and to run the tests again
     ([ADR-0033](adr/0033-the-agents-of-late-worktrees-are-asked-one-at-a-time.md)).
     **Exists** since 2026-12-24, for Claude Code.
+  - Several that go together, merged at once after one test of the result
+    ([ADR-0044](adr/0044-worktrees-are-merged-together-once-tested-together.md),
+    proposed and not accepted yet). **Planned**: nothing of it is built.
 - The changes of a worktree, file by file, against the branch of the main
   working tree, opened before it is merged
   ([ADR-0032](adr/0032-the-changes-of-a-worktree-are-read-in-its-place.md)).
