@@ -85,8 +85,7 @@ pub(crate) enum Action {
 }
 
 impl Action {
-    /// What the menu calls it. An ellipsis says that something is asked
-    /// next.
+    /// What the menu calls it.
     pub(crate) fn label(&self) -> String {
         match self {
             Self::NewTab { runs, .. } => match runs {
@@ -94,18 +93,18 @@ impl Action {
                 Runs::Agent { label, .. } => label.clone(),
             },
             Self::NewWorktree { runs, .. } => match runs {
-                Runs::Terminal => "New worktree with a terminal…".to_owned(),
-                Runs::Agent { label, .. } => format!("New worktree with {label}…"),
+                Runs::Terminal => "New worktree with a terminal".to_owned(),
+                Runs::Agent { label, .. } => format!("New worktree with {label}"),
             },
-            Self::NewTask { .. } => "New task in a worktree…".to_owned(),
+            Self::NewTask { .. } => "New task in a worktree".to_owned(),
             Self::MarkReady { ready: true, .. } => "Mark as ready to merge".to_owned(),
             Self::MarkReady { ready: false, .. } => "Mark as not ready".to_owned(),
-            Self::RenameBranch { .. } => "Rename branch…".to_owned(),
+            Self::RenameBranch { .. } => "Rename branch".to_owned(),
             Self::ShowAlone(_) => "Show alone".to_owned(),
             Self::CloseSession(_) => "Close tab".to_owned(),
-            Self::RemoveWorktree { .. } => "Remove worktree…".to_owned(),
-            Self::FindRepository { .. } => "Find its new location…".to_owned(),
-            Self::ForgetRepository { .. } => "Forget repository…".to_owned(),
+            Self::RemoveWorktree { .. } => "Remove worktree".to_owned(),
+            Self::FindRepository { .. } => "Find its new location".to_owned(),
+            Self::ForgetRepository { .. } => "Forget repository".to_owned(),
         }
     }
 
@@ -348,13 +347,13 @@ mod tests {
             [
                 vec!["Terminal"],
                 vec!["Claude Code", "Mistral Vibe"],
-                vec!["New worktree with Mistral Vibe…"],
+                vec!["New worktree with Mistral Vibe"],
             ]
         );
         // Without an agent, there is no line for them.
         assert_eq!(
             lines(&main, &[]),
-            [vec!["Terminal"], vec!["New worktree with a terminal…"]]
+            [vec!["Terminal"], vec!["New worktree with a terminal"]]
         );
         // A worktree is made from the main working tree of a repository.
         for place in [Place::new("app", "fix"), Place::default()] {
@@ -387,12 +386,12 @@ mod tests {
         );
         assert_eq!(
             lines(&of_worktree(&fix, &agents())),
-            ["Terminal", "Mistral Vibe", "Rename branch…"]
+            ["Terminal", "Mistral Vibe", "Rename branch"]
         );
-        assert_eq!(lines(&of_worktree(&fix, &[])), ["Rename branch…"]);
+        assert_eq!(lines(&of_worktree(&fix, &[])), ["Rename branch"]);
         assert_eq!(
             lines(&of_repository("app", false, &agents())),
-            ["New task in a worktree…"]
+            ["New task in a worktree"]
         );
     }
 
@@ -417,10 +416,7 @@ mod tests {
             ..agent("claude", "Claude Code", false, true)
         }];
         assert_eq!(new_worktree("app", &gone), with(Runs::Terminal));
-        assert_eq!(
-            with(Runs::Terminal).label(),
-            "New worktree with a terminal…"
-        );
+        assert_eq!(with(Runs::Terminal).label(), "New worktree with a terminal");
     }
 
     #[test]
@@ -443,19 +439,19 @@ mod tests {
         assert_eq!(
             labels(&of_repository("app", false, &agents)),
             [
-                "New worktree with Claude Code…",
-                "New worktree with Mistral Vibe…",
-                "New worktree with a terminal…",
-                "New task in a worktree…",
-                "Forget repository…"
+                "New worktree with Claude Code",
+                "New worktree with Mistral Vibe",
+                "New worktree with a terminal",
+                "New task in a worktree",
+                "Forget repository"
             ]
         );
         assert_eq!(
             labels(&of_repository("app", false, &[])),
             [
-                "New worktree with a terminal…",
-                "New task in a worktree…",
-                "Forget repository…"
+                "New worktree with a terminal",
+                "New task in a worktree",
+                "Forget repository"
             ]
         );
         // The main working tree is neither renamed nor removed.
@@ -468,8 +464,8 @@ mod tests {
             [
                 "Terminal",
                 "Mark as ready to merge",
-                "Rename branch…",
-                "Remove worktree…"
+                "Rename branch",
+                "Remove worktree"
             ]
         );
         // What was said to be ready is taken back, behind or not.
@@ -485,8 +481,8 @@ mod tests {
             [
                 "Terminal",
                 "Mark as not ready",
-                "Rename branch…",
-                "Remove worktree…"
+                "Rename branch",
+                "Remove worktree"
             ]
         );
         assert_eq!(
@@ -499,7 +495,7 @@ mod tests {
         );
         assert_eq!(
             labels(&of_worktree(&detached, &[])),
-            ["Terminal", "Remove worktree…"]
+            ["Terminal", "Remove worktree"]
         );
         // Only what takes something away is set apart.
         let taking: Vec<bool> = of_worktree(&fix, &[])
@@ -528,7 +524,7 @@ mod tests {
         };
         assert_eq!(
             labels(&of_repository("app", true, &agents())),
-            ["Find its new location…", "Forget repository…"]
+            ["Find its new location", "Forget repository"]
         );
         assert_eq!(
             of_worktree(&main, &agents()),
@@ -537,7 +533,7 @@ mod tests {
             }]
         );
         assert!(!of_worktree(&main, &[])[0].takes_away());
-        assert_eq!(labels(&of_worktree(&fix, &agents())), ["Remove worktree…"]);
+        assert_eq!(labels(&of_worktree(&fix, &agents())), ["Remove worktree"]);
     }
 
     #[test]

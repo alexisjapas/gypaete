@@ -49,7 +49,7 @@ const LONG_START: Duration = Duration::from_millis(400);
 const TERMINALS: &str = "Terminals";
 /// What is under the list.
 const ADD_A_REPOSITORY: &str = "+ Add a repository";
-const SETTINGS: &str = "Settings…";
+const SETTINGS: &str = "Settings";
 /// What leads to the last words of an agent whose worktree is ready.
 const REVIEW: &str = "Review";
 /// What merges it once they were seen.
@@ -561,7 +561,7 @@ impl Workspace {
         let words = if self.to_read(place).is_some() {
             Some((REVIEW, "Review what the agent said last, then merge"))
         } else if end == End::Ready {
-            Some((MERGE, "Ready: merge it and remove this worktree…"))
+            Some((MERGE, "Ready: merge it and remove this worktree"))
         } else {
             None
         };
@@ -595,8 +595,8 @@ impl Workspace {
                 .child(small(words))
         } else {
             let tip = match end {
-                End::Ready | End::Merged => "Merged: remove this worktree…",
-                End::Removed => "Removed: close its tabs…",
+                End::Ready | End::Merged => "Merged: remove this worktree",
+                End::Removed => "Removed: close its tabs",
             };
             button
                 .w(px(20.))
@@ -2400,7 +2400,7 @@ impl Workspace {
                                 ..
                             } => ("Open a terminal".to_owned(), "first-terminal".to_owned()),
                             Action::NewWorktree { .. } => {
-                                ("New worktree…".to_owned(), "first-worktree".to_owned())
+                                ("New worktree".to_owned(), "first-worktree".to_owned())
                             }
                             // An agent, by its name.
                             _ => (action.label(), format!("first:{}", action.label())),
@@ -2472,13 +2472,13 @@ impl Workspace {
                 content(
                     format!("{heading} is gone"),
                     format!(
-                        "There is nothing at {path} any more. \u{201c}Remove worktree…\u{201d}, in \
+                        "There is nothing at {path} any more. \u{201c}Remove worktree\u{201d}, in \
                          the menu of its line, takes it out of the list. Its branch stays."
                     ),
                 )
             } else {
                 let repository = place.repository.clone();
-                let find = button("find-repository", "Find its new location…", true, look)
+                let find = button("find-repository", "Find its new location", true, look)
                     .named(&self.drawn, || "find-repository".to_owned())
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         this.ask_for_location(repository.clone(), window, cx);
@@ -2777,7 +2777,7 @@ impl Workspace {
         };
         let Some(repository) = prompt.repository() else {
             let cancel = cancel("Close");
-            let add = button("add", "Add a repository…", true, look).on_click(cx.listener(
+            let add = button("add", "Add a repository", true, look).on_click(cx.listener(
                 |this, _: &ClickEvent, window, cx| {
                     this.dismiss(window, cx);
                     this.ask_for_repository(window, cx);

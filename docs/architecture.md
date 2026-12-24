@@ -647,7 +647,7 @@ of Gypaete: each only answered `--version` on the machine of the owner, on
 - **Offered and preferred** are what the user chose, kept by the daemon in
   `agents.json`. Until a choice is made, every agent that is installed is
   offered, and the first of them is preferred.
-- **In the window**, "Settings…" under the list shows them where the terminal
+- **In the window**, "Settings" under the list shows them where the terminal
   is: a click on a name offers the agent or no longer does, and a click on
   "prefer" makes it the one the `+` of a repository starts. Escape closes
   it. The `+` above the tabs offers a terminal, then each agent
@@ -920,7 +920,7 @@ last there. From the list and the tabs:
   `+` of the line "Terminals" opens a terminal there. A place that has no
   tab offers the same in the middle of the window: a terminal, then the
   agents, which work in that place, and in the main working tree of a
-  repository "New worktree…", which does what the `+` of the repository does.
+  repository "New worktree", which does what the `+` of the repository does.
 - **A task is started** with Ctrl+Shift+N, or from the menu of the line of
   a repository. It asks for a branch and a command, for one of the
   repositories the daemon knows. A branch that has a worktree is joined,

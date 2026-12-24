@@ -150,8 +150,8 @@ What it does and does not do:
   names of the repositories, written upwards, and unfolds it.
 - The `+` of a repository makes a worktree on a new branch and starts your
   preferred agent in it. It asks for a name, and proposes one, such as
-  `tarn`: Enter takes it, and typing replaces it. "Rename branch…" in the
-  menu of its line gives it another one later. "Settings…" shows which of
+  `tarn`: Enter takes it, and typing replaces it. "Rename branch" in the
+  menu of its line gives it another one later. "Settings" shows which of
   Claude Code, Codex, OpenCode and Mistral Vibe are installed, and lets you
   choose those the `+` above the tabs offers and the one you prefer. Claude
   Code and Codex show their status; the two others are started as plain
@@ -227,7 +227,7 @@ What it does and does not do:
   that.
 - The window has a light theme and a dark one: the sun or the moon under the
   list changes it, for the terminals too, and the next window opens with it.
-- "Settings…" under the list chooses the title and the buttons of the window:
+- "Settings" under the list chooses the title and the buttons of the window:
   those of the desktop, those of Gypaete at the end of the tabs, or none. It
   also stops what moves. The next window opens as the last one was left: its
   size, the tab it showed, and the tabs that shared the screen.
