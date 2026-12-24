@@ -8,6 +8,7 @@
 
 mod bones;
 mod frame;
+mod handovers;
 mod look;
 mod order;
 mod proposals;
@@ -461,9 +462,10 @@ pub(crate) struct Workspace {
     written: Left,
     /// What writes it, a moment after it changed.
     writing: Option<Task<()>>,
-    /// The proposals whose message is shown whole, and those the user
+    /// The proposals and the requests that were handed over whose message is
+    /// shown whole, by kind and number, and the proposals the user
     /// started, until they are gone.
-    unfolded: HashSet<u64>,
+    unfolded: HashSet<(&'static str, u64)>,
     accepted: HashSet<u64>,
     /// Where the button went down on what the window is moved by.
     moving: Option<Point<Pixels>>,

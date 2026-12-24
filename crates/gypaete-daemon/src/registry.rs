@@ -25,9 +25,10 @@ use gypaete_term::{EmulatorConfig, Palette};
 use crate::agents::Agents;
 use crate::connection::{ClientLink, HostLink, HostReader, connect_host};
 use crate::environment::About;
+use crate::handovers::{Handovers, can_be_handed_one};
 use crate::launcher::{HostLauncher, Launch, Report};
-use crate::messages::Messages;
-use crate::proposals::Proposals;
+use crate::messages::{Messages, Topic};
+use crate::proposals::{Proposals, Waiting};
 use crate::records::{Record, Records};
 use crate::repositories::{Pending, Relocated, Removal, Repositories, Running, moved};
 use crate::updates::Updates;
@@ -162,6 +163,12 @@ pub(crate) enum Listing {
     Merged(String),
     /// The user wants the agent of this one asked.
     Asked { request: Request, name: String },
+    /// An agent proposes to start another one in a worktree that is there.
+    Proposed {
+        request: Request,
+        session: SessionId,
+        proposal: Proposal,
+    },
 }
 
 /// What a request about repositories does to them.
@@ -277,6 +284,7 @@ pub(crate) struct Registry {
     resuming: Vec<(SessionId, Vec<Request>)>,
     /// What agents proposed to start, and the user has not answered.
     proposals: Proposals,
+    handovers: Handovers,
     /// Those that are being started, each with the request for it.
     accepted: Vec<(Request, u64)>,
     /// What is to be written to the agents that run.
@@ -346,6 +354,7 @@ impl Registry {
             early: Vec::new(),
             resuming: Vec::new(),
             proposals: Proposals::new(now_ms()),
+            handovers: Handovers::new(now_ms()),
             accepted: Vec::new(),
             messages: Messages::default(),
             updates: Updates::default(),
@@ -379,12 +388,14 @@ impl Registry {
     }
 
     fn insert(&mut self, host: HostLink) -> SessionInfo {
-        let info = described(
+        let mut info = described(
             host.info.clone(),
             &host.build,
             &self.build,
             self.records.get(&host.info.id),
         );
+        // One that was stopped may still wait to be given something.
+        info.handovers = self.handovers.of(&info.id);
         let session = Session {
             info: info.clone(),
             host,
@@ -870,8 +881,45 @@ impl Registry {
                         .map(ServerReply::Comparison)
                 });
             }
+            ClientRequest::Propose { session, proposal } if !proposal.worktree.is_empty() => {
+                let known = self.sessions.get(&session);
+                match known.map(|known| known.info.repository.clone()) {
+                    // Git knows where the worktree is.
+                    Some(repository) if !repository.is_empty() => {
+                        let about = Listing::Proposed {
+                            request,
+                            session,
+                            proposal,
+                        };
+                        self.list_to_update(repository, about);
+                    }
+                    _ => {
+                        let why = "this is not typed in a session of a repository Gypaete knows";
+                        self.fail(request, ErrorCode::NotFound, why);
+                    }
+                }
+            }
+            ClientRequest::HandOver {
+                from,
+                to,
+                summary,
+                message,
+            } => {
+                let handed = self.hand_over(&from, &to, &summary, &message);
+                let reply = handed.map_or_else(ServerReply::Error, |()| ServerReply::Ok);
+                self.reply(request, reply);
+            }
+            ClientRequest::EndHandover { id, withdraw } => {
+                match self.handovers.end(id, withdraw, &mut self.messages) {
+                    Ok(changed) => {
+                        self.reply(request, ServerReply::Ok);
+                        self.tell_handovers(changed);
+                    }
+                    Err(error) => self.reply(request, ServerReply::Error(error)),
+                }
+            }
             ClientRequest::Propose { session, proposal } => {
-                let taken = self.propose(&session, proposal);
+                let taken = self.propose(&session, proposal, "");
                 let reply = taken.map_or_else(ServerReply::Error, |()| ServerReply::Ok);
                 self.reply(request, reply);
             }
@@ -936,8 +984,92 @@ impl Registry {
         }
     }
 
-    /// Takes in what the agent of a session proposes to start.
-    fn propose(&mut self, session: &SessionId, proposal: Proposal) -> Result<(), ErrorReply> {
+    /// Takes in a request that the agent of a session passes on to that of
+    /// another one.
+    fn hand_over(
+        &mut self,
+        from: &SessionId,
+        to: &SessionId,
+        summary: &str,
+        message: &str,
+    ) -> Result<(), ErrorReply> {
+        let sessions = self.listed();
+        let named = |id: &SessionId, why: String| {
+            let known = sessions.iter().find(|session| session.id == *id);
+            known.ok_or_else(|| ErrorReply::new(ErrorCode::NotFound, why))
+        };
+        let from = named(from, "this is not typed in a session".to_owned())?;
+        let to = named(to, format!("there is no session {to}"))?;
+        self.handovers
+            .add(from, to, summary, message, &mut self.messages)
+    }
+
+    /// Tells what became of the requests that were passed on from these
+    /// sessions, or to them.
+    fn tell_handovers(&mut self, mut sessions: Vec<SessionId>) {
+        sessions.sort_unstable();
+        sessions.dedup();
+        for id in sessions {
+            let handovers = self.handovers.of(&id);
+            let (info, attached) = if let Some(session) = self.sessions.get_mut(&id) {
+                session.info.handovers = handovers;
+                (session.info.clone(), session.attached())
+            } else if let Some(record) = self.records.get(&id) {
+                (self.stopped(record), Vec::new())
+            } else {
+                continue;
+            };
+            self.announce(&ServerEvent::SessionChanged(info), attached);
+        }
+    }
+
+    /// Takes in that the agent of a session proposes to start another in a
+    /// worktree that is there, given those of its repository.
+    fn propose_there(
+        &mut self,
+        session: &SessionId,
+        proposal: Proposal,
+        worktrees: &[WorktreeInfo],
+    ) -> Result<(), ErrorReply> {
+        let name = &proposal.worktree;
+        let worktree = worktrees
+            .iter()
+            .find(|worktree| worktree.name == *name && !worktree.missing);
+        let Some(worktree) = worktree else {
+            return Err(ErrorReply::new(
+                ErrorCode::NotFound,
+                format!("there is no worktree {name}"),
+            ));
+        };
+        // Two agents in one worktree change the same files.
+        let there = self.listed().into_iter().find(|known| {
+            known.repository == worktree.repository
+                && known.worktree == *name
+                && known.exit.is_none()
+                && !known.agent.is_empty()
+        });
+        if let Some(there) = there {
+            let what_to_do = if can_be_handed_one(&there) {
+                format!("hand it over with --to {}", there.id)
+            } else {
+                "it cannot be handed a request yet: tell the user to ask it there".to_owned()
+            };
+            return Err(ErrorReply::new(
+                ErrorCode::Failed,
+                format!("an agent is in {name} already: {what_to_do}"),
+            ));
+        }
+        self.propose(session, proposal, &worktree.path)
+    }
+
+    /// Takes in what the agent of a session proposes to start, in the
+    /// `directory` of a worktree that is there or in a new one.
+    fn propose(
+        &mut self,
+        session: &SessionId,
+        proposal: Proposal,
+        directory: &str,
+    ) -> Result<(), ErrorReply> {
         let refused = |code, why: &str| Err(ErrorReply::new(code, why));
         let Some(known) = self.sessions.get(session) else {
             return refused(ErrorCode::NotFound, "this is not typed in a session");
@@ -963,7 +1095,7 @@ impl Registry {
                  to be the preferred one, in its settings",
             );
         };
-        self.proposals.add(session, agent, proposal)?;
+        self.proposals.add(session, agent, proposal, directory)?;
         self.tell_proposals(session);
         Ok(())
     }
@@ -1000,12 +1132,22 @@ impl Registry {
             self.fail(request, ErrorCode::Failed, "it is being started already");
             return;
         }
-        let proposed = self.proposals.get(id).and_then(|(session, proposal)| {
+        let proposed = self.proposals.get(id).and_then(|known| {
+            let Waiting {
+                by,
+                proposal,
+                directory,
+            } = known;
             let agent = Agent::from_name(&proposal.agent)?;
-            let repository = &self.sessions.get(session)?.info.repository;
-            Some((repository.clone(), agent, proposal.clone()))
+            let repository = &self.sessions.get(by)?.info.repository;
+            Some((
+                repository.clone(),
+                agent,
+                proposal.clone(),
+                directory.clone(),
+            ))
         });
-        let Some((repository, agent, proposal)) = proposed else {
+        let Some((repository, agent, proposal, directory)) = proposed else {
             self.fail(
                 request,
                 ErrorCode::NotFound,
@@ -1013,11 +1155,12 @@ impl Registry {
             );
             return;
         };
+        let is_new = directory.is_empty();
         let create = CreateSession {
             args: agent.first_request(&proposal.model, &proposal.message),
-            cwd: String::new(),
+            cwd: directory,
             agent: agent.name().to_owned(),
-            worktree: Some(InWorktree {
+            worktree: is_new.then(|| InWorktree {
                 repository,
                 branch: proposal.name,
                 // What the main working tree has checked out: work that has
@@ -1027,7 +1170,7 @@ impl Registry {
             ..create
         };
         self.accepted.push((request, id));
-        if !self.create(request, create, true) {
+        if !self.create(request, create, is_new) {
             self.answered(request);
         }
     }
@@ -1271,8 +1414,16 @@ impl Registry {
             .records
             .all()
             .filter(|record| !self.sessions.contains_key(&record.id))
-            .map(Record::stopped);
+            .map(|record| self.stopped(record));
         running.chain(stopped).collect()
+    }
+
+    /// A session that is stopped, with what only the daemon can say of it.
+    fn stopped(&self, record: &Record) -> SessionInfo {
+        SessionInfo {
+            handovers: self.handovers.of(&record.id),
+            ..record.stopped()
+        }
     }
 
     /// Starts a host away from this thread, which hears how it went with
@@ -1395,7 +1546,7 @@ impl Registry {
         // Taken here: what this thread knows by now is in the listing.
         let ticket = self.next_ticket.fetch_add(1, Ordering::Relaxed);
         let request = match &about {
-            Listing::Asked { request, .. } => Some(*request),
+            Listing::Asked { request, .. } | Listing::Proposed { request, .. } => Some(*request),
             _ => None,
         };
         let spawned = thread::Builder::new()
@@ -1434,7 +1585,19 @@ impl Registry {
                 let reply = asked.map_or_else(ServerReply::Error, |()| ServerReply::Ok);
                 self.reply(request, reply);
             }
-            (Err(error), Listing::Asked { request, .. }) => {
+            (
+                Ok(worktrees),
+                Listing::Proposed {
+                    request,
+                    session,
+                    proposal,
+                },
+            ) => {
+                let taken = self.propose_there(&session, proposal, &worktrees);
+                let reply = taken.map_or_else(ServerReply::Error, |()| ServerReply::Ok);
+                self.reply(request, reply);
+            }
+            (Err(error), Listing::Asked { request, .. } | Listing::Proposed { request, .. }) => {
                 self.reply(request, ServerReply::Error(error));
             }
             (Err(error), _) if error.code == ErrorCode::NotFound => {
@@ -1459,6 +1622,7 @@ impl Registry {
         for repository in to_list {
             self.list_to_update(repository, Listing::Changed);
         }
+        let mut changed = Vec::new();
         for id in self.messages.sessions() {
             let info = self.sessions.get(&id).map(|session| &session.info);
             let advance = self
@@ -1467,10 +1631,14 @@ impl Registry {
             for request in advance.requests {
                 self.send_to_host(&id, request);
             }
-            if advance.written.is_some() {
-                self.updates.written(&id);
+            match advance.written {
+                Some(Topic::Update) => self.updates.written(&id),
+                Some(Topic::Handover(number)) => changed.extend(self.handovers.written(number)),
+                None => {}
             }
         }
+        changed.extend(self.handovers.describe(&sessions, &self.messages));
+        self.tell_handovers(changed);
         if self.updates.describe(&sessions, &self.messages) {
             self.announce(&ServerEvent::WorktreesChanged, Vec::new());
         }
@@ -1808,9 +1976,14 @@ impl Registry {
                 if info.id != *id {
                     return;
                 }
-                let mut info =
-                    described(info, &session.host.build, &self.build, self.records.get(id));
+                let mut info = described(
+                    *info,
+                    &session.host.build,
+                    &self.build,
+                    self.records.get(id),
+                );
                 info.proposals = self.proposals.of(id);
+                info.handovers = self.handovers.of(id);
                 session.info = info.clone();
                 // A shell or an agent that was left takes its session along:
                 // that it is gone is all there is to tell.
@@ -1890,7 +2063,9 @@ impl Registry {
         {
             self.records.forget(id);
             self.messages.forget(id);
+            let changed = self.handovers.closed(id);
             self.announce(&ServerEvent::SessionRemoved(id.clone()), Vec::new());
+            self.tell_handovers(changed);
         }
     }
 
@@ -1960,7 +2135,7 @@ impl Registry {
         });
         for id in changed {
             if !self.sessions.contains_key(&id)
-                && let Some(stopped) = self.records.get(&id).map(Record::stopped)
+                && let Some(stopped) = self.records.get(&id).map(|record| self.stopped(record))
             {
                 self.announce(&ServerEvent::SessionChanged(stopped), Vec::new());
             }
@@ -2021,8 +2196,10 @@ impl Registry {
         self.proposals.forget(id);
         let attached = session.attached();
         let closed = session.closing;
+        let mut changed = Vec::new();
         if closed {
             self.messages.forget(id);
+            changed = self.handovers.closed(id);
         } else {
             self.messages.lost(id);
         }
@@ -2037,7 +2214,7 @@ impl Registry {
             .records
             .get(id)
             .filter(|_| !closed)
-            .map(Record::stopped);
+            .map(|record| self.stopped(record));
         // Its socket is not touched: a host removes it when it ends, and if
         // this one is still alive behind a connection that broke, the socket
         // is how the next daemon finds it. What a killed host leaves behind
@@ -2073,6 +2250,7 @@ impl Registry {
             Some(info) => self.announce(&ServerEvent::SessionChanged(info), attached),
             None => self.announce(&ServerEvent::SessionRemoved(id.clone()), attached),
         }
+        self.tell_handovers(changed);
     }
 }
 

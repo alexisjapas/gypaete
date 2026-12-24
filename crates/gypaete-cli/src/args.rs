@@ -61,16 +61,23 @@ Repositories and worktrees:
                             Refused when it could not be merged as it is
       -C, --cwd <directory>     The worktree this directory is in instead
       --undo                    It is not ready any more
+  propose                   List the other agents and worktrees of the
+                            repository, and how to pass a request on to them
   propose [options] <summary>
-                            Propose to the user to start a session in a new
-                            worktree, for what has nothing to do with the
-                            work of the session this is typed in: for its
-                            agent to type. The summary says what it is about,
-                            and the standard input is the first message of
-                            the new agent. Nothing starts until the user
-                            says so in the window
-      -n, --name <name>         What to call the worktree and its branch
-      -m, --model <model>       The model, instead of the default one
+                            Pass on what has nothing to do with the work of
+                            the session this is typed in: for its agent to
+                            type. The summary says what it is about, and the
+                            standard input is the message for the other
+                            agent. With --in and --name, nothing starts until
+                            the user says so in the window
+      -t, --to <session>        Hand it over to the agent of this session,
+                                which is given it once it is at rest
+      -i, --in <worktree>       Propose to start an agent in this worktree,
+                                which has none
+      -n, --name <name>         Propose to start one in a new worktree, which
+                                is called this, with its branch
+      -m, --model <model>       The model of an agent to start, instead of
+                                the default one
 
   daemon                    Run the daemon in the foreground; the other
                             commands start one when none is running
@@ -101,6 +108,17 @@ that asked for it, with GYPAETE_REPOSITORY set to the main working tree.
 The program .gypaete/teardown there runs once a worktree was removed, with
 GYPAETE_WORKTREE set to where it was, to clear what is kept for it elsewhere.
 ";
+
+/// Where a request that is off topic goes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Destination {
+    /// To the agent of this session.
+    Session(String),
+    /// To an agent to start in this worktree, which has none.
+    Worktree(String),
+    /// To one to start in a new worktree of this name.
+    New(String),
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Command {
@@ -136,9 +154,10 @@ pub(crate) enum Command {
         /// Empty for none.
         summary: String,
     },
+    /// Say where a request that is off topic can go.
+    Elsewhere,
     Propose {
-        /// Of the worktree and its branch.
-        name: String,
+        destination: Destination,
         /// Empty for the default one.
         model: String,
         summary: String,
@@ -467,14 +486,25 @@ fn parse_worktree(args: Vec<String>) -> Result<Command, String> {
 }
 
 fn parse_propose(args: Vec<String>) -> Result<Command, String> {
-    let mut name = String::new();
+    if args.is_empty() {
+        return Ok(Command::Elsewhere);
+    }
+    let mut destinations = Vec::new();
     let mut model = String::new();
     let mut words = Vec::new();
     let mut args = Arguments::new("propose", args);
     while let Some(argument) = args.next() {
         match argument {
             Argument::Option(option, inline) => match option.as_str() {
-                "-n" | "--name" => name = args.value(&option, inline)?,
+                "-t" | "--to" => {
+                    destinations.push(Destination::Session(args.value(&option, inline)?));
+                }
+                "-i" | "--in" => {
+                    destinations.push(Destination::Worktree(args.value(&option, inline)?));
+                }
+                "-n" | "--name" => {
+                    destinations.push(Destination::New(args.value(&option, inline)?));
+                }
                 "-m" | "--model" => model = args.value(&option, inline)?,
                 _ => return Err(args.unknown(&option)),
             },
@@ -482,14 +512,24 @@ fn parse_propose(args: Vec<String>) -> Result<Command, String> {
             Argument::End => words.extend(args.rest.by_ref()),
         }
     }
-    if name.is_empty() {
-        return Err("propose expects a name for the worktree, with --name".to_owned());
+    let destination = match destinations.pop() {
+        Some(destination) if destinations.is_empty() => destination,
+        _ => {
+            return Err(
+                "propose expects one of --to, --in and --name: alone, it lists where a request \
+                 can go"
+                    .to_owned(),
+            );
+        }
+    };
+    if !model.is_empty() && matches!(destination, Destination::Session(_)) {
+        return Err("propose takes no model with --to: that agent has one".to_owned());
     }
     if words.is_empty() {
         return Err("propose expects what it is about, in one line".to_owned());
     }
     Ok(Command::Propose {
-        name,
+        destination,
         model,
         summary: words.join(" "),
     })
@@ -750,11 +790,27 @@ mod tests {
         assert_eq!(
             parse_words(&["propose", "--name", "bones", "-m", "opus", "Draw", "bones"]),
             Ok(Command::Propose {
-                name: "bones".to_owned(),
+                destination: Destination::New("bones".to_owned()),
                 model: "opus".to_owned(),
                 summary: "Draw bones".to_owned(),
             })
         );
+        for (option, destination) in [
+            ("--to", Destination::Session("bones".to_owned())),
+            ("--in", Destination::Worktree("bones".to_owned())),
+        ] {
+            assert_eq!(
+                parse_words(&["propose", option, "bones", "Draw bones"]),
+                Ok(Command::Propose {
+                    destination,
+                    model: String::new(),
+                    summary: "Draw bones".to_owned(),
+                })
+            );
+        }
+        assert_eq!(parse_words(&["propose"]), Ok(Command::Elsewhere));
+        assert!(parse_words(&["propose", "--to", "3", "--name", "bones", "Draw"]).is_err());
+        assert!(parse_words(&["propose", "--to", "3", "-m", "opus", "Draw"]).is_err());
         assert!(parse_words(&["propose", "Draw bones"]).is_err());
         assert!(parse_words(&["propose", "--name", "bones"]).is_err());
     }

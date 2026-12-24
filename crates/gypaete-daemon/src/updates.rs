@@ -469,7 +469,7 @@ impl Entry {
                 if session.is_none_or(|session| session.stopped) {
                     return blocked("the session of its agent is stopped");
                 }
-                let held = messages.why_held(id, session);
+                let held = messages.why_held(id, Topic::Update, session);
                 Some(held.map_or(UpdateStep::Asked, |held| {
                     UpdateStep::Held(held.in_words().to_owned())
                 }))
@@ -553,6 +553,7 @@ mod tests {
             host_is_another_build: false,
             stopped: false,
             proposals: Vec::new(),
+            handovers: Vec::new(),
         }
     }
 

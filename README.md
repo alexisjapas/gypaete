@@ -68,6 +68,7 @@ including the closest existing project, OxiMux.
 | An agent says that its worktree is ready to be merged, checked against git and shown in the window and in the list of worktrees | 3 | Implemented; Claude Code did its part in one try, on a throwaway repository |
 | Merging a worktree that is ready from the window, once what its agent said was read, and removing it with its tabs | 3 | Implemented, tried in tests only |
 | Several worktrees that are ready, merged one after the other | 3 | Planned |
+| A request that is off topic handed over to the agent that is on its subject, or proposed as a session in its worktree or in a new one | 3 | Implemented; Claude Code did its part in a few tries, on a throwaway repository |
 | The changes of a worktree, file by file, opened before it is merged | 3 | Implemented, tried in tests only |
 | Comments on the lines of these changes, sent to an agent of the worktree at once | 3 | Implemented for Claude Code, tried in tests; the real one took such a message whole |
 | Push, pull and fetch from the window, and how far a branch is from its remote | 3 | Implemented, tried in tests only |
@@ -220,11 +221,15 @@ What it does and does not do:
   Code and Codex are told of it when they start in a worktree; what your
   `AGENTS.md` or `CLAUDE.md` says about committing and merging comes first.
 - When you ask an agent for something that has nothing to do with its work, it
-  proposes a session for it instead of mixing the two, with `gypaete
-  propose`. What it proposes is shown above its terminal, with the message the
-  new agent would get: "Start" gives it a worktree of its own, made from what
-  the main working tree has checked out. Nothing starts by itself. Claude Code
-  and Codex are told of it when they start in a repository Gypaete knows.
+  passes it on with `gypaete propose` instead of mixing the two. If an agent
+  is on that subject already, in another worktree, it is given your request
+  once it is at rest: both worktrees show it above the terminal, and you can
+  withdraw it until then. If a worktree is on that subject and has no agent,
+  starting one there is proposed to you, and otherwise in a new worktree, made
+  from what the main working tree has checked out. You see the message the new
+  agent would get, and nothing starts until you click "Start". Claude Code and
+  Codex are told of it when they start in a repository Gypaete knows; only
+  Claude Code can be handed a request.
 - You merge, from the window. "Review" on the line leads to what the agent said
   last. "Merge" takes its place once that was on your screen: one answer
   brings the branch of the main working tree forward, on your machine only,

@@ -44,7 +44,7 @@ pub use framing::{MAX_MESSAGE_BYTES, ProtocolError, Receiver, Sender, WireMessag
 pub use lines::ReadLines;
 pub use message::{
     AgentEvent, AgentEventKind, AgentInfo, ClientMessage, ClientRequest, Comparison, CreateSession,
-    ErrorCode, ErrorReply, Exit, HostMessage, HostRequest, InWorktree, Input, Proposal, Readiness,
-    RemoteBranch, RepositoryInfo, Resize, ServerEvent, ServerMessage, ServerReply, SessionId,
-    SessionInfo, StartSession, Status, Update, UpdateStep, WorktreeInfo,
+    ErrorCode, ErrorReply, Exit, Handover, HandoverStep, HostMessage, HostRequest, InWorktree,
+    Input, Proposal, Readiness, RemoteBranch, RepositoryInfo, Resize, ServerEvent, ServerMessage,
+    ServerReply, SessionId, SessionInfo, StartSession, Status, Update, UpdateStep, WorktreeInfo,
 };

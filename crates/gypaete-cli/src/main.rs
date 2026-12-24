@@ -5,6 +5,7 @@
 
 mod args;
 mod attach;
+mod elsewhere;
 mod environment;
 mod reload;
 mod render;
@@ -30,7 +31,7 @@ use gypaete_proto::local::{
     READY_LINE, REPOSITORY_VARIABLE, RuntimeDir, SESSION_VARIABLE, TOO_OLD_LINE, WORKTREE_VARIABLE,
 };
 
-use crate::args::{Command, New};
+use crate::args::{Command, Destination, New};
 use crate::attach::Ending;
 use crate::environment::Environment;
 use crate::reload::Kept;
@@ -213,21 +214,27 @@ fn run(command: Command) -> Result<ExitCode, String> {
                 client.remove_worktree(&repository, &worktree, force, &[], false)
             }));
         }
+        Command::Elsewhere => {
+            let here = proposing_session()?;
+            let client = connect()?;
+            let sessions = client.list_sessions().map_err(explain)?;
+            let here = sessions.iter().find(|session| session.id == here);
+            let here = here.filter(|here| !here.repository.is_empty());
+            let here =
+                here.ok_or("this is not typed in a session of a repository Gypaete knows")?;
+            let worktrees = client.list_worktrees(&here.repository).map_err(explain)?;
+            let program = std::env::args().next().unwrap_or_default();
+            print(&elsewhere::told(here, &sessions, &worktrees, &program));
+        }
         Command::Propose {
-            name,
+            destination,
             model,
             summary,
         } => {
-            let session = std::env::var(SESSION_VARIABLE).unwrap_or_default();
-            if session.is_empty() {
-                return Err(format!(
-                    "a session is proposed from another one, by its agent: {SESSION_VARIABLE} is \
-                     not set"
-                ));
-            }
+            let session = proposing_session()?;
             if io::stdin().is_terminal() {
                 return Err(
-                    "what the new agent is asked is expected on the standard input".to_owned(),
+                    "what the other agent is asked is expected on the standard input".to_owned(),
                 );
             }
             let mut message = String::new();
@@ -236,16 +243,31 @@ fn run(command: Command) -> Result<ExitCode, String> {
                 .take(MESSAGE_INPUT_BYTES)
                 .read_to_string(&mut message)
                 .map_err(|error| format!("cannot read the standard input: {error}"))?;
+            let client = connect()?;
+            let (name, worktree) = match destination {
+                Destination::Session(to) => {
+                    client
+                        .hand_over(&session, &SessionId::new(to), &summary, &message)
+                        .map_err(explain)?;
+                    print(
+                        "Handed over: Gypaete gives it to that agent once it is at rest, and \
+                         shows the user what becomes of it. Tell them in one line which agent it \
+                         went to, and go on with the work here.",
+                    );
+                    return Ok(ExitCode::SUCCESS);
+                }
+                Destination::Worktree(worktree) => (String::new(), worktree),
+                Destination::New(name) => (name, String::new()),
+            };
             let proposal = Proposal {
                 name,
                 summary,
                 message,
                 model,
+                worktree,
                 ..Proposal::default()
             };
-            connect()?
-                .propose(&SessionId::new(session), proposal)
-                .map_err(explain)?;
+            client.propose(&session, proposal).map_err(explain)?;
             // An agent reads it, and must not wait for the answer.
             print(
                 "Proposed to the user, who starts it from the window of Gypaete or not: leave it \
@@ -274,6 +296,17 @@ fn run(command: Command) -> Result<ExitCode, String> {
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// The session this is typed in, for its agent to pass something on.
+fn proposing_session() -> Result<SessionId, String> {
+    let session = std::env::var(SESSION_VARIABLE).unwrap_or_default();
+    if session.is_empty() {
+        return Err(format!(
+            "a request is passed on from a session, by its agent: {SESSION_VARIABLE} is not set"
+        ));
+    }
+    Ok(SessionId::new(session))
 }
 
 /// What was just said to be ready, and what happens next: an agent reads
@@ -1180,7 +1213,7 @@ mod tests {
 
     use super::*;
 
-    fn session(id: &str, program: &str, cwd: &str) -> SessionInfo {
+    pub(crate) fn session(id: &str, program: &str, cwd: &str) -> SessionInfo {
         SessionInfo {
             id: SessionId::new(id),
             name: String::new(),
@@ -1202,6 +1235,7 @@ mod tests {
             host_is_another_build: false,
             stopped: false,
             proposals: Vec::new(),
+            handovers: Vec::new(),
         }
     }
 

@@ -128,6 +128,7 @@ impl Record {
             host_is_another_build: false,
             stopped: true,
             proposals: Vec::new(),
+            handovers: Vec::new(),
         }
     }
 }

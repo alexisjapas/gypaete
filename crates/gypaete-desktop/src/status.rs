@@ -1,7 +1,7 @@
 //! What the window says of the status of a session: on its tab, on the
 //! line of its place in the list, and to a user who is looking elsewhere.
 
-use gypaete_client::{Readiness, SessionId, SessionInfo, Status};
+use gypaete_client::{Handover, HandoverStep, Readiness, SessionId, SessionInfo, Status};
 
 /// How much a state asks for the user's attention.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,6 +105,22 @@ pub(crate) fn proposed(tabs: &[&SessionInfo]) -> Option<String> {
         [one] => Some(format!("proposes a session · {}", one.summary)),
         _ => Some(format!("proposes {} sessions", proposals.len())),
     }
+}
+
+/// What the line of a place says when something that was asked there, and
+/// that its agent passed on, reached nobody. It could be forgotten: nothing
+/// else says it.
+pub(crate) fn lost(tabs: &[&SessionInfo]) -> Option<String> {
+    if tabs.iter().any(|tab| mark(tab) == Mark::Waiting) {
+        return None;
+    }
+    let of_tab = |tab: &&SessionInfo| {
+        let lost =
+            |one: &&Handover| one.from == tab.id && matches!(one.step, HandoverStep::Lost(_));
+        tab.handovers.iter().find(lost).cloned()
+    };
+    let one = tabs.iter().find_map(of_tab)?;
+    Some(format!("not handed over · {}", one.summary))
 }
 
 /// Whether any agent of a place works, or waits for the user.
@@ -419,6 +435,7 @@ mod tests {
             host_is_another_build: false,
             stopped: false,
             proposals: Vec::new(),
+            handovers: Vec::new(),
         }
     }
 
@@ -612,6 +629,7 @@ mod tests {
         let stopped = SessionInfo {
             stopped: true,
             proposals: Vec::new(),
+            handovers: Vec::new(),
             ..ended(Some(2))
         };
         assert_eq!(mark(&stopped), Mark::Stopped);
@@ -727,6 +745,7 @@ mod tests {
         let stopped = SessionInfo {
             stopped: true,
             proposals: Vec::new(),
+            handovers: Vec::new(),
             ..session(Status::None, "")
         };
         assert_eq!(
@@ -747,6 +766,7 @@ mod tests {
         let stopped = SessionInfo {
             stopped: true,
             proposals: Vec::new(),
+            handovers: Vec::new(),
             host_is_another_build: true,
             ..session(Status::None, "")
         };

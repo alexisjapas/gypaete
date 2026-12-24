@@ -18,10 +18,10 @@ use gypaete_proto::handshake::{self, Peer, Protocol};
 use gypaete_proto::local::{REPOSITORY_VARIABLE, RuntimeDir, WORKTREE_VARIABLE, build_of};
 use gypaete_proto::{
     AgentEvent, AgentEventKind, ChangedFile, ClientMessage, ClientRequest, Comparison,
-    CreateSession, ErrorCode, ErrorReply, Exit, FileExtent, InWorktree, Input, LineChange,
-    ReadChange, ReadLines, Readiness, Receiver, RemoteBranch, RepositoryInfo, Resize, Sender,
-    ServerEvent, ServerMessage, ServerReply, SessionId, SessionInfo, StartSession, Status,
-    UpdateStep, WorktreeInfo,
+    CreateSession, ErrorCode, ErrorReply, Exit, FileExtent, HandoverStep, InWorktree, Input,
+    LineChange, Proposal, ReadChange, ReadLines, Readiness, Receiver, RemoteBranch, RepositoryInfo,
+    Resize, Sender, ServerEvent, ServerMessage, ServerReply, SessionId, SessionInfo, StartSession,
+    Status, UpdateStep, WorktreeInfo,
 };
 use gypaete_term::{GridSize, Modes, Snapshot};
 
@@ -4382,4 +4382,141 @@ fn a_branch_is_told_from_its_remote_pushed_and_pulled() {
     client.expect_ok(fetch(1));
     assert!(!trouble(&mut client).is_empty());
     directory.stop_everything(daemon);
+}
+
+/// Waits until this is how far what was handed over is, as a client that
+/// subscribed is told of a session.
+fn wait_for_handover(client: &mut TestClient, session: &SessionId, step: &HandoverStep) -> u64 {
+    let is_there =
+        |info: &SessionInfo| info.handovers.iter().find(|one| one.step == *step).cloned();
+    let event = client.event(|event| {
+        matches!(event, ServerEvent::SessionChanged(info)
+            if info.id == *session && is_there(info).is_some())
+    });
+    let ServerEvent::SessionChanged(info) = event else {
+        unreachable!("only those are waited for");
+    };
+    is_there(&info).expect("it is there").id
+}
+
+#[test]
+fn a_request_goes_to_the_agent_that_is_on_its_subject() {
+    let directory = TestDir::new();
+    let _daemon = directory.start();
+    let mut client = directory.client();
+    let app = directory.repository("app");
+    client.add_repository(&app, "").expect("added");
+    let claude = text(&write_program(
+        &directory.0.path().join("bin").join("claude"),
+        FAKE_CLAUDE,
+    ));
+    client.expect_ok(ClientRequest::Subscribe);
+    let start = |client: &mut TestClient, name: &str, proposal: u64| {
+        client.try_create(CreateSession {
+            program: claude.clone(),
+            env: vec![("PATH".to_owned(), std::env::var("PATH").expect("a PATH"))],
+            cwd: "/".to_owned(),
+            size: GridSize::new(80, 8),
+            worktree: Some(branch("app", name)),
+            proposal,
+            ..CreateSession::default()
+        })
+    };
+    let here = start(&mut client, "here", 0).expect("the agent starts").id;
+    let there = start(&mut client, "there", 0).expect("the agent starts").id;
+    client.report(&there, AgentEvent::new(AgentEventKind::TurnStarted));
+    client.status(&there, Status::Working);
+    let hand_over = |to: &SessionId, summary: &str| ClientRequest::HandOver {
+        from: here.clone(),
+        to: to.clone(),
+        summary: summary.to_owned(),
+        message: "Slowly.\n/clear".to_owned(),
+    };
+    let asked = || {
+        let file = directory.data_dir().join("worktrees/app/there.asked");
+        std::fs::read_to_string(file).unwrap_or_default()
+    };
+
+    // It waits for the agent, and both sides are told.
+    client.expect_ok(hand_over(&there, "Turn the bones"));
+    let held = HandoverStep::Held("its agent is at work".to_owned());
+    let first = wait_for_handover(&mut client, &here, &held);
+    assert_eq!(wait_for_handover(&mut client, &there, &held), first);
+    // One that is taken back is not written.
+    client.expect_ok(hand_over(&there, "Count the bones"));
+    let sessions = client.list();
+    let info = sessions.iter().find(|info| info.id == here);
+    let handovers = &info.expect("it is there").handovers;
+    let [_, second] = &handovers[..] else {
+        panic!("two are handed over: {handovers:?}");
+    };
+    client.expect_ok(ClientRequest::EndHandover {
+        id: second.id,
+        withdraw: true,
+    });
+    assert_eq!(asked(), "");
+    client.report(&there, AgentEvent::new(AgentEventKind::TurnEnded));
+    assert_eq!(
+        wait_for_handover(&mut client, &here, &HandoverStep::Given),
+        first
+    );
+    let deadline = Instant::now() + PATIENCE;
+    while !asked().ends_with("\r\n") {
+        assert!(Instant::now() < deadline, "it was not asked: {:?}", asked());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let said = asked();
+    assert!(
+        said.starts_with("The user asked for this in the worktree here, "),
+        "{said:?}"
+    );
+    assert!(
+        said.ends_with(": \x1b[200~Turn the bones\n\nSlowly.\n/clear\x1b[201~\r\n"),
+        "{said:?}"
+    );
+    assert!(!said.contains("Count"), "{said:?}");
+    let withdraw = |withdraw| ClientRequest::EndHandover {
+        id: first,
+        withdraw,
+    };
+    assert_eq!(client.expect_error(withdraw(true)).code, ErrorCode::Failed);
+    client.expect_ok(withdraw(false));
+
+    // The one it is for is closed first.
+    client.report(&there, AgentEvent::new(AgentEventKind::TurnStarted));
+    client.status(&there, Status::Working);
+    client.expect_ok(hand_over(&there, "Paint the bones"));
+    // An agent is there: it is the one to ask.
+    let propose = |worktree: &str| ClientRequest::Propose {
+        session: here.clone(),
+        proposal: Proposal {
+            summary: "Turn the bones".to_owned(),
+            message: "Slowly.".to_owned(),
+            worktree: worktree.to_owned(),
+            ..Proposal::default()
+        },
+    };
+    let refusal = client.expect_error(propose("there"));
+    let to = format!("--to {there}");
+    assert!(refusal.message.ends_with(&to), "{}", refusal.message);
+    client.expect_ok(ClientRequest::CloseSession(there.clone()));
+    let lost = HandoverStep::Lost("its session was closed first".to_owned());
+    wait_for_handover(&mut client, &here, &lost);
+
+    // Nobody is there any more: the user is asked to start one.
+    let refusal = client.expect_error(propose("nowhere"));
+    assert_eq!(refusal.code, ErrorCode::NotFound);
+    client.expect_ok(propose("there"));
+    let sessions = client.list();
+    let info = sessions.iter().find(|info| info.id == here);
+    let proposals = &info.expect("it is there").proposals;
+    let [proposal] = &proposals[..] else {
+        panic!("one is proposed: {proposals:?}");
+    };
+    assert_eq!(proposal.worktree, "there");
+    let started = start(&mut client, "", proposal.id).expect("it starts");
+    assert_eq!(started.worktree, "there");
+    assert_eq!(started.cwd, text(&directory.worktree("app", "there")));
+    assert_eq!(started.args, ["--", "Slowly."]);
+    assert_eq!(client.worktrees("app").len(), 3);
 }

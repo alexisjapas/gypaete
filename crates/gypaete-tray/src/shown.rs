@@ -241,6 +241,7 @@ mod tests {
             host_is_another_build: false,
             stopped: false,
             proposals: Vec::new(),
+            handovers: Vec::new(),
         }
     }
 
@@ -319,6 +320,7 @@ mod tests {
         let stopped = SessionInfo {
             stopped: true,
             proposals: Vec::new(),
+            handovers: Vec::new(),
             ..session("4", Status::Waiting, "Bash: Run the tests")
         };
         let only = running(std::slice::from_ref(&stopped));

@@ -23,8 +23,8 @@ use gpui::{
 };
 use gpui_renderer_wgpu::CosmicTextSystem;
 use gypaete_client::{
-    AgentEvent, AgentEventKind, Client, Comparison, CreateSession, Exit, InWorktree, Proposal,
-    RuntimeDir, SessionId, Status, WindowRequest,
+    AgentEvent, AgentEventKind, Client, Comparison, CreateSession, Exit, HandoverStep, InWorktree,
+    Proposal, RuntimeDir, SessionId, Status, WindowRequest,
 };
 use gypaete_daemon::{Daemon, DaemonConfig, GitCli, ThreadLauncher};
 use gypaete_term::{Modes, Palette, Rgb, Snapshot};
@@ -3572,6 +3572,95 @@ fn what_an_agent_proposes_is_started_by_a_click() {
     assert!(is_shown(&mut harness));
     harness.click_on("dismiss-proposal");
     harness.wait_for_window("it is gone", |window| proposed(window, 0));
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn what_is_handed_over_is_shown_on_both_sides_and_can_be_withdrawn() {
+    let mut harness = Harness::start("printf one; cat");
+    harness.resize(1100., 700.);
+    harness.wait_until("the first session", |snapshot| {
+        snapshot.row_text(0) == "one"
+    });
+    harness.install_agent("claude");
+    add_a_repository(&mut harness, "app");
+    let mut worktrees = Vec::new();
+    for count in 1..=2 {
+        harness.click_on("new-worktree:app");
+        let name = harness.agree_to_the_name();
+        harness.wait_for_window("the worktree is there", |window| {
+            window.place.worktree == name && window.selected().is_some()
+        });
+        let session = harness.act_for(|window| window.selected().cloned());
+        worktrees.push((name, session.expect("a session is shown")));
+        assert_eq!(worktrees.len(), count);
+    }
+    let [(there, to), (here, from)] = &worktrees[..] else {
+        unreachable!("two of them");
+    };
+    harness.report(to, AgentEvent::new(AgentEventKind::TurnStarted));
+
+    let socket = harness.connector.runtime_dir.daemon_socket();
+    let client = Client::connect(&socket, "test", |_| {}).expect("connect to the daemon");
+    let hand_over = |summary: &str| {
+        let message = "The user wants the bones to turn once, slowly, when a worktree is merged. \
+                       It has to be possible to turn it off, in the settings of the window, and \
+                       nothing moves when nothing happens.";
+        client
+            .hand_over(from, to, summary, message)
+            .expect("it is handed over");
+    };
+    let told = |window: &Workspace, count: usize| {
+        let of = |id: &SessionId| {
+            let known = window.sessions.iter().find(|known| known.id == *id);
+            known.map_or(0, |known| known.handovers.len())
+        };
+        (of(from), of(to)) == (count, count)
+    };
+    let has = |harness: &mut Harness, part: &'static str| {
+        harness.draw();
+        harness.act_for(move |window| window.drawn.at(part).is_some())
+    };
+    hand_over("Turn the bones");
+    harness.wait_for_window("it is told", |window| told(window, 1));
+    assert!(has(&mut harness, "end-handover"));
+    harness.picture("handover_here");
+    harness.click_on("message-of-handover");
+    harness.draw();
+    harness.picture("handover_with_its_message");
+
+    // It leads to the agent it is for, where it can be taken back too.
+    harness.click_on("show-handover");
+    harness.wait_for_window("the other agent is shown", |window| {
+        window.selected() == Some(to) && window.place.worktree == *there
+    });
+    assert!(has(&mut harness, "end-handover"));
+    assert!(!has(&mut harness, "show-handover"));
+    harness.picture("handover_there");
+    harness.click_on("end-handover");
+    harness.wait_for_window("it is withdrawn", |window| told(window, 0));
+
+    // One that reaches nobody is said on the line of where it comes from.
+    hand_over("Count the bones");
+    harness.wait_for_window("it is told", |window| told(window, 1));
+    client.close_session(to).expect("it is closed");
+    harness.wait_for_window("it is lost", |window| {
+        let known = window.sessions.iter().find(|known| known.id == *from);
+        known.is_some_and(|known| {
+            matches!(known.handovers[..], [ref one] if matches!(one.step, HandoverStep::Lost(_)))
+        })
+    });
+    harness.picture("handover_lost");
+    harness.click_on(&place("app", here));
+    assert!(has(&mut harness, "end-handover"));
+    harness.picture("handover_lost_here");
+    harness.click_on("end-handover");
+    harness.wait_for_window("it is put away", |window| {
+        window
+            .sessions
+            .iter()
+            .all(|known| known.handovers.is_empty())
+    });
 }
 
 #[test]

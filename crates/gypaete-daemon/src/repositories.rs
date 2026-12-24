@@ -1675,6 +1675,7 @@ mod tests {
             host_is_another_build: false,
             stopped: false,
             proposals: Vec::new(),
+            handovers: Vec::new(),
         }
     }
 
@@ -1693,6 +1694,7 @@ mod tests {
                     SessionInfo {
                         stopped: true,
                         proposals: Vec::new(),
+                        handovers: Vec::new(),
                         ..session("8", "/data/worktrees/app/fix/src")
                     },
                     session("9", "/code/app"),

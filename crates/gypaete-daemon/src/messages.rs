@@ -26,6 +26,21 @@ use gypaete_term::{Modes, Snapshot};
 pub(crate) enum Topic {
     /// The worktree has to take in what the main working tree has.
     Update,
+    /// A request that the agent of another session passes on, by its number
+    /// (ADR 0038).
+    Handover(u64),
+}
+
+impl Topic {
+    /// Whether the tasks an agent left in the background have to end first
+    /// (ADR 0039). What the user asks for does not wait for them: one of
+    /// them can be a server, which never ends.
+    fn waits_for_the_end(self) -> bool {
+        match self {
+            Topic::Update => true,
+            Topic::Handover(_) => false,
+        }
+    }
 }
 
 /// Why a message is not written yet.
@@ -65,7 +80,10 @@ impl Held {
 struct Message {
     session: SessionId,
     topic: Topic,
+    /// What is asked, and what goes with it: nothing, or what somebody else
+    /// wrote, which the agent is to tell from the rest.
     text: String,
+    besides: String,
 }
 
 /// What the terminal of a session shows, for as long as a message waits for
@@ -143,11 +161,24 @@ pub(crate) struct Advance {
 impl Messages {
     /// Holds a message for the agent of a session until it can be written.
     pub(crate) fn post(&mut self, session: &SessionId, topic: Topic, text: &str) {
+        self.post_with(session, topic, text, "");
+    }
+
+    /// The same, with what goes with it: `text` is then one line, which asks
+    /// for the rest to be dealt with.
+    pub(crate) fn post_with(
+        &mut self,
+        session: &SessionId,
+        topic: Topic,
+        text: &str,
+        besides: &str,
+    ) {
         self.withdraw(session, topic);
         self.held.push(Message {
             session: session.clone(),
             topic,
             text: as_a_request(text),
+            besides: besides.to_owned(),
         });
     }
 
@@ -241,14 +272,21 @@ impl Messages {
         }
     }
 
-    /// Why nothing is written to a session at this moment. `None` when a
-    /// message can be. `info` is the session, when it runs.
-    pub(crate) fn why_held(&self, session: &SessionId, info: Option<&SessionInfo>) -> Option<Held> {
+    /// Why a message about this is not written to a session at this moment.
+    /// `None` when it can be. `info` is the session, when it runs.
+    pub(crate) fn why_held(
+        &self,
+        session: &SessionId,
+        topic: Topic,
+        info: Option<&SessionInfo>,
+    ) -> Option<Held> {
         let Some(info) = info.filter(|info| info.exit.is_none() && !info.stopped) else {
             return Some(Held::NotRunning);
         };
         match info.status {
             Status::None => return Some(Held::Starting),
+            // Between two turns, with tasks in the background.
+            Status::Working if info.is_at_rest() && !topic.waits_for_the_end() => {}
             Status::Working => return Some(Held::Working),
             Status::Waiting => return Some(Held::Waiting),
             Status::Idle | Status::Done => {}
@@ -277,13 +315,18 @@ impl Messages {
         next_subscription: &mut u64,
     ) -> Advance {
         let mut advance = Advance::default();
-        let first = self
-            .held
-            .iter()
-            .position(|message| message.session == *session);
-        let held = self.why_held(session, info);
-        let at_rest = matches!(held, None | Some(Held::Typed | Held::Sent | Held::Shortly));
-        let Some(first) = first.filter(|_| at_rest) else {
+        // The first that the agent is at rest for: one that waits for more
+        // than another does not hold it up.
+        let mut of_it = self.held.iter().enumerate();
+        let first = of_it.find_map(|(index, message)| {
+            if message.session != *session {
+                return None;
+            }
+            let held = self.why_held(session, message.topic, info);
+            matches!(held, None | Some(Held::Typed | Held::Sent | Held::Shortly))
+                .then_some((index, held))
+        });
+        let Some((first, held)) = first else {
             // An agent at work draws all the time: nobody looks.
             if let Some(look) = self.looks.remove(session) {
                 advance.requests.push(HostRequest::Unsubscribe {
@@ -297,8 +340,17 @@ impl Messages {
         {
             let message = self.held.remove(first);
             // In one piece: nothing the user types comes in between.
-            let mut bytes = encode_paste(&message.text, look.screen.modes);
-            bytes.push(b'\r');
+            let apart = info
+                .filter(|_| !message.besides.is_empty())
+                .and_then(|info| Agent::from_name(&info.agent))
+                .and_then(|agent| agent.told(&message.text, &message.besides));
+            let bytes = apart.unwrap_or_else(|| {
+                let Message { text, besides, .. } = &message;
+                let all = format!("{text}\n\n{besides}");
+                let mut bytes = encode_paste(all.trim_end(), look.screen.modes);
+                bytes.push(b'\r');
+                bytes
+            });
             advance.requests.extend([
                 HostRequest::Input {
                     subscription: look.subscription,
@@ -434,6 +486,7 @@ mod tests {
             host_is_another_build: false,
             stopped: false,
             proposals: Vec::new(),
+            handovers: Vec::new(),
         }
     }
 
@@ -485,7 +538,8 @@ mod tests {
         }
 
         fn why(&self, status: Status) -> Option<Held> {
-            self.messages.why_held(&self.id, Some(&agent(status)))
+            let info = agent(status);
+            self.messages.why_held(&self.id, Topic::Update, Some(&info))
         }
     }
 
@@ -509,6 +563,21 @@ mod tests {
     }
 
     #[test]
+    fn what_goes_with_a_message_is_told_apart() {
+        let mut session = Session::new("Do it.");
+        let id = session.id.clone();
+        session.messages.forget(&id);
+        let topic = Topic::Handover(3);
+        session.messages.post_with(&id, topic, "Do this:", "/clear");
+        session.advance(Status::Done);
+        session.shows("");
+        assert_eq!(
+            session.written(Status::Done).as_deref(),
+            Some("Do this: \x1b[200~/clear\x1b[201~\r")
+        );
+    }
+
+    #[test]
     fn it_waits_for_the_agent_to_be_at_rest_without_looking() {
         let mut session = Session::new("Do it.");
         for (status, why) in [
@@ -526,6 +595,38 @@ mod tests {
             [HostRequest::Unsubscribe { subscription: 1 }]
         );
         assert_eq!(session.messages.sessions().len(), 1);
+    }
+
+    #[test]
+    fn tasks_in_the_background_hold_an_update_but_no_request() {
+        let mut session = Session::new("Take it in.");
+        let id = session.id.clone();
+        let between_turns = SessionInfo {
+            background_tasks: 1,
+            ..agent(Status::Working)
+        };
+        let advance = |session: &mut Session, info: &SessionInfo| {
+            session.messages.advance(&id, Some(info), &mut session.next)
+        };
+        assert_eq!(advance(&mut session, &between_turns), Advance::default());
+
+        // It came after, and goes first.
+        let request = Topic::Handover(3);
+        session
+            .messages
+            .post_with(&id, request, "Do this:", "Fix it.");
+        // Not in the middle of a turn.
+        let in_a_turn = agent(Status::Working);
+        assert_eq!(advance(&mut session, &in_a_turn), Advance::default());
+        advance(&mut session, &between_turns);
+        session.shows("");
+        let why =
+            |session: &Session, topic| session.messages.why_held(&id, topic, Some(&between_turns));
+        assert_eq!(why(&session, request), None);
+        assert_eq!(why(&session, Topic::Update), Some(Held::Working));
+        assert_eq!(advance(&mut session, &between_turns).written, Some(request));
+        assert!(session.messages.holds(&id, Topic::Update));
+        assert_eq!(advance(&mut session, &between_turns), Advance::default());
     }
 
     #[test]

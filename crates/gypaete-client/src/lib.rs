@@ -38,9 +38,9 @@ use crate::terminal::Shared;
 pub use gypaete_proto::local::{RUNTIME_DIR_VARIABLE, RuntimeDir, build_of, data_dir_from_env};
 pub use gypaete_proto::{
     AgentEvent, AgentEventKind, AgentInfo, ChangedFile, ChangedLine, ChangedLines, Comparison,
-    CreateSession, ErrorCode, Exit, FileChange, FileExtent, InWorktree, LineChange, Proposal,
-    ReadChange, Readiness, RemoteBranch, RepositoryInfo, SessionId, SessionInfo, StartSession,
-    Status, Update, UpdateStep, WorktreeChanges, WorktreeInfo,
+    CreateSession, ErrorCode, Exit, FileChange, FileExtent, Handover, HandoverStep, InWorktree,
+    LineChange, Proposal, ReadChange, Readiness, RemoteBranch, RepositoryInfo, SessionId,
+    SessionInfo, StartSession, Status, Update, UpdateStep, WorktreeChanges, WorktreeInfo,
 };
 
 pub use crate::report::report;
@@ -606,7 +606,32 @@ impl Client {
         }
     }
 
-    /// Proposes to the user to start a session in a new worktree, from the
+    /// Passes a request of the user on, from the agent of the session `from`
+    /// to that of `to`, which is given it once it is at rest. Returns once
+    /// the daemon holds it.
+    pub fn hand_over(
+        &self,
+        from: &SessionId,
+        to: &SessionId,
+        summary: &str,
+        message: &str,
+    ) -> Result<(), ClientError> {
+        self.inner.request_ok(ClientRequest::HandOver {
+            from: from.clone(),
+            to: to.clone(),
+            summary: summary.to_owned(),
+            message: message.to_owned(),
+        })
+    }
+
+    /// Forgets a request that was handed over. With `withdraw`, only if it
+    /// was not written: it is refused otherwise.
+    pub fn end_handover(&self, id: u64, withdraw: bool) -> Result<(), ClientError> {
+        self.inner
+            .request_ok(ClientRequest::EndHandover { id, withdraw })
+    }
+
+    /// Proposes to the user to start a session in a worktree, from the
     /// session `session`. The daemon gives the proposal its identifier and
     /// its agent.
     pub fn propose(&self, session: &SessionId, proposal: Proposal) -> Result<(), ClientError> {

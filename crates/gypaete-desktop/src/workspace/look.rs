@@ -929,9 +929,9 @@ impl Workspace {
             let badge = status::of_place(tabs.iter().copied());
             return Some(removed_in_words(badge.as_ref().map(|badge| &*badge.text)));
         }
-        // Where it is shown, the proposal itself is.
+        // Where it is shown, the proposal or the request itself is.
         if self.place != *place
-            && let Some(proposed) = status::proposed(tabs)
+            && let Some(proposed) = status::proposed(tabs).or_else(|| status::lost(tabs))
         {
             return Some(proposed);
         }
@@ -3714,6 +3714,7 @@ impl Render for Workspace {
             // Under the tabs, which stay on their marble.
             .children(disconnected)
             .children(self.update_shown(look, cx))
+            .children(self.handed_over(look, cx))
             .children(self.proposed(look, cx))
             .child(
                 div()

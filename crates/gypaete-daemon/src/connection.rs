@@ -271,7 +271,7 @@ pub(crate) fn connect_host(
         session: info.id.clone(),
     };
     let host = HostLink {
-        info,
+        info: *info,
         build: host.build,
         link,
     };

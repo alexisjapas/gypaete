@@ -1,5 +1,5 @@
 //! The sessions the agents of the place that is shown propose to start
-//! (ADR 0031): between the tabs and the terminal, where they cover nothing
+//! (ADR 0031 and 0038): between the tabs and the terminal, where they cover nothing
 //! and take no key. Only a click starts one: a key could be meant for the
 //! terminal.
 
@@ -57,7 +57,6 @@ impl Workspace {
     ) -> AnyElement {
         let colors = look.colors;
         let id = proposal.id;
-        let whole = self.unfolded.contains(&id);
         let agent = self
             .agents
             .iter()
@@ -67,10 +66,13 @@ impl Workspace {
             "" => String::new(),
             model => format!(", {model}"),
         };
-        let what = format!(
-            "Proposed: {agent}{model} in a new worktree, {}",
-            proposal.name
-        );
+        let what = if proposal.worktree.is_empty() {
+            let name = &proposal.name;
+            format!("Proposed: {agent}{model} in a new worktree, {name}")
+        } else {
+            let name = &proposal.worktree;
+            format!("Proposed: {agent}{model} in the worktree {name}, which has no agent")
+        };
         let answers = if self.accepted.contains(&id) {
             small("Starting…").text_color(colors.dim)
         } else {
@@ -95,12 +97,7 @@ impl Workspace {
                         })),
                 )
         };
-        let beginning = beginning(&proposal.message);
-        let is_cut = beginning.is_some();
-        let message = match beginning {
-            Some(beginning) if !whole => beginning,
-            _ => proposal.message.clone(),
-        };
+        let key = ("message-of-proposal", id);
         div()
             .px(px(20.))
             .py(px(8.))
@@ -129,36 +126,57 @@ impl Workspace {
                     )
                     .child(answers.flex_shrink_0()),
             )
-            .when(!look.compact || whole, |card| {
-                // All that the new agent is told can be read before it is
-                // started.
-                card.child(
-                    div()
-                        .id(("message-of-proposal", id))
-                        .named(&self.drawn, || "message-of-proposal".to_owned())
-                        .relative()
-                        .max_h(WHOLE_HEIGHT)
-                        .overflow_y_scroll()
-                        .child(small(message))
-                        .when(is_cut, |shown| {
-                            let words = if whole {
-                                "Show less"
-                            } else {
-                                "Show the whole message"
-                            };
-                            shown
-                                .cursor_pointer()
-                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                    if !this.unfolded.remove(&id) {
-                                        this.unfolded.insert(id);
-                                    }
-                                    cx.notify();
-                                }))
-                                .child(small(words).text_color(colors.dim))
-                        }),
-                )
-            })
+            .children(self.message_to_an_agent(key, &proposal.message, look, cx))
             .into_any_element()
+    }
+
+    /// What an agent is asked: its beginning, and all of it on a click. All
+    /// that it is told can be read before it is. `key` tells it from the
+    /// others. `None` where there is no room for it, unless it was asked for.
+    pub(super) fn message_to_an_agent(
+        &self,
+        key: (&'static str, u64),
+        message: &str,
+        look: Look,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let colors = look.colors;
+        let whole = self.unfolded.contains(&key);
+        if look.compact && !whole {
+            return None;
+        }
+        let beginning = beginning(message);
+        let is_cut = beginning.is_some();
+        let shown = match beginning {
+            Some(beginning) if !whole => beginning,
+            _ => message.to_owned(),
+        };
+        let words = if whole {
+            "Show less"
+        } else {
+            "Show the whole message"
+        };
+        Some(
+            div()
+                .id(key)
+                .named(&self.drawn, || key.0.to_owned())
+                .relative()
+                .max_h(WHOLE_HEIGHT)
+                .overflow_y_scroll()
+                .child(small(shown))
+                .when(is_cut, |shown| {
+                    shown
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            if !this.unfolded.remove(&key) {
+                                this.unfolded.insert(key);
+                            }
+                            cx.notify();
+                        }))
+                        .child(small(words).text_color(colors.dim))
+                })
+                .into_any_element(),
+        )
     }
 
     /// Starts what an agent proposed, away from the UI thread. What is shown
