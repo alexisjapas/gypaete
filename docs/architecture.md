@@ -1037,7 +1037,9 @@ those of its worktrees are half as high, under it. Four fit: of more than
 that, the one that is shown and those where an agent waits are always there,
 then come those that are done, that work, and the others. The last cell says
 how many are left out, and a click on it unfolds the list. A click on the eye again, or dragging the
-edge back, unfolds it. The width is kept in the file `list` of the data
+edge back, unfolds it. Under a list that is too narrow for its words,
+"Settings…" is the first to have only its sign, then "Add a repository" is
+cut. The width is kept in the file `list` of the data
 directory, for the next window. GPUI writes from left to right only: the
 names of a folded list are drawn from the outlines of the font of titles,
 and one that font cannot write has its first two letters.

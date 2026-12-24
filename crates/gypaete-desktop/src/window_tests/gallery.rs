@@ -253,6 +253,29 @@ fn a_tour_of_the_list_and_of_what_is_asked() {
                 .any(|known| known.readiness.is_some())
     });
 
+    // Under a list that has less and less room, the settings are the first
+    // to lose their word; what adds a repository keeps as much of its own as
+    // there is room for.
+    let mut under = |asked: f32| {
+        harness.act(|window, w, cx| {
+            window.panel.drag(px(asked), w.viewport_size().width);
+            cx.notify();
+        });
+        harness.draw();
+        show(&mut harness, &format!("list-of-{asked}"), WIDE);
+        let settings = harness.part("settings");
+        let add = harness.part("add-repository");
+        assert!(add.right() <= settings.left(), "{add:?} {settings:?}");
+        assert!(settings.right() < px(asked), "{settings:?}");
+        (add.size.width, settings.size.width)
+    };
+    let (whole, word) = under(300.);
+    let (still_whole, sign) = under(220.);
+    let (cut, still_sign) = under(180.);
+    assert!(sign < word && still_sign == sign, "{word:?} {sign:?}");
+    assert!(still_whole == whole && cut < whole, "{whole:?} {cut:?}");
+    under(292.);
+
     // The place that is shown has several tabs.
     let fix = place("gypaete", "fix-tabs");
     harness.click_on(&fix);

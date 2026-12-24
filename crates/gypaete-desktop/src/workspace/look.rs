@@ -77,6 +77,9 @@ pub(super) const SMALL_MARK: Pixels = px(11.);
 const DIVIDER_WIDTH: Pixels = px(7.);
 /// The widest a tab gets: the title a program sets can be long.
 const TAB_WIDTH: Pixels = px(210.);
+/// What the list has besides its words: the line between it and the
+/// terminal, and what is lost by rounding.
+const AROUND_WORDS: Pixels = px(3.);
 /// As wide as what is asked can be.
 const DIALOG_WIDTH: Pixels = px(460.);
 /// How many characters of what is typed for a task fit there.
@@ -428,6 +431,37 @@ fn ticked_by_a_click(line: Div, look: Look) -> Div {
 /// What is under the pointer where a sign alone is what is clicked.
 pub(super) fn touched(colors: &Colors) -> Hsla {
     colors.accent.opacity(0.28)
+}
+
+/// How wide words are on one line.
+fn width_of(
+    words: &str,
+    family: &'static str,
+    weight: FontWeight,
+    size: Pixels,
+    window: &Window,
+) -> Pixels {
+    let run = TextRun {
+        len: words.len(),
+        font: gpui::Font {
+            weight,
+            ..font(family)
+        },
+        color: gpui::black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let words = SharedString::from(words.to_owned());
+    let line = window.text_system().shape_line(words, size, &[run], None);
+    line.width()
+}
+
+/// How wide what is under the list is when all of it is in words. The
+/// numbers are the room around them, as it is laid out below.
+fn footer_in_words(window: &Window) -> Pixels {
+    let text = |words: &str| width_of(words, TEXT_FONT, FontWeight::NORMAL, TEXT_SIZE, window);
+    text(ADD_A_REPOSITORY) + text(SETTINGS) + px(18. + 30. + 24. + 15.)
 }
 
 /// What is in the box of what is asked, one thing under the other.
@@ -1274,22 +1308,8 @@ impl Workspace {
     /// read. What an agent says takes two lines when it is long.
     fn width_of_words(&self, window: &Window) -> Pixels {
         let wide = |words: &str, family: &'static str, weight: FontWeight, size: Pixels| {
-            let run = TextRun {
-                len: words.len(),
-                font: gpui::Font {
-                    weight,
-                    ..font(family)
-                },
-                color: gpui::black(),
-                background_color: None,
-                underline: None,
-                strikethrough: None,
-            };
-            let words = SharedString::from(words.to_owned());
-            let line = window.text_system().shape_line(words, size, &[run], None);
-            line.width()
+            width_of(words, family, weight, size, window)
         };
-        let text = |words: &str| wide(words, TEXT_FONT, FontWeight::NORMAL, TEXT_SIZE);
         let small = |words: &str| wide(words, TEXT_FONT, FontWeight::NORMAL, SMALL_TEXT_SIZE);
         // The line that is shown is bold: its width is that of any line, so
         // that the list does not have to change when another one is.
@@ -1303,7 +1323,7 @@ impl Workspace {
             .iter()
             .any(|tab| tab.status == Status::Waiting);
         let brand = Self::brand_width(waits);
-        let footer = text(ADD_A_REPOSITORY) + text(SETTINGS) + px(18. + 30. + 24. + 15.);
+        let footer = footer_in_words(window);
         let rows = places::rows(&self.sessions, &self.worktrees);
         let lines = rows.iter().map(|row| {
             let (place, listed) = match row {
@@ -1335,9 +1355,7 @@ impl Workspace {
             };
             name.max(badge) + count + tie + plus + end + px(16. + 20. + 16. + 9.)
         });
-        // The line between the list and the terminal, and what is lost by
-        // rounding.
-        lines.fold(brand.max(footer), Pixels::max) + px(3.)
+        lines.fold(brand.max(footer), Pixels::max) + AROUND_WORDS
     }
 
     /// Makes the list as wide as its words, or gives it back its standard
@@ -1572,7 +1590,16 @@ impl Workspace {
     /// What is under the list: what adds to it, what changes the theme and,
     /// only when there is something to say, that the daemon is not the one
     /// this window would have started.
-    fn footer(&self, look: Look, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    ///
+    /// When the list is too narrow for all the words, the settings are the
+    /// first to have only their sign. Then what adds a repository is cut.
+    fn footer(
+        &self,
+        width: Pixels,
+        look: Look,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let colors = look.colors;
         let other_theme = match look.theme.other() {
             Theme::Light => "Light theme",
@@ -1592,6 +1619,28 @@ impl Workspace {
                 this.switch_theme(cx);
             }))
             .child(marks::sign(look.theme, colors.dim_on_stone));
+        let settings = div()
+            .id("settings")
+            .named(&self.drawn, || "settings".to_owned())
+            .relative()
+            .flex_shrink_0()
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.open_settings(window, cx);
+            }));
+        let in_words = !look.folded && footer_in_words(window) + AROUND_WORDS <= width;
+        let settings = if in_words {
+            settings
+                .hover(move |style| style.text_color(colors.title_on_stone))
+                .child(SETTINGS)
+        } else {
+            settings
+                .p(px(3.))
+                .rounded(px(5.))
+                .hover(move |style| style.bg(touched(&colors)))
+                .tooltip(Tip::of("Settings".to_owned(), look))
+                .child(marks::sliders(colors.dim_on_stone))
+        };
         if look.folded {
             // What there is to say takes room: it is said once the list is
             // unfolded, which a click here does.
@@ -1625,21 +1674,7 @@ impl Workspace {
                             this.ask_for_repository(window, cx);
                         })),
                 )
-                .child(
-                    div()
-                        .id("settings")
-                        .named(&self.drawn, || "settings".to_owned())
-                        .relative()
-                        .p(px(3.))
-                        .rounded(px(5.))
-                        .cursor_pointer()
-                        .hover(move |style| style.bg(touched(&colors)))
-                        .tooltip(Tip::of("Settings".to_owned(), look))
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                            this.open_settings(window, cx);
-                        }))
-                        .child(marks::sliders(colors.dim_on_stone)),
-                )
+                .child(settings)
                 .child(sign);
         }
         let build = match self.daemon {
@@ -1683,7 +1718,8 @@ impl Workspace {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(10.))
+                    // The signs have their own room around them.
+                    .gap(if in_words { px(10.) } else { px(4.) })
                     .child(
                         div()
                             .id("add-repository")
@@ -1698,18 +1734,7 @@ impl Workspace {
                             .child(ADD_A_REPOSITORY),
                     )
                     .child(div().flex_1())
-                    .child(
-                        div()
-                            .id("settings")
-                            .named(&self.drawn, || "settings".to_owned())
-                            .flex_shrink_0()
-                            .cursor_pointer()
-                            .hover(move |style| style.text_color(colors.title_on_stone))
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                this.open_settings(window, cx);
-                            }))
-                            .child(SETTINGS),
-                    )
+                    .child(settings)
                     .child(sign),
             )
     }
@@ -3225,7 +3250,7 @@ impl Render for Workspace {
                             .child(div().flex_shrink_0().h(GROUND).bg(colors.line_on_stone))
                             .child(self.draw_bones(look, cx)),
                     )
-                    .child(self.footer(look, cx)),
+                    .child(self.footer(list_width, look, window, cx)),
             );
 
         let disconnected = self.client.is_none().then(|| {
