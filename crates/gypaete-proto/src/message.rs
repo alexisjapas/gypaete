@@ -279,6 +279,39 @@ pub struct WorktreeInfo {
     /// Where it is in the line of those that were ready and that a merge
     /// made late. `None` when it is in none, and once it is ready again.
     pub update: Option<Update>,
+    /// The branch it is pushed to. `None` when it is on no branch, and when
+    /// nothing says which remote its branch goes to.
+    pub remote: Option<RemoteBranch>,
+}
+
+/// The branch of a remote that has the name of a local one, as of the last
+/// time the remote was heard of (ADR 0035).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RemoteBranch {
+    /// The name of the remote, such as `origin`.
+    pub remote: String,
+    /// The remote has such a branch. The counts are zero when it does not.
+    pub exists: bool,
+    /// How many commits the worktree has that it does not.
+    pub ahead: u64,
+    /// How many commits it has that the worktree does not.
+    pub behind: u64,
+    /// Why the remotes of the repository could not be asked the last time
+    /// they were; empty when they answered, or were not asked yet.
+    pub trouble: String,
+}
+
+impl RemoteBranch {
+    /// Whether a push would send something, and would not be refused for
+    /// what the remote has.
+    pub fn can_be_pushed(&self) -> bool {
+        self.behind == 0 && (self.ahead > 0 || !self.exists)
+    }
+
+    /// Whether the worktree can be brought forward to it.
+    pub fn can_be_pulled(&self) -> bool {
+        self.behind > 0 && self.ahead == 0
+    }
 }
 
 /// What becomes of a worktree that was ready to be merged and that a merge
@@ -577,6 +610,22 @@ pub enum ClientRequest {
     /// has no name, only has what is not committed. Answered with
     /// [`ServerReply::Changes`].
     ListChanges { repository: String, name: String },
+    /// Sends the branch of a worktree to the one of the same name on its
+    /// remote. Answered with [`ServerReply::Ok`] once the remote has it.
+    PushBranch { repository: String, name: String },
+    /// Brings a worktree forward to the branch of the same name on its
+    /// remote, as it is known: no remote is asked. Refused when the worktree
+    /// has commits that one does not. Answered with [`ServerReply::Ok`].
+    PullBranch { repository: String, name: String },
+    /// Asks the remotes of a repository, or of all of them without a name,
+    /// what they have. Answered with [`ServerReply::Ok`].
+    FetchRemotes {
+        repository: String,
+        /// Leaves out the repositories whose remotes were asked less than
+        /// this many seconds ago. Zero when a user asks: they are told what
+        /// goes wrong, and can be asked for a password.
+        unless_within_seconds: u64,
+    },
     /// Asks for the lines of one of those files. Answered with
     /// [`ServerReply::ChangedLines`].
     ReadChange(ReadChange),
@@ -937,6 +986,30 @@ impl WireMessage for ClientMessage {
                     name: name.clone(),
                 }),
             ),
+            ClientRequest::PushBranch { repository, name } => (
+                None,
+                Body::PushBranch(wire::PushBranch {
+                    repository: repository.clone(),
+                    name: name.clone(),
+                }),
+            ),
+            ClientRequest::PullBranch { repository, name } => (
+                None,
+                Body::PullBranch(wire::PullBranch {
+                    repository: repository.clone(),
+                    name: name.clone(),
+                }),
+            ),
+            ClientRequest::FetchRemotes {
+                repository,
+                unless_within_seconds,
+            } => (
+                None,
+                Body::FetchRemotes(wire::FetchRemotes {
+                    repository: repository.clone(),
+                    unless_within_seconds: *unless_within_seconds,
+                }),
+            ),
             ClientRequest::ReadChange(read) => (None, Body::ReadChange(read_to_wire(read))),
             ClientRequest::TellAgent {
                 session,
@@ -1147,6 +1220,18 @@ impl WireMessage for ClientMessage {
                 repository: list.repository,
                 name: list.name,
             },
+            Some(Body::PushBranch(push)) => ClientRequest::PushBranch {
+                repository: push.repository,
+                name: push.name,
+            },
+            Some(Body::PullBranch(pull)) => ClientRequest::PullBranch {
+                repository: pull.repository,
+                name: pull.name,
+            },
+            Some(Body::FetchRemotes(fetch)) => ClientRequest::FetchRemotes {
+                repository: fetch.repository,
+                unless_within_seconds: fetch.unless_within_seconds,
+            },
             Some(Body::ReadChange(read)) => ClientRequest::ReadChange(read_from_wire(read)),
             Some(Body::TellAgent(tell)) => ClientRequest::TellAgent {
                 session: session()?,
@@ -1281,6 +1366,13 @@ impl WireMessage for ServerMessage {
                                     }
                                 }),
                                 update: worktree.update.as_ref().map(update_to_wire),
+                                remote: worktree.remote.as_ref().map(|remote| wire::RemoteBranch {
+                                    remote: remote.remote.clone(),
+                                    exists: remote.exists,
+                                    ahead: remote.ahead,
+                                    behind: remote.behind,
+                                    trouble: remote.trouble.clone(),
+                                }),
                             })
                             .collect(),
                     }),
@@ -1409,6 +1501,13 @@ impl WireMessage for ServerMessage {
                             session: session_named(readiness.session),
                         }),
                         update: worktree.update.map(update_from_wire),
+                        remote: worktree.remote.map(|remote| RemoteBranch {
+                            remote: remote.remote,
+                            exists: remote.exists,
+                            ahead: remote.ahead,
+                            behind: remote.behind,
+                            trouble: remote.trouble,
+                        }),
                     })
                     .collect(),
             )),
@@ -2112,6 +2211,22 @@ mod tests {
                 repository: "gypaete".to_owned(),
                 name: "tarn".to_owned(),
             },
+            ClientRequest::PushBranch {
+                repository: "gypaete".to_owned(),
+                name: String::new(),
+            },
+            ClientRequest::PullBranch {
+                repository: "gypaete".to_owned(),
+                name: "tarn".to_owned(),
+            },
+            ClientRequest::FetchRemotes {
+                repository: "gypaete".to_owned(),
+                unless_within_seconds: 0,
+            },
+            ClientRequest::FetchRemotes {
+                repository: String::new(),
+                unless_within_seconds: 300,
+            },
             ClientRequest::ReadChange(ReadChange {
                 repository: "gypaete".to_owned(),
                 name: "tarn".to_owned(),
@@ -2305,6 +2420,13 @@ mod tests {
                     missing: false,
                     readiness: None,
                     update: None,
+                    remote: Some(RemoteBranch {
+                        remote: "origin".to_owned(),
+                        exists: true,
+                        ahead: 2,
+                        behind: 1,
+                        trouble: "no route to host".to_owned(),
+                    }),
                 },
                 WorktreeInfo {
                     repository: "gypaete".to_owned(),
@@ -2334,6 +2456,7 @@ mod tests {
                         step: UpdateStep::Asked,
                         session: None,
                     }),
+                    remote: None,
                 },
             ]),
             ServerReply::Worktrees(Vec::new()),

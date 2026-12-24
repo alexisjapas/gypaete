@@ -18,9 +18,9 @@ use gypaete_proto::local::{REPOSITORY_VARIABLE, RuntimeDir, WORKTREE_VARIABLE, b
 use gypaete_proto::{
     AgentEvent, AgentEventKind, ChangedFile, ClientMessage, ClientRequest, Comparison,
     CreateSession, ErrorCode, ErrorReply, Exit, FileExtent, InWorktree, Input, LineChange,
-    ReadChange, ReadLines, Readiness, Receiver, RepositoryInfo, Resize, Sender, ServerEvent,
-    ServerMessage, ServerReply, SessionId, SessionInfo, StartSession, Status, UpdateStep,
-    WorktreeInfo,
+    ReadChange, ReadLines, Readiness, Receiver, RemoteBranch, RepositoryInfo, Resize, Sender,
+    ServerEvent, ServerMessage, ServerReply, SessionId, SessionInfo, StartSession, Status,
+    UpdateStep, WorktreeInfo,
 };
 use gypaete_term::{GridSize, Modes, Snapshot};
 
@@ -4194,4 +4194,104 @@ fn the_changes_of_a_worktree_are_read_file_by_file() {
     option.base = "--output=here".to_owned();
     let error = client.expect_error(ClientRequest::ReadChange(option));
     assert_eq!(error.code, ErrorCode::Invalid);
+}
+
+#[test]
+fn a_branch_is_told_from_its_remote_pushed_and_pulled() {
+    let directory = TestDir::new();
+    let daemon = directory.start();
+    let app = directory.repository("app");
+    let mut client = directory.client();
+    client.add_repository(&app, "").expect("it is added");
+    client.expect_ok(ClientRequest::Subscribe);
+    let news = |event: &ServerEvent| *event == ServerEvent::WorktreesChanged;
+    let remote = |client: &mut TestClient| client.worktrees("app")[0].remote.clone();
+    let branch = |exists: bool, ahead: u64, behind: u64| {
+        Some(RemoteBranch {
+            remote: "origin".to_owned(),
+            exists,
+            ahead,
+            behind,
+            trouble: String::new(),
+        })
+    };
+    let push = || ClientRequest::PushBranch {
+        repository: "app".to_owned(),
+        name: String::new(),
+    };
+    let pull = || ClientRequest::PullBranch {
+        repository: "app".to_owned(),
+        name: String::new(),
+    };
+    let fetch = |unless_within_seconds: u64| ClientRequest::FetchRemotes {
+        repository: String::new(),
+        unless_within_seconds,
+    };
+
+    assert_eq!(remote(&mut client), None);
+    let refused = client.expect_error(push());
+    assert!(refused.message.contains("which remote"), "{refused:?}");
+
+    let hub = directory.0.path().join("hub.git");
+    let hub_path = hub.to_str().expect("a readable path");
+    git(&app, &["init", "--quiet", "--bare", hub_path]);
+    git(&app, &["remote", "add", "origin", hub_path]);
+    assert_eq!(remote(&mut client), branch(false, 0, 0));
+    client.expect_ok(push());
+    client.event(news);
+    assert_eq!(remote(&mut client), branch(true, 0, 0));
+    git(&app, &["commit", "--quiet", "--allow-empty", "-m", "a"]);
+    assert_eq!(remote(&mut client), branch(true, 1, 0));
+    client.expect_ok(push());
+    client.event(news);
+
+    // Somebody else pushes: it is known once the remote was asked, which is
+    // not done again too soon unless the user asks.
+    client.expect_ok(fetch(3600));
+    let elsewhere = directory.0.path().join("elsewhere");
+    let there = elsewhere.to_str().expect("a readable path");
+    git(&app, &["clone", "--quiet", "-b", "main", hub_path, there]);
+    git(
+        &elsewhere,
+        &["commit", "--quiet", "--allow-empty", "-m", "b"],
+    );
+    git(&elsewhere, &["push", "--quiet"]);
+    client.expect_ok(fetch(3600));
+    assert_eq!(remote(&mut client), branch(true, 0, 0));
+    assert!(!client.events.iter().any(news));
+    client.expect_ok(fetch(0));
+    client.event(news);
+    assert_eq!(remote(&mut client), branch(true, 0, 1));
+    client.expect_ok(pull());
+    client.event(news);
+    assert_eq!(remote(&mut client), branch(true, 0, 0));
+    assert_eq!(
+        git(&app, &["rev-parse", "HEAD"]),
+        git(&elsewhere, &["rev-parse", "HEAD"])
+    );
+
+    // Each has what the other has not: neither is done.
+    git(
+        &elsewhere,
+        &["commit", "--quiet", "--allow-empty", "-m", "c"],
+    );
+    git(&elsewhere, &["push", "--quiet"]);
+    git(&app, &["commit", "--quiet", "--allow-empty", "-m", "d"]);
+    client.expect_ok(fetch(0));
+    client.event(news);
+    assert_eq!(remote(&mut client), branch(true, 1, 1));
+    client.expect_error(push());
+    client.expect_error(pull());
+
+    // A remote that cannot be asked: the user who asked is told, and it is
+    // said of the branch either way.
+    std::fs::remove_dir_all(&hub).expect("the remote goes away");
+    client.expect_error(fetch(0));
+    client.event(news);
+    let trouble = |client: &mut TestClient| remote(client).expect("a remote").trouble;
+    assert!(!trouble(&mut client).is_empty());
+    std::thread::sleep(Duration::from_millis(1100));
+    client.expect_ok(fetch(1));
+    assert!(!trouble(&mut client).is_empty());
+    directory.stop_everything(daemon);
 }

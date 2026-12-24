@@ -14,15 +14,18 @@
 mod changes;
 mod cli;
 mod porcelain;
+mod remote;
 
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 pub use crate::changes::{
     Against, Change, ChangeKind, Changes, Extent, Line, LineKind, Lines, Part,
 };
 pub use crate::cli::GitCli;
+pub use crate::remote::Published;
 
 /// The oldest git this crate works with: the first one whose
 /// `worktree list` can end its lines with a zero byte, which is what makes
@@ -104,6 +107,9 @@ pub enum GitError {
     /// Git ran and refused. The message is what it said.
     #[error("git refused: {0}")]
     Refused(String),
+    /// Another machine did not answer in the time it was given.
+    #[error("the remote did not answer in {} seconds", after.as_secs())]
+    NoAnswer { after: Duration },
     /// A file git does not track could not be read.
     #[error("the file cannot be read")]
     Read(#[source] io::Error),
@@ -208,4 +214,23 @@ pub trait Git: Send + Sync + fmt::Debug + 'static {
         file: &Change,
         part: Part,
     ) -> Result<Lines, GitError>;
+
+    /// Where each local branch of the repository `directory` is in goes when
+    /// it is pushed, and what was there when git last heard of it. No other
+    /// machine is asked. Empty without a remote.
+    fn published(&self, directory: &Path) -> Result<Vec<Published>, GitError>;
+
+    /// Sends a local branch to the one of the same name on its remote, and
+    /// nothing else, whatever `push.default` says. A branch that followed
+    /// none follows that one from then on. Git refuses when the remote has
+    /// commits that the branch does not: nothing is overwritten.
+    fn push(&self, directory: &Path, branch: &Published) -> Result<(), GitError>;
+
+    /// Asks the remotes of the repository `directory` is in what they have.
+    /// Only what git remembers of them changes: no branch, no file, and not
+    /// `FETCH_HEAD` either. Answers whether that changed.
+    ///
+    /// Unless the user is there to answer (`attended`), nothing that would
+    /// ask for a password on the screen is allowed to.
+    fn fetch(&self, directory: &Path, attended: bool) -> Result<bool, GitError>;
 }
