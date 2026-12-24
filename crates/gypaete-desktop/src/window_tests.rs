@@ -3523,6 +3523,9 @@ fn what_an_agent_proposes_is_started_by_a_click() {
                       drawings first, then wait for an answer.\nIt has to be possible to turn it \
                       off, in the settings of the window."
                 .to_owned(),
+            agent: "claude".to_owned(),
+            model: "opus".to_owned(),
+            effort: "high".to_owned(),
             ..Proposal::default()
         };
         client.propose(&session, proposal).expect("it is proposed");
@@ -3546,6 +3549,30 @@ fn what_an_agent_proposes_is_started_by_a_click() {
     harness.press("enter");
     harness.act(|window, _, _| assert!(proposed(window, 1)));
 
+    // What it runs with can be changed: the menu stays while it is.
+    let is_open = |harness: &mut Harness| {
+        harness.draw();
+        harness.act_for(|window| window.drawn.at("choose-Effort:low").is_some())
+    };
+    harness.click_on("change-proposal");
+    assert!(is_open(&mut harness));
+    harness.picture("proposal_choice");
+    harness.click_on("choose-Model:Haiku");
+    harness.click_on("choose-Effort:low");
+    assert!(is_open(&mut harness));
+    harness.picture("proposal_changed");
+    harness.click_on("choose-proposed");
+    harness.draw();
+    assert!(harness.act_for(|window| window.drawn.at("choose-proposed").is_none()));
+    harness.click_on("choose-Model:Haiku");
+    // The arrow closes it, and opens it again. So does any key close it.
+    harness.click_on("change-proposal");
+    assert!(!is_open(&mut harness));
+    harness.click_on("change-proposal");
+    assert!(is_open(&mut harness));
+    harness.press("escape");
+    assert!(!is_open(&mut harness));
+
     harness.click_on("start-proposal");
     harness.wait_for_window("it is started", |window| {
         proposed(window, 0)
@@ -3554,6 +3581,15 @@ fn what_an_agent_proposes_is_started_by_a_click() {
                 .iter()
                 .any(|session| session.worktree == "falling-bones")
     });
+    let args = harness.act_for(|window| {
+        let mut tabs = window.sessions.iter();
+        let started = tabs.find(|tab| tab.worktree == "falling-bones");
+        started.map(|tab| tab.args[..5].to_vec())
+    });
+    assert_eq!(
+        args.expect("it is there"),
+        ["--model", "haiku", "--effort", "high", "--"]
+    );
     // What was looked at still is.
     let now = harness.act_for(|window| (window.place.clone(), window.selected().cloned()));
     assert_eq!(now, here);

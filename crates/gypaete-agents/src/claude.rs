@@ -16,11 +16,27 @@ use std::fs;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 
-use gypaete_proto::{AgentEvent, AgentEventKind};
+use gypaete_proto::{AgentEvent, AgentEventKind, AgentModel};
 use serde_json::{Map, Value, json};
 
 use crate::options::{Takes, kept};
 use crate::{Agent, EnvironmentEvent, PrepareError, Start, first_line, shell_word};
+
+/// The models Claude Code can be asked for, by the names that stand for the
+/// latest of each kind, and what they are for, as its documentation has it
+/// (<https://code.claude.com/docs/en/model-config>, read on 2026-12-24). It
+/// has no command that lists them.
+const MODELS: &[(&str, &str, &str)] = &[
+    ("fable", "Fable", "the hardest and longest-running tasks"),
+    ("opus", "Opus", "most coding, and complex, multi-step work"),
+    ("sonnet", "Sonnet", "lighter, well-scoped tasks"),
+    ("haiku", "Haiku", "fast and efficient, for simple tasks"),
+];
+
+/// What `--effort` takes, and the one the latest models have where none is
+/// given.
+const EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
+const USUAL_EFFORT: &str = "medium";
 
 /// The file of the session's directory the settings are written to.
 const SETTINGS_FILE: &str = "claude-settings.json";
@@ -126,6 +142,19 @@ const KEPT_OPTIONS: &[(&str, Takes)] = &[
     ("--tools", Takes::Several),
     ("--verbose", Takes::Nothing),
 ];
+
+pub(crate) fn models() -> Vec<AgentModel> {
+    MODELS
+        .iter()
+        .map(|(name, label, about)| AgentModel {
+            name: (*name).to_owned(),
+            label: (*label).to_owned(),
+            about: (*about).to_owned(),
+            efforts: EFFORTS.iter().map(|effort| (*effort).to_owned()).collect(),
+            usual_effort: USUAL_EFFORT.to_owned(),
+        })
+        .collect()
+}
 
 pub(crate) fn prepare(start: Start<'_>) -> Result<Vec<String>, PrepareError> {
     let (given, mut args) = take_settings(start.args);

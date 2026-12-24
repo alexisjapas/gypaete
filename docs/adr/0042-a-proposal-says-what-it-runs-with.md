@@ -1,6 +1,6 @@
 # ADR-0042: A proposal says its agent, model and effort, and the user can change them
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-24
 - Refines: [ADR-0025](0025-the-daemon-knows-which-agents-are-offered.md),
   [ADR-0031](0031-an-agent-proposes-a-session-for-what-is-off-topic.md) and
@@ -30,7 +30,8 @@ What the programs take, looked up on 2026-12-24:
   it does not know, and starts at the default one.
 - Codex 0.177.4 has `--model` and no option for the effort. The help of
   `codex exec` names `-c model_reasoning_effort` for it. The same help calls
-  `-c` deprecated, and names no other way for this key.
+  `-c` deprecated, and names no other way for this key. Tried that day with
+  `low`, `codex exec` said "reasoning effort: low".
 - The models of Codex depend on the account. It keeps the ones it was told of
   in `models_cache.json`, in its own directory, each with a description, its
   efforts, the default one, and whether it is to be listed. `codex debug

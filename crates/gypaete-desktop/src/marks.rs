@@ -226,6 +226,17 @@ pub(crate) fn mark(
     })
 }
 
+/// The sign of what opens a menu: a point down.
+pub(crate) fn chevron(color: Hsla) -> impl IntoElement {
+    drawing(px(12.), move |pen| {
+        pen.line(1.9, color, |pen, path| {
+            path.move_to(pen.at(3., 5.75));
+            path.line_to(pen.at(8., 10.75));
+            path.line_to(pen.at(13., 5.75));
+        });
+    })
+}
+
 /// A bin: what is finished can go.
 pub(crate) fn bin(color: Hsla) -> impl IntoElement {
     drawing(px(SIDE), move |pen| {

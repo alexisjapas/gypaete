@@ -322,6 +322,29 @@ pub(super) fn button(
     }
 }
 
+/// The box of a menu. A click elsewhere closes it.
+pub(super) fn menu_box(look: Look, cx: &mut Context<Workspace>) -> Stateful<Div> {
+    let colors = look.colors;
+    div()
+        .id("menu")
+        .occlude()
+        .flex()
+        .flex_col()
+        .p(px(4.))
+        .bg(colors.raised)
+        .border_1()
+        .border_color(colors.line)
+        .rounded(px(8.))
+        .shadow_lg()
+        .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, window, cx| {
+            this.menu = None;
+            this.show_selection(window, cx);
+            // The terminal keeps the focus it was just given, even
+            // when the click is on nothing.
+            window.prevent_default();
+        }))
+}
+
 /// The main button of what is asked, which is red when it takes something
 /// away. Until the user can agree it stands back, and nothing about it
 /// changes under the pointer.
@@ -3542,25 +3565,9 @@ impl Workspace {
     /// The menu that is open, kept inside the window.
     fn open_menu_box(&self, look: Look, cx: &mut Context<Self>) -> Option<AnyElement> {
         let colors = look.colors;
-        let menu = self.menu.as_ref()?;
-        let mut items = div()
-            .id("menu")
-            .occlude()
-            .flex()
-            .flex_col()
-            .p(px(4.))
-            .bg(colors.raised)
-            .border_1()
-            .border_color(colors.line)
-            .rounded(px(8.))
-            .shadow_lg()
-            .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, window, cx| {
-                this.menu = None;
-                this.show_selection(window, cx);
-                // The terminal keeps the focus it was just given, even
-                // when the click is on nothing.
-                window.prevent_default();
-            }));
+        // What is chosen for a proposal is under its button.
+        let menu = self.menu.as_ref().filter(|menu| menu.choice.is_none())?;
+        let mut items = menu_box(look, cx);
         for (index, action) in menu.actions.iter().enumerate() {
             if index > 0 && action.is_apart_from(&menu.actions[index - 1]) {
                 items = items.child(div().my(px(4.)).border_t_1().border_color(colors.line));
@@ -3715,7 +3722,7 @@ impl Render for Workspace {
             .children(disconnected)
             .children(self.update_shown(look, cx))
             .children(self.handed_over(look, cx))
-            .children(self.proposed(look, cx))
+            .children(self.proposed(look, window.viewport_size().height, cx))
             .child(
                 div()
                     .flex_1()

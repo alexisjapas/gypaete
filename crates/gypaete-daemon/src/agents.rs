@@ -13,7 +13,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
-use gypaete_agents::{KNOWN, Known};
+use gypaete_agents::{Agent, KNOWN, Known};
 use gypaete_proto::{AgentInfo, ErrorCode, ErrorReply};
 use serde_json::{Value, json};
 
@@ -61,6 +61,20 @@ impl Agents {
             OsString::from(path)
         };
         Ok(describe(choice.as_ref(), |known| known.find(&path)))
+    }
+
+    /// Every agent Gypaete knows, for one to be proposed: those the user
+    /// keeps are offered, and all of them until they choose. Where they are
+    /// is for the client that starts one to say.
+    pub(crate) fn to_propose(&self) -> Result<Vec<AgentInfo>, ErrorReply> {
+        let choice = self.load()?;
+        let mut agents = describe(choice.as_ref(), |_| None);
+        if choice.is_none() {
+            for agent in &mut agents {
+                agent.offered = true;
+            }
+        }
+        Ok(agents)
     }
 
     /// Keeps what the user chose: the agents that are offered and, among
@@ -133,6 +147,10 @@ fn describe(choice: Option<&Choice>, find: impl Fn(&Known) -> Option<PathBuf>) -
                 preferred: choice.is_some_and(|choice| choice.preferred == known.name),
                 reports_status: known.reports_status(),
                 can_be_told: known.can_be_told(),
+                models: Agent::from_name(known.name).map_or_else(Vec::new, Agent::models),
+                // Those Gypaete has an adapter for are those it knows how
+                // to start on a message.
+                takes_a_request: Agent::from_name(known.name).is_some(),
             }
         })
         .collect();
