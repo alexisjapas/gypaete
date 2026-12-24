@@ -14,6 +14,7 @@ use gpui::{App, Bounds, Global, Pixels, Size, WindowBounds, px, size};
 use gypaete_client::SessionId;
 use serde_json::{Value, json};
 
+use crate::comments::Comment;
 use crate::places::Place;
 use crate::split::{Axis, Layout, Part, Split};
 
@@ -45,6 +46,10 @@ pub(crate) struct Left {
     /// The turns of agents that were read, by when they ended.
     pub(crate) read: HashMap<SessionId, u64>,
     pub(crate) layouts: HashMap<Place, Layout>,
+    /// The commit whose changes were opened last, by worktree.
+    pub(crate) reviewed: HashMap<Place, String>,
+    /// The comments that no agent was handed yet.
+    pub(crate) comments: HashMap<Place, Vec<Comment>>,
 }
 
 impl Left {
@@ -85,6 +90,19 @@ impl Left {
                 json!({ "place": place_to_json(place), "layout": layout_to_json(layout) })
             })
             .collect();
+        let reviewed: Vec<Value> = self
+            .reviewed
+            .iter()
+            .map(|(place, head)| json!({ "place": place_to_json(place), "head": head }))
+            .collect();
+        let comments: Vec<Value> = self
+            .comments
+            .iter()
+            .map(|(place, comments)| {
+                let comments: Vec<Value> = comments.iter().map(Comment::to_json).collect();
+                json!({ "place": place_to_json(place), "comments": comments })
+            })
+            .collect();
         json!({
             "extent": match self.extent {
                 Extent::Window => "window",
@@ -97,6 +115,8 @@ impl Left {
             "looked_at": ids(&self.looked_at),
             "read": read,
             "layouts": layouts,
+            "reviewed": reviewed,
+            "comments": comments,
         })
     }
 
@@ -111,6 +131,15 @@ impl Left {
         let layout = |kept: &Value| {
             let layout = layout_from_json(&kept["layout"], 0)?;
             Some((place_from_json(&kept["place"]), layout))
+        };
+        let reviewed = |kept: &Value| {
+            let head = kept["head"].as_str()?.to_owned();
+            Some((place_from_json(&kept["place"]), head))
+        };
+        let comments = |kept: &Value| {
+            let comments = list(&kept["comments"]).iter();
+            let comments: Vec<Comment> = comments.filter_map(Comment::from_json).collect();
+            (!comments.is_empty()).then(|| (place_from_json(&kept["place"]), comments))
         };
         Self {
             extent: match kept["extent"].as_str() {
@@ -131,6 +160,14 @@ impl Left {
                 .filter_map(|(id, at)| Some((SessionId::new(id), at.as_u64()?)))
                 .collect(),
             layouts: list(&kept["layouts"]).iter().filter_map(layout).collect(),
+            reviewed: list(&kept["reviewed"])
+                .iter()
+                .filter_map(reviewed)
+                .collect(),
+            comments: list(&kept["comments"])
+                .iter()
+                .filter_map(comments)
+                .collect(),
         }
     }
 
@@ -247,6 +284,8 @@ pub(crate) fn kept(cx: &App) -> Left {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::comments::tests::{comment, quoted};
+    use gypaete_client::LineChange;
 
     fn id(name: &str) -> SessionId {
         SessionId::new(name)
@@ -276,6 +315,16 @@ mod tests {
             looked_at: vec![id("1"), id("2")],
             read: HashMap::from([(id("2"), 1_798_000_000_000)]),
             layouts: HashMap::from([(Place::new("app", "fix"), across)]),
+            reviewed: HashMap::from([(Place::new("app", "fix"), "16e6af1".to_owned())]),
+            comments: HashMap::from([(
+                Place::new("app", "fix"),
+                vec![comment(
+                    3,
+                    "a.rs",
+                    vec![quoted(LineChange::Added, 0, 1, "x")],
+                    "Why?",
+                )],
+            )]),
         };
         let written = left.to_json().to_string();
         let read = serde_json::from_str(&written).expect("it is JSON");
@@ -288,7 +337,7 @@ mod tests {
             "null",
             "[]",
             "3",
-            r#"{"size":[0,-3],"layouts":7,"read":[1]}"#,
+            r#"{"size":[0,-3],"layouts":7,"reviewed":[{"place":{}}],"comments":[{"comments":[{}]}],"read":[1]}"#,
         ] {
             let kept = serde_json::from_str(nothing).expect("it is JSON");
             assert_eq!(Left::from_json(&kept), Left::default(), "{nothing}");

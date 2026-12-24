@@ -4,7 +4,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use gypaete_git::{Checkout, Git, GitCli, GitError, Worktree};
+use gypaete_git::{
+    Against, Change, Changes, Checkout, Extent, Git, GitCli, GitError, LineKind, Lines, Part,
+    Worktree,
+};
 
 /// A directory that goes away with the test, holding one repository with
 /// one commit on `main`.
@@ -512,4 +515,232 @@ fn a_branch_is_brought_forward_or_left_as_it_is() {
         Err(GitError::Refused(_))
     ));
     assert_eq!(head("apart"), apart);
+}
+
+const ALL: Part = Part {
+    skip: 0,
+    lines: 1000,
+    bytes: 1 << 20,
+    line_bytes: 1000,
+};
+
+/// What changed, each file on a line.
+fn told(changes: &Changes) -> Vec<String> {
+    let files = changes.files.iter().map(|change| {
+        let extent = match change.extent {
+            Extent::Lines { added, removed } => format!("+{added} -{removed}"),
+            Extent::Binary => "binary".to_owned(),
+            Extent::Large => "large".to_owned(),
+        };
+        let from = change.old_path.as_ref();
+        let from = from.map_or(String::new(), |path| format!(" from {}", path.display()));
+        let untracked = if change.untracked { " untracked" } else { "" };
+        format!(
+            "{:?} {}{from} {extent}{untracked}",
+            change.kind,
+            change.path.display()
+        )
+    });
+    files.collect()
+}
+
+/// The lines of a file that changed, with the marks git gives them.
+fn lines_of(lines: &Lines) -> Vec<String> {
+    let lines = lines.lines.iter().map(|line| match line.kind {
+        LineKind::Hunk => format!("@@ {} {}", line.old, line.new),
+        LineKind::Context => format!("{} {}  {}", line.old, line.new, line.text),
+        LineKind::Added => format!("{} +{}", line.new, line.text),
+        LineKind::Removed => format!("{} -{}", line.old, line.text),
+        LineKind::Note => format!("\\ {}", line.text),
+    });
+    lines.collect()
+}
+
+#[test]
+fn what_a_branch_changed_is_told_from_where_it_left() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo();
+    let write = |name: &str, content: &[u8]| {
+        let path = repo.join(name);
+        std::fs::create_dir_all(path.parent().expect("a directory")).expect("create it");
+        std::fs::write(path, content).expect("write a file");
+    };
+    let numbers = |from: u32, to: u32| -> String { (from..to).map(|n| format!("{n}\n")).collect() };
+    write("src/long", numbers(1, 40).as_bytes());
+    write("src/moved here", numbers(1, 20).as_bytes());
+    write("gone", b"one\ntwo\n");
+    write("same", b"same\n");
+    write("picture", b"\0\x01\x02");
+    fixture.run(&["add", "."]);
+    fixture.commit("files");
+    // What the user configured for their eyes changes nothing.
+    for (name, value) in [
+        ("diff.noprefix", "true"),
+        ("diff.mnemonicPrefix", "true"),
+        ("color.ui", "always"),
+        ("diff.context", "0"),
+        ("diff.renames", "false"),
+        ("diff.suppressBlankEmpty", "true"),
+        ("diff.external", "false"),
+        ("diff.submodule", "log"),
+        ("diff.relative", "true"),
+    ] {
+        fixture.run(&["config", name, value]);
+    }
+
+    fixture.run(&["checkout", "--quiet", "-b", "fix"]);
+    write(
+        "src/long",
+        numbers(1, 40).replace("\n20\n", "\ntwenty\n\n").as_bytes(),
+    );
+    write("src/moved there", numbers(1, 20).as_bytes());
+    std::fs::remove_file(repo.join("src/moved here")).expect("remove it");
+    std::fs::remove_file(repo.join("gone")).expect("remove it");
+    write("picture", b"\0\x03\x04");
+    write("-n *", b"no end");
+    fixture.run(&["add", "--all"]);
+    fixture.commit("work");
+    let head = fixture.run(&["rev-parse", "HEAD"]);
+
+    // The other branch goes on: that is not what this one changed.
+    fixture.run(&["checkout", "--quiet", "main"]);
+    write("same", b"other\n");
+    fixture.run(&["commit", "--quiet", "--all", "--message", "elsewhere"]);
+    let main = fixture.run(&["rev-parse", "HEAD"]);
+    fixture.run(&["checkout", "--quiet", "fix"]);
+    let ancestor = |one: &str, other: &str| fixture.git.common_ancestor(&repo, one, other);
+    let base = ancestor(&main, &head)
+        .expect("it is found")
+        .expect("there is one");
+    assert_eq!(base, fixture.run(&["rev-parse", "main~1"]));
+
+    let committed = Against::Commit(&head);
+    let changes = |from: &str, against| fixture.git.changes(&repo, from, against, 100);
+    let work = changes(&base, committed).expect("the changes are listed");
+    assert_eq!(
+        told(&work),
+        [
+            "Added -n * +1 -0",
+            "Deleted gone +0 -2",
+            "Modified picture binary",
+            "Modified src/long +2 -1",
+            "Renamed src/moved there from src/moved here +0 -0",
+        ]
+    );
+    assert_eq!(work.left_out, 0);
+    let lines = |from: &str, against, file: &Change, part| {
+        let lines = fixture.git.changed_lines(&repo, from, against, file, part);
+        lines.expect("the lines are read")
+    };
+    let of = |index: usize| lines_of(&lines(&base, committed, &work.files[index], ALL));
+    assert_eq!(
+        of(0),
+        ["@@ 0 1", "1 +no end", "\\ No newline at end of file"]
+    );
+    assert_eq!(of(1), ["@@ 1 0", "1 -one", "2 -two"]);
+    assert_eq!(of(2), Vec::<String>::new());
+    let of_long = [
+        "@@ 17 17",
+        "17 17  17",
+        "18 18  18",
+        "19 19  19",
+        "20 -20",
+        "20 +twenty",
+        "21 +",
+        "21 22  21",
+        "22 23  22",
+        "23 24  23",
+    ];
+    assert_eq!(of(3), of_long);
+    assert_eq!(of(4), Vec::<String>::new());
+
+    // Part by part.
+    let first = Part { lines: 4, ..ALL };
+    let start = lines(&base, committed, &work.files[3], first);
+    assert!(start.more);
+    assert_eq!(lines_of(&start), of_long[..4]);
+    let rest = lines(&base, committed, &work.files[3], Part { skip: 4, ..ALL });
+    assert!(!rest.more);
+    assert_eq!(lines_of(&rest), of_long[4..]);
+
+    // Nothing is on the disk that is not committed; then something is, of
+    // which git was told or not.
+    let uncommitted = || changes(&head, Against::WorkingTree).expect("the changes are listed");
+    assert_eq!(uncommitted(), Changes::default());
+    write("same", b"mine\n");
+    fixture.run(&["add", "same"]);
+    write("src/long", numbers(1, 41).as_bytes());
+    write(".gitignore", b"built\n");
+    write("built", b"ignored\n");
+    write("notes/to do", b"one\n\ntwo");
+    write("notes/data", b"\0\0");
+    std::os::unix::fs::symlink("nowhere", repo.join("notes/link")).expect("make a link");
+    let now = uncommitted();
+    assert_eq!(
+        told(&now),
+        [
+            "Added .gitignore +1 -0 untracked",
+            "Added notes/data binary untracked",
+            "Added notes/link +1 -0 untracked",
+            "Added notes/to do +3 -0 untracked",
+            "Modified same +1 -1",
+            "Modified src/long +2 -2",
+        ]
+    );
+    let of = |index: usize| lines_of(&lines(&head, Against::WorkingTree, &now.files[index], ALL));
+    assert_eq!(of(1), Vec::<String>::new());
+    assert_eq!(of(2), ["1 +nowhere"]);
+    assert_eq!(of(3), ["1 +one", "2 +", "3 +two"]);
+    assert_eq!(of(4), ["@@ 1 1", "1 -same", "1 +mine"]);
+
+    // No more than asked for.
+    let few = fixture.git.changes(&repo, &head, Against::WorkingTree, 2);
+    let few = few.expect("the changes are listed");
+    assert_eq!((few.files.len(), few.left_out), (2, 4));
+
+    // Two histories that have nothing in common.
+    fixture.run(&["checkout", "--quiet", "--orphan", "other"]);
+    fixture.commit("another start");
+    let other = fixture.run(&["rev-parse", "HEAD"]);
+    assert_eq!(ancestor(&main, &other).expect("git answers"), None);
+    assert!(matches!(
+        ancestor(&main, "nothing"),
+        Err(GitError::Refused(_))
+    ));
+}
+
+#[test]
+fn a_file_with_a_conflict_is_told_of_once() {
+    let fixture = Fixture::new();
+    let readme = fixture.repo().join("README");
+    fixture.run(&["checkout", "--quiet", "-b", "fix"]);
+    std::fs::write(&readme, "mine\n").expect("write a file");
+    fixture.run(&["commit", "--quiet", "--all", "--message", "mine"]);
+    fixture.run(&["checkout", "--quiet", "main"]);
+    std::fs::write(&readme, "theirs\n").expect("write a file");
+    fixture.run(&["commit", "--quiet", "--all", "--message", "theirs"]);
+    let head = fixture.run(&["rev-parse", "HEAD"]);
+    let merged = Command::new("git")
+        .arg("-C")
+        .arg(fixture.repo())
+        .args([
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+        ])
+        .args(["merge", "--quiet", "fix"])
+        .output()
+        .expect("run git");
+    assert!(!merged.status.success());
+    let against = Against::WorkingTree;
+    let changes = fixture.git.changes(&fixture.repo(), &head, against, 100);
+    let changes = changes.expect("the changes are listed");
+    assert_eq!(told(&changes), ["Conflicted README +4 -0"]);
+    let file = &changes.files[0];
+    let lines = fixture
+        .git
+        .changed_lines(&fixture.repo(), &head, against, file, ALL)
+        .expect("the lines are read");
+    assert_eq!(lines.lines.len(), 6, "{:?}", lines_of(&lines));
 }

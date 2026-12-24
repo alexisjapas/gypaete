@@ -68,7 +68,9 @@ including the closest existing project, OxiMux.
 | An agent says that its worktree is ready to be merged, checked against git and shown in the window and in the list of worktrees | 3 | Implemented; Claude Code did its part in one try, on a throwaway repository |
 | Merging a worktree that is ready from the window, once what its agent said was read, and removing it with its tabs | 3 | Implemented, tried in tests only |
 | Several worktrees that are ready, merged one after the other | 3 | Planned |
-| Diff review, line comments sent back to the agent, commit and push | 3 | Planned |
+| The changes of a worktree, file by file, opened before it is merged | 3 | Implemented, tried in tests only |
+| Comments on the lines of these changes, sent to an agent of the worktree at once | 3 | Implemented for Claude Code, tried in tests; the real one took such a message whole |
+| Commit and push from the window | 3 | Planned |
 | Remote access over iroh, QR pairing, Android client | 4 | Planned |
 | GitHub pull requests and CI status | 6 | Planned |
 | macOS, push notifications, Windows, structured (ACP) mode, minimal editor, plugins | 7 | Planned |

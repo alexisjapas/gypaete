@@ -132,6 +132,7 @@ fn describe(choice: Option<&Choice>, find: impl Fn(&Known) -> Option<PathBuf>) -
                 },
                 preferred: choice.is_some_and(|choice| choice.preferred == known.name),
                 reports_status: known.reports_status(),
+                can_be_told: known.can_be_told(),
             }
         })
         .collect();
@@ -267,6 +268,8 @@ mod tests {
         assert!(agents[0].reports_status);
         assert!(agents[1].reports_status);
         assert!(!agents[2].reports_status);
+        assert!(agents[0].can_be_told);
+        assert!(!agents[1].can_be_told);
 
         // Nothing is installed: nothing is offered, and nothing preferred.
         assert!(

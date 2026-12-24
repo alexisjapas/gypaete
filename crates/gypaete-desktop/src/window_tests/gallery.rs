@@ -371,10 +371,16 @@ fn a_tour_of_the_list_and_of_what_is_asked() {
     show(&mut harness, "ask-forget", WIDE);
     escape(&mut harness);
 
-    // The end of a worktree: to read, then to merge.
+    // The end of a worktree: its changes, what its agent said, then to
+    // merge.
     let button = format!("end:{scroll_line}");
-    harness.click_on(&button);
     let fix_wheel = Place::new("gypaete", "scroll-wheel");
+    harness.click_on(&button);
+    harness.wait_for_window("its changes were opened", |window| {
+        window.review().is_some() && !window.to_review(&fix_wheel)
+    });
+    show(&mut harness, "worktree-changes", WIDE_AND_NARROW);
+    harness.click_on(&button);
     harness.wait_for_window("its last words are read", |window| {
         window.place == fix_wheel && window.to_read(&fix_wheel).is_none()
     });

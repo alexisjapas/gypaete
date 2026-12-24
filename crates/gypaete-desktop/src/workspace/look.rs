@@ -51,7 +51,8 @@ const TERMINALS: &str = "Terminals";
 /// What is under the list.
 const ADD_A_REPOSITORY: &str = "+ Add a repository";
 const SETTINGS: &str = "Settings…";
-/// What leads to the last words of an agent whose worktree is ready.
+/// What leads to the changes of a worktree that is ready, and to the last
+/// words of its agent.
 const REVIEW: &str = "Review";
 /// What merges it once they were seen.
 const MERGE: &str = "Merge";
@@ -503,10 +504,12 @@ pub(super) fn small(words: impl Into<SharedString>) -> Div {
 
 /// What a small button takes under the pointer: its ground, and what is
 /// written on it. On the line that is shown, which has the color of the
-/// others under the pointer, it is the other way round.
+/// others under the pointer, only the ground gets lighter: GPUI gives words
+/// their color under the pointer once it moves, and a line can change under
+/// one that does not. They would not be seen on a ground of their color.
 fn under_the_pointer(selected: bool, colors: &Colors) -> (Hsla, Hsla) {
     if selected {
-        (colors.on_accent, colors.accent)
+        (colors.on_accent.opacity(0.22), colors.on_accent)
     } else {
         (colors.accent, colors.on_accent)
     }
@@ -663,7 +666,7 @@ fn focus_mark(color: Hsla) -> impl IntoElement {
 }
 
 /// What is drawn of a tab: a card on the stone, as a place is in the list.
-fn tab_face(ground: &Ground, narrow: bool, look: Look) -> Div {
+pub(super) fn tab_face(ground: &Ground, narrow: bool, look: Look) -> Div {
     div()
         .h(if look.compact { px(26.) } else { px(34.) })
         .min_w_0()
@@ -681,7 +684,7 @@ fn tab_face(ground: &Ground, narrow: bool, look: Look) -> Div {
 
 /// What a tab is called. It is as wide as when it is bold whether it is or
 /// not: the tabs beside it do not move when another one is shown.
-fn tab_label(label: SharedString, bold: bool) -> Div {
+pub(super) fn tab_label(label: SharedString, bold: bool) -> Div {
     let line = |weight| div().truncate().font_weight(weight).child(label.clone());
     div()
         .min_w_0()
@@ -733,7 +736,7 @@ fn name_of_part(place: &Place) -> String {
 
 /// What the line of a place is drawn with: the one that is shown and those
 /// where an agent waits stand out from the stone.
-struct Ground {
+pub(super) struct Ground {
     background: Option<Hsla>,
     border: Hsla,
     text: Hsla,
@@ -742,7 +745,7 @@ struct Ground {
 }
 
 impl Ground {
-    fn of(selected: bool, waiting: bool, colors: &Colors) -> Self {
+    pub(super) fn of(selected: bool, waiting: bool, colors: &Colors) -> Self {
         match (selected, waiting) {
             (true, _) => Self {
                 background: Some(colors.accent),
@@ -766,7 +769,7 @@ impl Ground {
     }
 }
 
-fn mark_color(mark: Mark, colors: &Colors, otherwise: Hsla) -> Hsla {
+pub(super) fn mark_color(mark: Mark, colors: &Colors, otherwise: Hsla) -> Hsla {
     match mark {
         Mark::Waiting => colors.gold,
         Mark::Working => colors.working,
@@ -779,7 +782,7 @@ fn mark_color(mark: Mark, colors: &Colors, otherwise: Hsla) -> Hsla {
 impl Workspace {
     /// The mark of a state. The one of what works turns: the window is then
     /// drawn again for its next step.
-    fn mark(&self, mark: Mark, color: Hsla, look: Look) -> impl IntoElement + use<> {
+    pub(super) fn mark(&self, mark: Mark, color: Hsla, look: Look) -> impl IntoElement + use<> {
         self.sized_mark(MARK, mark, color, look)
     }
 
@@ -811,7 +814,12 @@ impl Workspace {
         let end = self.end_of(place)?;
         // In words while there is something to go through first, and a bin
         // where nothing is left but to throw away.
-        let words = if self.to_read(place).is_some() {
+        let words = if self.to_review(place) {
+            Some((
+                REVIEW,
+                "Review what changed and what the agent said last, then merge",
+            ))
+        } else if self.to_read(place).is_some() {
             Some((REVIEW, "Review what the agent said last, then merge"))
         } else if end == End::Ready {
             Some((MERGE, "Ready: merge it and remove this worktree…"))
@@ -857,10 +865,14 @@ impl Workspace {
                 End::Ready | End::Merged => "Merged: remove this worktree…",
                 End::Removed => "Removed: close its tabs…",
             };
-            let (ground, _) = under_the_pointer(selected, &colors);
+            let ground = if selected {
+                under_the_pointer(selected, &colors).0
+            } else {
+                touched(&colors)
+            };
             button
                 .w(px(20.))
-                .hover(move |style| style.bg(ground.opacity(0.28)))
+                .hover(move |style| style.bg(ground))
                 .tooltip(Tip::of(tip.to_owned(), look))
                 .child(marks::bin(color))
         })
@@ -1803,22 +1815,26 @@ impl Workspace {
     /// the `room` of the tabs changes: they are left where the user scrolled
     /// them otherwise.
     fn follow_the_tab(&mut self, room: Pixels) {
-        let shown = match &self.selection {
-            Selection::Starting(..) => None,
-            _ => self.selected().cloned(),
+        // The changes have the first tab, where there are any to show.
+        let before = usize::from(self.has_changes_tab());
+        let at = match &self.selection {
+            _ if self.review().is_some() => Some(0),
+            // A worktree that is being made has no other tab.
+            Selection::Starting(_, Some(_)) => Some(0),
+            // The one that starts is the last.
+            Selection::Starting(..) => Some(before + self.tabs().count()),
+            _ => self.selected().and_then(|shown| {
+                let at = self.tabs().position(|tab| tab.id == *shown)?;
+                Some(before + at)
+            }),
         };
-        if self.tab_followed == (shown.clone(), room) {
+        if self.tab_followed == (at, room) {
             return;
         }
-        let at = match &shown {
-            Some(shown) => self.tabs().position(|tab| tab.id == *shown),
-            // The one that starts is the last.
-            None => Some(self.tabs().count()),
-        };
         if let Some(at) = at {
             self.tabs_scroll.scroll_to_item(at);
         }
-        self.tab_followed = (shown, room);
+        self.tab_followed = (at, room);
     }
 
     /// What is above the terminal: where the tabs are, the tabs of that
@@ -1927,12 +1943,18 @@ impl Workspace {
             .min_w_0()
             .flex()
             .overflow_x_scroll()
-            .track_scroll(&self.tabs_scroll);
+            .track_scroll(&self.tabs_scroll)
+            .children(match making {
+                Some(_) => None,
+                None => self.changes_tab(narrow, look, cx),
+            });
+        let is_covered = self.review().is_some();
         for (index, tab) in tabs.iter().enumerate() {
             let mark = status::mark(tab);
             let to_open = tab.id.clone();
-            let is_selected = selected == Some(&tab.id);
-            let on_screen = is_selected || panes.iter().any(|pane| pane.id == tab.id);
+            let is_selected = !is_covered && selected == Some(&tab.id);
+            let on_screen =
+                is_selected || !is_covered && panes.iter().any(|pane| pane.id == tab.id);
             let actions = menu::of_tab(&tab.id, !panes.is_empty());
             let label = SharedString::from(status::label(tab).to_owned());
             let dragged = label.clone();
@@ -2559,13 +2581,13 @@ impl Workspace {
         let content = self.shown_content(look, window, cx);
         let alone = self
             .selected()
-            .filter(|_| !self.in_settings && !self.layouts.contains_key(&self.place));
+            .filter(|_| !self.is_covered() && !self.layouts.contains_key(&self.place));
         let target = alone.and_then(|tab| self.drop_target(tab, look, cx));
         // Over the terminal that is not there yet, which takes what is
         // typed meanwhile.
         let making = match &self.selection {
             Selection::Starting(_, Some(_))
-                if !self.in_settings
+                if !self.is_covered()
                     && self.is_starting(cx)
                     && self.starting_since.elapsed() >= LONG_START =>
             {
@@ -2672,6 +2694,8 @@ impl Workspace {
         let without_marble = if self.in_settings {
             // In the place of the terminal, until the user has chosen.
             Some(self.settings_page(look, cx))
+        } else if let Some(changes) = self.review_page(look, window, cx) {
+            Some(changes)
         } else if gone.is_some() {
             None
         } else {
@@ -3258,7 +3282,15 @@ impl Workspace {
             Action::NewTask { repository } if *repository == self.place.repository => {
                 Some("Ctrl+Shift+N")
             }
-            Action::CloseSession(tab) if self.selected() == Some(tab) => Some("Ctrl+Shift+W"),
+            Action::ShowChanges(place) if *place == self.place && self.review().is_none() => {
+                Some("Ctrl+Shift+D")
+            }
+            // It closes the changes while they are shown.
+            Action::CloseSession(tab)
+                if self.selected() == Some(tab) && self.review().is_none() =>
+            {
+                Some("Ctrl+Shift+W")
+            }
             _ => None,
         }
     }
@@ -3329,7 +3361,7 @@ impl Workspace {
 
 impl Workspace {
     /// The colors and the room there is, for the window as it is now.
-    fn look(&self, window: &Window, cx: &App) -> Look {
+    pub(super) fn look(&self, window: &Window, cx: &App) -> Look {
         let theme = theme::current(cx);
         let settings = settings::current(cx);
         Look {
@@ -3349,6 +3381,7 @@ impl Render for Workspace {
         self.drawn.clear();
         self.turns.set(false);
         self.note_what_is_read(window);
+        self.note_what_is_reviewed(window, cx);
         // Let go of where it goes nowhere: it is no longer over anything.
         if !cx.has_active_drag() {
             self.dropping = None;

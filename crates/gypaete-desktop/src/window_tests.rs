@@ -7,6 +7,7 @@
 //! default and run with `cargo test -p gypaete-desktop -- --ignored`.
 //! Set `GYPAETE_SCREENSHOT_DIR` to keep the rendered images.
 
+mod review;
 mod updates;
 
 use std::cell::RefCell;
@@ -2774,10 +2775,13 @@ fn repositories_and_worktrees_are_managed_from_the_window() {
                 menu::of_worktree(&window.worktrees[0], &window.agents)
             })
             .expect("window is open"),
-        [Action::NewTab {
-            place: Place::new("app", ""),
-            runs: Runs::Terminal,
-        }]
+        [
+            Action::NewTab {
+                place: Place::new("app", ""),
+                runs: Runs::Terminal,
+            },
+            Action::ShowChanges(Place::new("app", "")),
+        ]
     );
     harness.act(|window, w, cx| window.open_tab(&Place::new("app", ""), &Runs::Terminal, w, cx));
     harness.wait_for_window("a session runs in the repository", |window| {
@@ -3763,6 +3767,7 @@ fn a_worktree_is_made_from_the_line_of_its_repository_and_its_branch_is_renamed(
             place: Place::new("app", &made.name),
             runs: Runs::Terminal,
         },
+        Action::ShowChanges(Place::new("app", &made.name)),
         Action::MarkReady {
             name: made.branch.clone(),
             path: made.path.clone(),
@@ -4774,10 +4779,19 @@ fn a_worktree_that_is_ready_is_read_then_merged_and_removed_with_its_tabs() {
     });
     harness.picture("worktree_ready_to_read");
 
-    // The button leads to them, and asks nothing yet.
+    // The button leads to its changes first, with what leads to them, and
+    // asks nothing yet.
+    assert!(harness.act_for(|window| window.to_review(&fix)));
+    harness.click_on(&button);
+    harness.wait_for_window("its changes are shown", |window| {
+        window.review().is_some() && window.place == fix && window.said.is_none()
+    });
+    harness.wait_for_window("they were opened", |window| !window.to_review(&fix));
+    assert!(harness.act_for(|window| window.to_read(&fix).is_some()));
+    harness.picture("worktree_ready_changes");
     harness.click_on(&button);
     harness.wait_for_window("its tab is shown", |window| {
-        window.selected() == Some(&session) && window.said.is_none()
+        window.selected() == Some(&session) && window.review().is_none() && window.said.is_none()
     });
     harness.draw();
     harness.wait_for_window("they are read", |window| {
@@ -4798,6 +4812,29 @@ fn a_worktree_that_is_ready_is_read_then_merged_and_removed_with_its_tabs() {
     harness.press("escape");
     harness.wait_for_window("nothing is asked", |window| window.said.is_none());
     assert!(std::path::Path::new(&path).exists());
+
+    // One more commit has changes that nobody saw.
+    git(
+        &work,
+        &["commit", "--quiet", "--allow-empty", "--message", "more"],
+    );
+    let head = git_says(&work, &["rev-parse", "HEAD"]);
+    client
+        .mark_ready(&path, "the wheel scrolls", Some(session.clone()))
+        .expect("it is ready");
+    harness.wait_for_window("they are to be opened again", |window| {
+        window.to_review(&fix) && window.to_read(&fix).is_none()
+    });
+    harness.click_on(&button);
+    harness.wait_for_window("they were opened", |window| !window.to_review(&fix));
+    harness.click_on("to-the-agent");
+    harness.wait_for_window("its tab is shown", |window| window.review().is_none());
+    let asked = Said::Ending {
+        repository: "app".to_owned(),
+        worktree: "fix".to_owned(),
+        head: head.clone(),
+        delete_branch: true,
+    };
 
     // Above the terminal too. The agent is given something to do: the
     // question is taken back, and so is the button.

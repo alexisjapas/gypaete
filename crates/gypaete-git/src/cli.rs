@@ -6,7 +6,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::{Checkout, Git, GitError, MINIMUM_VERSION, Worktree, porcelain};
+use crate::{
+    Against, Change, Changes, Checkout, Git, GitError, Lines, MINIMUM_VERSION, Part, Worktree,
+    porcelain,
+};
 
 /// Variables that point git at a repository. Whoever started the daemon may
 /// have had them set, as a git hook does: git must look at the directory it
@@ -60,7 +63,7 @@ impl GitCli {
         self
     }
 
-    fn command(&self, directory: Option<&Path>) -> Command {
+    pub(crate) fn command(&self, directory: Option<&Path>) -> Command {
         let mut command = Command::new(&self.program);
         for variable in REPOSITORY_VARIABLES {
             command.env_remove(variable);
@@ -89,11 +92,19 @@ impl GitCli {
 
     /// Runs git in `directory`, once its version is known to be one this
     /// crate can read.
-    fn git<I, S>(&self, directory: Option<&Path>, args: I) -> Result<Output, GitError>
+    pub(crate) fn git<I, S>(&self, directory: Option<&Path>, args: I) -> Result<Output, GitError>
     where
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
     {
+        self.check_version()?;
+        let mut command = self.command(directory);
+        command.args(args);
+        self.run(command)
+    }
+
+    /// Refuses a git this crate cannot read.
+    pub(crate) fn check_version(&self) -> Result<(), GitError> {
         if !self.checked.load(Ordering::Relaxed) {
             let mut command = self.command(None);
             command.arg("--version");
@@ -105,9 +116,7 @@ impl GitCli {
             }
             self.checked.store(true, Ordering::Relaxed);
         }
-        let mut command = self.command(directory);
-        command.args(args);
-        self.run(command)
+        Ok(())
     }
 }
 
@@ -251,9 +260,39 @@ impl Git for GitCli {
         let output = self.git(Some(directory), args)?;
         refusal(&output)
     }
+
+    fn common_ancestor(
+        &self,
+        directory: &Path,
+        one: &str,
+        other: &str,
+    ) -> Result<Option<String>, GitError> {
+        self.find_common_ancestor(directory, one, other)
+    }
+
+    fn changes(
+        &self,
+        path: &Path,
+        from: &str,
+        against: Against<'_>,
+        most: usize,
+    ) -> Result<Changes, GitError> {
+        self.list_changes(path, from, against, most)
+    }
+
+    fn changed_lines(
+        &self,
+        path: &Path,
+        from: &str,
+        against: Against<'_>,
+        file: &Change,
+        part: Part,
+    ) -> Result<Lines, GitError> {
+        self.read_changed_lines(path, from, against, file, part)
+    }
 }
 
-fn refusal(output: &Output) -> Result<(), GitError> {
+pub(crate) fn refusal(output: &Output) -> Result<(), GitError> {
     if output.status.success() {
         Ok(())
     } else {
@@ -261,7 +300,7 @@ fn refusal(output: &Output) -> Result<(), GitError> {
     }
 }
 
-fn unexpected(command: &str, output: &Output) -> GitError {
+pub(crate) fn unexpected(command: &str, output: &Output) -> GitError {
     let answer = if output.stdout.is_empty() {
         &output.stderr
     } else {
@@ -276,7 +315,7 @@ fn unexpected(command: &str, output: &Output) -> GitError {
 /// What git wrote, on one line and of a bounded length: its lines joined,
 /// without the hints it adds for someone at a terminal, and without the
 /// prefix that says how serious it is.
-fn said(written: &[u8]) -> String {
+pub(crate) fn said(written: &[u8]) -> String {
     let written = String::from_utf8_lossy(written);
     let mut said = String::new();
     for line in written.lines() {

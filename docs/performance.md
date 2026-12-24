@@ -335,6 +335,38 @@ over and over by a change made for the measurement.
 That is 4.6% of one core while it plays. What the graphics adapter and the
 compositor do for it was not measured.
 
+## The changes of a worktree
+
+Measured on 2026-12-24 on the same machine, while it was busy with other
+builds, with a release build of the tests of the window: the window is drawn
+off screen, at its default size of 1240 × 660, with a daemon inside the test.
+The worktree has one commit that adds 1000 files of 200 lines. Two runs, 200
+frames for each line of the second table.
+
+| From the keys that open the changes | |
+|---|---|
+| to the list of the 1000 files | 101 and 128 ms |
+| to the lines of the first one | 103 and 129 ms |
+
+| Drawing the whole window | p50 | p99 |
+|---|---|---|
+| With a terminal, which shows one word | 0.25 ms | 0.37 ms |
+| With the changes | 1.10 ms | 1.71 and 1.87 ms |
+| With the changes, a page further at each frame | 1.32 and 1.36 ms | 1.89 and 1.99 ms |
+
+This is all that is done on the UI thread for a frame before it is handed to
+the graphics adapter, for the whole window, where the frame build above is
+that of the terminal alone. It is within the budgets of that one. Git and the
+daemon work away from the UI thread, and from the thread of the daemon that
+passes on the frames of the terminals. What typing in a terminal costs while
+git compares a large worktree was not measured, nor the memory of a window
+that shows one.
+
+```sh
+cargo test --release -p gypaete-desktop -- \
+  --ignored --nocapture what_a_large_change_costs
+```
+
 ## A selection in the history
 
 The host counts the lines of a terminal since

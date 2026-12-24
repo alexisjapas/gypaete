@@ -198,10 +198,18 @@ impl Messages {
         sessions
     }
 
-    /// Takes note of what a user types in a session.
-    pub(crate) fn typed(&mut self, session: &SessionId, bytes: &[u8]) {
+    /// Takes note of what a user types in a session, whose agent has this
+    /// `status`.
+    pub(crate) fn typed(&mut self, session: &SessionId, bytes: &[u8], status: Status) {
         if let Some(look) = self.looks.get_mut(session) {
             look.seen = Seen::Before;
+        }
+        // What an agent that waits is given is an answer, also when it is
+        // typed out: no turn begins with it, and what is held would wait
+        // for one after the agent is done. A request that is sent while the
+        // agent works is reported as any other (Claude Code 2.1.347).
+        if status == Status::Waiting {
+            return;
         }
         let line = self.lines.entry(session.clone()).or_default();
         *line = line.with(bytes);
@@ -471,6 +479,10 @@ mod tests {
             self.messages.frame(&self.id, subscription, &showing(typed));
         }
 
+        fn types(&mut self, bytes: &[u8], status: Status) {
+            self.messages.typed(&self.id, bytes, status);
+        }
+
         fn why(&self, status: Status) -> Option<Held> {
             self.messages.why_held(&self.id, Some(&agent(status)))
         }
@@ -525,7 +537,7 @@ mod tests {
 
         // It was erased, and a key came after the screen that shows it: that
         // screen is worth nothing, and another one is asked for.
-        session.messages.typed(&session.id, b"x");
+        session.types(b"x", Status::Done);
         session.shows("");
         assert_eq!(session.why(Status::Done), Some(Held::Typed));
         assert_eq!(
@@ -540,7 +552,7 @@ mod tests {
         assert_eq!(session.written(Status::Done), None);
 
         // It was sent: the line is empty, and the agent not at work yet.
-        session.messages.typed(&session.id, b"\r");
+        session.types(b"\r", Status::Done);
         session.advance(Status::Done);
         session.shows("");
         assert_eq!(session.written(Status::Done), None);
@@ -551,6 +563,37 @@ mod tests {
         assert_eq!(session.written(Status::Working), None);
         session.advance(Status::Done);
         session.shows("");
+        assert!(session.written(Status::Done).is_some());
+    }
+
+    #[test]
+    fn an_answer_that_is_typed_out_is_no_request() {
+        let mut session = Session::new("Do it.");
+        for key in [&b"t"[..], b"e", b"a", b"l", b"\r"] {
+            session.types(key, Status::Waiting);
+        }
+        // The turn it was asked in goes on, and ends.
+        for kind in [AgentEventKind::Unblocked, AgentEventKind::TurnEnded] {
+            session.messages.reported(&session.id, kind);
+        }
+        session.advance(Status::Done);
+        session.shows("");
+        assert_eq!(session.why(Status::Done), None);
+        assert!(session.written(Status::Done).is_some());
+    }
+
+    #[test]
+    fn it_waits_for_the_comments_of_the_user_to_be_taken() {
+        let mut session = Session::new("Do it.");
+        let comments = Agent::Claude.told("Deal with these:", "1. a.rs, line 3");
+        session.types(&comments.expect("it can be told"), Status::Done);
+        session.advance(Status::Done);
+        session.shows("");
+        assert_eq!(session.written(Status::Done), None);
+        assert_eq!(session.why(Status::Done), Some(Held::Sent));
+        session
+            .messages
+            .reported(&session.id, AgentEventKind::TurnStarted);
         assert!(session.written(Status::Done).is_some());
     }
 
