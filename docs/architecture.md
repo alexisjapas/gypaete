@@ -311,7 +311,7 @@ not the runtime directory: `$GYPAETE_DATA_DIR` if set, else
 
 | File | What it is |
 |---|---|
-| `repositories.json` | The repositories the daemon was told about: a name and the path of the main working tree, for each. Written beside itself and renamed, so that it is never read half written. |
+| `repositories.json` | The repositories the daemon was told about: a name and the path of the main working tree, for each, in the order of the list. Written beside itself and renamed, so that it is never read half written. |
 | `theme` | The theme the window was left in, `light` or `dark`. Written by the window, not by the daemon. |
 | `list` | The width the user gave the list of the window, in pixels, and `folded` when it was left folded. Written by the window, not by the daemon. |
 | `settings` | Who draws the title and the buttons of the window (`frame desktop`, `own` or `bare`), and whether anything moves in it (`animations on` or `off`). Written by the window, not by the daemon, once a choice is made. |
@@ -405,7 +405,8 @@ and `ReadChange` the lines of one of them, part by part. `TellAgent` hands
 the agent of a session a message of its user, if it is at rest. The branch of a
 worktree is given another name by
 `RenameBranch`, and `RelocateRepository` tells where a repository is now
-that its directory was moved. `MarkReady` says that a worktree can be
+that its directory was moved. `MoveRepository` puts a repository before
+another one in the list, or last. `MarkReady` says that a worktree can be
 merged, `UnmarkReady` takes it back, and `MergeWorktree` merges it and
 removes it. `PushBranch`, `PullBranch` and `FetchRemotes` are what goes on
 with the remotes. `UpdateWorktree` has the agent of a worktree that was ready, and
@@ -843,6 +844,11 @@ command line, and from the window for what is said at the end:
   (`git worktree repair`), those that were inside its directory and moved
   with it included, and the sessions that were stopped in that directory
   start again in the new one. Only the window asks for it today.
+- **The order of the repositories** is that of `repositories.json`: they are
+  listed in it, and so are their worktrees. One that is added goes last, and
+  `MoveRepository` gives it another place
+  ([ADR-0037](adr/0037-the-daemon-keeps-the-order-of-the-repositories.md)).
+  Only the window asks for it today.
 - **Another name for a branch.** `RenameBranch` renames the branch that a
   worktree has checked out, with `git branch --move`. The directory of the
   worktree, and the name the daemon calls it by, stay as they were: programs
@@ -1132,6 +1138,10 @@ shown is brought into sight. From the list and the tabs:
 - **A repository is forgotten** from the menu of its line, after a question
   that Enter answers. Nothing is deleted: its folder, its worktrees and its
   branches stay, and what runs there goes on.
+- **A repository is moved** by dragging its name, in the wide list as in the
+  folded one. Over another repository it takes its place, which a line shows
+  before it is let go; above them all it goes first, and under them last. The
+  daemon keeps the order, so every window has it.
 
 The edge of the list is dragged to give it another width. Two clicks there,
 or on the marble under its last line, make it as wide as what is written in
@@ -1139,11 +1149,14 @@ it, and two more give it back its standard width, which follows that of the
 window. A click on the eye above the list folds it, and so does dragging its
 edge near the side of the window: each repository then has its name written
 from bottom to top, in the middle of the marks of its working trees, and what
-they are called under the pointer. The mark of the main one is large, and
-those of its worktrees are half as high, under it. Four fit: of more than
-that, the one that is shown and those where an agent waits are always there,
-then come those that are done, that work, and the others. The last cell says
-how many are left out, and a click on it unfolds the list. A click on the eye again, or dragging the
+they are called under the pointer. The main one is a square, and its
+worktrees are smaller ones under it, two on a line. The repository of the
+place that is shown has them all, up to two thirds of the height of the list.
+The others have four lines of them at most, and fewer when there is not room
+for that, down to one; the list scrolls when that is still too much. Of the worktrees there
+is no room for, the last cell says how many they are, and a click on it
+unfolds the list: the one that is shown and those where an agent waits are
+always there, then come those that are done, that work, and the others. A click on the eye again, or dragging the
 edge back, unfolds it. Under a list that is too narrow for its words,
 "Settings" is the first to have only its sign, then "Add a repository" is
 cut. The width is kept in the file `list` of the data
