@@ -1,6 +1,6 @@
 # ADR-0035: The daemon pushes, pulls and fetches, and fetches on a timer while a window is open
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-24
 - Refines: [ADR-0009](0009-git-and-github-through-clis-behind-traits.md) and
   [ADR-0018](0018-git-is-the-record-of-worktrees.md)

@@ -324,7 +324,7 @@ What came out of it so far:
   a throwaway repository; it was not used in daily work.
 - Push from the tool, with where each branch stands against its remote, and the
   remotes fetched every five minutes while a window is open
-  ([ADR-0035](adr/0035-the-daemon-talks-to-remotes.md), proposed). **Exists**
+  ([ADR-0035](adr/0035-the-daemon-talks-to-remotes.md)). **Exists**
   since 2026-12-24, tried in tests only.
 - Commit from the tool.
 
@@ -336,12 +336,20 @@ leaving the tool.
 See [ADR-0007](adr/0007-iroh-for-remote-transport-and-pairing.md) and
 [ADR-0008](adr/0008-android-client-on-shared-rust-core.md).
 
+Two computers come first, before the phone: the owner decided it on 2026-12-24.
+Both need the same connection, and heavy work is then run on the computer that
+is made for it. All of this is planned, none of it exists.
+
+- One window on the daemons of several computers. A repository that is on two
+  of them is shown once, and its worktrees say which computer they are on.
+  Those of a computer that does not answer are grayed, in the last state known.
+- A task starts on the computer of the window, unless another is chosen from a
+  small arrow beside the button.
 - iroh transport for the client protocol.
 - Pairing by QR code; listing and revoking paired devices.
 - Android supervision client: session status, the agent's terminal, sending a
   prompt, answering a permission request.
-- The daemon running on a VPS, and the desktop client connected to more than
-  one daemon.
+- The daemon running on a VPS.
 
 **Exit criterion:** you unblock a waiting agent from your phone, away from your
 network.
