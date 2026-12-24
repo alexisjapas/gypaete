@@ -34,6 +34,12 @@ running it with a hook that logs what it receives:
   notification that follows six seconds later does not. That second wait was
   only ended by the next turn: the session showed *waiting* long after the
   user had answered.
+- When an agent publishes an artifact, Claude Code starts by itself a watch of
+  it that does not end with the work. `Stop` lists it as a `monitor` that is
+  `running`, described as `live updates for artifact <address> (auto-armed on
+  publish)`, without a command. A monitor the agent opens on a WebSocket has
+  the same fields, and no command either: only the description tells them
+  apart. The agent does not choose that description.
 - `session_crons` lists the prompts that are scheduled. The turn one starts is
   like any other.
 
@@ -60,7 +66,9 @@ out; an agent with nothing else in the background is *done*.
 
 **What counts** is a command, a sub-agent, a monitor or a workflow. A task of
 another type is not waited for, since what follows its end was not seen, and
-neither is a prompt that is scheduled for later.
+neither is a prompt that is scheduled for later. The watch of an artifact is
+left out too: a `monitor` without a command whose description starts with
+`live updates for artifact`. The other monitors count.
 
 **The number of tasks travels with the end of the turn and with the
 session**, so that whoever has to can tell an agent between two turns from one
@@ -74,6 +82,8 @@ when a sub-agent already waits.
 
 - An agent that forgets the mark on a server is shown at work, with the
   description of the server on its line, until a turn ends without it.
+- If Claude Code words the watch of an artifact in another way, an agent that
+  published one is shown at work again for as long as the watch lasts.
 - A command the user stops by hand in Claude Code is still shown as running
   until the end of the next turn.
 - A turn the user interrupts is *done*, whatever it left in the background.

@@ -92,6 +92,10 @@ pub(crate) const PREAMBLE_VARIABLE: &str = "CLAUDE_ENV_FILE";
 /// server and a build the same way.
 const SERVER_MARK: &str = "Server:";
 
+/// What Claude Code calls the watch it starts by itself on an artifact that
+/// the agent published, followed by the address and by why it was started.
+const ARTIFACT_WATCH: &str = "live updates for artifact ";
+
 /// What Claude Code is told of the tasks it leaves in the background, for
 /// those that never end not to show it at work for ever.
 pub(crate) const ABOUT_BACKGROUND_TASKS: &str = "As long as a command you started in the \
@@ -379,15 +383,28 @@ pub(crate) fn event(payload: &[u8]) -> Option<AgentEvent> {
 ///
 /// Those of another kind are left out: whether they end, and what follows
 /// then, was not seen. So are the prompts that are scheduled for later
-/// (`session_crons`): nothing is at work until then.
+/// (`session_crons`): nothing is at work until then. So is the watch of an
+/// artifact, which lasts as long as the session.
 fn awaited(payload: &Value) -> Vec<&Value> {
     let tasks = payload.get("background_tasks").and_then(Value::as_array);
     let is_awaited = |task: &&Value| {
         let kind = task.get("type").and_then(Value::as_str).unwrap_or("");
         matches!(kind, "shell" | "subagent" | "monitor" | "workflow")
             && !described(task).starts_with(SERVER_MARK)
+            && !is_artifact_watch(task)
     };
     tasks.into_iter().flatten().filter(is_awaited).collect()
+}
+
+/// Whether a task is the watch Claude Code keeps on an artifact.
+///
+/// Its description is all that tells it: a monitor the agent opened on a
+/// WebSocket has the same type and no command either.
+fn is_artifact_watch(task: &Value) -> bool {
+    let field = |name: &str| task.get(name).and_then(Value::as_str);
+    field("type") == Some("monitor")
+        && field("command").is_none()
+        && field("description").is_some_and(|what| what.starts_with(ARTIFACT_WATCH))
 }
 
 /// What a background task is, in the words of the agent, or else the command
@@ -917,6 +934,39 @@ mod tests {
         assert_eq!(
             ended(r#"{"type":"shell"}, 7"#),
             left(1, "in background: a task")
+        );
+    }
+
+    #[test]
+    fn the_watch_of_an_artifact_is_not_waited_for() {
+        let ended = |tasks: &str| {
+            said(&format!(
+                r#"{{"hook_event_name":"Stop","stop_hook_active":false,"last_assistant_message":"ok","background_tasks":[{tasks}],"session_crons":[]}}"#
+            ))
+            .expect("an event")
+        };
+        let left = |count, detail: &str| {
+            AgentEvent::new(AgentEventKind::TurnEnded)
+                .background_tasks(count)
+                .detail(detail)
+        };
+        // As Claude Code 2.1.347 sends them.
+        let watch = r#"{"id":"svgwau9cl","type":"monitor","status":"running","description":"live updates for artifact https://claude.ai/artifact/TSpf1xLUmoUcGxiQV8eoBz (auto-armed on publish)"}"#;
+        let socket = r#"{"id":"svncdc2dc","type":"monitor","status":"running","description":"deploy events"}"#;
+        let build = r#"{"id":"bugdvdwdt","type":"shell","status":"running","description":"Build it","command":"sleep 25; echo built"}"#;
+
+        assert_eq!(ended(watch), left(0, "ok"));
+        assert_eq!(
+            ended(&format!("{watch},{build}")),
+            left(1, "in background: Build it")
+        );
+        // A monitor of the agent counts, with a command or without one.
+        assert_eq!(ended(socket), left(1, "in background: deploy events"));
+        assert_eq!(
+            ended(
+                r#"{"type":"monitor","description":"live updates for artifact builds","command":"tail -f log"}"#
+            ),
+            left(1, "in background: live updates for artifact builds")
         );
     }
 
