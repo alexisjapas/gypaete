@@ -15,7 +15,7 @@ use gpui::{
 use gypaete_client::{AgentInfo, Comparison, SessionId, SessionInfo, Status, WorktreeInfo};
 
 use super::bones::GROUND;
-use super::frame::Around;
+use super::frame::{Around, to_the_last_pixel};
 use super::{
     Compared, DaemonBuild, Divider, DraggedTab, End, ListEdge, Said, Selection, Workspace,
 };
@@ -3249,7 +3249,7 @@ impl Render for Workspace {
             .child(div().flex_1().min_h_0().child(self.shown(look, window, cx)));
 
         // One stone behind the list and the tabs.
-        let room = window.viewport_size();
+        let room = to_the_last_pixel(window.viewport_size(), window.scale_factor());
         let stone = marble(
             self.list_surface.clone(),
             self.stone,
@@ -3284,7 +3284,8 @@ impl Render for Workspace {
 
         div()
             .relative()
-            .size_full()
+            .w(room.width)
+            .h(room.height)
             .flex()
             .bg(colors.background)
             .text_color(colors.text)

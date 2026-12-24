@@ -7,8 +7,8 @@
 
 use gpui::{
     AnyElement, App, ClickEvent, Context, CursorStyle, Decorations, Div, MouseButton,
-    MouseDownEvent, MouseMoveEvent, Pixels, ResizeEdge, Window, WindowControls, div, prelude::*,
-    px,
+    MouseDownEvent, MouseMoveEvent, Pixels, ResizeEdge, Size, Tiling, Window, WindowControls, div,
+    prelude::*, px,
 };
 
 use super::Workspace;
@@ -34,6 +34,8 @@ pub(super) struct Around {
     pub(super) buttons: bool,
     /// It has edges to be dragged: it does not fill the screen.
     edges: bool,
+    /// The sides where the desktop put it against something else.
+    tiled: Tiling,
 }
 
 /// Who draws what is around the window, as the desktop answered.
@@ -46,7 +48,7 @@ fn drawn_by(window: &Window, _: &App) -> Decorations {
 #[cfg(test)]
 fn drawn_by(window: &Window, cx: &App) -> Decorations {
     if cx.has_global::<NoFrame>() {
-        let tiling = gpui::Tiling::default();
+        let tiling = Tiling::default();
         return Decorations::Client { tiling };
     }
     window.window_decorations()
@@ -63,13 +65,25 @@ impl Around {
     pub(super) fn of(window: &Window, settings: Settings, cx: &App) -> Self {
         match drawn_by(window, cx) {
             Decorations::Server => Self::default(),
-            Decorations::Client { .. } => Self {
+            Decorations::Client { tiling } => Self {
                 ours: true,
                 buttons: settings.frame != Frame::Bare,
                 edges: !window.is_maximized() && !window.is_fullscreen(),
+                tiled: tiling,
             },
         }
     }
+}
+
+/// The room to fill for the last pixels of the window to be drawn.
+///
+/// With a scale that is no whole number, a window can end in the middle of
+/// a pixel: 1707 at 150% is 2560.5. GPUI then makes an image of 2561, and
+/// draws what is as large as the window up to 2560: the last column, or the
+/// last line, stayed black or let what is behind the window through. This is
+/// the size of the image.
+pub(super) fn to_the_last_pixel(window: Size<Pixels>, scale: f32) -> Size<Pixels> {
+    window.map(|length| (length * scale).round() / scale)
 }
 
 impl Workspace {
@@ -157,15 +171,20 @@ impl Workspace {
 
     /// The edges of a window that has no frame, over everything else: a line
     /// that parts it from what is behind it, and what is dragged to give it
-    /// another size.
+    /// another size. There is no line on a side where the desktop tiled it:
+    /// it would look like room that the window does not fill.
     pub(super) fn window_edges(&self, look: Look) -> Vec<AnyElement> {
         if !look.around.edges {
             return Vec::new();
         }
+        let tiled = look.around.tiled;
         let line = div()
             .absolute()
             .inset_0()
-            .border_1()
+            .when(!tiled.top, |line| line.border_t_1())
+            .when(!tiled.bottom, |line| line.border_b_1())
+            .when(!tiled.left, |line| line.border_l_1())
+            .when(!tiled.right, |line| line.border_r_1())
             .border_color(look.colors.line_on_stone)
             .into_any_element();
         let edge = |edge: ResizeEdge, cursor: CursorStyle, at: fn(Div) -> Div| {
@@ -211,5 +230,26 @@ impl Workspace {
                 it.bottom_0().left_0().size(CORNER)
             }),
         ]
+    }
+}
+
+#[cfg(test)]
+mod room {
+    use gpui::size;
+
+    use super::*;
+
+    #[test]
+    fn a_window_that_ends_in_the_middle_of_a_pixel_is_filled() {
+        let filled = |width: f32, height: f32, scale: f32| {
+            let room = to_the_last_pixel(size(px(width), px(height)), scale);
+            room.map(|length| (length.as_f32() * scale * 100.).round() / 100.)
+        };
+        assert_eq!(filled(1707., 960., 1.5), size(2561., 1440.));
+        assert_eq!(filled(853., 959., 1.5), size(1280., 1439.));
+        assert_eq!(filled(1707., 961., 1.25), size(2134., 1201.));
+        // Nothing changes where a pixel is one, or two.
+        assert_eq!(filled(1707., 961., 1.), size(1707., 961.));
+        assert_eq!(filled(1707., 961., 2.), size(3414., 1922.));
     }
 }
