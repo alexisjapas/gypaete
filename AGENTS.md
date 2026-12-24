@@ -51,15 +51,23 @@ read (see CONTRIBUTING.md).
   running.
 - The tests of worktrees run the real `git`, which the development shell
   provides.
+- While you work, run what the change can break: `cargo test --workspace
+  <part of a test name>`, and `cargo clippy --workspace --all-targets`. Keep
+  `--workspace` even for one crate: with `-p`, cargo picks other features for
+  some dependencies and compiles them again.
 - `cargo test --workspace` runs the tests that need no display. Those of
   the icon start a `dbus-daemon` of their own, which the development shell
   provides.
-  `cargo test -p gypaete-desktop -- --ignored` runs the window tests, which
+  `cargo test --workspace -- --ignored` runs the window tests, which
   need a graphics adapter and fonts: run them when you touch the desktop crate.
 - `nix flake check path:.` runs formatting, clippy, tests, cargo-deny and the
   package build. It is what CI runs. Run it before declaring a task finished:
   CI does not run on pushes to `main`, so between two tags it is the only
   check there is.
+  Once is enough: after the last change, with `main` merged, not after each
+  step. It compiles our crates again from nothing, the release package
+  included, on every core. If it fails, fix the cause with the cargo command
+  that shows it, then run the check again.
 - Build output goes to `$CARGO_TARGET_DIR`, outside the repository, which the
   shell sets to a directory of its own for each worktree. Never
   build into the tree: `path:.` copies the whole directory to the Nix store.
