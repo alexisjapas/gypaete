@@ -189,6 +189,9 @@ struct Question {
     text: String,
     /// What is done if the user agrees. Nothing for what is only said.
     agree: Option<&'static str>,
+    /// Whether it closes or removes something: its button is red, as it is
+    /// in the menu.
+    takes_away: bool,
     refuse: &'static str,
     tick: Option<Tick>,
 }
@@ -288,18 +291,39 @@ pub(super) fn button(
     }
 }
 
-/// The main button of what is asked. Until the user can agree it stands
-/// back, and nothing about it changes under the pointer.
+/// The main button of what is asked, which is red when it takes something
+/// away. Until the user can agree it stands back, and nothing about it
+/// changes under the pointer.
 fn main_button(
     id: impl Into<ElementId>,
     words: impl Into<SharedString>,
     can_agree: bool,
+    takes_away: bool,
     look: Look,
 ) -> Stateful<Div> {
-    if can_agree {
-        button(id, words, true, look)
+    let colors = look.colors;
+    let (ground, text) = if takes_away && !can_agree {
+        // The red of the dark theme is too light to be read on once it
+        // stands back.
+        return face(id, words, false, look)
+            .border_color(colors.failed)
+            .text_color(colors.failed)
+            .opacity(0.6);
+    } else if takes_away {
+        (colors.failed, colors.raised)
     } else {
-        face(id, words, true, look).opacity(0.5)
+        (colors.accent, colors.on_accent)
+    };
+    let button = face(id, words, true, look)
+        .bg(ground)
+        .border_color(ground)
+        .text_color(text);
+    if can_agree {
+        button
+            .cursor_pointer()
+            .hover(move |style| style.bg(ground.opacity(0.88)))
+    } else {
+        button.opacity(0.5)
     }
 }
 
@@ -502,6 +526,8 @@ fn plus(id: impl Into<ElementId>, selected: bool, tip: String, look: Look) -> St
         .rounded(px(5.))
         .font_family(TEXT_FONT)
         .text_size(px(18.))
+        // The same wherever it is on the stone.
+        .when(!selected, |plus| plus.text_color(look.colors.dim_on_stone))
         .cursor_pointer()
         .hover(move |style| style.bg(ground).text_color(sign))
         .tooltip(Tip::of(tip, look))
@@ -583,6 +609,7 @@ fn end_question(
         first: Some(first),
         text: text.trim_end().to_owned(),
         agree: Some(agree),
+        takes_away: end != End::Ready,
         refuse: match end {
             End::Ready => "Not yet",
             End::Merged => "Keep it",
@@ -1928,7 +1955,6 @@ impl Workspace {
                 part().flex_shrink_0().px(px(10.)).child(
                     plus("new-tab", false, "New tab".to_owned(), look)
                         .named(&self.drawn, || "new-tab".to_owned())
-                        .text_color(colors.dim_on_stone)
                         .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                             match actions.as_slice() {
                                 [only] => this.choose(only.clone(), window, cx),
@@ -2515,9 +2541,12 @@ impl Workspace {
 
     /// What can be opened in a place that has no tab, one line under the
     /// other. The agents share theirs, and go on under it when they are too
-    /// many for it.
+    /// many for it. All share one in a window that is too low for several.
     fn to_open_first(&self, look: Look, cx: &mut Context<Self>) -> Div {
-        let lines = menu::of_empty_place(&self.place, &self.agents);
+        let mut lines = menu::of_empty_place(&self.place, &self.agents);
+        if look.compact {
+            lines = vec![lines.concat()];
+        }
         let mut index = 0_usize;
         div()
             .flex()
@@ -2525,6 +2554,8 @@ impl Workspace {
             .gap(px(8.))
             .min_w(px(260.))
             .max_w(px(560.))
+            // One line has all the room there is, not what its words take.
+            .when(look.compact, |lines| lines.w(px(560.)))
             .children(lines.into_iter().map(|line| {
                 let buttons: Vec<_> = line
                     .into_iter()
@@ -2680,6 +2711,7 @@ impl Workspace {
                 first: None,
                 text: format!("{why}."),
                 agree: None,
+                takes_away: false,
                 refuse: "Close",
                 tick: None,
             },
@@ -2733,6 +2765,7 @@ impl Workspace {
                          removed."
                     ),
                     agree: Some("Remove worktree"),
+                    takes_away: true,
                     refuse: "Keep it",
                     tick: match active.len() {
                         0 => None,
@@ -2781,6 +2814,7 @@ impl Workspace {
                        what runs there goes on."
                     .to_owned(),
                 agree: Some("Forget repository"),
+                takes_away: true,
                 refuse: "Keep it",
                 tick: None,
             },
@@ -2793,6 +2827,7 @@ impl Workspace {
                     first: None,
                     text: session.map_or("", status::before_closing).to_owned(),
                     agree: Some("Close tab"),
+                    takes_away: true,
                     refuse: "Keep it",
                     tick: None,
                 }
@@ -2871,7 +2906,7 @@ impl Workspace {
                 .child(SharedString::from(tick.words))
         });
         let agree = question.agree.map(|words| {
-            main_button("agree", words, can_agree, look)
+            main_button("agree", words, can_agree, question.takes_away, look)
                 .named(&self.drawn, || "agree".to_owned())
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                     this.answer(true, window, cx);
@@ -2966,7 +3001,7 @@ impl Workspace {
         } else {
             "Enter starts it, Esc cancels"
         };
-        let start = main_button("start", "Start", prompt.task().is_some(), look).on_click(
+        let start = main_button("start", "Start", prompt.task().is_some(), false, look).on_click(
             cx.listener(|this, _: &ClickEvent, window, cx| {
                 this.submit_task(window, cx);
             }),
@@ -3031,12 +3066,18 @@ impl Workspace {
     fn rename_dialog(&self, prompt: &RenamePrompt, look: Look, cx: &mut Context<Self>) -> Div {
         let cancel = button("cancel", "Cancel", false, look)
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.dismiss(window, cx)));
-        let rename = main_button("rename", "Rename", prompt.submit() != Named::Open, look)
-            .named(&self.drawn, || "rename".to_owned())
-            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                let renamed = this.renaming.as_ref().map(RenamePrompt::submit);
-                this.renamed(renamed.unwrap_or(Named::Open), window, cx);
-            }));
+        let rename = main_button(
+            "rename",
+            "Rename",
+            prompt.submit() != Named::Open,
+            false,
+            look,
+        )
+        .named(&self.drawn, || "rename".to_owned())
+        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+            let renamed = this.renaming.as_ref().map(RenamePrompt::submit);
+            this.renamed(renamed.unwrap_or(Named::Open), window, cx);
+        }));
         Self::dialog_content(
             format!("Rename the branch {}", prompt.branch),
             asked(look)
@@ -3127,6 +3168,22 @@ impl Workspace {
             )
     }
 
+    /// The keys that do what a menu offers. They are for what is shown: a
+    /// menu of something else does not have them.
+    fn keys_of(&self, action: &Action) -> Option<&'static str> {
+        match action {
+            Action::NewTab {
+                place,
+                runs: Runs::Terminal,
+            } if *place == self.place => Some("Ctrl+Shift+T"),
+            Action::NewTask { repository } if *repository == self.place.repository => {
+                Some("Ctrl+Shift+N")
+            }
+            Action::CloseSession(tab) if self.selected() == Some(tab) => Some("Ctrl+Shift+W"),
+            _ => None,
+        }
+    }
+
     /// The menu that is open, kept inside the window.
     fn open_menu_box(&self, look: Look, cx: &mut Context<Self>) -> Option<AnyElement> {
         let colors = look.colors;
@@ -3162,6 +3219,10 @@ impl Workspace {
             items = items.child(
                 div()
                     .id(("menu-item", index))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(28.))
                     .px(px(12.))
                     .py(px(4.))
                     .rounded(px(5.))
@@ -3171,7 +3232,10 @@ impl Workspace {
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         this.choose(to_do.clone(), window, cx);
                     }))
-                    .child(SharedString::from(action.label())),
+                    .child(SharedString::from(action.label()))
+                    // Of the color of the line, which changes under the
+                    // pointer.
+                    .children(self.keys_of(action).map(|keys| small(keys).opacity(0.7))),
             );
         }
         let menu = deferred(

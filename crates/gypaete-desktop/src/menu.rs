@@ -184,18 +184,20 @@ pub(crate) fn to_start(place: &Place, agents: &[AgentInfo]) -> Vec<Action> {
 }
 
 /// What a place without a tab offers in the middle of the window, line by
-/// line: a terminal, then the agents that are offered beside one another,
-/// then, in the main working tree of a repository, a new worktree. What is
-/// opened by the first two works in the place itself.
+/// line: in the main working tree of a repository, a new worktree first, as
+/// that is where work is best done; then a terminal, then the agents that
+/// are offered beside one another. What is opened by the last two works in
+/// the place itself.
 pub(crate) fn of_empty_place(place: &Place, agents: &[AgentInfo]) -> Vec<Vec<Action>> {
     let mut terminal = to_start(place, agents);
     let agents_here = terminal.split_off(1);
-    let mut lines = vec![terminal];
-    if !agents_here.is_empty() {
-        lines.push(agents_here);
-    }
+    let mut lines = Vec::new();
     if !place.is_loose() && !place.is_attached() {
         lines.push(vec![new_worktree(&place.repository, agents)]);
+    }
+    lines.push(terminal);
+    if !agents_here.is_empty() {
+        lines.push(agents_here);
     }
     lines
 }
@@ -393,15 +395,15 @@ mod tests {
         assert_eq!(
             lines(&main, &agents()),
             [
+                vec!["New worktree with Mistral Vibe…"],
                 vec!["Terminal"],
                 vec!["Claude Code", "Mistral Vibe"],
-                vec!["New worktree with Mistral Vibe…"],
             ]
         );
         // Without an agent, there is no line for them.
         assert_eq!(
             lines(&main, &[]),
-            [vec!["Terminal"], vec!["New worktree with a terminal…"]]
+            [vec!["New worktree with a terminal…"], vec!["Terminal"]]
         );
         // A worktree is made from the main working tree of a repository.
         for place in [Place::new("app", "fix"), Place::default()] {

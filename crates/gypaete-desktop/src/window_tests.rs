@@ -3352,7 +3352,7 @@ fn a_repository_without_a_tab_offers_a_terminal_an_agent_or_a_worktree() {
     let claude = harness.part("first:Claude Code");
     let codex = harness.part("first:Codex");
     let worktree = harness.part("first-worktree");
-    assert!(terminal.bottom() < claude.top() && claude.bottom() < worktree.top());
+    assert!(worktree.bottom() < terminal.top() && terminal.bottom() < claude.top());
     assert!(claude.top() == codex.top() && claude.right() < codex.left());
 
     // A worktree asks for its name first, with the agent that is preferred.
