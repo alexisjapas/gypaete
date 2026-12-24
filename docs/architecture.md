@@ -311,7 +311,7 @@ not the runtime directory: `$GYPAETE_DATA_DIR` if set, else
 
 | File | What it is |
 |---|---|
-| `repositories.json` | The repositories the daemon was told about: a name and the path of the main working tree, for each. Written beside itself and renamed, so that it is never read half written. |
+| `repositories.json` | The repositories the daemon was told about: a name and the path of the main working tree, for each, in the order of the list. Written beside itself and renamed, so that it is never read half written. |
 | `theme` | The theme the window was left in, `light` or `dark`. Written by the window, not by the daemon. |
 | `list` | The width the user gave the list of the window, in pixels, and `folded` when it was left folded. Written by the window, not by the daemon. |
 | `settings` | Who draws the title and the buttons of the window (`frame desktop`, `own` or `bare`), and whether anything moves in it (`animations on` or `off`). Written by the window, not by the daemon, once a choice is made. |
@@ -405,7 +405,8 @@ and `ReadChange` the lines of one of them, part by part. `TellAgent` hands
 the agent of a session a message of its user, if it is at rest. The branch of a
 worktree is given another name by
 `RenameBranch`, and `RelocateRepository` tells where a repository is now
-that its directory was moved. `MarkReady` says that a worktree can be
+that its directory was moved. `MoveRepository` puts a repository before
+another one in the list, or last. `MarkReady` says that a worktree can be
 merged, `UnmarkReady` takes it back, and `MergeWorktree` merges it and
 removes it. `PushBranch`, `PullBranch` and `FetchRemotes` are what goes on
 with the remotes. `UpdateWorktree` has the agent of a worktree that was ready, and
@@ -413,7 +414,10 @@ that a merge made late, asked to take in what was merged, when it is its
 turn, and `LeaveWorktree` takes it out of that line, or all those of the
 repository; what a listing says of each worktree says where it is there. `Propose` puts a session to start to the user, which is then
 part of what is told of the session it comes from; a session is created from
-it by its number, and `DismissProposal` forgets it. A client that subscribed is told
+it by its number, and `DismissProposal` forgets it. `HandOver` passes a
+request of the user on from one session to the agent of another, which the
+daemon holds until it can write it, and tells of in both sessions;
+`EndHandover` withdraws it, or puts away one that is over. A client that subscribed is told
 when the daemon changed its repositories or their worktrees, and when the
 agent of a session in a repository ends its turn, without being told what
 changed: it asks for the list again.
@@ -843,6 +847,11 @@ command line, and from the window for what is said at the end:
   (`git worktree repair`), those that were inside its directory and moved
   with it included, and the sessions that were stopped in that directory
   start again in the new one. Only the window asks for it today.
+- **The order of the repositories** is that of `repositories.json`: they are
+  listed in it, and so are their worktrees. One that is added goes last, and
+  `MoveRepository` gives it another place
+  ([ADR-0037](adr/0037-the-daemon-keeps-the-order-of-the-repositories.md)).
+  Only the window asks for it today.
 - **Another name for a branch.** `RenameBranch` renames the branch that a
   worktree has checked out, with `git branch --move`. The directory of the
   worktree, and the name the daemon calls it by, stay as they were: programs
@@ -949,12 +958,19 @@ command line, and from the window for what is said at the end:
   as a client does and only then. It writes it as one paste with its Enter,
   in one piece.
 - **What is off topic**
-  ([ADR-0031](adr/0031-an-agent-proposes-a-session-for-what-is-off-topic.md),
-  proposed). `gypaete propose --name <name> "<what it is about>"`, typed by
-  an agent in its session with a first message on the standard input,
-  proposes to the user to start another one, in a new worktree made from what
-  the main working tree has checked out. Nothing starts until the user says
-  so in the window. The daemon holds what is proposed in memory, while the
+  ([ADR-0031](adr/0031-an-agent-proposes-a-session-for-what-is-off-topic.md)
+  and [ADR-0038](adr/0038-a-request-goes-to-the-agent-on-its-subject.md),
+  both proposed). `gypaete propose`, typed by an agent in its session, lists
+  the other agents and worktrees of the repository, what each is about, and
+  how to pass a request on. Typed again with what it is about and a message
+  on the standard input, it does one of three things. `--to <session>` hands
+  the request over to the agent of that session, without the user having to
+  do anything: `handovers.rs` keeps what is told of it, and `messages.rs`
+  holds the message until that agent is at rest and its line is empty. Only
+  Claude Code can be handed one. `--in <worktree>` proposes to the user to
+  start an agent in a worktree that has none, and `--name <name>` in a new
+  worktree made from what the main working tree has checked out. Nothing
+  starts until the user says so in the window. The daemon holds what is proposed in memory, while the
   session runs. Claude Code and Codex are told when to do it as their
   conversation starts, in any working tree of a repository Gypaete knows: for
   a request that has nothing to do with the conversation and that can be
@@ -1020,6 +1036,13 @@ sight. From the list and the tabs:
   on the screen what is there; "Dismiss" forgets it. No key does either.
   From another place, the line of the worktree says that something is
   proposed, unless an agent waits there.
+- **A request that is handed over** is shown in the same place, in both
+  worktrees. Where it comes from: where it goes, why it is not given yet,
+  then that it was, until "Dismiss". Where it goes: the same until it is
+  written. "Withdraw" takes it back until then, "Show" leads to the agent it
+  is for, and "Start its agent" starts a session that is stopped. One whose
+  agent was closed first says that it was not handed over, on the line of the
+  worktree it comes from too.
 - **A worktree that is ready to be merged** says so on its line, with what
   was done and the mark of what is done, or that the main working tree moved
   on since. An agent that works or that waits there is told first. "Mark as
@@ -1125,6 +1148,10 @@ sight. From the list and the tabs:
 - **A repository is forgotten** from the menu of its line, after a question
   that Enter answers. Nothing is deleted: its folder, its worktrees and its
   branches stay, and what runs there goes on.
+- **A repository is moved** by dragging its name, in the wide list as in the
+  folded one. Over another repository it takes its place, which a line shows
+  before it is let go; above them all it goes first, and under them last. The
+  daemon keeps the order, so every window has it.
 
 The edge of the list is dragged to give it another width. Two clicks there,
 or on the marble under its last line, make it as wide as what is written in
@@ -1132,11 +1159,14 @@ it, and two more give it back its standard width, which follows that of the
 window. A click on the eye above the list folds it, and so does dragging its
 edge near the side of the window: each repository then has its name written
 from bottom to top, in the middle of the marks of its working trees, and what
-they are called under the pointer. The mark of the main one is large, and
-those of its worktrees are half as high, under it. Four fit: of more than
-that, the one that is shown and those where an agent waits are always there,
-then come those that are done, that work, and the others. The last cell says
-how many are left out, and a click on it unfolds the list. A click on the eye again, or dragging the
+they are called under the pointer. The main one is a square, and its
+worktrees are smaller ones under it, two on a line. The repository of the
+place that is shown has them all, up to two thirds of the height of the list.
+The others have four lines of them at most, and fewer when there is not room
+for that, down to one; the list scrolls when that is still too much. Of the worktrees there
+is no room for, the last cell says how many they are, and a click on it
+unfolds the list: the one that is shown and those where an agent waits are
+always there, then come those that are done, that work, and the others. A click on the eye again, or dragging the
 edge back, unfolds it. Under a list that is too narrow for its words,
 "Settings" is the first to have only its sign, then "Add a repository" is
 cut. The width is kept in the file `list` of the data
@@ -1416,6 +1446,9 @@ What milestone 1 leaves out, short of what a terminal user would expect:
   says that something is typed or open in its terminal.
 - A session that was proposed and not started is forgotten when the daemon
   restarts, and when the session it was proposed from stops.
+- A request that is handed over and not written yet is forgotten when the
+  daemon restarts. Only Claude Code can be handed one: for a worktree where
+  another agent works, `gypaete propose` says to tell the user.
 - Agents other than Claude Code and Codex are not told of `gypaete propose`,
   and cannot be started with a first message by it.
 - Whether what an agent said last was read is only known by the window that

@@ -218,11 +218,15 @@ What it does and does not do:
   Code and Codex are told of it when they start in a worktree; what your
   `AGENTS.md` or `CLAUDE.md` says about committing and merging comes first.
 - When you ask an agent for something that has nothing to do with its work, it
-  proposes a session for it instead of mixing the two, with `gypaete
-  propose`. What it proposes is shown above its terminal, with the message the
-  new agent would get: "Start" gives it a worktree of its own, made from what
-  the main working tree has checked out. Nothing starts by itself. Claude Code
-  and Codex are told of it when they start in a repository Gypaete knows.
+  passes it on with `gypaete propose` instead of mixing the two. If an agent
+  is on that subject already, in another worktree, it is given your request
+  once it is at rest: both worktrees show it above the terminal, and you can
+  withdraw it until then. If a worktree is on that subject and has no agent,
+  starting one there is proposed to you, and otherwise in a new worktree, made
+  from what the main working tree has checked out. You see the message the new
+  agent would get, and nothing starts until you click "Start". Claude Code and
+  Codex are told of it when they start in a repository Gypaete knows; only
+  Claude Code can be handed a request.
 - You merge, from the window. "Review" on the line leads to what the agent said
   last. "Merge" takes its place once that was on your screen: one answer
   brings the branch of the main working tree forward, on your machine only,

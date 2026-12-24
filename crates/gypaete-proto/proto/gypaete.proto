@@ -647,6 +647,8 @@ message ClientMessage {
     // Reply: `Ok`, once the remotes answered or, unless a user asked, could
     // not. The clients that subscribed are told when something changed.
     FetchRemotes fetch_remotes = 49;
+    // Reply: `Ok`.
+    MoveRepository move_repository = 50;
     // Pass a request of the user on, from the session this is about to the
     // agent of another one of the same repository. Reply: `Ok` once the
     // daemon holds it.
@@ -754,6 +756,15 @@ message RelocateRepository {
   string name = 1;
   // An absolute path anywhere inside it, where it is now.
   string path = 2;
+}
+
+// Gives a repository another place in the list of repositories, which has the
+// order its users gave it. Their worktrees are listed in that order too.
+message MoveRepository {
+  // The name of the repository.
+  string name = 1;
+  // The name of the one it goes before. Empty: after all the others.
+  string before = 2;
 }
 
 message ListRepositories {}

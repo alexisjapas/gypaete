@@ -617,6 +617,9 @@ pub enum ClientRequest {
     /// `path` is absolute, and anywhere inside it. Answered with
     /// [`ServerReply::Repository`].
     RelocateRepository { name: String, path: String },
+    /// Puts a repository before another one in the list, or after all of
+    /// them when `before` is empty. Answered with [`ServerReply::Ok`].
+    MoveRepository { name: String, before: String },
     /// Answered with [`ServerReply::Repositories`].
     ListRepositories,
     /// The worktrees of one repository, named or given by an absolute path
@@ -1004,6 +1007,13 @@ impl WireMessage for ClientMessage {
                     path: path.clone(),
                 }),
             ),
+            ClientRequest::MoveRepository { name, before } => (
+                None,
+                Body::MoveRepository(wire::MoveRepository {
+                    name: name.clone(),
+                    before: before.clone(),
+                }),
+            ),
             ClientRequest::ListRepositories => {
                 (None, Body::ListRepositories(wire::ListRepositories {}))
             }
@@ -1280,6 +1290,10 @@ impl WireMessage for ClientMessage {
             Some(Body::RelocateRepository(relocate)) => ClientRequest::RelocateRepository {
                 name: relocate.name,
                 path: relocate.path,
+            },
+            Some(Body::MoveRepository(moved)) => ClientRequest::MoveRepository {
+                name: moved.name,
+                before: moved.before,
             },
             Some(Body::ListRepositories(_)) => ClientRequest::ListRepositories,
             Some(Body::ListWorktrees(list)) => ClientRequest::ListWorktrees {
@@ -2373,6 +2387,14 @@ mod tests {
             ClientRequest::RelocateRepository {
                 name: "gypaete".to_owned(),
                 path: "/srv/code/gypaete".to_owned(),
+            },
+            ClientRequest::MoveRepository {
+                name: "gypaete".to_owned(),
+                before: "site".to_owned(),
+            },
+            ClientRequest::MoveRepository {
+                name: "gypaete".to_owned(),
+                before: String::new(),
             },
             ClientRequest::ProposeWorktree {
                 repository: "gypaete".to_owned(),

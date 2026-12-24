@@ -68,6 +68,11 @@ struct Playing {
 }
 
 impl Bones {
+    /// Where the list was last drawn.
+    pub(super) fn list(&self) -> Bounds<Pixels> {
+        self.room.get()
+    }
+
     /// A worktree is being merged or removed.
     pub(super) fn leaves(&mut self, place: Place) {
         self.leaving.insert(place, false);

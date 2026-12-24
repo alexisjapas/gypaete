@@ -11,6 +11,7 @@
 
 use std::path::Path;
 
+use gpui::{Pixels, px};
 use gypaete_client::{SessionId, SessionInfo, WorktreeInfo};
 
 /// Where sessions are: one working tree of a repository, or outside of
@@ -152,22 +153,81 @@ pub(crate) fn latest_in<'a>(sessions: &'a [SessionInfo], place: &Place) -> Optio
         .max_by_key(|session| (!session.stopped, session.created_unix_ms))
 }
 
-/// How many worktrees of a repository a folded list shows under its main
-/// working tree, when it has more: the last one of them says how many
-/// others there are.
-const STACKED: usize = 4;
+/// How many worktrees a folded list shows next to each other.
+pub(crate) const ACROSS: usize = 2;
+/// How many rows of them a folded list shows under the main working tree of
+/// a repository, when it has more: the last one says how many others there
+/// are. The repository that is open can have more than that, and the others
+/// less.
+const ROWS: usize = 4;
+const STACKED: usize = ROWS * ACROSS;
+/// How much of a folded list the repository that is open can take.
+const MOST_FOR_THE_OPEN: f32 = 2. / 3.;
+
+/// A repository of a folded list.
+pub(crate) struct Stack {
+    /// How little each of its lines can be left out, as [`that_fit`] wants
+    /// it.
+    pub(crate) ranks: Vec<u8>,
+    /// It has the place that is shown.
+    pub(crate) open: bool,
+}
+
+/// Which lines of each repository a folded list shows, when it is `room`
+/// high. The one that is open has all of its own, up to two thirds of the
+/// room, and the others share what it leaves. `height` tells how high the
+/// repository at an index is with so many lines, the one that says how many
+/// are left out being one.
+pub(crate) fn share_the_room(
+    stacks: &[Stack],
+    room: Pixels,
+    height: impl Fn(usize, usize) -> Pixels,
+) -> Vec<Vec<usize>> {
+    let high = |at: usize, shown: &[usize]| {
+        let left_out = shown.len() < stacks[at].ranks.len();
+        height(at, shown.len() + usize::from(left_out))
+    };
+    let of_open = |at: usize, ranks: &[u8]| {
+        (STACKED + 1..ranks.len())
+            .rev()
+            .map(|stacked| that_fit(ranks, stacked))
+            .find(|shown| high(at, shown) <= room * MOST_FOR_THE_OPEN)
+            .unwrap_or_else(|| that_fit(ranks, STACKED))
+    };
+    let with = |stacked: usize| -> Vec<Vec<usize>> {
+        let stacks = stacks.iter().enumerate();
+        stacks
+            .map(|(at, stack)| match stack.open {
+                true => of_open(at, &stack.ranks),
+                false => that_fit(&stack.ranks, stacked),
+            })
+            .collect()
+    };
+    let fits = |shown: &Vec<Vec<usize>>| {
+        let heights = shown.iter().enumerate().map(|(at, shown)| high(at, shown));
+        heights.fold(px(0.), |sum, height| sum + height) <= room
+    };
+    // With the least of each the list scrolls, if that is still too much.
+    (2..=ROWS)
+        .rev()
+        .map(|rows| with(rows * ACROSS))
+        .find(fits)
+        .unwrap_or_else(|| with(ACROSS))
+}
 
 /// Which lines of a repository a folded list shows, in their order, given
 /// how little each can be left out: the first line, all those of rank 0, and
-/// then as many as there is room for, the lowest ranks first.
-pub(crate) fn that_fit(ranks: &[u8]) -> Vec<usize> {
-    if ranks.len() <= 1 + STACKED {
+/// then as many as there is room for, the lowest ranks first. There is room
+/// for `stacked` under the first line, with the one that says how many are
+/// left out.
+fn that_fit(ranks: &[u8], stacked: usize) -> Vec<usize> {
+    if ranks.len() <= 1 + stacked {
         return (0..ranks.len()).collect();
     }
     let mut attached: Vec<usize> = (1..ranks.len()).collect();
     attached.sort_by_key(|at| ranks[*at]);
     let needed = attached.iter().filter(|at| ranks[**at] == 0).count();
-    attached.truncate(needed.max(STACKED - 1));
+    attached.truncate(needed.max(stacked - 1));
     attached.push(0);
     attached.sort_unstable();
     attached
@@ -273,6 +333,36 @@ pub(crate) fn rows(sessions: &[SessionInfo], worktrees: &[WorktreeInfo]) -> Vec<
     rows
 }
 
+/// The repositories the daemon listed, in its order, which is that of the
+/// list.
+pub(crate) fn repositories(worktrees: &[WorktreeInfo]) -> Vec<&str> {
+    let mut names: Vec<&str> = Vec::new();
+    for worktree in worktrees {
+        if !names.contains(&worktree.repository.as_str()) {
+            names.push(&worktree.repository);
+        }
+    }
+    names
+}
+
+/// Puts the worktrees of a repository before those of another one, or after
+/// all the others when `before` is empty, as the daemon does with the
+/// repositories themselves.
+pub(crate) fn reorder(worktrees: &mut Vec<WorktreeInfo>, repository: &str, before: &str) {
+    if repository == before {
+        return;
+    }
+    let (moved, mut others): (Vec<_>, Vec<_>) = std::mem::take(worktrees)
+        .into_iter()
+        .partition(|worktree| worktree.repository == repository);
+    let to = others
+        .iter()
+        .position(|worktree| worktree.repository == before)
+        .unwrap_or(others.len());
+    others.splice(to..to, moved);
+    *worktrees = others;
+}
+
 /// The places of the list, from its first line to its last.
 pub(crate) fn places(rows: &[Row]) -> Vec<Place> {
     rows.iter()
@@ -333,6 +423,7 @@ mod tests {
 
     #[test]
     fn a_folded_list_leaves_out_what_matters_least() {
+        let that_fit = |ranks: &[u8]| that_fit(ranks, 4);
         assert_eq!(that_fit(&[]), Vec::<usize>::new());
         assert_eq!(that_fit(&[5]), [0]);
         assert_eq!(that_fit(&[5, 5, 5, 5, 5]), [0, 1, 2, 3, 4]);
@@ -341,6 +432,60 @@ mod tests {
         assert_eq!(that_fit(&[5, 5, 2, 5, 1, 0]), [0, 2, 4, 5]);
         // What waits is never left out.
         assert_eq!(that_fit(&[5, 0, 0, 1, 0, 0, 5]), [0, 1, 2, 4, 5]);
+    }
+
+    #[test]
+    fn the_open_repository_has_what_it_needs_and_the_others_share_the_rest() {
+        // How many lines of each are shown, when a row is ten high.
+        let shown = |lines: &[usize], open: usize, room: f32| -> Vec<usize> {
+            let stacks: Vec<Stack> = lines
+                .iter()
+                .enumerate()
+                .map(|(at, lines)| Stack {
+                    ranks: vec![5; *lines],
+                    open: at == open,
+                })
+                .collect();
+            let shared = share_the_room(&stacks, px(room), |_, lines| {
+                px(10. * (1 + (lines - 1).div_ceil(ACROSS)) as f32)
+            });
+            shared.iter().map(Vec::len).collect()
+        };
+        // There is room: all of the open one, and of the others the main
+        // working tree, seven, and how many are left out.
+        assert_eq!(shown(&[1, 11, 11, 4], 1, 1000.), [1, 11, 8, 4]);
+        assert_eq!(shown(&[1, 11, 11, 4], 2, 1000.), [1, 8, 11, 4]);
+        assert_eq!(shown(&[1, 11, 11, 4], 0, 1000.), [1, 8, 8, 4]);
+        // Less, and the others give way, down to one row under the first.
+        assert_eq!(shown(&[1, 11, 11, 4], 1, 150.), [1, 11, 8, 4]);
+        assert_eq!(shown(&[1, 11, 11, 4], 1, 140.), [1, 11, 6, 4]);
+        assert_eq!(shown(&[1, 11, 11, 4], 1, 130.), [1, 11, 4, 4]);
+        assert_eq!(shown(&[1, 11, 11, 4], 1, 120.), [1, 11, 2, 2]);
+        // It never has more than two thirds: ten rows under the first, and
+        // the last one of them says how many are left out.
+        assert_eq!(shown(&[1, 40, 2], 1, 165.), [1, 20, 2]);
+        // Nor less than the others have when there is room.
+        assert_eq!(shown(&[1, 40, 11], 1, 30.), [1, 8, 2]);
+        assert_eq!(shown(&[], 0, 30.), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn a_repository_goes_before_another_with_its_worktrees() {
+        let listed = [("a", ""), ("a", "x"), ("b", ""), ("c", ""), ("c", "y")];
+        let moved = |repository: &str, before: &str| {
+            let mut worktrees = listed.map(|(of, name)| worktree(of, name)).to_vec();
+            reorder(&mut worktrees, repository, before);
+            assert_eq!(worktrees.len(), listed.len());
+            let names = worktrees.iter().map(|worktree| worktree.name.as_str());
+            let names: Vec<&str> = names.filter(|name| !name.is_empty()).collect();
+            (repositories(&worktrees).concat(), names.concat())
+        };
+        let order = |repositories: &str, names: &str| (repositories.to_owned(), names.to_owned());
+        assert_eq!(moved("c", "a"), order("cab", "yx"));
+        assert_eq!(moved("a", "c"), order("bac", "xy"));
+        assert_eq!(moved("a", ""), order("bca", "yx"));
+        assert_eq!(moved("b", "b"), order("abc", "xy"));
+        assert_eq!(moved("d", "a"), order("abc", "xy"));
     }
 
     fn session(id: &str, created: u64, repository: &str, worktree: &str) -> SessionInfo {

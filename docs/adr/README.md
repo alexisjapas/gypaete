@@ -1,5 +1,3 @@
-| [0035](0035-the-daemon-talks-to-remotes.md) | The daemon pushes, pulls and fetches, and fetches on a timer while a window is open (refines 0009 and 0018) | Proposed |
-| [0036](0036-the-changes-are-beside-the-terminal.md) | The changes are shown beside the terminal, or with all the room (refines 0032) | Proposed |
 # Architecture decision records
 
 An architecture decision record (ADR) is a short document that captures one
@@ -75,3 +73,7 @@ changed in an afternoon does not need one.
 | [0032](0032-the-changes-of-a-worktree-are-read-in-its-place.md) | The changes of a worktree are read in the window, before it is merged (refines 0009, 0024 and 0029) | Accepted |
 | [0033](0033-the-agents-of-late-worktrees-are-asked-one-at-a-time.md) | After a merge, the agents of those it made late are asked to take it in, one at a time (refines 0018, 0028 and 0029) | Accepted |
 | [0034](0034-a-selection-reaches-into-the-history-by-line-numbers.md) | A selection reaches into the history, by numbers the session host gives to lines (refines 0015, 0020 and 0021) | Accepted |
+| [0035](0035-the-daemon-talks-to-remotes.md) | The daemon pushes, pulls and fetches, and fetches on a timer while a window is open (refines 0009 and 0018) | Proposed |
+| [0036](0036-the-changes-are-beside-the-terminal.md) | The changes are shown beside the terminal, or with all the room (refines 0032) | Proposed |
+| [0037](0037-the-daemon-keeps-the-order-of-the-repositories.md) | The daemon keeps the order of the repositories, which the window changes by dragging one (refines 0018 and 0024) | Accepted |
+| [0038](0038-a-request-goes-to-the-agent-on-its-subject.md) | A request that is off topic goes to the agent that is on its subject, or else is proposed (refines 0031 and 0033) | Proposed |
