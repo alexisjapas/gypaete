@@ -3,22 +3,26 @@
 //!
 //! Nothing is looked at again after a delay. The daemon reports what
 //! changes, the kernel tells when the socket of a daemon appears, and the
-//! desktop tells what the user clicks: each is an event of one loop.
+//! desktop tells what the user clicks: each is an event of one loop. The
+//! one thing that comes with time is the eye that blinks.
 
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt as _;
 use std::os::unix::process::CommandExt as _;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
+use std::time::Instant;
 
 use gypaete_client::{
     Client, ClientEvent, OwnProgram, RUNTIME_DIR_VARIABLE, RuntimeDir, SessionId, SessionInfo,
-    daemon_program, wait_for_starting_daemon, window_program,
+    animations_in, daemon_program, settings_file, wait_for_starting_daemon, window_program,
 };
 
-use crate::notifier::{self, Notifier};
+use crate::blinks::Blinks;
+use crate::eye::Drawing;
+use crate::notifier::{self, Notifier, Told};
 use crate::shown::{self, Action, Build, Daemon, Shown};
 use crate::{describe, eye, watch};
 
@@ -53,9 +57,8 @@ enum Event {
     /// Another icon was started for the directory, and left the path of its
     /// program.
     Next,
-    /// The user asked for something, and the desktop gave this for a
-    /// window that opens in answer to take the focus.
-    Asked(Action, Option<String>),
+    /// The desktop told something of the icon.
+    Desktop(Told),
     /// What the user asked for could not be done.
     Failed(String),
     /// The session bus is no more: nothing can show the icon.
@@ -93,6 +96,9 @@ struct Tray {
     /// The session bus is no more: there is nobody to tell that the icon
     /// leaves.
     bus_gone: bool,
+    /// There is a notification area to show the icon.
+    area: bool,
+    blinks: Blinks,
 }
 
 /// Shows the icon and follows the daemon until the user removes the icon,
@@ -138,21 +144,23 @@ pub(crate) fn run(config: Config) -> Result<(), String> {
         failure,
         leaving: false,
         bus_gone: false,
+        area: true,
+        blinks: Blinks::default(),
     };
     tray.give_way();
     tray.connect();
 
     // Before the icon is there: once it is, the end of the bus is not
     // missed, and a bus that cannot be reached shows no icon at all.
-    let asked = events.clone();
+    let told = events.clone();
     notifier::when_the_bus_is_gone(move || {
         let _ = events.send(Event::BusGone);
     })?;
     let notifier = Notifier::start(
         tray.shown(),
         &drawings,
-        Box::new(move |action, token| {
-            let _ = asked.send(Event::Asked(action, token));
+        Box::new(move |what| {
+            let _ = told.send(Event::Desktop(what));
         }),
     )?;
     log::info!(
@@ -161,15 +169,26 @@ pub(crate) fn run(config: Config) -> Result<(), String> {
     );
 
     let mut shown = tray.shown();
-    // Never ends by itself: the icon holds a sender too.
-    while let Ok(event) = inbox.recv() {
-        if tray.handle(event) == Flow::Leave {
-            break;
+    let mut drawing = Drawing::at_rest(shown.eye);
+    tray.look();
+    loop {
+        let now = Instant::now();
+        let (was, drawn) = (shown, drawing);
+        shown = tray.shown();
+        drawing = Drawing::blinking(shown.eye, tray.blinks.closed(may_move, now));
+        if shown != was || drawing != drawn {
+            notifier.show(shown.clone(), drawing);
         }
-        let now = tray.shown();
-        if now != shown {
-            notifier.show(now.clone());
-            shown = now;
+        match wait(&inbox, tray.blinks.wakes(now)) {
+            Next::Event(event) => {
+                if tray.handle(event) == Flow::Leave {
+                    break;
+                }
+                tray.look();
+            }
+            Next::Time => {}
+            // Never: the icon holds a sender too.
+            Next::Nothing => break,
         }
     }
     if !tray.bus_gone {
@@ -178,7 +197,40 @@ pub(crate) fn run(config: Config) -> Result<(), String> {
     Ok(())
 }
 
+/// What ended a wait.
+enum Next {
+    Event(Event),
+    /// It is time to look at the eye.
+    Time,
+    Nothing,
+}
+
+/// Waits for something to happen, and no longer than until `wakes`.
+fn wait(inbox: &Receiver<Event>, wakes: Option<Instant>) -> Next {
+    let Some(wakes) = wakes else {
+        return inbox.recv().map_or(Next::Nothing, Next::Event);
+    };
+    match inbox.recv_timeout(wakes.saturating_duration_since(Instant::now())) {
+        Ok(event) => Next::Event(event),
+        Err(RecvTimeoutError::Timeout) => Next::Time,
+        Err(RecvTimeoutError::Disconnected) => Next::Nothing,
+    }
+}
+
+/// Whether the user lets things move, which they choose in the window. Read
+/// when the eye is about to blink, and at no other time.
+fn may_move() -> bool {
+    // Without the file, nothing was chosen.
+    std::fs::read_to_string(settings_file()).map_or(true, |words| animations_in(&words))
+}
+
 impl Tray {
+    /// Tells the eye whether it is open where the user can see it.
+    fn look(&mut self) {
+        let seen = self.area && self.daemon.is_some();
+        self.blinks.seen(seen, Instant::now());
+    }
+
     fn shown(&self) -> Shown {
         let daemon = match &self.daemon {
             None => Daemon::Absent,
@@ -302,7 +354,9 @@ impl Tray {
             }
             // From a connection that was given up.
             Event::Daemon(..) => {}
-            Event::Asked(action, token) => return self.asked(action, token),
+            Event::Desktop(Told::Asked(action, token)) => return self.asked(action, token),
+            Event::Desktop(Told::Opened) => self.blinks.clicked(may_move, Instant::now()),
+            Event::Desktop(Told::Area(area)) => self.area = area,
             Event::Failed(reason) => self.failure = Some(reason),
             Event::BusGone => {
                 log::info!("the session bus is gone, and the icon with it");

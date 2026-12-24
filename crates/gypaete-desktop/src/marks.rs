@@ -9,9 +9,13 @@ use gpui::{
     Bounds, Hsla, Image, ImageFormat, IntoElement, LineCap, PathBuilder, PathStyle, Pixels, Point,
     Rgba, Size, StrokeOptions, Window, canvas, point, prelude::*, px, size,
 };
+use gypaete_eye::{GLOBE, IRIS, LIDS, Lid, Open, PUPIL, ease};
 
 use crate::status::Mark;
 use crate::theme::Theme;
+
+/// The eye of Gypaete, as in the notification area: the same drawings.
+pub(crate) use gypaete_eye::Eye;
 
 /// The side of a mark. The drawings are given in these units.
 const SIDE: f32 = 16.;
@@ -86,15 +90,6 @@ fn drawing_of(
     )
     .flex_shrink_0()
     .size(side)
-}
-
-/// Slow, then fast, then slow again: from 0 to 1.
-pub(crate) fn ease(part: f32) -> f32 {
-    if part < 0.5 {
-        4. * part.powi(3)
-    } else {
-        1. - (2. - 2. * part).powi(3) / 2.
-    }
 }
 
 /// How far around the eye its lids are, as an angle, and how large its
@@ -354,33 +349,6 @@ pub(crate) fn sign(theme: Theme, color: Hsla) -> impl IntoElement {
     })
 }
 
-/// The eye of Gypaete, as in the notification area: the same drawings.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Eye {
-    Awake,
-    /// Agents work.
-    Working,
-    /// Many do.
-    Busy,
-    /// An agent waits.
-    Attention,
-    /// There is no daemon, or the session is stopped.
-    Asleep,
-}
-
-impl Eye {
-    /// The eye of a daemon that runs, with this many agents that wait and
-    /// that work: the same as the icon of the notification area shows.
-    pub(crate) fn open(waiting: usize, working: usize) -> Self {
-        match (waiting, working) {
-            (0, 0) => Eye::Awake,
-            (0, 1..=2) => Eye::Working,
-            (0, _) => Eye::Busy,
-            _ => Eye::Attention,
-        }
-    }
-}
-
 /// How the eye is when it is not at rest.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Pose {
@@ -389,106 +357,6 @@ pub(crate) struct Pose {
     pub(crate) keen: f32,
     /// How far its lids are closed, from 0 to 1.
     pub(crate) closed: f32,
-}
-
-/// The side of the drawings of the eye, and the middle of it.
-const EYE_SIDE: f32 = 64.;
-const EYE_MIDDLE: f32 = 32.;
-
-/// The colors of the eye, which are the same in both themes.
-const LIDS: u32 = 0xa0_2e_5b;
-const GLOBE: u32 = 0xe0_18_2d;
-const IRIS: u32 = 0xff_ee_cb;
-const PUPIL: u32 = 0x1a_0d_13;
-
-/// The radii of an eye that is open: those of its globe, of its iris and of
-/// its pupil, and that of the curve of its lids along the globe.
-struct Open {
-    globe: f32,
-    iris: f32,
-    pupil: f32,
-    lids: f32,
-}
-
-impl Eye {
-    /// What the drawing of this eye is made of. `None` for the closed one.
-    fn radii(self) -> Option<Open> {
-        let (globe, iris, pupil, lids) = match self {
-            Eye::Awake => (16., 10.4, 5.4, 40.07),
-            Eye::Working => (18.6, 11.6, 5.8, 36.35),
-            Eye::Busy => (21.2, 12.8, 6.4, 33.86),
-            Eye::Attention => (24., 14., 7., 32.27),
-            Eye::Asleep => return None,
-        };
-        Some(Open {
-            globe,
-            iris,
-            pupil,
-            lids,
-        })
-    }
-}
-
-/// One of the two lids, the other being the same turned half way round: a
-/// curve along the outside of the eye, from one end to the other, and
-/// another one back along its globe.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Lid {
-    ends: [(f32, f32); 2],
-    outside: f32,
-    /// What the curve back is pulled to, from its start and from its end.
-    pulls: [(f32, f32); 2],
-}
-
-impl Lid {
-    /// The lid of the closed eye, as it is drawn.
-    const CLOSED: Self = Self {
-        ends: [(3.67, 37.16), (60.33, 23.04)],
-        outside: 29.2,
-        pulls: [(46., 42.1), (18., 18.1)],
-    };
-
-    /// The lid of an open eye, whose curve along the globe has this radius,
-    /// once it is `nearer` to the outside than it is drawn.
-    fn open(radius: f32, nearer: f32) -> Self {
-        let ends: [(f32, f32); 2] = [(1.3, 36.31), (59.37, 17.45)];
-        let [(x0, y0), (x1, y1)] = ends;
-        let (dx, dy) = (x1 - x0, y1 - y0);
-        let half = dx.hypot(dy) / 2.;
-        // How far the curve goes from the line between its ends, and the
-        // radius of the one that goes further.
-        let deep = radius - (radius * radius - half * half).sqrt() + nearer;
-        let radius = (half * half + deep * deep) / (2. * deep);
-        // The same curve, given by what it is pulled to.
-        let angle = (half / radius).asin();
-        let pull = 4. / 3. * (angle / 2.).tan() * radius;
-        let (along, across) = (pull * angle.cos(), pull * angle.sin());
-        let (ux, uy) = (dx / (2. * half), dy / (2. * half));
-        Self {
-            ends,
-            outside: 31.,
-            pulls: [
-                (x1 - along * ux + across * uy, y1 - along * uy - across * ux),
-                (x0 + along * ux + across * uy, y0 + along * uy - across * ux),
-            ],
-        }
-    }
-
-    /// This lid, `part` of the way to another.
-    fn towards(self, other: Self, part: f32) -> Self {
-        let between = |from: f32, to: f32| from + (to - from) * part;
-        let points = |from: [(f32, f32); 2], to: [(f32, f32); 2]| {
-            [0, 1].map(|at| {
-                let ((x0, y0), (x1, y1)) = (from[at], to[at]);
-                (between(x0, x1), between(y0, y1))
-            })
-        };
-        Self {
-            ends: points(self.ends, other.ends),
-            outside: between(self.outside, other.outside),
-            pulls: points(self.pulls, other.pulls),
-        }
-    }
 }
 
 /// The eye when it is not at rest, as large as its small drawing, which it
@@ -507,26 +375,24 @@ pub(crate) fn moving_eye(eye: Eye, pose: Pose) -> Option<impl IntoElement> {
     } = eye.radii()?;
     let larger = (LARGEST - globe) * HARD * pose.keen;
     let lid = Lid::open(lids, larger).towards(Lid::CLOSED, pose.closed);
-    // Behind the lids while they close, and faded away once they have:
-    // there is a line between them.
-    let seen = 1. - ease(((pose.closed - 0.5) / 0.5).clamp(0., 1.));
+    let seen = gypaete_eye::seen(pose.closed);
     // The pupil narrows, as that of what has seen something.
     let globes = [
         (GLOBE, globe + larger),
         (IRIS, iris + larger * 0.25),
         (PUPIL, pupil * (1. - 0.2 * pose.keen)),
     ];
-    Some(drawing_of(SMALL_EYE, EYE_SIDE, move |pen| {
+    Some(drawing_of(SMALL_EYE, gypaete_eye::SIDE, move |pen| {
         for (color, radius) in globes {
             pen.fill(gpui::rgb(color).opacity(seen).into(), |pen, path| {
-                pen.circle(path, (EYE_MIDDLE, EYE_MIDDLE), radius);
+                pen.circle(path, (gypaete_eye::MIDDLE, gypaete_eye::MIDDLE), radius);
             });
         }
         pen.fill(gpui::rgb(LIDS).into(), |pen, path| {
             for turned in [false, true] {
                 let at = |(x, y): (f32, f32)| {
                     if turned {
-                        pen.at(EYE_SIDE - x, EYE_SIDE - y)
+                        pen.at(gypaete_eye::SIDE - x, gypaete_eye::SIDE - y)
                     } else {
                         pen.at(x, y)
                     }
@@ -656,60 +522,8 @@ mod tests {
     }
 
     #[test]
-    fn the_eye_that_moves_is_the_one_that_is_drawn() {
-        let drawings = [
-            (
-                Eye::Awake,
-                include_str!("../../gypaete-tray/icons/gypaete-eye.svg"),
-            ),
-            (
-                Eye::Working,
-                include_str!("../../gypaete-tray/icons/gypaete-eye-working.svg"),
-            ),
-            (
-                Eye::Busy,
-                include_str!("../../gypaete-tray/icons/gypaete-eye-busy.svg"),
-            ),
-            (
-                Eye::Attention,
-                include_str!("../../gypaete-tray/icons/gypaete-eye-attention.svg"),
-            ),
-        ];
-        for (eye, drawing) in drawings {
-            let open = eye.radii().expect("it is open");
-            for (radius, color) in [(open.globe, GLOBE), (open.iris, IRIS), (open.pupil, PUPIL)] {
-                let circle = format!(r##"r="{radius}" fill="#{color:06x}""##);
-                assert!(drawing.contains(&circle), "{eye:?}: {circle}");
-            }
-            let lid = format!(
-                "M1.30 36.31A31 31 0 0 1 59.37 17.45A{0} {0} 0 0 0 1.30 36.31Z",
-                open.lids
-            );
-            assert!(drawing.contains(&lid), "{eye:?}: {lid}");
-            assert!(drawing.contains(&format!(r##"fill="#{LIDS:06x}""##)));
-
-            // The curve given by what it is pulled to is the one of the
-            // drawing: its middle is as far from its ends.
-            let middle = |lid: Lid| {
-                let [(x0, y0), (x3, y3)] = lid.ends;
-                let [(x2, y2), (x1, y1)] = lid.pulls;
-                let of = |a: f32, b: f32, c: f32, d: f32| (a + 3. * b + 3. * c + d) / 8.;
-                let (x, y) = (of(x0, x1, x2, x3), of(y0, y1, y2, y3));
-                (x - EYE_MIDDLE).hypot(y - EYE_MIDDLE)
-            };
-            let far = middle(Lid::open(open.lids, 0.));
-            // The globe never touches its lids, however hard it looks.
-            let gap = far - open.globe;
-            assert!((3. ..4.).contains(&gap), "{eye:?}: {gap}");
-            let nearer = middle(Lid::open(open.lids, 2.)) - far;
-            assert!((nearer - 2.).abs() < 0.01, "{eye:?}: {nearer}");
-        }
-        // The closed one is raised by 1.9 where it is drawn.
-        let asleep = include_str!("../../gypaete-tray/icons/gypaete-eye-asleep.svg");
-        assert!(asleep.contains(
-            "M3.67 39.06A29.2 29.2 0 0 1 60.33 24.94C46 44 18 20 3.67 39.06Z\" \
-             transform=\"rotate(0 32 32) translate(0 -1.9)"
-        ));
+    fn the_closed_eye_does_nothing() {
+        assert!(moving_eye(Eye::Awake, Pose::default()).is_some());
         assert!(moving_eye(Eye::Asleep, Pose::default()).is_none());
     }
 

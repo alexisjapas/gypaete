@@ -14,6 +14,7 @@ publish = false
 gypaete-agents = { path = "crates/gypaete-agents" }
 gypaete-client = { path = "crates/gypaete-client" }
 gypaete-daemon = { path = "crates/gypaete-daemon" }
+gypaete-eye = { path = "crates/gypaete-eye" }
 gypaete-git = { path = "crates/gypaete-git" }
 gypaete-host = { path = "crates/gypaete-host" }
 gypaete-marble = { path = "crates/gypaete-marble" }

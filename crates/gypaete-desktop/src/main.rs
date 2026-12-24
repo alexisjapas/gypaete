@@ -40,8 +40,8 @@ use std::time::Instant;
 use anyhow::{Context as _, anyhow};
 use gpui::{App, AppContext as _, TitlebarOptions, WindowOptions, px, size};
 use gypaete_client::{
-    ClientError, OwnProgram, RuntimeDir, daemon_program, data_dir_from_env, start_tray,
-    tray_program,
+    ClientError, OwnProgram, RuntimeDir, daemon_program, data_dir_from_env, settings_file,
+    start_tray, tray_program,
 };
 
 use crate::cli::{Invocation, Options};
@@ -181,7 +181,7 @@ fn run(options: Options) -> anyhow::Result<()> {
         cx.set_app_identity(APP_ID, APP_NAME);
         theme::install(Some(data_dir_from_env().join("theme")), cx);
         panel::install(data_dir_from_env().join("list"), cx);
-        settings::install(Some(data_dir_from_env().join("settings")), cx);
+        settings::install(Some(settings_file()), cx);
         left::install(data_dir_from_env().join("window.json"), cx);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {

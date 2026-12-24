@@ -5,18 +5,31 @@
 use std::path::Path;
 use std::thread;
 
+use gypaete_eye::Eye;
 use ksni::blocking::TrayMethods as _;
 use ksni::menu::{StandardItem, SubMenu};
 
-use crate::shown::{Action, Entry, Eye, Shown};
+use crate::eye::Drawing;
+use crate::shown::{Action, Entry, Shown};
 
 /// What the desktop calls the icon, where it names it.
 const TITLE: &str = "Gypaete";
 
-/// Called when the user asks for something. With it comes what the desktop
-/// gave for a window that opens in answer to take the focus, when it gave
-/// something: on Wayland a window cannot come to the front without it.
-pub(crate) type Asked = Box<dyn Fn(Action, Option<String>) + Send>;
+/// What the desktop tells the icon.
+#[derive(Debug)]
+pub(crate) enum Told {
+    /// The user asks for something. With it comes what the desktop gave for
+    /// a window that opens in answer to take the focus, when it gave
+    /// something: on Wayland a window cannot come to the front without it.
+    Asked(Action, Option<String>),
+    /// The user clicked on the icon: its menu opens.
+    Opened,
+    /// Whether there is a notification area to show the icon. There is one,
+    /// until this says otherwise.
+    Area(bool),
+}
+
+pub(crate) type Tell = Box<dyn Fn(Told) + Send>;
 
 /// The icon in the notification area, for as long as this lives.
 pub(crate) struct Notifier {
@@ -30,12 +43,13 @@ impl Notifier {
     ///
     /// A desktop without a notification area is not a failure: the icon is
     /// there if one appears. Not being able to reach the session bus is.
-    pub(crate) fn start(shown: Shown, drawings: &Path, asked: Asked) -> Result<Self, String> {
+    pub(crate) fn start(shown: Shown, drawings: &Path, tell: Tell) -> Result<Self, String> {
         let item = Item {
+            eye: Drawn::new(Drawing::at_rest(shown.eye)),
+            attention: Drawn::new(Drawing::at_rest(Eye::Attention)),
             shown,
             drawings: drawings.display().to_string(),
-            pixels: Eye::ALL.map(|eye| (eye, pixels(eye))),
-            asked,
+            tell,
         };
         let item = item
             .assume_sni_available(true)
@@ -44,10 +58,16 @@ impl Notifier {
         Ok(Self { item })
     }
 
-    /// Shows something else. The desktop is told of what changed.
-    pub(crate) fn show(&self, shown: Shown) {
+    /// Shows something else, with the eye drawn this way. The desktop is
+    /// told of what changed.
+    pub(crate) fn show(&self, shown: Shown, drawing: Drawing) {
         // Nothing to tell once the icon is gone.
-        let _ = self.item.update(move |item| item.shown = shown);
+        let _ = self.item.update(move |item| {
+            item.shown = shown;
+            if item.eye.drawing != drawing {
+                item.eye = Drawn::new(drawing);
+            }
+        });
     }
 
     /// Takes the icon out of the notification area.
@@ -78,24 +98,44 @@ pub(crate) fn when_the_bus_is_gone(gone: impl FnOnce() + Send + 'static) -> Resu
     Ok(())
 }
 
+/// A drawing of the eye, by its name and as pixels, for a notification area
+/// that wants those.
+struct Drawn {
+    drawing: Drawing,
+    name: String,
+    pixels: Vec<ksni::Icon>,
+}
+
+impl Drawn {
+    fn new(drawing: Drawing) -> Self {
+        Self {
+            drawing,
+            name: drawing.name(),
+            pixels: pixels(drawing),
+        }
+    }
+}
+
 /// What the library asks about to answer the desktop.
 struct Item {
     shown: Shown,
+    /// The eye, as it is at this moment.
+    eye: Drawn,
+    /// The eye of an agent that waits, for the areas that ask for it apart.
+    attention: Drawn,
     /// Where the drawings are, by name.
     drawings: String,
-    /// The same drawings as pixels, for a notification area that wants
-    /// those.
-    pixels: [(Eye, Vec<ksni::Icon>); 5],
-    asked: Asked,
+    tell: Tell,
 }
 
 impl Item {
-    fn pixels_of(&self, eye: Eye) -> Vec<ksni::Icon> {
-        self.pixels
-            .iter()
-            .find(|(drawn, _)| *drawn == eye)
-            .map(|(_, pixels)| pixels.clone())
-            .unwrap_or_default()
+    /// The icon that is meant for attention: the eye as it is, which can be
+    /// blinking, while an agent waits.
+    fn attention(&self) -> &Drawn {
+        match self.shown.eye {
+            Eye::Attention => &self.eye,
+            _ => &self.attention,
+        }
     }
 }
 
@@ -132,19 +172,19 @@ impl ksni::Tray for Item {
     // notification areas show the icon and nothing else, neither the
     // status nor the icon that is meant for attention.
     fn icon_name(&self) -> String {
-        self.shown.eye.name().to_owned()
+        self.eye.name.clone()
     }
 
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
-        self.pixels_of(self.shown.eye)
+        self.eye.pixels.clone()
     }
 
     fn attention_icon_name(&self) -> String {
-        Eye::Attention.name().to_owned()
+        self.attention().name.clone()
     }
 
     fn attention_icon_pixmap(&self) -> Vec<ksni::Icon> {
-        self.pixels_of(Eye::Attention)
+        self.attention().pixels.clone()
     }
 
     fn tool_tip(&self) -> ksni::ToolTip {
@@ -159,8 +199,15 @@ impl ksni::Tray for Item {
         self.shown.menu.iter().map(line).collect()
     }
 
+    // Asked by the area each time it opens the menu, which is what a click
+    // on the icon does.
+    fn menu_about_to_show(&mut self) {
+        (self.tell)(Told::Opened);
+    }
+
     fn watcher_online(&self) {
         log::info!("a notification area is there");
+        (self.tell)(Told::Area(true));
     }
 
     // Stays: the icon is shown again when a notification area comes back,
@@ -171,12 +218,14 @@ impl ksni::Tray for Item {
             _ => "the one there was is gone".to_owned(),
         };
         log::info!("no notification area shows the icon: {reason}");
+        (self.tell)(Told::Area(false));
         true
     }
 }
 
-fn pixels(eye: Eye) -> Vec<ksni::Icon> {
-    eye.pixels()
+fn pixels(drawing: Drawing) -> Vec<ksni::Icon> {
+    drawing
+        .pixels()
         .into_iter()
         .filter_map(|pixels| {
             let side = i32::try_from(pixels.side).ok()?;
@@ -202,7 +251,8 @@ fn line(entry: &Entry) -> ksni::MenuItem<Item> {
             StandardItem {
                 label: literally(label),
                 activate: Box::new(move |item: &mut Item| {
-                    (item.asked)(action.clone(), ksni::current_xdg_activation_token());
+                    let token = ksni::current_xdg_activation_token();
+                    (item.tell)(Told::Asked(action.clone(), token));
                 }),
                 ..StandardItem::default()
             }

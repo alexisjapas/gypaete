@@ -149,8 +149,9 @@ struct Desktop {
     /// The names under which icons said that they are there.
     registered: Receiver<String>,
     register: Sender<String>,
-    /// Told each time something on the bus says that it changed.
-    changed: Receiver<()>,
+    /// Told each time something on the bus says that it changed, with the
+    /// name of what it says.
+    changed: Receiver<String>,
     /// What the scripts that stand for the window and for `gypaete` were
     /// run with, a line each.
     ran: Receiver<String>,
@@ -249,8 +250,9 @@ impl Desktop {
         let signals = zbus::blocking::MessageIterator::for_match_rule(rule, &signals, None)
             .expect("listen to the signals of the bus");
         thread::spawn(move || {
-            for _ in signals {
-                if sender.send(()).is_err() {
+            for signal in signals.map_while(Result::ok) {
+                let member = signal.header().member().map(ToString::to_string);
+                if sender.send(member.unwrap_or_default()).is_err() {
                     break;
                 }
             }
@@ -350,6 +352,7 @@ impl Desktop {
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("DBUS_SESSION_BUS_ADDRESS", &self.address)
             .env("GYPAETE_RUNTIME_DIR", self.runtime_dir.path())
+            .env("GYPAETE_DATA_DIR", self.root.join("data"))
             .env("GYPAETE_LOG", "info")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -488,6 +491,34 @@ impl Desktop {
         self.panel()
             .call_method(Some(item), ITEM_PATH, Some(ITEM), "Activate", &(0i32, 0i32))
             .is_ok()
+    }
+
+    /// Says that the menu of the icon opens, as an area does when the icon
+    /// is clicked on.
+    fn open_the_menu(&self, item: &str) {
+        self.panel()
+            .call_method(Some(item), MENU_PATH, Some(MENU), "AboutToShow", &(0i32,))
+            .expect("the menu opens");
+    }
+
+    /// Clicks on the icon until its eye is seen blinking, and waits for it
+    /// to be `eye` again.
+    fn blinks_from_and_to(&self, item: &str, eye: &str) {
+        let blink = format!("{eye}-blink-");
+        self.open_the_menu(item);
+        self.wait_for("a blink", || {
+            let name = self.text(item, "IconName")?;
+            if let Some(step) = name.strip_prefix(&blink) {
+                // It has a drawing, for the area to find.
+                let drawing = format!("icons/{blink}{step}.svg");
+                assert!(self.runtime_dir.path().join(drawing).exists());
+                return Some(());
+            }
+            // Over before it was looked at, on a machine that is busy.
+            self.open_the_menu(item);
+            None
+        });
+        self.wait_for_eye(item, eye);
     }
 
     /// Waits for one of the scripts to say what it was run with.
@@ -994,4 +1025,27 @@ fn the_icon_leaves_with_the_session_bus() {
         .open(desktop.runtime_dir.tray_lock())
         .expect("the lock of the icon");
     lock.try_lock().expect("the place of the icon is free");
+}
+
+#[test]
+fn the_eye_blinks_when_the_icon_is_clicked_on() {
+    let desktop = Desktop::new();
+    let _daemon = desktop.start_daemon();
+    let _tray = desktop.run_tray(&[]);
+    let item = desktop.registration();
+    desktop.wait_for_eye(&item, "gypaete-eye");
+    desktop.blinks_from_and_to(&item, "gypaete-eye");
+
+    // The user wants nothing that moves, and then does again: the window
+    // writes it, and the icon reads it when it is about to blink.
+    let settings = desktop.root.join("data/settings");
+    std::fs::create_dir_all(desktop.root.join("data")).expect("create the data directory");
+    std::fs::write(&settings, "frame own\nanimations off\n").expect("write the settings");
+    while desktop.changed.try_recv().is_ok() {}
+    desktop.open_the_menu(&item);
+    thread::sleep(Duration::from_millis(300));
+    let changed: Vec<String> = desktop.changed.try_iter().collect();
+    assert!(!changed.contains(&"NewIcon".to_owned()), "{changed:?}");
+    std::fs::write(&settings, "frame own\nanimations on\n").expect("write the settings");
+    desktop.blinks_from_and_to(&item, "gypaete-eye");
 }
