@@ -122,6 +122,7 @@ impl Record {
             status: Status::None,
             status_detail: String::new(),
             status_unix_ms: 0,
+            background_tasks: 0,
             repository: self.repository.clone(),
             worktree: self.worktree.clone(),
             host_is_another_build: false,

@@ -1,10 +1,11 @@
 # ADR-0038: A request that is off topic goes to the agent that is on its subject
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-24
 - Refines: [ADR-0031](0031-an-agent-proposes-a-session-for-what-is-off-topic.md),
-  which had every such request go to a new worktree, and
-  [ADR-0033](0033-the-agents-of-late-worktrees-are-asked-one-at-a-time.md)
+  which had every such request go to a new worktree,
+  [ADR-0033](0033-the-agents-of-late-worktrees-are-asked-one-at-a-time.md) and
+  [ADR-0039](0039-tasks-in-the-background-keep-an-agent-at-work.md)
 
 **In short.** An agent that is asked for something off topic runs `gypaete
 propose`. It answers with the agents and the worktrees that are there, what
@@ -40,11 +41,12 @@ What constrains it:
 
 **The agent judges the subject, and is not told how without looking.** What
 it is told at the start is when to pass a request on, and to run `gypaete
-propose`, also when the user speaks of something it does not find. How is only said by the answer of that command, after the list: for
-each agent of the repository, what it calls its conversation and what it said
-last; for each worktree, what was said to be ready there. Each line ends with
-the option to give: `--to <session>`, `--in <worktree>`; `--name <name>` is
-for when none is on the subject.
+propose`, also when the user speaks of something it does not find. How is only
+said by the answer of that command, after the list: for each agent of the
+repository, what it calls its conversation and what it said last; for each
+worktree, what was said to be ready there. Each line ends with the option to
+give: `--to <session>`, `--in <worktree>`; `--name <name>` is for when none is
+on the subject.
 
 **To an agent, it goes by itself.** The owner chose this over a click:
 nothing is started, and the request is the user's. The words are those of the
@@ -57,6 +59,12 @@ goes round.
 updates of ADR-0033 holds it, with the same conditions: the agent is at rest,
 and its line is empty. One whose session is stopped gets it once it is
 started again, which only the user does.
+
+**Tasks in the background do not hold it.** An agent between two turns is
+*working* for as long as one runs (ADR-0039), which is without end for a
+server it did not mark as one: a request would never be given. ADR-0039 has
+what Gypaete writes by itself wait for the real end. A request is the user's,
+and is given when their comments would be (ADR-0032).
 
 **Without an agent there, one is proposed there.** It is a proposal as in
 ADR-0031, which names a worktree: "Start" starts the agent in it as it is.
@@ -84,6 +92,9 @@ the worktree it comes from too.
   wordings of what is told at the start: with the first, an agent that did
   not find what the user spoke of asked them instead of looking, and with a
   later one it added a license file where it was.
+- Tried the same day: an agent of the same kind that had ended its turn with a
+  command in the background was given a request, and did it, while that
+  command ran and it was shown *working*.
 - An agent that passes a second request on can go by the list it read for the
   first. The daemon refuses a session or a worktree that is gone, and a
   worktree that has an agent. A worktree that came since is missed.
@@ -97,6 +108,8 @@ the worktree it comes from too.
   conversation it comes from.
 - A worktree can be merged, and its sessions closed, while a request waits
   for its agent. The request is then said to be lost where it comes from.
+- An agent that waits for its tests in the background can be given a request
+  before they end, and change what they run on. It knows that they run.
 - That it was written does not tell that the agent took it, as in ADR-0033.
 - Only Claude Code can be handed a request. For a worktree with another agent
   the list says to tell the user. Codex can pass one on, which was not tried.

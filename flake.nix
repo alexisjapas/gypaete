@@ -107,8 +107,38 @@
             version = "0.0.0";
           };
 
-          # Dependencies are built once and reused by every derivation below.
-          cargoArtifacts = craneLib.buildDepsOnly commonArgs;
+          # Dependencies are built apart from our crates, and again only when
+          # they change. What each derivation below needs of them differs, and
+          # each gets just that: the package has them optimized for release.
+          cargoArtifacts = craneLib.buildDepsOnly (
+            commonArgs
+            // {
+              buildPhaseCargoCommand = "cargoWithProfile build ${packageArgs}";
+              doCheck = false;
+            }
+          );
+          packageArgs = "--locked -p gypaete-cli -p gypaete-desktop -p gypaete-tray";
+
+          # Lints and tests use the development profile, as cargo does in the
+          # development shell: it compiles several times faster than release,
+          # and the tests then run with the debug assertions and the overflow
+          # checks. `checks.gypaete` is what says that release builds.
+          checkArgs = commonArgs // {
+            CARGO_PROFILE = "dev";
+          };
+          # Together, because the lints and the tests need the same macros and
+          # build scripts compiled first.
+          checkArtifacts = craneLib.buildDepsOnly (
+            checkArgs
+            // {
+              pname = "gypaete-check";
+              buildPhaseCargoCommand = ''
+                cargoWithProfile check --locked --workspace --all-targets
+                cargoWithProfile test --locked --workspace --no-run
+              '';
+              doCheck = false;
+            }
+          );
 
           # The three programs in one package: the desktop application starts
           # the daemon with the `gypaete` it finds next to itself, and the
@@ -117,7 +147,7 @@
             commonArgs
             // {
               inherit cargoArtifacts;
-              cargoExtraArgs = "--locked -p gypaete-cli -p gypaete-desktop -p gypaete-tray";
+              cargoExtraArgs = packageArgs;
               # The tests run in `checks.test` below.
               doCheck = false;
               # The window finds the libraries GPUI opens, and is told which
@@ -161,7 +191,8 @@
             toolchain
             craneLib
             commonArgs
-            cargoArtifacts
+            checkArgs
+            checkArtifacts
             gypaete
             devCommands
             nativeBuildInputs
@@ -213,7 +244,7 @@
         pkgs:
         let
           project = mkProject pkgs;
-          inherit (project) craneLib commonArgs cargoArtifacts;
+          inherit (project) craneLib commonArgs checkArgs;
         in
         {
           inherit (project) gypaete;
@@ -224,17 +255,20 @@
           };
 
           clippy = craneLib.cargoClippy (
-            commonArgs
+            checkArgs
             // {
-              inherit cargoArtifacts;
+              cargoArtifacts = project.checkArtifacts;
+              # Nothing is built on top of it: keep no copy of it.
+              doInstallCargoArtifacts = false;
               cargoClippyExtraArgs = "--workspace --all-targets -- --deny warnings";
             }
           );
 
           test = craneLib.cargoTest (
-            commonArgs
+            checkArgs
             // {
-              inherit cargoArtifacts;
+              cargoArtifacts = project.checkArtifacts;
+              doInstallCargoArtifacts = false;
               cargoTestExtraArgs = "--workspace";
               nativeBuildInputs = commonArgs.nativeBuildInputs ++ project.testInputs;
             }
@@ -295,6 +329,25 @@
               }
               gypaete_target
               unset -f gypaete_target
+
+              # The dependencies compiled in one worktree are reused in the
+              # others, through the cache of sccache. The build directory is
+              # left out of its key, and nothing else is: our own crates know
+              # the path they were compiled in, and are never taken from
+              # another worktree. The one server also keeps the compilers of
+              # all the worktrees to as many as there are processors. When it
+              # does not answer, or RUSTC_WRAPPER is already set, cargo compiles
+              # as usual.
+              case "''${RUSTC_WRAPPER:-}" in
+                "" | */bin/sccache)
+                  export RUSTC_WRAPPER=${pkgs.sccache}/bin/sccache
+                  export SCCACHE_DIR="''${XDG_CACHE_HOME:-$HOME/.cache}/gypaete/sccache"
+                  export SCCACHE_SERVER_UDS="$SCCACHE_DIR/server-${pkgs.sccache.version}.sock"
+                  export SCCACHE_BASEDIRS="$CARGO_TARGET_DIR"
+                  export SCCACHE_IGNORE_SERVER_IO_ERROR=1
+                  mkdir -p "$SCCACHE_DIR"
+                  ;;
+              esac
             '';
           };
         }

@@ -14,6 +14,7 @@ publish = false
 gypaete-agents = { path = "crates/gypaete-agents" }
 gypaete-client = { path = "crates/gypaete-client" }
 gypaete-daemon = { path = "crates/gypaete-daemon" }
+gypaete-eye = { path = "crates/gypaete-eye" }
 gypaete-git = { path = "crates/gypaete-git" }
 gypaete-host = { path = "crates/gypaete-host" }
 gypaete-marble = { path = "crates/gypaete-marble" }
@@ -63,15 +64,40 @@ dbg_macro = "warn"
 todo = "warn"
 unwrap_used = "warn"
 
-# A terminal is unusable unoptimized, and GPUI's text shaping even more so:
-# optimize dependencies in dev builds, keep our own crates fast to compile.
-[profile.dev.package."*"]
-opt-level = 3
+# The development build is the one of the tests and of the agents, and each
+# worktree makes a whole one: it has to compile fast. The window people work
+# in is a release build. So dependencies are not optimized, except those below,
+# and debug information stops at the lines, which is what a backtrace shows:
+# CARGO_PROFILE_DEV_DEBUG=full gives a debugger the variables of our crates.
+[profile.dev]
+debug = "line-tables-only"
+
+# What a window opened from a development build spends its time in: the
+# terminal, shaping and drawing text, laying out and painting the frame.
+[profile.dev.package]
+"*" = { opt-level = 0, debug = false }
+alacritty_terminal.opt-level = 3
+vte.opt-level = 3
+cosmic-text.opt-level = 3
+harfrust.opt-level = 3
+skrifa.opt-level = 3
+read-fonts.opt-level = 3
+font-types.opt-level = 3
+swash.opt-level = 3
+zeno.opt-level = 3
+gpui.opt-level = 3
+gpui_sum_tree.opt-level = 3
+gpui_renderer_wgpu.opt-level = 3
+gpui_platform_linux.opt-level = 3
+taffy.opt-level = 3
+etagere.opt-level = 3
+hashbrown.opt-level = 3
+rustc-hash.opt-level = 3
+smallvec.opt-level = 3
 
 # Every pixel of the marble is computed: unoptimized, it would come in long
 # after the window.
-[profile.dev.package.gypaete-marble]
-opt-level = 3
+gypaete-marble.opt-level = 3
 
 [profile.release]
 codegen-units = 1

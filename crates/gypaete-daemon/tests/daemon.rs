@@ -5,6 +5,7 @@
 use std::io::BufReader;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
@@ -264,14 +265,29 @@ impl Drop for TestDir {
 }
 
 /// Writes a script and makes it a program. Returns where it is.
+///
+/// Written by another process: a file this one wrote could still be open in
+/// a child that another test is starting, and a program that is open for
+/// writing cannot be run.
 fn write_program(path: &Path, script: &str) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt as _;
+    use std::io::Write as _;
 
     let directory = path.parent().expect("a file in a directory");
     std::fs::create_dir_all(directory).expect("create the directory of the program");
-    std::fs::write(path, script).expect("write the program");
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
-        .expect("make it a program");
+    let mut install = Command::new("install")
+        .args(["-m", "755", "/dev/stdin"])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .expect("install runs");
+    install
+        .stdin
+        .take()
+        .expect("its input is a pipe")
+        .write_all(script.as_bytes())
+        .expect("write the program");
+    let installed = install.wait().expect("install ends");
+    assert!(installed.success(), "the program could not be written");
     path.to_owned()
 }
 
@@ -2172,6 +2188,17 @@ fn an_agent_is_handed_a_message_only_while_it_is_at_rest() {
     refused(&mut client, ": it waits for an answer");
     client.report(&session, AgentEvent::new(AgentEventKind::TurnEnded));
     client.status(&session, Status::Done);
+    // Between two turns, it is told what it is told; it is not done.
+    client.report(
+        &session,
+        AgentEvent::new(AgentEventKind::TurnEnded)
+            .background_tasks(1)
+            .detail("in background: Run the tests"),
+    );
+    let waits = client.status(&session, Status::Working);
+    assert_eq!(waits.background_tasks, 1);
+    assert_eq!(waits.status_detail, "in background: Run the tests");
+    assert!(waits.is_at_rest());
     let error = client.expect_error(tell(&"x".repeat(300 << 10)));
     assert_eq!(error.code, ErrorCode::Invalid);
 

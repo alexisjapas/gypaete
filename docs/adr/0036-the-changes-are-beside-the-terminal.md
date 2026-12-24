@@ -1,6 +1,6 @@
 # ADR-0036: The changes are shown beside the terminal, or with all the room
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-24
 - Refines: [ADR-0032](0032-the-changes-of-a-worktree-are-read-in-its-place.md),
   whose choice to show the changes only in the place of the terminals it

@@ -469,7 +469,7 @@ impl Entry {
                 if session.is_none_or(|session| session.stopped) {
                     return blocked("the session of its agent is stopped");
                 }
-                let held = messages.why_held(id, session);
+                let held = messages.why_held(id, Topic::Update, session);
                 Some(held.map_or(UpdateStep::Asked, |held| {
                     UpdateStep::Held(held.in_words().to_owned())
                 }))
@@ -547,6 +547,7 @@ mod tests {
             status: Status::Done,
             status_detail: String::new(),
             status_unix_ms: 0,
+            background_tasks: 0,
             repository: "app".to_owned(),
             worktree: worktree.to_owned(),
             host_is_another_build: false,

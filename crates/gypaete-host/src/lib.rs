@@ -264,6 +264,7 @@ fn session_info(config: &HostConfig, terminal: &Terminal) -> SessionInfo {
         status: Status::None,
         status_detail: String::new(),
         status_unix_ms: 0,
+        background_tasks: 0,
         repository: config.repository.clone(),
         worktree: config.worktree.clone(),
         // For the daemon to say: it knows which build it is itself.
@@ -626,11 +627,16 @@ impl Host {
     /// Returns `false` when nothing changed.
     fn status_changed(&mut self) -> bool {
         let (status, detail) = self.agent.status();
-        if status == self.info.status && detail == self.info.status_detail {
+        let background_tasks = self.agent.background_tasks();
+        if status == self.info.status
+            && detail == self.info.status_detail
+            && background_tasks == self.info.background_tasks
+        {
             return false;
         }
         self.info.status = status;
         self.info.status_detail = detail.to_owned();
+        self.info.background_tasks = background_tasks;
         self.info.status_unix_ms = now_unix_ms();
         true
     }

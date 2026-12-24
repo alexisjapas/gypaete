@@ -1,6 +1,6 @@
 # ADR-0031: An agent proposes a session of its own for what is off topic, the user starts it
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-23
 - Refines: [ADR-0010](0010-worktree-model.md),
   [ADR-0024](0024-the-window-shows-worktrees-with-tabs.md),

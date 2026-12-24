@@ -131,8 +131,9 @@ What it does and does not do:
 - The window starts an icon in the notification area of the desktop, which
   stays when the window is closed: the eye of a bearded vulture, open while
   the daemon runs and closed when nothing does. Its red globe grows with
-  the number of agents that work, and is largest when one waits for you. A
-  click opens its menu, which opens the
+  the number of agents that work, and is largest when one waits for you. It
+  blinks once in a while, unless the animations are off in the settings. A
+  click makes it blink and opens its menu, which opens the
   window, on a session that waits when one does, restarts Gypaete as the
   build that is installed (the daemon, the icon and the windows; the
   sessions keep running), and stops everything: the sessions are then
@@ -290,6 +291,7 @@ crates/
   gypaete-cli/       command-line client, daemon and host (binary: gypaete)
   gypaete-desktop/   GPUI application (binary: gypaete-desktop)
   gypaete-marble/    the marble of the window, computed as pixels
+  gypaete-eye/       the eye of the window and of the icon, and how it blinks
   gypaete-tray/      icon of the notification area (binary: gypaete-tray)
 docs/
   product.md         vision, positioning, scope, glossary

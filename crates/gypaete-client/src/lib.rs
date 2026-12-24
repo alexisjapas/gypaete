@@ -8,6 +8,7 @@
 //! frame (ADR 0015), and offers what an in-process terminal offers.
 
 mod report;
+mod settings;
 mod start;
 mod terminal;
 
@@ -42,6 +43,7 @@ pub use gypaete_proto::{
 };
 
 pub use crate::report::report;
+pub use crate::settings::{animations_in, settings_file};
 pub use crate::start::{
     OwnProgram, PROGRAM_VARIABLE, REPLACE_OPTION, daemon_program, replace_daemon, start_daemon,
     start_tray, tray_program, wait_for_starting_daemon, window_program,

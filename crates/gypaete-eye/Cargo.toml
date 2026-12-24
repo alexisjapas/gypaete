@@ -1,0 +1,12 @@
+[package]
+name = "gypaete-eye"
+description = "The eye of Gypaete: its shape, and how it blinks"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

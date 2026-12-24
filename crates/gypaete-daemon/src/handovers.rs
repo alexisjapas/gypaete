@@ -145,7 +145,7 @@ impl Handovers {
         for one in self.all.iter_mut().filter(|one| is_held(one)) {
             let session = sessions.iter().find(|session| session.id == one.to);
             // Nothing holds it when another one comes first: it is next.
-            let Some(held) = messages.why_held(&one.to, session) else {
+            let Some(held) = messages.why_held(&one.to, Topic::Handover(one.id), session) else {
                 continue;
             };
             let step = HandoverStep::Held(held.in_words().to_owned());
@@ -231,6 +231,7 @@ mod tests {
             status: Status::Working,
             status_detail: String::new(),
             status_unix_ms: 0,
+            background_tasks: 0,
             repository: "app".to_owned(),
             worktree: worktree.to_owned(),
             host_is_another_build: false,

@@ -251,7 +251,16 @@ the program.
   runtime directory, and it becomes the build of the window opened last. It
   starts no daemon: the kernel tells it when the socket of one appears. It
   speaks the StatusNotifierItem protocol on the session bus, and leaves
-  when that bus is gone.
+  when that bus is gone. The eye blinks when its menu is opened, and by
+  itself after two to eight minutes, another time each time: the same blink
+  as that of the eye next to the name of the window, which both take from
+  `gypaete-eye`. Each of the eight steps of the lids is a drawing with a name
+  of its own, since an area remembers what a name looked like. This is the
+  one timer of the icon, and it observes nothing. There is none while the
+  eye is closed or no notification area is there. The setting that stops
+  what moves in the window stops the blink too: the icon reads it when it is
+  about to blink, and once it finds it off it waits for the next thing that
+  happens to it rather than for another time.
 - **Android**, planned: a Kotlin and Jetpack Compose application on top of the
   shared Rust client core
   ([ADR-0008](adr/0008-android-client-on-shared-rust-core.md)).
@@ -576,9 +585,10 @@ sequenceDiagram
   blocked, unblocked, turn ended, ended) and sends it to the daemon. It
   always succeeds, and prints nothing, so that it does not change what the
   agent does; without a daemon it gives up at once. There is one exception:
-  in a worktree, the hook that starts a conversation answers with a few
-  sentences for the agent, on how to say that its work there is ready to be
-  merged (see [Worktrees](#worktrees)).
+  the hook that starts a conversation answers with a few sentences for the
+  agent: in a worktree, on how to say that its work there is ready to be
+  merged (see [Worktrees](#worktrees)), and for Claude Code, on how to mark a
+  command that does not end by itself.
 - **Taking a conversation up again.** What Claude Code reports carries the
   identifier of its conversation, which the daemon keeps with the session.
   A session that is started again is given the options it was first started
@@ -592,6 +602,13 @@ sequenceDiagram
   is not over, whatever else happens, and otherwise it is what the last turn
   event said. Sub-agents wait under a key of their own, so that what one of
   them does never hides that another waits.
+- **Tasks in the background**
+  ([ADR-0039](adr/0039-tasks-in-the-background-keep-an-agent-at-work.md)). The
+  end of a turn of Claude Code says how many commands, sub-agents, monitors
+  and workflows still run. With any, the session stays *working*, with what
+  they are, and whatever waits for the agent to be done waits for them too. A
+  command whose description starts with `Server:` is left out. Codex does not
+  tell what it left running, and is *done* at the end of its turn.
 - **Showing it.** `gypaete list` shows the status and a few words that came
   with it: what is waited for, or the first line of what the agent last
   said. In the desktop application the tab of a session has a mark in the
@@ -650,7 +667,8 @@ the clients.
 ([ADR-0032](adr/0032-the-changes-of-a-worktree-are-read-in-its-place.md)).
 `TellAgent` has two parts: what the user asks for, on one line,
 and what goes with it. The daemon refuses unless the status of the agent is
-*idle* or *done*, and keeps nothing for later; a message has 256 KiB at most.
+*idle* or *done*, or *working* with nothing but tasks in the background, and
+keeps nothing for later; a message has 256 KiB at most.
 The adapter says what to write in the terminal. For Claude Code, the line is
 typed, the rest is a bracketed paste without control characters, and Enter
 ends it, all in one write. A line that is more than plain words is pasted as
@@ -907,7 +925,7 @@ command line, and from the window for what is said at the end:
   than 32 MiB is told as large, without its lines. Only the window asks for
   it.
 - **What the remotes have**
-  ([ADR-0035](adr/0035-the-daemon-talks-to-remotes.md), proposed).
+  ([ADR-0035](adr/0035-the-daemon-talks-to-remotes.md)).
   Each worktree is listed with how many commits its branch and the one of the
   same name on its remote have that the other does not, as git remembers it.
   `PushBranch` pushes that branch, never by force. `PullBranch` brings the
@@ -934,8 +952,8 @@ command line, and from the window for what is said at the end:
   tree had made meanwhile, and said that it was ready. Codex is answered the
   same, which was not tried.
 - **The merge**
-  ([ADR-0029](adr/0029-the-window-merges-a-worktree-that-was-read.md),
-  proposed). `MergeWorktree` brings the branch of the main working tree
+  ([ADR-0029](adr/0029-the-window-merges-a-worktree-that-was-read.md)).
+  `MergeWorktree` brings the branch of the main working tree
   forward to the commit that is ready, with `git merge --ff-only`, and then
   removes the worktree with the sessions its user was told of. Everything
   that would prevent it is looked for first: the worktree is ready at the
@@ -959,18 +977,19 @@ command line, and from the window for what is said at the end:
   in one piece.
 - **What is off topic**
   ([ADR-0031](adr/0031-an-agent-proposes-a-session-for-what-is-off-topic.md)
-  and [ADR-0038](adr/0038-a-request-goes-to-the-agent-on-its-subject.md),
-  both proposed). `gypaete propose`, typed by an agent in its session, lists
-  the other agents and worktrees of the repository, what each is about, and
-  how to pass a request on. Typed again with what it is about and a message
+  and [ADR-0038](adr/0038-a-request-goes-to-the-agent-on-its-subject.md)).
+  `gypaete propose`, typed by an agent in its session, lists the other agents
+  and worktrees of the repository, what each is about, and how to pass a
+  request on. Typed again with what it is about and a message
   on the standard input, it does one of three things. `--to <session>` hands
   the request over to the agent of that session, without the user having to
   do anything: `handovers.rs` keeps what is told of it, and `messages.rs`
-  holds the message until that agent is at rest and its line is empty. Only
-  Claude Code can be handed one. `--in <worktree>` proposes to the user to
-  start an agent in a worktree that has none, and `--name <name>` in a new
-  worktree made from what the main working tree has checked out. Nothing
-  starts until the user says so in the window. The daemon holds what is
+  holds the message until that agent is at rest and its line is empty. Tasks
+  it left in the background do not hold it, as they do not hold the comments
+  of the user. Only Claude Code can be handed one. `--in <worktree>` proposes
+  to the user to start an agent in a worktree that has none, and `--name
+  <name>` in a new worktree made from what the main working tree has checked
+  out. Nothing starts until the user says so in the window. The daemon holds what is
   proposed in memory, while the session runs. Claude Code and Codex are told
   when to do it as their conversation starts, in any working tree of a
   repository Gypaete knows: for a request that has nothing to do with the
@@ -1058,7 +1077,7 @@ sight. From the list and the tabs:
   lines is folded at first. They are to
   the right of the terminals, which keep the keys until the changes are
   clicked
-  ([ADR-0036](adr/0036-the-changes-are-beside-the-terminal.md), proposed);
+  ([ADR-0036](adr/0036-the-changes-are-beside-the-terminal.md));
   their edge is dragged. Ctrl+Shift+F, or a button, gives them all the room
   and takes it back, and a window that is too narrow for both only shows
   them. The first words of the agent are above when its terminal is not on
@@ -1321,6 +1340,7 @@ power, leaves what the stop before wrote, or nothing.
 | `gypaete-cli` | Binary `gypaete`: the command-line client, `gypaete daemon`, `gypaete host`, `gypaete hook`, `gypaete after-setup` and `gypaete with-environment`. | Exists today |
 | `gypaete-desktop` | GPUI application, binary `gypaete-desktop`. | Exists today |
 | `gypaete-marble` | The marble of the desktop application, as pixels. No UI dependency. | Exists today |
+| `gypaete-eye` | The eye that the window and the icon show: its shape, and how it blinks. No dependency. | Exists today |
 | `gypaete-tray` | Binary `gypaete-tray`: the icon of the notification area, with its drawings. | Exists today, on Linux |
 | `gypaete-agents` | Agent adapters: how to start an agent so that it reports its status, and what its reports mean. | Exists today, for Claude Code |
 | `gypaete-git` | Git and GitHub layer: the `git` program behind a trait. | Exists today, for worktrees; the rest in milestones 3 and 6 |
@@ -1341,7 +1361,8 @@ is meant to be achieved. The measurements and the budgets are in
   network messages arrive as events. Nothing wakes up on a timer to check
   whether something changed, but for what git remotes have, every five minutes
   while a window is open: they tell nobody
-  ([ADR-0035](adr/0035-the-daemon-talks-to-remotes.md), proposed). An idle Gypaete should consume no CPU.
+  ([ADR-0035](adr/0035-the-daemon-talks-to-remotes.md)). An idle
+  Gypaete should consume no CPU.
 - **Draw only on change.** The UI renders a frame when something visible
   changed, not continuously.
 - **State in the daemon, a thin UI.** The UI holds what it displays, so its
