@@ -613,8 +613,11 @@ impl Registry {
                 // The host must hear of nobody rather than of everybody,
                 // which is what no subscription would mean to it.
                 let subscription = self.subscription(request.client, &session);
-                if !input.report {
-                    self.messages.typed(&session, &input.bytes);
+                if !input.report
+                    && let Some(known) = self.sessions.get(&session)
+                {
+                    let status = known.info.status;
+                    self.messages.typed(&session, &input.bytes, status);
                 }
                 let input = Input {
                     report: input.report || subscription.is_none(),
@@ -1464,7 +1467,7 @@ impl Registry {
             return;
         };
         // What waits for the line of this agent waits for this first.
-        self.messages.typed(id, &bytes);
+        self.messages.typed(id, &bytes, info.status);
         let input = Input {
             bytes,
             report: true,
