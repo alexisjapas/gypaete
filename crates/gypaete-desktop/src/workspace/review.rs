@@ -54,12 +54,25 @@ impl Reviews {
 }
 
 impl Workspace {
-    /// The changes that are shown, if they are.
+    /// The changes that are shown, if they are. A question that is shown
+    /// is over them, and they come back once it goes (ADR 0046).
     pub(crate) fn review(&self) -> Option<&Entity<ReviewView>> {
+        let view = self.opened_review()?;
+        self.questions.panel.is_none().then_some(view)
+    }
+
+    /// The changes that are open for the place that is shown, whether a
+    /// question is over them or not.
+    fn opened_review(&self) -> Option<&Entity<ReviewView>> {
         let (view, place, _) = self.reviews.last.as_ref()?;
-        let is_open = self.reviews.open && !self.questions.open;
-        let shown = is_open && *place == self.place && !self.in_settings;
+        let shown = self.reviews.open && *place == self.place && !self.in_settings;
         shown.then_some(view)
+    }
+
+    /// Whether the changes are open: a question that opens by itself waits
+    /// behind its gold button then.
+    pub(super) fn changes_are_open(&self) -> bool {
+        self.opened_review().is_some()
     }
 
     /// Whether a place has changes that can be shown: git is there.

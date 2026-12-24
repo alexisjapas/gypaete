@@ -1108,42 +1108,18 @@ impl Workspace {
     /// eye folds the list, and unfolds it. The name goes away where it would
     /// be cut.
     fn brand(&self, width: Pixels, look: Look, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let colors = look.colors;
         let with = |status: Status| {
             self.sessions
                 .iter()
                 .filter(|session| !session.stopped && session.exit.is_none())
                 .filter(move |session| session.status == status)
         };
-        let waiting = self.what_waits();
         let eye = if self.client.is_none() {
             Eye::Asleep
         } else {
-            Eye::open(waiting.len(), with(Status::Working).count())
+            Eye::open(self.how_many_wait(), with(Status::Working).count())
         };
-        // The one after what is shown: clicking again goes through them.
-        let next = self
-            .which_waits(&waiting)
-            .map_or(0, |at| (at + 1) % waiting.len());
-        let pill = waiting.get(next).cloned().map(|one| {
-            div()
-                .id("waiting")
-                .named(&self.drawn, || "waiting".to_owned())
-                .flex_shrink_0()
-                .px(px(10.))
-                .py(px(3.))
-                .rounded_full()
-                .bg(colors.gold)
-                .text_color(colors.on_gold)
-                .text_size(SMALL_TEXT_SIZE)
-                .font_weight(FontWeight::BOLD)
-                .cursor_pointer()
-                .hover(move |style| style.bg(colors.gold.opacity(0.85)))
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    this.go_to_what_waits(&one, window, cx);
-                }))
-                .child(SharedString::from(format!("{} waiting", waiting.len())))
-        });
+        let pill = self.pill(look, cx);
         // It is only drawn by the window while it is not at rest.
         let now = cx.background_executor().now();
         let pose = self.gaze.pose(now).filter(|_| look.moves);
@@ -1770,7 +1746,7 @@ impl Workspace {
 
         // The numbers are the room around the words, as they are laid out
         // above and below.
-        let brand = Self::brand_width(!self.what_waits().is_empty());
+        let brand = Self::brand_width(self.has_pill());
         let footer = footer_in_words(window);
         let rows = places::rows(&self.sessions, &self.worktrees);
         let lines = rows.iter().map(|row| {
@@ -1905,7 +1881,6 @@ impl Workspace {
             }),
         );
         let asked = self.asked_in(&name);
-        let to_show = name.clone();
         let line = line.children((asked > 0).then(|| {
             div()
                 .id(("asked", index))
@@ -1917,7 +1892,7 @@ impl Workspace {
                 .cursor_pointer()
                 .tooltip(Tip::of("Show what its agents ask you".to_owned(), look))
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    this.open_questions_of(&to_show, window, cx);
+                    this.open_overview(window, cx);
                 }))
                 .child(gold_count(asked, look))
         }));
@@ -2275,7 +2250,7 @@ impl Workspace {
     /// What can be opened on the side from where the window is.
     fn side_tabs(&self) -> Vec<Side> {
         let changes = self.has_changes_tab().then_some(Side::Changes);
-        let questions = self.client.is_some().then_some(Side::Questions);
+        let questions = self.question_behind().map(|_| Side::Questions);
         changes.into_iter().chain(questions).collect()
     }
 
@@ -4053,6 +4028,7 @@ impl Render for Workspace {
         };
         let asked = asked.map(|content| self.dialog(content, look, cx));
         let menu = self.open_menu_box(look, cx);
+        let overview = self.overview_box(look, window, cx);
         if self.turns.get() {
             self.keep_turning(cx);
         }
@@ -4083,6 +4059,7 @@ impl Render for Workspace {
             .child(list)
             .child(main)
             .child(self.list_edge(list_width, look, cx))
+            .children(overview)
             .children(asked)
             .children(menu)
             .children(self.window_edges(look))

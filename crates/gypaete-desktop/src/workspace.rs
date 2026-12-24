@@ -66,8 +66,6 @@ use self::beside::Beside;
 pub(crate) use self::beside::Side;
 use self::bones::Bones;
 use self::order::Landing;
-#[cfg(test)]
-pub(crate) use self::questions::Item;
 use self::questions::Questions;
 use self::remotes::{Exchange, Remotes};
 use self::review::Reviews;
@@ -3097,6 +3095,12 @@ impl Workspace {
         // else.
         if self.menu.take().is_some() {
             self.show_selection(window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        // Escape folds the list of all that waits.
+        if self.questions.overview && event.keystroke.key == "escape" {
+            self.fold_overview(window, cx);
             cx.stop_propagation();
             return;
         }

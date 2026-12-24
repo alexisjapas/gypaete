@@ -5,14 +5,14 @@ use gypaete_client::{Ask, Document, Query, QueryAnswer, QuestionStep};
 use super::gallery::{ALL, WIDE, WIDE_AND_NARROW, client, show, turn};
 use super::*;
 use crate::status::{About, Mark};
-use crate::workspace::{Item, Side};
+use crate::workspace::Side;
 
 /// Shows the line Claude Code takes its requests on, always empty.
 const FAKE_CLAUDE: &str = r#"#!/bin/sh
 stty raw -echo
 rule='────────────────────────────────────────'
 printf '\033]0;✳ Claude Code\007\033[?2004h'
-printf '● It is asked, in Questions.\r\n\r\n%s\r\n❯ \r\n%s\033[4;3H' "$rule" "$rule"
+printf '● It is asked, beside this terminal.\r\n\r\n%s\r\n❯ \r\n%s\033[4;3H' "$rule" "$rule"
 exec cat >/dev/null
 "#;
 
@@ -205,6 +205,18 @@ fn held() -> QuestionStep {
     QuestionStep::Held("its agent is at work".to_owned())
 }
 
+/// Whether the panel shows a question, and which.
+fn panel(harness: &mut Harness) -> Option<u64> {
+    harness.draw();
+    harness.act_for(Workspace::question_shown)
+}
+
+fn select(harness: &mut Harness, session: &SessionId) {
+    let session = session.clone();
+    harness.act(|window, w, cx| window.select(session, w, cx));
+    harness.draw();
+}
+
 #[test]
 #[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
 fn a_question_opens_in_front_of_its_terminal_and_is_answered_there() {
@@ -212,13 +224,16 @@ fn a_question_opens_in_front_of_its_terminal_and_is_answered_there() {
     let agents = agents_in(&mut harness, &["merge-together"]);
     let here = &agents[0];
     turn(&mut harness, here, None);
+    // Nothing of the questions is there while none is asked.
     assert_eq!(harness.act_for(Workspace::side), None);
+    assert!(!is_drawn(&mut harness, "question"));
+    assert!(!is_drawn(&mut harness, "waiting"));
     let id = ask(&mut harness, here, merge_together());
     harness.wait_for_window("the panel opened", |window| {
         window.side() == Some(Side::Questions)
     });
     harness.act(|window, _, _| {
-        assert_eq!(window.chosen_item(), Some(Item::Question(id)));
+        assert_eq!(window.question_shown(), Some(id));
         // The terminal keeps the keys, and nothing else tells of it.
         assert!(!window.keys_are_for_side() && !window.is_covered());
         assert!(window.notices.is_empty(), "{:?}", window.notices);
@@ -252,9 +267,11 @@ fn a_question_opens_in_front_of_its_terminal_and_is_answered_there() {
     );
     harness.press("ctrl-enter");
     wait_for_step(&mut harness, id, &held());
-    // Nothing waits for the user there any more.
+    // Nothing waits for the user there any more. The panel stays while the
+    // answer can be taken back.
     let told = harness.act_for(|window| window.told_of(&Place::new("app", "merge-together")));
     assert_eq!(told, (Some(Mark::Working), Some("working".to_owned())));
+    assert_eq!(panel(&mut harness), Some(id));
     harness.picture("question_sent");
 
     // Taken back, it is as it was sent, to be changed.
@@ -268,18 +285,28 @@ fn a_question_opens_in_front_of_its_terminal_and_is_answered_there() {
     assert_eq!(sent[0], answers[0]);
     assert_eq!((sent[1].choice, &*sent[1].note), (Some(1), "not\nyet"));
 
-    // Its agent is given it at the end of its turn, and is seen to begin.
+    // Its agent is given it at the end of its turn, and is seen to begin:
+    // the panel goes, and the terminal has the keys again.
     let ended = AgentEventKind::TurnEnded;
     harness.report(here, AgentEvent::new(ended).detail("It is asked."));
     wait_for_step(&mut harness, id, &QuestionStep::Written);
     assert!(is_drawn(&mut harness, "give-again"));
     harness.report(here, AgentEvent::new(AgentEventKind::TurnStarted));
     wait_for_step(&mut harness, id, &QuestionStep::Taken);
-    // It is folded away, with what was answered.
+    harness.wait_for_window("the panel went", |window| window.side().is_none());
+    assert!(!harness.act_for(Workspace::keys_are_for_side));
+    assert!(!is_drawn(&mut harness, "waiting"));
+    // It is under the pill, folded away with what was answered.
+    harness.press("ctrl-shift-q");
+    assert!(is_drawn(&mut harness, "overview"));
     assert!(!is_drawn(&mut harness, &format!("question:{id}")));
     harness.click_on("show-over");
     assert!(is_drawn(&mut harness, &format!("question:{id}")));
     harness.picture("question_over");
+    // There, it can be read again.
+    harness.click_on(&format!("question:{id}"));
+    assert_eq!(panel(&mut harness), Some(id));
+    assert!(!is_drawn(&mut harness, "overview"));
 }
 
 #[test]
@@ -287,8 +314,7 @@ fn a_question_opens_in_front_of_its_terminal_and_is_answered_there() {
 fn the_window_says_whose_questions_it_shows() {
     let mut harness = Harness::start("printf one; cat");
     let agents = agents_in(&mut harness, &["merge-together", "bones"]);
-    harness.act(|window, w, cx| window.select(agents[0].clone(), w, cx));
-    harness.draw();
+    select(&mut harness, &agents[0]);
     let shows = |harness: &mut Harness| {
         let mut shown = Vec::new();
         harness.act(|window, w, _| shown = window.shows_questions_of(w));
@@ -299,22 +325,30 @@ fn the_window_says_whose_questions_it_shows() {
     };
     // The panel would open for the one that is on the screen.
     assert_eq!(shows(&mut harness), [true, false]);
-    // Not over the changes, nor without room for it.
+    // Over the changes, and without room, the gold button would be there.
     harness.click_on("changes");
     harness.draw();
-    assert_eq!(shows(&mut harness), [false, false]);
-    // It lists what is asked in the whole project.
+    assert_eq!(shows(&mut harness), [true, false]);
+    harness.click_on("changes");
+    harness.resize(700., 600.);
+    assert_eq!(shows(&mut harness), [true, false]);
+    harness.resize(1200., 760.);
+    // All that waits is listed under the pill.
     harness.press("ctrl-shift-q");
     harness.draw();
     assert_eq!(shows(&mut harness), [true, true]);
-    harness.press("ctrl-shift-q");
-    harness.resize(700., 600.);
+    harness.press("escape");
+    harness.draw();
+    assert_eq!(shows(&mut harness), [true, false]);
+    // Nothing is seen behind a menu.
+    harness.right_click_on("place:app/bones");
+    harness.wait_for_window("a menu is open", |window| window.menu.is_some());
     assert_eq!(shows(&mut harness), [false, false]);
 }
 
 #[test]
 #[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
-fn a_question_asked_elsewhere_is_told_and_opens_nothing() {
+fn a_question_is_seen_beside_its_agent_and_nowhere_else() {
     let mut harness = Harness::start("printf one; cat");
     let agents = agents_in(&mut harness, &["merge-together", "bones"]);
     let id = ask(&mut harness, &agents[0], merge_together());
@@ -341,30 +375,42 @@ fn a_question_asked_elsewhere_is_told_and_opens_nothing() {
             Some(Mark::Idle)
         );
     });
+    // The pill unfolds all that waits, and leads to it.
     harness.click_on("waiting");
-    harness.wait_for_window("its terminal and the question are shown", |window| {
-        window.selected() == Some(&agents[0]) && window.side() == Some(Side::Questions)
-    });
-    harness.press("ctrl-shift-q");
-    harness.act(|window, w, cx| window.select(agents[1].clone(), w, cx));
-    harness.draw();
-    // Its count is on the line of its project, and leads to it.
+    assert!(is_drawn(&mut harness, "overview"));
     harness.picture("question_elsewhere");
+    harness.click_on("waiting");
+    assert!(!is_drawn(&mut harness, "overview"));
     harness.click_on("asked:app");
-    harness.draw();
-    harness.act(|window, _, _| {
-        assert_eq!(window.side(), Some(Side::Questions));
-        assert_eq!(window.chosen_item(), Some(Item::Question(id)));
-        assert_eq!(window.selected(), Some(&agents[1]));
+    assert!(is_drawn(&mut harness, "overview"));
+    harness.click_on(&format!("question:{id}"));
+    harness.wait_for_window("its terminal and the question are shown", |window| {
+        window.selected() == Some(&agents[0]) && window.question_shown() == Some(id)
     });
-    harness.click_on("show-its-terminal");
-    harness.wait_for_window("its terminal is shown", |window| {
-        window.selected() == Some(&agents[0])
-    });
-    assert_eq!(harness.act_for(Workspace::side), Some(Side::Questions));
+    assert!(!is_drawn(&mut harness, "overview"));
 
-    // While it is listed nothing more is said. In front of the changes, it
-    // is told and they stay.
+    // On another agent it is not there, and it is again on the way back.
+    select(&mut harness, &agents[1]);
+    assert_eq!(panel(&mut harness), None);
+    select(&mut harness, &agents[0]);
+    assert_eq!(panel(&mut harness), Some(id));
+
+    // Closed, it waits behind its gold button, until the next visit.
+    harness.press("ctrl-shift-q");
+    assert_eq!(panel(&mut harness), None);
+    assert!(is_drawn(&mut harness, "question"));
+    harness.picture("question_closed");
+    harness.click_on("question");
+    assert_eq!(panel(&mut harness), Some(id));
+    harness.click_on("close-side");
+    assert_eq!(panel(&mut harness), None);
+    select(&mut harness, &agents[1]);
+    select(&mut harness, &agents[0]);
+    assert_eq!(panel(&mut harness), Some(id));
+
+    // Something new opens it again, without telling. Of two, the first is
+    // shown, and the other is one step away.
+    harness.press("ctrl-shift-q");
     let ask_there = |harness: &mut Harness, title: &str| {
         let asked = Ask {
             title: title.to_owned(),
@@ -372,43 +418,54 @@ fn a_question_asked_elsewhere_is_told_and_opens_nothing() {
         };
         ask(harness, &agents[0], asked)
     };
-    ask_there(&mut harness, "Another");
+    let another = ask_there(&mut harness, "Another");
     harness.act(|window, _, _| {
         assert!(window.notices.is_empty(), "{:?}", window.notices);
-        assert_eq!(window.chosen_item(), Some(Item::Question(id)));
     });
+    assert_eq!(panel(&mut harness), Some(id));
+    harness.click_on("next-question");
+    assert_eq!(panel(&mut harness), Some(another));
+    harness.click_on("previous-question");
+    assert_eq!(panel(&mut harness), Some(id));
+
+    // The changes stay where they are, the question behind its button, and
+    // they come back once it is closed.
     harness.click_on("changes");
-    ask_there(&mut harness, "One more");
+    let more = ask_there(&mut harness, "One more");
     harness.act(|window, _, _| {
         assert_eq!(window.side(), Some(Side::Changes));
-        assert_eq!(
-            window.notices.pop().map(|notice| notice.body).as_deref(),
-            Some("One more")
-        );
+        assert!(window.notices.is_empty(), "{:?}", window.notices);
     });
+    harness.click_on("question");
+    assert_eq!(panel(&mut harness), Some(id));
+    harness.press("ctrl-shift-q");
+    assert_eq!(harness.act_for(Workspace::side), Some(Side::Changes));
+    harness.click_on("changes");
+
     // The notification leads to the question.
+    select(&mut harness, &agents[1]);
     let tag = format!("session-{}", agents[0]);
     harness.act(|window, w, cx| window.notification_clicked(&tag, w, cx));
-    harness.draw();
-    assert_eq!(harness.act_for(Workspace::side), Some(Side::Questions));
+    assert_eq!(panel(&mut harness), Some(more));
 
     // Where there is no room for both, a terminal is not covered for it.
     harness.press("ctrl-shift-q");
     harness.resize(700., 600.);
     ask_there(&mut harness, "The last one");
-    assert_eq!(harness.act_for(Workspace::side), None);
-    // Asked for, it has all the room, and the keys.
-    harness.press("ctrl-shift-q");
+    assert_eq!(panel(&mut harness), None);
+    // Asked for, it has all the room, and the keys, and leaves it to the
+    // terminal again.
+    harness.click_on("question");
     harness.draw();
     assert!(harness.act_for(|window| window.is_covered() && window.keys_are_for_side()));
-    let first = harness.act_for(Workspace::chosen_item);
-    harness.press("down");
-    let second = harness.act_for(Workspace::chosen_item);
-    assert_ne!(first, second);
-    harness.press("up");
-    assert_eq!(harness.act_for(Workspace::chosen_item), first);
-    harness.press("escape");
-    assert_eq!(harness.act_for(Workspace::side), None);
+    harness.click_on("show-its-terminal");
+    assert_eq!(panel(&mut harness), None);
+    // With room again, it is beside the terminal.
+    select(&mut harness, &agents[1]);
+    select(&mut harness, &agents[0]);
+    harness.resize(1200., 760.);
+    harness.draw();
+    assert_eq!(panel(&mut harness), Some(id));
 }
 
 #[test]
@@ -417,14 +474,22 @@ fn what_is_chosen_and_not_sent_is_there_in_the_next_window() {
     let mut harness = Harness::start("printf one; cat");
     let file = harness.connector.runtime_dir.path().join("window.json");
     harness.cx.update(|cx| left::install(file.clone(), cx));
-    let agents = agents_in(&mut harness, &["merge-together"]);
-    let id = ask(&mut harness, &agents[0], merge_together());
+    let agents = agents_in(&mut harness, &["merge-together", "bones"]);
+    let id = ask(&mut harness, &agents[1], merge_together());
     harness.wait_for_window("the panel opened", |window| window.side().is_some());
     reach(&mut harness, "choice:0:1");
     reach(&mut harness, "note:0");
     harness.press("w h y");
     harness.draw();
     let draft = harness.act_for(|window| window.draft_of(id).cloned().expect("a draft"));
+    // It stays when another agent is looked at.
+    select(&mut harness, &agents[0]);
+    select(&mut harness, &agents[1]);
+    assert_eq!(panel(&mut harness), Some(id));
+    assert_eq!(
+        harness.act_for(|window| window.draft_of(id).cloned()),
+        Some(draft.clone())
+    );
     let deadline = Instant::now() + TIMEOUT;
     while harness.cx.update(|cx| left::kept(cx)).answers.get(&id) != Some(&draft) {
         assert!(Instant::now() < deadline, "nothing was written");
@@ -439,9 +504,8 @@ fn what_is_chosen_and_not_sent_is_there_in_the_next_window() {
     harness.wait_for_window("the question is known", |window| {
         window.known_questions().questions.len() == 1
     });
-    assert_eq!(harness.act_for(Workspace::side), None);
-    harness.press("ctrl-shift-q");
-    harness.draw();
+    select(&mut harness, &agents[1]);
+    assert_eq!(panel(&mut harness), Some(id));
     assert_eq!(
         harness.act_for(|window| window.draft_of(id).cloned()),
         Some(draft)
@@ -466,8 +530,10 @@ fn a_question_outlives_its_session_and_its_answer_goes_elsewhere() {
     harness.wait_for_window("it is closed", move |window| {
         window.sessions.iter().all(|known| known.id != gone)
     });
-    harness.click_on("asked:app");
-    harness.draw();
+    // It waits under the pill, and opens beside what is shown.
+    harness.click_on("waiting");
+    harness.click_on(&format!("question:{id}"));
+    assert_eq!(panel(&mut harness), Some(id));
 
     // The document is read as it was.
     reach(&mut harness, "read-document");
@@ -493,6 +559,7 @@ fn a_question_outlives_its_session_and_its_answer_goes_elsewhere() {
     wait_for_step(&mut harness, id, &QuestionStep::Written);
 
     // Or the user passes it on.
+    harness.click_on("waiting");
     harness.click_on(&format!("question:{other}"));
     reach(&mut harness, "choice:0:0");
     reach(&mut harness, "choice:1:0");
@@ -504,6 +571,8 @@ fn a_question_outlives_its_session_and_its_answer_goes_elsewhere() {
         "{copied}"
     );
     assert!(copied.contains("\nAnswer: Yes, but not after"), "{copied}");
+    // Over, it is not in the way any more.
+    assert_eq!(panel(&mut harness), None);
 }
 
 #[test]
@@ -511,6 +580,7 @@ fn a_question_outlives_its_session_and_its_answer_goes_elsewhere() {
 fn points_are_added_and_ticked_and_questions_put_away() {
     let mut harness = Harness::start("printf one; cat");
     let agents = agents_in(&mut harness, &["merge-together"]);
+    // With nothing that waits, Ctrl+Shift+Q unfolds the list all the same.
     harness.press("ctrl-shift-q");
     harness.click_on("add-point");
     harness.press("t r y space i t enter");
@@ -520,6 +590,8 @@ fn points_are_added_and_ticked_and_questions_put_away() {
     let point = harness.act_for(|window| window.known_questions().follow_ups[0].clone());
     assert_eq!((&*point.text, &*point.repository), ("try it", "app"));
     assert!(!is_drawn(&mut harness, "new-point"));
+    // A point to follow keeps a pill, without gold.
+    assert!(is_drawn(&mut harness, "waiting"));
     harness.click_on(&format!("tick:{}", point.id));
     harness.wait_for_window("it is done", |window| {
         window.known_questions().follow_ups[0]
@@ -527,6 +599,7 @@ fn points_are_added_and_ticked_and_questions_put_away() {
             .is_some()
     });
     assert!(!is_drawn(&mut harness, &format!("point:{}", point.id)));
+    assert!(!is_drawn(&mut harness, "waiting"));
 
     let id = ask(&mut harness, &agents[0], merge_together());
     let row = format!("question:{id}");
@@ -538,6 +611,7 @@ fn points_are_added_and_ticked_and_questions_put_away() {
     });
     wait_for_step(&mut harness, id, &QuestionStep::PutAway);
     assert!(!is_drawn(&mut harness, "asked:app"));
+    assert_eq!(panel(&mut harness), None);
     harness.click_on("show-over");
     harness.click_on(&row);
     harness.click_on("bring-back");
@@ -554,7 +628,7 @@ fn a_tour_of_what_waits_for_the_user() {
     );
     harness.press("ctrl-shift-q");
     show(&mut harness, "questions-none", WIDE);
-    harness.press("ctrl-shift-q");
+    harness.press("escape");
     let first = ask(&mut harness, &agents[2], merge_together());
     let accept = ask(&mut harness, &agents[1], one_panel());
     let place = Ask {
@@ -586,10 +660,12 @@ fn a_tour_of_what_waits_for_the_user() {
     harness.wait_for_window("the points are known", |window| {
         window.known_questions().follow_ups.len() == 3
     });
-    show(&mut harness, "questions", WIDE);
     // The panel is not over the terminal of a narrow window by itself.
+    show(&mut harness, "questions", ALL);
+    harness.click_on("waiting");
+    show(&mut harness, "questions-overview", WIDE_AND_NARROW);
+    harness.press("escape");
     reach(&mut harness, "choice:0:0");
-    show(&mut harness, "questions-one-chosen", ALL);
     reach(&mut harness, "choice:1:1");
     reach(&mut harness, "note:1");
     harness.press("n o t space y e t");
@@ -601,16 +677,16 @@ fn a_tour_of_what_waits_for_the_user() {
     harness.click_on("send-answer");
     wait_for_step(&mut harness, first, &held());
     show(&mut harness, "questions-sent", WIDE);
-    harness.click_on(&format!("question:{accept}"));
-    show(&mut harness, "questions-to-accept", WIDE_AND_NARROW);
+    harness.press("ctrl-shift-q");
+    show(&mut harness, "questions-closed", WIDE);
+    select(&mut harness, &agents[1]);
+    assert_eq!(panel(&mut harness), Some(accept));
+    show(&mut harness, "questions-to-accept", WIDE);
     reach(&mut harness, "read-document");
     harness.wait_for_window("it is there", Workspace::is_document_read);
-    show(&mut harness, "questions-document", WIDE_AND_NARROW);
+    show(&mut harness, "questions-document", WIDE);
     harness.click_on("back-to-question");
-    harness.click_on("questions-everywhere");
-    let point = harness.act_for(|window| window.known_questions().follow_ups[2].id);
-    harness.click_on(&format!("point:{point}"));
-    show(&mut harness, "questions-point", WIDE);
+    harness.click_on("waiting");
     harness.click_on("add-point");
     harness.press("a space p o i n t");
     show(&mut harness, "questions-adding", WIDE);
