@@ -10,6 +10,7 @@ mod bones;
 mod frame;
 mod look;
 mod proposals;
+mod updates;
 
 #[cfg(test)]
 pub(crate) use frame::NoFrame;
@@ -1751,6 +1752,14 @@ impl Workspace {
             Action::MarkReady { name, path, ready } => {
                 self.mark_ready(name, path, ready, window, cx);
             }
+            Action::AskToUpdate {
+                repository,
+                worktree,
+            } => self.ask_to_update(repository, worktree, window, cx),
+            Action::LeaveOut {
+                repository,
+                worktree,
+            } => self.leave_out(repository, worktree, window, cx),
             Action::RenameBranch {
                 repository,
                 worktree,

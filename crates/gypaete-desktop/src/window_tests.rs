@@ -7,6 +7,8 @@
 //! default and run with `cargo test -p gypaete-desktop -- --ignored`.
 //! Set `GYPAETE_SCREENSHOT_DIR` to keep the rendered images.
 
+mod updates;
+
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
