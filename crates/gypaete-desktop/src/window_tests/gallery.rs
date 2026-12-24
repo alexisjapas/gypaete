@@ -208,7 +208,7 @@ fn a_tour_of_the_list_and_of_what_is_asked() {
     add_a_repository(&mut harness, "website");
 
     // One place for each state its line can tell.
-    // The marks are those of Claude Code: it works, or it does not.
+    // The signs are those of Claude Code, which no tab shows.
     let agent = "✳ Claude Code";
     let scroll = tab_in(&mut harness, "gypaete", "scroll-wheel", agent, "> done");
     let tabs = tab_in(

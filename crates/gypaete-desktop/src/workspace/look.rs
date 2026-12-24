@@ -96,8 +96,6 @@ const FOLDED_FOOTER_GAP: Pixels = px(6.);
 pub(super) const DIVIDER_WIDTH: Pixels = px(7.);
 /// The widest a tab gets: the title a program sets can be long.
 const TAB_WIDTH: Pixels = px(210.);
-/// What is left of the name of a tab without a mark when there is no room.
-const NAME_START: Pixels = px(32.);
 /// What the list has besides its words: the line between it and the
 /// terminal, and what is lost by rounding.
 const AROUND_WORDS: Pixels = px(3.);
@@ -818,30 +816,6 @@ pub(super) fn mark_color(mark: Mark, colors: &Colors, otherwise: Hsla) -> Hsla {
         Mark::Failed => colors.failed,
         Mark::Program | Mark::Idle | Mark::Ended | Mark::Stopped => otherwise,
     }
-}
-
-/// The color of a mark on a line of the list or on a tab, `selected` when it
-/// is the one that is shown.
-fn color_on_line(mark: Mark, selected: bool, dim: Hsla, colors: &Colors) -> Hsla {
-    match mark {
-        // What waits keeps its gold wherever it is.
-        Mark::Waiting => colors.gold,
-        _ if selected => colors.on_accent,
-        _ => mark_color(mark, colors, dim),
-    }
-}
-
-/// The mark an agent draws on its tab, in the color of its state: its shape
-/// alone does not say whether it waits or is done. It has the same room
-/// whatever it is, so that the name does not move when it turns.
-fn agent_mark(drawn: char, color: Hsla) -> Div {
-    div()
-        .flex_shrink_0()
-        .w(MARK)
-        .flex()
-        .justify_center()
-        .text_color(color)
-        .child(SharedString::from(drawn.to_string()))
 }
 
 impl Workspace {
@@ -1571,7 +1545,12 @@ impl Workspace {
                 )
                 .into_any_element();
         };
-        let color = color_on_line(mark, selected, dim, &look.colors);
+        let color = match mark {
+            // The eye keeps its gold wherever it is.
+            Mark::Waiting => look.colors.gold,
+            _ if selected => look.colors.on_accent,
+            _ => mark_color(mark, &look.colors, dim),
+        };
         self.sized_mark(side, mark, color, look).into_any_element()
     }
 
@@ -2173,25 +2152,13 @@ impl Workspace {
             let on_screen =
                 is_selected || !is_covered && panes.iter().any(|pane| pane.id == tab.id);
             let actions = menu::of_tab(&tab.id, !panes.is_empty());
-            let (drawn, label) = status::on_tab(tab);
-            let label = SharedString::from(label.to_owned());
+            // Its mark is the only one: that of the title says the same.
+            let label = SharedString::from(status::label_without_sign(tab).to_owned());
             let dragged = label.clone();
             let group = SharedString::from(format!("tab-{index}"));
             // What a place looks like in the list, a tab does here.
             let waiting = mark == Mark::Waiting;
-            let least = if drawn.is_some() { MARK } else { NAME_START };
             let mut ground = Ground::of(is_selected, waiting, &colors);
-            let drawn =
-                drawn.map(|drawn| (drawn, color_on_line(mark, is_selected, ground.dim, &colors)));
-            // Without a mark, its name has the color of the state.
-            let color = match mark {
-                // Nothing runs in it: it stands back.
-                Mark::Stopped | Mark::Ended => ground.dim,
-                Mark::Working | Mark::Done | Mark::Failed if drawn.is_none() && !is_selected => {
-                    mark_color(mark, &colors, ground.text)
-                }
-                _ => ground.text,
-            };
             if on_screen {
                 // Those that share the screen with the one that has the keys.
                 ground.border = colors.accent;
@@ -2204,9 +2171,8 @@ impl Workspace {
                     // As high as the bar, around what is drawn: a tab is
                     // reached at the very top of the screen too.
                     .h_full()
-                    // Its mark at least, with as much room on both sides, or
-                    // the start of its name.
-                    .min_w(least + px(if narrow { 16. } else { 28. }))
+                    // Its mark at least, with as much room on both sides.
+                    .min_w(MARK + px(if narrow { 16. } else { 28. }))
                     .max_w(TAB_WIDTH)
                     .px(px(2.))
                     .flex()
@@ -2228,13 +2194,20 @@ impl Workspace {
                     )
                     .child(
                         tab_face(&ground, narrow, look)
-                            .text_color(color)
+                            // Nothing runs in it: it stands back.
+                            .when(tab.stopped && !waiting, |face| face.text_color(ground.dim))
                             .when(!on_screen, |face| {
                                 face.group_hover(group, move |style| {
                                     style.border_color(colors.accent.opacity(0.45))
                                 })
                             })
-                            .children(drawn.map(|(drawn, color)| agent_mark(drawn, color)))
+                            .child(self.mark_of_line(
+                                MARK,
+                                Some(mark),
+                                is_selected,
+                                ground.dim,
+                                look,
+                            ))
                             .child(tab_label(label, is_selected || waiting)),
                     ),
             );
@@ -2249,12 +2222,16 @@ impl Workspace {
                     .px(px(2.))
                     .flex()
                     .items_center()
-                    .child(tab_face(&ground, narrow, look).child(if starting {
-                        "starting…"
-                    } else {
-                        // Its place says why.
-                        "not started"
-                    })),
+                    .child(
+                        tab_face(&ground, narrow, look)
+                            .children(starting.then(|| self.mark(Mark::Working, ground.text, look)))
+                            .child(if starting {
+                                "starting…"
+                            } else {
+                                // Its place says why.
+                                "not started"
+                            }),
+                    ),
             );
         }
         bar = bar.child(row);
