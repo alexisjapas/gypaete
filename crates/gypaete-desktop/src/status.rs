@@ -5,6 +5,8 @@ use gypaete_client::{
     Handover, HandoverStep, Question, Readiness, SessionId, SessionInfo, Status, program_name,
 };
 
+use crate::voices::Voices;
+
 /// How much a state asks for the user's attention.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Tone {
@@ -82,8 +84,9 @@ pub(crate) fn mark_of_place(tabs: &[&SessionInfo]) -> Option<Mark> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Badge {
     pub(crate) tone: Tone,
-    /// The state in a word or two, then what the agent said with it.
-    pub(crate) text: String,
+    /// The state in a word or two, which the application says, then what
+    /// the agent said with it.
+    pub(crate) text: Voices,
 }
 
 /// What is said of a session that is stopped.
@@ -103,21 +106,24 @@ pub(crate) fn of_line(tabs: &[&SessionInfo], readiness: Option<&Readiness>) -> O
 /// What the line of a place says of the sessions its agents propose, for
 /// who does not look at it: nothing while one of them waits, which asks for
 /// more.
-pub(crate) fn proposed(tabs: &[&SessionInfo]) -> Option<String> {
+pub(crate) fn proposed(tabs: &[&SessionInfo]) -> Option<Voices> {
     let proposals: Vec<_> = tabs.iter().flat_map(|tab| &tab.proposals).collect();
     if tabs.iter().any(|tab| mark(tab) == Mark::Waiting) {
         return None;
     }
     match proposals[..] {
         [] => None,
-        [one] => Some(format!("proposes a session · {}", one.summary)),
-        _ => Some(format!("proposes {} sessions", proposals.len())),
+        [one] => Some(Voices::ours("proposes a session").then_theirs(&one.summary)),
+        _ => Some(Voices::ours(format!(
+            "proposes {} sessions",
+            proposals.len()
+        ))),
     }
 }
 
 /// What the line of a place says of the questions that are open there, the
 /// oldest first, unless an agent waits: it cannot go on without the user.
-pub(crate) fn asking(tabs: &[&SessionInfo], questions: &[&Question]) -> Option<String> {
+pub(crate) fn asking(tabs: &[&SessionInfo], questions: &[&Question]) -> Option<Voices> {
     let first = questions.first()?;
     if tabs.iter().any(|tab| mark(tab) == Mark::Waiting) {
         return None;
@@ -129,13 +135,13 @@ pub(crate) fn asking(tabs: &[&SessionInfo], questions: &[&Question]) -> Option<S
         (1, asked) => format!(", {asked} questions"),
         (count, _) => format!(", and {} more", count - 1),
     };
-    Some(format!("{asks} · {}{more}", first.title))
+    Some(Voices::ours(asks).then_theirs(&first.title).and_ours(more))
 }
 
 /// What the line of a place says when something that was asked there, and
 /// that its agent passed on, reached nobody. It could be forgotten: nothing
 /// else says it.
-pub(crate) fn lost(tabs: &[&SessionInfo]) -> Option<String> {
+pub(crate) fn lost(tabs: &[&SessionInfo]) -> Option<Voices> {
     if tabs.iter().any(|tab| mark(tab) == Mark::Waiting) {
         return None;
     }
@@ -145,7 +151,7 @@ pub(crate) fn lost(tabs: &[&SessionInfo]) -> Option<String> {
         tab.handovers.iter().find(lost).cloned()
     };
     let one = tabs.iter().find_map(of_tab)?;
-    Some(format!("not handed over · {}", one.summary))
+    Some(Voices::ours("not handed over").then_theirs(&one.summary))
 }
 
 /// Whether any agent of a place works, or waits for the user.
@@ -171,16 +177,12 @@ fn ready_badge(readiness: &Readiness) -> Badge {
         let commits = commits_in_words(readiness.behind);
         return Badge {
             tone: Tone::Quiet,
-            text: format!("no longer ready · {commits} behind"),
+            text: Voices::ours(format!("no longer ready · {commits} behind")),
         };
     };
     Badge {
         tone: Tone::Finished,
-        text: if readiness.summary.is_empty() {
-            state.to_owned()
-        } else {
-            format!("{state} · {}", readiness.summary)
-        },
+        text: Voices::ours(state).then_theirs(&readiness.summary),
     }
 }
 
@@ -220,7 +222,7 @@ pub(crate) fn of_place<'a>(tabs: impl IntoIterator<Item = &'a SessionInfo>) -> O
         (Some((_, badge)), _) => Some(badge),
         (None, Some(true)) => Some(Badge {
             tone: Tone::Quiet,
-            text: STOPPED.to_owned(),
+            text: Voices::ours(STOPPED),
         }),
         (None, _) => None,
     }
@@ -232,15 +234,15 @@ pub(crate) fn badge(session: &SessionInfo) -> Option<Badge> {
     if session.stopped {
         return Some(Badge {
             tone: Tone::Quiet,
-            text: STOPPED.to_owned(),
+            text: Voices::ours(STOPPED),
         });
     }
     if let Some(exit) = session.exit {
         return Some(Badge {
             tone: Tone::Quiet,
             text: match exit.code {
-                Some(code) => format!("exited {code}"),
-                None => "exited".to_owned(),
+                Some(code) => Voices::ours(format!("exited {code}")),
+                None => Voices::ours("exited"),
             },
         });
     }
@@ -251,16 +253,12 @@ pub(crate) fn badge(session: &SessionInfo) -> Option<Badge> {
         Status::Waiting => Tone::Attention,
         Status::Done => Tone::Finished,
     };
-    let mut text = match session.status {
+    let state = match session.status {
         // Not that it is done: it may have asked something in its text.
         Status::Done => "turn over",
         status => status.as_str(),
-    }
-    .to_owned();
-    if !session.status_detail.is_empty() {
-        text.push_str(" · ");
-        text.push_str(&session.status_detail);
-    }
+    };
+    let text = Voices::ours(state).then_theirs(&session.status_detail);
     Some(Badge { tone, text })
 }
 
@@ -500,8 +498,9 @@ mod tests {
         let done = session(Status::Done, "Committed.");
         let working = session(Status::Working, "");
         let waiting = session(Status::Waiting, "");
-        let said =
-            |tabs: &[&SessionInfo], readiness| of_line(tabs, readiness).map(|badge| badge.text);
+        let said = |tabs: &[&SessionInfo], readiness| {
+            of_line(tabs, readiness).map(|badge| badge.text.to_string())
+        };
         let words = "ready to merge · the wheel scrolls".to_owned();
         // With an agent that is done, and with no tab at all.
         assert_eq!(said(&[&done], Some(&ready)), Some(words.clone()));
@@ -552,7 +551,7 @@ mod tests {
         assert_eq!(badge(&session(Status::None, "")), None);
         let said = |status, detail| {
             let badge = badge(&session(status, detail)).expect("a badge");
-            (badge.tone, badge.text)
+            (badge.tone, badge.text.to_string())
         };
         assert_eq!(said(Status::Idle, ""), (Tone::Quiet, "idle".to_owned()));
         assert_eq!(
@@ -581,7 +580,7 @@ mod tests {
             badge(&exited),
             Some(Badge {
                 tone: Tone::Quiet,
-                text: "exited 2".to_owned()
+                text: Voices::ours("exited 2")
             })
         );
     }
@@ -612,7 +611,8 @@ mod tests {
             status_unix_ms: when,
             ..session(status, detail)
         };
-        let said = |tabs: &[SessionInfo]| of_place(tabs).map(|badge| (badge.tone, badge.text));
+        let said =
+            |tabs: &[SessionInfo]| of_place(tabs).map(|badge| (badge.tone, badge.text.to_string()));
         // No tab, or only programs that say nothing of themselves.
         assert_eq!(said(&[]), None);
         assert_eq!(said(&[session(Status::None, "")]), None);
@@ -688,7 +688,7 @@ mod tests {
             badge(&stopped),
             Some(Badge {
                 tone: Tone::Quiet,
-                text: "stopped".to_owned(),
+                text: Voices::ours("stopped"),
             })
         );
         // Closing it ends nothing, and forgets it.

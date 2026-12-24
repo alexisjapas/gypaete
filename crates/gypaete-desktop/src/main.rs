@@ -30,6 +30,7 @@ mod terminal_element;
 mod terminal_view;
 mod text_box;
 mod theme;
+mod voices;
 #[cfg(test)]
 mod window_tests;
 mod workspace;

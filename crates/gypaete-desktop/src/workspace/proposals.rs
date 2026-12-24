@@ -15,6 +15,7 @@ use crate::choice::{self, Part};
 use crate::describe;
 use crate::drawn::Named as _;
 use crate::marks;
+use crate::theme::Words as _;
 
 /// How much of what the new agent is asked is shown at first, in
 /// characters, and how high all of it can be before it is scrolled.
@@ -90,7 +91,7 @@ impl Workspace {
             format!("{what}. You changed it from {}", self.in_words(&proposed))
         };
         let answers = if self.accepted.contains(&id) {
-            small("Starting…").text_color(colors.dim)
+            small("Starting…").ours().text_color(colors.dim)
         } else {
             div()
                 .flex()
@@ -394,7 +395,7 @@ impl Workspace {
                             }
                             cx.notify();
                         }))
-                        .child(small(words).text_color(colors.dim))
+                        .child(small(words).ours().text_color(colors.dim))
                 })
                 .into_any_element(),
         )

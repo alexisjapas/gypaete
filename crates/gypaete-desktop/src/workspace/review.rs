@@ -8,16 +8,13 @@ mod view;
 
 use std::collections::HashMap;
 
-use gpui::{
-    AnyElement, ClickEvent, Context, Entity, SharedString, Subscription, Window, div, prelude::*,
-    px,
-};
+use gpui::{AnyElement, ClickEvent, Context, Entity, Subscription, Window, div, prelude::*, px};
 use gypaete_client::SessionInfo;
 
 use self::send::Sent;
 use self::view::{ReviewEvent, ReviewView};
 use super::beside::Side;
-use super::look::{Look, Tip, button, mark_color, small};
+use super::look::{Look, Tip, button, mark_color, small, small_said};
 use super::{End, Workspace};
 use crate::comments::Comment;
 use crate::drawn::Named as _;
@@ -301,12 +298,8 @@ impl Workspace {
                         .id("last-words")
                         .flex_1()
                         .min_w_0()
-                        .tooltip(Tip::of(words.clone(), look))
-                        .child(
-                            small(SharedString::from(words))
-                                .truncate()
-                                .text_color(colors.dim),
-                        ),
+                        .tooltip(Tip::of(words.to_string(), look))
+                        .child(small_said(words).truncate().text_color(colors.dim)),
                 )
                 .child(
                     button("to-the-agent", to_it, unread, look)

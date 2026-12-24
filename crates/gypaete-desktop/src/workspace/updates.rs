@@ -13,15 +13,16 @@ use super::{Said, Workspace};
 use crate::describe;
 use crate::drawn::Named as _;
 use crate::places::Place;
+use crate::voices::Voices;
 
 /// What the line of a worktree says of its update. `base` is the branch it
 /// takes in. Nothing for a step this window does not know.
-pub(super) fn on_the_line(update: &Update, base: &str) -> Option<String> {
+pub(super) fn on_the_line(update: &Update, base: &str) -> Option<Voices> {
     Some(match &update.step {
-        UpdateStep::After(branch) => format!("to update after {branch}"),
-        UpdateStep::Held(why) => format!("to update · {why}"),
-        UpdateStep::Asked => format!("taking in {base}"),
-        UpdateStep::Blocked(why) => format!("not updated · {why}"),
+        UpdateStep::After(branch) => Voices::ours("to update after ").and_theirs(branch),
+        UpdateStep::Held(why) => Voices::ours("to update").then_theirs(why),
+        UpdateStep::Asked => Voices::ours("taking in ").and_theirs(base),
+        UpdateStep::Blocked(why) => Voices::ours("not updated").then_theirs(why),
         UpdateStep::Unknown => return None,
     })
 }
@@ -67,7 +68,7 @@ impl Workspace {
     }
 
     /// What the line of a place says of its update, if it is to have one.
-    pub(super) fn update_in_words(&self, place: &Place) -> Option<String> {
+    pub(super) fn update_in_words(&self, place: &Place) -> Option<Voices> {
         let update = self.worktree(place)?.update.as_ref()?;
         on_the_line(update, &self.base_of(&place.repository))
     }

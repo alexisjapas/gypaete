@@ -9,7 +9,8 @@ use gypaete_client::{FollowUp, Question, QuestionChange, QuestionStep};
 
 use super::super::Workspace;
 use super::super::look::{
-    Ground, Look, TERMINALS, Tip, button, chip, main_button, mark_color, small, tick_box, touched,
+    Ground, Look, TERMINALS, Tip, button, chip, main_button, mark_color, small, small_said,
+    tick_box, touched,
 };
 use super::{Item, Reading, Shown, ShownQuery, Way, Writing, age, box_inks, now_unix_ms};
 use super::{drafts, step_in_words};
@@ -18,7 +19,8 @@ use crate::marks;
 use crate::menu::Action;
 use crate::prose;
 use crate::status::{self, Mark};
-use crate::theme::TITLE_FONT;
+use crate::theme::{TITLE_FONT, Words};
+use crate::voices::Voices;
 
 const HEADER_HEIGHT: Pixels = px(44.);
 /// What the list has at most of the panel: what is chosen is under it.
@@ -36,6 +38,7 @@ fn link(id: impl Into<ElementId>, words: &'static str, look: Look) -> Stateful<D
         .border_b_1()
         .border_color(colors.line)
         .cursor_pointer()
+        .ours()
         .hover(move |style| style.text_color(colors.text).border_color(colors.accent))
 }
 
@@ -98,17 +101,22 @@ impl Workspace {
     fn questions_header(&self, look: Look, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let colors = look.colors;
         let everywhere = self.questions.everywhere;
+        let loose = self.place.repository.is_empty();
         let here = match self.place.repository.as_str() {
             "" => TERMINALS,
             repository => repository,
         };
-        let chip = |name: &'static str, words: String, chosen: bool| {
+        let chip = |name: &'static str, words: String, ours: bool, chosen: bool| {
             chip(name, chosen, look)
                 .named(&self.drawn, || name.to_owned())
                 .relative()
                 .min_w_0()
                 .truncate()
-                .child(small(SharedString::from(words)).truncate())
+                .child(
+                    small(SharedString::from(words))
+                        .truncate()
+                        .when(!ours, Words::theirs),
+                )
         };
         div()
             .flex_shrink_0()
@@ -129,7 +137,7 @@ impl Workspace {
                     .child("Waiting for you"),
             )
             .child(
-                chip("questions-here", here.to_owned(), !everywhere).on_click(cx.listener(
+                chip("questions-here", here.to_owned(), loose, !everywhere).on_click(cx.listener(
                     |this, _: &ClickEvent, window, cx| this.list_everywhere(false, window, cx),
                 )),
             )
@@ -137,6 +145,7 @@ impl Workspace {
                 chip(
                     "questions-everywhere",
                     "All projects".to_owned(),
+                    true,
                     everywhere,
                 )
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
@@ -159,7 +168,13 @@ impl Workspace {
                 .px(px(10.))
                 .flex()
                 .items_center()
-                .child(small(words).flex_1().min_w_0().text_color(colors.dim))
+                .child(
+                    small(words)
+                        .flex_1()
+                        .min_w_0()
+                        .text_color(colors.dim)
+                        .ours(),
+                )
         };
         let pending: Vec<AnyElement> = self
             .pending()
@@ -293,11 +308,13 @@ impl Workspace {
         };
         let place = self.name_of_origin(&question.repository, &question.worktree);
         let aside = match &question.step {
-            QuestionStep::Held(_) | QuestionStep::Written => format!("sent · {place}"),
-            QuestionStep::Open if question.queries.len() > 1 => {
-                format!("{} questions · {place}", question.queries.len())
+            QuestionStep::Held(_) | QuestionStep::Written => {
+                Voices::ours("sent").then_theirs(place)
             }
-            _ => place,
+            QuestionStep::Open if question.queries.len() > 1 => {
+                Voices::ours(format!("{} questions", question.queries.len())).then_theirs(place)
+            }
+            _ => Voices::theirs(place),
         };
         let mark = match &question.step {
             QuestionStep::PutAway | QuestionStep::Unknown => None,
@@ -341,7 +358,7 @@ impl Workspace {
                     .child(SharedString::from(question.title.clone())),
             )
             .child(
-                small(aside)
+                small_said(aside)
                     .max_w(relative(0.45))
                     .truncate()
                     .text_color(dim),
@@ -367,9 +384,9 @@ impl Workspace {
         };
         let when = age(point.done_unix_ms.unwrap_or(point.created_unix_ms), now);
         let aside = if self.questions.everywhere {
-            format!("{when} · {}", point.repository)
+            Voices::ours(when).then_theirs(&point.repository)
         } else {
-            when
+            Voices::ours(when)
         };
         self.item_row(Item::Point(id), done, look, cx)
             .child(
@@ -405,7 +422,7 @@ impl Workspace {
                     .truncate()
                     .child(SharedString::from(point.text.replace('\n', " "))),
             )
-            .child(small(aside).flex_shrink_0().text_color(dim))
+            .child(small_said(aside).flex_shrink_0().text_color(dim))
             .into_any_element()
     }
 
@@ -480,8 +497,12 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Div {
         let colors = look.colors;
-        let words = [place, age(when, now_unix_ms())];
-        let words: Vec<String> = words.into_iter().filter(|part| !part.is_empty()).collect();
+        let when = age(when, now_unix_ms());
+        let words = if place.is_empty() {
+            Voices::ours(when)
+        } else {
+            Voices::theirs(place).and_ours(" · ").and_ours(when)
+        };
         let to_it = session
             .filter(|session| self.session(session).is_some())
             .cloned()
@@ -503,7 +524,7 @@ impl Workspace {
                     .map(|agent| div().flex_shrink_0().w(px(4.)).h(px(14.)).bg(agent.edge[1])),
             )
             .child(
-                small(words.join(" · "))
+                small_said(words)
                     .flex_1()
                     .min_w_0()
                     .truncate()
@@ -553,7 +574,12 @@ impl Workspace {
                         .truncate()
                         .child(SharedString::from(question.document.clone())),
                 )
-                .child(small("Read it").flex_shrink_0().text_color(colors.dim))
+                .child(
+                    small("Read it")
+                        .flex_shrink_0()
+                        .text_color(colors.dim)
+                        .ours(),
+                )
         });
         let answers = self.answers_of(question);
         let queries: Vec<Div> = shown
@@ -607,7 +633,7 @@ impl Workspace {
                     .rounded(px(6.))
                     .border_1()
                     .border_color(colors.line)
-                    .child(small("Your answer").text_color(colors.dim))
+                    .child(small("Your answer").text_color(colors.dim).ours())
                     .child(SharedString::from(answer))
             }))
             .children(queries)
@@ -669,6 +695,7 @@ impl Workspace {
                 .when(recommended == Some(choice), |row| {
                     row.child(
                         small("recommended")
+                            .ours()
                             .flex_shrink_0()
                             .font_weight(FontWeight::NORMAL)
                             .text_color(colors.gold_text),
@@ -737,7 +764,7 @@ impl Workspace {
     }
 
     /// What is said under what is chosen, before its buttons.
-    fn footer_words(words: impl Into<SharedString>, look: Look) -> Div {
+    fn footer_words(words: impl Into<Voices>, look: Look) -> Div {
         div()
             .flex()
             .flex_wrap()
@@ -745,7 +772,7 @@ impl Workspace {
             .justify_end()
             .gap(px(8.))
             .child(
-                small(words)
+                small_said(words.into())
                     .flex_1()
                     .min_w(px(110.))
                     .text_color(look.colors.dim),
@@ -817,6 +844,7 @@ impl Workspace {
                     1 => String::new(),
                     _ => format!("{answered} of {asked} answered, sent together"),
                 };
+                let progress = Voices::ours(progress);
                 match way {
                     Way::Agent(agent) => {
                         let to = agent.id.clone();
@@ -832,7 +860,7 @@ impl Workspace {
                                 .relative()
                                 .when(can, |button| {
                                     button
-                                        .tooltip(Tip::of("Ctrl+Enter".to_owned(), look))
+                                        .tooltip(Tip::ours("Ctrl+Enter".to_owned(), look))
                                         .on_click(cx.listener(
                                             move |this, _: &ClickEvent, window, cx| {
                                                 let to = Some(to.clone());

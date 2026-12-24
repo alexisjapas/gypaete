@@ -16,7 +16,8 @@ use gypaete_client::{
 };
 
 use super::look::{
-    Look, Tip, asked, button, main_button, small, tick_box, tree_line, under_the_pointer,
+    Look, Tip, asked, button, main_button, small, small_said, tick_box, tree_line,
+    under_the_pointer,
 };
 use super::questions::{left_open, left_open_by_several};
 use super::{Said, Selection, Workspace};
@@ -24,6 +25,8 @@ use crate::describe;
 use crate::drawn::Named as _;
 use crate::places::{self, Place};
 use crate::status::{self, About, Mark, Notice};
+use crate::theme::Words as _;
+use crate::voices::Voices;
 
 /// The worktree where an agent writes the script that runs the tests.
 const SCRIPT_WORKTREE: &str = "check-script";
@@ -138,11 +141,30 @@ fn names_of(together: &Together) -> Vec<&str> {
 
 /// What a worktree conflicts with. `label` is what the list calls one.
 fn conflict_in_words(conflict: &Conflict, base: &str, label: impl Fn(&str) -> String) -> String {
+    conflict_in_voices(conflict, base, label).to_string()
+}
+
+/// The same, where the names are told from the words of the application.
+fn conflict_in_voices(conflict: &Conflict, base: &str, label: impl Fn(&str) -> String) -> Voices {
     let with: Vec<String> = conflict.with.iter().map(|name| label(name)).collect();
+    let said = Voices::ours("conflicts with ");
     match with.as_slice() {
-        [] => format!("conflicts with {}", base_in_words(base)),
-        [one] => format!("conflicts with {one}"),
-        [others @ .., last] => format!("conflicts with {} and {last}", others.join(", ")),
+        [] => said.and_theirs(base_in_words(base)),
+        [one] => said.and_theirs(one),
+        [others @ .., last] => said
+            .and_theirs(others.join(", "))
+            .and_ours(" and ")
+            .and_theirs(last),
+    }
+}
+
+/// These names in the voice of git, or how many there are, in that of the
+/// application, when they are too many for a line.
+fn names_in_voices(names: &[&str]) -> Voices {
+    if names.len() > NAMED {
+        Voices::ours(names_in_words(names))
+    } else {
+        Voices::theirs(names_in_words(names))
     }
 }
 
@@ -388,12 +410,12 @@ impl Workspace {
 
     /// What the line of a worktree has to do with others that are merged at
     /// once, or could be.
-    pub(super) fn together_in_words(&self, place: &Place) -> Option<String> {
+    pub(super) fn together_in_words(&self, place: &Place) -> Option<Voices> {
         if !place.is_attached() {
             return None;
         }
         if let Some(merge) = self.merge_at(place) {
-            let names = names_in_words(&names_of(merge));
+            let names = names_in_voices(&names_of(merge));
             let state = match merge.step {
                 TogetherStep::Failed(_) => "the tests failed",
                 TogetherStep::Repairing => "being repaired",
@@ -403,13 +425,13 @@ impl Workspace {
                     return Some(names);
                 }
             };
-            return Some(format!("{state} · {names}"));
+            return Some(Voices::ours(format!("{state} · ")).and(names));
         }
         let goes_on = self
             .sessions_of(place)
             .any(|session| matches!(status::mark(session), Mark::Working | Mark::Waiting));
         if self.is_being_merged(place) {
-            return (!goes_on).then(|| "being merged".to_owned());
+            return (!goes_on).then(|| Voices::ours("being merged"));
         }
         let mut ready = self.said_ready(&place.repository);
         let is_ready = ready.any(|worktree| worktree.name == place.worktree);
@@ -417,15 +439,15 @@ impl Workspace {
             return None;
         }
         if self.is_merging(&place.repository) {
-            return Some("to update after this merge".to_owned());
+            return Some(Voices::ours("to update after this merge"));
         }
         self.group_of(&place.repository)?;
         let answer = self.groups.tried.get(&place.repository)?.answer.as_ref()?;
         let mut members = answer.members.iter();
         let member = members.find(|member| member.name == place.worktree)?;
         let label = |name: &str| self.label_of(&place.repository, name);
-        let conflict = conflict_in_words(member.conflict.as_ref()?, &answer.base, label);
-        Some(format!("ready to merge · {conflict}"))
+        let conflict = conflict_in_voices(member.conflict.as_ref()?, &answer.base, label);
+        Some(Voices::ours("ready to merge · ").and(conflict))
     }
 
     /// The mark of the line of a merge.
@@ -519,7 +541,7 @@ impl Workspace {
                     cx.stop_propagation();
                     this.ask_to_merge_together(&asked, window, cx);
                 }))
-                .child(small(words))
+                .child(small(words).ours())
                 .into_any_element(),
         )
     }
@@ -1280,12 +1302,11 @@ impl Workspace {
             TogetherStep::Merging => 2,
             _ => 1,
         };
-        let move_it = format!("Move {}", base_in_words(&merge.base));
         let words = [
-            "Put together",
-            "Running the tests",
-            &move_it,
-            "Remove their folders",
+            Voices::ours("Put together"),
+            Voices::ours("Running the tests"),
+            Voices::ours("Move ").and_theirs(base_in_words(&merge.base)),
+            Voices::ours("Remove their folders"),
         ];
         let steps = words.into_iter().enumerate().map(|(step, words)| {
             let mark = match step.cmp(&at) {
@@ -1303,7 +1324,7 @@ impl Workspace {
                 .items_center()
                 .gap(px(5.))
                 .children(mark)
-                .child(small(words.to_owned()))
+                .child(small_said(words))
                 .when(step > at, |later| later.text_color(colors.dim))
         });
         let steps: Vec<Div> = steps.collect();

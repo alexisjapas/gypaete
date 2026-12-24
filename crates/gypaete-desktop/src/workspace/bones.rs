@@ -20,13 +20,14 @@ use gpui::{
 use gypaete_term::Rgb;
 
 use super::Workspace;
-use super::look::{Look, SMALL_MARK, small};
+use super::look::{Look, SMALL_MARK, small_said};
 use crate::feast::{Dot, Fallen, Paint, Scene};
 use crate::marks::MARK;
 use crate::places::Place;
 use crate::status::Mark;
 use crate::terminal_element::to_hsla;
 use crate::theme::{Colors, Theme};
+use crate::voices::Voices;
 
 /// With less room than this under the top of the list, the head of the bird
 /// would be cut: nothing falls.
@@ -40,7 +41,7 @@ pub(super) const GROUND: Pixels = px(1.);
 #[derive(Clone)]
 struct Words {
     name: SharedString,
-    badge: Option<SharedString>,
+    badge: Option<Voices>,
     mark: Option<Mark>,
 }
 
@@ -169,12 +170,12 @@ impl Workspace {
         &self,
         place: &Place,
         name: &str,
-        badge: Option<&str>,
+        badge: Option<&Voices>,
         mark: Option<Mark>,
     ) -> Option<impl IntoElement + use<>> {
         let words = place.is_attached().then(|| Words {
             name: SharedString::from(name.to_owned()),
-            badge: badge.map(|badge| SharedString::from(badge.to_owned())),
+            badge: badge.cloned(),
             mark,
         })?;
         Some(self.bones.note(place, words))
@@ -290,7 +291,10 @@ fn falling_line(line: Fallen, words: &Words, mark: AnyElement, look: Look) -> An
         .truncate()
         .font_weight(FontWeight::BOLD)
         .child(words.name.clone());
-    let badge = words.badge.clone().map(|badge| small(badge).truncate());
+    let badge = words
+        .badge
+        .clone()
+        .map(|badge| small_said(badge).truncate());
     line.items_start()
         .gap(px(9.))
         .px(px(10.))

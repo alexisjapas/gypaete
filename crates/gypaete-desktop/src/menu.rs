@@ -10,6 +10,7 @@ use gypaete_client::{AgentInfo, SessionId, UpdateStep, WorktreeInfo};
 
 use crate::places::Place;
 use crate::status::commits_in_words;
+use crate::voices::Voices;
 
 /// What a new tab runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -175,6 +176,27 @@ impl Action {
             Self::RemoveWorktree { .. } => "Remove worktree".to_owned(),
             Self::FindRepository { .. } => "Find its new location".to_owned(),
             Self::ForgetRepository { .. } => "Forget repository".to_owned(),
+        }
+    }
+
+    /// The same, where the names git and the tabs have are told from the
+    /// words of the application.
+    pub(crate) fn said(&self) -> Voices {
+        match self {
+            Self::GiveAnswer { label, .. } => Voices::theirs(label),
+            Self::Push {
+                remote, commits: 0, ..
+            } => Voices::ours("Push the branch to ").and_theirs(remote),
+            Self::Push {
+                remote, commits, ..
+            } => {
+                Voices::ours(format!("Push {} to ", commits_in_words(*commits))).and_theirs(remote)
+            }
+            Self::Pull {
+                remote, commits, ..
+            } => Voices::ours(format!("Pull {} from ", commits_in_words(*commits)))
+                .and_theirs(remote),
+            _ => Voices::ours(self.label()),
         }
     }
 

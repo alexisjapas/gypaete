@@ -13,6 +13,7 @@ use super::Workspace;
 use super::look::{DIVIDER_WIDTH, Ground, Look, Tip, gold_count, tab_face, tab_label, touched};
 use crate::drawn::{Drawn, Named as _};
 use crate::marks::{self, PanelSign};
+use crate::theme::Words as _;
 
 /// The least the terminals keep, and the least the side has.
 const TERMINALS: Pixels = px(360.);
@@ -328,7 +329,7 @@ impl Workspace {
                             style.border_color(colors.accent.opacity(0.45))
                         })
                     })
-                    .child(tab_label(words.into(), shown))
+                    .child(tab_label(words.into(), shown).ours())
                     .children((count > 0).then(|| gold_count(count, look))),
             )
     }

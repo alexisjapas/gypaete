@@ -8,10 +8,12 @@ use std::time::Duration;
 use gpui::{AnyElement, ClickEvent, Context, SharedString, Task, Window, div, prelude::*, px};
 use gypaete_client::{Client, ClientError, RemoteBranch, WorktreeInfo};
 
-use super::look::{Look, Tip, button, small};
+use super::look::{Look, Tip, button, small, small_said};
 use super::{Said, Workspace};
 use crate::drawn::Named as _;
 use crate::places::Place;
+use crate::theme::Words as _;
+use crate::voices::Voices;
 use crate::{describe, settings, status};
 
 /// How long what a remote said is good for.
@@ -82,6 +84,18 @@ pub(super) fn in_a_sentence(remote: &RemoteBranch) -> String {
         (ahead, 0) => format!("{} to push", commits(ahead)),
         (0, behind) => format!("{} to pull", commits(behind)),
         (ahead, behind) => format!("{} to push, {behind} to take in first", commits(ahead)),
+    }
+}
+
+/// The same under the changes: the words of the application, and the name
+/// of the remote as git has it.
+fn in_voices(remote: &RemoteBranch) -> Voices {
+    if remote.exists {
+        Voices::ours(in_a_sentence(remote))
+    } else {
+        Voices::ours("not on ")
+            .and_theirs(&remote.remote)
+            .and_ours(" yet")
     }
 }
 
@@ -195,8 +209,8 @@ impl Workspace {
                 })
         };
         let said = match going_on {
-            Some(exchange) => exchange.going_on().to_owned(),
-            None => in_a_sentence(remote),
+            Some(exchange) => Voices::ours(exchange.going_on()),
+            None => in_voices(remote),
         };
         let branches = format!(
             "{} → {}/{}",
@@ -214,7 +228,7 @@ impl Workspace {
                 .id("remote-trouble")
                 .flex_shrink_0()
                 .tooltip(Tip::of(remote.trouble.clone(), look))
-                .child(small("no answer").text_color(colors.failed))
+                .child(small("no answer").ours().text_color(colors.failed))
         });
         Some(
             div()
@@ -233,7 +247,7 @@ impl Workspace {
                         .truncate()
                         .text_color(colors.dim),
                 )
-                .child(small(said).flex_shrink_0())
+                .child(small_said(said).flex_shrink_0())
                 .children(trouble)
                 .child(div().flex_1())
                 .child(does("fetch", "Fetch".to_owned(), false, Exchange::Fetch))

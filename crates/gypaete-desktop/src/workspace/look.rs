@@ -9,8 +9,8 @@ use std::time::Duration;
 use gpui::{
     AnyElement, AnyView, App, Bounds, ClickEvent, Context, CursorStyle, Div, DragMoveEvent,
     ElementId, EmptyView, Entity, FontWeight, Hsla, MouseButton, MouseDownEvent, Pixels, Point,
-    SharedString, Stateful, TextRun, Window, anchored, deferred, div, font, img, point, prelude::*,
-    px, relative, size,
+    SharedString, Stateful, Window, anchored, deferred, div, font, img, point, prelude::*, px,
+    relative, size,
 };
 use gypaete_client::{AgentInfo, Comparison, SessionId, SessionInfo, Status, WorktreeInfo};
 
@@ -36,7 +36,8 @@ use crate::split::{Axis, Layout, Zone};
 use crate::status::{self, Mark};
 use crate::task_prompt::{self, Named, RenamePrompt, TaskPrompt, Unfinished, WorktreePrompt};
 use crate::terminal_view::TerminalView;
-use crate::theme::{self, Colors, PAGE_TITLE_SIZE, TEXT_FONT, TITLE_FONT, Theme};
+use crate::theme::{self, Colors, PAGE_TITLE_SIZE, TEXT_FONT, TITLE_FONT, Theme, Words};
+use crate::voices::Voices;
 
 const TEXT_SIZE: Pixels = px(15.);
 /// What a session says of itself, under its name.
@@ -126,17 +127,29 @@ pub(super) struct Look {
 
 /// What is said of something while the pointer rests on it.
 pub(super) struct Tip {
-    words: SharedString,
+    words: Voices,
     colors: Colors,
 }
 
 impl Tip {
-    /// What makes one, for an element to show.
+    /// What makes one, for an element to show: a sentence, or names.
     pub(super) fn of(
         words: String,
         look: Look,
     ) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
-        let words = SharedString::from(words);
+        Self::said(Voices::theirs(words), look)
+    }
+
+    /// The same for what names a part of the window, in the words of the
+    /// application.
+    pub(super) fn ours(
+        words: String,
+        look: Look,
+    ) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+        Self::said(Voices::ours(words), look)
+    }
+
+    fn said(words: Voices, look: Look) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
         let colors = look.colors;
         move |_, cx| {
             let words = words.clone();
@@ -358,6 +371,7 @@ pub(super) fn menu_box(look: Look, cx: &mut Context<Workspace>) -> Stateful<Div>
         .border_color(colors.line)
         .rounded(px(8.))
         .shadow_lg()
+        .ours()
         .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, window, cx| {
             this.menu = None;
             this.show_selection(window, cx);
@@ -426,6 +440,7 @@ fn face(
         .bg(ground)
         .border_color(border)
         .text_color(text)
+        .ours()
         .child(words.into())
 }
 
@@ -437,7 +452,8 @@ pub(super) fn chip(id: impl Into<ElementId>, chosen: bool, look: Look) -> Statef
         .px(px(10.))
         .rounded_full()
         .border_1()
-        .cursor_pointer();
+        .cursor_pointer()
+        .ours();
     if chosen {
         chip.bg(colors.accent)
             .border_color(colors.accent)
@@ -490,7 +506,7 @@ fn settings_group(
 /// A line of the settings: what it is called and, under it, what it does.
 /// What chooses comes after, at the end of the line, or under the words when
 /// both do not fit.
-fn setting(name: impl Into<SharedString>, does: impl Into<SharedString>, look: Look) -> Div {
+fn setting(name: impl Into<SharedString>, does: impl Into<Voices>, look: Look) -> Div {
     let does = does.into();
     div()
         .flex()
@@ -505,9 +521,9 @@ fn setting(name: impl Into<SharedString>, does: impl Into<SharedString>, look: L
                 .flex_grow(1.)
                 .flex_basis(px(150.))
                 .min_w_0()
-                .child(name.into())
+                .child(div().ours().child(name.into()))
                 .when(!does.is_empty(), |words| {
-                    words.child(small(does).text_color(look.colors.dim))
+                    words.child(small_said(does).text_color(look.colors.dim))
                 }),
         )
 }
@@ -543,34 +559,28 @@ pub(super) fn touched(colors: &Colors) -> Hsla {
     colors.accent.opacity(0.28)
 }
 
-/// How wide words are on one line.
+/// How wide words are on one line, in the voices they are said in.
 fn width_of(
-    words: &str,
+    words: &Voices,
     family: &'static str,
     weight: FontWeight,
     size: Pixels,
     window: &Window,
 ) -> Pixels {
-    let run = TextRun {
-        len: words.len(),
-        font: gpui::Font {
-            weight,
-            ..font(family)
-        },
-        color: gpui::black(),
-        background_color: None,
-        underline: None,
-        strikethrough: None,
+    let font = gpui::Font {
+        weight,
+        ..font(family)
     };
-    let words = SharedString::from(words.to_owned());
-    let line = window.text_system().shape_line(words, size, &[run], None);
-    line.width()
+    words.width(&font, size, window)
 }
 
 /// How wide what is under the list is when all of it is in words. The
 /// numbers are the room around them, as it is laid out below.
 fn footer_in_words(window: &Window) -> Pixels {
-    let text = |words: &str| width_of(words, TEXT_FONT, FontWeight::NORMAL, TEXT_SIZE, window);
+    let text = |words: &str| {
+        let words = Voices::ours(words);
+        width_of(&words, TEXT_FONT, FontWeight::NORMAL, TEXT_SIZE, window)
+    };
     text(ADD_A_REPOSITORY) + text(SETTINGS) + marks::SIGN + px(18. + 30. + 6. + 15.)
 }
 
@@ -631,17 +641,17 @@ fn plus(id: impl Into<ElementId>, selected: bool, tip: String, look: Look) -> St
         .when(!selected, |plus| plus.text_color(look.colors.dim_on_stone))
         .cursor_pointer()
         .hover(move |style| style.bg(ground).text_color(sign))
-        .tooltip(Tip::of(tip, look))
+        .tooltip(Tip::ours(tip, look))
         .child("+")
 }
 
 /// What the line of a worktree that git does not have any more says: that,
 /// then what its agent said last, as the badge of the place has it.
-fn removed_in_words(badge: Option<&str>) -> String {
+fn removed_in_words(badge: Option<&str>) -> Voices {
     let word = End::Removed.word();
     match badge.and_then(|badge| badge.split_once(" · ")) {
-        Some((_, detail)) => format!("{word} · {detail}"),
-        None => word.to_owned(),
+        Some((_, detail)) => Voices::ours(word).then_theirs(detail),
+        None => Voices::ours(word),
     }
 }
 
@@ -857,6 +867,22 @@ fn stone_of(name: &str) -> u32 {
     })
 }
 
+/// What follows the name of a worktree whose folder is gone.
+const MISSING: &str = " (missing)";
+
+/// The name of a line, as it is drawn: that of a worktree as git has it,
+/// that of the terminals and what says that a folder is gone in the words
+/// of the application.
+fn line_in_voices(place: &Place, name: String) -> Voices {
+    if place.is_loose() {
+        return Voices::ours(name);
+    }
+    match name.strip_suffix(MISSING) {
+        Some(name) => Voices::theirs(name).and_ours(MISSING),
+        None => Voices::theirs(name),
+    }
+}
+
 /// What the line of a place is called.
 fn name_of_line(place: &Place, worktree: Option<&WorktreeInfo>) -> String {
     if place.is_loose() {
@@ -864,7 +890,7 @@ fn name_of_line(place: &Place, worktree: Option<&WorktreeInfo>) -> String {
     }
     let name = places::name(place, worktree);
     match worktree {
-        Some(worktree) if worktree.missing => name + " (missing)",
+        Some(worktree) if worktree.missing => name + MISSING,
         _ => name,
     }
 }
@@ -1007,7 +1033,7 @@ impl Workspace {
                 .text_color(color)
                 .hover(move |style| style.bg(ground).text_color(written))
                 .tooltip(Tip::of(tip.to_owned(), look))
-                .child(small(words))
+                .child(small(words).ours())
         } else {
             let tip = match end {
                 End::Ready | End::Merged => "Merged: remove this worktree",
@@ -1027,7 +1053,7 @@ impl Workspace {
     }
 
     /// What the line of a place says under its name.
-    fn words_of_place(&self, place: &Place, tabs: &[&SessionInfo]) -> Option<String> {
+    fn words_of_place(&self, place: &Place, tabs: &[&SessionInfo]) -> Option<Voices> {
         if self.end_of(place) == Some(End::Removed) {
             let badge = status::of_place(tabs.iter().copied());
             return Some(removed_in_words(badge.as_ref().map(|badge| &*badge.text)));
@@ -1079,7 +1105,8 @@ impl Workspace {
         let tabs: Vec<&SessionInfo> = places::tabs(&self.sessions, place).collect();
         (
             self.mark_of(place, &tabs),
-            self.words_of_place(place, &tabs),
+            self.words_of_place(place, &tabs)
+                .map(|words| words.to_string()),
         )
     }
 
@@ -1142,6 +1169,7 @@ impl Workspace {
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     this.go_to_what_waits(&one, window, cx);
                 }))
+                .ours()
                 .child(SharedString::from(format!("{} waiting", waiting.len())))
         });
         // It is only drawn by the window while it is not at rest.
@@ -1759,14 +1787,14 @@ impl Workspace {
     /// How wide the list has to be for all that is written in it to be
     /// read. What an agent says takes two lines when it is long.
     fn width_of_words(&self, window: &Window) -> Pixels {
-        let wide = |words: &str, family: &'static str, weight: FontWeight, size: Pixels| {
+        let wide = |words: &Voices, family: &'static str, weight: FontWeight, size: Pixels| {
             width_of(words, family, weight, size, window)
         };
-        let small = |words: &str| wide(words, TEXT_FONT, FontWeight::NORMAL, SMALL_TEXT_SIZE);
+        let small = |words: &Voices| wide(words, TEXT_FONT, FontWeight::NORMAL, SMALL_TEXT_SIZE);
         // The line that is shown is bold: its width is that of any line, so
         // that the list does not have to change when another one is.
-        let bold = |words: &str| wide(words, TEXT_FONT, FontWeight::BOLD, TEXT_SIZE);
-        let title = |words: &str, size| wide(words, TITLE_FONT, FontWeight::NORMAL, size);
+        let bold = |words: &Voices| wide(words, TEXT_FONT, FontWeight::BOLD, TEXT_SIZE);
+        let title = |words: &Voices, size| wide(words, TITLE_FONT, FontWeight::NORMAL, size);
 
         // The numbers are the room around the words, as they are laid out
         // above and below.
@@ -1777,14 +1805,15 @@ impl Workspace {
             let (place, listed) = match row {
                 Row::Separator => return Pixels::ZERO,
                 Row::Repository { name, .. } => {
-                    return title(name, HEADING_SIZE) + px(18. + 20. + 18.);
+                    return title(&Voices::theirs(name), HEADING_SIZE) + px(18. + 20. + 18.);
                 }
                 Row::Terminals => (Place::default(), None),
                 Row::Worktree(line) => (line.place.clone(), line.listed),
             };
             let worktree = listed.and_then(|listed| self.worktrees.get(listed));
             let tabs: Vec<&SessionInfo> = places::tabs(&self.sessions, &place).collect();
-            let name = bold(&name_of_line(&place, worktree));
+            let name = name_of_line(&place, worktree);
+            let name = bold(&line_in_voices(&place, name));
             let badge = self
                 .words_of_place(&place, &tabs)
                 .map(|words| small(&words));
@@ -1792,19 +1821,27 @@ impl Workspace {
             let badge = badge.map_or(Pixels::ZERO, |wide| wide.min(wide / 2. + px(36.)));
             let count = match tabs.len() {
                 0 | 1 => Pixels::ZERO,
-                count => small(&count.to_string()) + px(9.),
+                count => small(&Voices::theirs(count.to_string())) + px(9.),
             };
-            let distance = remotes::on_the_line(worktree)
-                .map_or(Pixels::ZERO, |distance| small(&distance) + px(9.));
+            let distance = remotes::on_the_line(worktree).map_or(Pixels::ZERO, |distance| {
+                small(&Voices::theirs(distance)) + px(9.)
+            });
             let tie = if place.is_attached() { px(28.) } else { px(0.) };
             let plus = if place.is_loose() { px(29.) } else { px(0.) };
             // As wide before the last words were read as after.
             let end = match self.end_of(&place) {
-                Some(_) => small(REVIEW).max(small(MERGE)) + px(16. + 9.),
+                Some(_) => {
+                    small(&Voices::ours(REVIEW)).max(small(&Voices::ours(MERGE))) + px(16. + 9.)
+                }
                 None => Pixels::ZERO,
             };
             let together = self.words_of_group(&place).map_or(Pixels::ZERO, |words| {
-                wide(&words, TEXT_FONT, FontWeight::BOLD, SMALL_TEXT_SIZE) + px(18. + 9.)
+                wide(
+                    &Voices::ours(words),
+                    TEXT_FONT,
+                    FontWeight::BOLD,
+                    SMALL_TEXT_SIZE,
+                ) + px(18. + 9.)
             });
             name.max(badge)
                 + distance
@@ -1960,7 +1997,7 @@ impl Workspace {
             dim,
         } = Ground::of(selected, waiting, &colors);
         let badge = self.words_of_place(place, &tabs);
-        let noted = self.note_line(place, &name, badge.as_deref(), mark);
+        let noted = self.note_line(place, &name, badge.as_ref(), mark);
         let label = name.clone();
         // In the middle of the first line, whatever follows.
         let mark = div()
@@ -1983,11 +2020,11 @@ impl Workspace {
             div()
                 .truncate()
                 .when(bold, |name| name.font_weight(FontWeight::BOLD))
-                .child(SharedString::from(name)),
+                .child(line_in_voices(place, name)),
         );
         if let Some(badge) = badge {
             words = words.child(
-                small(badge)
+                small_said(badge)
                     .overflow_hidden()
                     .text_ellipsis()
                     .line_clamp(2)
@@ -2116,7 +2153,7 @@ impl Workspace {
             .rounded(px(5.))
             .cursor_pointer()
             .hover(move |style| style.bg(touched(&colors)))
-            .tooltip(Tip::of(other_theme.to_owned(), look))
+            .tooltip(Tip::ours(other_theme.to_owned(), look))
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 this.switch_theme(cx);
             }))
@@ -2134,13 +2171,14 @@ impl Workspace {
         let settings = if in_words {
             settings
                 .hover(move |style| style.text_color(colors.title_on_stone))
+                .ours()
                 .child(SETTINGS)
         } else {
             settings
                 .p(px(3.))
                 .rounded(px(5.))
                 .hover(move |style| style.bg(touched(&colors)))
-                .tooltip(Tip::of("Settings".to_owned(), look))
+                .tooltip(Tip::ours("Settings".to_owned(), look))
                 .child(marks::sliders(colors.dim_on_stone))
         };
         if look.folded {
@@ -2200,6 +2238,7 @@ impl Workspace {
                             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                 this.restart_daemon(window, cx);
                             }))
+                            .ours()
                             .child("Restart the daemon"),
                     )
                     .child(small("Its sessions keep running.")),
@@ -2233,6 +2272,7 @@ impl Workspace {
                             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                 this.ask_for_repository(window, cx);
                             }))
+                            .ours()
                             .child(ADD_A_REPOSITORY),
                     )
                     .child(div().flex_1())
@@ -2351,6 +2391,7 @@ impl Workspace {
                 |heading| {
                     heading.child(
                         small(end.map_or("worktree", End::word))
+                            .ours()
                             .flex_shrink_0()
                             .px(px(8.))
                             .rounded_full()
@@ -2501,6 +2542,7 @@ impl Workspace {
                     .child(
                         tab_face(&ground, narrow, look)
                             .children(starting.then(|| self.mark(Mark::Working, ground.text, look)))
+                            .ours()
                             .child(if starting {
                                 "starting…"
                             } else {
@@ -2560,6 +2602,7 @@ impl Workspace {
         {
             bar = bar.child(
                 small(status::ANOTHER_HOST)
+                    .ours()
                     .flex_shrink_0()
                     .self_center()
                     .px(px(10.))
@@ -2937,7 +2980,7 @@ impl Workspace {
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     this.set(|settings| settings.frame = frame, window, cx);
                 }))
-                .child(small(words))
+                .child(small(words).ours())
         });
         setting("Title and buttons", does, look)
             .child(chooses().children(choices))
@@ -3001,9 +3044,9 @@ impl Workspace {
             "Status not shown"
         };
         let does = if agent.installed {
-            format!("{status} · {}", agent.program)
+            Voices::ours(status).then_theirs(&agent.program)
         } else {
-            "Not installed".to_owned()
+            Voices::ours("Not installed")
         };
         let prefers = agent.installed.then(|| {
             chip(("prefer-agent", index), agent.preferred, look)
@@ -3615,6 +3658,7 @@ impl Workspace {
                                 cx.notify();
                             }
                         }))
+                        .theirs()
                         .child(SharedString::from(choice.name.clone())),
                 );
             }
@@ -3862,7 +3906,7 @@ impl Workspace {
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         this.choose(to_do.clone(), window, cx);
                     }))
-                    .child(SharedString::from(action.label()))
+                    .child(action.said())
                     // Of the color of the line, which changes under the
                     // pointer.
                     .children(self.keys_of(action).map(|keys| small(keys).opacity(0.7))),
@@ -4087,6 +4131,11 @@ impl Render for Workspace {
             .children(menu)
             .children(self.window_edges(look))
     }
+}
+
+/// Words in two voices, said besides others.
+pub(super) fn small_said(said: Voices) -> Div {
+    div().text_size(SMALL_TEXT_SIZE).child(said)
 }
 
 #[cfg(test)]

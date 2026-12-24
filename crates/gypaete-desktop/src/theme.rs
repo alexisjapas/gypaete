@@ -16,8 +16,9 @@
 use std::borrow::Cow;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock};
 
-use gpui::{App, Global, Hsla, Pixels, px};
+use gpui::{App, FontFeatures, Global, Hsla, Pixels, Styled, px};
 use gypaete_marble::Stone;
 use gypaete_term::{Palette, Rgb};
 
@@ -29,6 +30,32 @@ pub(crate) const TEXT_FONT: &str = "Alegreya Sans";
 pub(crate) const TITLE_FONT: &str = "Marcellus";
 /// How large the title of a page is: what is shown where there is no terminal.
 pub(crate) const PAGE_TITLE_SIZE: Pixels = px(26.);
+
+/// The words of the application itself are in small capitals: its buttons,
+/// its menus, the names of its parts and the few words that say a state. A
+/// capital stays one, the small letters become small capitals. What the
+/// user, an agent or git wrote is not, nor are sentences, which are read
+/// faster as they are: the font has the small capitals, nothing is
+/// converted.
+pub(crate) fn small_capitals() -> FontFeatures {
+    static FEATURES: LazyLock<FontFeatures> =
+        LazyLock::new(|| FontFeatures(Arc::new(vec![("smcp".to_owned(), 1)])));
+    FEATURES.clone()
+}
+
+/// What says of an element that what it writes are words of the
+/// application, or that they are not, inside one that are.
+pub(crate) trait Words: Styled + Sized {
+    fn ours(self) -> Self {
+        self.font_features(small_capitals())
+    }
+
+    fn theirs(self) -> Self {
+        self.font_features(FontFeatures::default())
+    }
+}
+
+impl<Element: Styled> Words for Element {}
 
 /// The fonts above, which are part of the program: nothing says that they
 /// are installed. Their licenses are next to them.

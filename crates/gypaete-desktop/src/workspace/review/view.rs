@@ -26,7 +26,8 @@ use crate::marks::PanelSign;
 use crate::places::Place;
 use crate::status;
 use crate::text_box::{Inks, TextBox, TextBoxEvent};
-use crate::theme::TITLE_FONT;
+use crate::theme::{TITLE_FONT, Words as _};
+use crate::voices::Voices;
 
 /// The text of the lines, and how far apart they are.
 const LINE_SIZE: Pixels = px(13.);
@@ -690,12 +691,7 @@ impl ReviewView {
             .gap(px(14.))
             .border_b_1()
             .border_color(colors.line)
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .child(SharedString::from(self.compared())),
-            )
+            .child(div().min_w_0().truncate().child(self.compared()))
             .when(files > 0, |header| {
                 header.child(counts(added, removed, look).flex_shrink_0())
             })
@@ -741,9 +737,9 @@ impl ReviewView {
     }
 
     /// What is compared with what, in words.
-    fn compared(&self) -> String {
+    fn compared(&self) -> Voices {
         if !self.answered {
-            return "Comparing…".to_owned();
+            return Voices::ours("Comparing…");
         }
         let told = &self.changes.told;
         let (files, _, _) = self.changes.totals();
@@ -753,13 +749,13 @@ impl ReviewView {
             _ => format!("{files} files changed"),
         };
         if !self.place.is_attached() {
-            return format!("{files} since the last commit");
+            return Voices::ours(format!("{files} since the last commit"));
         }
         let base = match told.base_branch.as_str() {
-            "" => "the main working tree",
-            branch => branch,
+            "" => Voices::ours("the main working tree"),
+            branch => Voices::theirs(branch),
         };
-        format!("{files} since it left {base}")
+        Voices::ours(format!("{files} since it left ")).and(base)
     }
 
     /// The files, for where there is room for them beside their lines.
@@ -864,8 +860,8 @@ impl ReviewView {
         let (directory, name) = split(&file.file.path);
         let extent = match file.file.extent {
             FileExtent::Lines { added, removed } => counts(added, removed, look),
-            FileExtent::Binary => small("binary").text_color(colors.dim),
-            FileExtent::Large => small("large").text_color(colors.dim),
+            FileExtent::Binary => small("binary").ours().text_color(colors.dim),
+            FileExtent::Large => small("large").ours().text_color(colors.dim),
         };
         let mut words = in_words(&file.file);
         let count = self.changes.comments_on(index);
@@ -993,7 +989,7 @@ impl ReviewView {
                     .text_size(px(19.))
                     .child(section_name(uncommitted)),
             )
-            .child(small(besides).text_color(colors.dim))
+            .child(small(besides).ours().text_color(colors.dim))
             .into_any_element()
     }
 
