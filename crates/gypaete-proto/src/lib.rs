@@ -54,7 +54,7 @@ pub use message::{
 };
 pub use questions::{
     Ask, Document, FollowUp, Query, QueryAnswer, Question, QuestionChange, QuestionList,
-    QuestionRequest, QuestionStep,
+    QuestionRequest, QuestionStep, Sheet, Tell,
 };
 pub use together::{
     Candidate, Combination, CombinedMember, Conflict, MergeTogether, MergedTogether, Together,

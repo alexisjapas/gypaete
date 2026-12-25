@@ -17,6 +17,7 @@ mod proposals;
 mod questions;
 mod remotes;
 mod review;
+mod sheets;
 mod together;
 mod updates;
 mod usage;
@@ -70,6 +71,7 @@ use self::order::Landing;
 use self::questions::Questions;
 use self::remotes::{Exchange, Remotes};
 use self::review::Reviews;
+use self::sheets::Sheets;
 use self::together::Groups;
 pub(crate) use self::together::Picks;
 
@@ -404,6 +406,8 @@ pub(crate) struct Workspace {
     reviews: Reviews,
     /// What waits for the user, which is shown there as well.
     questions: Questions,
+    /// What agents write for the user to read, which is shown there too.
+    sheets: Sheets,
     /// How either shares the window with the terminals.
     beside: Beside,
     /// Which worktrees can be merged at once.
@@ -575,6 +579,7 @@ impl Workspace {
             in_settings: false,
             reviews: Reviews::new(left.reviewed.clone(), left.comments.clone()),
             questions: Questions::new(left.answers.clone(), cx),
+            sheets: Sheets::new(cx),
             beside: Beside::new(left.side_share),
             groups: Groups::default(),
             remotes: Remotes::default(),
@@ -620,8 +625,9 @@ impl Workspace {
             failure,
             events_task: None,
             _quit: quit,
-            _activation: cx.observe_window_activation(window, |this, window, _| {
+            _activation: cx.observe_window_activation(window, |this, window, cx| {
                 this.say_what_is_looked_at(window);
+                this.see_sheet(window, cx);
             }),
             socket: Weak::new(),
             left: left.clone(),

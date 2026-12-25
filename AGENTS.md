@@ -9,7 +9,8 @@ progress.
 - [docs/architecture.md](docs/architecture.md) for how the system is put
   together. It marks what exists today and what is only planned.
 - [docs/adr/](docs/adr/README.md) for the decisions already taken and the
-  alternatives already rejected. Do not re-open one without new information.
+  alternatives already rejected, which `scripts/adr-index` lists. Do not
+  re-open one without new information.
 - [docs/roadmap.md](docs/roadmap.md) for what the current milestone covers.
   Do not build features from later milestones unless asked, and nothing from
   [docs/ideas.md](docs/ideas.md): what is there is not planned.
