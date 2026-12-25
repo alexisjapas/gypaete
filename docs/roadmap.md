@@ -359,27 +359,28 @@ is made for it. All of this is planned, none of it exists.
 - iroh transport for the client protocol.
 - Pairing by QR code; listing and revoking paired devices.
 
-For the two computers, the steps proposed on 2026-12-25 with
+For the two computers, the steps decided on 2026-12-25 with
 [ADR-0050](adr/0050-other-computers-are-reached-through-a-link-program-over-iroh.md)
 to [ADR-0053](adr/0053-each-computer-merges-into-its-own-main-branch.md),
-ADR-0050 to ADR-0052 accepted on 2026-12-25, ADR-0053 not yet. Each one is used before the next is started.
+all accepted that day. Each one is used before the next is started. Nothing is
+delivered before the window shows the other computer: the owner chose not to
+have the command line alone first.
 
-1. **Each computer from the command line of the other.** The program
-   `gypaete-link` on both, the pairing with a code on both screens, in a
-   terminal, and forgetting a computer; `gypaete --computer <name>` for every
-   command. Agents are started, listed, attached to and answered on either
-   computer from the other. A worktree is merged on its own computer, and the
-   main branches meet through the remote, as today.
-2. **The other computer in the window of each.** One connection per computer;
-   a repository shown once, a worktree of the other computer labelled with its
-   name and listed below those of this one, those of a computer that does not
-   answer grayed; the arrow beside the button that starts a task; what waits
-   on every computer in the panel; an indicator that says whether this
-   computer is open and to how many it is connected.
-3. **Main branches that follow each other by git over the link**, and are
-   joined on request when both moved while apart.
-4. **The icon of every computer, and pairing from the window.**
-5. **Another network**: the choice of a relay.
+1. **The other computer in the window of each.** The program `gypaete-link`
+   on both; the pairing with a code on both screens, in a terminal, and
+   forgetting a computer; `gypaete --computer <name>` for every command. One
+   connection per computer in the window; a repository shown once, a worktree
+   of the other computer labelled with its name and listed below those of
+   this one, those of a computer that does not answer grayed; the arrow beside
+   the "+" that starts a task; what waits on every computer in the panel; an
+   indicator that says whether this computer is open and to how many it is
+   connected. A worktree is merged on its own computer, and the main branches
+   meet through the remote, as today.
+2. **Main branches that follow each other by git over the link**, and are
+   joined on request, by "Join", when both moved while apart.
+3. **The icon of every computer, and pairing from the window.**
+4. **Another network**: the choice of a relay.
+
 - Android supervision client: session status, the agent's terminal, sending a
   prompt, answering a permission request.
 - The daemon running on a VPS.

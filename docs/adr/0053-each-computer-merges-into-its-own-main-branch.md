@@ -1,6 +1,6 @@
 # ADR-0053: Each computer merges into its own main branch, and the main branches follow each other by git over the link
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-25
 - Refines: [ADR-0028](0028-the-agent-of-a-worktree-says-it-is-ready-to-merge.md),
   [ADR-0029](0029-the-window-merges-a-worktree-that-was-read.md),
