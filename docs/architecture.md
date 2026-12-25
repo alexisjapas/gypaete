@@ -1067,10 +1067,9 @@ command line, and from the window for what is said at the end:
   was not tried.
 
   When the user dismisses a proposal
-  ([ADR-0047](adr/0047-an-agent-is-told-that-its-proposal-was-dismissed.md),
-  proposed), the agent that proposed it is told, if it is Claude Code and its
-  session still runs; one that is replaced by another of the same name tells
-  nothing. With the reason the user gives,
+  ([ADR-0047](adr/0047-an-agent-is-told-that-its-proposal-was-dismissed.md)),
+  the agent that proposed it is told, if it is Claude Code and its session
+  still runs; one that is replaced by another of the same name tells nothing. With the reason the user gives,
   `messages.rs` writes it a message as soon as it is at rest, which takes
   along those dismissed without a reason that it was not told of yet.
   Without one, nothing is worth waking it: the hook that reports the start of

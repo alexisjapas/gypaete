@@ -1,6 +1,6 @@
 # ADR-0047: An agent is told that its proposal was dismissed, at once with a reason, at its next turn without
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-25
 - Refines: [ADR-0017](0017-agent-status-from-hooks-given-at-launch.md),
   [ADR-0031](0031-an-agent-proposes-a-session-for-what-is-off-topic.md),
