@@ -510,6 +510,14 @@ A click opens its menu, which:
   windows. The sessions keep running;
 - stops everything: the sessions are then stopped, and kept.
 
+With [other computers](#two-computers) paired, it does so for all of them:
+its globe counts their agents, its menu has a line for each of their sessions
+that waits, and their notifications come here too, with the name of the
+computer. An agent that waits on one computer is then told on each of those
+that are on. A computer that does not answer is not counted, and tells what is
+new once it is back. "Restart Gypaete" and "Stop everything on this computer"
+leave the others alone.
+
 `--no-tray` opens the window without it. It needs a desktop with a notification
 area that speaks StatusNotifierItem.
 
@@ -588,12 +596,14 @@ Once they are paired, the window of each shows the other too:
 - The "+" of a repository starts a worktree on this computer; the small arrow
   beside it, on another that has the repository too. A worktree is merged on
   its own computer, into the main branch there.
-- What the agents of every computer ask waits in the same panel.
+- What the agents of every computer ask waits in the same panel, and
+  [the icon](#the-icon-of-the-notification-area) tells of it; without the
+  icon the window does, while it is open.
 - Closing the tab of a session of another computer ends it there, as here,
   after a question that names the computer.
 - While a computer does not answer, what it has stays, as it was last known,
-  in italics. It is asked again when the link hears of it, when it connects
-  to this one, or when you click on something of it.
+  in italics. It is asked again when the link hears of it or starts again,
+  when it connects to this one, or when you click on something of it.
 - Under the list, a dot says whether this computer lets the others in, and
   how many of those paired with it are connected now.
 - A click on that line opens the page "Computers". This computer is one of
@@ -631,5 +641,4 @@ Once they are paired, the window of each shows the other too:
 - Showing text while an input method composes it, and the kitty keyboard
   protocol.
 - Scrolling back in `gypaete attach`.
-- The icon of the other computer.
 - The rest of [the known gaps](architecture.md#known-gaps).

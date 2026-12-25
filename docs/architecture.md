@@ -273,6 +273,8 @@ the program.
   sessions that run, not those that are stopped. The window starts the
   icon when it opens, unless it is given `--no-tray`; there is one icon per
   runtime directory, and it becomes the build of the window opened last. It
+  counts, lists and tells what happens on the paired computers too (see
+  [Other computers](#other-computers)). It
   starts no daemon: the kernel tells it when the socket of one appears. It
   speaks the StatusNotifierItem protocol on the session bus, and leaves
   when that bus is gone. The eye blinks when its menu is opened, and by
@@ -303,7 +305,7 @@ the program.
   agent of a session of this computer types. `gypaete pair` and `gypaete
   computer` are the commands of `gypaete-link`.
 - **Link to the other computers** (`gypaete-link`, **exists today**, on
-  Linux, without the icon): see
+  Linux): see
   [Other computers](#other-computers).
 
 All of them use `gypaete-client`, a Rust library that implements the
@@ -522,7 +524,7 @@ handshake, and its own version number.
 
 ### Other computers
 
-**Exists today, without the icon**, on Linux
+**Exists today**, on Linux
 ([ADR-0050](adr/0050-other-computers-are-reached-through-a-link-program-over-iroh.md),
 [ADR-0051](adr/0051-two-computers-are-paired-by-a-code-shown-on-both.md)).
 `gypaete-link` runs once per runtime directory. A client that needs it and
@@ -555,7 +557,12 @@ client.
   disconnected computer is not dialed either, until it is connected again;
   pairing it again connects it again.
 - **Accepting.** Each stream of a computer that is let in is a client of the
-  daemon of this computer, which the link starts when none runs. The link
+  daemon of this computer, which the link starts when none runs. A client
+  whose `Hello` says `waits_for_daemon` has none started: the link waits
+  until one runs, which the kernel tells it, or until the client leaves. The
+  icon asks for that, since it is always there: it would bring back at once
+  what "Stop everything" stopped on another computer. A link built before
+  2026-12-26 does not know the field, and still starts a daemon for it. The link
   reads the `Hello` of the client, gives it to the daemon, then the message
   `ComesFrom` with the name of the computer, then joins the two. The daemon
   takes `ComesFrom` only as the first message of a client, logs it, and from
@@ -637,9 +644,24 @@ client.
   this computer is shown under it, the one of the same name first; its main
   working tree is that of this computer. A computer whose connection is lost
   keeps its lines as they were, and is tried again only when the link hears
-  it on the local network, when it connects to this one, or when the user
-  clicks on something of it. What waits on every computer is in one panel;
-  notifications and the icon are still of this computer only.
+  it on the local network, when it connects to this one, when it is
+  connected again after it was disconnected, when the link starts again, or
+  when the user clicks on something of it. What waits on every computer is
+  in one panel. The window tells of the other computers too when no icon
+  does. Opened on a session of another computer, as the icon does, it shows
+  that session once its computer answers.
+- **In the icon.** `gypaete-tray` holds a connection per paired computer in
+  the same way: the names, how a computer is reached and what makes it worth
+  trying again are in `gypaete-client`, for the window and the icon. It
+  starts neither the link nor a daemon. Each computer is reached on a thread
+  of its own, so that one that does not answer holds nothing back. A lost
+  connection is tried once more at once, then only on what the link says. A
+  computer that does not answer is neither counted nor listed; what was
+  already told of it is kept, across a restart of the icon too, so that
+  nothing is told twice when it is back. The first time a computer answers,
+  what was there already is no news. Restarting and stopping are of this
+  computer only. The icon keeps the connection between the two links open
+  for as long as it runs, where it was open only with a window before.
 - **The page "Computers"**
   ([ADR-0062](adr/0062-the-computers-are-kept-on-a-page-of-the-window.md),
   proposed). The indicator under the list is always there, and a click on it
@@ -655,7 +677,7 @@ client.
   or all of them while this one is offline, are not tried, and say so; one
   connected again, or all of them once offline is left, are tried at once.
 - **Not built yet**: trying again when the network of this computer changes,
-  and the icon, which ADR-0050 and ADR-0051 describe.
+  which ADR-0050 describes.
 
 ## Sessions and survival
 
@@ -1953,7 +1975,7 @@ power, leaves what the stop before wrote, or nothing.
   in files that only their owner can read: the command of each session, and
   what its terminal showed when it was stopped. A secret that was printed
   in a terminal is in that file until the session is closed.
-- **The other computers of the user** (**exists today**, without the window).
+- **The other computers of the user** (**exists today**).
   A computer is let in by its key alone, and only once the user compared the
   same six digits on both and said yes on both
   ([ADR-0051](adr/0051-two-computers-are-paired-by-a-code-shown-on-both.md)).
@@ -2000,7 +2022,7 @@ power, leaves what the stop before wrote, or nothing.
 | `gypaete-marble` | The marble of the desktop application, as pixels. No UI dependency. | Exists today |
 | `gypaete-eye` | The eye that the window and the icon show: its shape, and how it blinks. No dependency. | Exists today |
 | `gypaete-tray` | Binary `gypaete-tray`: the icon of the notification area, with its drawings. | Exists today, on Linux |
-| `gypaete-link` | Binary `gypaete-link`: the link to the other computers of the user, over iroh, and their pairing. The only crate with iroh and tokio. | Exists today, on Linux, without the icon |
+| `gypaete-link` | Binary `gypaete-link`: the link to the other computers of the user, over iroh, and their pairing. The only crate with iroh and tokio. | Exists today, on Linux |
 | `gypaete-agents` | Agent adapters: how to start an agent so that it reports its status, and what its reports mean. | Exists today, for Claude Code |
 | `gypaete-git` | Git and GitHub layer: the `git` program behind a trait. | Exists today, for worktrees; the rest in milestones 3 and 6 |
 
@@ -2208,6 +2230,9 @@ What the icon of the notification area leaves out so far:
   panel otherwise.
 - Nothing starts it with the desktop session: it appears with the first
   window. On a desktop without a notification area it shows nothing.
+- What happens on another computer is told by the icon of each computer that
+  is on, the one the user sits at or not.
+- It does not say in its menu which computers do not answer: the window does.
 - Whether a window takes the focus on COSMIC, when the icon opens it or
   leads it to a session, was not seen. The sources of COSMIC 1.12.0 say that
   it does.
