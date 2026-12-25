@@ -108,7 +108,21 @@ Repositories and worktrees:
   daemon restart            Replace the daemon by one of this program, as
                             after an upgrade. Its sessions keep running
 
+Other computers:
+  pair [--name <name>]      Ask for this computer to be paired with
+                            another, for two minutes: it shows a line to
+                            type there, then a code to compare on both.
+                            Each can then type in the terminals of the other
+  pair with <line> [--name <name>]
+                            Pair with the computer that shows this line
+  computer list             List the paired computers
+  computer forget <name>... Forget computers: they are refused at once
+  computer accept on|off    Let the paired computers in, or not
+
 Options:
+  --computer <name>         Run the command on a paired computer: list, new,
+                            attach, close, repo, worktree and daemon stop or
+                            restart. Paths are those of that computer
   -h, --help                Print this help
   -V, --version             Print the version
 

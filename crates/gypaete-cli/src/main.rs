@@ -6,6 +6,7 @@
 mod args;
 mod ask;
 mod attach;
+mod computer;
 mod elsewhere;
 mod environment;
 mod reload;
@@ -40,7 +41,7 @@ use crate::environment::Environment;
 use crate::reload::Kept;
 
 /// How this program names itself to a daemon.
-const SOFTWARE: &str = concat!("gypaete ", env!("CARGO_PKG_VERSION"));
+pub(crate) const SOFTWARE: &str = concat!("gypaete ", env!("CARGO_PKG_VERSION"));
 
 /// How long a hook waits for each thing it expects from the daemon. The
 /// agent waits for its hook meanwhile: a report that is lost costs less than
@@ -48,7 +49,7 @@ const SOFTWARE: &str = concat!("gypaete ", env!("CARGO_PKG_VERSION"));
 const HOOK_PATIENCE: Duration = Duration::from_secs(2);
 
 /// How long a daemon that agreed to stop is given to hang up.
-const STOP_PATIENCE: Duration = Duration::from_secs(10);
+pub(crate) const STOP_PATIENCE: Duration = Duration::from_secs(10);
 
 /// The most a hook reads of what its agent says. A request for a permission
 /// carries what the tool was given, which can be a whole file.
@@ -60,7 +61,15 @@ const MESSAGE_INPUT_BYTES: u64 = 1024 * 1024;
 
 fn main() -> ExitCode {
     logger::init();
-    let command = match args::parse(std::env::args_os().skip(1)) {
+    let args = match computer::take(std::env::args_os().skip(1).collect()) {
+        Ok(computer::Arguments::Gypaete(args)) => args,
+        Ok(computer::Arguments::Link(args)) => return computer::link(args),
+        Err(message) => {
+            say(&format!("gypaete: {message}"));
+            return ExitCode::from(2);
+        }
+    };
+    let command = match args::parse(args) {
         Ok(command) => command,
         Err(message) => {
             say(&format!("gypaete: {message}\n\n{}", args::USAGE.trim_end()));
@@ -77,10 +86,25 @@ fn main() -> ExitCode {
 }
 
 fn run(command: Command) -> Result<ExitCode, String> {
+    computer::check(&command)?;
     match command {
         Command::Help => print(args::USAGE.trim_end()),
         Command::Version => print(SOFTWARE),
         Command::Daemon { replace } => return daemon(replace),
+        Command::DaemonStop if let Some(name) = computer::elsewhere() => {
+            computer::stop(name)?;
+            say(&format!(
+                "The daemon of {name} stopped. Its sessions keep running."
+            ));
+        }
+        Command::DaemonRestart if let Some(name) = computer::elsewhere() => {
+            // The link there starts the daemon installed there.
+            computer::stop(name)?;
+            connect()?;
+            say(&format!(
+                "The daemon of {name} was replaced. Its sessions keep running."
+            ));
+        }
         Command::DaemonStop => {
             if stop_daemon(&RuntimeDir::from_env())? {
                 say("The daemon stopped. Its sessions keep running.");
@@ -136,7 +160,9 @@ fn run(command: Command) -> Result<ExitCode, String> {
                 print(table(&sessions, &home).trim_end());
             }
             let program = daemon_program();
-            if client.daemon_replaced_build_of(&program) == Some(true) {
+            if computer::elsewhere().is_some() {
+                // The builds of another computer are not those of this one.
+            } else if client.daemon_replaced_build_of(&program) == Some(true) {
                 // It is this program that is out of date, and the daemon
                 // that was put in its place.
                 say(
@@ -166,7 +192,11 @@ fn run(command: Command) -> Result<ExitCode, String> {
             return Ok(each(sessions, |session| client.close_session(&session)));
         }
         Command::RepoAdd { directory, name } => {
-            let directory = absolute(directory.as_deref())?;
+            let directory = match computer::elsewhere() {
+                Some(_) => there(directory.as_deref())?
+                    .ok_or("on another computer, the directory of the repository is needed")?,
+                None => absolute(directory.as_deref())?,
+            };
             let added = connect()?
                 .add_repository(&directory, &name)
                 .map_err(explain)?;
@@ -209,6 +239,9 @@ fn run(command: Command) -> Result<ExitCode, String> {
         } => {
             // Without a repository, the one this command is typed in.
             let repository = if repository.is_empty() {
+                if computer::elsewhere().is_some() {
+                    return Err("on another computer, --repository is needed".to_owned());
+                }
                 absolute(None)?
             } else {
                 repository
@@ -490,6 +523,24 @@ fn absolute(directory: Option<&std::path::Path>) -> Result<String, String> {
         .map_err(|directory| format!("{} is not valid Unicode", directory.display()))
 }
 
+/// A directory of another computer, given on the command line: as it is,
+/// since what it means is there.
+fn there(directory: Option<&std::path::Path>) -> Result<Option<String>, String> {
+    let Some(directory) = directory else {
+        return Ok(None);
+    };
+    if !directory.is_absolute() {
+        return Err(format!(
+            "{} is a directory of this computer: on another one, its whole path is needed",
+            directory.display()
+        ));
+    }
+    directory
+        .to_str()
+        .map(|directory| Some(directory.to_owned()))
+        .ok_or_else(|| format!("{} is not valid Unicode", directory.display()))
+}
+
 /// Writes a line for the user. A closed standard output, as when the
 /// reader of a pipe has left, is not worth a panic.
 fn print(line: &str) {
@@ -503,12 +554,15 @@ fn say(line: &str) {
     let _ = writeln!(io::stderr().lock(), "{line}");
 }
 
-fn explain(error: impl std::error::Error) -> String {
+pub(crate) fn explain(error: impl std::error::Error) -> String {
     Report(&error).to_string()
 }
 
 /// Connects to the daemon, starting it if none is running.
 fn connect() -> Result<Client, String> {
+    if let Some(name) = computer::elsewhere() {
+        return computer::connect(name);
+    }
     Client::connect_or_start(&RuntimeDir::from_env(), &daemon_program(), SOFTWARE, |_| {})
         .map_err(explain)
 }
@@ -871,7 +925,11 @@ fn create(client: &Client, new: New) -> Result<ExitCode, String> {
              --detached starts the session without attaching"
             .to_owned());
     }
-    let cwd = absolute(new.cwd.as_deref())?;
+    let cwd = match computer::elsewhere() {
+        // The home directory there, by default.
+        Some(_) => there(new.cwd.as_deref())?.unwrap_or_default(),
+        None => absolute(new.cwd.as_deref())?,
+    };
     let (size, cell_pixels) = tty::size().unwrap_or_default();
 
     let mut program = new.program.into_iter();
@@ -907,6 +965,11 @@ fn create(client: &Client, new: New) -> Result<ExitCode, String> {
 /// here: with the variables of the shell this command was typed in, not
 /// those of the daemon.
 fn own_env() -> Vec<(String, String)> {
+    // Those of this computer are not sent to another one, whose daemon
+    // would not take them (ADR 0050).
+    if computer::elsewhere().is_some() {
+        return Vec::new();
+    }
     std::env::vars_os()
         .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
         .collect()
