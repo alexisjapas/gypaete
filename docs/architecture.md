@@ -362,6 +362,8 @@ not the runtime directory: `$GYPAETE_DATA_DIR` if set, else
 | `sessions/<runtime directory>/sessions.json` | What it takes to start each session of that runtime directory again ([ADR-0023](adr/0023-sessions-are-kept-and-started-again-on-request.md)): the command that was asked for, the directory, the agent and its conversation, the last title. The directory is named after the path of the runtime directory, with `%2F` for each `/`, so that two daemons that share a data directory keep their sessions apart. For the user alone, like its directory: the arguments of an agent hold what was asked of it. Written beside itself and renamed. A file that cannot be read is put aside as `sessions.json.unusable`, and the list starts empty. |
 | `sessions/<runtime directory>/asked.json` | What the user typed in each session of a worktree, the last 200 requests of each, and the request a handover carried, for the reviewer of that worktree ([ADR-0058](adr/0058-an-agent-that-did-not-write-a-change-reviews-it.md)). What Gypaete typed there itself is left out. For the user alone. Forgotten with its session. |
 | `sessions/<runtime directory>/questions.json` | What agents ask, the answers, the points to follow ([ADR-0043](adr/0043-what-waits-for-the-user-is-kept-in-one-panel.md)), and the sheets they tell ([ADR-0049](adr/0049-an-explanation-is-told-on-a-sheet-beside-the-terminal.md)). For the user alone. Written beside itself and renamed, before the daemon says that it has what it was given. |
+| `sessions/<runtime directory>/proposals.json` | The sessions agents proposed and the user did not start or dismiss yet ([ADR-0061](adr/0061-what-waits-for-the-user-is-kept-on-disk.md)), with the repository and the worktree of each, and the dismissals their agents are not told of yet. For the user alone: it holds what agents are to be asked. Forgotten with the session that proposed them. |
+| `sessions/<runtime directory>/handovers.json` | The requests handed over from one agent to another ([ADR-0038](adr/0038-a-request-goes-to-the-agent-on-its-subject.md)), and the step of each: held, given, or lost. A daemon that starts holds again those not written. For the user alone. |
 | `sessions/<runtime directory>/<session>.terminal` | What the terminal of a session held when its host ended on request: its history and its screen, as the bytes that print them again. For the user alone. Removed when the session is closed, and before a new session is given the same number. |
 | `sessions/<runtime directory>/together.json` | The worktrees that are being merged together ([ADR-0044](adr/0044-worktrees-are-merged-together-once-tested-together.md)): the commit of each, where the main branch was, what was put together, which step it is at, and the sessions of the tests and of the agent that repairs. The next daemon goes on from there. |
 | `together/<repository>/merging..together/` | The folder where they are put together: a worktree on no branch, which is there for as long as the merge lasts. No branch can have that name. |
@@ -1260,8 +1262,9 @@ command line, and from the window for what is said at the end:
   request on. Typed again with what it is about and a message
   on the standard input, it does one of three things. `--to <session>` hands
   the request over to the agent of that session, without the user having to
-  do anything: `handovers.rs` keeps what is told of it, and `messages.rs`
-  holds the message until that agent is at rest and its line is empty. Tasks
+  do anything: `handovers.rs` keeps what is told of it, in `handovers.json`,
+  and `messages.rs` holds the message until that agent is at rest and its
+  line is empty, again after a restart of the daemon. Tasks
   it left in the background do not hold it, as they do not hold the comments
   of the user. Only Claude Code can be handed one. `--in <worktree>` proposes
   to the user to start an agent in a worktree that has none, and `--name
@@ -1273,8 +1276,11 @@ command line, and from the window for what is said at the end:
   well, with the agent's own program unless the user named another. The daemon
   refuses an agent the user does not keep, and an effort the model does not
   have. `gypaete-agents` has the models of Claude Code in its code, and reads
-  those of Codex in the file it keeps them in. The daemon holds what is
-  proposed in memory, while the session runs. Claude Code and Codex are told
+  those of Codex in the file it keeps them in. The daemon keeps what is
+  proposed in `proposals.json`, until the user starts or dismisses it
+  ([ADR-0061](adr/0061-what-waits-for-the-user-is-kept-on-disk.md)): through a
+  restart of the daemon, and while the session it came from is stopped, where
+  it is shown and can be started. It is forgotten when that session is closed. Claude Code and Codex are told
   when to do it as their conversation starts, in any working tree of a
   repository Gypaete knows: for a request that has nothing to do with the
   conversation and that can be started on without having read it, or that
@@ -1286,7 +1292,7 @@ command line, and from the window for what is said at the end:
   When the user dismisses a proposal
   ([ADR-0047](adr/0047-an-agent-is-told-that-its-proposal-was-dismissed.md)),
   the agent that proposed it is told, if it is Claude Code and its session
-  still runs; one that is replaced by another of the same name tells nothing. With the reason the user gives,
+  is not closed: once it runs again, when it is stopped; one that is replaced by another of the same name tells nothing. With the reason the user gives,
   `messages.rs` writes it a message as soon as it is at rest, which takes
   along those dismissed without a reason that it was not told of yet.
   Without one, nothing is worth waking it: the hook that reports the start of
@@ -1295,7 +1301,8 @@ command line, and from the window for what is said at the end:
   before does not say so and is answered as before, and the note waits for
   the next one. Either way the agent is told that there is nothing to do
   again for it, and `gypaete propose` tells it beforehand that it would be.
-  Nothing of it is kept on disk.
+  What it is still to be told is kept in `proposals.json` too, and a daemon
+  that starts holds again the messages of a reason.
 
 - **What waits for the user**
   ([ADR-0043](adr/0043-what-waits-for-the-user-is-kept-in-one-panel.md)).
@@ -1977,10 +1984,9 @@ What milestone 1 leaves out, short of what a terminal user would expect:
 - An empty line of Claude Code is known by how version 2.1.347 draws it. If a
   later one draws it in another way, nothing is written to it, and the window
   says that something is typed or open in its terminal.
-- A session that was proposed and not started is forgotten when the daemon
-  restarts, and when the session it was proposed from stops.
-- A request that is handed over and not written yet is forgotten when the
-  daemon restarts. Only Claude Code can be handed one: for a worktree where
+- A session that was proposed and not started is forgotten when the session
+  it was proposed from is closed, as when its worktree is merged.
+- Only Claude Code can be handed one: for a worktree where
   another agent works, `gypaete propose` says to tell the user.
 - Only Claude Code is told of `gypaete ask`, and can be given an answer. That
   of another agent is copied by hand.

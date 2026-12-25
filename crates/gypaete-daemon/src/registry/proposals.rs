@@ -141,20 +141,25 @@ impl Registry {
         proposal: Proposal,
         directory: &str,
     ) -> Result<(), ErrorReply> {
-        self.proposals.add(session, proposal, directory)?;
+        let repository = self.sessions.get(session).map(|by| &*by.info.repository);
+        let repository = repository.unwrap_or_default().to_owned();
+        self.proposals
+            .add(session, &repository, proposal, directory)?;
         self.tell_proposals(session);
         Ok(())
     }
 
-    /// Forgets what the user dismissed, and has its agent told so.
+    /// Forgets what the user dismissed, and has its agent told so: at once
+    /// if its session runs, once it runs again if it is stopped.
     pub(super) fn dismiss_proposal(&mut self, id: u64, reason: &str) -> Result<(), ErrorReply> {
         let by = self.proposals.get(id).map(|known| known.by.clone());
-        let info = by
-            .and_then(|by| self.sessions.get(&by))
-            .map(|session| &session.info);
-        if let Some(session) = self
-            .proposals
-            .dismiss(id, reason, info, &mut self.messages)?
+        let info = by.and_then(|by| match self.sessions.get(&by) {
+            Some(session) => Some(session.info.clone()),
+            None => self.records.get(&by).map(|record| self.stopped(record)),
+        });
+        if let Some(session) =
+            self.proposals
+                .dismiss(id, reason, info.as_ref(), &mut self.messages)?
         {
             self.tell_proposals(&session);
         }
@@ -168,9 +173,13 @@ impl Registry {
         }
     }
 
-    /// Tells what is proposed from a session now.
+    /// Tells what is proposed from a session now, running or stopped.
     fn tell_proposals(&mut self, id: &SessionId) {
         let Some(session) = self.sessions.get_mut(id) else {
+            if let Some(record) = self.records.get(id) {
+                let info = self.stopped(record);
+                self.announce(&ServerEvent::SessionChanged(Box::new(info)), Vec::new());
+            }
             return;
         };
         session.info.proposals = self.proposals.of(id);
@@ -194,14 +203,15 @@ impl Registry {
             self.fail(request, ErrorCode::Failed, "it is being started already");
             return;
         }
-        let proposed = self.proposals.get(id).and_then(|known| {
+        // Its session may be stopped: what it proposed is still to start.
+        let proposed = self.proposals.get(id).map(|known| {
             let Waiting {
-                by,
                 proposal,
                 directory,
+                repository,
+                ..
             } = known;
-            let repository = &self.sessions.get(by)?.info.repository;
-            Some((repository.clone(), proposal.clone(), directory.clone()))
+            (repository.clone(), proposal.clone(), directory.clone())
         });
         let Some((repository, proposal, directory)) = proposed else {
             self.fail(
