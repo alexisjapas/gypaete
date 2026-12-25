@@ -350,4 +350,32 @@ pub trait Git: Send + Sync + fmt::Debug + 'static {
     /// identity are those of the configuration; nothing can ask on a
     /// terminal.
     fn commit(&self, path: &Path, paths: &[&Path], message: &str) -> Result<(), GitError>;
+
+    /// What `commit` has at each of `paths`, given from the top of its
+    /// tree: the object of each that is there, by its path, in the order of
+    /// git. A folder is its tree, a file its blob.
+    fn entries(
+        &self,
+        directory: &Path,
+        commit: &str,
+        paths: &[&str],
+    ) -> Result<Vec<(String, String)>, GitError> {
+        let _ = (directory, commit, paths);
+        Err(GitError::Refused("this git cannot read trees".to_owned()))
+    }
+
+    /// The content of a blob.
+    fn blob(&self, directory: &Path, object: &str) -> Result<Vec<u8>, GitError> {
+        let _ = (directory, object);
+        Err(GitError::Refused("this git cannot read blobs".to_owned()))
+    }
+
+    /// Makes `to` a repository of its own that has the objects of the one
+    /// at `from` without copying them, with nothing checked out. What git
+    /// keeps of it is in `git_dir`, and `to` has a `.git` file that says so,
+    /// as a worktree has.
+    fn clone_shared(&self, from: &Path, to: &Path, git_dir: &Path) -> Result<(), GitError> {
+        let _ = (from, to, git_dir);
+        Err(GitError::Refused("this git cannot clone".to_owned()))
+    }
 }

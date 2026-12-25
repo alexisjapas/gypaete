@@ -1127,3 +1127,42 @@ fn what_would_stop_a_branch_from_moving_forward_is_found_before() {
     fixture.git.fast_forward(&repo, &one).expect("forward");
     assert_eq!(fixture.run(&["rev-parse", "main"]), one);
 }
+
+#[test]
+fn what_a_commit_has_at_some_paths_is_read_and_cloned_without_a_copy() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo();
+    std::fs::create_dir_all(repo.join("app/src")).expect("make a folder");
+    std::fs::write(repo.join("app/src/main.rs"), "fn main() {}\n").expect("write a file");
+    fixture.run(&["add", "app"]);
+    fixture.commit("app");
+    let head = fixture.run(&["rev-parse", "HEAD"]);
+    let entries = fixture
+        .git
+        .entries(&repo, &head, &["app/", "README", "missing"])
+        .expect("read the tree");
+    let names: Vec<&str> = entries.iter().map(|(path, _)| path.as_str()).collect();
+    // A folder is its tree; what is not there is left out.
+    assert_eq!(names, ["README", "app"]);
+    let tree = fixture.run(&["rev-parse", &format!("{head}:app")]);
+    assert_eq!(entries[1].1, tree);
+    let blob = fixture
+        .git
+        .blob(&repo, &entries[0].1)
+        .expect("read the blob");
+    assert_eq!(blob, b"one\n");
+
+    let clone = fixture.root.join("clone");
+    let kept = fixture.root.join("clone.git");
+    fixture
+        .git
+        .clone_shared(&repo, &clone, &kept)
+        .expect("clone");
+    assert!(clone.join(".git").is_file(), "as in a worktree");
+    fixture
+        .git
+        .move_to(&clone, &head)
+        .expect("check out the commit");
+    let read = std::fs::read_to_string(clone.join("app/src/main.rs")).expect("it is there");
+    assert_eq!(read, "fn main() {}\n");
+}
