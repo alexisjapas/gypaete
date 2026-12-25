@@ -480,8 +480,8 @@ with a client attached that typed a key every 100 ms.
 | The client side frozen for 10 s (`SIGSTOP`) | Its screen again at once |
 | Frozen for 60 s | The connection lost as it woke, and its screen again 5 ms later |
 
-A frozen process lets time run, which a computer that sleeps does not: what a
-real sleep does was not measured.
+A frozen process lets time run, which a computer that sleeps does not: a real
+sleep is measured between two computers, below.
 
 **Weight.** The trial program with the bridges against the same program
 without them.
@@ -496,6 +496,40 @@ without them.
 Each bridge, connected and idle for 60 s: 4.3 and 4.6 ms of processor time,
 about 160 wakeups (three a second), 14.5 to 14.7 MB of resident memory, three
 threads. Connecting took 17 ms the first time, 3 to 4 ms afterwards.
+
+## Through iroh, between two computers
+
+The same trial between the laptop and the desktop computer of the owner, on
+2026-12-25, both on the Wi-Fi of the same access point, nothing in between
+but it: the laptop dials, the desktop serves its own daemon with one session
+that runs `cat`. Release builds; the laptop was compiling other programs.
+
+| | p10 | p50 | p95 | p99 | Max |
+|---|---|---|---|---|---|
+| `ping` of the desktop, 20 packets 0.2 s apart | | 3.5 ms (the lowest), 53 ms on average | | | 148 ms |
+| A key echoed by `cat` through iroh, three runs of 300 keys 40 ms apart | 4.4 to 4.6 ms | 8.7 to 9.4 ms | 33 to 47 ms | 122 to 134 ms | 152 to 606 ms |
+
+The spread is the one of the Wi-Fi, which `ping` shows as well: the bridges
+add about 0.3 ms to a round trip.
+
+**Cuts and sleep**, with a client attached that typed a key every 100 ms. The
+times are those of the journal of the laptop: when its Wi-Fi left and joined
+the access point, and when it went to sleep and woke.
+
+| What the owner did | What the client saw |
+|---|---|
+| Wi-Fi off 29 s | The connection given up 36 s after the cut began, 7 s after the Wi-Fi was back; a new one at once |
+| Wi-Fi off 66 s | Given up during the cut; a new connection 2.9 s after the Wi-Fi was back |
+| Asleep 63 s | Its screen again 36 s after the wake, 32 s after the Wi-Fi was back |
+| Asleep 305 s | 36 s after the wake, 29 s after the Wi-Fi was back |
+
+After a sleep, the client waited for its connection to time out before
+making another: the clock that QUIC times it with does not run while the
+computer sleeps, and the desktop had forgotten that connection long before.
+Dialing again when the Wi-Fi is back, as
+[ADR-0050](adr/0050-other-computers-are-reached-through-a-link-program-over-iroh.md)
+asks, would have shown the screen about 3 s after it, as after the cut of
+66 s: that was not tried.
 
 ## Not measured yet
 

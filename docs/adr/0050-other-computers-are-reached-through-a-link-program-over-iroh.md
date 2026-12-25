@@ -141,8 +141,10 @@ here. A window that finds it missing starts it, as it starts the icon.
   network plus about 0.3 ms of the two bridges (table above). With 2 ms of
   round trip, that is 2.7 ms at the median, above the budget of 2 ms of
   [performance.md](../performance.md), which is for one computer and cannot
-  hold across a network. A key to another computer gets a budget of its own
-  once it is measured between the two computers of the owner.
+  hold across a network. Between the two computers of the owner, both on
+  Wi-Fi, a key took 9 ms at the median and 122 to 134 ms at the 99th
+  percentile, the spread of the Wi-Fi, which `ping` shows as well. A key to
+  another computer is still to get a budget of its own.
 - A cut of the network of up to 20 seconds does not end the connection: QUIC
   waits, and the screen comes back 0.9 s after a cut of 10 s
   ended and 3.5 s after one of 20 s, because QUIC tries less often as a cut
@@ -155,8 +157,11 @@ here. A window that finds it missing starts it, as it starts the icon.
 - A laptop that sleeps: a client side frozen for 60 s (`SIGSTOP`, which lets
   time run) found its connection lost as it woke, and had its screen again
   5 ms later; frozen for 10 s, it went on as if nothing happened. A real
-  sleep stops the clock that QUIC counts with, so it can take up to 30 s to
-  notice: this is to be tried between the two computers.
+  sleep stops the clock that QUIC counts with: between the two computers,
+  after a sleep of 1 and of 5 minutes, the screen came back 36 s after the
+  wake, once the old connection timed out, whereas a new connection took
+  2.9 s once the Wi-Fi was back. Dialing again when the network of this
+  computer changes, as decided above, is what makes it short.
 - The link weighs. With iroh, the trial program is 13.0 MB once stripped,
   against 0.9 MB for the same program without the bridges, which is 276
   crates more (336 against 60). Starting it to do nothing costs 0.6 ms
