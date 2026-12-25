@@ -217,7 +217,8 @@ terminal can be started too.
   worktree says "ready · being reviewed", then "reviewed · nothing blocks"
   or "reviewed · 2 points open", and you are notified once it is over, not
   before. You can merge at any time: the question of the merge says what the
-  reviewer found, or that it has not finished, and the "Reviewer" tab closes
+  reviewer found, or that it has not finished, as the review in words below
+  does, and the "Reviewer" tab closes
   with the merge. "Stop reviewing the work that is ready", in the menu of a
   repository, turns it off there, as does `gypaete repo review <name> off`.
   It uses the subscription of Claude Code. A reviewer can only run the usual
@@ -246,9 +247,11 @@ terminal can be started too.
   as `crates/gypaete-desktop/ the window`; the longest start wins. Without
   it, the page names the folders at the top.
 - **Merge.** You merge, from the window, with "Merge" on the line. Its
-  question says what the agent said with `gypaete ready`, beside "Changes" and
-  "Last words", which lead to them, with a gold dot while you have not read
-  them; nothing has to be opened first. Comments you have not sent turn the
+  question gives, for each worktree, the first sentence of what changes for
+  you, how many points are left to look at, in gold, or "Nothing to watch",
+  and the pictures in one line, beside "Review" and "Last words", which lead
+  to them, with a gold dot while you have not seen them; nothing has to be
+  opened first. Comments you have not sent turn the
   button into "Review". One answer brings the branch of the main working tree
   forward, on your machine only, and removes the worktree with its tabs, and
   its branch unless you untick that. Then a bearded vulture comes for the

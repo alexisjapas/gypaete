@@ -11,6 +11,7 @@ mod commit;
 mod words;
 
 pub(crate) use words::{Face, Held};
+pub(in crate::workspace) use words::{mark, said};
 
 use std::cell::Cell;
 use std::ops::Range;

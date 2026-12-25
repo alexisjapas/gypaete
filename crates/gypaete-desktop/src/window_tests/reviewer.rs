@@ -381,4 +381,10 @@ fn the_review_in_words_says_who_says_what_and_asks_its_author_for_a_fix() {
     harness.wait_for_window("it is asked", |window| {
         matches!(window.said, Some(Said::Ending { .. }))
     });
+    // Its row says as the page: the point that was left went to its author.
+    assert!(harness.act_for(|window| window.watch_of(&fix)) == Some("1 point sent".to_owned()));
+    assert!(is_drawn(&mut harness, "watch:fix"));
+    assert!(is_drawn(&mut harness, "changes:fix"));
+    harness.draw();
+    harness.picture("review_in_words_merge_light");
 }

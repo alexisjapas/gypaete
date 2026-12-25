@@ -22,7 +22,7 @@ use super::look::{
     Look, Tip, asked, button, main_button, small, small_said, tick_box, under_the_pointer,
 };
 use super::questions::{left_open, left_open_by_several};
-use super::{Said, Selection, Workspace};
+use super::{End, Said, Selection, Workspace};
 use crate::describe;
 use crate::drawn::Named as _;
 use crate::places::{self, Line, Place};
@@ -702,11 +702,16 @@ impl Workspace {
                 .child(small(words).ours())
         };
         let (to_changes, to_words) = (place.clone(), place.clone());
+        // A worktree that is ready has its review in words there (ADR 0059).
+        let ready = self.end_of(place) == Some(End::Ready);
         let changes = link(
             ("changes", at),
             format!("changes:{}", place.worktree),
-            "Changes",
+            if ready { "Review" } else { "Changes" },
         )
+        .when(ready && self.has_unseen_words(place), |link| {
+            link.child(div().size(px(6.)).rounded_full().bg(colors.gold))
+        })
         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
             // The box of the row is not what was clicked.
             cx.stop_propagation();
@@ -1398,15 +1403,16 @@ impl Workspace {
                 Some(about) => format!("{name} · {}", status::commits_in_words(about.ahead)),
                 None => name,
             };
-            let summary = || about.map_or_else(String::new, |about| about.summary.clone());
             let more = match &fate {
                 Fate::Out(why) => why.clone(),
                 Fate::Stays => self
                     .held_by_its_review(&place)
-                    .map_or_else(summary, str::to_owned),
-                Fate::Goes => summary(),
+                    .map_or_else(String::new, |why| format!("Not ticked: {why}")),
+                Fate::Goes => String::new(),
             };
             let is_out = matches!(fate, Fate::Out(_));
+            // As its review in words says it (ADR 0059).
+            let said = (!is_out).then(|| self.ready_row(&place, look)).flatten();
             let in_the_way = (!is_out)
                 .then(|| self.in_the_way_in_the_question(&place))
                 .flatten();
@@ -1447,6 +1453,7 @@ impl Workspace {
                         .when(!more.is_empty(), |row| {
                             row.child(small(more).line_clamp(2).text_color(colors.dim))
                         })
+                        .children(said)
                         .children(in_the_way.map(|words| {
                             small(words)
                                 .named(&self.drawn, || format!("in the way:{}", pick.name))

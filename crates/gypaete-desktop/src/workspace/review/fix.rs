@@ -251,3 +251,16 @@ impl Workspace {
         self.reviews.waved.get(place).cloned().unwrap_or_default()
     }
 }
+
+impl Workspace {
+    /// The points of a worktree that went to its author, and were not
+    /// refused, while it is still at the commit they were sent at.
+    pub(super) fn sent_points(&self, place: &Place) -> Vec<String> {
+        let head = self.worktree(place).map(|known| known.head.as_str());
+        let told = self.reviews.told.as_ref();
+        told.filter(|told| told.place == *place && Some(told.head.as_str()) == head)
+            .filter(|told| !matches!(told.answer, Answer::Refused(_)))
+            .map(|told| told.keys.clone())
+            .unwrap_or_default()
+    }
+}

@@ -4,6 +4,7 @@
 //! seen (ADR 0032).
 
 mod fix;
+mod rows;
 mod send;
 mod view;
 

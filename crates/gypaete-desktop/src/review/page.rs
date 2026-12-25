@@ -74,6 +74,8 @@ pub(crate) struct Page {
     pub(crate) for_you: Vec<Said>,
     /// Why there are no pictures.
     pub(crate) pictures: String,
+    /// The same, in a few words, for the question of a merge.
+    pub(crate) pictures_short: String,
     pub(crate) to_look_at: Vec<ToLookAt>,
     /// The notes of the reviewer and the risks its author gave.
     pub(crate) good_to_know: Vec<Said>,
@@ -82,6 +84,15 @@ pub(crate) struct Page {
 }
 
 impl Page {
+    /// The first sentence of what changes for the user, with who says it:
+    /// else the line of `gypaete ready`, which is the word of its author.
+    pub(crate) fn first(&self) -> Said {
+        match self.for_you.first() {
+            Some(said) => Said::new(said.who, sentences(&said.words, 1)),
+            None => Said::new(Who::Author, end_sentence(&self.title)),
+        }
+    }
+
     /// How many points are to be looked at, and were not waved away.
     pub(crate) fn points(&self) -> usize {
         self.to_look_at.iter().filter(|point| !point.waved).count()
@@ -405,11 +416,17 @@ pub(crate) fn page(facts: &Facts) -> Page {
     }
 
     // The pictures come with `.gypaete/pictures`: until then, why not.
-    page.pictures = match facts.changes {
-        Some(changes) if is_documentation(changes) => {
-            "No pictures: it changes the documentation only.".to_owned()
-        }
-        _ => "No pictures: this repository does not draw its window for a review yet.".to_owned(),
+    let documentation = facts.changes.is_some_and(is_documentation);
+    (page.pictures, page.pictures_short) = if documentation {
+        (
+            "No pictures: it changes the documentation only.".to_owned(),
+            "nothing to draw: the documentation only".to_owned(),
+        )
+    } else {
+        (
+            "No pictures: this repository does not draw its window for a review yet.".to_owned(),
+            "no pictures yet".to_owned(),
+        )
     };
     page
 }

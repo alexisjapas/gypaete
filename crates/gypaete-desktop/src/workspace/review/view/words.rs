@@ -606,7 +606,7 @@ fn section(title: &'static str, look: Look) -> Div {
     )
 }
 
-fn mark(who: Who, color: Hsla) -> Div {
+pub(in crate::workspace) fn mark(who: Who, color: Hsla) -> Div {
     let of = match who {
         Who::Checked => Voucher::Checked,
         Who::Reviewer => Voucher::Reviewer,
@@ -620,7 +620,7 @@ fn mark(who: Who, color: Hsla) -> Div {
 
 /// Words as their voucher says them: those of its author between quotes, in
 /// italics.
-fn said(who: Who, words: String) -> Div {
+pub(in crate::workspace) fn said(who: Who, words: String) -> Div {
     match who {
         Who::Author => div().italic().child(format!("“{words}”")),
         Who::Checked | Who::Reviewer => div().child(words),

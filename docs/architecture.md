@@ -1590,9 +1590,7 @@ one that is shown is brought into sight. From the list and the tabs:
 - **Its review** (ADR-0058) is said on its line instead, by `review.rs` of
   the window: "ready · being reviewed", then "reviewed · nothing blocks" or
   "reviewed · 2 points open", or "ready · not reviewed". The question of the
-  merge has one more row under what its agent said: that the review is not
-  over, or what its reviewer found, with the blocking points and the
-  answers of the author. A reviewer at work holds "Merge" back neither
+  merge says it as the review in words does, below. A reviewer at work holds "Merge" back neither
   there nor in a merge together, where a worktree whose review is not over,
   or left points open, is not ticked at first, with that reason. Its last
   words are not among those to read.
@@ -1615,7 +1613,11 @@ one that is shown is brought into sight. From the list and the tabs:
   bottom, to the agent that said that the worktree is ready, with
   `TellAgent`, only while it is at rest, as comments are. "It does not
   matter" sends nothing. There are no pictures yet: the page says why in
-  one line.
+  one line. In the question of a merge, of one worktree or of several,
+  `workspace/review/rows.rs` gives the row of each that is ready the same
+  words: the first sentence of what changes for the user, with its mark,
+  then how many points are to look at, in gold, or "Nothing to watch", and
+  the pictures in one line; its button is "Review", with the same dot.
 - **A worktree that was merged or removed with git**, by an agent or by hand,
   says "merged", when it had been said to be ready, or "removed", when it
   still has tabs. A bin is there in the place of "Merge", to remove it or to
