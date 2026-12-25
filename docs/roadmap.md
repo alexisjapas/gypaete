@@ -362,7 +362,7 @@ is made for it. All of this is planned, none of it exists.
 For the two computers, the steps proposed on 2026-12-25 with
 [ADR-0050](adr/0050-other-computers-are-reached-through-a-link-program-over-iroh.md)
 to [ADR-0053](adr/0053-each-computer-merges-into-its-own-main-branch.md),
-which are not accepted yet. Each one is used before the next is started.
+ADR-0050 accepted on 2026-12-25, the others not yet. Each one is used before the next is started.
 
 1. **Each computer from the command line of the other.** The program
    `gypaete-link` on both, the pairing with a code on both screens, in a

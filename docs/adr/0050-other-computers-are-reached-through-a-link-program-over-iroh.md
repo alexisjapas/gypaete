@@ -1,6 +1,6 @@
 # ADR-0050: The daemons of other computers are reached through a program of their own, over iroh, with the client protocol unchanged
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-25
 - Refines: [ADR-0002](0002-daemon-per-machine-with-thin-clients.md),
   [ADR-0007](0007-iroh-for-remote-transport-and-pairing.md),

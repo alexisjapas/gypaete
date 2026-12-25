@@ -375,10 +375,12 @@ There is one protocol, defined in `gypaete-proto`, and two transports:
   planned.
 - **Remote, planned:** an iroh connection
   ([ADR-0007](adr/0007-iroh-for-remote-transport-and-pairing.md)). For two
-  computers of one user, proposed and not accepted: a program of its own,
-  `gypaete-link`, carries the socket of the daemon over iroh, and clients
-  hold one connection per computer
-  ([ADR-0050](adr/0050-other-computers-are-reached-through-a-link-program-over-iroh.md)
+  computers of one user, decided: a program of its own, `gypaete-link`, on
+  each computer, carries the socket of the daemon over iroh, and clients hold
+  one connection per computer
+  ([ADR-0050](adr/0050-other-computers-are-reached-through-a-link-program-over-iroh.md));
+  pairing, names and branches are proposed
+  ([ADR-0051](adr/0051-two-computers-are-paired-by-a-code-shown-on-both.md)
   to [ADR-0053](adr/0053-each-computer-merges-into-its-own-main-branch.md)).
   Only a trial exists, on branch `iroh-trial`.
 
