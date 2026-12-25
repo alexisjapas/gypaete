@@ -1,6 +1,6 @@
 # ADR-0065: A repository can have its worktrees merged by pull request
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-26
 - Refines: [ADR-0009](0009-git-and-github-through-clis-behind-traits.md),
   [ADR-0028](0028-the-agent-of-a-worktree-says-it-is-ready-to-merge.md),
