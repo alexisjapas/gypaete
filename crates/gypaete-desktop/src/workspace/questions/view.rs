@@ -94,6 +94,7 @@ impl Workspace {
         prose::Inks {
             colors: look.colors,
             code: &self.font_family,
+            selectable: None,
         }
     }
 

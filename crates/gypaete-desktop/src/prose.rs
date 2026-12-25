@@ -1,16 +1,21 @@
-//! What agents write for their user to read (ADR 0043), laid out: titles,
-//! paragraphs, lists, code and links, as Markdown marks them. It is what a
-//! question or a decision record needs, and no more: what is not understood
-//! is shown as it was written.
+//! What agents write for their user to read (ADR 0043 and 0047), laid out:
+//! titles, paragraphs, lists, tables, code and links, as Markdown marks
+//! them. It is what a question, a decision record or an explanation needs,
+//! and no more: what is not understood is shown as it was written.
 
 use std::ops::Range;
 
 use gpui::{
-    AnyElement, ElementId, FontStyle, FontWeight, HighlightStyle, InteractiveText, Pixels,
-    SharedString, StyledText, UnderlineStyle, div, prelude::*, px,
+    AnyElement, Div, ElementId, FontStyle, FontWeight, HighlightStyle, Hsla, InteractiveText,
+    Pixels, SharedString, Stateful, StyledText, UnderlineStyle, div, prelude::*, px, relative,
 };
 
 use crate::theme::{Colors, TITLE_FONT};
+
+mod selection;
+
+pub(crate) use selection::Selectable;
+use selection::{BETWEEN_BLOCKS, BETWEEN_CELLS, BETWEEN_LINES};
 
 /// A paragraph longer than this is shown as it was written: nobody reads
 /// one, and looking for its marks takes as long as it is.
@@ -52,9 +57,25 @@ pub(crate) enum Block {
         words: Words,
     },
     Quote(Words),
-    /// Kept as it is, with its lines. So are tables.
+    /// Its first row is that of the titles of its columns, and all have as
+    /// many cells.
+    Table {
+        aligns: Vec<Align>,
+        rows: Vec<Vec<Words>>,
+    },
+    /// Kept as it is, with its lines. So is a table without the line under
+    /// its titles.
     Code(String),
     Rule,
+}
+
+/// Where the text of a column of a table is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Align {
+    #[default]
+    Left,
+    Center,
+    Right,
 }
 
 /// Cuts a text into its blocks.
@@ -117,7 +138,7 @@ impl Reading {
         self.blocks.push(match open {
             Open::Paragraph => Block::Paragraph(Words::read(&text)),
             Open::Quote => Block::Quote(Words::read(&text)),
-            Open::Table => Block::Code(text),
+            Open::Table => table(&text).unwrap_or(Block::Code(text)),
             Open::Item => {
                 let (sign, text) = text.split_once('\n').unwrap_or(("", &text));
                 Block::Item {
@@ -190,6 +211,68 @@ fn title(line: &str) -> Option<(usize, &str)> {
     let level = line.len() - title.len();
     let is_one = (1..=6).contains(&level) && title.starts_with(' ');
     is_one.then(|| (level, title.trim().trim_end_matches('#').trim_end()))
+}
+
+/// The table that these lines are, each of which starts with `|`, if the
+/// second one says where the text of each column is.
+fn table(text: &str) -> Option<Block> {
+    let mut lines = text.lines().map(cells);
+    let titles = lines.next()?;
+    let aligns: Vec<Align> = lines
+        .next()?
+        .iter()
+        .map(|cell| {
+            let dashes = cell.trim_start_matches(':').trim_end_matches(':');
+            if dashes.is_empty() || !dashes.bytes().all(|byte| byte == b'-') {
+                return None;
+            }
+            Some(match (cell.starts_with(':'), cell.ends_with(':')) {
+                (true, true) => Align::Center,
+                (false, true) => Align::Right,
+                _ => Align::Left,
+            })
+        })
+        .collect::<Option<_>>()?;
+    if aligns.len() != titles.len() {
+        return None;
+    }
+    let columns = aligns.len();
+    let rows = std::iter::once(titles)
+        .chain(lines)
+        .map(|cells| {
+            let mut row: Vec<Words> = cells.iter().map(|cell| Words::read(cell)).collect();
+            row.resize_with(columns, Words::default);
+            row
+        })
+        .collect();
+    Some(Block::Table { aligns, rows })
+}
+
+/// The cells of a row of a table, without the bars between them. A bar in
+/// code, or after `\`, is one of the text.
+fn cells(line: &str) -> Vec<&str> {
+    let line = line.trim();
+    let line = line.strip_prefix('|').unwrap_or(line);
+    let line = line
+        .strip_suffix('|')
+        .filter(|_| !line.ends_with("\\|"))
+        .unwrap_or(line);
+    let mut cells = Vec::new();
+    let (mut start, mut in_code, mut escaped) = (0, false, false);
+    for (at, character) in line.char_indices() {
+        match character {
+            _ if escaped => escaped = false,
+            '\\' => escaped = true,
+            '`' => in_code = !in_code,
+            '|' if !in_code => {
+                cells.push(line[start..at].trim());
+                start = at + 1;
+            }
+            _ => {}
+        }
+    }
+    cells.push(line[start..].trim());
+    cells
 }
 
 fn is_rule(line: &str) -> bool {
@@ -408,30 +491,34 @@ pub(crate) struct Inks<'a> {
     pub(crate) colors: Colors,
     /// The font of terminals.
     pub(crate) code: &'a SharedString,
+    /// Where what is drawn can be selected, and what is under the selection.
+    pub(crate) selectable: Option<(&'a Selectable, Hsla)>,
 }
 
 /// Draws words, whose links open. `id` tells them from the others.
 pub(crate) fn words(id: impl Into<ElementId>, words: &Words, inks: Inks<'_>) -> AnyElement {
-    let colors = inks.colors;
-    let highlights = words.parts.iter().map(|(range, style)| {
-        let highlight = HighlightStyle {
-            font_weight: style.bold.then_some(FontWeight::BOLD),
-            font_style: style.slanted.then_some(FontStyle::Italic),
-            background_color: style.code.then(|| colors.line.opacity(0.45)),
-            underline: style.link.is_some().then(|| UnderlineStyle {
-                thickness: px(1.),
-                color: Some(colors.dim),
-                wavy: false,
-            }),
-            ..HighlightStyle::default()
-        };
-        (range.clone(), highlight)
-    });
+    words_then(id, words, inks, BETWEEN_LINES)
+}
+
+/// The same, with what parts them from what comes next once they are
+/// copied.
+fn words_then(
+    id: impl Into<ElementId>,
+    words: &Words,
+    inks: Inks<'_>,
+    after: &'static str,
+) -> AnyElement {
+    let selected = inks
+        .selectable
+        .and_then(|(selectable, color)| Some((selectable.next_selected(words.text.len())?, color)));
     let code = words.parts.iter().filter(|(_, style)| style.code);
     let code = code.map(|(range, _)| (range.clone(), inks.code.clone()));
     let text = StyledText::new(words.text.clone())
-        .with_highlights(highlights)
+        .with_highlights(highlights(words, selected, inks.colors))
         .with_font_family_overrides(code);
+    if let Some((selectable, _)) = inks.selectable {
+        selectable.add(words.text.clone(), text.layout().clone(), after);
+    }
     let links: Vec<(Range<usize>, String)> = words
         .parts
         .iter()
@@ -450,6 +537,50 @@ pub(crate) fn words(id: impl Into<ElementId>, words: &Words, inks: Inks<'_>) -> 
         .into_any_element()
 }
 
+/// What the parts of words look like, with what is selected of them laid
+/// over: one style for each stretch, one after the other.
+fn highlights(
+    words: &Words,
+    selected: Option<(Range<usize>, Hsla)>,
+    colors: Colors,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    let styled = words.parts.iter().map(|(range, style)| {
+        let highlight = HighlightStyle {
+            font_weight: style.bold.then_some(FontWeight::BOLD),
+            font_style: style.slanted.then_some(FontStyle::Italic),
+            background_color: style.code.then(|| colors.line.opacity(0.45)),
+            underline: style.link.is_some().then(|| UnderlineStyle {
+                thickness: px(1.),
+                color: Some(colors.dim),
+                wavy: false,
+            }),
+            ..HighlightStyle::default()
+        };
+        (range.clone(), highlight)
+    });
+    let Some((selected, color)) = selected else {
+        return styled.collect();
+    };
+    let mut cuts = vec![0, words.text.len(), selected.start, selected.end];
+    let parts: Vec<_> = styled.collect();
+    cuts.extend(parts.iter().flat_map(|(range, _)| [range.start, range.end]));
+    cuts.sort_unstable();
+    cuts.dedup();
+    cuts.windows(2)
+        .map(|cut| cut[0]..cut[1])
+        .filter_map(|stretch| {
+            let part = parts
+                .iter()
+                .find(|(range, _)| range.contains(&stretch.start));
+            let mut highlight = part.map(|(_, highlight)| *highlight).unwrap_or_default();
+            if selected.contains(&stretch.start) {
+                highlight.background_color = Some(color);
+            }
+            (highlight != HighlightStyle::default()).then_some((stretch, highlight))
+        })
+        .collect()
+}
+
 /// Draws a block, with the room it has under what comes before it. `index`
 /// is its place among the others.
 pub(crate) fn block(index: usize, block: &Block, inks: Inks<'_>) -> AnyElement {
@@ -457,9 +588,10 @@ pub(crate) fn block(index: usize, block: &Block, inks: Inks<'_>) -> AnyElement {
     let first = index == 0;
     let above = |room: f32| if first { px(0.) } else { px(room) };
     let row = div().w_full();
+    let words = |words: &Words, after| words_then(("prose", index), words, inks, after);
     match block {
         Block::Title(level, title) => {
-            let title = words(("prose", index), title, inks);
+            let title = words(title, BETWEEN_BLOCKS);
             let row = row.pt(above(14.));
             if *level <= 2 {
                 row.font_family(TITLE_FONT)
@@ -469,10 +601,7 @@ pub(crate) fn block(index: usize, block: &Block, inks: Inks<'_>) -> AnyElement {
                 row.font_weight(FontWeight::BOLD).child(title)
             }
         }
-        Block::Paragraph(paragraph) => {
-            let paragraph = words(("prose", index), paragraph, inks);
-            row.pt(above(8.)).child(paragraph)
-        }
+        Block::Paragraph(paragraph) => row.pt(above(8.)).child(words(paragraph, BETWEEN_BLOCKS)),
         Block::Item {
             depth,
             sign,
@@ -495,46 +624,120 @@ pub(crate) fn block(index: usize, block: &Block, inks: Inks<'_>) -> AnyElement {
                         sign => before.child(SharedString::from(sign.to_owned())),
                     }),
             )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(words(("prose", index), item, inks)),
-            ),
+            .child(div().flex_1().min_w_0().child(words(item, BETWEEN_LINES))),
         Block::Quote(quote) => row.pt(above(8.)).child(
             div()
                 .pl(px(12.))
                 .border_l_2()
                 .border_color(colors.line)
                 .text_color(colors.dim)
-                .child(words(("prose", index), quote, inks)),
+                .child(words(quote, BETWEEN_BLOCKS)),
         ),
-        Block::Code(code) => row.pt(above(8.)).child(
-            div()
-                .id(("prose-code", index))
-                .w_full()
-                .px(px(10.))
-                .py(px(6.))
-                .overflow_x_scroll()
-                .whitespace_nowrap()
-                .rounded(px(6.))
-                .border_1()
-                .border_color(colors.line)
-                .bg(colors.background)
-                .font_family(inks.code.clone())
-                .text_size(CODE_SIZE)
-                .children(code.lines().map(|line| {
-                    // An empty line is as high as the others.
-                    let line = if line.is_empty() { " " } else { line };
-                    div().child(SharedString::from(line.to_owned()))
-                })),
-        ),
+        Block::Table { aligns, rows } => row
+            .pt(above(10.))
+            .child(table_of(index, aligns, rows, inks)),
+        Block::Code(code) => {
+            // An empty line is as high as the others.
+            let lines: Vec<&str> = code
+                .lines()
+                .map(|line| if line.is_empty() { " " } else { line })
+                .collect();
+            let code = Words {
+                text: lines.join("\n"),
+                parts: Vec::new(),
+            };
+            row.pt(above(8.)).child(
+                div()
+                    .id(("prose-code", index))
+                    .w_full()
+                    .px(px(10.))
+                    .py(px(6.))
+                    .overflow_x_scroll()
+                    .whitespace_nowrap()
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(colors.line)
+                    .bg(colors.background)
+                    .font_family(inks.code.clone())
+                    .text_size(CODE_SIZE)
+                    .child(words(&code, BETWEEN_BLOCKS)),
+            )
+        }
         Block::Rule => row
             .pt(above(12.))
             .pb(px(4.))
             .child(div().h(px(1.)).bg(colors.line)),
     }
     .into_any_element()
+}
+
+/// A column of a table is never narrower than this: a table with more
+/// columns than fit scrolls.
+const NARROWEST_COLUMN: f32 = 80.;
+/// How much of the width of a table a column has at most.
+const WIDEST_SHARE: f32 = 0.6;
+
+fn table_of(index: usize, aligns: &[Align], rows: &[Vec<Words>], inks: Inks<'_>) -> Stateful<Div> {
+    let colors = inks.colors;
+    let shares = column_shares(rows);
+    let last = rows.len().saturating_sub(1);
+    let rows = rows.iter().enumerate().map(|(at, cells)| {
+        let cells = cells.iter().zip(&shares).zip(aligns).enumerate();
+        let cells = cells.map(|(column, ((cell, share), align))| {
+            let after = if column + 1 == aligns.len() {
+                BETWEEN_LINES
+            } else {
+                BETWEEN_CELLS
+            };
+            div()
+                .w(relative(*share))
+                .flex_shrink_0()
+                .pr(px(12.))
+                .py(px(4.))
+                .map(|cell| match align {
+                    Align::Left => cell,
+                    Align::Center => cell.text_center(),
+                    Align::Right => cell.text_right(),
+                })
+                .child(words_then(("prose", index), cell, inks, after))
+        });
+        div()
+            .flex()
+            .w_full()
+            .when(at == 0, |row| row.font_weight(FontWeight::BOLD))
+            .when(at < last, |row| row.border_b_1().border_color(colors.line))
+            .children(cells)
+    });
+    div()
+        .id(("prose-table", index))
+        .w_full()
+        .overflow_x_scroll()
+        .child(
+            div()
+                .w_full()
+                .min_w(px(NARROWEST_COLUMN * shares.len() as f32))
+                .children(rows),
+        )
+}
+
+/// What each column of a table has of its width: as much as its longest
+/// cell asks, but that one column does not take all of it.
+fn column_shares(rows: &[Vec<Words>]) -> Vec<f32> {
+    let columns = rows.first().map_or(0, Vec::len);
+    let longest: Vec<f32> = (0..columns)
+        .map(|column| {
+            let lengths = rows.iter().filter_map(|row| row.get(column));
+            let longest = lengths.map(|cell| cell.text.chars().count()).max();
+            longest.unwrap_or(0).clamp(4, 60) as f32
+        })
+        .collect();
+    let all: f32 = longest.iter().sum();
+    let shares: Vec<f32> = longest
+        .iter()
+        .map(|length| (length / all).min(WIDEST_SHARE))
+        .collect();
+    let all: f32 = shares.iter().sum();
+    shares.iter().map(|share| share / all).collect()
 }
 
 #[cfg(test)]
@@ -593,7 +796,10 @@ Not a - list, nor #this.
                 Block::Paragraph(plain("A paragraph on two lines.")),
                 Block::Quote(plain("Quoted twice")),
                 Block::Code("fn main() {}\n\n    // kept".to_owned()),
-                Block::Code("| a | b |\n|---|---|".to_owned()),
+                Block::Table {
+                    aligns: vec![Align::Left; 2],
+                    rows: vec![vec![plain("a"), plain("b")]],
+                },
                 Block::Rule,
                 Block::Paragraph(plain("Not a - list, nor #this.")),
             ]
@@ -601,6 +807,70 @@ Not a - list, nor #this.
         assert_eq!(parse("\n \n"), []);
         // One that is not closed goes to the end.
         assert_eq!(parse("```\na"), [Block::Code("a".to_owned())]);
+    }
+
+    #[test]
+    fn a_table_has_its_cells_and_where_their_text_is() {
+        let text = "\
+| Part | First time | `a | b` |
+|:-----|-----------:|:---:|
+| **Deps** | 6 min |
+| Ours | 1 min \\| 40 | x | y |
+";
+        let [Block::Table { aligns, rows }] = &parse(text)[..] else {
+            panic!("not a table: {:?}", parse(text));
+        };
+        assert_eq!(aligns, &[Align::Left, Align::Right, Align::Center]);
+        let texts: Vec<Vec<&str>> = rows
+            .iter()
+            .map(|row| row.iter().map(|cell| cell.text.as_str()).collect())
+            .collect();
+        assert_eq!(
+            texts,
+            [
+                ["Part", "First time", "a | b"],
+                ["Deps", "6 min", ""],
+                ["Ours", "1 min | 40", "x"],
+            ]
+        );
+        // Without the line under its titles, it is kept as it was written.
+        assert_eq!(
+            parse("| a | b |\n| c | d |"),
+            [Block::Code("| a | b |\n| c | d |".to_owned())]
+        );
+    }
+
+    #[test]
+    fn a_column_has_what_its_longest_cell_asks_and_never_all() {
+        let row = |cells: &[&str]| cells.iter().map(|cell| plain(cell)).collect::<Vec<_>>();
+        let shares = column_shares(&[row(&["Part", "Time"]), row(&["Dependencies of it", "6"])]);
+        assert!((shares.iter().sum::<f32>() - 1.).abs() < 1e-4, "{shares:?}");
+        assert!(shares[0] > shares[1], "{shares:?}");
+        let shares = column_shares(&[row(&[&"a".repeat(200), "b"])]);
+        assert!(shares[1] >= 0.09, "{shares:?}");
+    }
+
+    #[test]
+    fn what_is_selected_is_laid_over_the_parts_of_words() {
+        let words = Words::read("plain **bold** end");
+        let colors = crate::theme::Theme::Light.colors();
+        let color = colors.accent;
+        let stretches: Vec<(Range<usize>, bool, bool)> =
+            highlights(&words, Some((3..8, color)), colors)
+                .into_iter()
+                .map(|(range, style)| {
+                    let bold = style.font_weight.is_some();
+                    (range, bold, style.background_color == Some(color))
+                })
+                .collect();
+        assert_eq!(
+            stretches,
+            [
+                (3..6, false, true),
+                (6..8, true, true),
+                (8..10, true, false)
+            ]
+        );
     }
 
     /// The text of a paragraph, and its parts with what they are.
