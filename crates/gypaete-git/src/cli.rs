@@ -14,7 +14,7 @@ use crate::{
 /// Variables that point git at a repository. Whoever started the daemon may
 /// have had them set, as a git hook does: git must look at the directory it
 /// is given, not at theirs.
-const REPOSITORY_VARIABLES: [&str; 8] = [
+pub(crate) const REPOSITORY_VARIABLES: [&str; 8] = [
     "GIT_DIR",
     "GIT_WORK_TREE",
     "GIT_INDEX_FILE",
