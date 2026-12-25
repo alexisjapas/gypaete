@@ -23,6 +23,7 @@ mod notifications;
 mod order;
 mod page;
 mod panes;
+mod prompts;
 mod proposals;
 mod questions;
 mod remotes;
