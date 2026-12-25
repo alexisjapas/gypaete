@@ -3932,6 +3932,7 @@ fn a_worktree_says_that_its_work_is_ready_to_be_merged() {
     let fix = std::path::PathBuf::from(&path);
     let mark = |ready| Action::MarkReady {
         name: name.clone(),
+        repository: "app".to_owned(),
         path: path.clone(),
         ready,
     };
@@ -4144,6 +4145,7 @@ fn a_worktree_is_made_from_the_line_of_its_repository_and_its_branch_is_renamed(
         Action::ShowChanges(Place::new("app", &made.name)),
         Action::MarkReady {
             name: made.branch.clone(),
+            repository: "app".to_owned(),
             path: made.path.clone(),
             ready: true,
         },

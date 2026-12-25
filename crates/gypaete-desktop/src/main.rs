@@ -8,6 +8,7 @@ mod changes;
 mod choice;
 mod cli;
 mod comments;
+mod computers;
 mod drafts;
 mod drawn;
 mod environment;

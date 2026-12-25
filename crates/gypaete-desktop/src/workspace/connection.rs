@@ -7,16 +7,17 @@ use std::sync::Arc;
 
 use gpui::{Context, Window, prelude::*};
 use gypaete_client::{
-    Client, ClientError, ClientEvent, RuntimeDir, SessionId, SessionInfo, WorktreeInfo,
-    replace_daemon,
+    Client, ClientError, ClientEvent, RepositoryInfo, RuntimeDir, SessionId, SessionInfo,
+    WorktreeInfo, replace_daemon,
 };
 
 use super::together::Groups;
 use super::{Said, Workspace};
+use crate::computers::{Computer, computer_of};
 use crate::{describe, places, theme};
 
 /// How this program names itself to a daemon.
-const SOFTWARE: &str = concat!("gypaete-desktop ", env!("CARGO_PKG_VERSION"));
+pub(super) const SOFTWARE: &str = concat!("gypaete-desktop ", env!("CARGO_PKG_VERSION"));
 
 /// How to reach the daemon.
 #[derive(Clone, Debug)]
@@ -67,6 +68,7 @@ pub(crate) struct Connection {
     events: async_channel::Receiver<ClientEvent>,
     sessions: Vec<SessionInfo>,
     worktrees: Vec<WorktreeInfo>,
+    repositories: Vec<RepositoryInfo>,
     daemon: DaemonBuild,
 }
 
@@ -127,11 +129,13 @@ impl Connector {
         // A daemon older than this window does not know the question: the
         // places of the list are then those of the sessions alone.
         let worktrees = client.list_worktrees("").unwrap_or_default();
+        let repositories = client.list_repositories().unwrap_or_default();
         Ok(Connection {
             client,
             events,
             sessions,
             worktrees,
+            repositories,
             daemon,
         })
     }
@@ -182,11 +186,16 @@ impl Workspace {
             events,
             sessions,
             worktrees,
+            repositories,
             daemon,
         } = connection;
-        self.sessions = sessions;
-        self.worktrees = worktrees;
-        places::merges_first(&mut self.worktrees);
+        // Those of other computers did not go with this daemon.
+        self.sessions
+            .retain(|known| computer_of(known.id.as_str()).is_some());
+        self.sessions.extend(sessions);
+        let here = Computer::here();
+        self.set_worktrees(&here, worktrees);
+        self.set_repositories(&here, repositories);
         // This daemon is still to be asked.
         self.groups = Groups::default();
         self.daemon = daemon;
@@ -218,13 +227,8 @@ impl Workspace {
             self.selection = self.latest();
         }
         self.leave_what_is_gone();
-        for shown in self.views.values() {
-            let client = client.clone();
-            shown
-                .view
-                .update(cx, |view, cx| view.reconnect(client, window, cx));
-        }
         self.client = Some(client);
+        self.reconnect_views(&here, window, cx);
         self.reconnect_review(cx);
         self.list_questions(window, cx);
         self.show_selection(window, cx);
@@ -247,7 +251,7 @@ impl Workspace {
         self.events_task = Some(cx.spawn_in(window, async move |this, cx| {
             while let Ok(event) = events.recv().await {
                 let alive = this.update_in(cx, |this, window, cx| {
-                    this.handle_event(event, window, cx);
+                    this.handle_event(&Computer::here(), event, window, cx);
                 });
                 if alive.is_err() {
                     return;

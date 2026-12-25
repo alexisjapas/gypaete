@@ -8,6 +8,7 @@
 
 use gypaete_client::{AgentInfo, SessionId, UpdateStep, WorktreeInfo};
 
+use crate::computers;
 use crate::places::Place;
 use crate::status::commits_in_words;
 use crate::voices::Voices;
@@ -85,6 +86,8 @@ pub(crate) enum Action {
     MarkReady {
         /// What the line of the worktree is called.
         name: String,
+        /// Its repository, whose computer it is on.
+        repository: String,
         /// The worktree itself.
         path: String,
         ready: bool,
@@ -146,10 +149,16 @@ impl Action {
                 Runs::Terminal => "Terminal".to_owned(),
                 Runs::Agent { label, .. } => label.clone(),
             },
-            Self::NewWorktree { runs, .. } => match runs {
-                Runs::Terminal => "New worktree with a terminal".to_owned(),
-                Runs::Agent { label, .. } => format!("New worktree with {label}"),
-            },
+            Self::NewWorktree { repository, runs } => {
+                let with = match runs {
+                    Runs::Terminal => "New worktree with a terminal".to_owned(),
+                    Runs::Agent { label, .. } => format!("New worktree with {label}"),
+                };
+                match computers::computer_of(repository) {
+                    Some(computer) => format!("{with} on {computer}"),
+                    None => with,
+                }
+            }
             Self::GiveAnswer { label, .. } => label.clone(),
             Self::PutAway(_) => "Put away without an answer".to_owned(),
             Self::BringBack(_) => "Bring it back".to_owned(),
@@ -317,9 +326,13 @@ pub(crate) fn of_repository(repository: &str, missing: bool, agents: &[AgentInfo
             runs,
         })
         .collect();
-    actions.push(Action::NewTask {
-        repository: repository.clone(),
-    });
+    // The task that is asked for is one of this computer: the arrow
+    // beside the "+" starts one on another.
+    if computers::computer_of(&repository).is_none() {
+        actions.push(Action::NewTask {
+            repository: repository.clone(),
+        });
+    }
     actions.push(Action::ForgetRepository { repository });
     actions
 }
@@ -420,6 +433,7 @@ pub(crate) fn of_worktree(worktree: &WorktreeInfo, agents: &[AgentInfo]) -> Vec<
         if !worktree.branch.is_empty() && !worktree.missing {
             actions.push(Action::MarkReady {
                 name: worktree.branch.clone(),
+                repository: worktree.repository.clone(),
                 path: worktree.path.clone(),
                 ready: worktree.readiness.is_none(),
             });

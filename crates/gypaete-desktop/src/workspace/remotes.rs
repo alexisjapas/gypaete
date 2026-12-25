@@ -6,10 +6,11 @@
 use std::time::Duration;
 
 use gpui::{AnyElement, ClickEvent, Context, SharedString, Task, Window, div, prelude::*, px};
-use gypaete_client::{Client, ClientError, RemoteBranch, WorktreeInfo};
+use gypaete_client::{ClientError, RemoteBranch, WorktreeInfo};
 
 use super::look::{Look, Tip, button, small, small_said};
 use super::{Said, Workspace};
+use crate::computers::Daemons;
 use crate::drawn::Named as _;
 use crate::places::Place;
 use crate::theme::Words as _;
@@ -37,11 +38,11 @@ pub(crate) enum Exchange {
 }
 
 impl Exchange {
-    fn run(self, client: &Client, place: &Place) -> Result<(), ClientError> {
+    fn run(self, daemons: &Daemons, place: &Place) -> Result<(), ClientError> {
         match self {
-            Self::Push => client.push_branch(&place.repository, &place.worktree),
-            Self::Pull => client.pull_branch(&place.repository, &place.worktree),
-            Self::Fetch => client.fetch_remotes(&place.repository, None),
+            Self::Push => daemons.push_branch(&place.repository, &place.worktree),
+            Self::Pull => daemons.pull_branch(&place.repository, &place.worktree),
+            Self::Fetch => daemons.fetch_remotes(&place.repository),
         }
     }
 
@@ -109,9 +110,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(client) = self.client.clone() else {
-            return;
-        };
+        let daemons = self.daemons();
         // One thing at a time for a place.
         if self.exchange_of(&place).is_some() {
             return;
@@ -119,7 +118,7 @@ impl Workspace {
         self.remotes.asked.push((place.clone(), exchange));
         cx.notify();
         let of = place.clone();
-        let running = cx.background_spawn(async move { exchange.run(&client, &of) });
+        let running = cx.background_spawn(async move { exchange.run(&daemons, &of) });
         cx.spawn_in(window, async move |this, cx| {
             let done = running.await;
             let _ = this.update_in(cx, |this, window, cx| {
@@ -161,6 +160,7 @@ impl Workspace {
     /// those that were asked for another window.
     pub(crate) fn keep_fetching(&mut self, cx: &mut Context<Self>) {
         self.remotes.asking = None;
+        // The remotes of this computer: another one asks its own.
         let Some(client) = self.client.clone() else {
             return;
         };

@@ -167,12 +167,17 @@ impl Workspace {
     /// shows its terminal: as it was when the session was stopped, as soon
     /// as the daemon has started it.
     pub(crate) fn start_shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(session), Some(client)) = (self.stopped_shown(cx), self.client.clone()) else {
+        let Some(session) = self.stopped_shown(cx) else {
             return;
         };
+        if !self.answers(session.as_str()) {
+            self.reach_again(session.as_str(), window, cx);
+            return;
+        }
+        let daemons = self.daemons();
         let metrics = self.metrics.clone();
         let open = Open::Start(session.clone());
-        let view = cx.new(|cx| TerminalView::new(client, open, None, metrics, window, cx));
+        let view = cx.new(|cx| TerminalView::new(daemons, open, None, metrics, window, cx));
         let subscription = cx.subscribe_in(&view, window, Self::on_view_event);
         self.views.insert(
             session,
@@ -235,7 +240,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let places = places::places(&places::rows(&self.sessions, &self.worktrees));
+        let places = places::places(&self.rows());
         let current = places.iter().position(|place| *place == self.place);
         if let Some(next) = neighbour(places.len(), current, step) {
             self.select_place(places[next].clone(), window, cx);
@@ -259,12 +264,10 @@ impl Workspace {
 
     /// Ends a session. It leaves the list when the daemon says it is gone.
     pub(super) fn close(&mut self, session: &SessionId, cx: &mut Context<Self>) {
-        let Some(client) = self.client.clone() else {
-            return;
-        };
+        let daemons = self.daemons();
         let session = session.clone();
         cx.background_spawn(async move {
-            if let Err(error) = client.close_session(&session) {
+            if let Err(error) = daemons.close_session(&session) {
                 log::warn!("cannot close session {session}: {}", describe(&error));
             }
         })
@@ -296,10 +299,13 @@ impl Workspace {
         // share it.
         let mut on_screen: Vec<SessionId> = self.selected().into_iter().cloned().collect();
         on_screen.extend(self.panes().into_iter().map(|pane| pane.id.clone()));
+        let daemons = self.daemons();
         for session in on_screen {
-            let Some(client) = self.client.clone() else {
-                break;
-            };
+            // What a computer that does not answer has is shown as it was
+            // last known, without its terminal.
+            if !self.answers(session.as_str()) {
+                continue;
+            }
             if self.views.contains_key(&session)
                 // A stopped session has no terminal to attach to: it is
                 // shown as stopped until it is started again.
@@ -309,7 +315,8 @@ impl Workspace {
             }
             let metrics = self.metrics.clone();
             let open = Open::Attach(session.clone());
-            let view = cx.new(|cx| TerminalView::new(client, open, None, metrics, window, cx));
+            let daemons = daemons.clone();
+            let view = cx.new(|cx| TerminalView::new(daemons, open, None, metrics, window, cx));
             let subscription = cx.subscribe_in(&view, window, Self::on_view_event);
             self.views.insert(
                 session,

@@ -261,9 +261,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(client) = self.client.clone() else {
-            return;
-        };
+        let daemons = self.daemons();
         let name = if moved.is_attached() {
             let name = places::name(&moved, self.worktree(&moved));
             places::reorder_attached(&mut self.worktrees, &moved, &before);
@@ -276,9 +274,9 @@ impl Workspace {
         cx.notify();
         let moving = cx.background_spawn(async move {
             if moved.is_attached() {
-                client.move_worktree(&moved.repository, &moved.worktree, &before)
+                daemons.move_worktree(&moved.repository, &moved.worktree, &before)
             } else {
-                client.move_repository(&moved.repository, &before)
+                daemons.move_repository(&moved.repository, &before)
             }
         });
         cx.spawn_in(window, async move |this, cx| {
