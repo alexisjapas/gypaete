@@ -104,6 +104,16 @@ pub(crate) struct Member {
 }
 
 impl Member {
+    /// What clients are told of it. What it is called there is what tells
+    /// the main branch of another computer from the one here.
+    fn told(&self) -> TogetherMember {
+        let mut told = self.about.clone();
+        if !self.computer.is_empty() {
+            told.branch.clone_from(&told.name);
+        }
+        told
+    }
+
     /// What the merge commit of it says.
     pub(crate) fn message(&self) -> String {
         if self.computer.is_empty() {
@@ -168,11 +178,7 @@ impl Merge {
                 Step::Stopped => TogetherStep::Stopped(self.failure.clone()),
             },
             base: self.branch.clone(),
-            members: self
-                .members
-                .iter()
-                .map(|member| member.about.clone())
-                .collect(),
+            members: self.members.iter().map(Member::told).collect(),
             tests: self.tests.clone(),
             agent: self.agent.clone(),
             repairs: self.repairs,

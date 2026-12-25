@@ -7607,6 +7607,7 @@ fn joined_main_branches_are_tested_before_main_moves() {
             .event(|event| *event == ServerEvent::WorktreesChanged);
     };
     assert_eq!(failed.members[0].name, "main of desktop");
+    assert_eq!(failed.members[0].branch, "main of desktop");
     assert_eq!(git(&laptop, &["rev-parse", "HEAD"]), parted);
     // Another one waits for it.
     let twice = two.join(Vec::new());

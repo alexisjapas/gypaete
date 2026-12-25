@@ -1148,6 +1148,23 @@ fn main_branches_follow_each_other_over_the_link() {
         assert!(parted.has_parted(), "{parted:?}");
         assert_eq!((parted.ahead, parted.behind), (1, 1));
     }
+
+    // Joined on one, as the user asks it; the other follows.
+    git(&here.app, &["config", "user.name", "Test"]);
+    git(&here.app, &["config", "user.email", "test@example.invalid"]);
+    let joined = laptop
+        .command_of(&gypaete(), &["repo", "join", "app", "desktop"])
+        .output()
+        .expect("run gypaete");
+    assert!(joined.status.success(), "{joined:?}");
+    let head = git(&here.app, &["rev-parse", "HEAD"]);
+    assert_eq!(
+        git(&here.app, &["rev-parse", "HEAD^1", "HEAD^2"]),
+        format!("{third}\n{other}")
+    );
+    let main = there.main_until(|main| main.head == head && main.mains.is_empty());
+    assert_eq!(main.mains, []);
+    here.main_until(|main| main.mains.is_empty());
 }
 
 #[test]
