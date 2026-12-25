@@ -253,7 +253,16 @@ pub(crate) fn event(payload: &[u8]) -> Option<AgentEvent> {
     // the one the session is in. A sub-agent is told that of Codex itself,
     // and is not taken to tell.
     let conversation = if own { text("session_id") } else { "" };
-    let event = |kind| AgentEvent::new(kind).key(agent).conversation(conversation);
+    // The model: Codex tells it to every hook, and that of the request
+    // that follows `/model` already tells the one it chose. A sub-agent
+    // tells its own, which may be another one.
+    let model = if own { text("model") } else { "" };
+    let event = |kind| {
+        AgentEvent::new(kind)
+            .key(agent)
+            .conversation(conversation)
+            .model(model)
+    };
 
     Some(match text("hook_event_name") {
         // Sent with the first request, not when Codex starts. After a
@@ -505,6 +514,26 @@ mod tests {
     }
 
     #[test]
+    fn the_model_is_the_one_codex_itself_says_it_runs() {
+        // As Codex 0.177.4 sent it, after `/model`: the next request
+        // already tells the new one.
+        let model = |payload: &str| said(payload).map(|event| event.model);
+        assert_eq!(
+            model(
+                r#"{"session_id":"01a2a46c","turn_id":"01a2a46d","hook_event_name":"UserPromptSubmit","model":"gpt-5.6-luna","permission_mode":"default","prompt":"Reply with ok."}"#
+            ),
+            Some("gpt-5.6-luna".to_owned())
+        );
+        // A sub-agent runs a model of its own, which may be another one.
+        assert_eq!(
+            model(
+                r#"{"session_id":"01a2a46c","agent_id":"019b4f0c","agent_type":"explorer","hook_event_name":"PermissionRequest","model":"gpt-6-luna","tool_name":"Bash","tool_input":{"command":"ls"}}"#
+            ),
+            Some(String::new())
+        );
+    }
+
+    #[test]
     fn a_turn_is_followed_from_its_start_to_its_end() {
         assert_eq!(
             said(
@@ -513,6 +542,7 @@ mod tests {
             Some(
                 AgentEvent::new(AgentEventKind::Started)
                     .conversation("01a2a46c-e09b-71f0-adc4-05af36cc7211")
+                    .model("gpt-5.4")
             )
         );
         assert_eq!(

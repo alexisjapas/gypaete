@@ -152,6 +152,11 @@ message Session {
   // still run: it goes on once they end. Its status is `STATUS_WORKING`
   // meanwhile, and it can be told something. 0 in every other case.
   uint32 background_tasks = 22;
+  // The model the agent last said it runs, by the name the agent gives
+  // it, such as "claude-opus-5-5": what it was asked for, made precise by
+  // the agent. Empty while it said none, and for a plain program. Older
+  // hosts never set it.
+  string model = 23;
 }
 
 // A request of the user that the agent of one session passes on to the agent
@@ -563,6 +568,10 @@ message AgentEvent {
   // and waits for. With any, it is not done: it goes on once they end, and
   // `detail` says what they are.
   uint32 background_tasks = 5;
+  // The model the agent itself runs, by the name the agent gives it, when
+  // the event tells it. Empty when it does not, and for what a sub-agent
+  // does: that one may run another model.
+  string model = 6;
 }
 
 enum AgentEventKind {

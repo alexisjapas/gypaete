@@ -362,7 +362,7 @@ impl Client {
     pub fn create_session(&self, mut create: CreateSession) -> Result<SessionInfo, ClientError> {
         create.palette = create.palette.or_else(|| self.inner.palette.lock().clone());
         match self.inner.request(ClientRequest::CreateSession(create))? {
-            ServerReply::Session(session) => Ok(session),
+            ServerReply::Session(session) => Ok(*session),
             other => Err(unexpected(other)),
         }
     }
@@ -384,7 +384,7 @@ impl Client {
             start,
         };
         match self.inner.request(request)? {
-            ServerReply::Session(session) => Ok(session),
+            ServerReply::Session(session) => Ok(*session),
             other => Err(unexpected(other)),
         }
     }
@@ -818,7 +818,7 @@ impl Client {
     ) -> Result<Option<SessionInfo>, ClientError> {
         match self.inner.request(together(repository, asked))? {
             ServerReply::Ok => Ok(None),
-            ServerReply::Session(session) => Ok(Some(session)),
+            ServerReply::Session(session) => Ok(Some(*session)),
             other => Err(unexpected(other)),
         }
     }
@@ -832,7 +832,7 @@ impl Client {
     ) -> Result<SessionInfo, ClientError> {
         let asked = TogetherRequest::WriteCheck(start);
         match self.inner.request(together(repository, asked))? {
-            ServerReply::Session(session) => Ok(session),
+            ServerReply::Session(session) => Ok(*session),
             other => Err(unexpected(other)),
         }
     }
@@ -924,7 +924,7 @@ impl Client {
             let on_event: Box<dyn Fn(RemoteEvent) + Send + Sync> = Box::new(on_event);
             Box::new(move |client, reply| {
                 if let ServerReply::Session(info) = reply {
-                    *made.lock() = Some(RemoteTerminal::new(client, info.clone(), on_event));
+                    *made.lock() = Some(RemoteTerminal::new(client, (**info).clone(), on_event));
                 }
             })
         };
@@ -1086,12 +1086,12 @@ impl Inner {
 
     fn handle_event(&self, event: ServerEvent) {
         match event {
-            ServerEvent::SessionAdded(info) => (self.on_event)(ClientEvent::SessionAdded(info)),
+            ServerEvent::SessionAdded(info) => (self.on_event)(ClientEvent::SessionAdded(*info)),
             ServerEvent::SessionChanged(info) => {
                 if let Some(terminal) = self.terminal(&info.id) {
                     terminal.session_changed(&info);
                 }
-                (self.on_event)(ClientEvent::SessionChanged(info));
+                (self.on_event)(ClientEvent::SessionChanged(*info));
             }
             ServerEvent::SessionRemoved(session) => {
                 if let Some(terminal) = self.terminal(&session) {

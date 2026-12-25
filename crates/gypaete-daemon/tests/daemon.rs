@@ -540,14 +540,14 @@ impl TestClient {
             )
         });
         match event {
-            ServerEvent::SessionChanged(info) => info,
+            ServerEvent::SessionChanged(info) => *info,
             other => unreachable!("{other:?}"),
         }
     }
 
     fn try_create(&mut self, create: CreateSession) -> Result<SessionInfo, ErrorReply> {
         match self.request(ClientRequest::CreateSession(create)) {
-            ServerReply::Session(session) => Ok(session),
+            ServerReply::Session(session) => Ok(*session),
             ServerReply::Error(error) => Err(error),
             other => panic!("expected the session, got {other:?}"),
         }
@@ -575,7 +575,7 @@ impl TestClient {
             start,
         };
         match self.request(request) {
-            ServerReply::Session(session) => Ok(session),
+            ServerReply::Session(session) => Ok(*session),
             ServerReply::Error(error) => Err(error),
             other => panic!("expected the session, got {other:?}"),
         }
@@ -583,7 +583,7 @@ impl TestClient {
 
     fn attach(&mut self, session: &SessionId) -> SessionInfo {
         match self.request(ClientRequest::Attach(session.clone())) {
-            ServerReply::Session(session) => session,
+            ServerReply::Session(session) => *session,
             other => panic!("expected the session, got {other:?}"),
         }
     }
@@ -1273,7 +1273,10 @@ fn a_stopped_session_is_started_again_from_what_its_terminal_showed() {
             ServerEvent::SessionChanged(_) | ServerEvent::SessionAdded(_)
         )
     });
-    assert_eq!(event, ServerEvent::SessionChanged(started.clone()));
+    assert_eq!(
+        event,
+        ServerEvent::SessionChanged(Box::new(started.clone()))
+    );
 
     // What the terminal showed is there, and below it a program that is
     // neither a shell nor an agent is only run again when the user says
@@ -1679,7 +1682,7 @@ fn subscribers_hear_about_sessions() {
 
     let session = actor.create(r"read -r _; printf '\033]2;working\007'; read -r _; exit 4");
     let added = watcher.event(|event| matches!(event, ServerEvent::SessionAdded(_)));
-    assert_eq!(added, ServerEvent::SessionAdded(session.clone()));
+    assert_eq!(added, ServerEvent::SessionAdded(Box::new(session.clone())));
 
     actor.type_text(&session.id, "\r");
     watcher.event(
@@ -2151,6 +2154,46 @@ fn what_an_agent_reports_reaches_the_clients_and_survives_the_daemon() {
     assert_eq!(
         client.status(&session, Status::Done).status_detail,
         "All tests pass."
+    );
+}
+
+#[test]
+fn the_model_an_agent_says_it_runs_is_told_as_soon_as_it_changes() {
+    let directory = TestDir::new();
+    let _daemon = directory.start();
+    let agent = text(&write_program(
+        &directory.0.path().join("bin").join("claude"),
+        "#!/bin/sh\nexec cat\n",
+    ));
+    let mut client = directory.client();
+    client.expect_ok(ClientRequest::Subscribe);
+    let session = client
+        .create_agent(&agent, &[], "")
+        .expect("the agent starts")
+        .id;
+    let model_is = |client: &mut TestClient, model: &str| {
+        client.event(|event| {
+            matches!(
+                event,
+                ServerEvent::SessionChanged(info) if info.id == session && info.model == model
+            )
+        });
+    };
+
+    let started = AgentEvent::new(AgentEventKind::Started).model("claude-haiku-5-5");
+    client.report(&session, started);
+    model_is(&mut client, "claude-haiku-5-5");
+    // After `/model`, the status stays what it was and the model is news.
+    let active = AgentEvent::new(AgentEventKind::Active);
+    client.report(&session, active.clone());
+    client.status(&session, Status::Working);
+    client.report(&session, active.model("claude-sonnet-5-5"));
+    model_is(&mut client, "claude-sonnet-5-5");
+    let listed = client.list();
+    let listed = listed.iter().find(|listed| listed.id == session);
+    assert_eq!(
+        listed.map(|listed| listed.model.as_str()),
+        Some("claude-sonnet-5-5")
     );
 }
 

@@ -19,6 +19,9 @@ const MAX_DETAIL_CHARS: usize = 200;
 /// How much of a key is kept, in characters.
 const MAX_KEY_CHARS: usize = 64;
 
+/// How much of the name of a model is kept, in characters.
+const MAX_MODEL_CHARS: usize = 64;
+
 #[derive(Debug, Default)]
 pub(crate) struct Tracker {
     /// What the last turn event said: none, idle, working or done.
@@ -29,6 +32,8 @@ pub(crate) struct Tracker {
     background_tasks: u32,
     /// Who cannot go on without the user, the latest last.
     waits: Vec<Wait>,
+    /// The model the agent last said it runs; empty while it said none.
+    model: String,
 }
 
 #[derive(Debug)]
@@ -56,7 +61,16 @@ impl Tracker {
         }
     }
 
+    /// The model the agent last said it runs: what it said last is what it
+    /// runs now, whatever the event was.
+    pub(crate) fn model(&self) -> &str {
+        &self.model
+    }
+
     pub(crate) fn apply(&mut self, event: AgentEvent) {
+        if !event.model.is_empty() {
+            self.model = line(&event.model, MAX_MODEL_CHARS);
+        }
         let detail = line(&event.detail, MAX_DETAIL_CHARS);
         let key = line(&event.key, MAX_KEY_CHARS);
         match event.kind {
@@ -182,6 +196,33 @@ mod tests {
                 event(TurnEnded).detail("All tests pass."),
             ]),
             (Status::Done, "All tests pass.".to_owned())
+        );
+    }
+
+    #[test]
+    fn the_model_is_the_last_one_told() {
+        let model = |events: Vec<AgentEvent>| {
+            let mut tracker = Tracker::default();
+            for event in events {
+                tracker.apply(event);
+            }
+            tracker.model().to_owned()
+        };
+        assert_eq!(model(vec![event(TurnStarted)]), "");
+        // An event that does not tell it leaves it as it was.
+        assert_eq!(
+            model(vec![
+                event(Started).model("claude-haiku-5-5"),
+                event(TurnStarted),
+                event(TurnEnded).model("claude-sonnet-5-5"),
+                event(TurnStarted),
+            ]),
+            "claude-sonnet-5-5"
+        );
+        // An agent that is gone runs nothing.
+        assert_eq!(
+            model(vec![event(Started).model("claude-haiku-5-5"), event(Ended)]),
+            ""
         );
     }
 

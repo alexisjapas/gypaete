@@ -129,6 +129,11 @@ pub struct AgentEvent {
     /// background and waits for. With any, it is not done: it goes on once
     /// they end, and `detail` says what they are.
     pub background_tasks: u32,
+    /// The model the agent itself runs, by the name the agent gives it,
+    /// such as `claude-opus-5-5`, when the event tells it. Empty when it
+    /// does not, and for what a sub-agent does: that one may run another
+    /// model.
+    pub model: String,
 }
 
 impl AgentEvent {
@@ -140,6 +145,7 @@ impl AgentEvent {
             key: String::new(),
             conversation: String::new(),
             background_tasks: 0,
+            model: String::new(),
         }
     }
 
@@ -160,6 +166,11 @@ impl AgentEvent {
 
     pub fn background_tasks(mut self, count: u32) -> Self {
         self.background_tasks = count;
+        self
+    }
+
+    pub fn model(mut self, model: impl Into<String>) -> Self {
+        self.model = model.into();
         self
     }
 }
@@ -198,6 +209,11 @@ pub struct SessionInfo {
     /// [`Status::Working`] meanwhile, and it can be told something
     /// ([`SessionInfo::is_at_rest`]). 0 in every other case.
     pub background_tasks: u32,
+    /// The model the agent last said it runs, by the name the agent gives
+    /// it, such as `claude-opus-5-5`: what it was asked for, made precise
+    /// by the agent. Empty while it said none, for a plain program, and
+    /// from a host too old to tell.
+    pub model: String,
     /// The repository the session was started in, by its name; empty
     /// outside the repositories the daemon knows.
     pub repository: String,
@@ -899,7 +915,7 @@ pub enum ServerReply {
     Ok,
     Error(ErrorReply),
     Sessions(Vec<SessionInfo>),
-    Session(SessionInfo),
+    Session(Box<SessionInfo>),
     Frame(Frame),
     Repository(RepositoryInfo),
     Repositories(Vec<RepositoryInfo>),
@@ -926,9 +942,9 @@ pub enum ServerReply {
 /// Something the daemon tells a client without being asked.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ServerEvent {
-    SessionAdded(SessionInfo),
+    SessionAdded(Box<SessionInfo>),
     /// Title, size, exit or status.
-    SessionChanged(SessionInfo),
+    SessionChanged(Box<SessionInfo>),
     SessionRemoved(SessionId),
     Bell(SessionId),
     /// The program asked to copy this text to the clipboard.
@@ -1714,7 +1730,7 @@ impl WireMessage for ServerMessage {
                     .collect::<Result<_, _>>()?,
             )),
             Some(Body::Session(session)) => {
-                reply(ServerReply::Session(session_from_wire(session)?))
+                reply(ServerReply::Session(Box::new(session_from_wire(session)?)))
             }
             Some(Body::Frame(frame)) => reply(ServerReply::Frame(Frame(frame))),
             Some(Body::Repository(repository)) => {
@@ -1794,12 +1810,12 @@ impl WireMessage for ServerMessage {
                     .collect(),
             )),
             Some(Body::SessionEvent(event)) => match event.event {
-                Some(session_event::Event::Added(session)) => {
-                    ServerMessage::Event(ServerEvent::SessionAdded(session_from_wire(session)?))
-                }
-                Some(session_event::Event::Changed(session)) => {
-                    ServerMessage::Event(ServerEvent::SessionChanged(session_from_wire(session)?))
-                }
+                Some(session_event::Event::Added(session)) => ServerMessage::Event(
+                    ServerEvent::SessionAdded(Box::new(session_from_wire(session)?)),
+                ),
+                Some(session_event::Event::Changed(session)) => ServerMessage::Event(
+                    ServerEvent::SessionChanged(Box::new(session_from_wire(session)?)),
+                ),
                 Some(session_event::Event::Removed(id)) => {
                     ServerMessage::Event(ServerEvent::SessionRemoved(session_id_from_wire(id)?))
                 }
@@ -1964,6 +1980,7 @@ fn session_to_wire(session: &SessionInfo) -> wire::Session {
         status_detail: session.status_detail.clone(),
         status_unix_ms: session.status_unix_ms,
         background_tasks: session.background_tasks,
+        model: session.model.clone(),
         agent: session.agent.clone(),
         repository: session.repository.clone(),
         worktree: session.worktree.clone(),
@@ -2139,6 +2156,7 @@ fn session_from_wire(session: wire::Session) -> Result<SessionInfo, ProtocolErro
         status_detail: session.status_detail,
         status_unix_ms: session.status_unix_ms,
         background_tasks: session.background_tasks,
+        model: session.model,
         repository: session.repository,
         worktree: session.worktree,
         host_is_another_build: session.host_is_another_build,
@@ -2173,6 +2191,7 @@ fn agent_event_to_wire(event: &AgentEvent) -> wire::AgentEvent {
         key: event.key.clone(),
         conversation: event.conversation.clone(),
         background_tasks: event.background_tasks,
+        model: event.model.clone(),
     }
 }
 
@@ -2193,6 +2212,7 @@ fn agent_event_from_wire(event: wire::AgentEvent) -> AgentEvent {
         key: event.key,
         conversation: event.conversation,
         background_tasks: event.background_tasks,
+        model: event.model,
     }
 }
 
@@ -2349,6 +2369,7 @@ mod tests {
             status_detail: String::new(),
             status_unix_ms: 0,
             background_tasks: 0,
+            model: String::new(),
             repository: String::new(),
             worktree: String::new(),
             host_is_another_build: false,
@@ -2409,6 +2430,7 @@ mod tests {
             status_detail: detail.to_owned(),
             status_unix_ms: 1_798_000_060_000,
             background_tasks: u32::from(status == Status::Working),
+            model: "claude-opus-5-5".to_owned(),
             ..session(id)
         }
     }
@@ -2418,6 +2440,7 @@ mod tests {
             .detail("Bash: run the tests")
             .key("a96863dc")
             .conversation("bd1928a8-ced5-4400-81de-0b47fdcbde8e")
+            .model("claude-opus-5-5")
     }
 
     /// A session nothing runs in: what the daemon kept of it.
@@ -2861,7 +2884,7 @@ mod tests {
                 in_a_worktree("s8"),
             ]),
             ServerReply::Sessions(Vec::new()),
-            ServerReply::Session(session("s1")),
+            ServerReply::Session(Box::new(session("s1"))),
             ServerReply::Frame(frame()),
             ServerReply::Repository(repository()),
             ServerReply::Repositories(vec![repository()]),
@@ -3021,9 +3044,9 @@ mod tests {
             .collect();
         messages.extend(
             [
-                ServerEvent::SessionAdded(session("s1")),
-                ServerEvent::SessionChanged(exited("s1", Some(0))),
-                ServerEvent::SessionChanged(stopped("s1")),
+                ServerEvent::SessionAdded(Box::new(session("s1"))),
+                ServerEvent::SessionChanged(Box::new(exited("s1", Some(0)))),
+                ServerEvent::SessionChanged(Box::new(stopped("s1"))),
                 ServerEvent::SessionRemoved(id.clone()),
                 ServerEvent::Bell(id.clone()),
                 ServerEvent::ClipboardStore {
