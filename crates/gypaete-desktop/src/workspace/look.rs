@@ -8,22 +8,21 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, AnyView, App, Bounds, ClickEvent, Context, CursorStyle, Div, DragMoveEvent,
-    ElementId, EmptyView, Entity, FontWeight, Hsla, MouseButton, MouseDownEvent, Pixels, Point,
+    ElementId, EmptyView, FontWeight, Hsla, MouseButton, MouseDownEvent, Pixels, Point,
     SharedString, Stateful, Window, anchored, deferred, div, font, img, point, prelude::*, px,
     relative, size,
 };
-use gypaete_client::{AgentInfo, Comparison, SessionId, SessionInfo, Status, WorktreeInfo};
+use gypaete_client::{AgentInfo, Comparison, SessionInfo, Status, WorktreeInfo};
 
 use super::beside::{Side, SideEdge};
 use super::bones::GROUND;
 use super::frame::{Around, to_the_last_pixel};
 use super::order;
+use super::panes::DraggedTab;
 use super::questions::left_open;
 use super::remotes;
 use super::together::{self, Thread};
-use super::{
-    Compared, DaemonBuild, Divider, DraggedTab, End, ListEdge, Said, Selection, Workspace,
-};
+use super::{Compared, DaemonBuild, End, ListEdge, Said, Selection, Workspace};
 use crate::drawn::Named as _;
 use crate::gaze::Gaze;
 use crate::marble::{LIST, PAGE, marble};
@@ -32,10 +31,8 @@ use crate::menu::{self, Action, Runs};
 use crate::places::{self, Line, Place, Row, Stack};
 use crate::settings::{self, Frame};
 use crate::spine;
-use crate::split::{Axis, Layout, Zone};
 use crate::status::{self, Mark};
 use crate::task_prompt::{self, Named, RenamePrompt, TaskPrompt, Unfinished, WorktreePrompt};
-use crate::terminal_view::TerminalView;
 use crate::theme::{self, Colors, PAGE_TITLE_SIZE, TEXT_FONT, TITLE_FONT, Theme, Words};
 use crate::voices::Voices;
 
@@ -222,16 +219,6 @@ impl Render for Dragged {
             .child(self.label.clone());
         div().flex().items_start().child(name)
     }
-}
-
-/// What the terminals that share the screen are drawn from.
-#[derive(Clone, Copy)]
-struct Panes<'a> {
-    /// The tab that is being started, in the place of the one that has the
-    /// keys.
-    starting: Option<&'a Entity<TerminalView>>,
-    /// The tab that has the keys.
-    focused: Option<&'a SessionId>,
 }
 
 /// What the window asks, or says, once it is put in words.
@@ -824,7 +811,7 @@ fn thread(thread: Thread, colors: &Colors) -> impl IntoElement + use<> {
 /// What marks the tab that has the keys: a line along the top of it and,
 /// among several that share the screen, of its terminal. Laid over what it
 /// is the child of, which has to be `relative`.
-fn focus_mark(color: Hsla) -> impl IntoElement {
+pub(super) fn focus_mark(color: Hsla) -> impl IntoElement {
     div()
         .absolute()
         .top_0()
@@ -868,20 +855,6 @@ pub(super) fn tab_label(label: Voices, bold: bool) -> Div {
         } else {
             FontWeight::NORMAL
         }))
-}
-
-/// Lays something over the part of a terminal a tab that is dropped there
-/// would have.
-fn part_of(zone: Zone, over: Div) -> Div {
-    let over = over.absolute();
-    let half = relative(0.5);
-    match zone {
-        Zone::Left => over.left_0().top_0().h_full().w(half),
-        Zone::Right => over.right_0().top_0().h_full().w(half),
-        Zone::Above => over.left_0().top_0().w_full().h(half),
-        Zone::Below => over.left_0().bottom_0().w_full().h(half),
-        Zone::Middle => over.left_0().top_0().size_full(),
-    }
 }
 
 /// The stone of a page, by what the page is of.
@@ -2654,268 +2627,6 @@ impl Workspace {
             );
         }
         bar.children(self.window_buttons(window.window_controls(), look))
-    }
-
-    /// The tabs that share the screen, each where it was put, when several
-    /// do: the one that has the keys is marked. While a tab is being
-    /// started, it is shown where the one it takes the place of was. `None`
-    /// when one tab is shown at a time.
-    fn shared(&self, look: Look, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let layout = self.layouts.get(&self.place)?;
-        let panes = match &self.selection {
-            Selection::Session(session) => Panes {
-                starting: None,
-                focused: Some(session),
-            },
-            // In the place that is shown: where the tab that was looked at
-            // last is.
-            Selection::Starting(shown, None) => Panes {
-                starting: Some(&shown.view),
-                focused: Some(
-                    self.last_look_at(&self.place)
-                        .filter(|last| layout.holds(last))?,
-                ),
-            },
-            // A worktree that is being made is not this place.
-            Selection::Starting(_, Some(_)) => return None,
-            Selection::Nothing => Panes {
-                starting: None,
-                focused: None,
-            },
-        };
-        Some(self.layout(layout, &[], panes, look, cx))
-    }
-
-    /// A part of what is on the screen, which is reached by going through
-    /// the parts of `path`: a terminal, or a split with its own parts.
-    fn layout(
-        &self,
-        layout: &Layout,
-        path: &[usize],
-        panes: Panes<'_>,
-        look: Look,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let split = match layout {
-            Layout::Tab(tab) => return self.pane(tab, panes, look, cx),
-            Layout::Split(split) => split,
-        };
-        let colors = look.colors;
-        let across = split.axis == Axis::Across;
-        let here = path.to_vec();
-        let mut parts = div()
-            .id(SharedString::from(format!("split-{path:?}")))
-            .size_full()
-            .flex()
-            .when(!across, |parts| parts.flex_col())
-            .on_drag_move(
-                cx.listener(move |this, event: &DragMoveEvent<Divider>, _, cx| {
-                    let divider = event.drag(cx).clone();
-                    if divider.path == here {
-                        this.move_divider(&divider, event.bounds, event.event.position, cx);
-                    }
-                }),
-            );
-        for (index, part) in split.parts.iter().enumerate() {
-            let mut inside = path.to_vec();
-            inside.push(index);
-            let divider = (index > 0).then(|| {
-                let divider = Divider {
-                    path: path.to_vec(),
-                    index,
-                };
-                self.divider(divider, across, look, cx)
-            });
-            parts = parts.child(
-                div()
-                    .relative()
-                    .flex_grow(part.share)
-                    .flex_basis(px(0.))
-                    .min_w_0()
-                    .min_h_0()
-                    .border_color(colors.line)
-                    .map(|part| match (across, index) {
-                        (true, 0) => part.h_full(),
-                        (true, _) => part.h_full().border_l_1(),
-                        (false, 0) => part.w_full(),
-                        (false, _) => part.w_full().border_t_1(),
-                    })
-                    .child(self.layout(&part.layout, &inside, panes, look, cx))
-                    // Over the edge of the one before it too.
-                    .children(divider),
-            );
-        }
-        parts.into_any_element()
-    }
-
-    /// What is between two terminals: it is dragged to give one more room,
-    /// and two clicks give all those of the split the same.
-    fn divider(
-        &self,
-        divider: Divider,
-        across: bool,
-        look: Look,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let accent = look.colors.accent;
-        let name = format!("divider:{:?}:{}", divider.path, divider.index);
-        let dragged = divider.clone();
-        // Half of it on each side of the line.
-        let before = -(DIVIDER_WIDTH / 2.).round();
-        div()
-            .id(SharedString::from(name.clone()))
-            .named(&self.drawn, || name)
-            .absolute()
-            .occlude()
-            .map(|line| {
-                if across {
-                    let line = line.top_0().left(before).h_full().w(DIVIDER_WIDTH);
-                    line.cursor_col_resize()
-                } else {
-                    let line = line.left_0().top(before).w_full().h(DIVIDER_WIDTH);
-                    line.cursor_row_resize()
-                }
-            })
-            .hover(move |style| style.bg(accent.opacity(0.35)))
-            .on_drag(dragged, |_, _, _, cx| cx.new(|_| EmptyView))
-            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                if event.click_count() == 2 {
-                    this.even_out(&divider, cx);
-                }
-            }))
-    }
-
-    /// One of the tabs that share the screen.
-    fn pane(
-        &self,
-        tab: &SessionId,
-        panes: Panes<'_>,
-        look: Look,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let colors = look.colors;
-        let has_keys = panes.focused == Some(tab);
-        let (to_select, to_start) = (tab.clone(), tab.clone());
-        let stopped = self.session(tab).is_some_and(|tab| tab.stopped);
-        let content: AnyElement = match (panes.starting, self.views.get(tab)) {
-            (Some(view), _) if has_keys => view.clone().into_any_element(),
-            (_, Some(shown)) => shown.view.clone().into_any_element(),
-            // In the place of its terminal, until it is started again: a
-            // click here does it.
-            (_, None) if stopped => div()
-                .id(SharedString::from(format!("stopped-{tab}")))
-                .size_full()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap(px(12.))
-                .p(px(16.))
-                .text_center()
-                .text_color(colors.dim)
-                .cursor_pointer()
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    this.open_session(to_start.clone(), window, cx);
-                }))
-                .child(
-                    img(self.eyes.small(Eye::Asleep))
-                        .flex_shrink_0()
-                        .size(SMALL_EYE),
-                )
-                .child(if has_keys {
-                    status::WHEN_STOPPED
-                } else {
-                    status::WHEN_STOPPED_BESIDE
-                })
-                .into_any_element(),
-            (_, None) => div().size_full().into_any_element(),
-        };
-        div()
-            .id(SharedString::from(format!("pane-{tab}")))
-            .named(&self.drawn, || format!("pane:{tab}"))
-            .relative()
-            .size_full()
-            .overflow_hidden()
-            // A click there gives it the keys, before its terminal hears of
-            // the click.
-            .capture_any_mouse_down(cx.listener(move |this, _: &MouseDownEvent, window, cx| {
-                if this.selected() != Some(&to_select) {
-                    this.select(to_select.clone(), window, cx);
-                }
-            }))
-            .child(content)
-            .when(has_keys, |pane| pane.child(focus_mark(colors.accent)))
-            .children(self.drop_target(tab, look, cx))
-            .into_any_element()
-    }
-
-    /// What is laid over the terminal of a tab while something is dragged:
-    /// it takes the tab that is dropped there, and shows where it would go.
-    /// The terminal hears nothing of what the pointer does meanwhile.
-    fn drop_target(
-        &self,
-        tab: &SessionId,
-        look: Look,
-        cx: &mut Context<Self>,
-    ) -> Option<impl IntoElement + use<>> {
-        if !cx.has_active_drag() {
-            return None;
-        }
-        let accent = look.colors.accent;
-        let dropping = self.dropping.as_ref();
-        let dropping = dropping.filter(|dropping| dropping.target == *tab);
-        let target = tab.clone();
-        let there = dropping.map(|dropping| {
-            let there = div()
-                .bg(accent.opacity(0.2))
-                .border_2()
-                .border_color(accent.opacity(0.6))
-                .rounded(px(4.));
-            part_of(dropping.zone, there)
-        });
-        // The tab that comes in beside it is not on the screen yet: it is
-        // named where it will be.
-        let beside = dropping.and_then(|dropping| {
-            let label = status::label(self.session(dropping.beside.as_ref()?)?).to_owned();
-            let name = div()
-                .max_w(relative(0.8))
-                .px(px(14.))
-                .py(px(6.))
-                .truncate()
-                .rounded(px(6.))
-                .border_1()
-                .border_color(look.colors.line)
-                .bg(look.colors.raised)
-                .text_color(look.colors.text)
-                .child(SharedString::from(label));
-            let rest = div()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(look.colors.background.opacity(0.75))
-                .child(name);
-            Some(part_of(dropping.zone.opposite(), rest))
-        });
-        let layer = div()
-            .id(SharedString::from(format!("drop-{tab}")))
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full()
-            .occlude()
-            .on_drag_move(
-                cx.listener(move |this, event: &DragMoveEvent<DraggedTab>, _, cx| {
-                    let dragged = event.drag(cx).0.clone();
-                    let (terminal, at) = (event.bounds, event.event.position);
-                    this.drag_over(&target, &dragged, terminal, at, cx);
-                }),
-            )
-            .on_drop(cx.listener(|this, dragged: &DraggedTab, window, cx| {
-                this.drop_tab(&dragged.0, window, cx);
-            }))
-            .children(beside)
-            .children(there);
-        Some(layer)
     }
 
     /// The settings, in the place of the terminal. They all have one shape:
