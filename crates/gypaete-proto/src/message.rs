@@ -488,12 +488,25 @@ pub struct Readiness {
     pub behind: u64,
     /// The session this was said from, if it was from one.
     pub session: Option<SessionId>,
+    /// When it is [`Self::behind`]: what the main working tree has goes with
+    /// it without a conflict, and the repository says how the result is
+    /// tested (ADR 0054).
+    pub goes_with_main: bool,
 }
 
 impl Readiness {
-    /// Whether it can be merged as it is: the worktree has all that the
-    /// main working tree has.
+    /// Whether it is to be merged, and nothing is to be asked of its agent
+    /// first: it has all that the main working tree has, or what that has
+    /// goes with it without a conflict and the result is tested before it is
+    /// merged.
     pub fn is_ready(&self) -> bool {
+        self.ahead > 0 && (self.behind == 0 || self.goes_with_main)
+    }
+
+    /// Whether the main working tree can be brought forward to it as it is:
+    /// it has all that the main working tree has. One that is only
+    /// [`Self::is_ready`] is merged once put together with it and tested.
+    pub fn is_up_to_date(&self) -> bool {
         self.ahead > 0 && self.behind == 0
     }
 
@@ -1674,6 +1687,7 @@ impl WireMessage for ServerMessage {
                                         ahead: readiness.ahead,
                                         behind: readiness.behind,
                                         session: name_of_session(readiness.session.as_ref()),
+                                        goes_with_main: readiness.goes_with_main,
                                     }
                                 }),
                                 update: worktree.update.as_ref().map(update_to_wire),
@@ -1834,6 +1848,7 @@ impl WireMessage for ServerMessage {
                             ahead: readiness.ahead,
                             behind: readiness.behind,
                             session: session_named(readiness.session),
+                            goes_with_main: readiness.goes_with_main,
                         }),
                         update: worktree.update.map(update_from_wire),
                         remote: worktree.remote.map(|remote| RemoteBranch {
@@ -3039,6 +3054,7 @@ mod tests {
                         ahead: 3,
                         behind: 1,
                         session: Some(SessionId::new("s7")),
+                        goes_with_main: true,
                     }),
                     update: Some(Update {
                         step: UpdateStep::After("ibex".to_owned()),

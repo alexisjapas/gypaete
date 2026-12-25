@@ -1810,6 +1810,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match self.end_of(&Place::new(&repository, &worktree)) {
+            Some(End::Ready) if !self.is_up_to_date(&Place::new(&repository, &worktree)) => {
+                self.merge_with_main(repository, worktree, head, delete_branch, window, cx);
+            }
             Some(End::Ready) => {
                 let merge = Some(head);
                 self.remove_worktree(repository, worktree, merge, delete_branch, window, cx);

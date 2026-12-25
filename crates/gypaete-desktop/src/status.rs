@@ -530,6 +530,7 @@ mod tests {
             ahead: 2,
             behind: 0,
             session: None,
+            goes_with_main: false,
         };
         let behind = Readiness {
             behind: 1,
@@ -574,6 +575,15 @@ mod tests {
         assert_eq!(
             said(&[], Some(&behind)),
             Some("no longer ready · 1 commit behind".to_owned())
+        );
+        // Unless what main got goes with it: it is tested with it once merged.
+        let goes = Readiness {
+            goes_with_main: true,
+            ..behind.clone()
+        };
+        assert_eq!(
+            said(&[], Some(&goes)),
+            Some("ready to merge · the wheel scrolls".to_owned())
         );
         assert_eq!(said(&[], None), None);
     }

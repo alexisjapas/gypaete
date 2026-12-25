@@ -1089,8 +1089,16 @@ fn update_in_words(update: &Update) -> Option<String> {
 fn readiness_in_words(readiness: &Readiness) -> String {
     let mut words = if readiness.is_merged() {
         "merged".to_owned()
-    } else if readiness.is_ready() {
+    } else if readiness.is_up_to_date() {
         commits(readiness.ahead)
+    } else if readiness.is_ready() {
+        // Main moved on, and what it has goes with it: they are tested
+        // together when it is merged.
+        format!(
+            "{}, {} behind without a conflict",
+            commits(readiness.ahead),
+            readiness.behind
+        )
     } else {
         return format!("no more: {} behind", commits(readiness.behind));
     };
@@ -1625,6 +1633,7 @@ gone        -           -           -         ~/Code/gone (missing)
                 ahead,
                 behind,
                 session: None,
+                goes_with_main: name == "pika",
             }),
             ..WorktreeInfo::default()
         };
@@ -1633,6 +1642,7 @@ gone        -           -           -         ~/Code/gone (missing)
             worktree("tarn", Some((3, 0, ""))),
             worktree("ibex", Some((3, 2, "colors"))),
             worktree("lynx", Some((0, 2, "paws"))),
+            worktree("pika", Some((2, 1, "trails"))),
             worktree("avens", None),
             WorktreeInfo {
                 update: Some(Update {
@@ -1650,6 +1660,7 @@ app         fix       fix     -         /data/fix    1 commit: the wheel scrolls
 app         tarn      tarn    -         /data/tarn   3 commits
 app         ibex      ibex    -         /data/ibex   no more: 2 commits behind
 app         lynx      lynx    -         /data/lynx   merged: paws
+app         pika      pika    -         /data/pika   2 commits, 1 behind without a conflict: trails
 app         avens     avens   -         /data/avens
 app         wren      wren    -         /data/wren   to update after ibex
 "

@@ -165,7 +165,7 @@ impl Repositories {
 
     /// What two commits make together, as a commit nobody has, or the files
     /// that conflict.
-    fn tried(
+    pub(crate) fn tried(
         &self,
         directory: &Path,
         onto: &str,
@@ -590,7 +590,7 @@ impl Repositories {
 
 /// Whether the repository whose main working tree is at `main` has the script
 /// that runs its tests, or what is wrong with it.
-fn has_check(main: &Path) -> Result<(), ErrorReply> {
+pub(crate) fn has_check(main: &Path) -> Result<(), ErrorReply> {
     let script = main.join(CHECK_SCRIPT);
     let about = script.metadata();
     let about = about.ok().filter(std::fs::Metadata::is_file);

@@ -32,6 +32,9 @@ pub(crate) struct Updates {
     held: Vec<String>,
     /// What was last told of each worktree in a line.
     told: Vec<(String, String, Update)>,
+    /// Where the main working tree of each repository was last seen: the
+    /// listing that told it, its branch and its commit.
+    mains: HashMap<String, (u64, String, String)>,
 }
 
 /// Whether a listing comes after a merge.
@@ -88,7 +91,8 @@ impl Entry {
 }
 
 /// Whether a worktree is still what was said to be ready, and lacks what the
-/// main working tree has since.
+/// main working tree has since, in a way its agent has to take in: it
+/// conflicts, or the result cannot be tested apart (ADR 0054).
 fn is_late(worktree: &WorktreeInfo) -> bool {
     worktree
         .readiness
@@ -155,6 +159,51 @@ impl Updates {
         self.lines.retain(|_, line| !line.entries.is_empty());
     }
 
+    /// Takes note of where the main working tree of a repository is, from a
+    /// listing numbered `ticket`, and returns whether it moved on since one
+    /// that came before. Whoever moved it, with Gypaete or with git, the
+    /// worktrees that it made late are then as after a merge (ADR 0054). One
+    /// that went to another branch did not move on.
+    pub(crate) fn has_main_moved(&mut self, ticket: u64, worktrees: &[WorktreeInfo]) -> bool {
+        let Some(main) = worktrees.first().filter(|main| is_seen(main)) else {
+            return false;
+        };
+        let seen = (ticket, main.branch.clone(), main.head.clone());
+        let moved = match self.mains.get(&main.repository) {
+            // A listing that was begun before the last one tells nothing.
+            Some((before, ..)) if *before > ticket => return false,
+            Some((_, branch, head)) => *branch == main.branch && *head != main.head,
+            None => false,
+        };
+        self.mains.insert(main.repository.clone(), seen);
+        moved
+    }
+
+    /// Takes in a listing that is not numbered, as one a client asked for.
+    /// Where a main working tree was never seen, it is where this one says,
+    /// until any numbered listing tells. Returns the repositories whose main
+    /// working tree is not where it was last seen: they are to be listed
+    /// again, for [`Self::has_main_moved`] to tell in order.
+    pub(crate) fn seen_by_a_client(&mut self, worktrees: &[WorktreeInfo]) -> Vec<String> {
+        let mains = worktrees
+            .iter()
+            .filter(|worktree| worktree.name.is_empty() && is_seen(worktree));
+        let mut moved = Vec::new();
+        for main in mains {
+            match self.mains.get(&main.repository) {
+                None => {
+                    let seen = (0, main.branch.clone(), main.head.clone());
+                    self.mains.insert(main.repository.clone(), seen);
+                }
+                Some((_, branch, head)) if *branch != main.branch || *head != main.head => {
+                    moved.push(main.repository.clone());
+                }
+                Some(_) => {}
+            }
+        }
+        moved
+    }
+
     /// Nobody is asked anything in these repositories until told otherwise.
     /// What was asked already goes on.
     pub(crate) fn hold(&mut self, repositories: Vec<String>) {
@@ -164,6 +213,7 @@ impl Updates {
     /// Forgets a repository that is not known any more.
     pub(crate) fn forget(&mut self, repository: &str) {
         self.lines.remove(repository);
+        self.mains.remove(repository);
         self.left.retain(|(of, _, _)| of != repository);
     }
 
@@ -493,6 +543,12 @@ impl Entry {
             }
         }
     }
+}
+
+/// Whether a listing tells where a main working tree is: it is there, on a
+/// commit.
+fn is_seen(main: &WorktreeInfo) -> bool {
+    !main.repository.is_empty() && !main.missing && !main.head.is_empty()
 }
 
 fn is_in(session: &SessionInfo, repository: &str, worktree: &str) -> bool {
@@ -871,5 +927,35 @@ mod tests {
         bench.updates.listed(0, before, Merged::No);
         bench.go_on();
         assert_eq!(bench.told(), [("b", UpdateStep::Asked)]);
+    }
+
+    #[test]
+    fn main_that_moves_on_by_itself_is_noticed_in_order() {
+        let mut updates = Updates::default();
+        let listing = |branch: &str, head: &str| {
+            let bench = Bench::new(&["a"], &[]);
+            let mut worktrees = bench.worktrees;
+            worktrees[0].branch = branch.to_owned();
+            worktrees[0].head = head.to_owned();
+            worktrees
+        };
+        // What a client was shown is where it is, until a listing tells.
+        assert!(updates.seen_by_a_client(&listing("main", "1")).is_empty());
+        assert!(updates.seen_by_a_client(&listing("main", "1")).is_empty());
+        assert_eq!(updates.seen_by_a_client(&listing("main", "2")), ["app"]);
+        assert!(!updates.has_main_moved(3, &listing("main", "1")));
+        assert!(updates.has_main_moved(4, &listing("main", "2")));
+        assert!(!updates.has_main_moved(5, &listing("main", "2")));
+        // One that was begun before tells nothing.
+        assert!(!updates.has_main_moved(2, &listing("main", "1")));
+        assert!(updates.seen_by_a_client(&listing("main", "2")).is_empty());
+        // Another branch is not main moving on.
+        assert!(!updates.has_main_moved(6, &listing("docs", "3")));
+        assert!(updates.has_main_moved(7, &listing("docs", "4")));
+        // Nor is a repository that cannot be read.
+        let mut gone = listing("docs", "5");
+        gone[0].missing = true;
+        assert!(!updates.has_main_moved(8, &gone));
+        assert!(updates.seen_by_a_client(&gone).is_empty());
     }
 }

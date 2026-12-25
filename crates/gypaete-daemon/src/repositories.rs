@@ -23,7 +23,7 @@ use gypaete_proto::{
 };
 use serde_json::{Value, json};
 
-use crate::combine::Answers;
+use crate::combine::{self, Answers};
 use crate::files;
 use crate::launcher::Report;
 use crate::names;
@@ -609,11 +609,22 @@ impl Repositories {
                 return Ok(None);
             }
             let (ahead, behind) = self.apart(main, worktree)?;
+            // Main moved on since: what it got is not for the agent to take
+            // in unless it conflicts, as the result is tested before it is
+            // merged (ADR 0054).
+            let goes_with_main = behind > 0
+                && ahead > 0
+                && combine::has_check(&main.path).is_ok()
+                && matches!(
+                    self.tried(&main.path, &main.head, &worktree.head),
+                    Ok(Ok(_))
+                );
             Ok(Some(Readiness {
                 summary: mark.summary.clone(),
                 ahead,
                 behind,
                 session: mark.session.clone(),
+                goes_with_main,
             }))
         };
         asked().unwrap_or_else(|error| {
@@ -1015,9 +1026,15 @@ impl Repositories {
             )));
         }
         let ready = self.readiness(main, worktree, &self.ready.load()?);
-        if worktree.head != head || !ready.is_some_and(|readiness| readiness.is_ready()) {
+        if worktree.head != head || !ready.as_ref().is_some_and(Readiness::is_ready) {
             return Err(failed(format!(
                 "{name} is not ready any more: it changed, or the main working tree did"
+            )));
+        }
+        if !ready.as_ref().is_some_and(Readiness::is_up_to_date) {
+            return Err(failed(format!(
+                "the main working tree moved on since {name} was ready: it is merged once the two \
+                 are put together and tested, as worktrees merged together are"
             )));
         }
         self.git.fast_forward(&main.path, head).map_err(|error| {

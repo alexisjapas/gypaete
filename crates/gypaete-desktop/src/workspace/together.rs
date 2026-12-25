@@ -652,7 +652,40 @@ impl Workspace {
         let known = self.worktree(&Place::new(&picks.repository, &only.name));
         known
             .and_then(|known| known.readiness.as_ref())
-            .is_some_and(gypaete_client::Readiness::is_ready)
+            .is_some_and(gypaete_client::Readiness::is_up_to_date)
+    }
+
+    /// Whether a worktree has all that the main working tree has, so that
+    /// this one is only brought forward to it.
+    pub(super) fn is_up_to_date(&self, place: &Place) -> bool {
+        let readiness = self
+            .worktree(place)
+            .and_then(|known| known.readiness.as_ref());
+        readiness.is_some_and(gypaete_client::Readiness::is_up_to_date)
+    }
+
+    /// Merges alone a worktree that is ready, but that the main working tree
+    /// moved on from: the two are put together and tested first, as
+    /// worktrees merged at once are (ADR 0054).
+    pub(super) fn merge_with_main(
+        &mut self,
+        repository: String,
+        name: String,
+        head: String,
+        delete_branches: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (mut close, inactive) = self.inside(&repository, &name);
+        close.extend(inactive);
+        let merge = TogetherRequest::Merge(MergeTogether {
+            worktrees: vec![Candidate { name, head }],
+            close,
+            delete_branches,
+            start: start(),
+        });
+        self.groups.awaited = Some((repository.clone(), self.place.clone()));
+        self.ask_of_the_merge(repository, "It was not merged", merge, window, cx);
     }
 
     /// Whether the user can agree: at least one goes, and the daemon has

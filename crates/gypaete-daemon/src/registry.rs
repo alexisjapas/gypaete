@@ -553,13 +553,20 @@ impl Registry {
                     }
                 }
                 Event::Answer { request, mut reply } => {
+                    let mut to_look_at = Vec::new();
                     if let ServerReply::Worktrees(worktrees) = &mut reply {
                         for worktree in worktrees.iter_mut() {
                             worktree.update = self.updates.of(&worktree.repository, &worktree.name);
                         }
                         self.merges.describe(worktrees);
+                        // What a client is shown can be the first sign that
+                        // a main working tree moved on, by git alone.
+                        to_look_at = self.updates.seen_by_a_client(worktrees);
                     }
                     self.reply(request, reply);
+                    for repository in to_look_at {
+                        self.list_to_update(repository, Listing::Changed);
+                    }
                 }
                 Event::WorktreesChanged => {
                     self.announce(&ServerEvent::WorktreesChanged, Vec::new());
@@ -1795,9 +1802,9 @@ impl Registry {
             .filter(|repository| !repository.is_empty());
         if let Some(repository) = repository.filter(|_| turn_ended) {
             self.announce(&ServerEvent::WorktreesChanged, Vec::new());
-            if self.updates.repositories().contains(&repository) {
-                self.list_to_update(repository, Listing::Changed);
-            }
+            // Also where no worktree waits for its turn: the agent may have
+            // moved the main working tree on, from it or with git.
+            self.list_to_update(repository, Listing::Changed);
         }
     }
 
@@ -1840,7 +1847,15 @@ impl Registry {
         worktrees: Result<Vec<WorktreeInfo>, ErrorReply>,
         about: Listing,
     ) {
+        // The main working tree moved on, whoever moved it: those it made
+        // late join the line as after a merge made here (ADR 0054).
+        let moved = worktrees
+            .as_ref()
+            .is_ok_and(|worktrees| self.updates.has_main_moved(ticket, worktrees));
         match (worktrees, about) {
+            (Ok(worktrees), Listing::Changed | Listing::Merged(_)) if moved => {
+                self.updates.listed(ticket, worktrees, Merged::Yes);
+            }
             (Ok(worktrees), Listing::Changed) => self.updates.listed(ticket, worktrees, Merged::No),
             (Ok(worktrees), Listing::Merged(name)) => {
                 self.updates
@@ -1850,6 +1865,9 @@ impl Registry {
                 self.updates.listed(ticket, worktrees, Merged::Yes);
             }
             (Ok(worktrees), Listing::Asked { request, name }) => {
+                if moved {
+                    self.updates.listed(ticket, worktrees.clone(), Merged::Yes);
+                }
                 let asked = self.updates.ask(ticket, worktrees, &name);
                 let reply = asked.map_or_else(ServerReply::Error, |()| ServerReply::Ok);
                 self.reply(request, reply);

@@ -3740,6 +3740,7 @@ fn a_worktree_is_ready_to_be_merged_until_something_moves() {
             ahead,
             behind,
             session: None,
+            goes_with_main: false,
         })
     };
 
@@ -4918,6 +4919,54 @@ fn worktrees_that_go_together_are_tested_as_one_and_merged_at_once() {
     // The one that was left out has to take it in.
     let blocked = UpdateStep::Blocked("no agent has a session there".to_owned());
     wait_for_update(&mut group.client, "c", Some(&blocked));
+}
+
+#[test]
+fn a_worktree_main_moved_on_from_stays_ready_unless_they_conflict() {
+    let mut group = Group::new(&["a", "b"], "test -f a && test -f elsewhere");
+    let readiness = |group: &mut Group, name: &str| {
+        let worktrees = group.client.worktrees("app");
+        let worktree = worktrees.into_iter().find(|worktree| worktree.name == name);
+        worktree.and_then(|worktree| worktree.readiness)
+    };
+    // The daemon has seen where main is.
+    assert!(readiness(&mut group, "a").is_some_and(|ready| ready.is_up_to_date()));
+    // It moves on with git alone: a file of its own, and one that b wrote
+    // too, in other words.
+    std::fs::write(group.app.join("elsewhere"), "docs\n").expect("write a file");
+    std::fs::write(group.app.join("b"), "not the same\n").expect("write a file");
+    git(&group.app, &["add", "elsewhere", "b"]);
+    git(&group.app, &["commit", "--quiet", "--message", "elsewhere"]);
+
+    let a = readiness(&mut group, "a").expect("still what was said to be ready");
+    assert!(a.behind == 1 && a.goes_with_main, "{a:?}");
+    assert!(a.is_ready() && !a.is_up_to_date());
+    let b = readiness(&mut group, "b").expect("still what was said to be ready");
+    assert!(b.behind == 1 && !b.goes_with_main && !b.is_ready(), "{b:?}");
+    // As after a merge made by Gypaete, the agent of the one that conflicts
+    // is to be asked, and only that one.
+    let blocked = UpdateStep::Blocked("no agent has a session there".to_owned());
+    wait_for_update(&mut group.client, "b", Some(&blocked));
+    let worktrees = group.client.worktrees("app");
+    let a = worktrees.iter().find(|worktree| worktree.name == "a");
+    assert_eq!(a.and_then(|a| a.update.clone()), None);
+
+    // Main is not brought forward to it alone: they are tested together.
+    let alone = ClientRequest::MergeWorktree {
+        repository: "app".to_owned(),
+        name: "a".to_owned(),
+        head: group.head("a"),
+        close: Vec::new(),
+        delete_branch: true,
+    };
+    let refusal = group.client.expect_error(alone).message;
+    assert!(refusal.contains("moved on since a was ready"), "{refusal}");
+    let request = group.merge(&["a"]);
+    group.client.expect_ok(request);
+    let merged = group.wait_for_the_merge();
+    assert_eq!(merged.names, ["a"]);
+    assert!(group.app.join("a").exists() && group.app.join("elsewhere").exists());
+    assert_eq!(group.names(), ["", "b"]);
 }
 
 #[test]

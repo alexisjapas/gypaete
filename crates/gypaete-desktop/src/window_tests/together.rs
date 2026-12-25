@@ -453,3 +453,48 @@ fn a_question_is_shown_before_what_a_worktree_conflicts_with() {
     // It still goes with nobody, and the others with each other.
     bench.wait_for_the_button();
 }
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_worktree_main_moved_on_from_is_still_merged_from_its_line() {
+    let mut bench = Bench::new(Some("test -f tray && test -f notes"));
+    bench.review(BLINKS);
+    // Main moves on with git alone, with nothing the worktree has.
+    std::fs::write(bench.app.join("notes"), "docs\n").expect("write a file");
+    git(&bench.app, &["add", "notes"]);
+    git(&bench.app, &["commit", "--quiet", "--message", "docs"]);
+    bench
+        .harness
+        .act(|window, w, cx| window.list_worktrees(w, cx));
+    let blinks = Place::new("app", BLINKS);
+    bench.harness.wait_for_window("it is late", |window| {
+        let mut known = window.worktrees.iter();
+        let known = known.find(|known| known.name == BLINKS);
+        known
+            .and_then(|known| known.readiness.as_ref())
+            .is_some_and(|readiness| readiness.behind == 1)
+    });
+    // It is still ready, and nothing says otherwise.
+    let (_, told) = bench.harness.act_for(|window| window.told_of(&blinks));
+    let told = told.unwrap_or_default();
+    assert!(told.starts_with("ready to merge"), "{told}");
+    assert!(
+        bench
+            .harness
+            .act_for(|window| window.end_of(&blinks) == Some(End::Ready))
+    );
+    bench
+        .harness
+        .click_on(&format!("end:{}", place("app", BLINKS)));
+    bench
+        .harness
+        .wait_for_window("it is asked", |window| window.can_agree());
+    bench.in_both_themes("late_but_ready_asked");
+    bench.harness.press("enter");
+    // Tested with what main got, then merged.
+    bench.harness.wait_for_window("it is merged", |window| {
+        !window.worktrees.iter().any(|known| known.name == BLINKS)
+            && window.place == Place::new("app", "")
+    });
+    assert!(bench.app.join("tray").exists() && bench.app.join("notes").exists());
+}

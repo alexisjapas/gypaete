@@ -303,13 +303,17 @@ message Readiness {
   // How many commits the worktree has that the main working tree does not.
   // None once it is merged: nothing is left to do there.
   uint64 ahead = 2;
-  // How many commits the main working tree has that the worktree does not.
-  // It is only ready when there is none: else the main working tree moved
-  // on since, and the worktree has to take that in first.
+  // How many commits the main working tree has that the worktree does not:
+  // it moved on since.
   uint64 behind = 3;
   // The session this was said from, whose agent has more to say of it;
   // empty when it was said from none.
   string session = 4;
+  // When it is behind: what the main working tree has goes with it without
+  // a conflict, and the repository says how the result is tested. It is
+  // still ready then, and is merged once tested with it (ADR 0054). False
+  // from a daemon that does not tell.
+  bool goes_with_main = 5;
 }
 
 // A coding agent that can be started by its name: one of the programs

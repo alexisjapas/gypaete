@@ -189,7 +189,11 @@ terminal can be started too.
   was on your screen: one answer brings the branch of the main working tree
   forward, on your machine only, and removes the worktree with its tabs, and
   its branch unless you untick that. Then a bearded vulture comes for the
-  bones.
+  bones. When the main branch moved on since, with Gypaete or with git, and
+  without a conflict, the worktree stays ready: "Merge" then puts the two
+  together and runs `.gypaete/check` first, as for several at once. Only one
+  that conflicts, or a repository without that script, has its agent asked
+  to take the main branch in.
 - **Merge several at once.** When worktrees that are ready go together without a
   conflict, the line of the main working tree offers to merge them together. You
   agree once: they are put together apart, `.gypaete/check` runs on the result,

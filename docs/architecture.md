@@ -1010,7 +1010,11 @@ command line, and from the window for what is said at the end:
   `ready.json`, and asks git at each listing what has become of it. Another
   commit, or a change, and nothing is said any more; the main working tree
   moves on, and the worktree is listed as behind, by how many commits; it
-  has everything, and the worktree is listed as merged. `gypaete worktree
+  has everything, and the worktree is listed as merged. One that is behind
+  stays ready when what the main working tree got goes with it, by `git
+  merge-tree`, and the repository has `.gypaete/check`
+  ([ADR-0054](adr/0054-a-ready-worktree-stays-ready-when-main-moves-on-without-a-conflict.md),
+  proposed): it is then merged once the two are tested together. `gypaete worktree
   list` has a column for it when there is something to say. An agent is told
   of the command, by the full path of the program, when its conversation
   starts in a worktree. In one try on a throwaway repository, Claude Code was
@@ -1026,7 +1030,9 @@ command line, and from the window for what is said at the end:
   commit the user agreed to, no agent works or waits there, and nothing
   prevents the removal. Nothing is pushed. A file of the main working tree
   that git does not keep, even one it ignores, is never replaced: the merge is
-  refused, and names it. Only the window asks for it.
+  refused, and names it. Only the window asks for it. A worktree that is
+  ready but behind is not brought forward to: the window has it merged as
+  one worktree merged together, below.
 - **Several merged at once**
   ([ADR-0044](adr/0044-worktrees-are-merged-together-once-tested-together.md)).
   `combine.rs` asks `git merge-tree` which worktrees go together, in the order
@@ -1051,7 +1057,14 @@ command line, and from the window for what is said at the end:
 - **Those a merge made late**
   ([ADR-0033](adr/0033-the-agents-of-late-worktrees-are-asked-one-at-a-time.md)).
   After a merge, the worktrees of the repository that were ready
-  and that it made late form a line, in the order they are listed in. The
+  and that it made late form a line, in the order they are listed in. A
+  merge is any move of the main working tree on its branch, made by Gypaete
+  or with git: the daemon notes where it is at each of its listings, which it
+  makes after each turn of an agent in the repository and when a client was
+  shown it elsewhere. Only those that conflict with it, or that cannot be
+  tested apart, are late in this sense
+  ([ADR-0054](adr/0054-a-ready-worktree-stays-ready-when-main-moves-on-without-a-conflict.md),
+  proposed). The
   agent of the first one is asked, in its terminal, to take in the main
   branch, to resolve the conflicts, to run the tests, to commit and to run
   `gypaete ready` again. The next one has its turn once that one is merged,

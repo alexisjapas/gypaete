@@ -250,6 +250,20 @@ impl Question {
         first.push_str("You have not read what its agent said last.");
         self
     }
+
+    /// Says too that `base`, which moved on since the worktree was ready, is
+    /// tested with it before it moves (ADR 0054).
+    fn tested_with_main(mut self, base: &str) -> Self {
+        let base = if base.is_empty() { "main" } else { base };
+        self.text = format!(
+            "{base} moved on since, without a conflict: the two are tested together first, and \
+             {base} only moves if the tests pass. {}",
+            self.text
+        );
+        // The same words as for several at once.
+        self.agree = Some("Check and merge");
+        self
+    }
 }
 
 /// A box of what the window asks.
@@ -3434,19 +3448,28 @@ impl Workspace {
                     .filter(|session| status::mark(session) == Mark::Program)
                     .count();
                 let main = self.worktree(&Place::new(repository, ""));
+                let base = main.map_or("", |main| &main.branch);
+                // It is asked no more once there is no such end.
+                let end = self.end_of(&place).unwrap_or(End::Merged);
+                let readiness = self
+                    .worktree(&place)
+                    .and_then(|listed| listed.readiness.as_ref());
                 let question = end_question(
-                    // It is asked no more once there is no such end.
-                    self.end_of(&place).unwrap_or(End::Merged),
+                    end,
                     &self.place_label(&place),
-                    main.map_or("", |main| &main.branch),
-                    self.worktree(&place)
-                        .and_then(|listed| listed.readiness.as_ref())
-                        .map_or(0, |readiness| readiness.ahead),
+                    base,
+                    readiness.map_or(0, |readiness| readiness.ahead),
                     active.len() + inactive.len(),
                     terminals,
                     self.branch_to_delete(&place)
                         .map(|branch| (branch, *delete_branch)),
                 );
+                let is_late = readiness.is_some_and(|readiness| !readiness.is_up_to_date());
+                let question = if end == End::Ready && is_late {
+                    question.tested_with_main(base)
+                } else {
+                    question
+                };
                 let question = match self.to_read(&place) {
                     Some(_) => question.with_words_to_read(),
                     None => question,
