@@ -117,6 +117,15 @@ impl TerminalView {
         drag.is_some_and(|drag| drag.scrolling.is_some())
     }
 
+    /// What asks the host something, with the numbering of the lines that
+    /// the screen last shown has: for a test to know that the host has dealt
+    /// with what was sent to it before.
+    #[cfg(test)]
+    pub(crate) fn host_barrier(&self) -> Option<(gypaete_client::LineReader, u32)> {
+        let numbering = self.snapshot.lines?.numbering;
+        Some((self.terminal()?.line_reader(), numbering))
+    }
+
     /// The left button went down to select, and was not released yet.
     pub(crate) fn is_selecting(&self) -> bool {
         self.selecting.drag.is_some()
