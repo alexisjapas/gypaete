@@ -1,4 +1,5 @@
-//! What agents ask the user, and what the user follows (ADR 0043).
+//! What agents ask the user, what they tell them, and what the user follows
+//! (ADR 0043 and 0047).
 
 use crate::framing::ProtocolError;
 use crate::message::{SessionId, name_of_session, session_id_from_wire, session_named};
@@ -37,7 +38,7 @@ pub enum QuestionRequest {
         id: u64,
         change: QuestionChange,
     },
-    /// The text of what goes with a question. Answered with
+    /// The text of what goes with a question, or of a sheet. Answered with
     /// [`crate::ServerReply::Document`].
     ReadDocument(u64),
     /// Writes down something to come back to: the user, about a repository,
@@ -51,6 +52,16 @@ pub enum QuestionRequest {
         id: u64,
         done: bool,
     },
+    /// The agent of a session explains something to its user, on a sheet.
+    /// It replaces what the same session told under the same title.
+    /// Answered with [`crate::ServerReply::Number`] once it is on disk.
+    Tell {
+        session: SessionId,
+        tell: Tell,
+    },
+    /// The user had these sheets on the screen. Answered with
+    /// [`crate::ServerReply::Ok`].
+    Seen(Vec<u64>),
 }
 
 /// What the user does with a question besides answering it.
@@ -205,6 +216,32 @@ impl Question {
     }
 }
 
+/// What an agent explains to its user.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Tell {
+    /// In one line.
+    pub title: String,
+    /// Markdown.
+    pub text: String,
+}
+
+/// What an agent told, without its text. Nothing waits for it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Sheet {
+    /// Given by the daemon, among the numbers of the questions.
+    pub id: u64,
+    /// The session that told it. It may be closed since.
+    pub session: Option<SessionId>,
+    /// Where the session was, and its agent, as they were then.
+    pub repository: String,
+    pub worktree: String,
+    pub agent: String,
+    pub title: String,
+    pub told_unix_ms: u64,
+    /// When it was first on the screen.
+    pub seen_unix_ms: Option<u64>,
+}
+
 /// Something the user wants to come back to.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FollowUp {
@@ -229,6 +266,8 @@ pub struct QuestionList {
     pub questions: Vec<Question>,
     /// In the order they were written down.
     pub follow_ups: Vec<FollowUp>,
+    /// In the order they were told.
+    pub sheets: Vec<Sheet>,
 }
 
 // ------------------------------------------------------------- Conversions
@@ -291,6 +330,14 @@ pub(crate) fn request_to_wire(
                 done: *done,
             }),
         ),
+        QuestionRequest::Tell { session, tell } => (
+            Some(session),
+            Request::Tell(wire::Tell {
+                title: tell.title.clone(),
+                text: tell.text.clone(),
+            }),
+        ),
+        QuestionRequest::Seen(ids) => (None, Request::Seen(wire::SeenSheets { ids: ids.clone() })),
     };
     let request = wire::QuestionRequest {
         request: Some(request),
@@ -344,6 +391,14 @@ pub(crate) fn request_from_wire(
             id: tick.id,
             done: tick.done,
         },
+        Request::Tell(tell) => QuestionRequest::Tell {
+            session: session()?,
+            tell: Tell {
+                title: tell.title,
+                text: tell.text,
+            },
+        },
+        Request::Seen(seen) => QuestionRequest::Seen(seen.ids),
     }))
 }
 
@@ -440,6 +495,20 @@ pub(crate) fn to_wire(list: &QuestionList) -> wire::QuestionList {
                 done_unix_ms: one.done_unix_ms.unwrap_or(0),
             })
             .collect(),
+        sheets: list
+            .sheets
+            .iter()
+            .map(|sheet| wire::Sheet {
+                id: sheet.id,
+                session: name_of_session(sheet.session.as_ref()),
+                repository: sheet.repository.clone(),
+                worktree: sheet.worktree.clone(),
+                agent: sheet.agent.clone(),
+                title: sheet.title.clone(),
+                told_unix_ms: sheet.told_unix_ms,
+                seen_unix_ms: sheet.seen_unix_ms.unwrap_or(0),
+            })
+            .collect(),
     }
 }
 
@@ -463,6 +532,22 @@ pub(crate) fn from_wire(list: wire::QuestionList) -> Result<QuestionList, Protoc
                 done_unix_ms: (one.done_unix_ms != 0).then_some(one.done_unix_ms),
             })
             .collect(),
+        sheets: list
+            .sheets
+            .into_iter()
+            .map(|sheet| {
+                Ok(Sheet {
+                    id: sheet.id,
+                    session: Some(session_id_from_wire(sheet.session)?),
+                    repository: sheet.repository,
+                    worktree: sheet.worktree,
+                    agent: sheet.agent,
+                    title: sheet.title,
+                    told_unix_ms: sheet.told_unix_ms,
+                    seen_unix_ms: (sheet.seen_unix_ms != 0).then_some(sheet.seen_unix_ms),
+                })
+            })
+            .collect::<Result<_, ProtocolError>>()?,
     })
 }
 
@@ -605,6 +690,14 @@ pub(crate) mod tests {
                 text: "Push main".to_owned(),
             },
             QuestionRequest::TickFollowUp { id: 2, done: true },
+            QuestionRequest::Tell {
+                session: SessionId::new("3"),
+                tell: Tell {
+                    title: "Why each worktree compiles".to_owned(),
+                    text: "| a | b |\n|---|---|\n".to_owned(),
+                },
+            },
+            QuestionRequest::Seen(vec![4, 7]),
         ]
     }
 
@@ -653,6 +746,24 @@ pub(crate) mod tests {
                 FollowUp {
                     done_unix_ms: Some(1_798_000_000_001),
                     ..FollowUp::default()
+                },
+            ],
+            sheets: vec![
+                Sheet {
+                    id: 10,
+                    session: Some(SessionId::new("3")),
+                    repository: "gypaete".to_owned(),
+                    worktree: "bones".to_owned(),
+                    agent: "claude".to_owned(),
+                    title: "Why each worktree compiles".to_owned(),
+                    told_unix_ms: 1_798_000_000_000,
+                    seen_unix_ms: None,
+                },
+                Sheet {
+                    id: 11,
+                    session: Some(SessionId::new("4")),
+                    seen_unix_ms: Some(1_798_000_000_002),
+                    ..Sheet::default()
                 },
             ],
         }

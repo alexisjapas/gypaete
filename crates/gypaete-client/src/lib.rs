@@ -45,8 +45,9 @@ pub use gypaete_proto::{
     Document, ErrorCode, Exit, FileChange, FileExtent, FollowUp, Handover, HandoverStep,
     InWorktree, LineChange, MergeTogether, MergedTogether, Proposal, Query, QueryAnswer, Question,
     QuestionChange, QuestionList, QuestionStep, ReadChange, Readiness, RemoteBranch,
-    RepositoryInfo, SessionId, SessionInfo, StartSession, Status, Together, TogetherMember,
-    TogetherRequest, TogetherStep, Update, UpdateStep, WorktreeChanges, WorktreeInfo,
+    RepositoryInfo, SessionId, SessionInfo, Sheet, StartSession, Status, Tell, Together,
+    TogetherMember, TogetherRequest, TogetherStep, Update, UpdateStep, WorktreeChanges,
+    WorktreeInfo,
 };
 
 pub use crate::notices::{
@@ -760,6 +761,24 @@ impl Client {
     /// Says that something to come back to is done, or is not after all.
     pub fn tick_follow_up(&self, id: u64, done: bool) -> Result<(), ClientError> {
         self.change_questions(QuestionRequest::TickFollowUp { id, done })
+    }
+
+    /// Gives the user of `session` a sheet to read beside its terminal
+    /// (ADR 0047). Returns its number once it is on disk.
+    pub fn tell(&self, session: &SessionId, tell: Tell) -> Result<u64, ClientError> {
+        let request = QuestionRequest::Tell {
+            session: session.clone(),
+            tell,
+        };
+        match self.about_questions(request)? {
+            ServerReply::Number(number) => Ok(number),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// Says that the user had these sheets on the screen.
+    pub fn seen_sheets(&self, ids: Vec<u64>) -> Result<(), ClientError> {
+        self.change_questions(QuestionRequest::Seen(ids))
     }
 
     fn about_questions(&self, request: QuestionRequest) -> Result<ServerReply, ClientError> {
