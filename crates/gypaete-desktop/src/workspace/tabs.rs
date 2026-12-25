@@ -1,11 +1,15 @@
-//! The tabs of the place that is shown, above its terminals: how they are
-//! drawn, dragged, and kept in sight when they are too many for the room.
+//! The tabs of the place that is shown, above its terminals: one for each
+//! of its pages (ADR 0063). How they are drawn, dragged, put in another
+//! order, and kept in sight when they are too many for the room; and what
+//! a tab or a terminal dragged over them does.
+
+use std::time::Duration;
 
 use gpui::{
-    ClickEvent, Context, Div, FontWeight, MouseButton, MouseDownEvent, Pixels, Point, SharedString,
-    Window, div, prelude::*, px, relative,
+    Bounds, ClickEvent, Context, Div, DragMoveEvent, FontWeight, MouseButton, MouseDownEvent,
+    Pixels, Point, SharedString, Window, div, prelude::*, px, relative,
 };
-use gypaete_client::SessionInfo;
+use gypaete_client::SessionId;
 
 use super::beside::Side;
 use super::look::{Dragged, Ground, HEADING_SIZE, Look, TERMINALS, plus, small};
@@ -13,6 +17,7 @@ use super::panes::DraggedTab;
 use super::{End, Selection, Workspace};
 use crate::drawn::Named as _;
 use crate::marks::{self, EDGE, MARK};
+use crate::split::{Layout, Room, Zone};
 use crate::status::{self, Mark};
 use crate::theme::{TITLE_FONT, Words};
 use crate::voices::Voices;
@@ -76,10 +81,13 @@ impl Workspace {
             _ if whole.is_some() => sides.iter().position(|side| Some(*side) == whole),
             // A worktree that is being made has no other tab.
             Selection::Starting(_, Some(_)) => Some(0),
-            // The one that starts is the last.
-            Selection::Starting(..) => Some(before + self.tabs().count()),
-            _ => self.selected().and_then(|shown| {
-                let at = self.tabs().position(|tab| tab.id == *shown)?;
+            // The one that starts on a page of its own is the last.
+            Selection::Starting(..) if self.starting_beside.is_none() => {
+                Some(before + self.pages.of(&self.place).len())
+            }
+            _ => self.shown_page().and_then(|shown| {
+                let pages = self.pages.of(&self.place);
+                let at = pages.iter().position(|page| std::ptr::eq(page, shown))?;
                 Some(before + at)
             }),
         };
@@ -183,19 +191,17 @@ impl Workspace {
                 },
             )
             .children(end_button);
-        let selected = self.selected();
         // A worktree that is being made has no tab but the one that starts.
-        let tabs: Vec<&SessionInfo> = match making {
+        let pages: Vec<&Layout> = match making {
             Some(_) => Vec::new(),
-            None => self.tabs().collect(),
+            None => self.pages.of(place).iter().collect(),
         };
-        let panes = self.panes();
+        let shown_page = self.shown_page();
+        let strip = self.in_strip.as_ref().map(|in_strip| in_strip.at);
         let mut bar = div()
             .id("tabs")
-            // A tab that is dragged and let go here was hardly moved: it is
-            // what a click on it is.
             .on_drop(cx.listener(|this, dragged: &DraggedTab, window, cx| {
-                this.open_session(dragged.0.clone(), window, cx);
+                this.drop_in_strip(dragged, window, cx);
             }))
             .flex_shrink_0()
             .h(look.tabs_height())
@@ -218,22 +224,39 @@ impl Workspace {
                     .map(|side| self.side_tab(side, narrow, look, cx)),
             );
         let is_covered = self.is_side_whole();
-        for (index, tab) in tabs.iter().enumerate() {
-            let mark = self.mark_of_tab(tab);
+        for (index, page) in pages.iter().enumerate() {
+            let terminals = self.sessions_of_page(page);
+            // The tab of a page is that of the terminal that has the keys
+            // there, with the marks of all of them.
+            let Some(tab) = self.focus_of(page).and_then(|focus| self.session(focus)) else {
+                continue;
+            };
+            let several = terminals.len() > 1;
+            let marks: Vec<Mark> = terminals.iter().map(|one| self.mark_of_tab(one)).collect();
             let to_open = tab.id.clone();
-            let is_selected = !is_covered && selected == Some(&tab.id);
-            let on_screen =
-                is_selected || !is_covered && panes.iter().any(|pane| pane.id == tab.id);
-            let actions = menu::of_tab(&tab.id, !panes.is_empty());
+            let is_selected =
+                !is_covered && shown_page.is_some_and(|shown| std::ptr::eq(shown, *page));
+            let actions = menu::of_tab(&tab.id, several);
             // Its mark is the only one: that of the title says the same.
             let label = SharedString::from(status::label_without_sign(tab).to_owned());
             // The model the agent runs, for an old one to be seen: said of
             // the tab that is shown, after its name.
             let model = is_selected.then(|| status::model_name(tab)).flatten();
+            // What its agent proposes is at the top of its terminal: where
+            // that is not on the screen, the tab says it.
+            let proposes = (!is_selected)
+                .then(|| {
+                    terminals
+                        .iter()
+                        .find_map(|one| Some((one.id.clone(), status::proposes(one)?)))
+                })
+                .flatten();
+            let cut_first = model.is_some() || proposes.is_some();
             let dragged = label.clone();
             let group = SharedString::from(format!("tab-{index}"));
-            // What a place looks like in the list, a tab does here.
-            let waiting = mark == Mark::Waiting;
+            // What a place looks like in the list, a tab does here: one of
+            // its terminals that waits is enough.
+            let waiting = marks.contains(&Mark::Waiting);
             let mut ground = Ground::of(is_selected, waiting, &colors);
             // Its agent is told by its color: all of it when it is shown, in
             // the place of the purple, which would drown its edge; under its
@@ -262,21 +285,37 @@ impl Workspace {
             } else {
                 px(0.)
             };
-            if on_screen && !(is_selected && agent.is_some()) {
-                // Those that share the screen with the one that has the keys.
+            // What is dragged would go into it.
+            let into = strip == Some(StripAt::Into(index));
+            if into {
                 ground.border = colors.accent;
             }
-            row = row.child(
+            let ids: Vec<String> = page.tabs().iter().map(ToString::to_string).collect();
+            let stopped = terminals.iter().all(|one| one.stopped);
+            let shown_marks = marks.iter().map(|mark| {
+                self.mark_of_line(
+                    MARK,
+                    Some(*mark),
+                    is_selected,
+                    ground.dim,
+                    Look { colors: on, ..look },
+                )
+            });
+            row = row.children(self.insertion(strip, index, look)).child(
                 div()
                     .id(("tab", index))
-                    .named(&self.drawn, || format!("tab:{}", tab.id))
+                    .map(|face| {
+                        ids.iter().fold(face, |face, id| {
+                            face.named(&self.drawn, || format!("tab:{id}"))
+                        })
+                    })
                     .group(group.clone())
                     // As high as the bar, around what is drawn: a tab is
                     // reached at the very top of the screen too.
                     .h_full()
-                    // Its mark at least, with as much room on both sides.
-                    .min_w(MARK + aside + px(if narrow { 16. } else { 28. }))
-                    .max_w(TAB_WIDTH)
+                    // Its marks at least, with as much room on both sides.
+                    .min_w(MARK * marks.len() as f32 + aside + px(if narrow { 16. } else { 28. }))
+                    .max_w(TAB_WIDTH + MARK * (marks.len() - 1) as f32)
                     .px(px(2.))
                     .flex()
                     .items_center()
@@ -284,15 +323,33 @@ impl Workspace {
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         this.open_session(to_open.clone(), window, cx);
                     }))
-                    // Onto a terminal, to share the screen with it.
-                    .on_drag(DraggedTab(tab.id.clone()), move |_, _, _, cx| {
-                        let label = dragged.clone();
-                        cx.new(|_| Dragged {
-                            label,
-                            colors,
-                            aside: Point::default(),
-                        })
-                    })
+                    // Onto a terminal to share its page, or along the tabs
+                    // to put it elsewhere among them.
+                    .on_drag(
+                        DraggedTab {
+                            tab: tab.id.clone(),
+                            whole: true,
+                        },
+                        move |_, _, _, cx| {
+                            let label = dragged.clone();
+                            cx.new(|_| Dragged {
+                                label,
+                                colors,
+                                aside: Point::default(),
+                            })
+                        },
+                    )
+                    .on_drag_move(cx.listener(
+                        move |this, event: &DragMoveEvent<DraggedTab>, window, cx| {
+                            this.drag_over_tab(
+                                index,
+                                event.bounds,
+                                event.event.position,
+                                window,
+                                cx,
+                            );
+                        },
+                    ))
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |this, event: &MouseDownEvent, window, cx| {
@@ -302,30 +359,40 @@ impl Workspace {
                     .child(
                         tab_face(&ground, narrow, look)
                             // Nothing runs in it: it stands back.
-                            .when(tab.stopped && !waiting, |face| face.text_color(ground.dim))
+                            .when(stopped && !waiting, |face| face.text_color(ground.dim))
                             .when_some(agent, |face, agent| {
                                 face.relative()
                                     .pl(beside_name(narrow) + aside)
                                     .child(marks::edge(agent.edge, TAB_RADIUS - px(1.)))
                             })
-                            .when(!on_screen, |face| {
+                            .when(!is_selected && !into, |face| {
                                 face.group_hover(group, move |style| {
                                     style.border_color(colors.accent.opacity(0.45))
                                 })
                             })
-                            .child(self.mark_of_line(
-                                MARK,
-                                Some(mark),
-                                is_selected,
-                                ground.dim,
-                                Look { colors: on, ..look },
-                            ))
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(2.))
+                                    .children(shown_marks),
+                            )
                             // Where there is too little room, the name is cut
                             // first and the model last.
                             .child(
                                 tab_label(Voices::theirs(label), is_selected || waiting)
-                                    .when(model.is_some(), |label| label.flex_shrink(1000.)),
+                                    .when(cut_first, |label| label.flex_shrink(1000.)),
                             )
+                            .children(proposes.map(|(by, proposes)| {
+                                small(proposes)
+                                    .relative()
+                                    .named(&self.drawn, || format!("proposes:{by}"))
+                                    .min_w_0()
+                                    .truncate()
+                                    .ours()
+                                    .opacity(0.8)
+                            }))
                             .children(model.map(|model| {
                                 small(model)
                                     .relative()
@@ -337,7 +404,9 @@ impl Workspace {
                     ),
             );
         }
-        if matches!(self.selection, Selection::Starting(..)) {
+        row = row.children(self.insertion(strip, pages.len(), look));
+        // One that is started beside another is on its page.
+        if matches!(self.selection, Selection::Starting(..)) && self.starting_beside.is_none() {
             let starting = self.is_starting(cx);
             // It is the one that is shown.
             let ground = Ground::of(true, false, &colors);
@@ -390,13 +459,22 @@ impl Workspace {
                     ),
             );
         }
+        let after = pages.len();
         bar = bar.child(
             self.moves_the_window(
                 div()
+                    .named(&self.drawn, || "after-tabs".to_owned())
                     .flex_1()
+                    .h_full()
                     // However many tabs there are, something is left to move
                     // the window by.
-                    .when(look.around.ours, |empty| empty.min_w(px(28.))),
+                    .when(look.around.ours, |empty| empty.min_w(px(28.)))
+                    // What is let go there goes after the last tab.
+                    .on_drag_move(cx.listener(
+                        move |this, event: &DragMoveEvent<DraggedTab>, _, cx| {
+                            this.drag_after_tabs(after, event.bounds, event.event.position, cx);
+                        },
+                    )),
                 look,
                 cx,
             ),
@@ -404,7 +482,8 @@ impl Workspace {
         // What was changed in the host since the session was started is
         // not in it: said of the tab that is shown.
         if !narrow
-            && selected
+            && self
+                .selected()
                 .and_then(|selected| self.session(selected))
                 .is_some_and(status::has_another_host)
         {
@@ -418,5 +497,210 @@ impl Workspace {
             );
         }
         bar.children(self.window_buttons(window.window_controls(), look))
+    }
+}
+
+/// How long what is dragged is held over a tab before its page opens.
+const HOLD: Duration = Duration::from_millis(600);
+/// The part of a tab at either end where what is dragged goes beside it
+/// rather than into it.
+const TAB_END: f32 = 0.15;
+
+/// Where what is dragged would go among the tabs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StripAt {
+    /// Before the page at this place, or after the last: a page of its own
+    /// for a terminal, the same page elsewhere for a tab.
+    Between(usize),
+    /// Into the page at this place: beside the terminal that has the keys
+    /// there. Held there a moment, the page opens.
+    Into(usize),
+}
+
+/// What is dragged over the strip of the tabs, and what it is over: a tab
+/// by its place, or what is after the last one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct InStrip {
+    by: usize,
+    pub(super) at: StripAt,
+}
+
+impl Workspace {
+    /// Takes note of where what is dragged is over the tab of the page at
+    /// `index`: near an end it goes beside it, else into it, and its page
+    /// opens once it is held there.
+    fn drag_over_tab(
+        &mut self,
+        index: usize,
+        tab: Bounds<Pixels>,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let in_strip = if tab.contains(&at) {
+            let x = (at.x - tab.origin.x) / tab.size.width;
+            let at = if x < TAB_END {
+                StripAt::Between(index)
+            } else if x > 1. - TAB_END {
+                StripAt::Between(index + 1)
+            } else {
+                StripAt::Into(index)
+            };
+            Some(InStrip { by: index, at })
+        } else if self.in_strip.is_some_and(|in_strip| in_strip.by == index) {
+            None
+        } else {
+            return;
+        };
+        self.over_strip(in_strip, window, cx);
+    }
+
+    /// The same, over what is after the last tab.
+    fn drag_after_tabs(
+        &mut self,
+        after: usize,
+        room: Bounds<Pixels>,
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let by = usize::MAX;
+        let in_strip = if room.contains(&at) {
+            Some(InStrip {
+                by,
+                at: StripAt::Between(after),
+            })
+        } else if self.in_strip.is_some_and(|in_strip| in_strip.by == by) {
+            None
+        } else {
+            return;
+        };
+        if self.in_strip != in_strip {
+            self.in_strip = in_strip;
+            self.holding = None;
+            cx.notify();
+        }
+    }
+
+    fn over_strip(
+        &mut self,
+        in_strip: Option<InStrip>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.in_strip == in_strip {
+            return;
+        }
+        self.in_strip = in_strip;
+        self.holding = None;
+        // Held over a page that is not shown, it opens: what is dragged can
+        // then be dropped on one of its terminals.
+        if let Some(InStrip {
+            at: StripAt::Into(index),
+            ..
+        }) = in_strip
+        {
+            let timer = cx.background_executor().timer(HOLD);
+            self.holding = Some(cx.spawn_in(window, async move |this, cx| {
+                timer.await;
+                let _ = this.update_in(cx, |this, window, cx| {
+                    this.holding = None;
+                    this.open_held(index, window, cx);
+                });
+            }));
+        }
+        cx.notify();
+    }
+
+    /// Opens the page that what is dragged was held over, if it is still
+    /// there and is not the one shown.
+    fn open_held(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let still = self
+            .in_strip
+            .is_some_and(|in_strip| in_strip.at == StripAt::Into(index));
+        if !still || !cx.has_active_drag() {
+            return;
+        }
+        let Some(page) = self.pages.of(&self.place).get(index) else {
+            return;
+        };
+        if self.shown_page() == Some(page) {
+            return;
+        }
+        if let Some(focus) = self.focus_of(page).cloned() {
+            self.select(focus, window, cx);
+        }
+    }
+
+    /// Puts what is let go over the tabs where it was shown to go. Let go
+    /// on its own tab, it was hardly moved: it is what a click on it is.
+    fn drop_in_strip(&mut self, dragged: &DraggedTab, window: &mut Window, cx: &mut Context<Self>) {
+        self.holding = None;
+        let in_strip = self.in_strip.take();
+        let here = self
+            .session(&dragged.tab)
+            .is_some_and(|tab| self.place.holds(tab));
+        if !here {
+            return;
+        }
+        let own = self.pages.find(&dragged.tab).map(|(_, at)| at);
+        match in_strip.map(|in_strip| in_strip.at) {
+            Some(StripAt::Between(at)) if dragged.whole => self.pages.move_page(&dragged.tab, at),
+            Some(StripAt::Between(at)) => self.pages.put_apart(&dragged.tab, at),
+            Some(StripAt::Into(index)) if Some(index) != own => {
+                let Some(page) = self.pages.of(&self.place).get(index) else {
+                    return;
+                };
+                let Some(focus) = self.focus_of(page).cloned() else {
+                    return;
+                };
+                let zone = self.longer_side(page, &focus, window);
+                if dragged.whole {
+                    self.pages.put_page(&dragged.tab, &focus, zone);
+                } else {
+                    self.pages.put_tab(&dragged.tab, &focus, zone);
+                }
+            }
+            _ => {
+                self.open_session(dragged.tab.clone(), window, cx);
+                return;
+            }
+        }
+        self.select(dragged.tab.clone(), window, cx);
+    }
+
+    /// The side of a terminal of a page that what joins it goes on: at its
+    /// right where it is wider than it is high, and under it otherwise.
+    fn longer_side(&self, page: &Layout, tab: &SessionId, window: &Window) -> Zone {
+        let room = self.page_room.get();
+        let room = if room.width > px(0.) && room.height > px(0.) {
+            room
+        } else {
+            window.viewport_size()
+        };
+        let part = page.room_of(tab).unwrap_or(Room {
+            x: 0.,
+            y: 0.,
+            width: 1.,
+            height: 1.,
+        });
+        Zone::longer(
+            part.width * room.width.as_f32(),
+            part.height * room.height.as_f32(),
+        )
+    }
+
+    /// The line drawn between two tabs where what is dragged would go.
+    fn insertion(&self, strip: Option<StripAt>, at: usize, look: Look) -> Option<Div> {
+        (strip == Some(StripAt::Between(at))).then(|| {
+            div()
+                .named(&self.drawn, || format!("insertion:{at}"))
+                .flex_shrink_0()
+                // Of no width among the tabs, which do not move for it.
+                .w(px(3.))
+                .mx(px(-1.5))
+                .my(px(6.))
+                .rounded_full()
+                .bg(look.colors.accent)
+        })
     }
 }

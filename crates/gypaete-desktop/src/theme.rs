@@ -61,9 +61,11 @@ impl<Element: Styled> Words for Element {}
 /// The fonts above, which are part of the program: nothing says that they
 /// are installed. Their licenses are next to them.
 pub(crate) const TITLE_FONT_FILE: &[u8] = include_bytes!("../fonts/Marcellus-Regular.ttf");
-const FONTS: [&[u8]; 3] = [
+const FONTS: [&[u8]; 4] = [
     include_bytes!("../fonts/AlegreyaSans-Regular.ttf"),
     include_bytes!("../fonts/AlegreyaSans-Bold.ttf"),
+    // What the author of a change says, in its review (ADR 0059).
+    include_bytes!("../fonts/AlegreyaSans-Italic.ttf"),
     TITLE_FONT_FILE,
 ];
 

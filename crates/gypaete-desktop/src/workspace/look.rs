@@ -7,8 +7,8 @@
 
 use gpui::{
     AnyView, App, Bounds, ClickEvent, Context, CursorStyle, Div, DragMoveEvent, ElementId,
-    FontWeight, Hsla, Pixels, Point, SharedString, Stateful, Window, div, point, prelude::*, px,
-    relative, size,
+    FontWeight, Hsla, Pixels, Point, SharedString, Stateful, Window, canvas, div, point,
+    prelude::*, px, relative, size,
 };
 use gypaete_client::SessionInfo;
 
@@ -25,6 +25,7 @@ use crate::settings;
 use crate::status::{self, Mark};
 use crate::theme::{self, Colors, TEXT_FONT, Theme, Words};
 use crate::voices::Voices;
+use crate::zoom;
 
 pub(super) const TEXT_SIZE: Pixels = px(15.);
 /// What a session says of itself, under its name.
@@ -511,6 +512,7 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.drawn.clear();
         self.turns.set(false);
+        zoom::apply(window, cx);
         self.note_what_is_read(window);
         self.say_what_is_looked_at(window);
         self.note_what_is_reviewed(window, cx);
@@ -609,7 +611,9 @@ impl Render for Workspace {
             .children(self.update_shown(look, cx))
             .children(self.question_gone(look, cx))
             .children(self.handed_over(look, cx))
-            .children(self.proposed(look, window.viewport_size().height, cx))
+            // What sessions closed since proposed: the others are in the
+            // terminal of their agent.
+            .children(self.proposed_here(look, window.viewport_size().height, cx))
             .child(
                 div()
                     .flex_1()
@@ -693,6 +697,13 @@ impl Render for Workspace {
                 }),
             )
             .child(stone)
+            .child(
+                canvas(
+                    |_, _, _| {},
+                    |_, (), window, _| zoom::listen_to_the_wheel(window),
+                )
+                .absolute(),
+            )
             .child(list)
             .child(main)
             .child(self.list_edge(list_width, look, cx))

@@ -13,6 +13,7 @@ use crate::marble::{PAGE, marble};
 use crate::marks::{Eye, LARGE_EYE};
 use crate::menu::{self, Action, Runs};
 use crate::places::{self, Place};
+use crate::split::Layout;
 use crate::status;
 use crate::theme::{PAGE_TITLE_SIZE, TITLE_FONT};
 
@@ -71,8 +72,14 @@ impl Workspace {
         let content = self.shown_content(look, window, cx);
         let alone = self
             .selected()
-            .filter(|_| !self.is_covered() && !self.layouts.contains_key(&self.place));
+            .filter(|_| !self.is_covered() && !self.shown_page().is_some_and(Layout::is_split));
         let target = alone.and_then(|tab| self.drop_target(tab, look, cx));
+        // What its agent proposes, at the top of its terminal.
+        let height = window.viewport_size().height;
+        let proposed = alone
+            .and_then(|tab| self.session(tab))
+            .filter(|tab| self.place.holds(tab))
+            .and_then(|tab| self.proposed_by(tab, look, height, cx));
         // Over the terminal that is not there yet, which takes what is
         // typed meanwhile.
         let making = match &self.selection {
@@ -84,6 +91,17 @@ impl Workspace {
                 Some(self.making_a_worktree(look))
             }
             _ => None,
+        };
+        // The terminal has the rest.
+        let content = match proposed {
+            Some(proposed) => div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(proposed)
+                .child(div().relative().flex_1().min_h_0().child(content))
+                .into_any_element(),
+            None => content,
         };
         div()
             .named(&self.drawn, || "shown".to_owned())
@@ -170,7 +188,8 @@ impl Workspace {
             None
         } else {
             let view = || Some(self.shown_view()?.clone().into_any_element());
-            self.shared(look, cx).or_else(view)
+            self.shared(look, window.viewport_size().height, cx)
+                .or_else(view)
         };
         if let Some(shown) = without_marble {
             // The stone of a page is not kept for the next one.

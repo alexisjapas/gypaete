@@ -3,6 +3,8 @@
 //! merged once its changes were opened and the last words of its agent were
 //! seen (ADR 0032).
 
+mod fix;
+mod rows;
 mod send;
 mod view;
 
@@ -11,13 +13,16 @@ use std::collections::HashMap;
 use gpui::{AnyElement, ClickEvent, Context, Entity, Subscription, Window, div, prelude::*, px};
 use gypaete_client::SessionInfo;
 
+use self::fix::Told;
 use self::send::Sent;
+pub(crate) use self::view::Face;
 use self::view::{ReviewEvent, ReviewView};
 use super::beside::Side;
 use super::look::{Look, Tip, button, mark_color, small, small_said};
 use super::{End, Workspace};
 use crate::comments::Comment;
 use crate::drawn::Named as _;
+use crate::left::Left;
 use crate::places::{self, Place};
 use crate::status::{self, Mark};
 
@@ -35,16 +40,22 @@ pub(super) struct Reviews {
     pub(super) comments: HashMap<Place, Vec<Comment>>,
     /// Those that were handed to an agent last.
     sent: Option<Sent>,
+    /// What the review in words of a worktree was, by worktree, when it was
+    /// on the screen last: its commit and when its review was where it is.
+    pub(super) in_words: HashMap<Place, String>,
+    /// The points the user said do not matter, by worktree.
+    pub(super) waved: HashMap<Place, Vec<String>>,
+    /// What was handed to the author of a worktree from its review last.
+    told: Option<Told>,
 }
 
 impl Reviews {
-    pub(super) fn new(
-        reviewed: HashMap<Place, String>,
-        comments: HashMap<Place, Vec<Comment>>,
-    ) -> Self {
+    pub(super) fn new(left: &Left) -> Self {
         Self {
-            reviewed,
-            comments,
+            reviewed: left.reviewed.clone(),
+            comments: left.comments.clone(),
+            in_words: left.in_words.clone(),
+            waved: left.waved.clone(),
             ..Self::default()
         }
     }
@@ -129,6 +140,13 @@ impl Workspace {
                             cx.notify();
                         }
                         ReviewEvent::Send => this.send_to_the_only_one(cx),
+                        ReviewEvent::Fix(key) => this.have_it_fixed(key, cx),
+                        ReviewEvent::Wave(key, waved) => this.wave(key, *waved, cx),
+                        ReviewEvent::Ask(text) => this.ask_for_a_change(text, cx),
+                        ReviewEvent::Merge => {
+                            let place = this.place.clone();
+                            this.ask_to_end(&place, window, cx);
+                        }
                     });
                 self.reviews.last = Some((view, place, subscription));
             }
@@ -176,6 +194,8 @@ impl Workspace {
             .into_iter()
             .filter(|(place, _)| is_there(place))
             .collect();
+        self.reviews.in_words.retain(|place, _| is_there(place));
+        self.reviews.waved.retain(|place, _| is_there(place));
         if is_gone {
             self.reviews.last = None;
             self.reviews.open = false;
@@ -202,6 +222,28 @@ impl Workspace {
             || self.reviews.reviewed.get(place) != Some(&self.head_of(place))
     }
 
+    /// What tells the review in words of a worktree that is ready from the
+    /// one before: its commit, and when its review came to where it is.
+    fn words_key(&self, place: &Place) -> Option<String> {
+        if self.end_of(place) != Some(End::Ready) {
+            return None;
+        }
+        let known = self.worktree(place)?;
+        let readiness = known.readiness.as_ref()?;
+        let since = readiness
+            .review
+            .as_ref()
+            .map_or(0, |review| review.since_unix_ms);
+        Some(format!("{} {since}", known.head))
+    }
+
+    /// Whether a worktree is ready with a review in words that was not on
+    /// the screen of the active window as it is now (ADR 0059).
+    pub(crate) fn has_unseen_words(&self, place: &Place) -> bool {
+        self.words_key(place)
+            .is_some_and(|key| self.reviews.in_words.get(place) != Some(&key))
+    }
+
     /// Notes that the changes on the screen were opened, in the window the
     /// user works in. A daemon that cannot tell them has nothing more to
     /// show: the worktree can be merged all the same.
@@ -212,6 +254,11 @@ impl Workspace {
         let Some(view) = self.review().map(|view| view.read(cx)) else {
             return;
         };
+        if view.face() == Some(Face::Words)
+            && let Some(key) = self.words_key(&self.place)
+        {
+            self.reviews.in_words.insert(self.place.clone(), key);
+        }
         let Some(shown) = view.shown() else {
             return;
         };
@@ -241,9 +288,11 @@ impl Workspace {
         let view = self.review()?.clone();
         let beside = &self.beside;
         let hindrance = self.commit_hindrance();
+        let held = self.held_words();
         view.update(cx, |view, _| {
             view.fit(look, beside.width(), beside.extent());
             view.hold_commits(hindrance);
+            view.hold_words(held);
         });
         Some(
             div()

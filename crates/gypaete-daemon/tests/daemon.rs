@@ -17,9 +17,9 @@ use gypaete_daemon::{
 use gypaete_proto::handshake::{self, Peer, Protocol};
 use gypaete_proto::local::{REPOSITORY_VARIABLE, RuntimeDir, WORKTREE_VARIABLE, build_of};
 use gypaete_proto::{
-    AgentEvent, AgentEventKind, Ask, Asked, Candidate, ChangedFile, ClientMessage, ClientRequest,
-    Combination, CombinedMember, CommitChanges, Comparison, Conflict, CreateSession, Document,
-    ErrorCode, ErrorReply, Exit, FileExtent, HandoverStep, InWorktree, Input, LineChange,
+    AgentEvent, AgentEventKind, Ask, Asked, Candidate, Card, ChangedFile, ClientMessage,
+    ClientRequest, Combination, CombinedMember, CommitChanges, Comparison, Conflict, CreateSession,
+    Document, ErrorCode, ErrorReply, Exit, FileExtent, HandoverStep, InWorktree, Input, LineChange,
     MergeTogether, MergedTogether, Outcome, Point, Proposal, Query, QueryAnswer, Question,
     QuestionRequest, QuestionStep, ReadChange, ReadLines, Readiness, Receiver, RemoteBranch,
     RepositoryInfo, Resize, ReviewStep, Sender, ServerEvent, ServerMessage, ServerReply, SessionId,
@@ -3817,6 +3817,7 @@ fn a_worktree_is_ready_to_be_merged_until_something_moves() {
         summary: summary.to_owned(),
         session: None,
         answers: Vec::new(),
+        card: Card::default(),
     };
     let undo = |at: &Path| ClientRequest::UnmarkReady {
         directory: text(at),
@@ -3833,6 +3834,8 @@ fn a_worktree_is_ready_to_be_merged_until_something_moves() {
             // Nobody else is there to be in the way of.
             in_the_way_of: (ahead > 0 && behind == 0).then(Vec::new),
             review: None,
+            card: Card::default(),
+            pictures: None,
         })
     };
 
@@ -3927,6 +3930,55 @@ fn a_worktree_is_ready_to_be_merged_until_something_moves() {
 }
 
 #[test]
+fn what_its_author_says_of_the_work_is_kept_with_it() {
+    let directory = TestDir::new();
+    let _daemon = directory.start();
+    let mut client = directory.client();
+    let app = directory.repository("app");
+    client.add_repository(&app, "").expect("added");
+    client
+        .create_in_worktree(branch("app", "fix"), "exec cat")
+        .expect("the session starts");
+    let fix = directory.worktree("app", "fix");
+    let commit = ["commit", "--quiet", "--allow-empty", "--message", "work"];
+    let ready = |card: Card| ClientRequest::MarkReady {
+        directory: text(&fix),
+        summary: "the wheel scrolls".to_owned(),
+        session: None,
+        answers: Vec::new(),
+        card,
+    };
+    let card = |client: &mut TestClient| {
+        let readiness = client.worktrees("app")[1].readiness.clone();
+        readiness.expect("it is ready").card
+    };
+    let said = Card {
+        for_you: "  The wheel scrolls the page.\n".to_owned(),
+        could_go_wrong: "A touchpad scrolls fast.".to_owned(),
+        ..Card::default()
+    };
+    git(&fix, &commit);
+    client.request(ready(said.clone()));
+    let kept = Card {
+        for_you: "The wheel scrolls the page.".to_owned(),
+        ..said
+    };
+    assert_eq!(card(&mut client), kept);
+
+    // Said again without one, after a correction: it still says what the
+    // work is.
+    git(&fix, &commit);
+    client.request(ready(Card::default()));
+    assert_eq!(card(&mut client), kept);
+    let other = Card {
+        not_done: "Touchpads.".to_owned(),
+        ..Card::default()
+    };
+    client.request(ready(other.clone()));
+    assert_eq!(card(&mut client), other);
+}
+
+#[test]
 fn a_worktree_that_is_ready_is_merged_and_removed_with_its_sessions() {
     let directory = TestDir::new();
     let _daemon = directory.start();
@@ -3946,6 +3998,7 @@ fn a_worktree_that_is_ready_is_merged_and_removed_with_its_sessions() {
             summary: String::new(),
             session: Some(session.id.clone()),
             answers: Vec::new(),
+            card: Card::default(),
         };
         let reply = client.request(mark);
         assert!(matches!(reply, ServerReply::Comparison(_)), "{reply:?}");
@@ -4055,6 +4108,7 @@ fn the_agents_of_those_a_merge_makes_late_are_asked_one_at_a_time() {
             summary: String::new(),
             session: Some(session.clone()),
             answers: Vec::new(),
+            card: Card::default(),
         };
         let reply = client.request(mark);
         assert!(matches!(reply, ServerReply::Comparison(_)), "{reply:?}");
@@ -4194,6 +4248,7 @@ fn a_worktree_is_not_merged_once_the_main_working_tree_moved_on() {
         summary: String::new(),
         session: None,
         answers: Vec::new(),
+        card: Card::default(),
     };
     assert!(matches!(client.request(mark), ServerReply::Comparison(_)));
     let elsewhere = commit(&app, "elsewhere");
@@ -4261,6 +4316,7 @@ fn a_worktree_goes_with_its_branch_and_what_is_kept_for_it_elsewhere() {
         summary: String::new(),
         session: None,
         answers: Vec::new(),
+        card: Card::default(),
     };
     assert!(matches!(client.request(mark), ServerReply::Comparison(_)));
     client.expect_ok(ClientRequest::MergeWorktree {
@@ -4301,6 +4357,7 @@ fn only_a_worktree_on_a_branch_is_said_to_be_ready() {
         summary: String::new(),
         session: None,
         answers: Vec::new(),
+        card: Card::default(),
     };
     // A repository the daemon was not told of.
     assert_eq!(
@@ -4466,6 +4523,26 @@ fn the_changes_of_a_worktree_are_read_file_by_file() {
         ]
     );
 
+    // What it touches is named by the top folders, of what was committed
+    // only, until the repository names its areas (ADR 0059).
+    assert_eq!(changes.touches, ["long"]);
+    assert!(!changes.areas_named && !changes.checked);
+    std::fs::create_dir_all(app.join(".gypaete")).expect("a directory");
+    std::fs::write(
+        app.join(".gypaete/areas"),
+        "long the long file\nnew the new one\n",
+    )
+    .expect("write a file");
+    let named = list(&mut client, "fix");
+    assert_eq!(
+        (named.touches, named.untouched, named.areas_named),
+        (
+            vec!["the long file".to_owned()],
+            vec!["the new one".to_owned()],
+            true
+        )
+    );
+    std::fs::remove_dir_all(app.join(".gypaete")).expect("removed");
     // A long file comes in several parts, and all of it comes.
     let read = |file: &ChangedFile, skip: usize| ReadChange {
         repository: "app".to_owned(),
@@ -4936,6 +5013,7 @@ impl Group {
             summary: "it works".to_owned(),
             session: None,
             answers: Vec::new(),
+            card: Card::default(),
         };
         match self.client.request(mark) {
             ServerReply::Comparison(comparison) => Ok(comparison),
@@ -5752,6 +5830,7 @@ fn a_set_goes_on_by_itself_through_its_conflicts_within_bounds() {
             summary: String::new(),
             session: Some(session.clone()),
             answers: Vec::new(),
+            card: Card::default(),
         };
         let reply = client.request(mark);
         assert!(matches!(reply, ServerReply::Comparison(_)), "{reply:?}");
@@ -5916,6 +5995,7 @@ fn the_agent_of_a_set_of_one_whose_check_fails_is_asked_once() {
             summary: String::new(),
             session: Some(session.clone()),
             answers: Vec::new(),
+            card: Card::default(),
         };
         let reply = client.request(mark);
         assert!(matches!(reply, ServerReply::Comparison(_)), "{reply:?}");
@@ -6147,6 +6227,7 @@ impl Conflicting {
             summary: String::new(),
             session: Some(session.clone()),
             answers: Vec::new(),
+            card: Card::default(),
         };
         let reply = self.client.request(mark);
         assert!(matches!(reply, ServerReply::Comparison(_)), "{reply:?}");
@@ -6396,6 +6477,7 @@ fn work_that_is_ready_is_reviewed_by_an_agent_that_did_not_write_it() {
             summary: "the wheel scrolls".to_owned(),
             session: Some(session.clone()),
             answers,
+            card: Card::default(),
         })
     };
     let reply = ready(&mut client, &author.id, Vec::new());
@@ -6445,6 +6527,7 @@ fn work_that_is_ready_is_reviewed_by_an_agent_that_did_not_write_it() {
         summary: String::new(),
         session: Some(reviewer.id.clone()),
         answers: Vec::new(),
+        card: Card::default(),
     });
     assert!(
         refusal.message.contains("gypaete reviewed"),
@@ -6565,6 +6648,7 @@ fn a_reviewer_that_ends_without_a_verdict_reviewed_nothing_and_a_repository_can_
             summary: String::new(),
             session: Some(author.id.clone()),
             answers: Vec::new(),
+            card: Card::default(),
         })
     };
     ready(&mut client);
@@ -6648,6 +6732,7 @@ fn what_blocks_goes_back_to_its_author_and_the_review_is_over_once_it_answered()
         summary: String::new(),
         session: Some(author.id.clone()),
         answers: Vec::new(),
+        card: Card::default(),
     });
     assert!(matches!(reply, ServerReply::Comparison(_)), "{reply:?}");
     let added = client.event(|event| matches!(event, ServerEvent::SessionAdded(_)));
@@ -6706,4 +6791,139 @@ fn what_blocks_goes_back_to_its_author_and_the_review_is_over_once_it_answered()
     });
     assert!(!fix.exists());
     assert!(client.list().is_empty());
+}
+
+#[test]
+fn the_window_is_drawn_before_and_after_a_change_that_is_ready_and_compared() {
+    use gypaete_proto::{ChangedScene, PicturesStep, ReadPicture};
+    use image::{Rgba, RgbaImage};
+
+    let picture = |path: &Path, dot: Option<(u32, u32)>| {
+        let mut picture = RgbaImage::from_pixel(10, 8, Rgba([250, 250, 250, 255]));
+        if let Some((x, y)) = dot {
+            picture.put_pixel(x, y, Rgba([120, 20, 40, 255]));
+        }
+        std::fs::create_dir_all(path.parent().expect("a folder")).expect("make it");
+        picture.save(path).expect("save it");
+    };
+    let directory = TestDir::new();
+    let app = directory.repository("app");
+    git(&app, &["config", "user.name", "Someone"]);
+    git(&app, &["config", "user.email", "someone@example.invalid"]);
+    let out = directory.0.path().join("out");
+    std::fs::create_dir_all(&out).expect("create a directory");
+    // It draws by copying its scenes, and says where it was run.
+    let script = format!(
+        "#!/bin/sh\npwd >> {}/drawn\ncp scenes/*.png \"$1\"/\n",
+        out.display()
+    );
+    write_program(&app.join(".gypaete/pictures"), &script);
+    std::fs::write(
+        app.join(".gypaete/pictures-from"),
+        "# The window\nscenes/\n",
+    )
+    .expect("write a file");
+    picture(&app.join("scenes/list.png"), None);
+    picture(&app.join("scenes/merge.png"), None);
+    git(&app, &["add", "."]);
+    git(&app, &["commit", "--quiet", "--message", "pictures"]);
+    let daemon = directory.start();
+    let mut client = directory.client();
+    client.add_repository(&app, "").expect("added");
+    client.expect_ok(ClientRequest::Subscribe);
+    let make = |client: &mut TestClient, name: &str, change: &dyn Fn(&Path)| {
+        let session = client
+            .create_in_worktree(branch("app", name), "exec cat")
+            .expect("the session starts");
+        let path = directory.worktree("app", name);
+        change(&path);
+        git(&path, &["add", "."]);
+        git(&path, &["commit", "--quiet", "--message", name]);
+        let mark = ClientRequest::MarkReady {
+            directory: text(&path),
+            summary: "it works".to_owned(),
+            session: None,
+            answers: Vec::new(),
+            card: Card::default(),
+        };
+        assert!(matches!(client.request(mark), ServerReply::Comparison(_)));
+        client.expect_ok(ClientRequest::CloseSession(session.id));
+    };
+    make(&mut client, "words", &|path| {
+        std::fs::write(path.join("README"), "other words\n").expect("write a file");
+    });
+    make(&mut client, "look", &|path| {
+        picture(&path.join("scenes/merge.png"), Some((7, 3)));
+        picture(&path.join("scenes/new.png"), None);
+    });
+    // It is drawn without being asked: nothing listed the worktrees yet.
+    let drawn = || std::fs::read_to_string(out.join("drawn")).unwrap_or_default();
+    while drawn().lines().count() < 2 {
+        client.event(|event| *event == ServerEvent::WorktreesChanged);
+    }
+    let pictures_of = |client: &mut TestClient, name: &str| {
+        let worktrees = client.worktrees("app");
+        let worktree = worktrees.iter().find(|worktree| worktree.name == name);
+        let readiness = worktree.and_then(|worktree| worktree.readiness.clone());
+        readiness
+            .expect("it is ready")
+            .pictures
+            .expect("it is drawn")
+    };
+    // What changes nothing the window is drawn from is not drawn.
+    assert_eq!(
+        pictures_of(&mut client, "words").step,
+        PicturesStep::SameCode
+    );
+    let compared = loop {
+        let pictures = pictures_of(&mut client, "look");
+        match &pictures.step {
+            PicturesStep::Compared => break pictures,
+            PicturesStep::Waiting | PicturesStep::Drawing => {}
+            other => panic!("it is not drawn: {other:?}"),
+        }
+        client.event(|event| *event == ServerEvent::WorktreesChanged);
+    };
+    assert_eq!(compared.scenes, 3);
+    assert_eq!(
+        compared.changed,
+        [ChangedScene {
+            name: "merge".to_owned(),
+            x: 7,
+            y: 3,
+            width: 1,
+            height: 1,
+        }]
+    );
+    assert_eq!(compared.added, ["new"]);
+    assert!(compared.gone.is_empty());
+    // Main was drawn in a folder of its own, the worktree in itself.
+    let drawn = std::fs::read_to_string(out.join("drawn")).expect("it was drawn");
+    let drawn: Vec<&str> = drawn.lines().collect();
+    assert_eq!(drawn.len(), 2, "{drawn:?}");
+    assert!(drawn[0].ends_with("/main"), "{drawn:?}");
+    assert_eq!(Path::new(drawn[1]), directory.worktree("app", "look"));
+    // A picture is read as it was drawn.
+    let read = |client: &mut TestClient, kept: &str, scene: &str| {
+        client.request(ClientRequest::ReadPicture(ReadPicture {
+            repository: "app".to_owned(),
+            kept: kept.to_owned(),
+            scene: scene.to_owned(),
+        }))
+    };
+    let ServerReply::Picture(png) = read(&mut client, &compared.after, "merge") else {
+        panic!("expected a picture");
+    };
+    let written =
+        std::fs::read(directory.worktree("app", "look").join("scenes/merge.png")).expect("read it");
+    assert_eq!(png, written);
+    assert!(matches!(
+        read(&mut client, "..", "merge"),
+        ServerReply::Error(_)
+    ));
+    // Listed again, it is not drawn again.
+    pictures_of(&mut client, "look");
+    let again = std::fs::read_to_string(out.join("drawn")).expect("it was drawn");
+    assert_eq!(again.lines().count(), 2);
+    drop(daemon);
 }

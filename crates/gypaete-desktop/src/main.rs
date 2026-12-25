@@ -19,6 +19,7 @@ mod marble;
 mod marks;
 mod menu;
 mod metrics;
+mod pages;
 mod panel;
 mod places;
 mod prose;
@@ -36,6 +37,7 @@ mod voices;
 #[cfg(test)]
 mod window_tests;
 mod workspace;
+mod zoom;
 
 use std::cell::RefCell;
 use std::process::ExitCode;

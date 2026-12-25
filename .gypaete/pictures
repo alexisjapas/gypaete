@@ -1,0 +1,16 @@
+#!/bin/sh
+# Run by Gypaete to draw the window, given the directory to write in: one
+# PNG for each scene of the tour of the window tests, named by the scene
+# (ADR 0059). Its pictures before and after a change are compared to the
+# pixel, so what they show must not depend on the run: the tests are given
+# a temporary directory that is always the same, and Gypaete runs one tour
+# at a time on a machine.
+set -eu
+to=$(realpath -m "$1")
+mkdir -p "$to"
+cd "$(dirname "$0")/.."
+exec env -u DIRENV_DIFF -u GYPAETE_SESSION -u GYPAETE_WORKTREE \
+  -u GYPAETE_REPOSITORY -u GYPAETE_RUNTIME_DIR -u GYPAETE_DATA_DIR \
+  nix develop path:. -c env -u DIRENV_DIFF TMPDIR=/tmp/gypaete-pictures \
+  GYPAETE_SCREENSHOT_DIR="$to" \
+  sh -c 'mkdir -p "$TMPDIR" && exec cargo test --workspace window_tests::gallery -- --ignored'

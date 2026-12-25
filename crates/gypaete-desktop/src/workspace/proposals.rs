@@ -1,6 +1,7 @@
 //! The sessions the agents of the place that is shown propose to start
-//! (ADR 0031 and 0038): between the tabs and the terminal, where they cover nothing
-//! and take no key. Only a click starts one: a key could be meant for the
+//! (ADR 0031 and 0038): at the top of the terminal of the agent that
+//! proposes it, as wide as it (ADR 0063), where they cover nothing and take
+//! no key. What closed sessions proposed is above all the terminals. Only a click starts one: a key could be meant for the
 //! terminal. The box of why one is dismissed takes the keys once it is
 //! clicked, as any box.
 
@@ -30,7 +31,8 @@ const WHOLE_HEIGHT: Pixels = px(220.);
 /// The widest the button that starts one gets: the name of a model can be
 /// long.
 const START_WIDTH: Pixels = px(260.);
-/// What a proposal is about has at least this room beside its buttons.
+/// What a proposal is about has at least this room beside its buttons:
+/// with less, they go under it.
 const SUMMARY_WIDTH: Pixels = px(200.);
 /// What is around the menu of what it is started with, from the edges of the
 /// window.
@@ -79,44 +81,71 @@ impl By {
 }
 
 impl Workspace {
-    /// What is proposed in the place that is shown, if anything is, in a
-    /// window that is so high: what its agents proposed, and in the main
-    /// working tree what was proposed from sessions closed since (ADR 0061).
-    pub(super) fn proposed(
+    /// Whether what is proposed in the place that is shown is drawn: not
+    /// over the settings, nor where its computer does not answer.
+    fn shows_proposals(&self) -> bool {
+        !self.in_settings && self.answers(&self.place.repository)
+    }
+
+    /// Proposals one under the other, with half of what they are drawn in
+    /// at most: beyond, they scroll. `name` is that of the box.
+    fn proposals_box(&self, name: String, proposals: Vec<AnyElement>) -> AnyElement {
+        div()
+            .id(SharedString::from(name.clone()))
+            .named(&self.drawn, || name)
+            .relative()
+            .flex_shrink_0()
+            .max_h(gpui::relative(0.5))
+            .overflow_y_scroll()
+            .children(proposals)
+            .into_any_element()
+    }
+
+    /// What the agent of a tab proposes, at the top of its terminal and as
+    /// wide as it (ADR 0063), in a window that is so high. It has half of
+    /// that terminal at most, and scrolls beyond.
+    pub(super) fn proposed_by(
+        &self,
+        tab: &SessionInfo,
+        look: Look,
+        height: Pixels,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if !self.shows_proposals() || tab.proposals.is_empty() {
+            return None;
+        }
+        let by = By::tab(tab);
+        let proposals: Vec<AnyElement> = tab
+            .proposals
+            .iter()
+            .map(|proposal| self.proposal(&by, proposal, look, height, cx))
+            .collect();
+        let name = format!("proposals-of:{}", tab.id);
+        Some(self.proposals_box(name, proposals))
+    }
+
+    /// What was proposed in the main working tree from sessions closed
+    /// since (ADR 0061): no terminal is theirs, so it is between the tabs
+    /// and all the terminals.
+    pub(super) fn proposed_here(
         &self,
         look: Look,
         height: Pixels,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if self.in_settings || !self.answers(&self.place.repository) {
+        if !self.shows_proposals() {
             return None;
         }
-        let of_tabs = self.tabs().flat_map(|tab| {
-            let by = By::tab(tab);
-            tab.proposals
-                .iter()
-                .map(move |proposal| (by.clone(), proposal))
-        });
-        let left = self.left_proposals(&self.place).iter().map(|proposal| {
-            let by = By {
-                name: self.place.repository.clone(),
-                size: self.tabs().next().map(|tab| tab.size),
-            };
-            (by, proposal)
-        });
-        let proposals: Vec<AnyElement> = of_tabs
-            .chain(left)
-            .map(|(by, proposal)| self.proposal(&by, proposal, look, height, cx))
+        let by = By {
+            name: self.place.repository.clone(),
+            size: self.tabs().next().map(|tab| tab.size),
+        };
+        let proposals: Vec<AnyElement> = self
+            .left_proposals(&self.place)
+            .iter()
+            .map(|proposal| self.proposal(&by, proposal, look, height, cx))
             .collect();
-        (!proposals.is_empty()).then(|| {
-            div()
-                .id("proposals")
-                .flex_shrink_0()
-                .max_h(gpui::relative(0.5))
-                .overflow_y_scroll()
-                .children(proposals)
-                .into_any_element()
-        })
+        (!proposals.is_empty()).then(|| self.proposals_box("proposals".to_owned(), proposals))
     }
 
     fn proposal(
@@ -152,6 +181,9 @@ impl Workspace {
         } else {
             div()
                 .flex()
+                // In a narrow terminal they go under each other.
+                .flex_wrap()
+                .justify_end()
                 .items_center()
                 .gap(px(8.))
                 .child(self.reason_box(id, look, cx))
@@ -184,9 +216,13 @@ impl Workspace {
                     .gap_x(px(16.))
                     .gap_y(px(6.))
                     .child(
+                        // That room beside the buttons, and all there is on
+                        // a line of its own, where it is cut if it must.
                         div()
-                            .flex_1()
-                            .min_w(SUMMARY_WIDTH)
+                            .flex_grow(1.)
+                            .flex_shrink(1.)
+                            .flex_basis(SUMMARY_WIDTH)
+                            .min_w_0()
                             .child(small(what).truncate().text_color(colors.dim))
                             .child(
                                 div()
@@ -195,7 +231,7 @@ impl Workspace {
                                     .child(SharedString::from(proposal.summary.clone())),
                             ),
                     )
-                    .child(answers.flex_shrink_0().ml_auto()),
+                    .child(answers.max_w_full().ml_auto()),
             )
             .children(self.message_to_an_agent(key, &proposal.message, look, cx))
             .into_any_element()
@@ -304,6 +340,7 @@ impl Workspace {
         div()
             .relative()
             .flex()
+            .max_w_full()
             .rounded(px(6.))
             .bg(ground)
             .text_color(ink)
@@ -312,6 +349,7 @@ impl Workspace {
                     .id(("start-proposal", id))
                     .named(&self.drawn, || "start-proposal".to_owned())
                     .relative()
+                    .min_w_0()
                     .max_w(START_WIDTH)
                     .truncate()
                     .px(px(14.))

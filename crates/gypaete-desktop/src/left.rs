@@ -1,12 +1,12 @@
-//! How the window was left: its size, what it showed, how the tabs shared
-//! the screen and what was read. The next window opens the same.
+//! How the window was left: its size, what it showed, its pages and what was
+//! read. The next window opens the same.
 //!
 //! It is written a moment after something changed, and when the window
 //! closes. The sessions are those of the daemon: one that is gone meanwhile
 //! is left out by whoever takes this in. The width of the list and the theme
 //! have files of their own.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 
 use crate::comments::Comment;
 use crate::drafts::{self, Drafts};
+use crate::pages::Pages;
 use crate::places::Place;
 use crate::split::{Axis, Layout, Part, Split};
 
@@ -46,11 +47,16 @@ pub(crate) struct Left {
     pub(crate) looked_at: Vec<SessionId>,
     /// The turns of agents that were read, by when they ended.
     pub(crate) read: HashMap<SessionId, u64>,
-    pub(crate) layouts: HashMap<Place, Layout>,
+    /// The pages of each place, which are its tabs.
+    pub(crate) pages: Pages,
     /// The commit whose changes were opened last, by worktree.
     pub(crate) reviewed: HashMap<Place, String>,
     /// The comments that no agent was handed yet.
     pub(crate) comments: HashMap<Place, Vec<Comment>>,
+    /// What the review in words of a worktree was when it was seen last.
+    pub(crate) in_words: HashMap<Place, String>,
+    /// The points of reviews that the user said do not matter.
+    pub(crate) waved: HashMap<Place, Vec<String>>,
     /// What was chosen and written for the questions of agents, and was not
     /// sent.
     pub(crate) answers: Drafts,
@@ -90,17 +96,29 @@ impl Left {
             .iter()
             .map(|(id, at)| (id.to_string(), json!(at)))
             .collect();
-        let layouts: Vec<Value> = self
-            .layouts
+        let pages: Vec<Value> = self
+            .pages
+            .kept()
             .iter()
-            .map(|(place, layout)| {
-                json!({ "place": place_to_json(place), "layout": layout_to_json(layout) })
+            .map(|(place, pages)| {
+                let pages: Vec<Value> = pages.iter().map(layout_to_json).collect();
+                json!({ "place": place_to_json(place), "pages": pages })
             })
             .collect();
         let reviewed: Vec<Value> = self
             .reviewed
             .iter()
             .map(|(place, head)| json!({ "place": place_to_json(place), "head": head }))
+            .collect();
+        let in_words: Vec<Value> = self
+            .in_words
+            .iter()
+            .map(|(place, seen)| json!({ "place": place_to_json(place), "seen": seen }))
+            .collect();
+        let waved: Vec<Value> = self
+            .waved
+            .iter()
+            .map(|(place, keys)| json!({ "place": place_to_json(place), "keys": keys }))
             .collect();
         let comments: Vec<Value> = self
             .comments
@@ -121,9 +139,11 @@ impl Left {
             "session": self.session.as_ref().map(ToString::to_string),
             "looked_at": ids(&self.looked_at),
             "read": read,
-            "layouts": layouts,
+            "pages": pages,
             "reviewed": reviewed,
             "comments": comments,
+            "in_words": in_words,
+            "waved": waved,
             "answers": drafts::to_json(&self.answers),
             "review_share": self.side_share,
         })
@@ -137,9 +157,25 @@ impl Left {
             let length = kept["size"][at].as_f64()?;
             (length.is_finite() && length > 0.).then(|| px(length as f32))
         };
-        let layout = |kept: &Value| {
+        let pages = |kept: &Value| {
+            let pages = list(&kept["pages"]).iter();
+            let pages: Vec<Layout> = pages.filter_map(|page| layout_from_json(page, 0)).collect();
+            (!pages.is_empty()).then(|| (place_from_json(&kept["place"]), pages))
+        };
+        // A window of before pages kept one arrangement in a place: it is one
+        // page, and each other tab one of its own.
+        let before = |kept: &Value| {
             let layout = layout_from_json(&kept["layout"], 0)?;
-            Some((place_from_json(&kept["place"]), layout))
+            Some((place_from_json(&kept["place"]), vec![layout]))
+        };
+        let pages = match kept["pages"].as_array() {
+            Some(kept) => Pages::new(kept.iter().filter_map(pages).collect(), HashSet::new()),
+            None => {
+                let arranged: HashMap<Place, Vec<Layout>> =
+                    list(&kept["layouts"]).iter().filter_map(before).collect();
+                let from_before = arranged.keys().cloned().collect();
+                Pages::new(arranged, from_before)
+            }
         };
         let reviewed = |kept: &Value| {
             let head = kept["head"].as_str()?.to_owned();
@@ -149,6 +185,17 @@ impl Left {
             let comments = list(&kept["comments"]).iter();
             let comments: Vec<Comment> = comments.filter_map(Comment::from_json).collect();
             (!comments.is_empty()).then(|| (place_from_json(&kept["place"]), comments))
+        };
+        let in_words = |kept: &Value| {
+            let seen = kept["seen"].as_str()?.to_owned();
+            Some((place_from_json(&kept["place"]), seen))
+        };
+        let waved = |kept: &Value| {
+            let keys = list(&kept["keys"]).iter();
+            let keys: Vec<String> = keys
+                .filter_map(|key| Some(key.as_str()?.to_owned()))
+                .collect();
+            (!keys.is_empty()).then(|| (place_from_json(&kept["place"]), keys))
         };
         Self {
             extent: match kept["extent"].as_str() {
@@ -168,7 +215,7 @@ impl Left {
                 .flatten()
                 .filter_map(|(id, at)| Some((SessionId::new(id), at.as_u64()?)))
                 .collect(),
-            layouts: list(&kept["layouts"]).iter().filter_map(layout).collect(),
+            pages,
             reviewed: list(&kept["reviewed"])
                 .iter()
                 .filter_map(reviewed)
@@ -177,6 +224,11 @@ impl Left {
                 .iter()
                 .filter_map(comments)
                 .collect(),
+            in_words: list(&kept["in_words"])
+                .iter()
+                .filter_map(in_words)
+                .collect(),
+            waved: list(&kept["waved"]).iter().filter_map(waved).collect(),
             answers: drafts::from_json(&kept["answers"]),
             side_share: kept["review_share"].as_f64().map(|share| share as f32),
         }
@@ -325,7 +377,13 @@ mod tests {
             session: Some(id("2")),
             looked_at: vec![id("1"), id("2")],
             read: HashMap::from([(id("2"), 1_798_000_000_000)]),
-            layouts: HashMap::from([(Place::new("app", "fix"), across)]),
+            pages: Pages::new(
+                HashMap::from([(
+                    Place::new("app", "fix"),
+                    vec![Layout::Tab(id("4")), across.clone()],
+                )]),
+                HashSet::new(),
+            ),
             reviewed: HashMap::from([(Place::new("app", "fix"), "16e6af1".to_owned())]),
             comments: HashMap::from([(
                 Place::new("app", "fix"),
@@ -336,6 +394,11 @@ mod tests {
                     "Why?",
                 )],
             )]),
+            in_words: HashMap::from([(
+                Place::new("app", "fix"),
+                "16e6af1 1798000000000".to_owned(),
+            )]),
+            waved: HashMap::from([(Place::new("app", "fix"), vec!["point:2".to_owned()])]),
             answers: Drafts::from([(
                 12,
                 vec![QueryAnswer {
@@ -348,6 +411,21 @@ mod tests {
         let written = left.to_json().to_string();
         let read = serde_json::from_str(&written).expect("it is JSON");
         assert_eq!(Left::from_json(&read), left);
+
+        // A window of before pages kept one arrangement in a place: it is one
+        // page, which is put among the others once their sessions are known.
+        let before = json!({ "layouts": [{
+            "place": { "repository": "app", "worktree": "fix" },
+            "layout": layout_to_json(&across),
+        }] });
+        let fix = Place::new("app", "fix");
+        assert_eq!(
+            Left::from_json(&before).pages,
+            Pages::new(
+                HashMap::from([(fix.clone(), vec![across])]),
+                HashSet::from([fix]),
+            )
+        );
     }
 
     #[test]

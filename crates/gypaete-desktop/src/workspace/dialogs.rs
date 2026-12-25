@@ -14,7 +14,6 @@ use super::{End, Workspace};
 use crate::computers::computer_of;
 use crate::drawn::Named as _;
 use crate::places::Place;
-use crate::review;
 use crate::status::{self, Mark};
 use crate::theme::TITLE_FONT;
 use crate::voices::Voices;
@@ -65,6 +64,9 @@ pub(crate) enum Said {
     /// A session whose program still runs is about to be closed: Enter does
     /// it, any other key does not.
     Closing(SessionId),
+    /// A page where a program still runs is about to be closed, with all
+    /// of its terminals: Enter does it, any other key does not.
+    ClosingPage(Vec<SessionId>),
 }
 
 /// What the daemon says of the commits of a worktree next to those of the
@@ -120,6 +122,11 @@ impl Workspace {
                 self.forget_other_computer(name, window, cx);
             }
             Some(Said::Closing(session)) if agreed => self.close(&session, cx),
+            Some(Said::ClosingPage(tabs)) if agreed => {
+                for tab in &tabs {
+                    self.close(tab, cx);
+                }
+            }
             Some(Said::Together(picks)) if agreed => self.merge_together(&picks, window, cx),
             Some(Said::GivingUp { repository }) if agreed => {
                 self.give_up(repository, window, cx);
@@ -401,6 +408,27 @@ impl Workspace {
                     tick: None,
                 }
             }
+            Said::ClosingPage(tabs) => {
+                // What still runs there is named: closing ends each of them.
+                let running: Vec<&str> = tabs
+                    .iter()
+                    .filter_map(|tab| self.session(tab))
+                    .filter(|tab| tab.exit.is_none() && !tab.stopped)
+                    .map(status::label)
+                    .collect();
+                Question {
+                    title: format!("Close the page of {} terminals?", tabs.len()),
+                    first: None,
+                    text: format!(
+                        "Still running there: {}. Closing the page ends each of them.",
+                        running.join(", ")
+                    ),
+                    agree: Some("Close page"),
+                    takes_away: true,
+                    refuse: "Keep it",
+                    tick: None,
+                }
+            }
         }
     }
 
@@ -508,34 +536,13 @@ impl Workspace {
                 ..
             } => {
                 let place = Place::new(repository, worktree);
-                (self.end_of(&place) == Some(End::Ready)).then(|| {
-                    let readiness = self
-                        .worktree(&place)
-                        .and_then(|known| known.readiness.as_ref());
-                    let summary = readiness
-                        .map(|readiness| readiness.summary.clone())
-                        .filter(|summary| !summary.is_empty());
-                    // One more row: what its reviewer found (ADR 0058).
-                    let reviewed = readiness
-                        .and_then(|readiness| readiness.review.as_ref())
-                        .map(review::in_the_question);
+                // As its review in words says it (ADR 0059).
+                self.ready_row(&place, look).map(|row| {
                     div()
                         .flex()
                         .items_start()
                         .gap(px(10.))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .children(summary.map(|summary| {
-                                    small(format!("Its agent said: {summary}"))
-                                        .line_clamp(2)
-                                        .text_color(look.colors.dim)
-                                }))
-                                .children(reviewed.map(|reviewed| {
-                                    small(reviewed).line_clamp(6).text_color(look.colors.dim)
-                                })),
-                        )
+                        .child(div().flex_1().min_w_0().child(row))
                         .child(self.details(0, &place, look, cx))
                 })
             }

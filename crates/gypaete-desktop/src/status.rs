@@ -124,6 +124,16 @@ pub(crate) fn proposed(tabs: &[&SessionInfo], left: &[gypaete_client::Proposal])
     }
 }
 
+/// What a tab says of what its agent proposes, while its terminal, where it
+/// is shown, is not on the screen.
+pub(crate) fn proposes(tab: &SessionInfo) -> Option<String> {
+    match tab.proposals.len() {
+        0 => None,
+        1 => Some("proposes".to_owned()),
+        count => Some(format!("proposes {count}")),
+    }
+}
+
 /// What the line of a place says of the questions that are open there, the
 /// oldest first, unless an agent waits: it cannot go on without the user.
 pub(crate) fn asking(tabs: &[&SessionInfo], questions: &[&Question]) -> Option<Voices> {
@@ -418,7 +428,7 @@ pub(crate) fn model_name(session: &SessionInfo) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use gypaete_client::Exit;
+    use gypaete_client::{Card, Exit};
     use gypaete_term::GridSize;
 
     use super::*;
@@ -533,6 +543,10 @@ mod tests {
         // An agent that waits for an answer comes first.
         let waiting = session(Status::Waiting, "");
         assert_eq!(proposed(&[&one, &waiting], &[]), None);
+        // A tab says how many, where its terminal is not on the screen.
+        assert_eq!(proposes(&none), None);
+        assert_eq!(proposes(&one).as_deref(), Some("proposes"));
+        assert_eq!(proposes(&two).as_deref(), Some("proposes 2"));
     }
 
     #[test]
@@ -545,6 +559,8 @@ mod tests {
             goes_with_main: false,
             in_the_way_of: None,
             review: None,
+            card: Card::default(),
+            pictures: None,
         };
         let behind = Readiness {
             behind: 1,

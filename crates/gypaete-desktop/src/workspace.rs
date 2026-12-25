@@ -47,7 +47,7 @@ pub(crate) use frame::NoFrame;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasher as _, RandomState};
-use std::rc::Weak;
+use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -67,11 +67,12 @@ use crate::left::{self, Left};
 use crate::marble::Surface;
 use crate::marks::{Eyes, Wordmark};
 use crate::menu::Action;
+use crate::pages::Pages;
 use crate::panel::Panel;
 use crate::places::{self, Place};
 use crate::settings::{self, Settings};
 use crate::spine::Spines;
-use crate::split::Layout;
+use crate::split::Zone;
 #[cfg(test)]
 use crate::status::Notice;
 use crate::status::{self, Mark};
@@ -95,8 +96,11 @@ use self::others::Others;
 use self::panes::Dropping;
 use self::questions::Questions;
 use self::remotes::Remotes;
+#[cfg(test)]
+pub(crate) use self::review::Face;
 use self::review::Reviews;
 use self::sheets::Sheets;
+use self::tabs::InStrip;
 use self::together::Groups;
 #[cfg(test)]
 pub(crate) use self::together::Picks;
@@ -208,11 +212,20 @@ pub(crate) struct Workspace {
     /// The tabs that were looked at, the last one at the end. The last one
     /// of a place is shown when the place is returned to.
     looked_at: Vec<SessionId>,
-    /// How the tabs share the room in the places that show several. A
-    /// place that is not here shows one tab at a time.
-    pub(crate) layouts: HashMap<Place, Layout>,
-    /// Where the tab that is being dragged would go.
+    /// The pages of each place, which are its tabs: each holds one terminal,
+    /// or several that share its room.
+    pub(crate) pages: Pages,
+    /// The terminal a new one is being started beside, and on which side.
+    starting_beside: Option<(SessionId, Zone)>,
+    /// How big the page that is shown was drawn, when it holds several
+    /// terminals.
+    page_room: Rc<Cell<gpui::Size<Pixels>>>,
+    /// Where what is being dragged would go on a terminal.
     dropping: Option<Dropping>,
+    /// Where it would go in the strip of the tabs, and the page that opens
+    /// if it is held there.
+    in_strip: Option<InStrip>,
+    holding: Option<Task<()>>,
     /// Where the repository or the worktree that is being dragged would go.
     landing: Option<Landing>,
     /// It was over the place of another one since it is dragged.
@@ -366,7 +379,7 @@ impl Workspace {
             listing_usage_again: false,
             next_reset: None,
             in_settings: false,
-            reviews: Reviews::new(left.reviewed.clone(), left.comments.clone()),
+            reviews: Reviews::new(&left),
             questions: Questions::new(left.answers.clone(), cx),
             sheets: Sheets::new(cx),
             beside: Beside::new(left.side_share),
@@ -376,8 +389,12 @@ impl Workspace {
             others: Others::default(),
             place: Place::default(),
             looked_at: left.looked_at.clone(),
-            layouts: left.layouts.clone(),
+            pages: left.pages.clone(),
+            starting_beside: None,
+            page_room: Rc::default(),
             dropping: None,
+            in_strip: None,
+            holding: None,
             landing: None,
             went_elsewhere: false,
             panel: Panel::kept(cx),
@@ -531,7 +548,8 @@ impl Workspace {
     }
 
     /// Keeps the place that is shown the one of the session that is: where
-    /// a session is can be learnt after the session itself.
+    /// a session is can be learnt after the session itself. Its page is
+    /// shown as it is: nothing that shows a terminal changes a page.
     fn follow(&mut self) {
         let Selection::Session(selected) = &self.selection else {
             return;
@@ -540,20 +558,6 @@ impl Workspace {
             return;
         };
         self.place = Place::of(session);
-        let last = self.last_look_at(&self.place).cloned();
-        // Where several tabs share the screen, one that was not among them
-        // takes the place of the one that was looked at last: what is
-        // selected is on the screen.
-        if let Some(layout) = self.layouts.get_mut(&self.place)
-            && !layout.holds(selected)
-        {
-            let leaving = last
-                .filter(|last| layout.holds(last))
-                .or_else(|| layout.tabs().first().copied().cloned());
-            if let Some(leaving) = leaving {
-                layout.put_in_place_of(&leaving, selected);
-            }
-        }
         self.looked_at.retain(|tab| tab != selected);
         self.looked_at.push(selected.clone());
     }
@@ -666,6 +670,7 @@ impl Workspace {
                     self.views.remove(&info.id);
                 }
                 self.note_what_was_taken(&info, cx);
+                self.note_what_the_author_took(&info);
                 self.remember(info);
                 self.follow();
                 self.show_what_a_merge_started(window, cx);
@@ -750,39 +755,43 @@ impl Workspace {
         }
         // Where a session is can be learnt after the session itself.
         places::arrange(&mut self.sessions, &self.worktrees);
-        self.tidy_layouts();
+        self.tidy_pages();
     }
 
     /// Drops a session that no longer exists, and returns the one to look
-    /// at in its place: the tab that was beside it on the screen, or else
-    /// the one that followed it in its place, or the one before it. A
+    /// at in its place: the terminal that was beside it on its page, or else
+    /// the page that followed it in its place, or the one before it. A
     /// place that has no tab left shows none.
     fn forget(&mut self, session: &SessionId) -> Option<SessionId> {
         self.views.remove(session);
         self.looked_at.retain(|tab| tab != session);
         self.read.remove(session);
-        // What shared the screen with it stays there: the one that comes
-        // after it, or else before it, is looked at next.
-        let beside_it = self.session(session).map(Place::of).and_then(|place| {
-            let panes = self.panes_of(&place);
-            let at = panes.iter().position(|pane| pane.id == *session)?;
-            let before = at.checked_sub(1).and_then(|before| panes.get(before));
-            panes.get(at + 1).or(before).map(|pane| pane.id.clone())
+        // What shared its page stays there: the one that comes after it, or
+        // else before it, is looked at next.
+        let page: Vec<SessionId> = self
+            .pages
+            .page_of(session)
+            .map(|page| page.tabs().into_iter().cloned().collect())
+            .unwrap_or_default();
+        let beside_it = page.iter().position(|tab| tab == session).and_then(|at| {
+            let before = at.checked_sub(1).and_then(|before| page.get(before));
+            page.get(at + 1).or(before).cloned()
         });
+        let found = self.pages.find(session);
+        let (place, at) = found.map(|(place, at)| (place.clone(), at))?;
         let index = self
             .sessions
             .iter()
             .position(|known| known.id == *session)?;
-        let place = Place::of(&self.sessions.remove(index));
-        self.tidy_layouts();
-        // The sessions of a place follow each other.
-        let after = self.sessions.get(index);
-        let before = index.checked_sub(1).and_then(|at| self.sessions.get(at));
-        let neighbour = after
-            .into_iter()
-            .chain(before)
-            .find(|neighbour| place.holds(neighbour))
-            .map(|neighbour| neighbour.id.clone());
+        self.sessions.remove(index);
+        self.tidy_pages();
+        // The pages of a place follow each other.
+        let pages = self.pages.of(&place);
+        let neighbour = pages
+            .get(at)
+            .or_else(|| pages.get(at.checked_sub(1)?))
+            .and_then(|page| self.focus_of(page))
+            .cloned();
         beside_it.or(neighbour)
     }
 
@@ -825,6 +834,9 @@ impl Workspace {
         } else {
             self.make_way();
         }
+        // What is started has a page of its own, unless it is asked for
+        // beside a terminal after this.
+        self.starting_beside = None;
         let metrics = self.metrics.clone();
         let view = cx.new(|cx| {
             TerminalView::new(
@@ -1006,6 +1018,10 @@ impl Workspace {
                 self.selection = match starting {
                     Selection::Starting(shown, _) if shown.view == *view => {
                         self.views.insert(info.id.clone(), shown);
+                        // It was asked for beside a terminal: it is on its page.
+                        if let Some((beside, zone)) = self.starting_beside.take() {
+                            self.pages.put_tab(&info.id, &beside, zone);
+                        }
                         Selection::Session(info.id.clone())
                     }
                     other => other,
@@ -1065,9 +1081,11 @@ impl Workspace {
             self.left.read = self.read.clone();
             self.left.read.retain(|id, _| is_there(id));
         }
-        self.left.layouts = self.layouts.clone();
+        self.left.pages = self.pages.clone();
         self.left.reviewed = self.reviews.reviewed.clone();
         self.left.comments = self.reviews.comments.clone();
+        self.left.in_words = self.reviews.in_words.clone();
+        self.left.waved = self.reviews.waved.clone();
         self.left.answers = self.questions.drafts();
         self.left.side_share = self.beside.share;
         self.left.note_bounds(window.inner_window_bounds());

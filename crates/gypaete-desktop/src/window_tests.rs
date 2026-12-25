@@ -49,6 +49,7 @@ use crate::theme::{self, Theme};
 use crate::workspace::{
     Compared, Connector, DaemonBuild, End, NoFrame, Reopen, Said, Workspace, session_to_create,
 };
+use crate::zoom;
 
 mod gallery;
 mod readme;
@@ -73,6 +74,32 @@ struct Harness {
     daemon: Option<Daemon>,
 }
 
+/// The name of the directory of a harness. Short on purpose: the path of a
+/// socket is limited to about a hundred bytes.
+///
+/// Where pictures are kept to be compared (ADR 0059), what they show must
+/// be the same from one run to the next: the name is made of the test and
+/// of how many harnesses it opened before, not of the process.
+fn harness_directory() -> String {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    thread_local! {
+        static OPENED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    }
+    if std::env::var_os("GYPAETE_SCREENSHOT_DIR").is_none() {
+        return format!(
+            "gyp-w-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        );
+    }
+    let test = std::thread::current().name().unwrap_or("").to_owned();
+    let opened = OPENED.with(|opened| opened.replace(opened.get() + 1));
+    // The same name gives the same hash in every run: FNV-1a.
+    let hash = test.bytes().fold(0x811c_9dc5_u32, |hash, byte| {
+        (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
+    });
+    format!("gyp-t-{hash:08x}-{opened}")
+}
 impl Harness {
     /// Opens the window on a new session running `script` with `sh`.
     fn start(script: &str) -> Self {
@@ -81,14 +108,9 @@ impl Harness {
 
     /// Opens the window on a new session running `program`.
     fn with_program(program: &[&str]) -> Self {
-        static NEXT: AtomicU32 = AtomicU32::new(0);
-        // Short on purpose: the path of a socket is limited to about a
-        // hundred bytes.
-        let directory = std::env::temp_dir().join(format!(
-            "gyp-w-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
+        let directory = std::env::temp_dir().join(harness_directory());
+        // What a run that was killed left there.
+        let _ = std::fs::remove_dir_all(&directory);
         let connector = Connector {
             // No agent of the machine the tests run on is found, and none
             // is started: only those a test puts there.
@@ -770,7 +792,7 @@ impl Harness {
                 let view = view.read(cx);
                 let layout = view.layout.expect("a frame was drawn");
                 (
-                    measure_cell(&view.font, view.font_size, window),
+                    measure_cell(&view.font, view.font_size * zoom::factor(window), window),
                     layout.origin,
                 )
             })
@@ -3757,6 +3779,161 @@ fn what_an_agent_proposes_is_started_by_a_click() {
 
 #[test]
 #[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn what_an_agent_proposes_is_in_its_own_terminal() {
+    let mut harness = Harness::start("printf one; cat");
+    harness.resize(1100., 700.);
+    harness.wait_until("the first session", |snapshot| {
+        snapshot.row_text(0) == "one"
+    });
+    add_a_repository(&mut harness, "app");
+    harness.click_on("new-worktree:app");
+    harness.agree_to_the_name();
+    harness.wait_for_window("the worktree is there", |window| {
+        window.selected().is_some() && window.place.is_attached()
+    });
+    let agent = harness.act_for(|window| window.selected().cloned().expect("it is shown"));
+    harness.click_on("new-tab");
+    harness.wait_for_window("a terminal beside it", |window| {
+        window.tabs().count() == 2 && window.selected().is_some_and(|shown| *shown != agent)
+    });
+    let terminal = harness.act_for(|window| window.selected().cloned().expect("it is shown"));
+    harness.drag_tab(&agent, "shown", (0.05, 0.5));
+    harness.wait_for_window("they share the screen", |window| {
+        let panes: Vec<&SessionId> = window.panes().iter().map(|pane| &pane.id).collect();
+        panes == [&agent, &terminal]
+    });
+    let rows = |harness: &mut Harness, id: &SessionId| {
+        harness.act_for(|window| {
+            window
+                .sessions
+                .iter()
+                .find(|tab| tab.id == *id)
+                .map(|tab| tab.size.rows)
+        })
+    };
+    let pane = |id: &SessionId| format!("pane:{id}");
+    let box_of = |id: &SessionId| format!("proposals-of:{id}");
+    let is_drawn = |harness: &mut Harness, name: &str| {
+        harness.draw();
+        harness.act_for(|window| window.drawn.at(name).is_some())
+    };
+    // As the daemon has them, once the terminals have told it.
+    let (agent_rows, terminal_rows) = (rows(&mut harness, &agent), rows(&mut harness, &terminal));
+
+    let socket = harness.connector.runtime_dir.daemon_socket();
+    let client = Client::connect(&socket, "test", |_| {}).expect("connect to the daemon");
+    let propose = |name: &str| {
+        let proposal = Proposal {
+            name: name.to_owned(),
+            summary: "Animate the bones of what is merged".to_owned(),
+            message: "The user wants an animation when a worktree is merged.".to_owned(),
+            agent: "claude".to_owned(),
+            model: "opus".to_owned(),
+            effort: "high".to_owned(),
+            ..Proposal::default()
+        };
+        client.propose(&agent, proposal).expect("it is proposed");
+    };
+    let proposed = |window: &Workspace, count: usize| {
+        let tab = window.sessions.iter().find(|tab| tab.id == agent);
+        tab.map(|tab| tab.proposals.len()) == Some(count)
+    };
+    propose("falling-bones");
+    harness.wait_for_window("it is proposed", |window| proposed(window, 1));
+
+    // It is at the top of the terminal of its agent, under its bar, as wide
+    // as it, and nowhere else.
+    let (tile, there) = (harness.part(&pane(&agent)), harness.part(&box_of(&agent)));
+    let bar = harness.part(&format!("bar:{agent}"));
+    assert!(
+        (tile.left() - there.left()).abs() <= px(1.)
+            && (tile.size.width - there.size.width).abs() <= px(1.)
+            && (bar.bottom() - there.top()).abs() <= px(1.),
+        "{there:?} in {tile:?}"
+    );
+    let start = harness.part("start-proposal");
+    assert!(tile.contains(&start.center()), "{start:?} in {tile:?}");
+    assert!(!is_drawn(&mut harness, &box_of(&terminal)));
+    assert!(!is_drawn(&mut harness, "proposals"));
+    harness.picture("proposal_in_its_tile");
+    // Ctrl+Shift and an arrow select a word in its box there, and do not
+    // give the keys to the other terminal of the page.
+    harness.click_on("reason-of-proposal");
+    let shown = harness.act_for(|window| window.selected().cloned());
+    review::type_words(&mut harness, "Done here already");
+    harness.press("ctrl-shift-left");
+    review::type_words(&mut harness, "now");
+    harness.act(|window, _, cx| {
+        let written: Vec<&str> = window
+            .reasons
+            .values()
+            .map(|reason| reason.written(cx))
+            .collect();
+        assert_eq!(written, ["Done here now"]);
+        assert_eq!(window.selected().cloned(), shown);
+    });
+    // Its terminal has fewer rows, the other one all it had.
+    harness.wait_for_window("only its terminal is lower", |window| {
+        let rows = |id: &SessionId| {
+            let tab = window.sessions.iter().find(|tab| tab.id == *id);
+            tab.map(|tab| tab.size.rows)
+        };
+        rows(&agent) < agent_rows && rows(&terminal) == terminal_rows
+    });
+
+    // Narrow, what answers it goes under what it is about, and stays in
+    // its terminal.
+    let divider = harness.middle_of_part("divider:[]:1");
+    let to = point(tile.left() + px(300.), divider.y);
+    harness.hold(divider, to);
+    harness.release_button_at(to);
+    let tile = harness.part(&pane(&agent));
+    assert!(tile.size.width < px(320.), "{tile:?}");
+    for name in [
+        "start-proposal",
+        "change-proposal",
+        "reason-of-proposal",
+        "dismiss-proposal",
+    ] {
+        let part = harness.part(name);
+        assert!(
+            part.left() >= tile.left() - px(1.) && part.right() <= tile.right() + px(1.),
+            "{name} {part:?} out of {tile:?}"
+        );
+    }
+    harness.picture("proposal_in_a_narrow_tile");
+
+    // Several are one under the other there, with half of it at most.
+    propose("rising-bones");
+    harness.wait_for_window("both are proposed", |window| proposed(window, 2));
+    harness.resize(1100., 420.);
+    let (tile, there) = (harness.part(&pane(&agent)), harness.part(&box_of(&agent)));
+    assert!(
+        there.size.height <= tile.size.height / 2. + px(1.),
+        "{there:?} in {tile:?}"
+    );
+
+    // Where its terminal is not on the screen, its tab says it, and it is
+    // not shown over another one. A new tab is a page of its own.
+    harness.click_on("new-tab");
+    harness.wait_for_window("a third one on a page of its own", |window| {
+        window.tabs().count() == 3
+            && window.panes().is_empty()
+            && window
+                .selected()
+                .is_some_and(|shown| *shown != agent && *shown != terminal)
+    });
+    assert!(is_drawn(&mut harness, &format!("proposes:{agent}")));
+    assert!(!is_drawn(&mut harness, &box_of(&agent)));
+    assert!(!is_drawn(&mut harness, "start-proposal"));
+    harness.picture("proposal_off_the_screen");
+    harness.click_on(&format!("tab:{agent}"));
+    harness.wait_for_window("the two again", |window| window.selected() == Some(&agent));
+    assert!(is_drawn(&mut harness, &box_of(&agent)));
+    assert!(!is_drawn(&mut harness, &format!("proposes:{agent}")));
+}
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
 fn what_a_closed_session_proposed_waits_in_the_main_working_tree() {
     let mut harness = Harness::start("printf one; cat");
     harness.resize(1100., 700.);
@@ -4497,7 +4674,7 @@ fn agents_are_chosen_in_the_window_and_started_in_tabs() {
 
 #[test]
 #[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
-fn tabs_are_dragged_to_share_the_screen() {
+fn tabs_are_dragged_to_share_a_page() {
     let mut harness = Harness::start("printf one; cat");
     harness.resize(1100., 700.);
     harness.wait_until("the first session", |snapshot| {
@@ -4517,11 +4694,12 @@ fn tabs_are_dragged_to_share_the_screen() {
         })
         .expect("window is open");
     let [one, two, three] = [&ids[0], &ids[1], &ids[2]];
-    // The tabs that share the screen, from left to right and from top to
-    // bottom.
+    // The terminals of the page that is shown, from left to right and from
+    // top to bottom.
     let panes = |window: &Workspace| -> Vec<SessionId> {
         window.panes().iter().map(|pane| pane.id.clone()).collect()
     };
+    let pages = |window: &Workspace| window.pages.of(&window.place).len();
     let pane = |id: &SessionId| format!("pane:{id}");
     let near = |one: Pixels, other: Pixels| (one - other).abs() <= px(1.5);
 
@@ -4534,7 +4712,7 @@ fn tabs_are_dragged_to_share_the_screen() {
     harness.hold(from, left);
     harness.picture("tab_held_over_a_terminal");
     harness.act(|window, _, _| assert!(window.panes().is_empty()));
-    // Let go over the tabs, it was only clicked.
+    // Let go over its own tab, it was only clicked.
     harness.drag_to(from);
     harness.release_button_at(from);
     harness.wait_for_window("the first is shown alone", |window| {
@@ -4544,10 +4722,12 @@ fn tabs_are_dragged_to_share_the_screen() {
     harness.wait_for_window("the third again", |window| window.selected() == Some(three));
 
     // Let go near the left edge, it is at the left of what was there, with
-    // as much room, and has the keys.
+    // as much room, and has the keys. The two are one page, and one tab.
     harness.drag_tab(one, "shown", (0.05, 0.5));
-    harness.wait_for_window("two tabs are side by side", |window| {
-        panes(window) == [one.clone(), three.clone()] && window.selected() == Some(one)
+    harness.wait_for_window("two terminals share a page", |window| {
+        panes(window) == [one.clone(), three.clone()]
+            && window.selected() == Some(one)
+            && pages(window) == 2
     });
     let (left, right) = (harness.part(&pane(one)), harness.part(&pane(three)));
     assert!(left.right() <= right.left(), "{left:?} {right:?}");
@@ -4555,6 +4735,13 @@ fn tabs_are_dragged_to_share_the_screen() {
         near(left.size.width, right.size.width),
         "{left:?} {right:?}"
     );
+    assert_eq!(
+        harness.part(&format!("tab:{one}")),
+        harness.part(&format!("tab:{three}"))
+    );
+    // Each has a bar above it.
+    let bar = harness.part(&format!("bar:{three}"));
+    assert!(near(bar.top(), right.top()) && near(bar.size.width, right.size.width));
     harness.press("x");
     harness.wait_until("the keys go to the first", |snapshot| {
         snapshot.row_text(0) == "onex"
@@ -4562,25 +4749,35 @@ fn tabs_are_dragged_to_share_the_screen() {
 
     // Near the lower edge of the second one, it is under it.
     harness.drag_tab(two, &pane(three), (0.5, 0.95));
-    harness.wait_for_window("the three share the screen", |window| {
-        panes(window) == [one.clone(), three.clone(), two.clone()] && window.selected() == Some(two)
+    harness.wait_for_window("the three share a page", |window| {
+        panes(window) == [one.clone(), three.clone(), two.clone()]
+            && window.selected() == Some(two)
+            && pages(window) == 1
     });
     let [first, above, below] = [one, three, two].map(|id| harness.part(&pane(id)));
     assert!(near(above.left(), below.left()) && above.bottom() <= below.top());
     assert!(near(above.size.height, below.size.height));
     assert!(near(first.size.height, shown.size.height), "{first:?}");
-    harness.picture("three_share_the_screen");
+    harness.picture("three_share_a_page");
 
-    // A click gives the keys, and Ctrl+Tab goes between those that are on
-    // the screen.
+    // A click gives the keys, and so do Ctrl+Shift and the arrows, to the
+    // terminal on that side.
     harness.click_on(&pane(three));
     harness.wait_for_window("the third has the keys", |window| {
         window.selected() == Some(three)
     });
-    harness.press("ctrl-tab");
+    harness.press("ctrl-shift-down");
     harness.wait_for_window("the one under it", |window| window.selected() == Some(two));
-    harness.press("ctrl-tab");
+    harness.press("ctrl-shift-left");
     harness.wait_for_window("the first", |window| window.selected() == Some(one));
+    harness.press("ctrl-shift-left");
+    harness.press("ctrl-shift-right");
+    harness.wait_for_window("the one at the top right", |window| {
+        window.selected() == Some(three)
+    });
+    harness.press("ctrl-shift-up");
+    harness.act(|window, _, _| assert_eq!(window.selected(), Some(three)));
+    harness.click_on(&pane(one));
 
     // What is between the columns is dragged: the first has more room.
     let divider = "divider:[]:1";
@@ -4608,12 +4805,14 @@ fn tabs_are_dragged_to_share_the_screen() {
     );
     assert!(near(harness.part(&pane(one)).size.width, wider.size.width));
     harness.picture("room_was_given");
-    // However far it is dragged, what is on the other side stays there.
+    // However far it is dragged, what is on the other side keeps room
+    // enough for its page to show all of them: some twenty columns.
     let from = harness.middle_of_part(divider);
     harness.hold(from, from + point(px(2000.), px(0.)));
     harness.release_button_at(from + point(px(2000.), px(0.)));
     let least = harness.part(&pane(three)).size.width;
-    assert!(least > px(80.) && least < px(100.), "{least:?}");
+    assert!(least > px(150.) && least < px(300.), "{least:?}");
+    harness.act(|window, _, _| assert!(window.drawn.at("cramped").is_none()));
 
     // Two clicks put it back in the middle, and only that one.
     harness.click_twice_on(divider);
@@ -4625,46 +4824,200 @@ fn tabs_are_dragged_to_share_the_screen() {
     // None of it was for the terminals: the keys are where they were.
     harness.act(|window, _, _| assert_eq!(window.selected(), Some(one)));
 
-    // A tab that is there already is moved: in the middle of another, they
-    // change places.
-    harness.drag_tab(two, &pane(one), (0.5, 0.5));
-    harness.wait_for_window("the first and the second changed places", |window| {
-        panes(window) == [two.clone(), three.clone(), one.clone()]
-    });
-
-    // A tab that is opened takes the place of the one that has the keys,
-    // and so does one that is clicked.
+    // The terminal at the bottom right has the keys, and a tab is opened:
+    // it is a page of its own, and the page of the three is left as it was.
+    harness.click_on(&pane(two));
     harness.press("ctrl-shift-t");
-    harness.wait_for_window("a fourth tab is where the second was", |window| {
+    harness.wait_for_window("a fourth tab, alone on its page", |window| {
         window.sessions.len() == 4
+            && window.panes().is_empty()
+            && pages(window) == 2
             && window
                 .selected()
-                .is_some_and(|shown| panes(window) == [shown.clone(), three.clone(), one.clone()])
+                .is_some_and(|shown| ![one, two, three].contains(&shown))
     });
-    harness.click_on(&format!("tab:{two}"));
-    harness.wait_for_window("the second is there again", |window| {
-        panes(window) == [two.clone(), three.clone(), one.clone()]
+    let fourth = harness.act_for(|window| window.selected().cloned().expect("a tab"));
+    harness.picture("a_new_tab_is_a_page_of_its_own");
+    // Going back finds the three as they were, with the keys where they
+    // were left.
+    harness.click_on(&format!("tab:{one}"));
+    harness.wait_for_window("the three are back as they were", |window| {
+        panes(window) == [one.clone(), three.clone(), two.clone()] && window.selected() == Some(two)
     });
+    assert!(near(harness.part(&pane(one)).size.width, first.size.width));
+    // So does what leads to a terminal from elsewhere: it shows its page.
+    harness.click_on(&format!("tab:{fourth}"));
+    harness.act(|window, w, cx| window.select(three.clone(), w, cx));
+    harness.wait_for_window("the page of the third", |window| {
+        panes(window) == [one.clone(), three.clone(), two.clone()]
+            && window.selected() == Some(three)
+    });
+
+    // Ctrl+Tab goes from page to page, to the terminal that has the keys
+    // there.
+    harness.press("ctrl-tab");
+    harness.wait_for_window("the fourth", |window| window.selected() == Some(&fourth));
+    harness.press("ctrl-tab");
+    harness.wait_for_window("the third again", |window| window.selected() == Some(three));
 
     // One that is closed leaves its room to the others.
-    harness.click_on(&pane(three));
     harness.press("ctrl-shift-w enter");
     harness.wait_for_window("two are left", |window| {
-        panes(window) == [two.clone(), one.clone()] && window.selected() == Some(one)
+        panes(window) == [one.clone(), two.clone()] && window.selected() == Some(two)
     });
 
-    // One of them is shown alone from its menu.
+    // The tab of the page closes all of it; the bar of one of them takes it
+    // to a page of its own.
+    assert_eq!(menu::of_tab(one, true), [Action::ClosePage(one.clone())]);
     assert_eq!(
-        menu::of_tab(one, true),
+        menu::of_bar(one),
         [
-            Action::ShowAlone(one.clone()),
+            Action::OwnPage(one.clone()),
             Action::CloseSession(one.clone()),
         ]
     );
-    let alone = Action::ShowAlone(one.clone());
-    harness.act(|window, w, cx| window.choose(alone, w, cx));
-    harness.wait_for_window("the first is alone", |window| {
-        window.panes().is_empty() && window.selected() == Some(one)
+    let apart = Action::OwnPage(one.clone());
+    harness.act(|window, w, cx| window.choose(apart, w, cx));
+    harness.wait_for_window("the first is on a page of its own", |window| {
+        window.panes().is_empty() && window.selected() == Some(one) && pages(window) == 3
+    });
+    let order: Vec<SessionId> = harness.act_for(|window| {
+        let pages = window.pages.of(&window.place).iter();
+        pages.map(|page| page.tabs()[0].clone()).collect()
+    });
+    assert_eq!(order, [two.clone(), one.clone(), fourth.clone()]);
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn terminals_are_taken_apart_and_brought_together_over_the_tabs() {
+    let mut harness = Harness::start("printf one; cat");
+    harness.resize(1100., 700.);
+    harness.wait_until("the first session", |snapshot| {
+        snapshot.row_text(0) == "one"
+    });
+    harness.start_session("printf two; cat");
+    harness.wait_until("the second session", |snapshot| {
+        snapshot.row_text(0) == "two"
+    });
+    let ids: Vec<SessionId> =
+        harness.act_for(|window| window.sessions.iter().map(|tab| tab.id.clone()).collect());
+    let [one, two] = [&ids[0], &ids[1]];
+    let pages = |window: &Workspace| -> Vec<Vec<SessionId>> {
+        let pages = window.pages.of(&window.place).iter();
+        pages
+            .map(|page| page.tabs().into_iter().cloned().collect())
+            .collect()
+    };
+    harness.drag_tab(one, "shown", (0.05, 0.5));
+    harness.wait_for_window("the two share a page", |window| {
+        pages(window) == [vec![one.clone(), two.clone()]]
+    });
+    harness.start_session("printf three; cat");
+    harness.wait_until("the third session", |snapshot| {
+        snapshot.row_text(0) == "three"
+    });
+    let three = harness.act_for(|window| window.selected().cloned().expect("a tab"));
+    harness.click_on(&format!("tab:{one}"));
+
+    // The bar of a terminal, dragged after the last tab, makes it a page of
+    // its own there: a line shows where.
+    let from = harness.middle_of_part(&format!("bar:{two}"));
+    let after = harness.part("after-tabs");
+    let to = point(after.left() + px(20.), after.center().y);
+    harness.hold(from, to);
+    harness.part("insertion:2");
+    harness.picture("a_terminal_held_after_the_tabs");
+    harness.release_button_at(to);
+    harness.wait_for_window("the second is a page of its own, at the end", |window| {
+        pages(window) == [vec![one.clone()], vec![three.clone()], vec![two.clone()]]
+            && window.selected() == Some(two)
+    });
+
+    // A tab dragged to the start of the tabs is put there.
+    let tab = harness.part(&format!("tab:{one}"));
+    let start = point(tab.left() + px(3.), tab.center().y);
+    let from = harness.middle_of_part(&format!("tab:{three}"));
+    harness.hold(from, start);
+    harness.release_button_at(start);
+    harness.wait_for_window("the third is first", |window| {
+        pages(window) == [vec![three.clone()], vec![one.clone()], vec![two.clone()]]
+    });
+
+    // Held over the tab of another page, that page opens, and what is
+    // dragged is let go on a side of its terminal.
+    harness.click_on(&format!("tab:{two}"));
+    let from = harness.middle_of_part(&format!("tab:{two}"));
+    let over = harness.middle_of_part(&format!("tab:{one}"));
+    harness.hold(from, over);
+    harness.act(|window, _, _| assert_eq!(window.selected(), Some(two)));
+    harness.cx.advance_clock(Duration::from_millis(700));
+    harness.draw();
+    harness.wait_for_window("the page of the first opens", |window| {
+        window.selected() == Some(one)
+    });
+    let shown = harness.part("shown");
+    let right = point(shown.right() - px(30.), shown.center().y);
+    harness.drag_to(right);
+    harness.picture("held_over_a_tab_then_on_a_terminal");
+    harness.release_button_at(right);
+    harness.wait_for_window("the second is beside the first", |window| {
+        pages(window) == [vec![three.clone()], vec![one.clone(), two.clone()]]
+            && window.selected() == Some(two)
+    });
+
+    // Let go on the middle of a tab at once, it goes beside the terminal
+    // that has the keys there, on its longer side: under it here.
+    harness.click_on(&format!("tab:{three}"));
+    let from = harness.middle_of_part(&format!("tab:{three}"));
+    let over = harness.middle_of_part(&format!("tab:{one}"));
+    harness.hold(from, over);
+    harness.release_button_at(over);
+    harness.wait_for_window("the third is under the second", |window| {
+        pages(window) == [vec![one.clone(), two.clone(), three.clone()]]
+            && window.selected() == Some(&three)
+    });
+    let (two_pane, three_pane) = (
+        harness.part(&format!("pane:{two}")),
+        harness.part(&format!("pane:{three}")),
+    );
+    assert!(
+        two_pane.bottom() <= three_pane.top(),
+        "{two_pane:?} {three_pane:?}"
+    );
+
+    // A terminal is opened at the right of the one that has the keys, or
+    // under it, on its page.
+    harness.click_on(&format!("pane:{one}"));
+    harness.press("ctrl-shift-o");
+    harness.wait_for_window("a fourth at the right of the first", |window| {
+        let page = &pages(window)[0];
+        page.len() == 4
+            && page[0] == *one
+            && window.selected() == Some(&page[1])
+            && window.sessions.len() == 4
+    });
+    harness.press("ctrl-shift-e");
+    harness.wait_for_window("a fifth under the fourth", |window| {
+        let page = &pages(window)[0];
+        page.len() == 5 && window.selected() == Some(&page[2])
+    });
+    harness.picture("five_on_a_page");
+
+    // Where there is too little room for each, the one that has the keys
+    // is shown alone, under the bars of all of them; back with the room.
+    harness.resize(700., 700.);
+    harness.part("cramped");
+    harness.picture("a_cramped_page");
+    harness.click_on(&format!("bar:{one}"));
+    harness.wait_for_window("a click on a bar shows that one", |window| {
+        window.selected() == Some(one)
+    });
+    harness.part(&format!("pane:{one}"));
+    harness.resize(1100., 700.);
+    harness.draw();
+    harness.act(|window, _, _| {
+        assert!(window.drawn.at("cramped").is_none());
     });
 }
 
@@ -4699,7 +5052,7 @@ fn the_tab_that_is_shown_is_dragged_beside_the_one_before_it() {
     }
     harness.wait_for_window("the three are tabs", |window| window.sessions.len() == 3);
     let ids = ids(&mut harness);
-    let [one, two, three] = [&ids[0], &ids[1], &ids[2]];
+    let [one, three] = [&ids[0], &ids[2]];
     // The first was looked at before the third, whose neighbour is the
     // second.
     harness.click_on(&format!("tab:{one}"));
@@ -4707,10 +5060,6 @@ fn the_tab_that_is_shown_is_dragged_beside_the_one_before_it() {
     harness.wait_for_window("the third is shown", |window| {
         window.selected() == Some(three)
     });
-
-    // In the middle of its own terminal it goes nowhere.
-    harness.drag_tab(three, "shown", (0.5, 0.5));
-    harness.act(|window, _, _| assert!(window.panes().is_empty()));
 
     let from = harness.middle_of_part(&format!("tab:{three}"));
     let shown = harness.part("shown");
@@ -4726,16 +5075,10 @@ fn the_tab_that_is_shown_is_dragged_beside_the_one_before_it() {
         snapshot.row_text(0) == "threex"
     });
 
-    // The same where the screen is shared already: the second is the only
-    // one left.
+    // The tab of a page that holds several goes nowhere on that page.
     harness.drag_tab(three, &format!("pane:{three}"), (0.5, 0.05));
-    harness.wait_for_window("the second is under it", |window| {
-        panes(window) == [one.clone(), three.clone(), two.clone()]
-    });
-    // None is left.
-    harness.drag_tab(three, &format!("pane:{three}"), (0.05, 0.5));
     harness.act(|window, _, _| {
-        assert_eq!(panes(window), [one.clone(), three.clone(), two.clone()]);
+        assert_eq!(panes(window), [one.clone(), three.clone()]);
     });
 }
 
@@ -5106,7 +5449,7 @@ fn a_stopped_tab_is_started_from_its_column() {
         window.panes().len() == 2 && window.selected() == Some(&ids[0])
     });
     // One that is dragged is only shown, and the keys go to the other.
-    harness.press("ctrl-tab");
+    harness.press("ctrl-shift-right");
     harness.picture("stopped_side_by_side");
     harness.act(|window, _, _| {
         assert!(window.sessions.iter().all(|tab| tab.stopped));
@@ -5472,8 +5815,13 @@ fn a_window_opens_as_the_one_before_was_left() {
     // The two of them share the screen, and the older one is looked at.
     harness.drag_tab(&first, "shown", (0.05, 0.5));
     harness.wait_for_window("both share the screen", |window| window.panes().len() == 2);
-    let shared = harness.act_for(|window| window.layouts.clone());
-    assert_eq!(shared.len(), 1);
+    let shared = harness.act_for(|window| window.pages.clone());
+    assert_eq!(shared.kept().len(), 1);
+    assert!(
+        shared
+            .page_of(&first)
+            .is_some_and(|page| page.holds(&second))
+    );
     harness.act(|window, w, cx| window.select(first.clone(), w, cx));
     harness.draw();
     let deadline = Instant::now() + TIMEOUT;
@@ -5487,10 +5835,10 @@ fn a_window_opens_as_the_one_before_was_left() {
     // Not the session that was started last, as when nothing was kept.
     harness.reopen_window();
     harness.resize(1000., 500.);
-    let (selected, layouts) =
-        harness.act_for(|window| (window.selected().cloned(), window.layouts.clone()));
+    let (selected, pages) =
+        harness.act_for(|window| (window.selected().cloned(), window.pages.clone()));
     assert_eq!(selected.as_ref(), Some(&first));
-    assert_eq!(layouts, shared);
+    assert_eq!(pages, shared);
 
     // What is asked for on the command line goes before.
     harness.reopen_window_with(&Options {
@@ -6261,4 +6609,58 @@ fn a_worktree_is_dragged_to_the_place_of_another_of_its_repository() {
     harness.wait_for_window("the next window lists them", |window| {
         order(window) == "app moss fix tarn alder"
     });
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn the_zoom_makes_the_terminal_larger_and_tells_its_program() {
+    let mut harness = Harness::start("while read -r _; do stty size; done");
+    harness.draw();
+    let before = harness.screen().size;
+    let told = |harness: &mut Harness| {
+        let size = harness.screen().size;
+        harness.press("enter");
+        harness.wait_until("the program was told", |screen| {
+            screen
+                .text()
+                .contains(&format!("{} {}", size.rows, size.cols))
+        });
+        size
+    };
+    // 110, 125, 150: on the layouts where plus is under Shift, the
+    // platform says plus; equals is on the same key.
+    harness.press("ctrl-+ ctrl-= ctrl-add");
+    harness.wait_until("larger cells", |screen| {
+        screen.size.cols < before.cols && screen.size.rows < before.rows
+    });
+    let larger = told(&mut harness);
+    assert_eq!(
+        harness.cx.update(|cx| settings::current(cx).zoom),
+        zoom::Zoom::percent(150)
+    );
+    // Control with Shift and minus is underscore, for the program.
+    harness.press("ctrl-_");
+    harness.draw();
+    assert_eq!(harness.screen().size, larger);
+    // The wheel with Control held zooms, wherever the pointer is.
+    let position = harness.middle_of(2, 1);
+    for _ in 0..3 {
+        harness.dispatch(PlatformInput::Scroll(ScrollEvent {
+            position,
+            delta: ScrollDelta::Lines(point(0., -1.)),
+            modifiers: Modifiers {
+                control: true,
+                ..Modifiers::default()
+            },
+            ..ScrollEvent::default()
+        }));
+        harness.draw();
+    }
+    harness.wait_until("the size of before", |screen| screen.size == before);
+    assert_eq!(harness.screen().display_offset, 0, "it did not scroll");
+    harness.press("ctrl-subtract");
+    harness.wait_until("smaller cells", |screen| screen.size.cols > before.cols);
+    told(&mut harness);
+    harness.press("ctrl-0");
+    harness.wait_until("the size of before", |screen| screen.size == before);
 }

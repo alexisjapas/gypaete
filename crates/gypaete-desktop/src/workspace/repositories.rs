@@ -268,14 +268,14 @@ impl Workspace {
 
     /// Whether the work of the worktrees of a repository is reviewed when it
     /// is ready: as the daemon said with them, and so until it says.
-    pub(super) fn is_reviewed(&self, repository: &str) -> bool {
+    pub(crate) fn is_reviewed(&self, repository: &str) -> bool {
         self.worktree(&Place::new(repository, ""))
             .is_none_or(|main| main.reviewed)
     }
 
     /// Has the work of the worktrees of a repository reviewed when it is
     /// ready (ADR 0058), or not, away from the UI thread; a refusal is said.
-    pub(super) fn set_review(
+    pub(crate) fn set_review(
         &mut self,
         repository: String,
         on: bool,

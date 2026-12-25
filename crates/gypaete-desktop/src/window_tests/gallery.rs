@@ -8,6 +8,10 @@
 //! through.
 
 use super::*;
+use crate::task_prompt::WorktreePrompt;
+
+/// The seed of the marble of every picture.
+const STONE: u32 = 7;
 
 /// The sizes a state is drawn at.
 #[derive(Clone, Copy)]
@@ -43,6 +47,8 @@ impl Size {
 /// Draws the window as it is, at each size and in each theme, and leaves it
 /// wide and light.
 pub(super) fn show(harness: &mut Harness, name: &str, sizes: &[Size]) {
+    // The same stone each time: two tours can be compared to the pixel.
+    harness.act(|window, _, _| window.leave_nothing_to_chance(STONE, 0));
     if std::env::var_os("GYPAETE_SCREENSHOT_DIR").is_none() {
         harness.draw();
         return;
@@ -69,6 +75,7 @@ pub(super) fn show(harness: &mut Harness, name: &str, sizes: &[Size]) {
 /// says is shown, and draws it. A theme or a size that changes takes the
 /// pointer away: each picture is made on its own.
 fn show_under_the_pointer(harness: &mut Harness, name: &str, part: &str) {
+    harness.act(|window, _, _| window.leave_nothing_to_chance(STONE, 0));
     for theme in ["light", "dark"] {
         harness.wait_for_marble();
         move_to(harness, NOTHING);
@@ -423,6 +430,11 @@ fn a_tour_of_the_list_and_of_what_is_asked() {
     // What is typed.
     harness.click_on("new-worktree:gypaete");
     harness.wait_for_window("a name is asked", |window| window.naming.is_some());
+    // The daemon proposes a name by the clock: the tour has the same each time.
+    harness.act(|window, _, _| {
+        let naming = window.naming.take().expect("a name is asked");
+        window.naming = Some(WorktreePrompt::new(naming.repository, naming.runs, "larch"));
+    });
     show(&mut harness, "ask-name", ALL);
     harness.press("backspace");
     show(&mut harness, "ask-name-empty", WIDE);
@@ -470,6 +482,9 @@ fn a_tour_of_the_list_and_of_what_is_asked() {
     harness.wait_for_window("it is proposed", |window| {
         window.sessions.iter().any(|tab| !tab.proposals.is_empty())
     });
+    // Its tab says it, until its terminal is shown, where it is.
+    show(&mut harness, "proposal-on-its-tab", WIDE);
+    harness.click_on(&format!("tab:{beside}"));
     show(&mut harness, "proposal", ALL);
     harness.click_on("message-of-proposal");
     show(&mut harness, "proposal-whole", WIDE);
@@ -479,6 +494,7 @@ fn a_tour_of_the_list_and_of_what_is_asked() {
     harness.click_on("choose-Agent:Codex");
     show(&mut harness, "proposal-codex", WIDE);
     escape(&mut harness);
+    harness.click_on(&format!("tab:{tabs}"));
     harness.click_on(TERMINALS);
     show(&mut harness, "proposal-elsewhere", WIDE);
     show_under_the_pointer(&mut harness, "hover-plus-selected", "new-terminal");
@@ -616,7 +632,7 @@ fn a_tour_of_what_is_gone_stopped_or_out_of_reach() {
         window.panes().len() == 2
     });
     show(&mut harness, "stopped-shared", WIDE_AND_NARROW);
-    harness.act(|window, w, cx| window.show_alone(beside.clone(), w, cx));
+    harness.act(|window, w, cx| window.put_apart(beside.clone(), w, cx));
 
     // The daemon.
     for (name, daemon) in [

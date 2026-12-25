@@ -231,6 +231,12 @@ impl TextBox {
         &self.text.text
     }
 
+    /// Empties it, once what it had was taken.
+    pub(crate) fn clear(&mut self, cx: &mut Context<Self>) {
+        self.text = Text::holding("");
+        self.changed(cx);
+    }
+
     /// Takes the colors of this frame.
     pub(crate) fn fit(&mut self, inks: Inks) {
         self.inks = inks;

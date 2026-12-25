@@ -8,6 +8,11 @@
 //! What is not committed is committed from under its heading (ADR 0060).
 
 mod commit;
+mod pictures;
+mod words;
+
+pub(crate) use words::{Face, Held};
+pub(in crate::workspace) use words::{mark, said};
 
 use std::cell::Cell;
 use std::ops::Range;
@@ -35,6 +40,7 @@ use crate::status;
 use crate::text_box::{Inks, TextBox, TextBoxEvent};
 use crate::theme::{TITLE_FONT, Words as _};
 use crate::voices::Voices;
+use crate::zoom;
 
 /// A tooltip that shows nothing: what is hovered has nothing more to say.
 struct Nothing;
@@ -64,7 +70,7 @@ const BEYOND: Pixels = px(1500.);
 const READ_AHEAD: usize = 150;
 
 /// What the page tells the window.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ReviewEvent {
     /// The user is done with it for now.
     Left,
@@ -74,6 +80,16 @@ pub(crate) enum ReviewEvent {
     Commented,
     /// The comments are to be handed to the agent, if there is only one.
     Send,
+    /// A point of the review in words is to go to its author, with what is
+    /// written at the bottom.
+    Fix(String),
+    /// The user says that a point does not matter, or that it does after all.
+    Wave(String, bool),
+    /// What is written at the bottom of the review in words is to go to its
+    /// author.
+    Ask(String),
+    /// The worktree is to be merged.
+    Merge,
 }
 
 /// A comment that is being written.
@@ -109,7 +125,11 @@ pub(crate) struct ReviewView {
     writing: Option<Writing>,
     /// The message of a commit of what is not committed.
     commit: commit::Commit,
+    /// The review in words, when the worktree is ready (ADR 0059).
+    words: words::Words,
     rows: ListState,
+    /// The zoom its rows were measured with.
+    zoom: zoom::Measured,
     files: UniformListScrollHandle,
     /// The file that was marked in the list of files in the last frame.
     marked: Option<usize>,
@@ -156,7 +176,9 @@ impl ReviewView {
             dragging: false,
             writing: None,
             commit: commit::Commit::default(),
+            words: words::Words::default(),
             rows: ListState::new(0, ListAlignment::Top, BEYOND),
+            zoom: zoom::Measured::default(),
             files: UniformListScrollHandle::new(),
             marked: None,
             focus_handle: cx.focus_handle(),
@@ -414,7 +436,7 @@ impl ReviewView {
         self.rows.scroll_to_reveal_item(at);
         // Not under the name of the file, which stays on the page.
         if at <= top.item_ix && matches!(self.cursor, Some(Row::Line { .. })) {
-            self.rows.scroll_by(-FILE_HEIGHT);
+            self.rows.scroll_by(-FILE_HEIGHT * self.zoom.factor());
         }
         cx.notify();
     }
@@ -582,8 +604,12 @@ impl ReviewView {
 
     fn page(&mut self, step: f32, cx: &mut Context<Self>) {
         self.from = None;
-        let height = self.rows.viewport_bounds().size.height - LINE_HEIGHT * 2. - FILE_HEIGHT;
-        let height = height.clamp(LINE_HEIGHT, BEYOND - LINE_HEIGHT * 2.);
+        let (line, file) = (
+            LINE_HEIGHT * self.zoom.factor(),
+            FILE_HEIGHT * self.zoom.factor(),
+        );
+        let height = self.rows.viewport_bounds().size.height - line * 2. - file;
+        let height = height.clamp(line, BEYOND - line * 2.);
         self.rows.set_follow_mode(FollowMode::Normal);
         self.rows.scroll_by(height * step);
         self.cursor = None;
@@ -625,6 +651,14 @@ impl ReviewView {
         }
         let held = event.keystroke.modifiers;
         let key = event.keystroke.key.as_str();
+        // The words have no cursor: the keys are those of the code.
+        if self.face() == Some(Face::Words) {
+            if key == "escape" && !held.modified() {
+                cx.emit(ReviewEvent::Left);
+                cx.stop_propagation();
+            }
+            return;
+        }
         let control = gpui::Modifiers::control();
         let shift = gpui::Modifiers::shift();
         match key {
@@ -705,6 +739,8 @@ impl ReviewView {
                 look,
             ))
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.refresh(cx)));
+        let faces = self.faces(cx);
+        let in_words = self.face() == Some(Face::Words);
         div()
             .flex_shrink_0()
             .h(px(40.))
@@ -714,12 +750,16 @@ impl ReviewView {
             .gap(px(14.))
             .border_b_1()
             .border_color(colors.line)
-            .child(self.summary(look))
-            .when(files > 0, |header| {
+            .children(faces)
+            .when(!in_words, |header| header.child(self.summary(look)))
+            .when(files > 0 && !in_words, |header| {
                 header.child(counts(added, removed, look).flex_shrink_0())
             })
             .child(div().flex_1().min_w_0().when(
-                self.width >= WITH_FILES && files > 0 && self.changes.comments().is_empty(),
+                !in_words
+                    && self.width >= WITH_FILES
+                    && files > 0
+                    && self.changes.comments().is_empty(),
                 |room| {
                     room.child(
                         small("Click a line, or drag over several, to comment on them")
@@ -728,7 +768,7 @@ impl ReviewView {
                     )
                 },
             ))
-            .child(refresh)
+            .when(!in_words, |header| header.child(refresh))
             .child(self.signs(cx))
     }
 
@@ -737,7 +777,7 @@ impl ReviewView {
     fn signs(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let sign = |sign: PanelSign, words: &'static str, event: ReviewEvent| {
             sign_button(sign, words, &self.drawn, self.look)
-                .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(event)))
+                .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(event.clone())))
         };
         let spread = match self.extent {
             Extent::Beside => Some((PanelSign::Spread, SPREAD)),
@@ -754,7 +794,11 @@ impl ReviewView {
             .children(spread.map(|(it, words)| sign(it, words, ReviewEvent::Spread)))
             .child(sign(
                 PanelSign::Close,
-                "Close the changes (Ctrl+Shift+D)",
+                if self.face().is_some() {
+                    "Close the review (Ctrl+Shift+D)"
+                } else {
+                    "Close the changes (Ctrl+Shift+D)"
+                },
                 ReviewEvent::Left,
             ))
     }
@@ -857,7 +901,7 @@ impl ReviewView {
         let look = self.look;
         let colors = look.colors;
         let line = div()
-            .h(FILES_ROW)
+            .h(zoom::read(FILES_ROW))
             .w_full()
             .px(px(12.))
             .flex()
@@ -945,7 +989,7 @@ impl ReviewView {
             .named(&self.drawn, || part)
             .relative()
             .w_full()
-            .h(FILE_HEIGHT)
+            .h(zoom::read(FILE_HEIGHT))
             .px(px(12.))
             .flex()
             .items_center()
@@ -1054,7 +1098,7 @@ impl ReviewView {
                     .child(
                         div()
                             .font_family(TITLE_FONT)
-                            .text_size(px(19.))
+                            .text_size(zoom::read(px(19.)))
                             .child(section_name(uncommitted)),
                     )
                     .child(small(besides).ours().text_color(colors.dim)),
@@ -1091,8 +1135,8 @@ impl ReviewView {
             .w_full()
             .flex()
             .font_family(self.font_family.clone())
-            .text_size(LINE_SIZE)
-            .line_height(LINE_HEIGHT)
+            .text_size(zoom::read(LINE_SIZE))
+            .line_height(zoom::read(LINE_HEIGHT))
             .when_some(under, |row, under| row.bg(under))
             .on_mouse_down(
                 MouseButton::Left,
@@ -1311,7 +1355,7 @@ impl ReviewView {
                 .child(
                     div()
                         .font_family(TITLE_FONT)
-                        .text_size(px(26.))
+                        .text_size(zoom::read(px(26.)))
                         .child(title),
                 )
                 .child(
@@ -1379,10 +1423,10 @@ fn numbers(file: &File, line: &Line, color: Hsla) -> [gpui::Div; 2] {
     [line.old, line.new].map(|number| {
         div()
             .flex_shrink_0()
-            .w(width)
+            .w(zoom::read(width))
             .pl(px(4.))
             .text_right()
-            .text_size(px(12.))
+            .text_size(zoom::read(px(12.)))
             .text_color(color)
             .when(is_line && number > 0, |column| {
                 column.child(SharedString::from(number.to_string()))
@@ -1403,7 +1447,11 @@ fn cursor_mark(color: Hsla) -> impl IntoElement {
 
 impl Render for ReviewView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.read(cx);
+        let in_words = self.face() == Some(Face::Words);
+        if !in_words {
+            self.read(cx);
+        }
+        self.zoom.again_if_zoomed(&self.rows, window);
         if self.changes.files.iter().any(|file| file.file.uncommitted) {
             self.prepare_commit(window, cx);
         }
@@ -1437,7 +1485,12 @@ impl Render for ReviewView {
                 .w_full()
                 .child(self.file_row(file, false, cx))
         });
-        let content = match self.nothing() {
+        let nothing = if in_words { None } else { self.nothing() };
+        let content = match nothing {
+            _ if in_words => {
+                self.prepare_words(window, cx);
+                self.words(super::super::questions::now_unix_ms(), cx)
+            }
             Some(nothing) => nothing,
             None => div()
                 .size_full()

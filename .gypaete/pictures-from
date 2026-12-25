@@ -1,0 +1,29 @@
+# What the window is drawn from, for Gypaete (ADR 0059): a path a line,
+# folder or file. A change that touches none of them leaves the pictures
+# of the window as they are, and is not drawn. The tour of the window
+# tests runs the window, with the daemon and the session hosts in the
+# same process.
+Cargo.toml
+Cargo.lock
+rust-toolchain.toml
+flake.nix
+flake.lock
+crates/gypaete-desktop
+crates/gypaete-eye
+crates/gypaete-marble/Cargo.toml
+crates/gypaete-marble/src
+crates/gypaete-term/Cargo.toml
+crates/gypaete-term/src
+crates/gypaete-proto/Cargo.toml
+crates/gypaete-proto/build.rs
+crates/gypaete-proto/proto
+crates/gypaete-proto/src
+crates/gypaete-client/Cargo.toml
+crates/gypaete-client/src
+crates/gypaete-daemon/Cargo.toml
+crates/gypaete-daemon/src
+crates/gypaete-agents
+crates/gypaete-git/Cargo.toml
+crates/gypaete-git/src
+crates/gypaete-host/Cargo.toml
+crates/gypaete-host/src

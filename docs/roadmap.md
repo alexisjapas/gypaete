@@ -5,10 +5,11 @@ and so that the riskiest technical assumptions are tested first. A milestone is
 finished when its exit criterion is met, not when its list is ticked.
 
 **Current status: milestones 0, 1 and 2 done; milestone 3 in progress.** Of
-milestone 3, the review by an agent that did not write the change and the
-review in words are left. Of milestone 4, the link between two computers,
-the other computer in the window and pairing from the window exist, tried on
-one computer; not yet between two.
+milestone 3, the first step of the review by an agent that did not write the
+change exists, tried once with the real Claude Code, and so does the first
+step of the review in words, tried in tests; their other steps are left. Of
+milestone 4, the link between two computers, the other computer in the window
+and pairing from the window exist, tried on one computer; not yet between two.
 
 | # | Milestone | Exit criterion |
 |---|---|---|
@@ -331,7 +332,11 @@ What came out of it:
   in the settings, other authors and the "Review" page are **planned**.
 - The review in words, for someone who does not read code
   ([ADR-0059](adr/0059-a-review-in-words-tells-what-was-checked-from-what-is-claimed.md)).
-  **Planned**: accepted on 2026-12-25.
+  Accepted on 2026-12-25. Its first step **exists** since that day, tried in
+  tests: the page in words with its three marks, the card of `gypaete ready`,
+  `.gypaete/areas`, the rows of the question of a merge, and the pictures of
+  the window, before and after, drawn by Gypaete as soon as a worktree is
+  ready, tried in tests and once on a copy of this repository.
 - The changes of a worktree, file by file, against the branch of the main
   working tree, opened before it is merged
   ([ADR-0032](adr/0032-the-changes-of-a-worktree-are-read-in-its-place.md)).
@@ -373,8 +378,9 @@ See [ADR-0007](adr/0007-iroh-for-remote-transport-and-pairing.md) and
 
 Two computers come first, before the phone: the owner decided it on 2026-12-24.
 Both need the same connection, and heavy work is then run on the computer that
-is made for it. The link between them, their pairing in a terminal and
-`gypaete --computer` exist since 2026-12-25; the rest is planned.
+is made for it. The link between them, their pairing in a terminal,
+`gypaete --computer` and the other computer in the window exist since
+2026-12-25; the rest is planned.
 
 - One window on the daemons of several computers. A repository that is on two
   of them is shown once, and its worktrees say which computer they are on.

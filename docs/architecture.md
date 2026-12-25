@@ -183,8 +183,10 @@ the program.
   trees of the repositories the daemon knows, and the sessions of the one
   that is chosen as tabs above their terminal
   ([ADR-0024](adr/0024-the-window-shows-worktrees-with-tabs.md)).
-  A tab is an agent or a shell, and a working tree holds as many as are
-  opened in it; several share the screen once they are dragged there. The
+  A tab is a page, which holds one terminal or several side by side
+  ([ADR-0063](adr/0063-a-tab-is-a-page-and-a-new-tab-opens-a-page-of-its-own.md)):
+  each terminal is an agent or a shell, and a working tree holds as many as
+  are opened in it. The
   `+` of a repository makes a worktree, for which a name is proposed, and
   starts the agent that is preferred in it
   ([ADR-0025](adr/0025-the-daemon-knows-which-agents-are-offered.md)).
@@ -227,6 +229,13 @@ the program.
   a surface of one pixel, opened and closed at once and never drawn, has it
   lay the windows out again (`workspace/frame.rs`). Another setting
   stops all that moves in it.
+  The zoom (`zoom.rs`) is one for the application, kept with the settings,
+  and reaches the terminals and what is read beside them, not the rest of the
+  window. A window carries it as its rem size, which nothing else follows:
+  the other sizes of the window are in pixels. The pages that are read give
+  their sizes in rems, and a terminal multiplies its font by it: the cells it
+  measures in the next frame give it another grid, which its program is told
+  as when the window is resized.
   The marble behind the list and the tabs, which is one stone, and behind a
   page that shows no terminal, is
   computed by `gypaete-marble`: a stone without edges, another one for each
@@ -353,11 +362,11 @@ not the runtime directory: `$GYPAETE_DATA_DIR` if set, else
 | `repositories.json` | The repositories the daemon was told about: a name and the path of the main working tree, for each, in the order of the list, and the names of its other worktrees in theirs. For each, the commits of its history that have no parent, asked of git once, which is how another computer finds the same repository (ADR-0052). Written beside itself and renamed, so that it is never read half written. |
 | `theme` | The theme the window was left in, `light` or `dark`. Written by the window, not by the daemon. |
 | `list` | The width the user gave the list of the window, in pixels, and `folded` when it was left folded. Written by the window, not by the daemon. |
-| `settings` | Who draws the title and the buttons of the window (`frame desktop`, `own` or `bare`), and whether anything moves in it (`animations on` or `off`). Written by the window, not by the daemon, once a choice is made. |
-| `window.json` | How the last window was left: its size and whether it filled the screen, the tab it showed, the tabs that were looked at, how they shared the screen, which turns of agents were read, of which commits the changes were opened, the comments on them that were not sent, and the answers to questions that were not. Written by the window, not by the daemon, half a second after one of them changed and when it closes. Written beside itself and renamed. What cannot be read of it is as if it were not there. |
+| `settings` | Who draws the title and the buttons of the window (`frame desktop`, `own` or `bare`), whether anything moves in it (`animations on` or `off`), whether the remotes are fetched (`fetches on` or `off`), and the zoom in percent (`zoom 125`). Written by the window, not by the daemon, once a choice is made. |
+| `window.json` | How the last window was left: its size and whether it filled the screen, the tab it showed, the tabs that were looked at, the pages of each working tree in their order, which turns of agents were read, of which commits the changes were opened, the comments on them that were not sent, the answers to questions that were not, which review in words was on the screen last, and the points of reviews the user said do not matter. Written by the window, not by the daemon, half a second after one of them changed and when it closes. Written beside itself and renamed. What cannot be read of it is as if it were not there. |
 | `repositories.lock` | Locked while that list is changed, so that two daemons sharing the directory do not lose each other's change. |
 | `agents.json` | Which agents the user wants offered where one is started, and which one is preferred ([ADR-0025](adr/0025-the-daemon-knows-which-agents-are-offered.md)). Not there until a choice is made. Written beside itself and renamed. A file that cannot be read is left as it is: the agents are not listed until it is dealt with. |
-| `ready.json` | The worktrees that were said to be ready to be merged ([ADR-0028](adr/0028-the-agent-of-a-worktree-says-it-is-ready-to-merge.md)): the path of each, the commit it was said of, what was done, and the session it was said from; and where its review is ([ADR-0058](adr/0058-an-agent-that-did-not-write-a-change-reviews-it.md)): its step and round, the commit it read, its reviewer and its author, and the verdict, with each point and what the author answered. Written beside itself and renamed, under the lock `ready.lock`. A file that cannot be read is left as it is: nothing is shown as ready until it is dealt with. |
+| `ready.json` | The worktrees that were said to be ready to be merged ([ADR-0028](adr/0028-the-agent-of-a-worktree-says-it-is-ready-to-merge.md)): the path of each, the commit it was said of, what was done, the session it was said from, and the card of its author for the user ([ADR-0059](adr/0059-a-review-in-words-tells-what-was-checked-from-what-is-claimed.md)), cut at 1200 characters a heading; and where its review is ([ADR-0058](adr/0058-an-agent-that-did-not-write-a-change-reviews-it.md)): its step and round, the commit it read, its reviewer and its author, and the verdict, with each point and what the author answered. Written beside itself and renamed, under the lock `ready.lock`. A file that cannot be read is left as it is: nothing is shown as ready until it is dealt with. |
 | `worktrees/<repository>/<worktree>/` | The worktrees Gypaete created. They hold work that may not be committed, which is why they are not in the runtime directory. |
 | `sessions/<runtime directory>/sessions.json` | What it takes to start each session of that runtime directory again ([ADR-0023](adr/0023-sessions-are-kept-and-started-again-on-request.md)): the command that was asked for, the directory, the agent and its conversation, the last title. The directory is named after the path of the runtime directory, with `%2F` for each `/`, so that two daemons that share a data directory keep their sessions apart. For the user alone, like its directory: the arguments of an agent hold what was asked of it. Written beside itself and renamed. A file that cannot be read is put aside as `sessions.json.unusable`, and the list starts empty. |
 | `sessions/<runtime directory>/asked.json` | What the user typed in each session of a worktree, the last 200 requests of each, and the request a handover carried, for the reviewer of that worktree ([ADR-0058](adr/0058-an-agent-that-did-not-write-a-change-reviews-it.md)). What Gypaete typed there itself is left out. For the user alone. Forgotten with its session. |
@@ -1463,9 +1472,15 @@ one that is shown is brought into sight. From the list and the tabs:
 - **A branch is given another name** from the menu of the line of its
   worktree: the name is typed in a line that starts as the one it has. The
   worktree stays where it is.
-- **A session that an agent proposes** is shown between the tabs and the
-  terminal of the place that agent is in: what it is about, the agent, the
-  name of the worktree and the whole message. The button that starts it says
+- **A session that an agent proposes** is shown at the top of the terminal
+  of that agent, as wide as it
+  ([ADR-0063](adr/0063-a-proposal-is-shown-in-the-terminal-of-its-agent.md)):
+  in its own tile when several terminals share the screen, where only its
+  rows change, and above all of them for what a closed session proposed in
+  the main working tree. It has half of that height at most, and scrolls
+  beyond; in a narrow tile its buttons go under what it is about. It shows
+  what it is about, the agent, the name of the worktree and the whole
+  message. The button that starts it says
   the model and the effort, as in "Start Opus, high", in the color of the
   agent; it leaves on the screen what is there. The arrow beside it opens a
   menu to change the agent, the model and the effort, for this proposal only,
@@ -1474,9 +1489,11 @@ one that is shown is brought into sight. From the list and the tabs:
   takes the keys once it is clicked, Enter dismisses with what is written
   there and Escape gives the keys back to the terminal. No other key does any
   of it.
-  From another place, the line of the worktree says that something is
-  proposed, unless an agent waits there.
-- **A request that is handed over** is shown in the same place, in both
+  While its terminal is not on the screen, its tab says "proposes", or
+  "proposes 2". From another place, the line of the worktree says that
+  something is proposed, unless an agent waits there.
+- **A request that is handed over** is shown between the tabs and the
+  terminals, across all of them, in both
   worktrees. Where it comes from: where it goes, why it is not given yet,
   then that it was, until "Dismiss". Where it goes: the same until it is
   written. "Withdraw" takes it back until then, "Show" leads to the agent it
@@ -1656,35 +1673,99 @@ one that is shown is brought into sight. From the list and the tabs:
 - **Its review** (ADR-0058) is said on its line instead, by `review.rs` of
   the window: "ready · being reviewed", then "reviewed · nothing blocks" or
   "reviewed · 2 points open", or "ready · not reviewed". The question of the
-  merge has one more row under what its agent said: that the review is not
-  over, or what its reviewer found, with the blocking points and the
-  answers of the author. A reviewer at work holds "Merge" back neither
+  merge says it as the review in words does, below. A reviewer at work holds "Merge" back neither
   there nor in a merge together, where a worktree whose review is not over,
   or left points open, is not ticked at first, with that reason. Its last
   words are not among those to read.
+- **The review in words**
+  ([ADR-0059](adr/0059-a-review-in-words-tells-what-was-checked-from-what-is-claimed.md)),
+  its first step. On a worktree that is ready, the tab "Changes" is called
+  "Review", with a gold dot while the page, as it is now (its commit, and
+  when its review came to where it is), was not on the screen of the active
+  window. The side then has two faces, "In words" first and "The code",
+  which is the page above unchanged. `review/page.rs` of the window makes
+  the page from what the daemon says, and draws nothing: the line and the
+  card of `gypaete ready`, the verdict of the reviewer when it counts, and
+  what `ListChanges` tells of git (`touches` and `untouched`, named by the
+  file `.gypaete/areas` of the main working tree, read by `areas.rs` of the
+  daemon; whether there is a `.gypaete/check`; how many commits came after
+  the one the reviewer read). Each thing it says has who says it: Gypaete,
+  the reviewer, or the author, whose words are in the italic face of the
+  font of the window. `workspace/review/view/words.rs` draws it;
+  `workspace/review/fix.rs` hands a point, or what the user wrote at the
+  bottom, to the agent that said that the worktree is ready, with
+  `TellAgent`, only while it is at rest, as comments are. "It does not
+  matter" sends nothing. `pictures.rs` of the daemon draws the window: once
+  `gypaete ready` is accepted, and whenever the worktrees are listed, it
+  asks, for each worktree that is ready, for the fingerprint of what
+  `.gypaete/pictures-from` names at its commit and at the commit of main
+  it starts from (the objects git has at those paths, with the script), and
+  queues what was not drawn: main in a clone of the repository in the data
+  directory, which shares its objects and has its git beside it so that its
+  build directory is its own, then the worktree, which must be as it was
+  before and after, then the comparison of the two, with the `image` crate.
+  One job at a time, on a thread of its own, the script under `nice -n 19`
+  and `timeout`; a job that finds nothing to do tells no one, so that
+  listings and jobs do not chase each other. Pictures are kept by
+  fingerprint in `pictures/<repository>/` of the data directory, with
+  `compared.json`; `Readiness.pictures` says where they are, and
+  `ReadPicture` gives one PNG, from this computer or another.
+  `workspace/review/view/pictures.rs` reads the two of the scene shown and
+  outlines what changed. In the question of a merge, of one worktree or of several,
+  `workspace/review/rows.rs` gives the row of each that is ready the same
+  words: the first sentence of what changes for the user, with its mark,
+  then how many points are to look at, in gold, or "Nothing to watch", and
+  the pictures in one line; its button is "Review", with the same dot.
 - **A worktree that was merged or removed with git**, by an agent or by hand,
   says "merged", when it had been said to be ready, or "removed", when it
   still has tabs. A bin is there in the place of "Merge", to remove it or to
   close its tabs. One that is merged has it at once: the question says, when
   it is so, that its agent said something that was not read. One that is in the main branch without having been said to be ready
   says nothing: it cannot be told for sure from one whose work begins.
-- **Tabs share the screen** once one is dragged onto a terminal: near an
-  edge it goes on that side, left, right, above or below, and in the middle
-  it takes the place of what is there; where it would go is shown before it
-  is let go. A tab that is on the screen already is moved the same way.
-  Dragged to a side of its own terminal, the tab that is shown goes on that
-  side, and another one has the rest: the one that was looked at last among
-  those that are not on the screen, or else the nearest among the tabs. It
-  is named there before the tab is let go.
-  What is between two terminals is dragged to give one more room, and a
+- **Each tab is a page**
+  ([ADR-0063](adr/0063-a-tab-is-a-page-and-a-new-tab-opens-a-page-of-its-own.md)),
+  which holds one terminal or several that share its room. Every session of
+  a working tree is on one of its pages (`pages.rs`), and one that no page
+  holds, because it was opened from anywhere, or before the window, gets a
+  page of its own at the end. Showing a terminal shows its page as it is: a
+  click on a tab, a notification, the list of what waits, a merge. Each page
+  gives the keys back to the terminal that was looked at last on it.
+- **Terminals are put together** by dragging a tab onto a terminal: it goes
+  on the side of the edge it is nearest to, with all the terminals of its
+  page, and where it would go is shown before it is let go. A terminal has
+  no middle. Dragged to a side of its own terminal, the tab of a page that
+  holds one terminal goes on that side, and another page has the rest: the
+  one that was looked at last, or else the nearest. It is named there before
+  the tab is let go. Held 0.6 seconds over the middle of the tab of another
+  page, what is dragged opens that page, and is dropped on one of its
+  terminals; let go there at once, it goes beside the terminal that has the
+  keys on that page, at its right where it is wider than high and under it
+  otherwise. Ctrl+Shift+O and Ctrl+Shift+E open a terminal at the right of
+  the one that has the keys, or under it.
+- **Terminals are taken apart** by their bar, a line above each terminal of
+  a page of several with its mark and its name. Dragged between two tabs, or
+  after the last one, a line shows where it goes, and it is a page of its own
+  there; "Move to a page of its own" in its menu puts it just after its page.
+  A tab dragged between two others is put there. "Close page" in the menu of
+  the tab of a page of several asks first when a program still runs there,
+  and names them.
+- **The tab of a page of several** has the mark of each of its terminals, in
+  their order on the page, and the name and the colour of the agent of the
+  one that has the keys. It is drawn as waiting when one of them waits.
+- What is between two terminals is dragged to give one more room, never so
+  far that a terminal has fewer than twenty columns or five rows, and a
   double click there gives all those of the row or column the same. A line
-  along the top marks the terminal that has the keys, and its tab. A click
-  in a terminal gives it the keys, and Ctrl+Tab goes from one to the next. A
-  tab that is selected while it is not on the screen takes the place of the
-  one that had the keys, and so does a tab that is opened. A tab that is
-  stopped says so where its terminal would be, and a click there starts it.
-  "Show alone" in the menu of a tab shows one tab again. How the tabs of a
-  place share the screen is kept by the window, until it closes.
+  along the top marks the terminal that has the keys. A click in a terminal
+  gives it the keys, Ctrl+Shift and the arrows give them to the terminal on
+  that side, and Ctrl+Tab goes from page to page. A page that is drawn so
+  small that one of its terminals would have fewer than twenty columns or
+  five rows shows the one that has the keys alone, under the bars of all of
+  them in one row; it is measured as it is drawn, and the arrangement comes
+  back with the room. A terminal that is stopped says so where it would be,
+  and a click there starts it. The pages, their order and their
+  arrangements are kept by the window in `window.json`; an arrangement kept
+  before pages is read as one page, put where its first terminal was among
+  the other tabs.
 - **A repository is added**, with the folder dialog of the desktop: any
   folder inside the repository will do.
 - **A repository whose folder was moved** says so in the place of its tabs,
@@ -2209,12 +2290,12 @@ What the tabs of the window leave out so far:
 
 - A session has no line of its own in the list. A tab that waits in a place
   that is not shown is told by the line of its place and by a notification.
-- Tabs are in the order their sessions were created in. A tab is not moved,
-  nor given a name from the window: it is called by the title its program
-  set, or by its program.
-- No key puts tabs side by side, nor gives one more
-  room. While several share the screen, a tab that is not on it is only
-  reached with the mouse.
+- A tab is not given a name from the window: it is called by the title its
+  program set, or by its program. A page of several is called by the
+  terminal that has the keys there.
+- No key gives a terminal more room, nor takes one off its page but the menu
+  of its bar. The order of the tabs is kept by the window alone: another
+  window, of another computer, has its own.
 - The shell of the user, Claude Code and Codex take their tab along when they
   are left. The tab of another program stays, that of OpenCode and of Mistral
   Vibe among them. Zsh told to hang up ends with the

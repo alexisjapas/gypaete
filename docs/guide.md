@@ -53,28 +53,64 @@ The window lists working trees: "Terminals" for what is in no repository, then
 each repository with its main working tree and, drawn under it as a tree, its
 worktrees. "Add a repository" is under the list. The sessions of the working
 tree that is chosen are tabs above the terminal, as many agents and shells as
-you open there.
+you open there. Each tab is a page, which holds one terminal or several side
+by side.
 
 | Keys | What they do |
 |---|---|
-| Ctrl+Shift+T | Opens a terminal tab |
-| Ctrl+Shift+W | Closes the tab shown |
-| Ctrl+Tab, Ctrl+Shift+Tab | The next tab, the one before |
+| Ctrl+Shift+T | Opens a terminal on a page of its own |
+| Ctrl+Shift+O, Ctrl+Shift+E | Opens a terminal at the right of the one that has the keys, or under it, on its page |
+| Ctrl+Shift+arrows | The terminal on that side, on the page |
+| Ctrl+Shift+W | Closes the terminal that has the keys |
+| Ctrl+Tab, Ctrl+Shift+Tab | The next page, the one before |
 | Ctrl+Shift+PageDown, Ctrl+Shift+PageUp | The next working tree, the one before |
 | Ctrl+Shift+N | Asks for a branch and a command, and starts them as a task |
 | Ctrl+Shift+D | Shows the changes of the working tree |
 | Ctrl+Shift+Q | Shows or hides the question of the agent on the screen; else all that waits for you |
 | Ctrl+Shift+C, Ctrl+Shift+V | Copy, paste |
+| Ctrl+plus, Ctrl+minus, Ctrl+0 | Larger, smaller, back to the size of before: the terminals and what is read beside them |
+
+- **The zoom** makes the terminals larger or smaller, and the changes, the
+  sheets and the questions; the list, the tabs and the buttons keep their size.
+  It goes from 50% to 300%, by the steps of a browser, and is one for every
+  window. The next window opens with it. Ctrl+= and Ctrl+Shift+= are Ctrl+plus
+  too, for the layouts that have plus under Shift, and so are the plus and the
+  minus of the numeric pad. The wheel with Ctrl held zooms too, wherever the
+  pointer is. Ctrl+Shift+minus, which is Ctrl+_, is left to the program in the
+  terminal.
 
 - `exit` in a terminal closes its tab. Any other session whose program ended
   stays, with its last screen, until it is closed. Closing one whose program
   still runs is asked first.
-- **Several tabs share the screen.** Drag a tab onto a terminal, near an edge
-  to put it on that side, in the middle to put it in its place. The tab that
-  is shown can be dragged to a side of its own terminal: the one you looked at
-  before it takes the rest. Drag what is between two terminals to give one
-  more room, and double-click it to make them even again. "Show alone" in the
-  menu of a tab goes back to one.
+- **A new tab is a page of its own**, at the end of the tabs, whatever is
+  arranged on the others: they stay as they were. Going back to a page finds
+  its terminals where you left them, and the keys with the one that had them.
+  A notification, or the list of what waits, shows the page of its agent as it
+  is.
+- **Terminals share a page.** Drag a tab onto a terminal: it goes on the side
+  of the edge you are nearest to, with all the terminals of its page. To bring
+  it to a page that is not shown, hold it still over the tab of that page: the
+  page opens after a moment, and you drop it on a terminal there. Let go on a
+  tab at once, it goes beside the terminal that has the keys there. The tab
+  that is shown, alone on its page, can be dragged to a side of its own
+  terminal: the page you looked at before it takes the rest.
+- **The tab of a page of several** shows the mark of each of its terminals,
+  and the name of the one that has the keys. It is drawn as waiting when one
+  of them waits.
+- **Each terminal of such a page has a bar** above it, with its mark and its
+  name, to hold it by. Dragged onto another terminal, it moves there; dragged
+  between two tabs, or after the last one, it is a page of its own there; held
+  over a tab, it goes to that page. "Move to a page of its own" in the menu of
+  the bar does the same, and the others take its room. "Close page" in the
+  menu of the tab closes all of it, after a question when something still
+  runs.
+- **Tabs are put in another order** by dragging them between two others.
+- Drag what is between two terminals to give one more room, down to some
+  twenty columns, and double-click it to make them even again. Where the
+  window is so small that a terminal of a page would have fewer than twenty
+  columns or five rows, the page shows the one that has the keys alone, under
+  the bars of all of them: a click on a bar shows that one. They are side by
+  side again as soon as there is room.
 - **The list.** Drag its edge to give it another width, and double-click the
   edge to fit the list to its words, or to give it back its standard width. A
   click on the eye folds the list to the names of the repositories, written
@@ -95,7 +131,7 @@ you open there.
 - The window has a light theme and a dark one: the sun or the moon under the
   list changes it, for the terminals too.
 - The next window opens as the last one was left: its size, its theme, the tab
-  it showed, and the tabs that shared the screen.
+  it showed, its pages and their order.
 
 ## Worktrees
 
@@ -217,16 +253,57 @@ terminal can be started too.
   worktree says "ready · being reviewed", then "reviewed · nothing blocks"
   or "reviewed · 2 points open", and you are notified once it is over, not
   before. You can merge at any time: the question of the merge says what the
-  reviewer found, or that it has not finished, and the "Reviewer" tab closes
+  reviewer found, or that it has not finished, as the review in words below
+  does, and the "Reviewer" tab closes
   with the merge. "Stop reviewing the work that is ready", in the menu of a
   repository, turns it off there, as does `gypaete repo review <name> off`.
   It uses the subscription of Claude Code. A reviewer can only run the usual
   test runners, such as `cargo test`, by their name: not a script of the
   repository.
+- **The review in words.** On a worktree that is ready, "Changes" above its
+  terminal is called "Review", with a gold dot until you saw it as it is
+  now. It opens on "In words", for someone who does not read code; "The
+  code" is the other face. The page has the line of `gypaete ready`, its
+  commits and which commit the second agent read; then marks for what git
+  says (whether it goes with main, what it touches); what changes for you;
+  what to look at before merging, in gold; what is good to know; and what
+  Gypaete checked. Each thing has the mark of who says it: a seal for what
+  Gypaete found out itself, an eye for the second agent, and quotation marks
+  for the author, whose words are in italics, between quotes. "Have it
+  fixed" on a point sends it, with what you wrote in the field at the bottom,
+  to the agent of the worktree, while it is at rest; "It does not matter"
+  folds it and keeps that you said so. The field sends what you write the
+  same way, and "Merge" there asks to merge, as on the line.
+- **The pictures of the window.** When a repository has an executable
+  `.gypaete/pictures`, Gypaete runs it as soon as a worktree is ready, in
+  the background and at the lowest priority, one drawing at a time on the
+  machine: once at the commit of main the worktree starts from, in a folder
+  of its data directory, and once in the worktree. The script writes one PNG
+  for each scene of the window it knows, named by the scene, in the
+  directory it is given. Gypaete compares the two sets to the pixel. The
+  page shows one scene that changed, "Before · main" and "After · this
+  commit", with what changed outlined, and the others behind "N more"; or
+  it says in one line that the window looks the same in all its scenes, that
+  it is being drawn, or why there are no pictures. The file
+  `.gypaete/pictures-from` lists, a path a line, the files and folders the
+  window is drawn from: a change that touches none of them is not drawn, as
+  its window looks as in main, and what was drawn once is not drawn again.
+  The pictures of the last five versions of main are kept. Here the script
+  runs the tour of the window tests, on an invented project: 249 scenes.
+- **Its card.** With `gypaete ready`, an agent gives a short card on its
+  standard input, under the headings "For you", "How to see it", "What
+  could go wrong" and "Not done", which `gypaete ready --help` explains to
+  it. A card that is left out keeps the one given before.
+- **What a change touches** is named by the file `.gypaete/areas` of the
+  repository: each line is the start of a path and its name in words, such
+  as `crates/gypaete-desktop/ the window`; the longest start wins. Without
+  it, the page names the folders at the top.
 - **Merge.** You merge, from the window, with "Merge" on the line. Its
-  question says what the agent said with `gypaete ready`, beside "Changes" and
-  "Last words", which lead to them, with a gold dot while you have not read
-  them; nothing has to be opened first. Comments you have not sent turn the
+  question gives, for each worktree, the first sentence of what changes for
+  you, how many points are left to look at, in gold, or "Nothing to watch",
+  and the pictures in one line, beside "Review" and "Last words", which lead
+  to them, with a gold dot while you have not seen them; nothing has to be
+  opened first. Comments you have not sent turn the
   button into "Review". One answer brings the branch of the main working tree
   forward, on your machine only, and removes the worktree with its tabs, and
   its branch unless you untick that. Then a bearded vulture comes for the
@@ -355,17 +432,22 @@ passes it on with `gypaete propose` instead of mixing the two.
 - Otherwise a session in a new worktree is proposed, made from what the main
   working tree has checked out.
 
-You see the message the new agent would get, with the agent, the model and the
-effort, which you can change. Nothing starts until you click "Start".
+A proposal is shown at the top of the terminal of the agent that made it, as
+wide as that terminal, under its bar: when several share a page, the others
+keep all their room. While that terminal is not on the screen, its tab says
+"proposes". You see the message the new agent would get, with the agent, the
+model and the effort, which you can change. Nothing starts until you click
+"Start".
 "Dismiss" tells the agent that proposed it that it will not be started, if it
 is Claude Code. To say why, click "Reason" beside it and write it: Enter
 dismisses with your words, which the agent is given as soon as it is at rest.
 Without a reason it is not interrupted: it is told as its next turn starts.
 A proposal waits until you start or dismiss it, also when Gypaete is
 restarted or the computer is, or the session it came from is stopped: it is
-then shown on the tab of that session. When that session is closed, it waits in the main working tree of the
-repository, which says which worktree it came from. A
-request handed over waits for its agent the same way.
+then shown on the tab of that session. When that session is closed, it waits
+in the main working tree of the repository, above all its terminals, and says
+which worktree it came from. A request handed over waits for its agent the
+same way.
 Claude
 Code and Codex are told of it when they start in a repository Gypaete knows;
 only Claude Code can be handed a request.

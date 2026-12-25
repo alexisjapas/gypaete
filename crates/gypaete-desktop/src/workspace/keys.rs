@@ -5,7 +5,9 @@ use gpui::{Context, KeyDownEvent, Window};
 
 use super::{Said, Workspace};
 use crate::menu::Runs;
+use crate::split::Zone;
 use crate::task_prompt::Outcome;
+use crate::zoom;
 
 impl Workspace {
     /// The keys of the window itself, taken before the terminal sees them.
@@ -15,6 +17,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The zoom is for whatever has the keys.
+        if let Some(step) = zoom::Step::of(&event.keystroke) {
+            zoom::zoom(step, cx);
+            cx.stop_propagation();
+            return;
+        }
         if self.client.is_none() {
             // Nothing can be typed into a session we cannot reach: any key
             // asks to try again.
@@ -140,11 +148,38 @@ impl Workspace {
         if !held.control || held.alt || held.platform {
             return;
         }
+        // The terminals of a page, by where they are on it: only from a
+        // terminal, or from nothing in particular, since a box where
+        // something is written selects with these keys; and only when
+        // there is one on that side.
+        let towards = match event.keystroke.key.as_str() {
+            "left" => Some(Zone::Left),
+            "right" => Some(Zone::Right),
+            "up" => Some(Zone::Above),
+            "down" => Some(Zone::Below),
+            _ => None,
+        };
+        if let Some(zone) = towards.filter(|_| held.shift) {
+            let terminal_has_keys = !self.is_covered()
+                && !self.keys_are_for_side()
+                && (window.focused(cx).is_none()
+                    || self.focus_handle.is_focused(window)
+                    || self
+                        .shown_view()
+                        .is_some_and(|view| view.read(cx).focus_handle.is_focused(window)));
+            if terminal_has_keys && self.select_towards(zone, window, cx) {
+                cx.stop_propagation();
+            }
+            return;
+        }
         match (event.keystroke.key.as_str(), held.shift) {
             ("t", true) => {
                 let place = self.place.clone();
                 self.open_tab(&place, &Runs::Terminal, window, cx);
             }
+            // A terminal beside the one that has the keys, on its page.
+            ("o", true) => self.open_beside(Zone::Right, window, cx),
+            ("e", true) => self.open_beside(Zone::Below, window, cx),
             ("n", true) => self.ask_for_task(None, window, cx),
             ("d", true) => self.toggle_review(window, cx),
             ("q", true) => self.toggle_questions(window, cx),

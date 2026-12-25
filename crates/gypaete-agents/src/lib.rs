@@ -664,11 +664,12 @@ fn about_the_worktree(program: &str) -> String {
          say that it is ready. When the work the user asked for here is finished, or when they \
          ask you to merge it or to close the worktree: merge the branch that the main working \
          tree has checked out into yours, resolve the conflicts, run the tests, commit, and run \
-         `{ready} \"<what was done, in one line>\"` from the worktree. If it refuses, do what it \
-         says and run it again. Then end your turn with what the user has to know: they read it \
-         before they merge. Do not merge into the main branch and do not remove the worktree \
-         yourself. What the user or the repository says about committing and merging comes \
-         first."
+         `{ready} \"<what was done, in one line>\"` from the worktree, with a short card for the \
+         user on its standard input as `{ready} --help` says: they do not read code. If it \
+         refuses, do what it says and run it again. Then end your turn with what the user has \
+         to know: they read it before they merge. Do not merge into the main branch and do not \
+         remove the worktree yourself. What the user or the repository says about committing and \
+         merging comes first."
     )
 }
 
