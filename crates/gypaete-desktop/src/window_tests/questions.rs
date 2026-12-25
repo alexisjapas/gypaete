@@ -765,7 +765,8 @@ fn the_list_tells_who_asks_from_who_is_ready_and_from_a_turn_that_is_over() {
             "asks · ADR-0043: what waits for you is kept in one panel",
         ),
         (Mark::Waiting, "working, asks · Merge together, and 1 more"),
-        (Mark::Done, "ready to merge · the tabs have a color"),
+        // It wrote the same file as asks-ready, in other words.
+        (Mark::Done, "in the way of asks-ready · the tabs have a color"),
         (
             Mark::Over,
             "turn over · The wheel scrolls, the speed is to be seen.",

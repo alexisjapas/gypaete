@@ -462,10 +462,11 @@ fn a_worktree_main_moved_on_from_is_still_merged_from_its_line() {
             .and_then(|known| known.readiness.as_ref())
             .is_some_and(|readiness| readiness.behind == 1)
     });
-    // It is still ready, and nothing says otherwise.
+    // It is still ready, and nothing says otherwise: its merge is in
+    // nobody's way.
     let (_, told) = bench.harness.act_for(|window| window.told_of(&blinks));
     let told = told.unwrap_or_default();
-    assert!(told.starts_with("ready to merge"), "{told}");
+    assert!(told.starts_with("in nobody's way"), "{told}");
     assert!(
         bench
             .harness

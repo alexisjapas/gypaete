@@ -3741,7 +3741,8 @@ fn a_worktree_is_ready_to_be_merged_until_something_moves() {
             behind,
             session: None,
             goes_with_main: false,
-            in_the_way_of: None,
+            // Nobody else is there to be in the way of.
+            in_the_way_of: (ahead > 0 && behind == 0).then(Vec::new),
         })
     };
 
