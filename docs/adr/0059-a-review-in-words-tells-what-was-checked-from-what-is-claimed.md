@@ -1,6 +1,6 @@
 # ADR-0059: A review in words says what changes, shows it, and tells what was checked from what is claimed
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-25
 - Refines: [ADR-0028](0028-the-agent-of-a-worktree-says-it-is-ready-to-merge.md),
   [ADR-0032](0032-the-changes-of-a-worktree-are-read-in-its-place.md),
@@ -33,13 +33,16 @@ What exists:
 - `gypaete ready "<what was done>"` gives one line, kept with the commit in
   `ready.json` (ADR-0028). The question of a merge shows it, with "Changes"
   and "Last words" beside it (ADR-0055).
-- ADR-0058, proposed on the same day on the branch `independent-reviewer`,
-  starts a second Claude Code on a worktree once it is ready. Its verdict says
-  what the change does "in two or three sentences for someone who does not
-  read code", whether it does what was asked, each point with what would go
-  wrong and for whom, blocking or a note, the tests added, removed or turned
-  off, and what the change touches. That record does not say how the verdict
-  is shown: it leaves it to this one.
+- [ADR-0058](0058-an-agent-that-did-not-write-a-change-reviews-it.md),
+  accepted on the same day, starts a second Claude Code on a worktree once
+  it is ready. Its verdict says what the change does "in two or three
+  sentences for someone who does not read code", whether it does what was
+  asked, each point with what would go wrong and for whom, blocking or a
+  note, the tests added, removed or turned off, and what the change touches.
+  Blocking points go back to the author first, three reviews at most, and
+  what reaches the owner is what is left open, with the answer of the author
+  beside each point. That record does not say how the verdict is shown: it
+  leaves it to this one.
 - Gypaete knows by git, without anyone's word: whether the commit goes with
   main (`git merge-tree`, ADR-0057), which files it touches, and whether the
   check passed once it ran (ADR-0044).
@@ -64,6 +67,13 @@ A, all of it in the question of a merge; B, a page beside the terminal, in
 the place of the code; C, a board of all that is ready in a repository.
 
 ## Decision
+
+The owner chose on 2026-12-25 each of the four options that were put to them:
+the review beside the terminal, in the place of the code, with one line of it
+in the question of a merge (B); pictures drawn by Gypaete, before and after,
+by comparing every scene of the repository; a short card from the author with
+`gypaete ready`, besides its line; and a review that never opens by itself,
+with a dot on "Review" until it was seen.
 
 ### Where it is: beside the terminal, in the place of the code (B)
 
@@ -105,8 +115,9 @@ a check failed or that lines went.
 4. **Pictures**: one scene before and after, the part that changed outlined;
    the others behind "2 more". Or one line that says why there are none.
 5. **To look at**, in gold: each blocking point of the reviewer, in one
-   sentence on what would go wrong and for whom, and every test removed or
-   turned off. Each has "Have it fixed" and "It does not matter".
+   sentence on what would go wrong and for whom, with the answer of its
+   author beside it in italics, and every test removed or turned off. Each
+   has "Have it fixed" and "It does not matter".
 6. **Good to know**: the notes of the reviewer and the risks the author gave,
    three at most, the rest folded. When there is nothing: "Nothing to watch".
 7. At the bottom, a field "Ask <worktree> for a change…" and "Merge".
@@ -171,9 +182,9 @@ machine without a graphics adapter; and while they are being drawn.
 
 ### When something is missing
 
-- **No reviewer**, because the repository has it off or the author is not
-  watched by ADR-0058: the marks say "its author only", and one line says that
-  what is in italics is its word only.
+- **No reviewer**, because the repository has it off (ADR-0058): the marks
+  say "its author only", and one line says that what is in italics is its
+  word only.
 - **Being reviewed**: one line says so and since when. "Merge" is there.
 - **Reviewed at an earlier commit**: the page says how many commits came
   since, and that they are being read.
@@ -184,11 +195,12 @@ machine without a graphics adapter; and while they are being drawn.
 
 The question of a merge together keeps its rows (ADR-0055). Each row has the
 first sentence of "what changes for you", with its mark, the number of points
-to look at in gold or "Nothing to watch", and the pictures in one line. Its
-buttons are "Review", which opens the page of that worktree and keeps the
-question, as "Changes" did, and "Last words". The question of one worktree has
-the same row. What two changes do together is not said before the check: it
-runs on the whole.
+to look at in gold or "Nothing to watch", and the pictures in one line. A
+row that is not ticked, because its review runs or a blocking point is left
+(ADR-0058), says so on it. Its buttons are "Review", which opens the page of
+that worktree and keeps the question, as "Changes" did, and "Last words". The
+question of one worktree has the same row. What two changes do together is not
+said before the check: it runs on the whole.
 
 ### A correction from there
 
@@ -269,7 +281,7 @@ repository. Then the rows of the question.
 
 - Drawings: <https://claude.ai/artifact/ADUfs1NP8Uus5SFMdMBGJE>, light and
   dark, made on 2026-12-25.
-- ADR-0058, "An agent that did not write a change reviews it before it is
-  merged", proposed on the branch `independent-reviewer`.
+- [ADR-0058](0058-an-agent-that-did-not-write-a-change-reviews-it.md), "An
+  agent that did not write a change reviews it before it is merged".
 - `scripts/readme-images` and `crates/gypaete-desktop/src/window_tests/`, for
   the scenes the pictures would come from.
