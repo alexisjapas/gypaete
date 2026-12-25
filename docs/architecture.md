@@ -1240,7 +1240,8 @@ one that is shown is brought into sight. From the list and the tabs:
   folded list and on its tab: an agent that cannot go on, "waiting" with what
   for, and a question that is open, "asks" with its title. "Review" and
   "Merge" stay beside it. The check is only for what was said to be ready. A
-  turn that ended without that has a dot, and "turn over". The count at the
+  turn that ended without that has still lids, half closed, and "turn over";
+  an agent that was asked nothing yet has them wide open. The count at the
   top of the list has them all, once for each session, as the icon has; a
   click goes from one to the next, and opens what is asked.
 - **A worktree that is ready to be merged** says so on its line, with what
@@ -1336,7 +1337,16 @@ one that is shown is brought into sight. From the list and the tabs:
   box each, and those that cannot go with the reason; to untick one can free
   another. Where `.gypaete/check` is missing, it offers to have an agent write
   it instead. Then "Merging into main" is in the list, with a page that says
-  what each brings, which step it is at, and what the user can do next. A
+  what each brings, which step it is at, and what the user can do next. For
+  as long as it lasts, the worktrees it puts together are drawn right under
+  that line, one step further and tied to its mark by the same green line,
+  and each says what it brings. This makes ADR-0044 more precise: the line of
+  the merge does not name them, since they are under it. Their order, chosen
+  by dragging them (ADR-0041), is not changed: they go with the line when the
+  merge succeeds, and are back at their place when it is given up, or when
+  one that got a commit meanwhile stays. They are not dragged meanwhile, and
+  one dropped on the merge goes first of the others. In the folded list they
+  follow its square, with a green line under each. A
   notification tells when they are merged, or when something waits for the
   user. The window does the asking (`together.rs`), because it knows what was
   reviewed.
@@ -1634,9 +1644,10 @@ is meant to be achieved. The measurements and the budgets are in
   GPUI window rendered off screen, on a daemon started inside the test
   process. They press keys, click on the parts of the window where the
   window says it drew them, and check both the grid and the pixels of the
-  rendered image. They need a graphics adapter and fonts, which the build
-  sandbox does not have, so `nix flake check` and CI skip them; they are run
-  by hand.
+  rendered image. They need a graphics adapter and fonts: plain `cargo test`
+  skips them, `cargo test -- --ignored` runs them on the graphics card of the
+  machine, and `nix flake check` runs them in its build sandbox, on the
+  software Vulkan renderer of Mesa (lavapipe) and fonts the flake gives.
 - **Icon of the notification area, exists today:** tests that run the real
   `gypaete-tray` on a session bus the test starts for itself with
   `dbus-daemon`, in front of a stand-in for the notification area, with a

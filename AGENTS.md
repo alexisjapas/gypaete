@@ -62,7 +62,8 @@ read (see CONTRIBUTING.md).
   the icon start a `dbus-daemon` of their own, which the development shell
   provides.
   `cargo test --workspace -- --ignored` runs the window tests, which
-  need a graphics adapter and fonts: run them when you touch the desktop crate.
+  need a graphics adapter and fonts: run them while you work on the desktop
+  crate. `nix flake check` runs them too, on a software renderer.
 - `nix flake check path:.` runs formatting, clippy, tests, cargo-deny and the
   package build. It is what CI runs. Run it before declaring a task finished:
   CI does not run on pushes to `main`, so between two tags it is the only

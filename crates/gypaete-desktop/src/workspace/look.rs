@@ -20,7 +20,7 @@ use super::frame::{Around, to_the_last_pixel};
 use super::order;
 use super::questions::left_open;
 use super::remotes;
-use super::together::Thread;
+use super::together::{self, Thread};
 use super::{
     Compared, DaemonBuild, Divider, DraggedTab, End, ListEdge, Said, Selection, Workspace,
 };
@@ -77,15 +77,24 @@ const COMPACT_TABS_HEIGHT: Pixels = px(32.);
 /// Tabs that have less room than this next to the list keep it for
 /// themselves: what the list says already is not said again above them.
 const NARROW_TABS: Pixels = px(480.);
-/// The cell of the main working tree of a repository in a folded list, and
-/// those of its worktrees, in rows under it: both are squares.
-const CELL: Pixels = px(34.);
-const SMALL_CELL: Pixels = px(22.);
-/// The mark of a worktree there.
-pub(super) const SMALL_MARK: Pixels = px(14.);
+/// The cells of a folded list are squares: the one of the main working tree
+/// of a repository, and under it those of its worktrees, in rows of
+/// [`places::ACROSS`]. What is between two of them is the gap.
+const SMALL_SIDE: f32 = 22.;
+const GAP: f32 = 2.;
+/// The main working tree is as wide as a row of worktrees with the gaps
+/// between them, so that their edges are its own.
+const SIDE: f32 = SMALL_SIDE * places::ACROSS as f32 + GAP * (places::ACROSS - 1) as f32;
+const CELL: Pixels = px(SIDE);
+const SMALL_CELL: Pixels = px(SMALL_SIDE);
 /// What is between two cells, and what is around those of a repository
 /// and around its name.
-pub(super) const CELL_GAP: Pixels = px(2.);
+pub(super) const CELL_GAP: Pixels = px(GAP);
+/// The mark of a worktree there, and the one of the main working tree, which
+/// is as much larger as its cell is.
+const SMALL_MARK_SIDE: f32 = 14.;
+pub(super) const SMALL_MARK: Pixels = px(SMALL_MARK_SIDE);
+const MAIN_MARK: Pixels = px(SMALL_MARK_SIDE * SIDE / SMALL_SIDE);
 const AROUND_CELLS: Pixels = px(7.);
 const AROUND_SPINE: Pixels = px(4.);
 /// How high a `+` is.
@@ -738,7 +747,7 @@ fn end_question(
 /// What ties a worktree to the main working tree above it, as `tree` draws
 /// it: a line that comes down to the middle of its name, and goes on to the
 /// next one if there is one.
-fn tie(last: bool, color: Hsla) -> impl IntoElement {
+pub(super) fn tie(last: bool, color: Hsla) -> impl IntoElement {
     div()
         .flex_shrink_0()
         .ml(px(16.))
@@ -761,9 +770,10 @@ fn tie(last: bool, color: Hsla) -> impl IntoElement {
 }
 
 /// Whether a place can be dragged among those of its repository. Where some
-/// are put together has no place of its own in the order.
-fn can_be_dragged(place: &Place, worktree: Option<&WorktreeInfo>) -> bool {
-    place.is_attached() && worktree.is_some_and(|worktree| worktree.together.is_none())
+/// are put together has no place of its own in the order, and they are not
+/// shown at theirs while it lasts.
+fn can_be_dragged(line: &Line) -> bool {
+    line.place.is_attached() && line.merge.is_none()
 }
 
 /// The green of what is merged at once, in the tree and around its button.
@@ -1257,6 +1267,7 @@ impl Workspace {
                         place: Place::default(),
                         listed: None,
                         last: true,
+                        merge: None,
                     };
                     self.place_row(index, &line, look, cx).into_any_element()
                 }
@@ -1307,13 +1318,18 @@ impl Workspace {
                 (place.repository.as_str(), place.worktree.as_str())
             }
         };
-        let order = places::attached(&self.worktrees, repository);
+        // Those that are being merged are not at their place meanwhile: what
+        // is over their lines or that of the merge is the place of the first
+        // of the others.
+        let order = self.in_their_place(repository);
         let is_merge = self.merge_at(&Place::new(repository, name)).is_some();
         let onto = if name.is_empty() || is_merge {
             order.first()
         } else {
             let known = order.iter().find(|known| **known == name);
-            known.or(order.last())
+            known
+                .or(order.first().filter(|_| self.is_merging(repository)))
+                .or(order.last())
         };
         onto.map(|onto| Place::new(repository, onto))
     }
@@ -1321,7 +1337,7 @@ impl Workspace {
     /// Where one goes that is dragged under all the worktrees of its
     /// repository.
     fn last_worktree_of(&self, repository: &str) -> Option<Place> {
-        let order = places::attached(&self.worktrees, repository);
+        let order = self.in_their_place(repository);
         order.last().map(|last| Place::new(repository, last))
     }
 
@@ -1383,6 +1399,7 @@ impl Workspace {
                         place: Place::default(),
                         listed: None,
                         last: true,
+                        merge: None,
                     };
                     groups.push((TERMINALS.to_owned(), false, vec![line]));
                 }
@@ -1464,9 +1481,8 @@ impl Workspace {
                         .into_any_element(),
                 );
             }
-            let across = places::ACROSS as f32;
             let marks = div()
-                .w(SMALL_CELL * across + CELL_GAP * (across - 1.))
+                .w(CELL)
                 .flex()
                 .flex_col()
                 .items_center()
@@ -1621,7 +1637,7 @@ impl Workspace {
         let (cell, side, corner) = if place.is_attached() {
             (SMALL_CELL, SMALL_MARK, px(5.))
         } else {
-            (CELL, px(20.), px(6.))
+            (CELL, MAIN_MARK.round(), px(8.))
         };
         let to_show = place.clone();
         div()
@@ -1656,8 +1672,9 @@ impl Workspace {
                 }),
             )
             .child(self.mark_of_line(side, mark, selected, on.dim, look))
+            .children(together::under_the_cell(line, &colors))
             .children(noted)
-            .when(can_be_dragged(place, worktree), |cell| {
+            .when(can_be_dragged(line), |cell| {
                 order::dragged_by(cell, place.clone(), &label, look)
             })
     }
@@ -1785,6 +1802,10 @@ impl Workspace {
                 Row::Terminals => (Place::default(), None),
                 Row::Worktree(line) => (line.place.clone(), line.listed),
             };
+            let further = match row {
+                Row::Worktree(line) => together::further(line),
+                _ => Pixels::ZERO,
+            };
             let worktree = listed.and_then(|listed| self.worktrees.get(listed));
             let tabs: Vec<&SessionInfo> = places::tabs(&self.sessions, &place).collect();
             let name = name_of_line(&place, worktree);
@@ -1801,7 +1822,11 @@ impl Workspace {
             let distance = remotes::on_the_line(worktree).map_or(Pixels::ZERO, |distance| {
                 small(&Voices::theirs(distance)) + px(9.)
             });
-            let tie = if place.is_attached() { px(28.) } else { px(0.) };
+            let tie = if place.is_attached() {
+                px(28.) + further
+            } else {
+                px(0.)
+            };
             let plus = if place.is_loose() { px(29.) } else { px(0.) };
             // As wide before the last words were read as after.
             let end = match self.end_of(&place) {
@@ -2052,7 +2077,7 @@ impl Workspace {
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 this.visit(to_show.clone(), window, cx);
             }))
-            .when(can_be_dragged(place, worktree), |row| {
+            .when(can_be_dragged(line), |row| {
                 order::dragged_by(row, place.clone(), &label, look)
             })
             .on_mouse_down(
@@ -2094,7 +2119,10 @@ impl Workspace {
             .flex()
             .px(px(8.))
             .when(place.is_attached(), |line_of_place| {
-                line_of_place.child(tie(line.last, colors.title_on_stone))
+                match together::ties(line, &colors) {
+                    Some(ties) => line_of_place.children(ties),
+                    None => line_of_place.child(tie(line.last, colors.title_on_stone)),
+                }
             })
             .children(thread_of_place.map(|going| thread(going, &colors)))
             .child(row)

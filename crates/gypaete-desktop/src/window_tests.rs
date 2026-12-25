@@ -3,8 +3,9 @@
 //! the real renderer drawing into an image instead of onto a screen.
 //!
 //! They need a graphics adapter (a software one is enough) and at least one
-//! installed font, which a build sandbox does not have: they are ignored by
-//! default and run with `cargo test -p gypaete-desktop -- --ignored`.
+//! installed font. `cargo test` skips them unless it is given `-- --ignored`.
+//! `nix flake check` runs them in its build sandbox, on lavapipe and the
+//! fonts the flake gives.
 //! Set `GYPAETE_SCREENSHOT_DIR` to keep the rendered images.
 
 mod questions;
@@ -2401,6 +2402,7 @@ fn line(repository: &str, worktree: &str, listed: Option<usize>, last: bool) -> 
         place: Place::new(repository, worktree),
         listed,
         last,
+        merge: None,
     })
 }
 
@@ -5582,6 +5584,8 @@ fn a_folded_list_stacks_the_worktrees_under_their_repository() {
     assert_eq!(main.size.width, main.size.height);
     assert!(first.size.width < main.size.width && main.bottom() <= first.top());
     assert!(first.top() == second.top() && first.right() < second.left());
+    // Their edges are those of the main working tree.
+    assert_eq!((first.left(), second.right()), (main.left(), main.right()));
     assert!(third.left() == first.left() && first.bottom() < third.top());
 
     // Another one is: seven, and how many are left out.
