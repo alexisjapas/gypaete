@@ -1875,7 +1875,7 @@ impl Registry {
         about: Listing,
     ) {
         // The main working tree moved on, whoever moved it: those it made
-        // late join the line as after a merge made here (ADR 0054).
+        // late join the line as after a merge made here (ADR 0057).
         let moved = worktrees
             .as_ref()
             .is_ok_and(|worktrees| self.updates.has_main_moved(ticket, worktrees));

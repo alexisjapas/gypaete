@@ -490,7 +490,7 @@ pub struct Readiness {
     pub session: Option<SessionId>,
     /// When it is [`Self::behind`]: what the main working tree has goes with
     /// it without a conflict, and the repository says how the result is
-    /// tested (ADR 0054).
+    /// tested (ADR 0057).
     pub goes_with_main: bool,
 }
 

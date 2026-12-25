@@ -882,7 +882,7 @@ impl Workspace {
 
     /// Merges alone a worktree that is ready, but that the main working tree
     /// moved on from: the two are put together and tested first, as
-    /// worktrees merged at once are (ADR 0054).
+    /// worktrees merged at once are (ADR 0057).
     pub(super) fn merge_with_main(
         &mut self,
         repository: String,

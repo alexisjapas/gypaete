@@ -92,7 +92,7 @@ impl Entry {
 
 /// Whether a worktree is still what was said to be ready, and lacks what the
 /// main working tree has since, in a way its agent has to take in: it
-/// conflicts, or the result cannot be tested apart (ADR 0054).
+/// conflicts, or the result cannot be tested apart (ADR 0057).
 fn is_late(worktree: &WorktreeInfo) -> bool {
     worktree
         .readiness
@@ -162,7 +162,7 @@ impl Updates {
     /// Takes note of where the main working tree of a repository is, from a
     /// listing numbered `ticket`, and returns whether it moved on since one
     /// that came before. Whoever moved it, with Gypaete or with git, the
-    /// worktrees that it made late are then as after a merge (ADR 0054). One
+    /// worktrees that it made late are then as after a merge (ADR 0057). One
     /// that went to another branch did not move on.
     pub(crate) fn has_main_moved(&mut self, ticket: u64, worktrees: &[WorktreeInfo]) -> bool {
         let Some(main) = worktrees.first().filter(|main| is_seen(main)) else {

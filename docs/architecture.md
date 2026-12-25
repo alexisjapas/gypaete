@@ -1013,7 +1013,7 @@ command line, and from the window for what is said at the end:
   has everything, and the worktree is listed as merged. One that is behind
   stays ready when what the main working tree got goes with it, by `git
   merge-tree`, and the repository has `.gypaete/check`
-  ([ADR-0054](adr/0054-a-ready-worktree-stays-ready-when-main-moves-on-without-a-conflict.md)):
+  ([ADR-0057](adr/0057-a-ready-worktree-stays-ready-when-main-moves-on-without-a-conflict.md)):
   it is then merged once the two are tested together. `gypaete worktree list`
   has a column for it when there is something to say. An agent is told
   of the command, by the full path of the program, when its conversation
@@ -1063,7 +1063,7 @@ command line, and from the window for what is said at the end:
   makes after each turn of an agent in the repository and when a client was
   shown it elsewhere. Only those that conflict with it, or that cannot be
   tested apart, are late in this sense
-  ([ADR-0054](adr/0054-a-ready-worktree-stays-ready-when-main-moves-on-without-a-conflict.md)).
+  ([ADR-0057](adr/0057-a-ready-worktree-stays-ready-when-main-moves-on-without-a-conflict.md)).
   The agent of the first one is asked, in its terminal, to take in the main
   branch, to resolve the conflicts, to run the tests, to commit and to run
   `gypaete ready` again. The next one has its turn once that one is merged,

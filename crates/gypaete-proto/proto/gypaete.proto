@@ -311,7 +311,7 @@ message Readiness {
   string session = 4;
   // When it is behind: what the main working tree has goes with it without
   // a conflict, and the repository says how the result is tested. It is
-  // still ready then, and is merged once tested with it (ADR 0054). False
+  // still ready then, and is merged once tested with it (ADR 0057). False
   // from a daemon that does not tell.
   bool goes_with_main = 5;
 }

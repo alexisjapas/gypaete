@@ -261,7 +261,7 @@ impl Question {
     }
 
     /// Says too that `base`, which moved on since the worktree was ready, is
-    /// tested with it before it moves (ADR 0054).
+    /// tested with it before it moves (ADR 0057).
     fn tested_with_main(mut self, base: &str) -> Self {
         let base = if base.is_empty() { "main" } else { base };
         self.text = format!(

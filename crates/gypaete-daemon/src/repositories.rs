@@ -611,7 +611,7 @@ impl Repositories {
             let (ahead, behind) = self.apart(main, worktree)?;
             // Main moved on since: what it got is not for the agent to take
             // in unless it conflicts, as the result is tested before it is
-            // merged (ADR 0054).
+            // merged (ADR 0057).
             let goes_with_main = behind > 0
                 && ahead > 0
                 && combine::has_check(&main.path).is_ok()

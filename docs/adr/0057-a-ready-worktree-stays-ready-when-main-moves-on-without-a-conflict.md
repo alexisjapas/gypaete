@@ -1,4 +1,4 @@
-# ADR-0054: A ready worktree stays ready when main moves on without a conflict
+# ADR-0057: A ready worktree stays ready when main moves on without a conflict
 
 - Status: Accepted
 - Date: 2026-12-25
