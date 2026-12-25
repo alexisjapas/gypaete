@@ -230,6 +230,10 @@ impl Workspace {
             // The model the agent runs, for an old one to be seen: said of
             // the tab that is shown, after its name.
             let model = is_selected.then(|| status::model_name(tab)).flatten();
+            // What its agent proposes is at the top of its terminal: where
+            // that is not on the screen, the tab says it.
+            let proposes = (!on_screen).then(|| status::proposes(tab)).flatten();
+            let cut_first = model.is_some() || proposes.is_some();
             let dragged = label.clone();
             let group = SharedString::from(format!("tab-{index}"));
             // What a place looks like in the list, a tab does here.
@@ -324,8 +328,17 @@ impl Workspace {
                             // first and the model last.
                             .child(
                                 tab_label(Voices::theirs(label), is_selected || waiting)
-                                    .when(model.is_some(), |label| label.flex_shrink(1000.)),
+                                    .when(cut_first, |label| label.flex_shrink(1000.)),
                             )
+                            .children(proposes.map(|proposes| {
+                                small(proposes)
+                                    .relative()
+                                    .named(&self.drawn, || format!("proposes:{}", tab.id))
+                                    .min_w_0()
+                                    .truncate()
+                                    .ours()
+                                    .opacity(0.8)
+                            }))
                             .children(model.map(|model| {
                                 small(model)
                                     .relative()
