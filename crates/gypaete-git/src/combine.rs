@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use crate::cli::{GitCli, refusal, said, unexpected};
-use crate::{Against, ChangeKind, Combined, Git, GitError, MergeCommit};
+use crate::{Against, ChangeKind, Combined, Git, GitError, Made, MergeCommit};
 
 /// Who makes the commits of a trial, and when: always the same, so that the
 /// same trial makes the same commits, and nothing piles up.
@@ -98,6 +98,61 @@ impl GitCli {
         let args = ["config", "--type=bool", "--get", "commit.gpgSign"];
         let output = self.git(Some(directory), args)?;
         Ok(output.status.success() && output.stdout.trim_ascii() == b"true")
+    }
+
+    pub(crate) fn list_commits_after(
+        &self,
+        directory: &Path,
+        commit: &str,
+        not: &[&str],
+    ) -> Result<Vec<Made>, GitError> {
+        let not: Vec<String> = not.iter().map(|other| format!("^{other}")).collect();
+        let mut args = vec!["rev-list", "--parents", "--end-of-options", commit];
+        args.extend(not.iter().map(String::as_str));
+        args.push("--");
+        let output = self.git(Some(directory), args)?;
+        refusal(&output)?;
+        let answer = String::from_utf8_lossy(&output.stdout);
+        Ok(answer
+            .lines()
+            .filter_map(|line| {
+                let mut commits = line.split_whitespace().map(str::to_owned);
+                Some(Made {
+                    commit: commits.next()?,
+                    parents: commits.collect(),
+                })
+            })
+            .collect())
+    }
+
+    pub(crate) fn list_resolved(
+        &self,
+        directory: &Path,
+        merge: &str,
+    ) -> Result<Vec<String>, GitError> {
+        // Git merges the parents again, and shows what the commit has
+        // otherwise (git 2.36).
+        let args = [
+            "show",
+            "--remerge-diff",
+            "--format=",
+            "--name-only",
+            "-z",
+            "--end-of-options",
+            merge,
+            "--",
+        ];
+        let output = self.git(Some(directory), args)?;
+        refusal(&output)?;
+        let mut files: Vec<String> = output
+            .stdout
+            .split(|byte| *byte == 0)
+            .map(|part| String::from_utf8_lossy(part).trim().to_owned())
+            .filter(|part| !part.is_empty())
+            .collect();
+        files.sort_unstable();
+        files.dedup();
+        Ok(files)
     }
 
     pub(crate) fn find_in_the_way(&self, path: &Path, commit: &str) -> Result<(), GitError> {

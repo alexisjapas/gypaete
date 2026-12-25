@@ -627,6 +627,7 @@ impl Registry {
             self.forget_the_lost();
             self.look_at_merges();
             self.go_on_with_updates();
+            self.go_on_with_sets();
             self.tell_what_is_cleared();
             self.quit_once_nothing_runs();
         }
@@ -892,6 +893,12 @@ impl Registry {
                 close,
                 delete_branch,
             } => {
+                // Something else is merged: what went on by itself is over.
+                let in_the_set = (self.merges.carried().into_iter())
+                    .any(|(of, names)| of == repository && names.contains(&name));
+                if !in_the_set {
+                    self.end_the_set(&repository);
+                }
                 if self.merges.has(&repository) {
                     let why = format!(
                         "worktrees of {repository} are being merged together: ask again once \
@@ -1879,6 +1886,9 @@ impl Registry {
         let moved = worktrees
             .as_ref()
             .is_ok_and(|worktrees| self.updates.has_main_moved(ticket, worktrees));
+        if let Ok(worktrees) = &worktrees {
+            self.follow_the_set(repository, ticket, worktrees);
+        }
         match (worktrees, about) {
             (Ok(worktrees), Listing::Changed | Listing::Merged(_)) if moved => {
                 self.updates.listed(ticket, worktrees, Merged::Yes);
@@ -1904,6 +1914,7 @@ impl Registry {
             }
             (Err(error), _) if error.code == ErrorCode::NotFound => {
                 self.updates.forget(repository);
+                self.end_the_set(repository);
             }
             (Err(error), _) => log::warn!("{repository}: {}", error.message),
         }

@@ -287,6 +287,9 @@ message Update {
     STEP_ASKED = 3;
     // Nothing goes on without the user.
     STEP_BLOCKED = 4;
+    // It is ready again, and was not merged with the set the user agreed
+    // to, for the reason in words (ADR 0056): it is for the user to merge.
+    STEP_KEPT = 5;
   }
   Step step = 1;
   // In line, the branch of the one that comes just before. Held or blocked,
@@ -1137,6 +1140,10 @@ message MergeTogether {
   bool delete_branches = 3;
   // What the session that runs the tests is given.
   StartSession start = 4;
+  // Those that conflict, at the commits the user saw: once their agents
+  // resolved it, they are merged too if they keep to what ADR 0056 allows
+  // and the check passes. Empty when the user did not tick it.
+  repeated Candidate then = 5;
 }
 
 message CancelTogether {}
@@ -1564,6 +1571,12 @@ message MergedTogether {
   repeated string names = 3;
   // For each that is still there, a sentence that says why.
   repeated string left = 4;
+  // How many sets went by themselves before this one, since the one the
+  // user agreed to (ADR 0056): 0 for that one.
+  uint32 round = 5;
+  // For each worktree of the set whose agent resolved a conflict, a
+  // sentence that names the files it resolved.
+  repeated string resolved = 6;
 }
 
 // A worktree next to the main working tree of its repository.

@@ -4893,6 +4893,8 @@ fn worktrees_that_go_together_are_tested_as_one_and_merged_at_once() {
             base: "main".to_owned(),
             names: vec!["a".to_owned(), "b".to_owned()],
             left: Vec::new(),
+            round: 0,
+            resolved: Vec::new(),
         }
     );
     // One merge commit for each, by the user, on what main had.
@@ -5455,4 +5457,302 @@ fn what_agents_say_of_their_limits_is_kept_for_their_account() {
     for session in [first, second, shell] {
         client.expect_ok(ClientRequest::CloseSession(session));
     }
+}
+
+#[test]
+fn a_set_goes_on_by_itself_through_its_conflicts_within_bounds() {
+    let directory = TestDir::new();
+    let app = directory.repository("app");
+    git(&app, &["config", "user.name", "Someone"]);
+    git(&app, &["config", "user.email", "someone@example.invalid"]);
+    write_program(&app.join(".gypaete/check"), "#!/bin/sh\nexit 0\n");
+    git(&app, &["add", "."]);
+    git(&app, &["commit", "--quiet", "--message", "check"]);
+    let _daemon = directory.start();
+    let mut client = directory.client();
+    client.add_repository(&app, "").expect("added");
+    let claude = text(&write_program(
+        &directory.0.path().join("bin").join("claude"),
+        FAKE_CLAUDE,
+    ));
+    client.expect_ok(ClientRequest::Subscribe);
+    let at_rest = |client: &mut TestClient, session: &SessionId, kind, status| {
+        client.report(session, AgentEvent::new(kind));
+        client.status(session, status);
+    };
+    let ready = |client: &mut TestClient, name: &str, session: &SessionId| {
+        let mark = ClientRequest::MarkReady {
+            directory: text(&directory.worktree("app", name)),
+            summary: String::new(),
+            session: Some(session.clone()),
+        };
+        let reply = client.request(mark);
+        assert!(matches!(reply, ServerReply::Comparison(_)), "{reply:?}");
+    };
+    let asked = |name: &str| {
+        let file = directory.data_dir().join("worktrees/app");
+        std::fs::read_to_string(file.join(format!("{name}.asked"))).unwrap_or_default()
+    };
+    let wait_until_asked = |name: &str| {
+        let deadline = Instant::now() + PATIENCE;
+        while asked(name).is_empty() {
+            assert!(Instant::now() < deadline, "{name} was not asked");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let said = asked(name);
+        assert!(said.contains("in one merge commit"), "{said:?}");
+    };
+    let head = |name: &str| git(&directory.worktree("app", name), &["rev-parse", "HEAD"]);
+
+    // All three write the same file: b and c conflict with a.
+    let mut sessions = Vec::new();
+    for name in ["a", "b", "c"] {
+        let session = client
+            .try_create(CreateSession {
+                program: claude.clone(),
+                env: vec![("PATH".to_owned(), std::env::var("PATH").expect("a PATH"))],
+                cwd: "/".to_owned(),
+                size: GridSize::new(80, 8),
+                worktree: Some(branch("app", name)),
+                ..CreateSession::default()
+            })
+            .expect("the agent starts");
+        let path = directory.worktree("app", name);
+        std::fs::write(path.join("notes"), format!("{name}\n")).expect("write a file");
+        git(&path, &["add", "notes"]);
+        git(&path, &["commit", "--quiet", "--message", name]);
+        at_rest(
+            &mut client,
+            &session.id,
+            AgentEventKind::Started,
+            Status::Idle,
+        );
+        ready(&mut client, name, &session.id);
+        sessions.push(session.id);
+    }
+    let [_, b, c] = &sessions[..] else {
+        unreachable!("three of them");
+    };
+    let candidate = |name: &str| Candidate {
+        name: name.to_owned(),
+        head: head(name),
+    };
+    client.expect_ok(ClientRequest::Together {
+        repository: "app".to_owned(),
+        request: TogetherRequest::Merge(MergeTogether {
+            worktrees: vec![candidate("a")],
+            close: sessions.clone(),
+            delete_branches: true,
+            start: start(),
+            then: vec![candidate("b"), candidate("c")],
+        }),
+    });
+    let merged_event = |client: &mut TestClient| {
+        let is_it = |event: &ServerEvent| matches!(event, ServerEvent::MergedTogether(_));
+        match client.event(is_it) {
+            ServerEvent::MergedTogether(merged) => merged,
+            other => unreachable!("{other:?}"),
+        }
+    };
+    let merged = merged_event(&mut client);
+    assert_eq!((merged.names, merged.round), (vec!["a".to_owned()], 0));
+
+    // Both are asked at once, rather than one after the other.
+    wait_until_asked("b");
+    wait_until_asked("c");
+
+    // One resolves the conflict and nothing else; the other changes more in
+    // its merge.
+    for (name, session) in [("b", b), ("c", c)] {
+        at_rest(
+            &mut client,
+            session,
+            AgentEventKind::TurnStarted,
+            Status::Working,
+        );
+        let path = directory.worktree("app", name);
+        let merging = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&path)
+            .args(["merge", "--quiet", "--no-edit", "main"])
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .output()
+            .expect("git runs");
+        assert!(!merging.status.success(), "it conflicts");
+        std::fs::write(path.join("notes"), "a\nb and c\n").expect("write a file");
+        git(&path, &["add", "notes"]);
+        if name == "c" {
+            std::fs::write(path.join("extra"), "more\n").expect("write a file");
+            git(&path, &["add", "extra"]);
+        }
+        git(&path, &["commit", "--quiet", "--no-edit"]);
+        ready(&mut client, name, session);
+    }
+    for session in [b, c] {
+        at_rest(
+            &mut client,
+            session,
+            AgentEventKind::TurnEnded,
+            Status::Done,
+        );
+    }
+
+    let merged = merged_event(&mut client);
+    assert_eq!(
+        merged,
+        MergedTogether {
+            repository: "app".to_owned(),
+            base: "main".to_owned(),
+            names: vec!["b".to_owned()],
+            left: Vec::new(),
+            round: 1,
+            resolved: vec!["b: its agent resolved notes".to_owned()],
+        }
+    );
+    let kept = "its merge of main changed extra besides what conflicted";
+    wait_for_update(&mut client, "c", Some(&UpdateStep::Kept(kept.to_owned())));
+    // It stays, ready for the user to merge.
+    let worktrees = client.worktrees("app");
+    let names: Vec<&str> = worktrees
+        .iter()
+        .map(|worktree| worktree.name.as_str())
+        .collect();
+    assert_eq!(names, ["", "c"]);
+    client.expect_ok(ClientRequest::CloseSession(c.clone()));
+}
+
+#[test]
+fn the_agent_of_a_set_of_one_whose_check_fails_is_asked_once() {
+    let directory = TestDir::new();
+    let app = directory.repository("app");
+    git(&app, &["config", "user.name", "Someone"]);
+    git(&app, &["config", "user.email", "someone@example.invalid"]);
+    let check = "#!/bin/sh\necho checking\n! grep -q broken notes\n";
+    write_program(&app.join(".gypaete/check"), check);
+    git(&app, &["add", "."]);
+    git(&app, &["commit", "--quiet", "--message", "check"]);
+    let _daemon = directory.start();
+    let mut client = directory.client();
+    client.add_repository(&app, "").expect("added");
+    let claude = text(&write_program(
+        &directory.0.path().join("bin").join("claude"),
+        FAKE_CLAUDE,
+    ));
+    client.expect_ok(ClientRequest::Subscribe);
+    let at_rest = |client: &mut TestClient, session: &SessionId, kind, status| {
+        client.report(session, AgentEvent::new(kind));
+        client.status(session, status);
+    };
+    let ready = |client: &mut TestClient, name: &str, session: &SessionId| {
+        let mark = ClientRequest::MarkReady {
+            directory: text(&directory.worktree("app", name)),
+            summary: String::new(),
+            session: Some(session.clone()),
+        };
+        let reply = client.request(mark);
+        assert!(matches!(reply, ServerReply::Comparison(_)), "{reply:?}");
+    };
+    let asked = |name: &str| {
+        let file = directory.data_dir().join("worktrees/app");
+        std::fs::read_to_string(file.join(format!("{name}.asked"))).unwrap_or_default()
+    };
+    let wait_until = |name: &str, words: &str| {
+        let deadline = Instant::now() + PATIENCE;
+        while !asked(name).contains(words) {
+            assert!(
+                Instant::now() < deadline,
+                "{name} was not asked: {:?}",
+                asked(name)
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let head = |name: &str| git(&directory.worktree("app", name), &["rev-parse", "HEAD"]);
+
+    let mut sessions = Vec::new();
+    for name in ["a", "b"] {
+        let session = client
+            .try_create(CreateSession {
+                program: claude.clone(),
+                env: vec![("PATH".to_owned(), std::env::var("PATH").expect("a PATH"))],
+                cwd: "/".to_owned(),
+                size: GridSize::new(80, 8),
+                worktree: Some(branch("app", name)),
+                ..CreateSession::default()
+            })
+            .expect("the agent starts");
+        let path = directory.worktree("app", name);
+        std::fs::write(path.join("notes"), format!("{name}\n")).expect("write a file");
+        git(&path, &["add", "notes"]);
+        git(&path, &["commit", "--quiet", "--message", name]);
+        at_rest(
+            &mut client,
+            &session.id,
+            AgentEventKind::Started,
+            Status::Idle,
+        );
+        ready(&mut client, name, &session.id);
+        sessions.push(session.id);
+    }
+    let b = sessions[1].clone();
+    let candidate = |name: &str| Candidate {
+        name: name.to_owned(),
+        head: head(name),
+    };
+    client.expect_ok(ClientRequest::Together {
+        repository: "app".to_owned(),
+        request: TogetherRequest::Merge(MergeTogether {
+            worktrees: vec![candidate("a")],
+            close: sessions.clone(),
+            delete_branches: true,
+            start: start(),
+            then: vec![candidate("b")],
+        }),
+    });
+    wait_until("b", "in one merge commit");
+
+    // Its resolution keeps to the bounds, and breaks the tests.
+    at_rest(
+        &mut client,
+        &b,
+        AgentEventKind::TurnStarted,
+        Status::Working,
+    );
+    let path = directory.worktree("app", "b");
+    let merging = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&path)
+        .args(["merge", "--quiet", "--no-edit", "main"])
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .output()
+        .expect("git runs");
+    assert!(!merging.status.success(), "it conflicts");
+    std::fs::write(path.join("notes"), "a\nbroken\n").expect("write a file");
+    git(&path, &["add", "notes"]);
+    git(&path, &["commit", "--quiet", "--no-edit"]);
+    ready(&mut client, "b", &b);
+    at_rest(&mut client, &b, AgentEventKind::TurnEnded, Status::Done);
+
+    // Its agent is told what the check printed, in its worktree, and the
+    // merge is given up: main did not move.
+    let kept = "the check failed once it was put together with main: its agent was asked to \
+                repair it";
+    wait_for_update(&mut client, "b", Some(&UpdateStep::Kept(kept.to_owned())));
+    wait_until("b", "the tests failed: exit code 1");
+    wait_until("b", "checking");
+    let names = |client: &mut TestClient| {
+        let worktrees = client.worktrees("app");
+        let names: Vec<String> = worktrees
+            .into_iter()
+            .map(|worktree| worktree.name)
+            .collect();
+        names
+    };
+    let deadline = Instant::now() + PATIENCE;
+    while names(&mut client) != ["", "b"] {
+        assert!(Instant::now() < deadline, "the merge is still there");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(git(&app, &["log", "--format=%s", "-1"]), "Merge branch 'a'");
+    client.expect_ok(ClientRequest::CloseSession(b));
 }

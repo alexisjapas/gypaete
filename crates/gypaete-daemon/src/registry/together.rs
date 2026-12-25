@@ -7,17 +7,19 @@
 //! in sessions like any other, which are looked at after each event, so that
 //! it does not matter how they end nor which daemon saw it.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::SyncSender;
 use std::thread;
 
 use gypaete_agents::{Agent, Combined};
 use gypaete_host::HostConfig;
 use gypaete_proto::{
-    Comparison, CreateSession, ErrorCode, ErrorReply, Frame, HostRequest, InWorktree,
-    MergeTogether, MergedTogether, ReadLines, ServerEvent, ServerReply, SessionId, StartSession,
-    Status, TogetherRequest, WorktreeInfo,
+    Candidate, Combination, Comparison, CreateSession, ErrorCode, ErrorReply, Frame, HostRequest,
+    InWorktree, MergeTogether, MergedTogether, ReadLines, ServerEvent, ServerReply, SessionId,
+    StartSession, Status, TogetherRequest, WorktreeInfo,
 };
 use gypaete_term::pty::Command;
 use gypaete_term::{LineText, Snapshot};
@@ -26,11 +28,11 @@ use super::{
     Event, Listing, Pending, Registry, Request, Starting, Work, close_and_wait, emulator, environ,
     what_runs,
 };
-use crate::combine::{CHECK_SCRIPT, Outcome, Repaired};
+use crate::combine::{CHECK_SCRIPT, Checked, Outcome, Repaired};
 use crate::launcher::Launch;
 use crate::messages::Topic;
 use crate::repositories::{Repositories, SETUP_SCRIPT};
-use crate::together::{Kept, Merge, Step};
+use crate::together::{Agreed, Carried, Carry, Kept, Merge, Step};
 
 /// What the session that runs the tests is called.
 const TESTS: &str = "Tests";
@@ -44,6 +46,10 @@ const SCRIPT_BRANCH: &str = "check-script";
 const PRINTED_LINES: u64 = 200;
 const PRINTED_CHARACTERS: usize = 8000;
 
+/// How many sets go by themselves after the one the user agreed to, at most
+/// (ADR 0056).
+const ROUNDS: u32 = 2;
+
 /// The merges under way.
 pub(super) struct Merges {
     under_way: Vec<UnderWay>,
@@ -52,6 +58,28 @@ pub(super) struct Merges {
     kept: Kept,
     /// Numbers the requests of this daemon to itself.
     next_request: u64,
+    /// The worktrees that go next, by themselves, once their agents resolved
+    /// their conflicts (ADR 0056).
+    carried: Vec<Carried>,
+    /// What is known of each of them besides, by repository, which is not
+    /// kept.
+    following: HashMap<String, Following>,
+}
+
+/// What a set that goes by itself is waiting for.
+#[derive(Default)]
+struct Following {
+    /// What the tests are started with.
+    start: StartSession,
+    /// The last listing of the repository, and its number: one that was
+    /// begun before the merge that made them late tells nothing.
+    listed: Vec<WorktreeInfo>,
+    ticket: u64,
+    /// Git looks at what their agents did, or the next set is being put
+    /// together.
+    checking: bool,
+    /// The worktrees of that set, at the commits they have now.
+    going: Vec<Agreed>,
 }
 
 struct UnderWay {
@@ -70,6 +98,9 @@ struct Reading {
     screen: Snapshot,
     request: Request,
     start: StartSession,
+    /// For the agent of the one worktree of a set that went by itself, rather
+    /// than one in the folder apart (ADR 0056).
+    to_its_agent: bool,
 }
 
 /// What a thread did for a merge.
@@ -97,14 +128,17 @@ pub(crate) enum Done {
         request: Request,
         done: Result<(Repaired, Comparison), ErrorReply>,
     },
+    /// What the agents of a set that goes by itself did, and which of them go
+    /// together.
+    Checked(Result<(Vec<Checked>, Combination), ErrorReply>),
 }
 
 impl Merges {
     /// Those that were under way when the last daemon stopped, with where
     /// they are kept.
     pub(super) fn open(directory: &Path) -> Self {
-        let (kept, merges) = Kept::open(directory);
-        let under_way = merges.into_iter().map(|merge| UnderWay {
+        let (kept, known) = Kept::open(directory);
+        let under_way = known.merges.into_iter().map(|merge| UnderWay {
             merge,
             busy: false,
             start: StartSession::default(),
@@ -115,7 +149,20 @@ impl Merges {
             begun: Vec::new(),
             kept,
             next_request: 1,
+            carried: known.carried,
+            following: HashMap::new(),
         }
+    }
+
+    /// The names of the worktrees that go next in each repository, by
+    /// themselves: their agents are asked at once.
+    pub(super) fn carried(&self) -> Vec<(String, Vec<String>)> {
+        (self.carried.iter())
+            .map(|carried| {
+                let names = carried.carry.then.iter().map(|agreed| agreed.name.clone());
+                (carried.repository.clone(), names.collect())
+            })
+            .collect()
     }
 
     fn of(&mut self, repository: &str) -> Option<&mut UnderWay> {
@@ -170,7 +217,10 @@ impl Merges {
     }
 
     fn keep(&self) {
-        self.kept.write(self.under_way.iter().map(|one| &one.merge));
+        self.kept.write(
+            self.under_way.iter().map(|one| &one.merge),
+            self.carried.iter(),
+        );
     }
 
     /// A request that no client made, and whose answer nobody reads.
@@ -266,12 +316,37 @@ impl Registry {
 
     // ----------------------------------------------------------- Requests
 
-    fn begin(&mut self, request: Request, repository: &str, asked: MergeTogether) {
+    fn begin(&mut self, request: Request, repository: &str, mut asked: MergeTogether) {
         if self.merges.has(repository) {
             let why = format!("worktrees of {repository} are being merged already");
             self.fail(request, ErrorCode::Failed, why);
             return;
         }
+        // The user merges something else: what went on by itself is over.
+        self.end_the_set(repository);
+        let then = std::mem::take(&mut asked.then);
+        let carry = Carry {
+            then: (then.into_iter())
+                .map(|candidate| Agreed {
+                    name: candidate.name,
+                    head: candidate.head,
+                })
+                .collect(),
+            ..Carry::default()
+        };
+        if let Err(why) = self.put_together(request, repository, asked, carry) {
+            self.fail(request, ErrorCode::Failed, why);
+        }
+    }
+
+    /// Puts worktrees together for a merge, with what goes on after it.
+    fn put_together(
+        &mut self,
+        request: Request,
+        repository: &str,
+        asked: MergeTogether,
+        carry: Carry,
+    ) -> Result<(), String> {
         // Later it does not matter: a worktree where something begins
         // meanwhile is merged at the commit that was agreed to, and stays.
         let in_the_way = self.listed().into_iter().find_map(|session| {
@@ -292,21 +367,18 @@ impl Registry {
                 .then(|| format!("session {} was opened in {name} since", session.id))
         });
         if let Some(why) = in_the_way {
-            self.fail(request, ErrorCode::Failed, why);
-            return;
+            return Err(why);
         }
         let of = repository.to_owned();
-        let begun = self.aside(repository, move |all, _| Done::Begun {
+        self.aside(repository, move |all, _| Done::Begun {
             request,
             merge: all
                 .put_together(&of, &asked.worktrees, asked.close, asked.delete_branches)
-                .map(Box::new),
+                .map(|merge| Box::new(Merge { carry, ..merge })),
             start: asked.start,
-        });
-        match begun {
-            Ok(()) => self.merges.begun.push(repository.to_owned()),
-            Err(why) => self.fail(request, ErrorCode::Failed, why),
-        }
+        })?;
+        self.merges.begun.push(repository.to_owned());
+        Ok(())
     }
 
     fn give_up(&mut self, request: Request, repository: &str) {
@@ -376,6 +448,7 @@ impl Registry {
             screen: Snapshot::default(),
             request,
             start,
+            to_its_agent: false,
         });
         self.next_subscription += 1;
         // What the tests printed, if their terminal is still there.
@@ -431,6 +504,10 @@ impl Registry {
     // ------------------------------------------------------- What was done
 
     pub(super) fn take_together(&mut self, repository: &str, done: Done) {
+        if let Done::Checked(checked) = done {
+            self.take_checked(repository, checked);
+            return;
+        }
         if let Done::Begun {
             request,
             start,
@@ -438,6 +515,24 @@ impl Registry {
         } = done
         {
             self.merges.begun.retain(|begun| begun != repository);
+            // A set that went by itself is a merge now, or is over.
+            let following = self.merges.following.remove(repository);
+            let going = following
+                .map(|following| following.going)
+                .unwrap_or_default();
+            if !going.is_empty() {
+                self.merges
+                    .carried
+                    .retain(|carried| carried.repository != repository);
+                self.updates.carry(repository, Vec::new());
+                if let Err(error) = &merge {
+                    for agreed in &going {
+                        let why = error.message.clone();
+                        (self.updates).keep_back(repository, &agreed.name, &agreed.head, why);
+                    }
+                }
+                self.merges.keep();
+            }
             match merge {
                 Ok(merge) => {
                     self.merges.under_way.push(UnderWay {
@@ -483,13 +578,46 @@ impl Registry {
                         .map(|member| member.about.name.clone())
                         .collect(),
                     left,
+                    round: one.merge.carry.round,
+                    resolved: one.merge.carry.resolved.clone(),
                 };
+                // Those that conflicted go next, once their agents resolved
+                // it, if the user agreed to it (ADR 0056).
+                let carry = &one.merge.carry;
+                let carried = (!carry.then.is_empty() && carry.round < ROUNDS).then(|| Carried {
+                    repository: repository.to_owned(),
+                    carry: Carry {
+                        then: carry.then.clone(),
+                        round: carry.round,
+                        resolved: Vec::new(),
+                        asked_to_fix: carry.asked_to_fix.clone(),
+                    },
+                    close: one.merge.close.clone(),
+                    delete_branches: one.merge.delete_branches,
+                });
+                let start = one.start.clone();
                 self.forget_merge(repository);
                 self.announce(&ServerEvent::MergedTogether(merged), Vec::new());
+                if let Some(carried) = carried {
+                    let names = carried.carry.then.iter().map(|agreed| agreed.name.clone());
+                    self.updates.carry(repository, names.collect());
+                    self.merges.carried.push(carried);
+                    // What is listed before what made them late tells
+                    // nothing.
+                    let ticket = self.next_ticket.load(Ordering::Relaxed);
+                    let following = Following {
+                        start,
+                        ticket,
+                        ..Following::default()
+                    };
+                    (self.merges.following).insert(repository.to_owned(), following);
+                    self.merges.keep();
+                }
                 // Those that were left out are late now, and it is once for
                 // all that was merged.
                 self.list_to_update(repository.to_owned(), Listing::MergedTogether);
             }
+            Done::Checked(_) => {}
             Done::GivenUp { request, done } => match done {
                 Ok(()) => {
                     self.forget_merge(repository);
@@ -771,6 +899,33 @@ impl Registry {
             one.merge.step = Step::Failed;
             one.merge.failure = failure;
         }
+        // The one worktree of a set that went by itself: its agent is asked,
+        // once (ADR 0056).
+        let for_its_agent = self.merges.of(repository).is_some_and(|one| {
+            let merge = &one.merge;
+            let [member] = &merge.members[..] else {
+                return false;
+            };
+            merge.carry.round > 0 && !merge.carry.asked_to_fix.contains(&member.about.name)
+        });
+        if for_its_agent {
+            let subscription = self.next_subscription;
+            let request = self.merges.own_request();
+            if let Some(one) = self.merges.of(repository) {
+                one.busy = true;
+                one.reading = Some(Reading {
+                    subscription,
+                    screen: Snapshot::default(),
+                    request,
+                    start: one.start.clone(),
+                    to_its_agent: true,
+                });
+                self.next_subscription += 1;
+                if let Some(tests) = one.merge.tests.clone() {
+                    self.send_to_host(&tests, HostRequest::NextFrame { subscription });
+                }
+            }
+        }
         self.tell_merges();
     }
 
@@ -822,6 +977,10 @@ impl Registry {
         let Some(reading) = one.reading.take() else {
             return;
         };
+        if reading.to_its_agent {
+            self.ask_its_agent(repository, reading, printed);
+            return;
+        }
         let merge = &one.merge;
         let members: Vec<Combined<'_>> = merge
             .members
@@ -884,11 +1043,300 @@ impl Registry {
         self.tell_merges();
     }
 
+    /// Has the agent of the one worktree of a set that went by itself repair
+    /// what failed the check, in its worktree, and gives the merge up: main
+    /// did not move (ADR 0056). What it repairs is read by the user.
+    fn ask_its_agent(&mut self, repository: &str, reading: Reading, printed: &str) {
+        let Some(one) = self.merges.of(repository) else {
+            return;
+        };
+        let merge = one.merge.clone();
+        if let Some(tests) = &merge.tests {
+            let subscription = reading.subscription;
+            self.send_to_host(tests, HostRequest::Unsubscribe { subscription });
+        }
+        let Some(member) = merge.members.first() else {
+            return;
+        };
+        let name = &member.about.name;
+        let message = Agent::asked_to_fix_the_check(
+            &member.about.branch,
+            &merge.branch,
+            &merge.root.join(CHECK_SCRIPT),
+            &merge.failure,
+            printed,
+            &self.program,
+        );
+        let agent = self
+            .listed()
+            .into_iter()
+            .filter(|session| {
+                session.repository == repository
+                    && session.worktree == *name
+                    && session.agent == Agent::Claude.name()
+                    && session.exit.is_none()
+                    && !session.stopped
+            })
+            .max_by_key(|session| session.status_unix_ms);
+        let why = match agent {
+            Some(agent) => {
+                self.messages.post(&agent.id, Topic::Repair, &message);
+                format!(
+                    "the check failed once it was put together with {}: its agent was asked to \
+                     repair it",
+                    merge.branch
+                )
+            }
+            None => format!(
+                "the check failed once it was put together with {}: {}",
+                merge.branch, merge.failure
+            ),
+        };
+        self.updates.keep_back(repository, name, &member.head, why);
+        if let Some(one) = self.merges.of(repository) {
+            one.merge.carry.then.clear();
+            one.merge.carry.asked_to_fix.push(name.clone());
+        }
+        let request = reading.request;
+        self.go_on(repository, move |all, events, merge| {
+            let done = all.remove_folder(
+                merge,
+                || what_runs(events),
+                |sessions| close_and_wait(events, sessions),
+            );
+            Done::GivenUp { request, done }
+        });
+    }
+
+    // ------------------------------------------- Sets that go by themselves
+
+    /// What went on by itself in a repository is over (ADR 0056): those that
+    /// are left are ready or late as usual.
+    pub(super) fn end_the_set(&mut self, repository: &str) {
+        let was = self.merges.carried.len();
+        self.merges
+            .carried
+            .retain(|carried| carried.repository != repository);
+        self.merges.following.remove(repository);
+        if self.merges.carried.len() != was {
+            self.updates.carry(repository, Vec::new());
+            self.merges.keep();
+        }
+    }
+
+    /// Takes note of a listing of a repository where a set goes on by
+    /// itself.
+    pub(super) fn follow_the_set(
+        &mut self,
+        repository: &str,
+        ticket: u64,
+        listed: &[WorktreeInfo],
+    ) {
+        let is_followed =
+            (self.merges.carried.iter()).any(|carried| carried.repository == repository);
+        if !is_followed {
+            return;
+        }
+        let following = self
+            .merges
+            .following
+            .entry(repository.to_owned())
+            .or_default();
+        if ticket >= following.ticket {
+            following.ticket = ticket;
+            listed.clone_into(&mut following.listed);
+        }
+    }
+
+    /// Goes on with each set that goes by itself, once every agent of it
+    /// answered: those that are ready again are looked at by git.
+    pub(super) fn go_on_with_sets(&mut self) {
+        if self.quitting.is_some() {
+            return;
+        }
+        let repositories: Vec<String> = (self.merges.carried.iter())
+            .map(|carried| carried.repository.clone())
+            .collect();
+        for repository in repositories {
+            self.go_on_with_the_set(&repository);
+        }
+    }
+
+    fn go_on_with_the_set(&mut self, repository: &str) {
+        if self.merges.has(repository) {
+            return;
+        }
+        let mut all = self.merges.carried.iter();
+        let Some(carried) = all.find(|carried| carried.repository == repository) else {
+            return;
+        };
+        let Some(following) = self.merges.following.get(repository) else {
+            // Kept by a daemon that stopped: the next listing tells.
+            self.list_to_update(repository.to_owned(), super::Listing::Changed);
+            self.merges.following.insert(
+                repository.to_owned(),
+                Following {
+                    ticket: self.next_ticket.load(Ordering::Relaxed),
+                    ..Following::default()
+                },
+            );
+            return;
+        };
+        if following.checking || following.listed.is_empty() {
+            return;
+        }
+        let mut ready = Vec::new();
+        let mut left = Vec::new();
+        for agreed in &carried.carry.then {
+            let mut listed = following.listed.iter();
+            let worktree =
+                listed.find(|worktree| worktree.name == agreed.name && !worktree.missing);
+            let readiness = worktree.and_then(|worktree| worktree.readiness.as_ref());
+            match (worktree, readiness) {
+                (Some(_), _) if self.updates.waits_for(repository, &agreed.name) => return,
+                (Some(worktree), Some(readiness)) if readiness.is_ready() => {
+                    ready.push((agreed.clone(), worktree.head.clone()));
+                }
+                // Gone, merged, or its agent stopped without saying that it
+                // is ready: its line says so.
+                _ => left.push(agreed.name.clone()),
+            }
+        }
+        if ready.is_empty() {
+            self.end_the_set(repository);
+            return;
+        }
+        let going: Vec<Agreed> = (ready.iter())
+            .map(|(agreed, head)| Agreed {
+                name: agreed.name.clone(),
+                head: head.clone(),
+            })
+            .collect();
+        if let Some(following) = self.merges.following.get_mut(repository) {
+            following.checking = true;
+            following.going = going;
+        }
+        let of = repository.to_owned();
+        let begun = self.aside(repository, move |all, _| {
+            Done::Checked(all.check_resolutions(&of, &ready))
+        });
+        if begun.is_err() {
+            self.end_the_set(repository);
+        }
+    }
+
+    /// Takes what git told of the agents of a set: those that keep to the
+    /// bounds and go together are put together, and checked.
+    fn take_checked(
+        &mut self,
+        repository: &str,
+        checked: Result<(Vec<Checked>, Combination), ErrorReply>,
+    ) {
+        let carried = self
+            .merges
+            .carried
+            .iter()
+            .find(|carried| carried.repository == repository)
+            .cloned();
+        let following = self.merges.following.get(repository);
+        let (Some(carried), Some(following)) = (carried, following.filter(|it| it.checking)) else {
+            return;
+        };
+        let start = following.start.clone();
+        let (checked, combination) = match checked {
+            Ok(checked) => checked,
+            Err(error) => {
+                let going = following.going.clone();
+                for agreed in going {
+                    let why = format!("git could not look at it: {}", error.message);
+                    self.updates
+                        .keep_back(repository, &agreed.name, &agreed.head, why);
+                }
+                self.end_the_set(repository);
+                return;
+            }
+        };
+        let mut going = Vec::new();
+        let mut then = Vec::new();
+        let mut resolved = Vec::new();
+        for one in &checked {
+            let files = match &one.resolved {
+                Ok(files) => files,
+                Err(why) => {
+                    let why = why.clone();
+                    self.updates
+                        .keep_back(repository, &one.agreed.name, &one.head, why);
+                    continue;
+                }
+            };
+            let mut members = combination.members.iter();
+            let member = members.find(|member| member.name == one.agreed.name);
+            if member.is_some_and(|member| member.conflict.is_some()) {
+                // It conflicts with another of the set: it goes after.
+                then.push(one.agreed.clone());
+                continue;
+            }
+            if !files.is_empty() {
+                resolved.push(format!(
+                    "{}: its agent resolved {}",
+                    one.agreed.name,
+                    files.join(", ")
+                ));
+            }
+            going.push(Candidate {
+                name: one.agreed.name.clone(),
+                head: one.head.clone(),
+            });
+        }
+        if going.is_empty() || !combination.has_check {
+            self.end_the_set(repository);
+            return;
+        }
+        if let Some(following) = self.merges.following.get_mut(repository) {
+            following.going = (going.iter())
+                .map(|candidate| Agreed {
+                    name: candidate.name.clone(),
+                    head: candidate.head.clone(),
+                })
+                .collect();
+        }
+        let asked = MergeTogether {
+            worktrees: going,
+            close: carried.close.clone(),
+            delete_branches: carried.delete_branches,
+            start,
+            then: Vec::new(),
+        };
+        let carry = Carry {
+            then,
+            round: carried.carry.round + 1,
+            resolved,
+            asked_to_fix: carried.carry.asked_to_fix.clone(),
+        };
+        let request = self.merges.own_request();
+        if let Err(why) = self.put_together(request, repository, asked, carry) {
+            let going = self.merges.following.get(repository);
+            let going = going
+                .map(|following| following.going.clone())
+                .unwrap_or_default();
+            for agreed in going {
+                let why = why.clone();
+                self.updates
+                    .keep_back(repository, &agreed.name, &agreed.head, why);
+            }
+            self.end_the_set(repository);
+        }
+    }
+
     // -------------------------------------------------------- Starting up
 
     /// Goes on with what was under way when the last daemon stopped. Nothing
     /// is merged of what it did not see to its end: the user is asked.
     pub(super) fn take_merges_up(&mut self) {
+        // Their agents are asked at once, as they were.
+        for (repository, names) in self.merges.carried() {
+            self.updates.carry(&repository, names);
+        }
         let known: Vec<(String, Step)> = (self.merges.under_way.iter())
             .map(|one| (one.merge.repository.clone(), one.merge.step))
             .collect();

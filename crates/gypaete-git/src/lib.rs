@@ -91,6 +91,13 @@ pub enum Combined {
     Conflict { files: Vec<String> },
 }
 
+/// A commit, with those it was made on: one, or more for a merge.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Made {
+    pub commit: String,
+    pub parents: Vec<String>,
+}
+
 /// A merge commit to make, of what [`Git::combine`] found.
 #[derive(Clone, Copy, Debug)]
 pub struct MergeCommit<'a> {
@@ -247,6 +254,19 @@ pub trait Git: Send + Sync + fmt::Debug + 'static {
     /// name. It is of the user, and signed if they have their commits signed.
     /// Git refuses when it does not know who they are.
     fn commit_merge(&self, directory: &Path, merge: MergeCommit<'_>) -> Result<String, GitError>;
+
+    /// The commits that lead to `commit` and to none of `not`, the newest
+    /// first, in the repository `directory` is in.
+    fn commits_after(
+        &self,
+        directory: &Path,
+        commit: &str,
+        not: &[&str],
+    ) -> Result<Vec<Made>, GitError>;
+
+    /// The files of a merge commit that are not as git merges its parents by
+    /// itself: what was resolved by hand, and what was changed besides.
+    fn resolved_in(&self, directory: &Path, merge: &str) -> Result<Vec<String>, GitError>;
 
     /// Ties a repository whose main working tree was moved to `directory`
     /// to its worktrees again: those that stayed where they were, and those

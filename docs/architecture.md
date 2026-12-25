@@ -1368,6 +1368,28 @@ one that is shown is brought into sight. From the list and the tabs:
   notification tells when they are merged, or when something waits for the
   user. The window does the asking (`together.rs`), because it knows what is
   shown and what was read.
+- **Those that conflict go next, by themselves**
+  ([ADR-0056](adr/0056-one-agreement-carries-a-set-of-worktrees-through-their-conflicts.md)),
+  when the box "Then merge those that conflict" of that question stays
+  ticked, which it is unless the user unticks it. The window names them in
+  the request, with the commits it showed; the daemon keeps them, with the
+  set, in `together.json`. Once the first set is merged, their agents are
+  all asked at once to take main in, in one merge commit that changes only
+  what conflicts. When every one of them answered, git looks at each that
+  is ready again (`combine::check_resolutions`): the commits agreed to are
+  still in its branch, what came after is nothing but merges of main, and
+  `git show --remerge-diff` finds no file changed beyond those `git
+  merge-tree` finds in conflict. Those that keep to that and go together are
+  put together and checked as a set of their own, and main moves if the
+  check passes; one that conflicts with another of them waits for the next
+  round, and there are two at most. One that goes beyond the bounds stays,
+  ready for the user to merge, and its line says why ("not merged by
+  itself"), until it has another commit. When the check of such a set of one
+  fails, its agent is asked once, in its worktree, with what the check
+  printed, and the set is given up: what the agent repairs is beyond the
+  bounds, so it is the user who merges it. The notification of each round
+  names the files each agent resolved. A merge that the user asks for, of
+  one or of several, ends what goes on by itself in that repository.
 - **It is merged on the word of its agent.** Once no agent there works or
   waits, its line has a button "Merge", and so does the bar above its tabs
   (ADR-0055). Comments that were not sent make it "Review", which opens

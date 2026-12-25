@@ -52,6 +52,45 @@ pub(crate) struct Merge {
     pub(crate) ask: String,
     /// How the tests last failed.
     pub(crate) failure: String,
+    /// What goes on after it (ADR 0056).
+    pub(crate) carry: Carry,
+}
+
+/// What goes on after a merge, when the user agreed to more than it: those
+/// that conflict go next, once their agents resolved it (ADR 0056).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Carry {
+    /// The worktrees that go next, at the commits the user agreed to.
+    pub(crate) then: Vec<Agreed>,
+    /// How many sets went by themselves before this one: 0 for the one the
+    /// user agreed to.
+    pub(crate) round: u32,
+    /// What is told once it is merged: a sentence for each that was
+    /// resolved, with its files.
+    pub(crate) resolved: Vec<String>,
+    /// The worktrees whose agent was asked to repair what failed the check:
+    /// it is asked once.
+    pub(crate) asked_to_fix: Vec<String>,
+}
+
+/// A worktree, and the commit the user agreed to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Agreed {
+    pub(crate) name: String,
+    pub(crate) head: String,
+}
+
+/// The worktrees that go next, between two merges: their agents take in
+/// what was merged (ADR 0056).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Carried {
+    pub(crate) repository: String,
+    /// `then` is those that are still to go, and `round` how many sets went
+    /// by themselves already.
+    pub(crate) carry: Carry,
+    /// What the user agreed to for the first set.
+    pub(crate) close: Vec<SessionId>,
+    pub(crate) delete_branches: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -127,6 +166,13 @@ impl Merge {
     }
 }
 
+/// What is kept from one daemon to the next.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Known {
+    pub(crate) merges: Vec<Merge>,
+    pub(crate) carried: Vec<Carried>,
+}
+
 /// The file they are kept in.
 pub(crate) struct Kept {
     file: Keeper,
@@ -135,7 +181,7 @@ pub(crate) struct Kept {
 impl Kept {
     /// Reads what is kept in `directory`. What cannot be used is left alone
     /// until something else is to be kept.
-    pub(crate) fn open(directory: &Path) -> (Self, Vec<Merge>) {
+    pub(crate) fn open(directory: &Path) -> (Self, Known) {
         let path = directory.join(FILE_NAME);
         let text = match crate::files::read(&path) {
             Ok(text) => text,
@@ -144,25 +190,32 @@ impl Kept {
                 None
             }
         };
-        let merges = text.map(|text| {
+        let known = text.map(|text| {
             parse(&text).unwrap_or_else(|reason| {
                 log::warn!("{} cannot be used: {reason}", path.display());
-                Vec::new()
+                Known::default()
             })
         });
         let kept = Self {
             file: Keeper::new(directory, FILE_NAME),
         };
-        (kept, merges.unwrap_or_default())
+        (kept, known.unwrap_or_default())
     }
 
     /// Has them written, without waiting for it.
-    pub(crate) fn write<'a>(&self, merges: impl Iterator<Item = &'a Merge>) {
-        self.file.write(render(merges));
+    pub(crate) fn write<'a>(
+        &self,
+        merges: impl Iterator<Item = &'a Merge>,
+        carried: impl Iterator<Item = &'a Carried>,
+    ) {
+        self.file.write(render(merges, carried));
     }
 }
 
-fn render<'a>(merges: impl Iterator<Item = &'a Merge>) -> String {
+fn render<'a>(
+    merges: impl Iterator<Item = &'a Merge>,
+    carried: impl Iterator<Item = &'a Carried>,
+) -> String {
     let session = |id: &Option<SessionId>| id.as_ref().map(ToString::to_string);
     let merges: Vec<Value> = merges
         .map(|merge| {
@@ -198,15 +251,40 @@ fn render<'a>(merges: impl Iterator<Item = &'a Merge>) -> String {
                 "was_built_again": merge.was_built_again,
                 "ask": merge.ask,
                 "failure": merge.failure,
+                "carry": render_carry(&merge.carry),
             })
         })
         .collect();
-    let mut text = format!("{:#}", json!({ "version": FILE_VERSION, "merges": merges }));
+    let carried: Vec<Value> = carried
+        .map(|carried| {
+            let close: Vec<&str> = carried.close.iter().map(SessionId::as_str).collect();
+            json!({
+                "repository": carried.repository,
+                "carry": render_carry(&carried.carry),
+                "close": close,
+                "delete_branches": carried.delete_branches,
+            })
+        })
+        .collect();
+    let all = json!({ "version": FILE_VERSION, "merges": merges, "carried": carried });
+    let mut text = format!("{all:#}");
     text.push('\n');
     text
 }
 
-fn parse(text: &str) -> Result<Vec<Merge>, String> {
+fn render_carry(carry: &Carry) -> Value {
+    let then: Vec<Value> = (carry.then.iter())
+        .map(|agreed| json!({ "name": agreed.name, "head": agreed.head }))
+        .collect();
+    json!({
+        "then": then,
+        "round": carry.round,
+        "resolved": carry.resolved,
+        "asked_to_fix": carry.asked_to_fix,
+    })
+}
+
+fn parse(text: &str) -> Result<Known, String> {
     let value: Value = serde_json::from_str(text).map_err(|error| error.to_string())?;
     let version = value
         .get("version")
@@ -219,7 +297,67 @@ fn parse(text: &str) -> Result<Vec<Merge>, String> {
     }
     let merges = value.get("merges").and_then(Value::as_array);
     let merges = merges.ok_or("it holds no list of merges")?;
-    merges.iter().map(merge).collect()
+    // A file of an older Gypaete has none.
+    let carried = value.get("carried").and_then(Value::as_array);
+    Ok(Known {
+        merges: merges.iter().map(merge).collect::<Result<_, String>>()?,
+        carried: carried
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+            .iter()
+            .map(carried_of)
+            .collect::<Result<_, String>>()?,
+    })
+}
+
+fn texts_of(entry: &Value, key: &str) -> Vec<String> {
+    let list = entry.get(key).and_then(Value::as_array);
+    let list = list.map(Vec::as_slice).unwrap_or_default();
+    list.iter()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect()
+}
+
+fn sessions_of(entry: &Value, key: &str) -> Vec<SessionId> {
+    texts_of(entry, key)
+        .into_iter()
+        .map(SessionId::new)
+        .collect()
+}
+
+fn carry_of(entry: &Value) -> Result<Carry, String> {
+    let Some(carry) = entry.get("carry") else {
+        return Ok(Carry::default());
+    };
+    let then = carry.get("then").and_then(Value::as_array);
+    let then = then.map(Vec::as_slice).unwrap_or_default();
+    Ok(Carry {
+        then: then
+            .iter()
+            .map(|agreed| {
+                Ok(Agreed {
+                    name: text_of(agreed, "name")?,
+                    head: text_of(agreed, "head")?,
+                })
+            })
+            .collect::<Result<_, String>>()?,
+        round: u32::try_from(count_of(carry, "round")).unwrap_or(u32::MAX),
+        resolved: texts_of(carry, "resolved"),
+        asked_to_fix: texts_of(carry, "asked_to_fix"),
+    })
+}
+
+fn carried_of(entry: &Value) -> Result<Carried, String> {
+    Ok(Carried {
+        repository: text_of(entry, "repository")?,
+        carry: carry_of(entry)?,
+        close: sessions_of(entry, "close"),
+        delete_branches: entry
+            .get("delete_branches")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+    })
 }
 
 fn merge(entry: &Value) -> Result<Merge, String> {
@@ -258,11 +396,7 @@ fn merge(entry: &Value) -> Result<Merge, String> {
         combined: text("combined")?,
         tested: text("tested")?,
         repairs: count_of(entry, "repairs"),
-        close: list("close")
-            .iter()
-            .filter_map(Value::as_str)
-            .map(SessionId::new)
-            .collect(),
+        close: sessions_of(entry, "close"),
         delete_branches: flag("delete_branches"),
         step: Step::from_name(&step).ok_or_else(|| format!("{step:?} is no step of a merge"))?,
         tests: session("tests"),
@@ -270,6 +404,7 @@ fn merge(entry: &Value) -> Result<Merge, String> {
         was_built_again: flag("was_built_again"),
         ask: text("ask")?,
         failure: text("failure")?,
+        carry: carry_of(entry)?,
     })
 }
 
@@ -316,12 +451,36 @@ mod tests {
             was_built_again: true,
             ask: "the tests ended while no daemon ran".to_owned(),
             failure: "exit code 1".to_owned(),
+            carry: Carry {
+                then: vec![Agreed {
+                    name: "wren".to_owned(),
+                    head: "aa01".to_owned(),
+                }],
+                round: 1,
+                resolved: vec!["fix: its agent resolved src/tabs.rs".to_owned()],
+                asked_to_fix: vec!["tarn".to_owned()],
+            },
+        };
+        let carried = Carried {
+            repository: "app".to_owned(),
+            carry: merge(Step::Testing).carry,
+            close: vec![SessionId::new("9")],
+            delete_branches: true,
         };
         for (step, _) in Step::ALL {
-            let merges = vec![merge(step)];
-            assert_eq!(parse(&render(merges.iter())), Ok(merges));
+            let known = Known {
+                merges: vec![merge(step)],
+                carried: vec![carried.clone()],
+            };
+            let text = render(known.merges.iter(), known.carried.iter());
+            assert_eq!(parse(&text), Ok(known));
         }
-        assert_eq!(parse(&render([].iter())), Ok(Vec::new()));
+        assert_eq!(parse(&render([].iter(), [].iter())), Ok(Known::default()));
+        // As an older Gypaete wrote it.
+        let older = render([merge(Step::Testing)].iter(), [].iter());
+        let older = older.replace(r#""carried": [],"#, "");
+        let parsed = parse(&older).expect("it is read");
+        assert!(parsed.carried.is_empty());
         assert!(parse(r#"{"version": 2, "merges": []}"#).is_err());
         assert!(parse(r#"{"version": 1, "merges": [{}]}"#).is_err());
     }

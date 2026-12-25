@@ -203,6 +203,13 @@ terminal can be started too.
   agree once: they are put together apart, `.gypaete/check` runs on the result,
   and the main branch only moves if it succeeds. When it fails, a Claude Code is
   asked to repair. Without that script, nothing is merged together.
+- **Those that conflict, next.** The same question has a box, ticked: "Then
+  merge those that conflict, once their agents resolved it and the check
+  passes". Their agents are asked at once to take the main branch in, and those
+  whose merge changes only the files that conflicted are merged by themselves
+  if the check passes, for two rounds at most. One that did more stays ready,
+  and its line says why: you merge it. The notification names the files each
+  agent resolved. This is for Claude Code only.
 - **Push, pull and fetch** are in the window, with how far a branch is from its
   remote. The remotes are fetched every five minutes while a window is open;
   "Settings" stops that.

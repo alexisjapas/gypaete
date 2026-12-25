@@ -66,6 +66,9 @@ pub(crate) struct Picks {
     pub(crate) rows: Vec<Pick>,
     /// A box that is ticked unless the user unticks it.
     pub(crate) delete_branches: bool,
+    /// The same, for those that conflict to go after, once their agents
+    /// resolved it and the check passes (ADR 0056).
+    pub(crate) carry_on: bool,
     /// The box that Space is for, once the arrows were used: a row or, past
     /// the last one, the box of the branches.
     at: Option<usize>,
@@ -772,6 +775,7 @@ impl Workspace {
             repository: repository.to_owned(),
             rows: rows.collect(),
             delete_branches: true,
+            carry_on: true,
             ..Picks::default()
         };
         // As it was left, for those that are still what they were.
@@ -785,6 +789,7 @@ impl Workspace {
                 }
             }
             picks.delete_branches = aside.delete_branches;
+            picks.carry_on = aside.carry_on;
         }
         let answer = self.groups.tried.get(repository);
         let answer = answer.and_then(|tried| tried.answer.clone());
@@ -899,6 +904,7 @@ impl Workspace {
             close,
             delete_branches,
             start: start(),
+            then: Vec::new(),
         });
         self.groups.awaited = Some((repository.clone(), self.place.clone()));
         self.ask_of_the_merge(repository, "It was not merged", merge, window, cx);
@@ -934,6 +940,14 @@ impl Workspace {
             }
         }
         self.try_picks(cx);
+        cx.notify();
+    }
+
+    /// Ticks or unticks the box for those that conflict.
+    fn toggle_carry(&mut self, cx: &mut Context<Self>) {
+        if let Some(Said::Together(picks)) = &mut self.said {
+            picks.carry_on = !picks.carry_on;
+        }
         cx.notify();
     }
 
@@ -993,7 +1007,8 @@ impl Workspace {
         let going = self.going(picks);
         let repository = picks.repository.clone();
         let has_check = picks.told.as_ref().is_some_and(|(_, told)| told.has_check);
-        if self.is_alone(picks, &going) {
+        let then = self.to_carry_on(picks);
+        if self.is_alone(picks, &going) && then.is_empty() {
             let (name, head) = (going[0].name.clone(), going[0].head.clone());
             let delete = picks.delete_branches;
             self.remove_worktree(repository, name, Some(head), delete, window, cx);
@@ -1003,8 +1018,10 @@ impl Workspace {
             self.have_the_check_written(repository, window, cx);
             return;
         }
+        // Those that go after too, with the agents that resolve them.
         let close = going
             .iter()
+            .chain(then.iter())
             .flat_map(|pick| {
                 let (mut active, inactive) = self.inside(&repository, &pick.name);
                 active.extend(inactive);
@@ -1023,9 +1040,43 @@ impl Workspace {
             close,
             delete_branches: picks.delete_branches,
             start: start(),
+            then: (then.iter())
+                .map(|pick| Candidate {
+                    name: pick.name.clone(),
+                    head: pick.head.clone(),
+                })
+                .collect(),
         });
         self.groups.awaited = Some((repository.clone(), self.place.clone()));
         self.ask_of_the_merge(repository, "They were not merged", merge, window, cx);
+    }
+
+    /// Those that conflict, that go after the others once their agents
+    /// resolved it, if the box for it is ticked (ADR 0056).
+    fn conflicting<'a>(&self, picks: &'a Picks) -> Vec<&'a Pick> {
+        let Some((_, told)) = &picks.told else {
+            return Vec::new();
+        };
+        (picks.rows.iter())
+            .filter(|pick| {
+                let place = Place::new(&picks.repository, &pick.name);
+                let mut members = told.members.iter();
+                pick.wanted
+                    && self.head_of(&place) == pick.head
+                    && self.kept_aside(&place).is_none()
+                    && members.any(|member| member.name == pick.name && member.conflict.is_some())
+            })
+            .collect()
+    }
+
+    fn to_carry_on<'a>(&self, picks: &'a Picks) -> Vec<&'a Pick> {
+        // Without the script that runs the tests, nothing goes by itself.
+        let has_check = picks.told.as_ref().is_some_and(|(_, told)| told.has_check);
+        if picks.carry_on && has_check {
+            self.conflicting(picks)
+        } else {
+            Vec::new()
+        }
     }
 
     /// Has an agent write the script that runs the tests, or shows where one
@@ -1186,12 +1237,20 @@ impl Workspace {
         }
         let base = base_in_words(&merged.base);
         let names: Vec<&str> = merged.names.iter().map(String::as_str).collect();
+        // A set that went by itself, once its agents resolved their
+        // conflicts (ADR 0056).
+        let then = if merged.round > 0 {
+            " after their conflicts"
+        } else {
+            ""
+        };
         let title = match names[..] {
-            [one] => format!("{one} merged into {base}"),
-            _ => format!("{} merged into {base}", names.len()),
+            [one] => format!("{one} merged into {base}{then}"),
+            _ => format!("{} merged into {base}{then}", names.len()),
         };
         let body: Vec<String> = [names.join(", ")]
             .into_iter()
+            .chain(merged.resolved.iter().cloned())
             .chain(merged.left.iter().cloned())
             .collect();
         let notice = Notice {
@@ -1240,7 +1299,7 @@ impl Workspace {
         let going = self.going(picks);
         let told = picks.told.as_ref().map(|(_, told)| told);
         let base = base_in_words(told.map_or("", |told| &told.base));
-        let alone = self.is_alone(picks, &going);
+        let alone = self.is_alone(picks, &going) && self.to_carry_on(picks).is_empty();
         let has_check = alone || told.is_none_or(|told| told.has_check);
         let title = match going[..] {
             [] => "Merge together?".to_owned(),
@@ -1397,6 +1456,38 @@ impl Workspace {
                 .child(tick_box(picks.delete_branches, look))
                 .child(words)
         });
+        // Those that conflict go after, once their agents resolved it.
+        let conflicting = self.conflicting(picks).len();
+        let carry = (has_check && conflicting > 0).then(|| {
+            let words = match conflicting {
+                1 => {
+                    "Then merge the one that conflicts, once its agent resolved it and the check \
+                      passes"
+                }
+                _ => {
+                    "Then merge those that conflict, once their agents resolved it and the check \
+                      passes"
+                }
+            };
+            div()
+                .id("carry")
+                .named(&self.drawn, || "carry".to_owned())
+                .relative()
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .px(px(4.))
+                .py(px(2.))
+                .rounded(px(5.))
+                .border_1()
+                .border_color(colors.accent.opacity(0.))
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.toggle_carry(cx);
+                }))
+                .child(tick_box(picks.carry_on, look))
+                .child(div().flex_1().min_w_0().child(words))
+        });
         let agree = main_button("agree", agree, self.can_agree(), false, look)
             .named(&self.drawn, || "agree".to_owned())
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
@@ -1423,6 +1514,7 @@ impl Workspace {
                         .children(rows),
                 )
                 .child(div().text_color(colors.dim).child(SharedString::from(text)))
+                .children(carry)
                 .children(branches),
             "Enter agrees, Space ticks",
             [Some(refuse), Some(agree)],

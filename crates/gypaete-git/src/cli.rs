@@ -7,7 +7,7 @@ use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::{
-    Against, Change, Changes, Checkout, Combined, Git, GitError, Lines, MINIMUM_VERSION,
+    Against, Change, Changes, Checkout, Combined, Git, GitError, Lines, MINIMUM_VERSION, Made,
     MergeCommit, Part, Published, Worktree, porcelain,
 };
 
@@ -288,6 +288,19 @@ impl Git for GitCli {
 
     fn commit_merge(&self, directory: &Path, merge: MergeCommit<'_>) -> Result<String, GitError> {
         self.write_merge(directory, merge)
+    }
+
+    fn commits_after(
+        &self,
+        directory: &Path,
+        commit: &str,
+        not: &[&str],
+    ) -> Result<Vec<Made>, GitError> {
+        self.list_commits_after(directory, commit, not)
+    }
+
+    fn resolved_in(&self, directory: &Path, merge: &str) -> Result<Vec<String>, GitError> {
+        self.list_resolved(directory, merge)
     }
 
     fn repair_worktrees(&self, directory: &Path, moved: &[PathBuf]) -> Result<(), GitError> {

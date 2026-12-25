@@ -23,6 +23,7 @@ pub(super) fn on_the_line(update: &Update, base: &str) -> Option<Voices> {
         UpdateStep::Held(why) => Voices::ours("to update").then_theirs(why),
         UpdateStep::Asked => Voices::ours("taking in ").and_theirs(base),
         UpdateStep::Blocked(why) => Voices::ours("not updated").then_theirs(why),
+        UpdateStep::Kept(why) => Voices::ours("not merged by itself").then_theirs(why),
         UpdateStep::Unknown => return None,
     })
 }
@@ -36,6 +37,9 @@ fn in_a_sentence(update: &Update, base: &str) -> Option<String> {
         UpdateStep::Held(why) => format!("Its agent is to be asked to take in {base}: {why}"),
         UpdateStep::Asked => format!("Its agent was asked to take in {base}"),
         UpdateStep::Blocked(why) => format!("Not updated: {why}"),
+        UpdateStep::Kept(why) => {
+            format!("It was not merged by itself with the others: {why}. It is for you to merge")
+        }
         UpdateStep::Unknown => return None,
     })
 }

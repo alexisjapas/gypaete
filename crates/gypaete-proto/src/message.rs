@@ -473,6 +473,9 @@ pub enum UpdateStep {
     Asked,
     /// Nothing goes on without the user, for this reason.
     Blocked(String),
+    /// It is ready again, and was not merged by itself with the set the user
+    /// agreed to, for this reason (ADR 0056).
+    Kept(String),
 }
 
 /// Work that was said to be ready to be merged (ADR 0028).
@@ -2390,6 +2393,7 @@ fn update_to_wire(update: &Update) -> wire::Update {
         UpdateStep::Held(why) => (Step::Held, why.as_str()),
         UpdateStep::Asked => (Step::Asked, ""),
         UpdateStep::Blocked(why) => (Step::Blocked, why.as_str()),
+        UpdateStep::Kept(why) => (Step::Kept, why.as_str()),
     };
     wire::Update {
         step: step as i32,
@@ -2406,6 +2410,7 @@ fn update_from_wire(update: wire::Update) -> Update {
         Step::Held => UpdateStep::Held(update.words),
         Step::Asked => UpdateStep::Asked,
         Step::Blocked => UpdateStep::Blocked(update.words),
+        Step::Kept => UpdateStep::Kept(update.words),
     };
     Update {
         step,
@@ -2791,6 +2796,10 @@ mod tests {
                 close: vec![SessionId::new("s7")],
                 delete_branches: true,
                 start: start(),
+                then: vec![Candidate {
+                    name: "wren".to_owned(),
+                    head: "aa01".to_owned(),
+                }],
             })),
             together(TogetherRequest::Cancel),
             together(TogetherRequest::Repair(start())),
@@ -3167,6 +3176,8 @@ mod tests {
                     base: "main".to_owned(),
                     names: vec!["tarn".to_owned(), "ibex".to_owned()],
                     left: vec!["ibex has 1 commit since".to_owned()],
+                    round: 1,
+                    resolved: vec!["tarn: its agent resolved src/tabs.rs".to_owned()],
                 }),
                 ServerEvent::Quitting,
             ]

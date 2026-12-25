@@ -200,6 +200,14 @@ fn worktrees_that_go_together_are_shown_asked_about_and_merged_at_once() {
         .wait_for_window("it can be agreed to", |window| window.can_agree());
     assert_eq!(bench.wanted(), [COLORS, ROUTE, BLINKS]);
     bench.in_both_themes("together_asked");
+    // The one that conflicts goes after, once its agent resolved it, unless
+    // the box is unticked (ADR 0056).
+    assert!(bench.picks().carry_on);
+    bench.harness.click_on("carry");
+    assert!(!bench.picks().carry_on);
+    bench.harness.picture("together_asked_without_carrying_on");
+    bench.harness.click_on("carry");
+    assert!(bench.picks().carry_on);
     bench.harness.click_on(&format!("pick:{COLORS}"));
     bench
         .harness

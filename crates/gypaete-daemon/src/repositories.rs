@@ -1574,7 +1574,9 @@ pub(crate) fn git_error(error: GitError) -> ErrorReply {
 
 #[cfg(test)]
 mod tests {
-    use gypaete_git::{Against, Change, Changes, Combined, Lines, MergeCommit, Part, Published};
+    use gypaete_git::{
+        Against, Change, Changes, Combined, Lines, Made, MergeCommit, Part, Published,
+    };
 
     use super::*;
 
@@ -1784,6 +1786,14 @@ mod tests {
 
         fn commit_merge(&self, _: &Path, _: MergeCommit<'_>) -> Result<String, GitError> {
             Ok(String::new())
+        }
+
+        fn commits_after(&self, _: &Path, _: &str, _: &[&str]) -> Result<Vec<Made>, GitError> {
+            Ok(Vec::new())
+        }
+
+        fn resolved_in(&self, _: &Path, _: &str) -> Result<Vec<String>, GitError> {
+            Ok(Vec::new())
         }
 
         fn repair_worktrees(&self, _: &Path, _: &[PathBuf]) -> Result<(), GitError> {

@@ -45,6 +45,9 @@ pub struct MergeTogether {
     pub delete_branches: bool,
     /// What the session that runs the tests is given.
     pub start: StartSession,
+    /// Those that conflict, at the commits the user saw: they are merged
+    /// after, once their agents resolved it, within the bounds of ADR 0056.
+    pub then: Vec<Candidate>,
 }
 
 /// Which worktrees can be merged at once.
@@ -132,6 +135,11 @@ pub struct MergedTogether {
     pub names: Vec<String>,
     /// For each that is still there, a sentence that says why.
     pub left: Vec<String>,
+    /// How many sets went by themselves before this one (ADR 0056).
+    pub round: u32,
+    /// For each whose agent resolved a conflict, a sentence that names the
+    /// files.
+    pub resolved: Vec<String>,
 }
 
 fn candidates_to_wire(candidates: &[Candidate]) -> Vec<wire::Candidate> {
@@ -164,6 +172,7 @@ pub(crate) fn request_to_wire(
             close: merge.close.iter().map(ToString::to_string).collect(),
             delete_branches: merge.delete_branches,
             start: Some(start_to_wire(&merge.start)),
+            then: candidates_to_wire(&merge.then),
         })),
         TogetherRequest::Cancel => Some(Body::Cancel(wire::CancelTogether {})),
         TogetherRequest::Repair(start) => Some(Body::Repair(start_to_wire(start))),
@@ -192,6 +201,7 @@ pub(crate) fn request_from_wire(
             close: merge.close.into_iter().map(SessionId::new).collect(),
             delete_branches: merge.delete_branches,
             start: start_from_wire(merge.start.unwrap_or_default())?,
+            then: candidates_from_wire(merge.then),
         }),
         Some(Body::Cancel(_)) => TogetherRequest::Cancel,
         Some(Body::Repair(start)) => TogetherRequest::Repair(start_from_wire(start)?),
@@ -304,6 +314,8 @@ pub(crate) fn merged_to_wire(merged: &MergedTogether) -> wire::MergedTogether {
         base: merged.base.clone(),
         names: merged.names.clone(),
         left: merged.left.clone(),
+        round: merged.round,
+        resolved: merged.resolved.clone(),
     }
 }
 
@@ -313,5 +325,7 @@ pub(crate) fn merged_from_wire(merged: wire::MergedTogether) -> MergedTogether {
         base: merged.base,
         names: merged.names,
         left: merged.left,
+        round: merged.round,
+        resolved: merged.resolved,
     }
 }

@@ -35,6 +35,12 @@ pub(crate) struct Updates {
     /// Where the main working tree of each repository was last seen: the
     /// listing that told it, its branch and its commit.
     mains: HashMap<String, (u64, String, String)>,
+    /// By repository, the worktrees whose agents are asked at once: they go
+    /// together next (ADR 0056).
+    at_once: HashMap<String, Vec<String>>,
+    /// The worktrees that were not merged with the set they were in: the
+    /// repository, the name, the commit and why.
+    kept: Vec<(String, String, String, String)>,
 }
 
 /// Whether a listing comes after a merge.
@@ -103,7 +109,7 @@ fn is_late(worktree: &WorktreeInfo) -> bool {
 impl Updates {
     /// Nothing is in a line: there is nothing to go on with.
     pub(crate) fn is_empty(&self) -> bool {
-        self.lines.is_empty() && self.told.is_empty()
+        self.lines.is_empty() && self.told.is_empty() && self.kept.is_empty()
     }
 
     /// The repositories to list again when something changed.
@@ -129,6 +135,19 @@ impl Updates {
                     readiness.is_some_and(gypaete_proto::Readiness::is_merged)
                 }),
         };
+        // What is said of one that was kept back holds until it has another
+        // commit, or is merged.
+        self.kept.retain(|(of, name, head, _)| {
+            *of != repository
+                || worktrees.iter().any(|worktree| {
+                    worktree.name == *name
+                        && worktree.head == *head
+                        && !worktree
+                            .readiness
+                            .as_ref()
+                            .is_some_and(gypaete_proto::Readiness::is_merged)
+                })
+        });
         if !was_merged && !self.lines.contains_key(&repository) {
             return;
         }
@@ -213,6 +232,8 @@ impl Updates {
     /// Forgets a repository that is not known any more.
     pub(crate) fn forget(&mut self, repository: &str) {
         self.lines.remove(repository);
+        self.at_once.remove(repository);
+        self.kept.retain(|(of, ..)| of != repository);
         self.mains.remove(repository);
         self.left.retain(|(of, _, _)| of != repository);
     }
@@ -287,23 +308,33 @@ impl Updates {
 
     /// The message for the agent of this session was written.
     pub(crate) fn written(&mut self, session: &SessionId) {
-        for line in self.lines.values_mut() {
-            let first = line.entries.first().map(|first| first.name.clone());
-            let head = first.and_then(|name| Some(line.worktree(&name)?.head.clone()));
-            if let Some(first) = line.entries.first_mut()
-                && first.session.as_ref() == Some(session)
-                && first.step == Step::Due
-            {
-                first.step = Step::Asked { began: false };
-                first.asked_at = Some(head.unwrap_or_default());
+        for (repository, line) in &mut self.lines {
+            let at_once = self.at_once.get(repository);
+            for (place, entry) in line.entries.iter_mut().enumerate() {
+                let is_asked =
+                    place == 0 || at_once.is_some_and(|names| names.contains(&entry.name));
+                if !is_asked || entry.session.as_ref() != Some(session) || entry.step != Step::Due {
+                    continue;
+                }
+                let listed = line
+                    .listed
+                    .iter()
+                    .find(|worktree| worktree.name == entry.name);
+                entry.step = Step::Asked { began: false };
+                entry.asked_at = Some(
+                    listed
+                        .map(|worktree| worktree.head.clone())
+                        .unwrap_or_default(),
+                );
             }
         }
     }
 
-    /// Goes on with the first of each line, given the sessions as they are:
-    /// has its message held for its agent, and notes when the agent is done.
-    /// `next_ticket` is that of the next listing. Returns the repositories to
-    /// list, to know whether the worktree is ready.
+    /// Goes on with the first of each line, and with those that are asked at
+    /// once (ADR 0056), given the sessions as they are: has its message held
+    /// for its agent, and notes when the agent is done. `next_ticket` is that
+    /// of the next listing. Returns the repositories to list, to know whether
+    /// the worktree is ready.
     pub(crate) fn settle(
         &mut self,
         sessions: &[SessionInfo],
@@ -315,52 +346,61 @@ impl Updates {
         let mut to_ask = Vec::new();
         for (repository, line) in &mut self.lines {
             let base = line.listed.first().map(|main| main.branch.clone());
+            let base = base.filter(|base| !base.is_empty());
+            let base = base.as_deref().unwrap_or("the main branch");
+            let at_once = self.at_once.get(repository);
             let listed = &line.listed;
-            let Some(first) = line.entries.first_mut() else {
-                continue;
-            };
-            let worktree = listed.iter().find(|worktree| worktree.name == first.name);
-            let Some(worktree) = worktree else {
-                continue;
-            };
-            let running = first.session.as_ref().and_then(|id| {
-                let mut sessions = sessions.iter();
-                sessions.find(|session| session.id == *id && !session.stopped)
-            });
-            if let Step::Asked { began } = first.step {
-                match running {
-                    // Whatever became of the message, it is asked again once
-                    // there is an agent to ask.
-                    None => first.step = Step::Due,
-                    Some(session) => match session.status {
-                        Status::Working | Status::Waiting => {
-                            first.step = Step::Asked { began: true };
-                        }
-                        _ if began => {
-                            first.step = Step::Checked { from: next_ticket };
-                            to_list.push(repository.clone());
-                        }
-                        _ => {}
-                    },
+            for (place, entry) in line.entries.iter_mut().enumerate() {
+                let in_a_set = at_once.is_some_and(|names| names.contains(&entry.name));
+                if place > 0 && !in_a_set {
+                    continue;
                 }
-            }
-            if first.step == Step::Due && !self.held.contains(repository) {
-                let chosen = agent_of(worktree, first.session.as_ref(), sessions);
-                if chosen != first.session || !first.is_posted(messages) {
-                    first.session = chosen;
-                    if let Some(session) = &first.session {
-                        let base = base.filter(|base| !base.is_empty());
-                        let base = base.as_deref().unwrap_or("the main branch");
-                        let text = Agent::asked_to_update(&worktree.branch, base, program);
-                        messages.post(session, Topic::Update, &text);
+                let worktree = listed.iter().find(|worktree| worktree.name == entry.name);
+                let Some(worktree) = worktree else {
+                    continue;
+                };
+                let running = entry.session.as_ref().and_then(|id| {
+                    let mut sessions = sessions.iter();
+                    sessions.find(|session| session.id == *id && !session.stopped)
+                });
+                if let Step::Asked { began } = entry.step {
+                    match running {
+                        // Whatever became of the message, it is asked again
+                        // once there is an agent to ask.
+                        None => entry.step = Step::Due,
+                        Some(session) => match session.status {
+                            Status::Working | Status::Waiting => {
+                                entry.step = Step::Asked { began: true };
+                            }
+                            _ if began => {
+                                entry.step = Step::Checked { from: next_ticket };
+                                to_list.push(repository.clone());
+                            }
+                            _ => {}
+                        },
                     }
                 }
-                to_ask.extend(first.session.clone());
+                if entry.step == Step::Due && !self.held.contains(repository) {
+                    let chosen = agent_of(worktree, entry.session.as_ref(), sessions);
+                    if chosen != entry.session || !entry.is_posted(messages) {
+                        entry.session = chosen;
+                        if let Some(session) = &entry.session {
+                            let text = if in_a_set {
+                                Agent::asked_to_update_in_a_set(&worktree.branch, base, program)
+                            } else {
+                                Agent::asked_to_update(&worktree.branch, base, program)
+                            };
+                            messages.post(session, Topic::Update, &text);
+                        }
+                    }
+                    to_ask.extend(entry.session.clone());
+                }
             }
         }
         // Whatever took the others out of the line, or out of its first place:
         // what was not written is not to be any more.
         messages.keep_only(Topic::Update, &to_ask);
+        to_list.dedup();
         to_list
     }
 
@@ -369,18 +409,20 @@ impl Updates {
     pub(crate) fn describe(&mut self, sessions: &[SessionInfo], messages: &Messages) -> bool {
         let mut told = Vec::new();
         for (repository, line) in &self.lines {
+            let at_once = self.at_once.get(repository);
             for (place, entry) in line.entries.iter().enumerate() {
+                let in_a_set = at_once.is_some_and(|names| names.contains(&entry.name));
                 let step = match place.checked_sub(1) {
-                    Some(before) => {
+                    Some(before) if !in_a_set => {
                         let before = &line.entries[before].name;
                         let branch = line.worktree(before).map(|before| before.branch.clone());
                         let branch = branch.filter(|branch| !branch.is_empty());
                         Some(UpdateStep::After(branch.unwrap_or_else(|| before.clone())))
                     }
-                    None if entry.step == Step::Due && self.held.contains(repository) => Some(
+                    _ if entry.step == Step::Due && self.held.contains(repository) => Some(
                         UpdateStep::Held("after the merge that is under way".to_owned()),
                     ),
-                    None => entry.described(repository, sessions, messages),
+                    _ => entry.described(repository, sessions, messages),
                 };
                 if let Some(step) = step {
                     let update = Update {
@@ -391,10 +433,55 @@ impl Updates {
                 }
             }
         }
+        for (repository, name, _, why) in &self.kept {
+            let update = Update {
+                step: UpdateStep::Kept(why.clone()),
+                session: None,
+            };
+            told.push((repository.clone(), name.clone(), update));
+        }
         told.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
         let changed = told != self.told;
         self.told = told;
         changed
+    }
+
+    /// Asks the agents of these worktrees of a repository at once, rather than
+    /// one after the other: they go together next (ADR 0056). None, and it is
+    /// one at a time again.
+    pub(crate) fn carry(&mut self, repository: &str, names: Vec<String>) {
+        if names.is_empty() {
+            self.at_once.remove(repository);
+        } else {
+            self.at_once.insert(repository.to_owned(), names);
+        }
+    }
+
+    /// Whether the agent of a worktree is asked to update it, or is to be,
+    /// and has not answered yet. One that has no agent to ask, once the line
+    /// was settled, waits for nothing.
+    pub(crate) fn waits_for(&self, repository: &str, name: &str) -> bool {
+        let Some(line) = self.lines.get(repository) else {
+            return false;
+        };
+        let mut entries = line.entries.iter();
+        entries.any(|entry| {
+            entry.name == name
+                && match entry.step {
+                    Step::Due => entry.session.is_some(),
+                    Step::Asked { .. } | Step::Checked { .. } => true,
+                    Step::Over | Step::Ready => false,
+                }
+        })
+    }
+
+    /// Says on the line of a worktree, at `head`, why it was not merged with
+    /// the others, until it has another commit.
+    pub(crate) fn keep_back(&mut self, repository: &str, name: &str, head: &str, why: String) {
+        self.kept
+            .retain(|(of, kept, _, _)| of != repository || kept != name);
+        self.kept
+            .push((repository.to_owned(), name.to_owned(), head.to_owned(), why));
     }
 
     /// What was last noted of a worktree.

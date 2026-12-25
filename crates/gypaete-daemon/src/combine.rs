@@ -20,7 +20,7 @@ use crate::files;
 use crate::repositories::{
     Closing, Known, Removal, Repositories, Running, called, failed, git_error, usable,
 };
-use crate::together::{Member, Merge, Step};
+use crate::together::{Agreed, Carry, Member, Merge, Step};
 
 /// Where the script that runs the tests of a repository is, from its main
 /// working tree.
@@ -279,6 +279,7 @@ impl Repositories {
             was_built_again: false,
             ask: String::new(),
             failure: String::new(),
+            carry: Carry::default(),
         })
     }
 
@@ -585,6 +586,119 @@ impl Repositories {
         Ok(called(&listed, &known.name, name)
             .ok()
             .map(|worktree| worktree.head.clone()))
+    }
+}
+
+/// What a worktree whose agent resolved its conflicts with the main branch
+/// holds, as far as git tells it without anyone reading it (ADR 0056).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Checked {
+    pub(crate) agreed: Agreed,
+    /// The commit it has now.
+    pub(crate) head: String,
+    /// The files it resolved, or what goes beyond resolving them.
+    pub(crate) resolved: Result<Vec<String>, String>,
+}
+
+impl Repositories {
+    /// Looks at each worktree, now at `head`, against what the user agreed
+    /// to, and tells which of those that keep to the bounds go together.
+    pub(crate) fn check_resolutions(
+        &self,
+        repository: &str,
+        worktrees: &[(Agreed, String)],
+    ) -> Result<(Vec<Checked>, Combination), ErrorReply> {
+        let known = self.resolve(repository, None)?;
+        let listed = self.listed(&known.path)?;
+        let main = usable(&listed[0])?;
+        let base = main.branch.clone().unwrap_or_default();
+        let base = if base.is_empty() {
+            "the main branch"
+        } else {
+            &base
+        };
+        let checked: Vec<Checked> = worktrees
+            .iter()
+            .map(|(agreed, head)| Checked {
+                agreed: agreed.clone(),
+                head: head.clone(),
+                resolved: self.resolution(&main.path, &agreed.head, head, &main.head, base),
+            })
+            .collect();
+        let candidates: Vec<Candidate> = checked
+            .iter()
+            .filter(|checked| checked.resolved.is_ok())
+            .map(|checked| Candidate {
+                name: checked.agreed.name.clone(),
+                head: checked.head.clone(),
+            })
+            .collect();
+        let combination = self.try_together(repository, &candidates)?;
+        Ok((checked, combination))
+    }
+
+    /// The files that the commits from `agreed` to `head` resolved, if they
+    /// are nothing but merges of `main` that change, beyond what git merges
+    /// by itself, only the files that conflicted. Else what goes beyond, in
+    /// words.
+    fn resolution(
+        &self,
+        root: &Path,
+        agreed: &str,
+        head: &str,
+        main: &str,
+        base: &str,
+    ) -> Result<Vec<String>, String> {
+        let git = |error: GitError| git_error(error).message;
+        if head == agreed {
+            return Ok(Vec::new());
+        }
+        if self
+            .git
+            .commits_missing_from(root, head, agreed)
+            .map_err(git)?
+            > 0
+        {
+            return Err("its branch no longer has the commits you agreed to".to_owned());
+        }
+        let after = self
+            .git
+            .commits_after(root, head, &[agreed, main])
+            .map_err(git)?;
+        let mut files = Vec::new();
+        for made in &after {
+            let [onto, merged] = &made.parents[..] else {
+                return Err(format!("it has commits besides a merge of {base}"));
+            };
+            if self
+                .git
+                .commits_missing_from(root, main, merged)
+                .map_err(git)?
+                > 0
+            {
+                return Err(format!("it merged something else than {base}"));
+            }
+            let conflicted = match self.git.combine(root, onto, merged).map_err(git)? {
+                Combined::Clean { .. } => Vec::new(),
+                Combined::Conflict { files } => files,
+            };
+            let resolved = self.git.resolved_in(root, &made.commit).map_err(git)?;
+            let beyond: Vec<&str> = resolved
+                .iter()
+                .filter(|file| !conflicted.contains(file))
+                .map(String::as_str)
+                .collect();
+            if !beyond.is_empty() {
+                return Err(format!(
+                    "its merge of {base} changed {} besides what conflicted",
+                    beyond.join(", ")
+                ));
+            }
+            files.extend(resolved);
+        }
+        files.sort_unstable();
+        files.dedup();
+        Ok(files)
     }
 }
 

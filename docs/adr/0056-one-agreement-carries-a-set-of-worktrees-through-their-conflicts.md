@@ -1,6 +1,6 @@
 # ADR-0056: One agreement carries a set of worktrees through their conflicts
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-25
 - Refines: [ADR-0033](0033-the-agents-of-late-worktrees-are-asked-one-at-a-time.md) and
   [ADR-0044](0044-worktrees-are-merged-together-once-tested-together.md)

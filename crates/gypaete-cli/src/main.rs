@@ -1141,6 +1141,7 @@ fn update_in_words(update: &Update) -> Option<String> {
         UpdateStep::Held(why) => format!("to update: {why}"),
         UpdateStep::Asked => "being updated by its agent".to_owned(),
         UpdateStep::Blocked(why) => format!("not updated: {why}"),
+        UpdateStep::Kept(why) => format!("not merged with the others: {why}"),
         UpdateStep::Unknown => return None,
     })
 }
