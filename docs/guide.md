@@ -186,9 +186,11 @@ terminal can be started too.
   the two branches moves; the menu of the line does the same by hand. Claude
   Code and Codex are told of it when they start in a worktree; what your
   `AGENTS.md` or `CLAUDE.md` says about committing and merging comes first.
-- **Merge.** You merge, from the window. "Review" on the line leads to the
-  changes and to what the agent said last. "Merge" takes its place once that
-  was on your screen: one answer brings the branch of the main working tree
+- **Merge.** You merge, from the window, with "Merge" on the line. Its
+  question says what the agent said with `gypaete ready`, beside "Changes" and
+  "Last words", which lead to them, with a gold dot while you have not read
+  them; nothing has to be opened first. Comments you have not sent turn the
+  button into "Review". One answer brings the branch of the main working tree
   forward, on your machine only, and removes the worktree with its tabs, and
   its branch unless you untick that. Then a bearded vulture comes for the
   bones. When the main branch moved on since, with Gypaete or with git, and

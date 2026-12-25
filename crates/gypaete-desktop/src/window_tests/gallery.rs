@@ -378,13 +378,16 @@ fn a_tour_of_the_list_and_of_what_is_asked() {
     show(&mut harness, "ask-forget", WIDE);
     escape(&mut harness);
 
-    // The end of a worktree: its changes, what its agent said, then to
-    // merge.
+    // The end of a worktree: it is asked at once, with what its agent said
+    // and what leads to its changes and its last words (ADR 0055).
     let button = format!("end:{scroll_line}");
     let fix_wheel = Place::new("gypaete", "scroll-wheel");
     harness.click_on(&button);
+    harness.wait_for_window("the merge is asked", |window| window.said.is_some());
+    show(&mut harness, "ask-merge-unread", ALL);
+    harness.click_on("changes:scroll-wheel");
     harness.wait_for_window("its changes were opened", |window| {
-        window.review().is_some() && !window.to_review(&fix_wheel)
+        window.review().is_some() && window.said.is_none()
     });
     show(&mut harness, "worktree-changes", WIDE_AND_NARROW);
     // They were next to its changes.

@@ -1013,9 +1013,9 @@ command line, and from the window for what is said at the end:
   has everything, and the worktree is listed as merged. One that is behind
   stays ready when what the main working tree got goes with it, by `git
   merge-tree`, and the repository has `.gypaete/check`
-  ([ADR-0054](adr/0054-a-ready-worktree-stays-ready-when-main-moves-on-without-a-conflict.md),
-  proposed): it is then merged once the two are tested together. `gypaete worktree
-  list` has a column for it when there is something to say. An agent is told
+  ([ADR-0054](adr/0054-a-ready-worktree-stays-ready-when-main-moves-on-without-a-conflict.md)):
+  it is then merged once the two are tested together. `gypaete worktree list`
+  has a column for it when there is something to say. An agent is told
   of the command, by the full path of the program, when its conversation
   starts in a worktree. In one try on a throwaway repository, Claude Code was
   asked to close its worktree: it took in the commit that the main working
@@ -1063,9 +1063,8 @@ command line, and from the window for what is said at the end:
   makes after each turn of an agent in the repository and when a client was
   shown it elsewhere. Only those that conflict with it, or that cannot be
   tested apart, are late in this sense
-  ([ADR-0054](adr/0054-a-ready-worktree-stays-ready-when-main-moves-on-without-a-conflict.md),
-  proposed). The
-  agent of the first one is asked, in its terminal, to take in the main
+  ([ADR-0054](adr/0054-a-ready-worktree-stays-ready-when-main-moves-on-without-a-conflict.md)).
+  The agent of the first one is asked, in its terminal, to take in the main
   branch, to resolve the conflicts, to run the tests, to commit and to run
   `gypaete ready` again. The next one has its turn once that one is merged,
   by the user: nothing is merged for them. The line stops, and says why, when
@@ -1336,11 +1335,17 @@ one that is shown is brought into sight. From the list and the tabs:
   when there are others. The menu of the line has them too, and "Ask its
   agent to update it" for one that is late and in no line.
 - **Those that go together** are tied to the main working tree by a thick
-  green line, as soon as two that were reviewed can be merged at once, and the
-  line of the main working tree has the button "Merge 2 together". One that is
-  left out says which one it conflicts with. The question lists them with a
-  box each, and those that cannot go with the reason; to untick one can free
-  another. Where `.gypaete/check` is missing, it offers to have an agent write
+  green line, as soon as two that are ready can be merged at once, and the
+  line of the main working tree has the button "Merge 2 together". Nothing
+  has to be opened or read first
+  ([ADR-0055](adr/0055-a-merge-asks-no-hidden-review-and-says-what-each-agent-said.md)):
+  only one where an agent is at work, or with comments that were not sent,
+  is left out. One that is left out says why, or which one it conflicts
+  with. The question lists them with a box each, what each agent said with
+  `gypaete ready`, "Changes" and "Last words", with a gold dot while those
+  were not read; both leave the question, which the same button brings back
+  as it was left. Those that cannot go have the reason; to untick one can
+  free another. Where `.gypaete/check` is missing, it offers to have an agent write
   it instead. Then "Merging into main" is in the list, with a page that says
   what each brings, which step it is at, and what the user can do next. For
   as long as it lasts, the worktrees it puts together are drawn right under
@@ -1353,17 +1358,18 @@ one that is shown is brought into sight. From the list and the tabs:
   one dropped on the merge goes first of the others. In the folded list they
   follow its square, with a green line under each. A
   notification tells when they are merged, or when something waits for the
-  user. The window does the asking (`together.rs`), because it knows what was
-  reviewed.
-- **It is read, then merged.** Once no agent there works or waits, its line
-  has a button "Review", which opens its changes; then it leads to the tab of
-  the agent that said it is ready, and to any other tab there whose agent
-  ended its turn while nobody looked. The changes are those of the commit
-  that is ready: another commit is to be opened again. What an agent said
-  last is read when its terminal is on the screen of the window that is
-  active. Comments that were not sent keep it at "Review". The button is
-  then "Merge", on the line and above the tabs. It asks one question, which
-  Enter answers: the worktree is merged and removed with its tabs, and its
+  user. The window does the asking (`together.rs`), because it knows what is
+  shown and what was read.
+- **It is merged on the word of its agent.** Once no agent there works or
+  waits, its line has a button "Merge", and so does the bar above its tabs
+  (ADR-0055). Comments that were not sent make it "Review", which opens
+  them. Its question says what its agent said with `gypaete ready`, beside
+  "Changes" and "Last words", as a row of the question above, and that the
+  last words were not read when they were not. What an agent said last is
+  read when its terminal is on the screen of the window that is active. The
+  window still notes which commit had its changes opened, for what an agent
+  repaired in a merge together, which is reviewed first. The question is
+  answered with Enter: the worktree is merged and removed with its tabs, and its
   branch is deleted, unless the box for it is unticked. Nothing has to be
   ticked: a terminal that still runs there is ended, and the question says
   so. It is taken back if an agent there is given something to
@@ -1371,9 +1377,8 @@ one that is shown is brought into sight. From the list and the tabs:
 - **A worktree that was merged or removed with git**, by an agent or by hand,
   says "merged", when it had been said to be ready, or "removed", when it
   still has tabs. A bin is there in the place of "Merge", to remove it or to
-  close its tabs. One that is merged has it at once, whether or not it was
-  reviewed: the question then says that its agent said something that was not
-  read. One that is in the main branch without having been said to be ready
+  close its tabs. One that is merged has it at once: the question says, when
+  it is so, that its agent said something that was not read. One that is in the main branch without having been said to be ready
   says nothing: it cannot be told for sure from one whose work begins.
 - **Tabs share the screen** once one is dragged onto a terminal: near an
   edge it goes on that side, left, right, above or below, and in the middle

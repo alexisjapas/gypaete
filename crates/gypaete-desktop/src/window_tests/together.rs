@@ -99,24 +99,9 @@ impl Bench {
         });
     }
 
-    /// Opens the changes of a worktree, as the user does.
-    fn review(&mut self, name: &str) {
-        let place = Place::new("app", name);
-        let of = place.clone();
-        self.harness
-            .act(move |window, w, cx| window.open_review(&of, w, cx));
-        self.harness
-            .wait_for_window("its changes were opened", |window| {
-                !window.to_review(&place)
-            });
-        self.harness
-            .act(|window, w, cx| window.toggle_review(w, cx));
-    }
-
-    fn review_all(&mut self) {
-        for name in [COLORS, ROUTE, BLINKS] {
-            self.review(name);
-        }
+    /// Shows the main working tree, and waits for the button that merges
+    /// them together: nothing has to be opened first (ADR 0055).
+    fn show_the_button(&mut self) {
         self.harness.click_on(&super::place("app", ""));
         self.wait_for_the_button();
     }
@@ -192,29 +177,10 @@ impl Bench {
 fn worktrees_that_go_together_are_shown_asked_about_and_merged_at_once() {
     let check = "echo building app-tests...\nwhile [ ! -e $OUT/go ]; do sleep 0.01; done";
     let mut bench = Bench::new(Some(check));
-    // One that was reviewed goes with nobody.
-    bench.review(COLORS);
-    bench.harness.draw();
-    assert!(
-        bench
-            .harness
-            .act_for(|window| window.drawn.at("together:app").is_none())
-    );
-    bench.review(BLINKS);
+    // Nothing has to be opened first (ADR 0055): two that go together are
+    // enough.
+    bench.harness.click_on(&place("app", ""));
     bench.wait_for_the_button();
-    bench.harness.click_on("together:app");
-    bench
-        .harness
-        .wait_for_window("it is asked", |window| window.said.is_some());
-    // The other one is there, and is to be reviewed first.
-    assert_eq!(bench.wanted(), [COLORS, BLINKS]);
-    bench.in_both_themes("together_asked_unreviewed");
-    bench.harness.press("escape");
-    bench
-        .harness
-        .wait_for_window("nothing is asked", |window| window.said.is_none());
-
-    bench.review_all();
     bench.in_both_themes("together_shown");
     let at = bench.harness.middle_of_part("together:app");
     bench
@@ -240,6 +206,20 @@ fn worktrees_that_go_together_are_shown_asked_about_and_merged_at_once() {
         .wait_for_window("the daemon answered", |window| window.can_agree());
     assert_eq!(bench.wanted(), [ROUTE, BLINKS]);
     bench.harness.picture("together_asked_unticked");
+    // Its changes are a click away, and the question comes back as it was
+    // left.
+    bench.harness.click_on(&format!("changes:{BLINKS}"));
+    let blinks = Place::new("app", BLINKS);
+    bench
+        .harness
+        .wait_for_window("its changes are shown", |window| {
+            window.said.is_none() && window.place == blinks && window.review().is_some()
+        });
+    bench.harness.click_on("together:app");
+    bench
+        .harness
+        .wait_for_window("it can be agreed to", |window| window.can_agree());
+    assert_eq!(bench.wanted(), [ROUTE, BLINKS]);
     // With the keys too: down to the first box, and Space.
     bench.harness.press("down");
     bench.harness.press("space");
@@ -303,7 +283,7 @@ fn what_an_agent_repairs_is_reviewed_before_it_is_merged() {
     let check = "test -f fixed && exit\necho 'test the_menu_says_hide ... FAILED'\nexit 1";
     let mut bench = Bench::new(Some(check));
     bench.harness.install_agent("claude");
-    bench.review_all();
+    bench.show_the_button();
     bench.merge();
     bench.wait_for("the tests fail", |step| {
         matches!(step, TogetherStep::Failed(_))
@@ -387,7 +367,7 @@ fn what_an_agent_repairs_is_reviewed_before_it_is_merged() {
 #[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
 fn a_repository_that_does_not_say_how_it_is_tested_is_told_so() {
     let mut bench = Bench::new(None);
-    bench.review_all();
+    bench.show_the_button();
     bench.harness.click_on("together:app");
     bench
         .harness
@@ -412,7 +392,7 @@ fn a_repository_that_does_not_say_how_it_is_tested_is_told_so() {
 #[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
 fn a_question_is_shown_before_what_a_worktree_conflicts_with() {
     let mut bench = Bench::new(Some("exit 0"));
-    bench.review_all();
+    bench.show_the_button();
     let route = Place::new("app", ROUTE);
     let says = |bench: &mut Bench, words: &str| {
         let words = words.to_owned();
@@ -458,7 +438,6 @@ fn a_question_is_shown_before_what_a_worktree_conflicts_with() {
 #[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
 fn a_worktree_main_moved_on_from_is_still_merged_from_its_line() {
     let mut bench = Bench::new(Some("test -f tray && test -f notes"));
-    bench.review(BLINKS);
     // Main moves on with git alone, with nothing the worktree has.
     std::fs::write(bench.app.join("notes"), "docs\n").expect("write a file");
     git(&bench.app, &["add", "notes"]);
@@ -520,7 +499,7 @@ impl Bench {
     /// Merges the three, of which the first two go, and waits for the
     /// tests to run.
     fn merge_and_wait(&mut self) {
-        self.review_all();
+        self.show_the_button();
         self.merge();
         self.wait_for("the tests run", |step| *step == TogetherStep::Testing);
         let folder = Place::new("app", FOLDER);
@@ -671,8 +650,8 @@ fn a_folded_list_shows_the_worktrees_of_a_merge_after_it() {
 fn a_worktree_is_dragged_past_a_merge_and_those_it_puts_together_are_not() {
     let check = "while [ ! -e $OUT/go ]; do sleep 0.01; done";
     let mut bench = Bench::new(Some(check));
-    // It is not reviewed: it stays out of the merge.
-    bench.make(NOTES, "notes", "what changed");
+    // It conflicts with the first: it stays out of the merge.
+    bench.make(NOTES, "tabs", "what changed");
     bench.merge_and_wait();
     assert_eq!(
         bench.listed(),

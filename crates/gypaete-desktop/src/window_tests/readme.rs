@@ -628,7 +628,7 @@ fn wait_for_its_changes(film: &mut Film, maps: &Agent) {
     let there = Place::new(PROJECT, "offline-maps");
     film.harness
         .wait_for_window("its changes were opened", |window| {
-            window.review().is_some() && !window.to_review(&there)
+            window.review().is_some() && window.place == there
         });
     // Their lines are read once they are listed.
     let deadline = Instant::now() + TIMEOUT;
@@ -693,6 +693,11 @@ fn cockpit(theme: Theme) {
     film.run(1.);
     let end = format!("end:{}", place(PROJECT, "offline-maps"));
     film.clicks_on(&end);
+    film.harness
+        .wait_for_window("the merge is asked", |window| window.said.is_some());
+    film.run(0.8);
+    // Its changes are a click away from the question (ADR 0055).
+    film.clicks_on("changes:offline-maps");
     wait_for_its_changes(&mut film, &maps);
     film.run(0.4);
     film.goes_to("change-line:0:9", 0.7);
@@ -729,6 +734,9 @@ fn review(theme: Theme) {
     is_done(&mut film, &maps);
     film.harness
         .click_on(&format!("end:{}", place(PROJECT, "offline-maps")));
+    film.harness
+        .wait_for_window("the merge is asked", |window| window.said.is_some());
+    film.harness.click_on("changes:offline-maps");
     wait_for_its_changes(&mut film, &maps);
     film.harness.click_on("change-line:0:2");
     type_words(

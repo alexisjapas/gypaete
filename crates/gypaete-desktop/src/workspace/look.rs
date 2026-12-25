@@ -1013,10 +1013,10 @@ impl Workspace {
         let words = if self.to_review(place) {
             Some((
                 REVIEW,
-                "Review what changed and what the agent said last, then merge",
+                "Send or drop the comments on its changes, then merge",
             ))
         } else if self.to_read_first(place).is_some() {
-            Some((REVIEW, "Review what the agent said last, then merge"))
+            Some((REVIEW, "Read what the agent said last, then close its tabs"))
         } else if end == End::Ready && waits {
             return None;
         } else if end == End::Ready {
@@ -3651,6 +3651,35 @@ impl Workspace {
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                 this.answer(false, window, cx);
             }));
+        // What the agent of a worktree that is ready said of it, and what
+        // leads to the rest (ADR 0055).
+        let said_by_its_agent = match said {
+            Said::Ending {
+                repository,
+                worktree,
+                ..
+            } => {
+                let place = Place::new(repository, worktree);
+                (self.end_of(&place) == Some(End::Ready)).then(|| {
+                    let summary = self
+                        .worktree(&place)
+                        .and_then(|known| known.readiness.as_ref())
+                        .map(|readiness| readiness.summary.clone())
+                        .filter(|summary| !summary.is_empty());
+                    div()
+                        .flex()
+                        .items_start()
+                        .gap(px(10.))
+                        .child(div().flex_1().min_w_0().children(summary.map(|summary| {
+                            small(format!("Its agent said: {summary}"))
+                                .line_clamp(2)
+                                .text_color(look.colors.dim)
+                        })))
+                        .child(self.details(0, &place, look, cx))
+                })
+            }
+            _ => None,
+        };
         Self::dialog_content(
             question.title,
             asked(look)
@@ -3659,6 +3688,7 @@ impl Workspace {
                         .first
                         .map(|first| div().child(SharedString::from(first))),
                 )
+                .children(said_by_its_agent)
                 .child(
                     div()
                         .text_color(look.colors.dim)

@@ -1,6 +1,6 @@
 # ADR-0054: A ready worktree stays ready when main moves on without a conflict
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-25
 - Refines: [ADR-0028](0028-the-agent-of-a-worktree-says-it-is-ready-to-merge.md),
   [ADR-0029](0029-the-window-merges-a-worktree-that-was-read.md),

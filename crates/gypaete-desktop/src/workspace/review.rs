@@ -183,10 +183,16 @@ impl Workspace {
     }
 
     /// Whether the changes of a worktree that is ready are to be opened
-    /// before it is merged: they never were, or not since its last commit,
-    /// or there are comments on them that no agent was handed.
+    /// before it is merged: there are comments on them that no agent was
+    /// handed. Having opened them is no condition (ADR 0055).
     pub(crate) fn to_review(&self, place: &Place) -> bool {
-        self.end_of(place) == Some(End::Ready) && self.is_unreviewed(place)
+        self.end_of(place) == Some(End::Ready) && self.has_comments(place)
+    }
+
+    /// Whether there are comments on the changes of a place that no agent
+    /// was handed.
+    pub(crate) fn has_comments(&self, place: &Place) -> bool {
+        self.reviews.comments.contains_key(place)
     }
 
     /// Whether the last commit of a place was never opened, or has comments

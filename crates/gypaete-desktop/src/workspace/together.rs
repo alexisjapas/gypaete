@@ -13,7 +13,7 @@ use gpui::{
 };
 use gypaete_client::{
     Candidate, Client, ClientError, Combination, Conflict, MergeTogether, MergedTogether,
-    SessionInfo, StartSession, Together, TogetherMember, TogetherRequest, TogetherStep,
+    SessionId, SessionInfo, StartSession, Together, TogetherMember, TogetherRequest, TogetherStep,
     WorktreeInfo,
 };
 
@@ -46,6 +46,9 @@ pub(super) struct Groups {
     /// This window asked for a merge in this repository, from this place: it
     /// is shown once it is there.
     awaited: Option<(String, Place)>,
+    /// The question about them, set aside while the user looks into one of
+    /// them: asked again, it is as it was left.
+    aside: Option<Box<Picks>>,
 }
 
 /// What was asked, and the answer once it is there.
@@ -387,10 +390,9 @@ impl Workspace {
             .any(|session| matches!(status::mark(session), Mark::Working | Mark::Waiting));
         if goes_on {
             Some("an agent is at work there")
-        } else if self.is_unreviewed(place) {
-            Some("review it first")
-        } else if self.unread(place).is_some() {
-            Some("read what its agent said first")
+        } else if self.has_comments(place) {
+            // The user's own words, that wait for an agent.
+            Some("send or drop its comments first")
         } else {
             None
         }
@@ -654,6 +656,102 @@ impl Workspace {
 
     // ------------------------------------------------------ The question
 
+    /// What leads from the question about a worktree to what it holds: its
+    /// changes, and what its agent said last, with a gold dot while that was
+    /// not read (ADR 0055). `at` tells it from the others of a question.
+    pub(super) fn details(
+        &self,
+        at: usize,
+        place: &Place,
+        look: Look,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let colors = look.colors;
+        let unread = self.unread(place).is_some();
+        // Where no agent said anything, there is nothing to lead to.
+        let has_words = unread || self.who_said_ready(place).is_some();
+        let link = |id: (&'static str, usize), part: String, words: &'static str| {
+            div()
+                .id(id)
+                .named(&self.drawn, || part)
+                .flex_shrink_0()
+                .h(px(20.))
+                .px(px(6.))
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .rounded(px(5.))
+                .border_1()
+                .border_color(colors.line)
+                .cursor_pointer()
+                .hover(move |style| style.border_color(colors.accent))
+                .child(small(words).ours())
+        };
+        let (to_changes, to_words) = (place.clone(), place.clone());
+        let changes = link(
+            ("changes", at),
+            format!("changes:{}", place.worktree),
+            "Changes",
+        )
+        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+            // The box of the row is not what was clicked.
+            cx.stop_propagation();
+            this.look_into(&to_changes, true, window, cx);
+        }));
+        let words = link(
+            ("last-words", at),
+            format!("last-words:{}", place.worktree),
+            "Last words",
+        )
+        .when(unread, |link| {
+            link.child(div().size(px(6.)).rounded_full().bg(colors.gold))
+        })
+        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+            cx.stop_propagation();
+            this.look_into(&to_words, false, window, cx);
+        }));
+        div()
+            .flex_shrink_0()
+            .flex()
+            .gap(px(6.))
+            .child(changes)
+            .when(has_words, |links| links.child(words))
+    }
+
+    /// Leaves the question for a worktree it is about: its changes, or the
+    /// tab of the agent that said something last there. The question is set
+    /// aside, and asked again as it was left by the same button.
+    pub(super) fn look_into(
+        &mut self,
+        place: &Place,
+        changes: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(Said::Together(picks)) = self.said.take() {
+            self.groups.aside = Some(picks);
+        }
+        if changes {
+            self.open_review(place, window, cx);
+            if self.review().is_none() || self.place != *place {
+                self.select_place(place.clone(), window, cx);
+            }
+            return;
+        }
+        match self.unread(place).or_else(|| self.who_said_ready(place)) {
+            Some(session) => self.select(session, window, cx),
+            None => self.select_place(place.clone(), window, cx),
+        }
+        self.show_selection(window, cx);
+    }
+
+    /// The tab of the agent that said a worktree is ready, while it is open.
+    fn who_said_ready(&self, place: &Place) -> Option<SessionId> {
+        let readiness = self.worktree(place)?.readiness.as_ref()?;
+        let session = readiness.session.as_ref()?;
+        self.session(session).map(|tab| tab.id.clone())
+    }
+
     /// Asks whether to merge the worktrees of a repository that go together.
     pub(crate) fn ask_to_merge_together(
         &mut self,
@@ -676,6 +774,18 @@ impl Workspace {
             delete_branches: true,
             ..Picks::default()
         };
+        // As it was left, for those that are still what they were.
+        let aside = self.groups.aside.take();
+        if let Some(aside) = aside.filter(|aside| aside.repository == repository) {
+            for pick in &mut picks.rows {
+                let mut was = aside.rows.iter();
+                let was = was.find(|was| was.name == pick.name && was.head == pick.head);
+                if let Some(was) = was {
+                    pick.wanted &= was.wanted;
+                }
+            }
+            picks.delete_branches = aside.delete_branches;
+        }
         let answer = self.groups.tried.get(repository);
         let answer = answer.and_then(|tried| tried.answer.clone());
         picks.told = answer.map(|answer| (picks.wanted(), answer));
@@ -1258,6 +1368,7 @@ impl Workspace {
                             row.child(small(more).line_clamp(2).text_color(colors.dim))
                         }),
                 )
+                .child(self.details(at, &place, look, cx))
         });
         let rows: Vec<AnyElement> = rows.map(IntoElement::into_any_element).collect();
         let branches = has_check.then(|| {

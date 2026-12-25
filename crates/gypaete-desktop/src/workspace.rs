@@ -1711,12 +1711,13 @@ impl Workspace {
             .map(|session| session.id.clone())
     }
 
-    /// The same, where it stands in the way of the end. It does not once the
-    /// work is merged: nothing is left to decide, and the question says that
-    /// there are words to read.
+    /// The same, where it stands in the way of the end: only for a worktree
+    /// that git removed, whose tabs would go with what they say. One that is
+    /// ready or merged is asked about at once, and the question says that
+    /// there are words to read, and leads to them (ADR 0055).
     pub(crate) fn to_read_first(&self, place: &Place) -> Option<SessionId> {
         self.to_read(place)
-            .filter(|_| self.end_of(place) != Some(End::Merged))
+            .filter(|_| self.end_of(place) == Some(End::Removed))
     }
 
     /// Notes that what the agents on the screen last said is read: their

@@ -5158,19 +5158,29 @@ fn a_worktree_that_is_ready_is_read_then_merged_and_removed_with_its_tabs() {
     });
     harness.picture("worktree_ready_to_read");
 
-    // The button leads to its changes first, with what leads to them, and
-    // asks nothing yet.
-    assert!(harness.act_for(|window| window.to_review(&fix)));
+    // The button asks at once (ADR 0055): what its agent said is in the
+    // question, with what leads to its changes and to its last words, which
+    // are not read yet.
+    let asked = Said::Ending {
+        repository: "app".to_owned(),
+        worktree: "fix".to_owned(),
+        head: head.clone(),
+        delete_branch: true,
+    };
+    assert!(harness.act_for(|window| !window.to_review(&fix)));
     harness.click_on(&button);
+    harness.wait_for_window("it is asked", |window| window.said == Some(asked.clone()));
+    harness.picture("worktree_ready_asked_unread");
+    harness.click_on("changes:fix");
     harness.wait_for_window("its changes are shown", |window| {
         window.review().is_some() && window.place == fix && window.said.is_none()
     });
-    harness.wait_for_window("they were opened", |window| !window.to_review(&fix));
-    assert!(harness.act_for(|window| window.to_read(&fix).is_some()));
     harness.picture("worktree_ready_changes");
     harness.click_on(&button);
+    harness.wait_for_window("it is asked", |window| window.said == Some(asked.clone()));
+    harness.click_on("last-words:fix");
     harness.wait_for_window("its tab is shown", |window| {
-        window.selected() == Some(&session) && window.review().is_none() && window.said.is_none()
+        window.selected() == Some(&session) && window.said.is_none()
     });
     harness.draw();
     harness.wait_for_window("they are read", |window| {
@@ -5178,13 +5188,7 @@ fn a_worktree_that_is_ready_is_read_then_merged_and_removed_with_its_tabs() {
     });
     harness.picture("worktree_ready_read");
 
-    // Now it asks, and Escape keeps everything.
-    let asked = Said::Ending {
-        repository: "app".to_owned(),
-        worktree: "fix".to_owned(),
-        head: head.clone(),
-        delete_branch: true,
-    };
+    // Now it asks without words to read, and Escape keeps everything.
     harness.click_on(&button);
     harness.wait_for_window("it is asked", |window| window.said == Some(asked.clone()));
     harness.picture("worktree_ready_asked");
@@ -5192,7 +5196,7 @@ fn a_worktree_that_is_ready_is_read_then_merged_and_removed_with_its_tabs() {
     harness.wait_for_window("nothing is asked", |window| window.said.is_none());
     assert!(std::path::Path::new(&path).exists());
 
-    // One more commit has changes that nobody saw.
+    // One more commit: it is asked about at once, at that commit.
     git(
         &work,
         &["commit", "--quiet", "--allow-empty", "--message", "more"],
@@ -5201,13 +5205,9 @@ fn a_worktree_that_is_ready_is_read_then_merged_and_removed_with_its_tabs() {
     client
         .mark_ready(&path, "the wheel scrolls", Some(session.clone()))
         .expect("it is ready");
-    harness.wait_for_window("they are to be opened again", |window| {
-        window.to_review(&fix) && window.to_read(&fix).is_none()
+    harness.wait_for_window("it is ready at that commit", |window| {
+        window.worktrees[1].head == head && window.end_of(&fix) == Some(End::Ready)
     });
-    harness.click_on(&button);
-    harness.wait_for_window("they were opened", |window| !window.to_review(&fix));
-    harness.click_on("to-the-agent");
-    harness.wait_for_window("its tab is shown", |window| window.review().is_none());
     let asked = Said::Ending {
         repository: "app".to_owned(),
         worktree: "fix".to_owned(),
