@@ -17,6 +17,7 @@ mod handovers;
 mod keys;
 mod look;
 mod menus;
+mod notifications;
 mod order;
 mod panes;
 mod proposals;
@@ -43,11 +44,11 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     App, Context, Entity, FocusHandle, Focusable, Pixels, Point, ScrollHandle, SharedString,
-    Subscription, SystemNotification, Task, Window, prelude::*,
+    Subscription, Task, Window, prelude::*,
 };
 use gypaete_client::{
-    self as client, AgentChoice, AgentInfo, Client, ClientEvent, CreateSession, Known, Question,
-    SessionId, SessionInfo, Usage, WindowRequest, WindowSocket, WorktreeInfo, notices, place_label,
+    AgentChoice, AgentInfo, Client, ClientEvent, CreateSession, Known, SessionId, SessionInfo,
+    Usage, WindowSocket, WorktreeInfo, notices, place_label,
 };
 
 use crate::cli::Options;
@@ -62,7 +63,9 @@ use crate::places::{self, Place};
 use crate::settings::{self, Settings};
 use crate::spine::Spines;
 use crate::split::Layout;
-use crate::status::{self, About, Mark, Notice};
+#[cfg(test)]
+use crate::status::Notice;
+use crate::status::{self, Mark};
 use crate::task_prompt::{RenamePrompt, TaskPrompt, WorktreePrompt};
 use crate::terminal_view::{Open, SharedMetrics, TerminalView, ViewEvent, pick_font};
 use crate::theme;
@@ -674,106 +677,6 @@ impl Workspace {
                 }
                 cx.notify();
             }
-        }
-    }
-
-    /// Tells the user through the system, for when the session is not what
-    /// they are looking at. The icon of the notification area does it, for
-    /// every window and without any; without the icon it is for the window
-    /// (ADR 0045).
-    fn tell_of_session(&mut self, notice: client::Notice, place: &Place, cx: &mut Context<Self>) {
-        if self
-            .socket
-            .upgrade()
-            .is_some_and(|socket| socket.leaves_to_the_icon(&notice.session, &notice.subject))
-        {
-            return;
-        }
-        let notice = Notice {
-            title: notice.title(&self.place_label(place)),
-            about: About::Session(notice.session),
-            body: notice.body,
-        };
-        self.tell(notice, cx);
-    }
-
-    /// Tells the user through the system. What is not about a session, only
-    /// the window tells.
-    fn tell(&mut self, notice: Notice, cx: &mut Context<Self>) {
-        #[cfg(test)]
-        self.notices.push(notice.clone());
-        cx.show_system_notification(SystemNotification {
-            tag: notice.about.tag().into(),
-            title: notice.title.into(),
-            body: notice.body.into(),
-            actions: Vec::new(),
-        });
-    }
-
-    /// The session the user is looking at: the one that has the keys, on the
-    /// screen of the window they work in.
-    fn looks_at(&self, window: &Window) -> Option<&SessionId> {
-        let looks = window.is_window_active() && !self.is_covered();
-        self.selected().filter(|_| looks)
-    }
-
-    /// Tells the icon of the notification area what is looked at, if it
-    /// changed: it says nothing of that session, nor of what is asked in
-    /// those whose questions the user is shown.
-    pub(crate) fn say_what_is_looked_at(&self, window: &Window) {
-        if let Some(socket) = self.socket.upgrade() {
-            socket.shows_questions_of(&self.shows_questions_of(window));
-            socket.looks_at(self.looks_at(window));
-        }
-    }
-
-    /// The icon can know of this window, from here on.
-    pub(crate) fn is_known_by(&mut self, socket: Weak<WindowSocket>, window: &Window) {
-        self.socket = socket;
-        self.say_what_is_looked_at(window);
-    }
-
-    /// The icon of the notification area asks something of this window.
-    pub(crate) fn asked(
-        &mut self,
-        request: WindowRequest,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match request {
-            // As its own button does. What it shows is kept for the next.
-            WindowRequest::Hide => window.remove_window(),
-            WindowRequest::Show(session) => {
-                if let Some(session) = session {
-                    self.select(session.clone(), window, cx);
-                    self.open_question_of(&session, window, cx);
-                }
-                window.activate_window();
-            }
-        }
-    }
-
-    /// The user answered a notification: they want to see that session.
-    pub(crate) fn notification_clicked(
-        &mut self,
-        tag: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let session = match status::about_of_tag(tag) {
-            Some(About::Session(session)) => session,
-            Some(About::Merge(repository)) => {
-                self.select_place(self.place_of_merge(&repository), window, cx);
-                window.activate_window();
-                return;
-            }
-            None => return,
-        };
-        let asks = |question: &Question| question.session.as_ref() == Some(&session);
-        if self.session(&session).is_some() || self.open_questions_where(asks) > 0 {
-            self.select(session.clone(), window, cx);
-            self.open_question_of(&session, window, cx);
-            window.activate_window();
         }
     }
 
