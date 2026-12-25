@@ -10,6 +10,7 @@ it works inside in [architecture.md](architecture.md).
 - [Agents](#agents)
 - [Review and merge](#review-and-merge)
 - [What agents ask you](#what-agents-ask-you)
+- [What agents explain to you](#what-agents-explain-to-you)
 - [Requests that are about something else](#requests-that-are-about-something-else)
 - [Sessions that outlive the window](#sessions-that-outlive-the-window)
 - [The icon of the notification area](#the-icon-of-the-notification-area)
@@ -139,6 +140,12 @@ terminal can be started too.
   gold eye marks all that waits for you, and a check only what was said to be
   ready to merge. OpenCode and Mistral Vibe are started as plain
   programs, without a status.
+- **Model.** The tab that is shown says which model its agent runs, as the
+  agent names it: "Opus 5.5" for Claude Code, `gpt-5.6-luna` for Codex. A name
+  such as `opus` stands for the version your Claude Code knows of, so an old
+  one there means that Claude Code is to be updated. After `/model`, Claude
+  Code tells the new one with its next tool call or at the end of its turn,
+  Codex with the next request.
 - **Notifications.** A desktop notification comes when an agent starts waiting,
   asks you something or finishes, unless you are looking at it, also while the
   window is closed. A click on it opens the session, and it goes away once it is
@@ -150,6 +157,14 @@ terminal can be started too.
   works and what it gets wrong.
 - **Two agents in one folder.** The window says so when a second one is opened
   where one runs.
+- **What is left of your subscription.** Once Claude Code has answered once,
+  a bar under the terminal shows, for each agent, the share left of its
+  tightest limit: the five hours or the week, whichever has less left. The
+  pointer on it gives both, when each comes back in full, and how long ago an
+  agent said it. Nothing is asked of Anthropic: what is shown is what the last
+  answer of an agent said, and a limit whose time has come is shown full
+  again. Your own status line of Claude Code is still shown; without one,
+  Claude Code keeps an empty line at its bottom. Codex is not shown yet.
 
 ## Review and merge
 
@@ -214,6 +229,32 @@ take it back until then. All of it is kept on disk: a question outlives its
 conversation, its worktree and the daemon. Only Claude Code is told of the
 command, and only it can be given an answer: for another agent, you copy it.
 
+## What agents explain to you
+
+When you ask an agent to explain something and the answer needs a table, a
+list or more than a few paragraphs, it writes it with `gypaete tell`, and its
+terminal only says that it is beside. The sheet opens to the right of the
+terminal, drawn as a question is, without gold: nothing waits for you, and
+you answer in the terminal, as you would to any answer.
+
+- **It opens by itself** when the agent on the screen writes it, or when you
+  go to an agent whose last sheet you never saw. Over the changes, or in a
+  window too narrow for both, it waits behind "Sheet", above the terminal,
+  which has a dot while there is something you did not see.
+- **Closed** with its cross or Escape, it stays behind "Sheet", and does not
+  open by itself again until the agent writes something new. "‹" and "›" go
+  through the sheets of that agent. One it writes again under the same title
+  takes the place of the one before.
+- **A question comes first**: the sheet is back once it is closed. A sheet you
+  open with "Sheet" is over the question, which waits behind its gold button.
+- **Its words are selected** with the mouse, and copied with Ctrl+C. The
+  button at the top copies all of it, as the agent wrote it.
+
+Titles, lists, tables, blocks of code, quotes, bold, italics and links are
+laid out. The last hundred sheets of a project are kept on disk with the
+questions; those of a closed session are under the pill, in "Sheets". Only
+Claude Code is told of the command.
+
 ## Requests that are about something else
 
 <picture>
@@ -233,7 +274,12 @@ passes it on with `gypaete propose` instead of mixing the two.
   working tree has checked out.
 
 You see the message the new agent would get, with the agent, the model and the
-effort, which you can change. Nothing starts until you click "Start". Claude
+effort, which you can change. Nothing starts until you click "Start".
+"Dismiss" tells the agent that proposed it that it will not be started, if it
+is Claude Code. To say why, click "Reason" beside it and write it: Enter
+dismisses with your words, which the agent is given as soon as it is at rest.
+Without a reason it is not interrupted: it is told as its next turn starts.
+Claude
 Code and Codex are told of it when they start in a repository Gypaete knows;
 only Claude Code can be handed a request.
 

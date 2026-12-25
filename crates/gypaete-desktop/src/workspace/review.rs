@@ -51,11 +51,12 @@ impl Reviews {
 }
 
 impl Workspace {
-    /// The changes that are shown, if they are. A question that is shown
-    /// is over them, and they come back once it goes (ADR 0046).
+    /// The changes that are shown, if they are. A question or a sheet that
+    /// is shown is over them, and they come back once it goes (ADR 0046).
     pub(crate) fn review(&self) -> Option<&Entity<ReviewView>> {
         let view = self.opened_review()?;
-        self.questions.panel.is_none().then_some(view)
+        let is_over = self.questions.panel.is_some() || self.sheet_shown().is_some();
+        (!is_over).then_some(view)
     }
 
     /// The changes that are open for the place that is shown, whether a

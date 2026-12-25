@@ -20,9 +20,11 @@ the [user guide](guide.md).
 | Merging a worktree that is ready from the window, once what its agent said was read, and removing it with its tabs | 3 | Implemented, tried in tests; a first worktree was merged with it on 2026-12-23 |
 | Several worktrees that are ready, merged one after the other | 3 | Implemented for Claude Code: the agents of those that fell behind are asked, one at a time, to take the merge in |
 | Several worktrees that go together, tested as one with `.gypaete/check` and merged at once; an agent repairs when the tests fail | 3 | Implemented for Claude Code, tried in tests only |
-| A request that is off topic handed over to the agent that is on its subject, or proposed as a session in its worktree or in a new one | 3 | Implemented; Claude Code did its part in a few tries, on a throwaway repository |
+| A request that is off topic handed over to the agent that is on its subject, or proposed as a session in its worktree or in a new one | 3 | Implemented; Claude Code did its part in a few tries, on a throwaway repository. That it is told of a proposal the user dismissed, with or without a reason, is tried in tests only, with stand-ins |
 | What agents ask, the documents to accept and the points to follow, in one panel by project, kept on disk; the answers given to the agent as a message | 3 | Implemented for Claude Code, tried in tests; the real one asked, and went on with the answer, in a few tries on a throwaway repository |
+| An explanation an agent writes with `gypaete tell`, read on a sheet beside its terminal, selected and copied | 3 | Implemented for Claude Code, tried in tests; the command was run by hand in a session, not yet by the real agent |
 | A word in the window when a second agent is opened in a folder where one runs | 3 | Implemented, tried in tests only |
+| What is left of the subscription of Claude Code, in a bar under the terminal | 3 | Implemented; the real Claude Code 2.1.347 reported it to a daemon once, and the bar was tried in tests only |
 | The changes of a worktree, file by file, opened before it is merged | 3 | Implemented, tried in tests only |
 | Comments on the lines of these changes, sent to an agent of the worktree at once | 3 | Implemented for Claude Code, tried in tests; the real one took such a message whole |
 | Push, pull and fetch from the window, and how far a branch is from its remote | 3 | Implemented, tried in tests only |

@@ -10,6 +10,7 @@ mod elsewhere;
 mod environment;
 mod reload;
 mod render;
+mod tell;
 mod tty;
 
 use std::ffi::OsString;
@@ -22,9 +23,9 @@ use std::time::Duration;
 
 use gypaete_agents::Agent;
 use gypaete_client::{
-    Client, ClientEvent, Comparison, CreateSession, Document, InWorktree, Proposal, Readiness,
-    SessionId, SessionInfo, StartSession, Status, Together, TogetherStep, Update, UpdateStep,
-    WorktreeInfo, build_of, daemon_program, replace_daemon,
+    AgentEventKind, Client, ClientEvent, Comparison, CreateSession, Document, InWorktree, Proposal,
+    Readiness, SessionId, SessionInfo, StartSession, Status, Together, TogetherStep, Update,
+    UpdateStep, WorktreeInfo, build_of, daemon_program, replace_daemon,
 };
 use gypaete_daemon::{Daemon, DaemonConfig, DaemonError, GitCli, ProcessLauncher, Report};
 use gypaete_host::HostConfig;
@@ -120,6 +121,7 @@ fn run(command: Command) -> Result<ExitCode, String> {
         }
         Command::Host(args) => return host(args),
         Command::Hook(args) => return Ok(hook(&args)),
+        Command::StatusLine(args) => return Ok(status_line(args)),
         Command::KeepEnvironment(args) => return Ok(keep_environment(args)),
         Command::AfterSetup(args) => return Ok(after_setup(args)),
         Command::RunAgain(args) => return Ok(run_again(args)),
@@ -272,11 +274,14 @@ fn run(command: Command) -> Result<ExitCode, String> {
                 ..Proposal::default()
             };
             client.propose(&session, proposal).map_err(explain)?;
+            let sessions = client.list_sessions().map_err(explain)?;
+            let is_told = sessions
+                .iter()
+                .find(|known| known.id == session)
+                .and_then(|known| Agent::from_name(&known.agent))
+                .is_some_and(Agent::takes_messages);
             // An agent reads it, and must not wait for the answer.
-            print(
-                "Proposed to the user, who starts it from the window of Gypaete or not: leave it \
-                 to them, and go on with the work here.",
-            );
+            print(proposed(is_told));
         }
         Command::AskHelp => print(ask::HELP.trim_end()),
         Command::Ask { title, document } => {
@@ -314,6 +319,22 @@ fn run(command: Command) -> Result<ExitCode, String> {
                 .follow(Some(session), "", &point)
                 .map_err(explain)?;
             print("Noted. The user finds it in Gypaete, among what waits for them.");
+        }
+        Command::TellHelp => print(tell::HELP.trim_end()),
+        Command::Tell(title) => {
+            let session = proposing_session()?;
+            if io::stdin().is_terminal() {
+                return Err(
+                    "the explanation is expected on the standard input; tell --help says how"
+                        .to_owned(),
+                );
+            }
+            let told = gypaete_client::Tell {
+                title,
+                text: read_message()?,
+            };
+            let number = connect()?.tell(&session, told).map_err(explain)?;
+            print(&tell::taken(number));
         }
         Command::Ready {
             directory,
@@ -593,6 +614,19 @@ fn host(args: Vec<OsString>) -> Result<ExitCode, String> {
     }
 }
 
+/// What an agent is told once what it proposes is taken in. `is_told` when
+/// it can be told that the user dismissed it.
+fn proposed(is_told: bool) -> &'static str {
+    if is_told {
+        "Proposed to the user, who starts it from the window of Gypaete or not: leave it to \
+         them, and go on with the work here. If they dismiss it, a message tells you so, with \
+         their reason when they give one: there is nothing to do then but keep it in mind."
+    } else {
+        "Proposed to the user, who starts it from the window of Gypaete or not: leave it to \
+         them, and go on with the work here."
+    }
+}
+
 /// Reports what an agent says to one of its hooks.
 ///
 /// The agent waits for the hook, and takes what it prints and how it ends
@@ -653,14 +687,101 @@ fn report(args: &[OsString]) -> Result<(), Unreported> {
     let Some(event) = agent.event(&said) else {
         return Ok(());
     };
-    gypaete_client::report(
+    // What the daemon kept for the next turn is given with it.
+    let takes_note = event.kind == AgentEventKind::TurnStarted && agent.told_at_turn("").is_some();
+    let note = gypaete_client::report_with_note(
         &RuntimeDir::from_env().daemon_socket(),
         SOFTWARE,
         &SessionId::new(session),
         event,
+        takes_note,
         HOOK_PATIENCE,
     )
-    .map_err(|error| Unreported::Failed(explain(error)))
+    .map_err(|error| Unreported::Failed(explain(error)))?;
+    if let Some(told) = note.and_then(|note| agent.told_at_turn(&note)) {
+        print(&told);
+    }
+    Ok(())
+}
+
+/// Shows the status line of an agent (ADR 0048): reports what the agent
+/// says there of the limits of its account, and runs the status line the
+/// user had, given after `--then`, which is given what the agent said and
+/// whose output and exit are this one's. Without it nothing is shown. A
+/// report that cannot be made is only logged, as for a hook.
+fn status_line(args: Vec<OsString>) -> ExitCode {
+    let (agent, theirs) = match args.as_slice() {
+        [agent] => (agent, None),
+        [agent, then, command] if then == "--then" => (agent, Some(command)),
+        _ => {
+            log::warn!("status-line: the name of an agent is expected, then --then and a command");
+            return ExitCode::SUCCESS;
+        }
+    };
+    let said = what_the_agent_says().unwrap_or_else(|reason| {
+        log::debug!("status-line: {reason}");
+        Vec::new()
+    });
+    // Theirs is shown while the report is made.
+    let shown = theirs.map(|command| show_their_status_line(command, &said));
+    let report = || {
+        let agent = agent
+            .to_str()
+            .and_then(Agent::from_name)
+            .ok_or("the agent is not one this program knows")?;
+        let session = std::env::var(SESSION_VARIABLE)
+            .map_err(|_| format!("{SESSION_VARIABLE} is not set"))?;
+        let Some(usage) = agent.usage(&said) else {
+            return Ok(());
+        };
+        gypaete_client::report_usage(
+            &RuntimeDir::from_env().daemon_socket(),
+            SOFTWARE,
+            &SessionId::new(session),
+            usage,
+            HOOK_PATIENCE,
+        )
+        .map_err(explain)
+    };
+    if let Err(reason) = report() {
+        log::debug!("status-line: {reason}");
+    }
+    match shown {
+        None => ExitCode::SUCCESS,
+        Some(Ok(mut child)) => match child.wait() {
+            Ok(status) => status
+                .code()
+                .and_then(|code| u8::try_from(code).ok())
+                .map_or(ExitCode::FAILURE, ExitCode::from),
+            Err(error) => {
+                log::warn!("status-line: {error}");
+                ExitCode::FAILURE
+            }
+        },
+        Some(Err(error)) => {
+            log::warn!("status-line: cannot run the status line of the user: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Starts the status line of the user on what the agent said, as the agent
+/// would have: by the shell, with what it prints going where this
+/// program's goes.
+fn show_their_status_line(command: &OsString, said: &[u8]) -> io::Result<std::process::Child> {
+    let mut child = std::process::Command::new("sh")
+        .arg("-c")
+        .arg(command)
+        .stdin(std::process::Stdio::piped())
+        .spawn()?;
+    if let Some(mut input) = child.stdin.take() {
+        let said = said.to_vec();
+        // A command that reads nothing does not hold this one up.
+        std::thread::spawn(move || {
+            let _ = input.write_all(&said);
+        });
+    }
+    Ok(child)
 }
 
 /// What the agent that runs a hook gives it.
@@ -1329,6 +1450,7 @@ mod tests {
             status_detail: String::new(),
             status_unix_ms: 0,
             background_tasks: 0,
+            model: String::new(),
             repository: String::new(),
             worktree: String::new(),
             host_is_another_build: false,

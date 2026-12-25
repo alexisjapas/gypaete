@@ -3723,6 +3723,26 @@ fn what_an_agent_proposes_is_started_by_a_click() {
     harness.click_on(&place("app", &here.0.worktree));
     harness.draw();
     assert!(is_shown(&mut harness));
+    // Why it is dismissed is written in its box, which takes the keys once
+    // it is clicked, and Enter dismisses it.
+    harness.click_on("reason-of-proposal");
+    review::type_words(&mut harness, "Done here already");
+    harness.picture("proposal_reason");
+    harness.act(|window, _, cx| {
+        let written: Vec<&str> = window
+            .reasons
+            .values()
+            .map(|reason| reason.written(cx))
+            .collect();
+        assert_eq!(written, ["Done here already"]);
+    });
+    harness.press("enter");
+    harness.wait_for_window("it is gone", |window| {
+        proposed(window, 0) && window.reasons.is_empty()
+    });
+    // Without one, Dismiss is all it takes.
+    propose("a-third");
+    harness.wait_for_window("it is proposed", |window| proposed(window, 1));
     harness.click_on("dismiss-proposal");
     harness.wait_for_window("it is gone", |window| proposed(window, 0));
 }

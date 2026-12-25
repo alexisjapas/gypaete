@@ -1,5 +1,5 @@
-//! What agents ask their user, what the user answers, and the points they
-//! follow (ADR 0043).
+//! What agents ask their user, what the user answers, the points they
+//! follow (ADR 0043), and the sheets agents tell them (ADR 0049).
 //!
 //! It is kept on disk, beside the list of sessions: a question outlives the
 //! session that asks it, and the daemon. Whoever changes something is
@@ -21,7 +21,7 @@ use std::thread::{self, JoinHandle};
 use gypaete_agents::Agent;
 use gypaete_proto::{
     Ask, Document, ErrorCode, ErrorReply, FollowUp, Query, QueryAnswer, Question, QuestionChange,
-    QuestionList, QuestionStep, ServerReply, SessionId, SessionInfo,
+    QuestionList, QuestionStep, ServerReply, SessionId, SessionInfo, Sheet, Tell,
 };
 use serde_json::{Value, json};
 
@@ -57,6 +57,8 @@ const FOLLOWED_CHARACTERS: usize = 1000;
 const CONTEXT_BYTES: usize = 12 << 10;
 const NOTE_BYTES: usize = 8 << 10;
 const DOCUMENT_BYTES: usize = 256 << 10;
+/// An explanation longer than this is not read beside a terminal.
+const SHEET_BYTES: usize = 64 << 10;
 
 /// A question, with the text of what there is to read with it: clients ask
 /// for it when it is read.
@@ -66,6 +68,13 @@ struct Kept {
     document: String,
 }
 
+/// A sheet, with its text: clients ask for it when it is read.
+#[derive(Clone, Debug, PartialEq)]
+struct Told {
+    sheet: Sheet,
+    text: String,
+}
+
 /// All there is to write, as it is at one time.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct All {
@@ -73,6 +82,7 @@ struct All {
     next: u64,
     questions: Vec<Kept>,
     follow_ups: Vec<FollowUp>,
+    sheets: Vec<Told>,
 }
 
 /// What was before a change, by its identifier: `None` for what was not
@@ -81,6 +91,7 @@ struct All {
 struct Before {
     questions: Vec<(u64, Option<Kept>)>,
     follow_ups: Vec<(u64, Option<FollowUp>)>,
+    sheets: Vec<(u64, Option<Told>)>,
 }
 
 /// What whoever asked for a change is answered once it is on disk.
@@ -152,6 +163,12 @@ impl Questions {
                 .map(|kept| kept.question.clone())
                 .collect(),
             follow_ups: self.all.follow_ups.clone(),
+            sheets: self
+                .all
+                .sheets
+                .iter()
+                .map(|told| told.sheet.clone())
+                .collect(),
         }
     }
 
@@ -164,8 +181,10 @@ impl Questions {
             .iter()
             .flat_map(|kept| [&kept.question.session, &kept.question.to]);
         let followed = self.all.follow_ups.iter().map(|one| &one.session);
+        let told = self.all.sheets.iter().map(|told| &told.sheet.session);
         asked
             .chain(followed)
+            .chain(told)
             .filter_map(|session| session.as_ref()?.as_str().parse().ok())
             .max()
             .unwrap_or(0)
@@ -338,8 +357,83 @@ impl Questions {
         Ok(())
     }
 
-    /// The text of what goes with a question.
+    /// Takes in what the agent of `from` explains. `request` is answered once
+    /// it is on disk.
+    pub(crate) fn tell(
+        &mut self,
+        request: Request,
+        from: &SessionInfo,
+        tell: Tell,
+        now: u64,
+    ) -> Result<(), ErrorReply> {
+        let refused = |why: String| Err(ErrorReply::new(ErrorCode::Invalid, why));
+        let title = in_one_line(&tell.title);
+        if title.is_empty() || title.chars().count() > TITLE_CHARACTERS {
+            return refused(format!(
+                "the title is to say what it explains in one line, of {TITLE_CHARACTERS} \
+                 characters at most"
+            ));
+        }
+        let text = checked_text("the explanation", &tell.text, SHEET_BYTES)?;
+        if text.is_empty() {
+            return refused(
+                "there is nothing to read: the text comes on the standard input".into(),
+            );
+        }
+        let replaced: Vec<u64> = self
+            .all
+            .sheets
+            .iter()
+            .filter(|told| told.sheet.session.as_ref() == Some(&from.id))
+            .filter(|told| told.sheet.title == title)
+            .map(|told| told.sheet.id)
+            .collect();
+        let mut before = Before::default();
+        for id in replaced {
+            let index = self.all.sheets.iter().position(|told| told.sheet.id == id);
+            let gone = index.map(|index| self.all.sheets.remove(index));
+            before.sheets.push((id, gone));
+        }
+        let id = self.next_id();
+        before.sheets.push((id, None));
+        self.all.sheets.push(Told {
+            sheet: Sheet {
+                id,
+                session: Some(from.id.clone()),
+                repository: from.repository.clone(),
+                worktree: from.worktree.clone(),
+                agent: from.agent.clone(),
+                title,
+                told_unix_ms: now,
+                seen_unix_ms: None,
+            },
+            text,
+        });
+        self.promise(request, ServerReply::Number(id), before);
+        Ok(())
+    }
+
+    /// Takes note that the user had these sheets on the screen. Those that
+    /// are gone are no matter.
+    pub(crate) fn seen(&mut self, request: Request, ids: &[u64], now: u64) {
+        let mut before = Before::default();
+        for told in &mut self.all.sheets {
+            if ids.contains(&told.sheet.id) && told.sheet.seen_unix_ms.is_none() {
+                before.sheets.push((told.sheet.id, Some(told.clone())));
+                told.sheet.seen_unix_ms = Some(now);
+            }
+        }
+        self.promise(request, ServerReply::Ok, before);
+    }
+
+    /// The text of what goes with a question, or of a sheet.
     pub(crate) fn document(&self, id: u64) -> Result<Document, ErrorReply> {
+        if let Some(told) = self.all.sheets.iter().find(|told| told.sheet.id == id) {
+            return Ok(Document {
+                name: told.sheet.title.clone(),
+                text: told.text.clone(),
+            });
+        }
         let kept = self.get(id)?;
         if kept.question.document.is_empty() {
             return Err(ErrorReply::new(
@@ -653,17 +747,30 @@ impl Questions {
             self.all.follow_ups.retain(|known| known.id != id);
             self.all.follow_ups.extend(kept);
         }
+        for (id, told) in before.sheets {
+            self.all.sheets.retain(|known| known.sheet.id != id);
+            self.all.sheets.extend(told);
+        }
         self.all.questions.sort_by_key(|kept| kept.question.id);
         self.all.follow_ups.sort_by_key(|one| one.id);
+        self.all.sheets.sort_by_key(|told| told.sheet.id);
     }
 
-    /// Of what is over, only the last of each repository is kept.
+    /// Of what is over, only the last of each repository is kept, and so of
+    /// the sheets.
     fn forget_the_oldest(&mut self) {
         let All {
             questions,
             follow_ups,
+            sheets,
             ..
         } = &mut self.all;
+        let told = sheets.iter().map(|told| {
+            let sheet = &told.sheet;
+            (sheet.repository.as_str(), sheet.told_unix_ms, sheet.id)
+        });
+        let gone = oldest(told.collect());
+        sheets.retain(|told| !gone.contains(&told.sheet.id));
         let over = questions.iter().filter_map(|kept| {
             let Question {
                 id,
@@ -937,6 +1044,24 @@ fn render(all: &All) -> String {
             })
         })
         .collect();
+    let sheets: Vec<Value> = all
+        .sheets
+        .iter()
+        .map(|told| {
+            let sheet = &told.sheet;
+            json!({
+                "id": sheet.id,
+                "session": name(&sheet.session),
+                "repository": sheet.repository,
+                "worktree": sheet.worktree,
+                "agent": sheet.agent,
+                "title": sheet.title,
+                "text": told.text,
+                "told_unix_ms": sheet.told_unix_ms,
+                "seen_unix_ms": sheet.seen_unix_ms,
+            })
+        })
+        .collect();
     let mut text = format!(
         "{:#}",
         json!({
@@ -944,6 +1069,7 @@ fn render(all: &All) -> String {
             "next": all.next,
             "questions": questions,
             "follow_ups": follow_ups,
+            "sheets": sheets,
         })
     );
     text.push('\n');
@@ -1004,17 +1130,40 @@ fn parse(text: &str) -> Result<All, String> {
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
+    // A file from before there were sheets has none.
+    let sheets = value.get("sheets").and_then(Value::as_array);
+    let sheets = sheets
+        .into_iter()
+        .flatten()
+        .map(|entry| {
+            Ok(Told {
+                sheet: Sheet {
+                    id: number(entry, "id").ok_or("a sheet in it has no number")?,
+                    session: Some(session(entry, "session").ok_or("a sheet in it is nobody's")?),
+                    repository: string(entry, "repository"),
+                    worktree: string(entry, "worktree"),
+                    agent: string(entry, "agent"),
+                    title: string(entry, "title"),
+                    told_unix_ms: number(entry, "told_unix_ms").unwrap_or(0),
+                    seen_unix_ms: number(entry, "seen_unix_ms"),
+                },
+                text: string(entry, "text"),
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
     // Whatever the file says, no number is given twice.
     let highest = questions
         .iter()
         .map(|kept| kept.question.id)
         .chain(follow_ups.iter().map(|one| one.id))
+        .chain(sheets.iter().map(|told| told.sheet.id))
         .max()
         .unwrap_or(0);
     Ok(All {
         next: number(&value, "next").unwrap_or(1).max(highest + 1),
         questions,
         follow_ups,
+        sheets,
     })
 }
 
@@ -1240,6 +1389,7 @@ mod tests {
             status_detail: String::new(),
             status_unix_ms: 0,
             background_tasks: 0,
+            model: String::new(),
             repository: "app".to_owned(),
             worktree: worktree.to_owned(),
             host_is_another_build: false,
@@ -1477,6 +1627,63 @@ mod tests {
         let points = bench.questions().list().follow_ups;
         assert!(points[0].done_unix_ms.is_some());
         assert_eq!(points[1].done_unix_ms, None);
+    }
+
+    #[test]
+    fn a_sheet_is_kept_read_and_replaced_by_one_with_its_title() {
+        let mut bench = Bench::new();
+        let here = session("1", "bones");
+        let tell = |bench: &mut Bench, title: &str, text: &str| {
+            let told = Tell {
+                title: title.to_owned(),
+                text: text.to_owned(),
+            };
+            let reply = bench.ask_for(|all, now| all.tell(REQUEST, &here, told, now));
+            reply.map(|reply| match reply {
+                ServerReply::Number(id) => id,
+                other => panic!("not a number: {other:?}"),
+            })
+        };
+        let first = tell(
+            &mut bench,
+            "Why  it\ncompiles",
+            "| a | b |\n|---|---|\n| 1 | 2 |",
+        )
+        .expect("it is told");
+        let other = tell(&mut bench, "Another", "Text.").expect("it is told");
+        bench.start_again();
+        let sheets = bench.questions().list().sheets;
+        assert_eq!(sheets.len(), 2);
+        assert_eq!(sheets[0].title, "Why it compiles");
+        assert_eq!(sheets[0].seen_unix_ms, None);
+        assert_eq!(sheets[0].worktree, "bones");
+        let document = bench.questions().document(first).expect("it is there");
+        assert_eq!(document.text, "| a | b |\n|---|---|\n| 1 | 2 |");
+        // Nothing waits for it: no question is open.
+        assert!(bench.questions().list().questions.is_empty());
+
+        let seen = bench.ask_for(|all, now| {
+            all.seen(REQUEST, &[other, 99], now);
+            Ok(())
+        });
+        assert_eq!(seen, Ok(ServerReply::Ok));
+        bench.start_again();
+        let sheets = bench.questions().list().sheets;
+        assert!(sheets[1].seen_unix_ms.is_some());
+
+        // Told again, it is new.
+        let again = tell(&mut bench, "Another", "Better.").expect("it is told");
+        let sheets = bench.questions().list().sheets;
+        assert_eq!(sheets.len(), 2);
+        assert_eq!(sheets[1].id, again);
+        assert_eq!(sheets[1].seen_unix_ms, None);
+        assert!(bench.questions().document(other).is_err());
+
+        let refused = |reply: Result<u64, ErrorReply>| reply.expect_err("it is refused").message;
+        assert!(refused(tell(&mut bench, "", "Text.")).contains("title"));
+        assert!(refused(tell(&mut bench, "Empty", " \n")).contains("nothing to read"));
+        let long = "a".repeat(SHEET_BYTES + 1);
+        assert!(refused(tell(&mut bench, "Long", &long)).contains("64 KiB"));
     }
 
     #[test]

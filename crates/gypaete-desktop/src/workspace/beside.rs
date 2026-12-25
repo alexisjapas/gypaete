@@ -1,5 +1,6 @@
 //! What shares the window with the terminals (ADR 0036): the changes of a
-//! place or the question of an agent (ADR 0046), one of the two at a time. It
+//! place, the question of an agent (ADR 0046) or what it wrote for the user
+//! to read (ADR 0049), one at a time. It
 //! is to the right of them, as wide as the user makes it by dragging its
 //! edge, or has all the room when it is asked to. A window that is too narrow
 //! for both only has it.
@@ -13,7 +14,7 @@ use super::Workspace;
 use super::look::{DIVIDER_WIDTH, Ground, Look, Tip, gold_count, tab_face, tab_label, touched};
 use crate::drawn::{Drawn, Named as _};
 use crate::marks::{self, PanelSign};
-use crate::theme::Words as _;
+use crate::voices::Voices;
 
 /// The least the terminals keep, and the least the side has.
 const TERMINALS: Pixels = px(360.);
@@ -33,6 +34,8 @@ pub(crate) enum Side {
     /// A question: that of the agent that is looked at, or one the user
     /// asked for.
     Questions,
+    /// What an agent wrote for the user to read.
+    Sheet,
 }
 
 /// Where it is.
@@ -111,6 +114,8 @@ impl Workspace {
             None
         } else if self.questions.panel.is_some() {
             Some(Side::Questions)
+        } else if self.sheet_shown().is_some() {
+            Some(Side::Sheet)
         } else {
             self.review().map(|_| Side::Changes)
         }
@@ -136,15 +141,17 @@ impl Workspace {
     pub(super) fn leave_side(&mut self) {
         self.reviews.open = false;
         self.questions.picked_away();
+        self.sheets.close();
         self.beside.reset();
     }
 
     /// The same for the user, who goes on with the terminal. A question
     /// that is closed is not answered, and what was under it comes back.
     pub(crate) fn close_side(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.side() == Some(Side::Questions) {
-            self.dismiss_question(window, cx);
-            return;
+        match self.side() {
+            Some(Side::Questions) => return self.dismiss_question(window, cx),
+            Some(Side::Sheet) => return self.close_sheet(window, cx),
+            _ => {}
         }
         self.leave_side();
         self.show_selection(window, cx);
@@ -175,6 +182,7 @@ impl Workspace {
         match self.side()? {
             Side::Changes => Some(self.review()?.read(cx).focus(cx)),
             Side::Questions => Some(self.questions.focus(cx)),
+            Side::Sheet => Some(self.sheets.focus()),
         }
     }
 
@@ -200,6 +208,7 @@ impl Workspace {
                 view.is_some_and(|focus| focus.is_focused(window))
             }
             Some(Side::Questions) => self.questions.note_focus(window, cx),
+            Some(Side::Sheet) => self.sheets.is_focused(window),
         };
         let terminal = self.shown_view();
         let is_typed_into =
@@ -235,6 +244,7 @@ impl Workspace {
         match self.side()? {
             Side::Changes => self.review_page(look, cx),
             Side::Questions => Some(self.questions_page(look, window, cx)),
+            Side::Sheet => self.sheet_page(look, cx),
         }
     }
 
@@ -305,18 +315,20 @@ impl Workspace {
                 "Question",
                 "What its agent asks you (Ctrl+Shift+Q)",
             ),
+            Side::Sheet => ("sheet", "Sheet", "What its agent wrote for you to read"),
         };
         let is_open = self.side() == Some(side);
         let shown = is_open && self.is_side_whole();
         // A question that waits is gold, as what waits for the user is.
         let waits = side == Side::Questions;
         let mut ground = Ground::of(shown, waits, &colors);
+        let dot = ground.text;
         if is_open {
             // As a tab that shares the screen with the one that has the keys.
             ground.border = colors.accent;
         }
         let count = match side {
-            Side::Changes => 0,
+            Side::Changes | Side::Sheet => 0,
             Side::Questions => self.selected().map_or(0, |session| {
                 self.open_questions_where(|known| known.session.as_ref() == Some(session))
             }),
@@ -336,6 +348,7 @@ impl Workspace {
                 cx.listener(move |this, _: &ClickEvent, window, cx| match side {
                     Side::Changes => this.toggle_review(window, cx),
                     Side::Questions => this.toggle_questions(window, cx),
+                    Side::Sheet => this.toggle_sheet(window, cx),
                 }),
             )
             .child(
@@ -345,7 +358,20 @@ impl Workspace {
                             style.border_color(colors.accent.opacity(0.45))
                         })
                     })
-                    .child(tab_label(words.into(), shown || waits).ours())
+                    .child(tab_label(Voices::ours(words), shown || waits))
+                    // Something it never showed.
+                    .when(side == Side::Sheet && self.has_new_sheet(), |face| {
+                        face.child(
+                            div()
+                                .named(&self.drawn, || "new-sheet".to_owned())
+                                .relative()
+                                .mt(px(-9.))
+                                .ml(px(-5.))
+                                .size(px(6.))
+                                .rounded_full()
+                                .bg(dot),
+                        )
+                    })
                     .children((count > 1).then(|| gold_count(count, look))),
             )
     }

@@ -34,6 +34,9 @@ pub(crate) enum Topic {
     /// The tests of worktrees that are merged at once failed again, and it is
     /// to repair (ADR 0044).
     Repair,
+    /// The user dismissed sessions the agent proposed: all of those that
+    /// were not told yet, in one message.
+    Dismissed,
 }
 
 impl Topic {
@@ -43,7 +46,7 @@ impl Topic {
     fn waits_for_the_end(self) -> bool {
         match self {
             Topic::Update | Topic::Repair => true,
-            Topic::Handover(_) | Topic::Answer(_) => false,
+            Topic::Handover(_) | Topic::Answer(_) | Topic::Dismissed => false,
         }
     }
 }
@@ -205,7 +208,7 @@ impl Messages {
     pub(crate) fn retain_answers(&mut self, keep: impl Fn(&SessionId, u64) -> bool) {
         self.held.retain(|message| match message.topic {
             Topic::Answer(id) => keep(&message.session, id),
-            Topic::Update | Topic::Handover(_) | Topic::Repair => true,
+            Topic::Update | Topic::Handover(_) | Topic::Repair | Topic::Dismissed => true,
         });
     }
 
@@ -495,6 +498,7 @@ mod tests {
             status_detail: String::new(),
             status_unix_ms: 0,
             background_tasks: 0,
+            model: String::new(),
             repository: String::new(),
             worktree: String::new(),
             host_is_another_build: false,
