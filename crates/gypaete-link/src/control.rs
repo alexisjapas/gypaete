@@ -1,5 +1,6 @@
 //! The socket on which the link is asked to pair this computer, to say what
-//! it is connected to, and to stop: `link.sock` in the runtime directory,
+//! it is connected to, to let the others in or not, to forget one, and to
+//! stop: `link.sock` in the runtime directory,
 //! which only the user can enter.
 //!
 //! A request is one line of JSON with what is asked in `ask`, and the link
@@ -88,6 +89,40 @@ async fn handle(link: Arc<Link>, stream: UnixStream) {
                 let _ = lines::write(&mut write, &json!({"ended": "no line was given"})).await;
             }
         },
+        // What the window changes (ADR 0062): what the command line writes
+        // in the book itself.
+        Some("accept") => {
+            let answer = match request.get("on").and_then(Value::as_bool) {
+                Some(on) => {
+                    change(&link, move |book| {
+                        book.accepting = on;
+                        Ok(())
+                    })
+                    .await
+                }
+                None => json!({"error": "say whether to accept, with on"}),
+            };
+            let _ = lines::write(&mut write, &answer).await;
+        }
+        Some("forget") => {
+            let answer = match name {
+                Some(name) => {
+                    change(&link, move |book| {
+                        let before = book.computers.len();
+                        book.computers.retain(|computer| computer.name != name);
+                        if book.computers.len() == before {
+                            return Err(format!(
+                                "no computer called {name} is paired with this one"
+                            ));
+                        }
+                        Ok(())
+                    })
+                    .await
+                }
+                None => json!({"error": "say which computer to forget, with name"}),
+            };
+            let _ = lines::write(&mut write, &answer).await;
+        }
         Some("stop") => {
             let _ = lines::write(&mut write, &json!({"ok": true})).await;
             link.stop();
@@ -96,5 +131,23 @@ async fn handle(link: Arc<Link>, stream: UnixStream) {
             let _ =
                 lines::write(&mut write, &json!({"error": "this is not asked of a link"})).await;
         }
+    }
+}
+
+/// Changes the book as the command line does, and has the link do at once
+/// what it says: the answer to the request.
+async fn change(
+    link: &Arc<Link>,
+    change: impl FnOnce(&mut crate::book::Book) -> Result<(), String> + Send + 'static,
+) -> Value {
+    let files = link.files.clone();
+    let changed = tokio::task::spawn_blocking(move || files.change(change)).await;
+    match changed {
+        Ok(Ok(())) => {
+            link.reload();
+            json!({"ok": true})
+        }
+        Ok(Err(why)) => json!({ "error": why }),
+        Err(error) => json!({ "error": error.to_string() }),
     }
 }

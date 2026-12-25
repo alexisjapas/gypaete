@@ -255,6 +255,7 @@ struct Closing<'a>(&'a Link);
 
 impl Drop for Closing<'_> {
     fn drop(&mut self) {
+        self.0.announce(None);
         *crate::link::lock(&self.0.window) = None;
         self.0.pairing_open.send_replace(false);
         self.0.pairing_busy.send_replace(false);
@@ -319,6 +320,11 @@ pub(crate) async fn ask<R, W>(
         addresses: link.accepting_addresses(&endpoint),
         secret,
     };
+    // Those on the local network see it in their list (ADR 0062).
+    link.announce(Some(crate::nearby::waiting_to_be_paired(
+        &secret,
+        &link.host_name,
+    )));
     tell(
         &mut to_user,
         json!({"line": line.to_string(), "name": link.host_name, "seconds": patience().as_secs()}),

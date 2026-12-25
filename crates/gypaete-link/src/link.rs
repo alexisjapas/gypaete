@@ -23,6 +23,7 @@ use tokio::sync::watch;
 
 use crate::book::{Book, Files, now};
 use crate::bridge::{self, Daemon};
+use crate::code::Line;
 use crate::pairing::Window;
 
 /// The protocol of two links: the client protocol, carried.
@@ -112,6 +113,12 @@ pub(crate) struct Link {
     refusals: Mutex<HashMap<PublicKey, String>>,
     /// Where the paired computers heard on the local network say they are.
     pub(crate) nearby: Mutex<HashMap<PublicKey, Vec<SocketAddr>>>,
+    /// The computers heard on the local network that wait to be paired,
+    /// with the name they offer and the line they show (ADR 0062).
+    pub(crate) pairable: Mutex<HashMap<PublicKey, (String, Line)>>,
+    /// What this computer announces on the local network while it waits to
+    /// be paired.
+    announcing: Mutex<Option<String>>,
     /// What listens on the local network for the endpoint there is.
     listening: Mutex<Option<tokio::task::AbortHandle>>,
     /// Which build of the link this is, as the daemon says its own (ADR
@@ -151,6 +158,8 @@ impl Link {
             connections: Mutex::new(Vec::new()),
             refusals: Mutex::new(HashMap::new()),
             nearby: Mutex::new(HashMap::new()),
+            pairable: Mutex::new(HashMap::new()),
+            announcing: Mutex::new(None),
             listening: Mutex::new(None),
             build: std::env::current_exe()
                 .ok()
@@ -266,6 +275,9 @@ impl Link {
                     self.hang_up_on_strangers();
                     self.stop_listening();
                     old.close().await;
+                    // Each connection holds the socket of the endpoint, and
+                    // its port is not free before they are all gone.
+                    self.let_go_of_connections().await;
                 }
                 let endpoint = match self.bind(&wanted).await {
                     Ok(endpoint) => {
@@ -304,6 +316,11 @@ impl Link {
                         Err(why) => log::warn!("{why}"),
                     }
                 }
+                if let Some((_, endpoint)) = &endpoint
+                    && let Some(what) = lock(&self.announcing).as_deref()
+                {
+                    announce_on(endpoint, Some(what));
+                }
                 self.endpoint.send_replace(endpoint);
                 self.bump();
             }
@@ -316,11 +333,48 @@ impl Link {
         }
     }
 
+    /// Once the endpoint is closed: drops the connections kept to be used
+    /// again, and waits for those that are followed to be let go of, which
+    /// their closing tells at once. A bridged stream may hold one a little
+    /// longer: the wait has an end.
+    async fn let_go_of_connections(&self) {
+        for slot in lock(&self.outgoing).values() {
+            if let Ok(mut held) = slot.try_lock() {
+                *held = None;
+            }
+        }
+        let mut changed = self.changed.subscribe();
+        let _ = tokio::time::timeout(
+            Duration::from_secs(2),
+            changed.wait_for(|_| lock(&self.connections).is_empty()),
+        )
+        .await;
+    }
+
     fn stop_listening(&self) {
         if let Some(task) = lock(&self.listening).take() {
             task.abort();
         }
         lock(&self.nearby).clear();
+        lock(&self.pairable).clear();
+    }
+
+    /// Has this computer announce `what` on the local network, with its
+    /// key and addresses, or nothing more: while it waits to be paired, the
+    /// line it shows (ADR 0062).
+    pub(crate) fn announce(&self, what: Option<String>) {
+        if what.is_none() && lock(&self.announcing).is_none() {
+            return;
+        }
+        let endpoint = self
+            .endpoint
+            .borrow()
+            .as_ref()
+            .map(|(_, endpoint)| endpoint.clone());
+        if let Some(endpoint) = endpoint {
+            announce_on(&endpoint, what.as_deref());
+        }
+        *lock(&self.announcing) = what;
     }
 
     async fn bind(&self, bound: &Bound) -> Result<Endpoint, String> {
@@ -504,6 +558,9 @@ impl Link {
                 lock(&link.refusals).insert(key, refused(&name, &reason));
             }
             let id = connection.stable_id();
+            // Let go of before it is said: the socket is free once no
+            // connection holds it.
+            drop(connection);
             lock(&link.connections).retain(|tracked| tracked.connection.stable_id() != id);
             link.bump();
         });
@@ -668,6 +725,18 @@ impl Link {
         let bound = self.endpoint.borrow().clone();
         let refusals = lock(&self.refusals).clone();
         let nearby = lock(&self.nearby).clone();
+        let pairable: Vec<Value> = {
+            let mut pairable: Vec<_> = lock(&self.pairable)
+                .iter()
+                .filter(|(key, _)| book.computer(key).is_none())
+                .map(|(_, (name, line))| (name.clone(), line.to_string()))
+                .collect();
+            pairable.sort();
+            pairable
+                .into_iter()
+                .map(|(name, line)| json!({"name": name, "line": line}))
+                .collect()
+        };
         let connections = lock(&self.connections);
         let computers: Vec<Value> = book
             .computers
@@ -708,6 +777,8 @@ impl Link {
             "addresses": addresses,
             "computers": computers,
             "build": self.build,
+            "name": self.host_name,
+            "pairable": pairable,
             "software": crate::SOFTWARE,
         });
         if let Some(why) = lock(&self.book_error).clone() {
@@ -717,6 +788,16 @@ impl Link {
             status["bind_error"] = Value::String(why);
         }
         status
+    }
+}
+
+/// Has `endpoint` announce `what` on the local network. Nothing is said in
+/// the place of what was announced before: the announcement keeps the last
+/// value it was given.
+fn announce_on(endpoint: &Endpoint, what: Option<&str>) {
+    match what.unwrap_or_default().parse() {
+        Ok(data) => endpoint.set_user_data_for_address_lookup(Some(data)),
+        Err(error) => log::warn!("nothing announced on the local network: {error}"),
     }
 }
 

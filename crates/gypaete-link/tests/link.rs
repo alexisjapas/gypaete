@@ -765,3 +765,143 @@ fn restarting_the_daemon_replaces_a_link_of_another_build() {
     );
     let _ = fs::remove_dir_all(&directory);
 }
+
+/// The window pairs, lets in or not, and forgets through the socket of the
+/// link, as the command line does in a terminal (ADR 0062).
+#[test]
+fn the_window_pairs_closes_and_forgets_through_the_socket_of_the_link() {
+    use gypaete_client::{Pairing, PairingNews, ask_link};
+
+    let laptop = Computer::new("window", "laptop");
+    let desktop = Computer::new("window", "desktop");
+    laptop.start(None);
+    desktop.start(None);
+    let told = || {
+        let (sender, told) = mpsc::channel();
+        (move |news| drop(sender.send(news)), told)
+    };
+    let next = |told: &mpsc::Receiver<PairingNews>| {
+        told.recv_timeout(PATIENCE)
+            .expect("the pairing says something")
+    };
+
+    let (hear, asked_told) = told();
+    let asked = Pairing::ask(&laptop.runtime(), Path::new(LINK), hear).expect("asked");
+    let PairingNews::Waiting { line, seconds } = next(&asked_told) else {
+        panic!("the line is shown first");
+    };
+    assert_eq!(seconds, 120);
+    let (hear, joining_told) = told();
+    let joining = Pairing::join(&desktop.runtime(), Path::new(LINK), &line, hear).expect("joining");
+    let (PairingNews::Code { code, .. }, PairingNews::Code { code: same, .. }) =
+        (next(&asked_told), next(&joining_told))
+    else {
+        panic!("both show a code");
+    };
+    assert_eq!(code, same);
+    asked.answer(true).expect("yes on the laptop");
+    joining.answer(true).expect("yes on the desktop");
+    let PairingNews::Paired {
+        name: desktop_name, ..
+    } = next(&asked_told)
+    else {
+        panic!("paired on the laptop");
+    };
+    let PairingNews::Paired {
+        name: laptop_name, ..
+    } = next(&joining_told)
+    else {
+        panic!("paired on the desktop");
+    };
+    laptop
+        .connect_to(&desktop_name)
+        .expect("the laptop reaches the desktop");
+
+    let answer = ask_link(
+        &desktop.runtime(),
+        serde_json::json!({"ask": "accept", "on": false}),
+    )
+    .expect("asked")
+    .expect("a link runs");
+    assert_eq!(answer, serde_json::json!({"ok": true}));
+    assert!(
+        desktop.book().contains("\"accepting\": false"),
+        "{}",
+        desktop.book()
+    );
+    // The window waits for the link to say that it is closed, as here.
+    let status = || {
+        ask_link(&desktop.runtime(), serde_json::json!({"ask": "status"}))
+            .expect("asked")
+            .expect("a link runs")
+    };
+    let accepting = |wanted: bool| {
+        let until = Instant::now() + PATIENCE;
+        while status()["accepting"] != wanted && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        status()
+    };
+    accepting(false);
+    let refused = laptop
+        .connect_to(&desktop_name)
+        .expect_err("the desktop lets nobody in");
+    assert!(refused.contains("does not answer"), "{refused}");
+    ask_link(
+        &desktop.runtime(),
+        serde_json::json!({"ask": "accept", "on": true}),
+    )
+    .expect("open again");
+    // On the port it had, though it was given up a moment before.
+    let open = accepting(true);
+    assert_eq!(open["accepting"], true, "{open}");
+    assert!(open.get("bind_error").is_none(), "{open}");
+    laptop
+        .connect_to(&desktop_name)
+        .expect("the laptop comes in again");
+
+    let forget = serde_json::json!({"ask": "forget", "name": laptop_name});
+    ask_link(&desktop.runtime(), forget.clone()).expect("forgotten");
+    assert!(
+        !desktop.book().contains(&key(&laptop.book())),
+        "{}",
+        desktop.book()
+    );
+    let again = ask_link(&desktop.runtime(), forget).expect_err("forgotten already");
+    assert!(again.to_string().contains("no computer called"), "{again}");
+}
+
+/// A no on either computer ends the pairing on both, and keeps nothing.
+#[test]
+fn a_pairing_refused_in_the_window_keeps_nothing() {
+    use gypaete_client::{Pairing, PairingNews};
+
+    let laptop = Computer::new("window-no", "laptop");
+    let desktop = Computer::new("window-no", "desktop");
+    laptop.start(None);
+    desktop.start(None);
+    let (sender, asked_told) = mpsc::channel();
+    let asked = Pairing::ask(&laptop.runtime(), Path::new(LINK), move |news| {
+        let _ = sender.send(news);
+    })
+    .expect("asked");
+    let next = |told: &mpsc::Receiver<PairingNews>| told.recv_timeout(PATIENCE).expect("told");
+    let PairingNews::Waiting { line, .. } = next(&asked_told) else {
+        panic!("the line first");
+    };
+    let (sender, joining_told) = mpsc::channel();
+    let joining = Pairing::join(&desktop.runtime(), Path::new(LINK), &line, move |news| {
+        let _ = sender.send(news);
+    })
+    .expect("joining");
+    assert!(matches!(next(&asked_told), PairingNews::Code { .. }));
+    assert!(matches!(next(&joining_told), PairingNews::Code { .. }));
+    joining.answer(false).expect("not the same on the desktop");
+    asked.answer(true).expect("yes on the laptop");
+    for told in [&asked_told, &joining_told] {
+        let ended = next(told);
+        assert!(matches!(ended, PairingNews::Ended(_)), "{ended:?}");
+    }
+    assert!(!laptop.book().contains("\"key\""), "{}", laptop.book());
+    assert!(!desktop.book().contains("\"key\""), "{}", desktop.book());
+}
