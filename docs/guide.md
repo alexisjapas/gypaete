@@ -254,7 +254,9 @@ terminal can be started too.
   the rules of `.gypaete/review` in the main working tree, if you wrote some.
   It writes nothing. What it finds blocking goes back to the author, which
   corrects it or says why not, three reviews at most; a point the author
-  contests and the reviewer keeps comes to you at once. The line of the
+  contests and the reviewer keeps comes to you at once. When its author then
+  takes the main branch in and resolves a conflict, how it resolved it is
+  reviewed on its own, and goes back to it once at most. The line of the
   worktree says "ready · being reviewed", then "reviewed · nothing blocks"
   or "reviewed · 2 points open", and you are notified once it is over, not
   before. While the reviewer reads, or its points are with the author, the
@@ -360,8 +362,9 @@ terminal can be started too.
   merge those that conflict, once their agents resolved it and the check
   passes". Their agents are asked at once to take the main branch in, and those
   whose merge changes only the files that conflicted are merged by themselves
-  if the check passes, for two rounds at most. One that did more stays ready,
-  and its line says why: you merge it. The notification names the files each
+  if the check passes, for two rounds at most. Where work is reviewed, how each
+  was resolved is reviewed first. One that did more, or whose resolution has a
+  point that blocks, stays ready, and its line says why: you merge it. The notification names the files each
   agent resolved. This is for Claude Code only.
 - **Push, pull and fetch** are in the window, with how far a branch is from its
   remote. The remotes are fetched every five minutes while a window is open;

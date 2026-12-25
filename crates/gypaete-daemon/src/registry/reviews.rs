@@ -57,6 +57,16 @@ struct Live {
     start: Option<StartSession>,
 }
 
+/// What the review of a worktree is for a set that goes by itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum ForASet {
+    Goes,
+    /// It is not over.
+    Waits,
+    /// The user is to look at it first, for this reason.
+    Stops(String),
+}
+
 /// What a thread did for the reviews, for the thread that owns the state.
 #[derive(Debug)]
 pub(crate) enum ReviewDone {
@@ -380,6 +390,12 @@ impl Registry {
             round: kept.review.round,
             since: &kept.since,
             earlier: &kept.earlier,
+            resolution: (kept.resolution.as_ref()).map(|resolution| review::Resolution {
+                reviewed: &resolution.reviewed,
+                merges: &resolution.merges,
+                files: &resolution.files,
+                again: resolution.again,
+            }),
         });
         // As large as the terminal of its author, which the user sees beside
         // it, and the same Claude Code.
@@ -533,9 +549,14 @@ impl Registry {
         let Some(live) = self.reviews.live.get_mut(&path) else {
             return;
         };
-        let (verdict, step) =
-            reviews::settle(verdict, &live.kept.earlier, live.kept.review.round, back);
         let mut kept = live.kept.clone();
+        let (verdict, step) = reviews::settle(
+            verdict,
+            &live.kept.earlier,
+            live.kept.review.round,
+            back,
+            kept.resolution.as_mut(),
+        );
         kept.review.verdict = Some(verdict);
         kept.review.step = step;
         kept.review.since_unix_ms = now_ms();
@@ -586,11 +607,16 @@ impl Registry {
         let mut told: Vec<SessionId> = kept.author.iter().cloned().collect();
         told.extend(kept.review.session.clone());
         if kept.review.step == ReviewStep::Returned
-            && let (Some(author), Some(verdict)) = (&kept.author, &kept.review.verdict)
+            && let Some(author) = &kept.author
         {
-            let blocking: Vec<_> = verdict.blocking().collect();
+            let blocking = kept.to_give_back();
             let program = self.program.to_string_lossy();
-            let (words, besides) = review::told_of_points(&blocking, kept.review.round, &program);
+            let (words, besides) = match &kept.resolution {
+                Some(resolution) => {
+                    review::told_of_resolution(&blocking, &resolution.base_branch, &program)
+                }
+                None => review::told_of_points(&blocking, kept.review.round, &program),
+            };
             self.messages
                 .post_with(author, Topic::Review, &words, &besides);
         }
@@ -857,6 +883,40 @@ impl Registry {
             then: Vec::new(),
         };
         self.begin(request, &agreed.repository, merge);
+    }
+
+    /// How far the review of the worktree at `path`, which has the commit
+    /// `head`, lets it go with a set that goes by itself (ADR 0058). The
+    /// user agreed to the commit `agreed`, reviewed or not.
+    pub(super) fn review_for_a_set(&self, path: &Path, head: &str, agreed: &str) -> ForASet {
+        let Some(live) = self.reviews.live.get(path).filter(|_| head != agreed) else {
+            return ForASet::Goes;
+        };
+        // It was just said to be ready, and its review is about to begin.
+        if live.ready != head || live.taking {
+            return ForASet::Waits;
+        }
+        let kept = &live.kept;
+        let by = match kept.review.step {
+            ReviewStep::Running => &kept.review.session,
+            ReviewStep::Returned => &kept.author,
+            // Nothing but what came from the main branch is new since what it
+            // read, and the user agreed to that.
+            ReviewStep::Over if kept.review.head != head => return ForASet::Goes,
+            ReviewStep::Over | ReviewStep::Void(_) => {
+                return kept.stops_the_set().map_or(ForASet::Goes, ForASet::Stops);
+            }
+        };
+        let is_there = by.as_ref().is_some_and(|id| {
+            let runs = |session: &super::Session| session.info.exit.is_none();
+            self.sessions.get(id).is_some_and(runs)
+                || self.starting.iter().any(|(_, starting, _)| starting == id)
+        });
+        if is_there {
+            ForASet::Waits
+        } else {
+            ForASet::Stops("its review was not brought to its end".to_owned())
+        }
     }
 
     /// Has a repository's worktrees reviewed when they are ready, or not.

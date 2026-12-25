@@ -1230,7 +1230,7 @@ command line, and from the window for what is said at the end:
   one worktree merged together, below.
 - **The review by an agent that did not write it**
   ([ADR-0058](adr/0058-an-agent-that-did-not-write-a-change-reviews-it.md)),
-  its first step. `gypaete ready` said from Claude Code in a worktree of a
+  its first step and the review of resolutions. `gypaete ready` said from Claude Code in a worktree of a
   repository whose review is on, as it is by default, starts a reviewer:
   Claude Code, in a tab "Reviewer" of that worktree, with Opus at effort
   `high`, `--permission-mode dontAsk`, its tools that write denied, and only
@@ -1250,6 +1250,14 @@ command line, and from the window for what is said at the end:
   <number> "<why not>"`, which starts the next review. A point the author
   contested and the reviewer keeps ends the review at once, for the user. An
   author that ends its turn without saying it is ready again ends it too.
+  When all that an author did since the last review is to take the main
+  branch in, and git finds files it resolved by hand (`git show
+  --remerge-diff`), the next review is of that resolution alone. It counts
+  apart from the three, goes back to the author once, who corrects it in the
+  merge commit itself, and what it finds is added to the verdict on the
+  change (`Resolution` in `reviews.rs`). A set that goes by itself, below,
+  waits for it: a worktree whose resolution has a blocking point left, or
+  was not reviewed, stops there and its line says why.
   `registry/reviews.rs` holds what is under way, and keeps it on a thread of
   its own; `reviews.rs` decides the next round and numbers the points. The
   reviewer is not the agent of its worktree: it cannot say `gypaete ready`,

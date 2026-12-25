@@ -25,6 +25,7 @@ use gypaete_term::pty::Command;
 use gypaete_term::{LineText, Snapshot};
 
 use super::requests::{Work, close_and_wait, what_runs};
+use super::reviews::ForASet;
 use super::starting::{Starting, emulator, environ};
 use super::{Event, Listing, Pending, Registry, Request};
 use crate::combine::{CHECK_SCRIPT, Checked, Outcome, Repaired};
@@ -1219,7 +1220,7 @@ impl Registry {
             return;
         }
         let mut ready = Vec::new();
-        let mut left = Vec::new();
+        let mut stopped = Vec::new();
         for agreed in &carried.carry.then {
             let mut listed = following.listed.iter();
             let worktree =
@@ -1231,12 +1232,23 @@ impl Registry {
                 // it does until then would not be merged.
                 (Some(_), _) if self.is_at_work(repository, &agreed.name) => return,
                 (Some(worktree), Some(readiness)) if readiness.is_ready() => {
-                    ready.push((agreed.clone(), worktree.head.clone()));
+                    let path = Path::new(&worktree.path);
+                    match self.review_for_a_set(path, &worktree.head, &agreed.head) {
+                        ForASet::Goes => ready.push((agreed.clone(), worktree.head.clone())),
+                        // How it was resolved is being read (ADR 0058).
+                        ForASet::Waits => return,
+                        ForASet::Stops(why) => {
+                            stopped.push((agreed.name.clone(), worktree.head.clone(), why));
+                        }
+                    }
                 }
                 // Gone, merged, or its agent stopped without saying that it
                 // is ready: its line says so.
-                _ => left.push(agreed.name.clone()),
+                _ => {}
             }
+        }
+        for (name, head, why) in stopped {
+            self.updates.keep_back(repository, &name, &head, why);
         }
         if ready.is_empty() {
             self.end_the_set(repository);

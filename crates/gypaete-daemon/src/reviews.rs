@@ -4,8 +4,9 @@
 //!
 //! A task has three reviews at most. Each is about the commit that is
 //! ready; from the second on, about what its author changed since the one
-//! before, with what it answered to the points it did not correct. Nothing
-//! here runs git or touches the disk.
+//! before, with what it answered to the points it did not correct. How it
+//! resolved conflicts with the main branch is reviewed apart, and counts
+//! apart: twice at most. Nothing here runs git or touches the disk.
 
 use gypaete_agents::review::MOST_ROUNDS;
 use gypaete_proto::{
@@ -34,6 +35,38 @@ pub(crate) struct Kept {
     /// Where it is merged by itself once its review ends well, when the user
     /// agreed to it ahead (ADR 0064): the commit is `review.once_reviewed`.
     pub(crate) agreed: Option<Agreed>,
+    /// When the last review is only about how conflicts were resolved.
+    pub(crate) resolution: Option<Resolution>,
+}
+
+/// How an author resolved the conflicts of its change with the main branch,
+/// once the change itself was reviewed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Resolution {
+    /// The branch it took in, as its author is told of it.
+    pub(crate) base_branch: String,
+    /// The commit that the last review before it read.
+    pub(crate) reviewed: String,
+    /// The merge commits that resolved something by hand, and the files that
+    /// are not as git merges them by itself.
+    pub(crate) merges: Vec<String>,
+    pub(crate) files: Vec<String>,
+    /// It was read once, and went back to its author.
+    pub(crate) again: bool,
+    /// What was found before it, which it changes nothing of.
+    pub(crate) before: Verdict,
+    /// The blocking points that are about it.
+    pub(crate) open: Vec<u32>,
+}
+
+/// What git tells of what an author did since the last review.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Since {
+    /// It changed something, besides what came from the main working tree.
+    pub(crate) changed: bool,
+    /// What it resolved by hand while it took that in.
+    pub(crate) merges: Vec<String>,
+    pub(crate) files: Vec<String>,
 }
 
 /// The worktree that the user agreed to merge once it is reviewed.
@@ -51,6 +84,7 @@ pub(crate) enum Next {
         round: u32,
         since: String,
         earlier: Vec<Point>,
+        resolution: Option<Box<Resolution>>,
     },
     /// What was found holds as it is: nothing of the author's changed, or
     /// the task had all its reviews.
@@ -72,6 +106,61 @@ impl Kept {
         }
     }
 
+    /// What was found, with what the author answers to it now.
+    fn answered_verdict(&self, answers: &[PointAnswer]) -> Verdict {
+        let mut verdict = self.review.verdict.clone().unwrap_or_default();
+        verdict.points = (verdict.points.into_iter())
+            .map(|point| with_answer(point, answers))
+            .collect();
+        verdict
+    }
+
+    /// The commit to ask git from, for what the author did since: the last
+    /// that was read, but for a resolution that is still being read, which is
+    /// looked at as a whole.
+    pub(crate) fn read_last(&self) -> &str {
+        match &self.resolution {
+            Some(resolution) if self.review.step != ReviewStep::Over => &resolution.reviewed,
+            _ => &self.review.head,
+        }
+    }
+
+    /// The blocking points that its author is given: those of this review.
+    pub(crate) fn to_give_back(&self) -> Vec<&Point> {
+        let blocking = self.review.verdict.iter().flat_map(Verdict::blocking);
+        blocking
+            .filter(|point| {
+                (self.resolution.as_ref())
+                    .is_none_or(|resolution| resolution.open.contains(&point.number))
+            })
+            .collect()
+    }
+
+    /// Why a worktree that takes part in a set that goes by itself stops
+    /// there, once the review of the commit it has now is over: what was
+    /// found in what the user did not agree to yet.
+    pub(crate) fn stops_the_set(&self) -> Option<String> {
+        let verdict = self.review.verdict.as_ref();
+        let unable = verdict.is_some_and(|verdict| verdict.outcome == Outcome::Unable);
+        match (&self.review.step, &self.resolution) {
+            (ReviewStep::Void(why), Some(_)) => {
+                Some(format!("how its agent resolved it was not reviewed: {why}"))
+            }
+            (ReviewStep::Void(why), None) => Some(format!("it was not reviewed: {why}")),
+            (_, Some(resolution)) if !resolution.open.is_empty() => {
+                Some("its reviewer found what blocks in how its agent resolved it".to_owned())
+            }
+            (_, Some(resolution)) if unable && resolution.before.outcome != Outcome::Unable => {
+                Some("its reviewer could not review how its agent resolved it".to_owned())
+            }
+            (_, None) if unable => Some("its reviewer could not review it".to_owned()),
+            (_, None) if self.review.points_open() > 0 => {
+                Some("its reviewer found what blocks".to_owned())
+            }
+            _ => None,
+        }
+    }
+
     /// Every point raised so far, the latest of each number, with the
     /// answers of the author.
     fn all_points(&self) -> Vec<Point> {
@@ -90,50 +179,124 @@ impl Kept {
     }
 }
 
+/// A point with what its author answers to it now, if it does.
+fn with_answer(mut point: Point, answers: &[PointAnswer]) -> Point {
+    if let Some(answer) = answers.iter().find(|answer| answer.number == point.number) {
+        point.answer = in_one_piece(&answer.answer);
+    }
+    point
+}
+
 /// What follows `before`, the review the worktree had, once its author said
-/// again that it is ready, with these `answers`. `changed` is whether the
-/// author changed anything since the commit that review read, besides
-/// what came from the main working tree.
-pub(crate) fn next(before: Option<&Kept>, answers: &[PointAnswer], changed: bool) -> Next {
+/// again that it is ready, with these `answers`. `done` is what the author
+/// did since [`Kept::read_last`], with `base_branch` as what it took in.
+pub(crate) fn next(
+    before: Option<&Kept>,
+    answers: &[PointAnswer],
+    done: Since,
+    base_branch: &str,
+) -> Next {
     let Some(before) = before else {
         return Next::Begin {
             round: 1,
             since: String::new(),
             earlier: Vec::new(),
+            resolution: None,
         };
     };
-    let answered = |mut point: Point| {
-        if let Some(answer) = answers.iter().find(|answer| answer.number == point.number) {
-            point.answer = in_one_piece(&answer.answer);
+    let Since {
+        changed,
+        merges,
+        files,
+    } = done;
+    let round = before.review.round;
+    let resolved = !files.is_empty();
+    let answered = |point: Point| with_answer(point, answers);
+    // The review of a resolution that is not over is taken up where it was,
+    // on what the resolution is now.
+    if let Some(resolution) = &before.resolution
+        && before.review.step != ReviewStep::Over
+    {
+        let returned = before.review.step == ReviewStep::Returned;
+        if changed && !returned && round < MOST_ROUNDS {
+            // More than a resolution now: it is read with the rest.
+            return Next::Begin {
+                round: round + 1,
+                since: resolution.reviewed.clone(),
+                earlier: before.earlier.clone(),
+                resolution: None,
+            };
         }
-        point
-    };
+        return Next::Begin {
+            round,
+            since: if returned {
+                before.review.head.clone()
+            } else {
+                before.since.clone()
+            },
+            earlier: if returned {
+                before.all_points().into_iter().map(answered).collect()
+            } else {
+                before.earlier.clone()
+            },
+            resolution: Some(Box::new(Resolution {
+                merges: if resolved {
+                    merges
+                } else {
+                    resolution.merges.clone()
+                },
+                files: if resolved {
+                    files
+                } else {
+                    resolution.files.clone()
+                },
+                again: resolution.again || returned,
+                open: Vec::new(),
+                ..resolution.clone()
+            })),
+        };
+    }
     match &before.review.step {
         // It gave nothing: it is done again, as it was to be.
         ReviewStep::Running | ReviewStep::Void(_) => Next::Begin {
-            round: before.review.round.max(1),
+            round: round.max(1),
             since: before.since.clone(),
             earlier: before.earlier.clone(),
+            resolution: None,
         },
-        ReviewStep::Over if !changed || before.review.round >= MOST_ROUNDS => {
+        // Only the conflicts are new to a reviewer, or all that it still
+        // reads: the task had its reviews.
+        ReviewStep::Over if resolved && (!changed || round >= MOST_ROUNDS) => Next::Begin {
+            round,
+            since: before.review.head.clone(),
+            earlier: before.all_points().into_iter().map(&answered).collect(),
+            resolution: Some(Box::new(Resolution {
+                base_branch: base_branch.to_owned(),
+                reviewed: before.review.head.clone(),
+                merges,
+                files,
+                again: false,
+                before: before.answered_verdict(answers),
+                open: Vec::new(),
+            })),
+        },
+        ReviewStep::Over if !changed || round >= MOST_ROUNDS => {
             let mut kept = before.clone();
-            if let Some(verdict) = &mut kept.review.verdict {
-                verdict.points = std::mem::take(&mut verdict.points)
-                    .into_iter()
-                    .map(answered)
-                    .collect();
+            if kept.review.verdict.is_some() {
+                kept.review.verdict = Some(before.answered_verdict(answers));
             }
             Next::Keep(Box::new(kept))
         }
-        ReviewStep::Returned if before.review.round >= MOST_ROUNDS => {
+        ReviewStep::Returned if round >= MOST_ROUNDS => {
             let mut kept = before.clone();
             kept.review.step = ReviewStep::Over;
             Next::Keep(Box::new(kept))
         }
         ReviewStep::Over | ReviewStep::Returned => Next::Begin {
-            round: before.review.round + 1,
+            round: round + 1,
             since: before.review.head.clone(),
             earlier: before.all_points().into_iter().map(answered).collect(),
+            resolution: None,
         },
     }
 }
@@ -161,12 +324,19 @@ pub(crate) fn goes_once_reviewed(review: &Review, ready: &str) -> bool {
 /// What becomes of a review once its reviewer said what it found: its
 /// points numbered for the task and given what the author answered, and
 /// where it goes. `can_go_back` is whether its author can be written to.
+/// What was found of a `resolution` is added to what was found before it.
 pub(crate) fn settle(
     mut verdict: Verdict,
     earlier: &[Point],
     round: u32,
     can_go_back: bool,
+    resolution: Option<&mut Resolution>,
 ) -> (Verdict, ReviewStep) {
+    if let Some(resolution) = &resolution {
+        // Those of the change are with the user already.
+        let known = &resolution.before.points;
+        (verdict.points).retain(|point| known.iter().all(|other| other.number != point.number));
+    }
     verdict.points.truncate(MOST_POINTS);
     let mut highest = earlier.iter().map(|point| point.number).max().unwrap_or(0);
     let mut used: Vec<u32> = Vec::new();
@@ -192,17 +362,61 @@ pub(crate) fn settle(
     // A point that its author contests and that the reviewer keeps goes to
     // the user at once.
     let contested = blocking.iter().any(|point| !point.answer.is_empty());
+    let last = match &resolution {
+        Some(resolution) => resolution.again,
+        None => round >= MOST_ROUNDS,
+    };
     let step = if verdict.outcome == Outcome::Unable
         || blocking.is_empty()
         || contested
-        || round >= MOST_ROUNDS
+        || last
         || !can_go_back
     {
         ReviewStep::Over
     } else {
         ReviewStep::Returned
     };
+    let open: Vec<u32> = blocking.iter().map(|point| point.number).collect();
+    let verdict = match resolution {
+        Some(resolution) => {
+            resolution.open = open;
+            added_to(&resolution.before, verdict)
+        }
+        None => verdict,
+    };
     (verdict, step)
+}
+
+/// What was found of a change, with what was found of how its conflicts were
+/// resolved: the words on the change stay, and the worst of both holds.
+fn added_to(before: &Verdict, found: Verdict) -> Verdict {
+    let mut verdict = before.clone();
+    verdict.points.extend(found.points);
+    if found.outcome == Outcome::Unable {
+        verdict.outcome = Outcome::Unable;
+        verdict.unable = found.unable;
+    } else if verdict.outcome != Outcome::Unable {
+        verdict.outcome = if verdict.blocking().next().is_some() {
+            Outcome::Blocking
+        } else {
+            Outcome::Clear
+        };
+    }
+    let worse = |asked: Asked| match asked {
+        Asked::Unknown | Asked::Yes => 0,
+        Asked::Partly => 1,
+        Asked::No => 2,
+    };
+    if worse(found.asked) > worse(verdict.asked) {
+        verdict.asked = found.asked;
+        verdict.missing = found.missing;
+    }
+    verdict.tests.added += found.tests.added;
+    verdict.tests.changed += found.tests.changed;
+    verdict.tests.removed += found.tests.removed;
+    verdict.tests.turned_off += found.tests.turned_off;
+    verdict.tests.named.extend(found.tests.named);
+    verdict
 }
 
 /// A verdict as it is kept: what is said in it is cut where it is too long.
@@ -265,6 +479,15 @@ pub(crate) fn to_json(kept: &Kept) -> Value {
             "repository": agreed.repository,
             "worktree": agreed.worktree,
         })),
+        "resolution": kept.resolution.as_ref().map(|resolution| json!({
+            "base_branch": resolution.base_branch,
+            "reviewed": resolution.reviewed,
+            "merges": resolution.merges,
+            "files": resolution.files,
+            "again": resolution.again,
+            "before": verdict_to_json(&resolution.before),
+            "open": resolution.open,
+        })),
     })
 }
 
@@ -309,6 +532,30 @@ pub(crate) fn from_json(value: &Value) -> Result<Kept, String> {
             repository: string(once, "repository"),
             worktree: string(once, "worktree"),
         }),
+        resolution: value
+            .get("resolution")
+            .filter(|resolution| resolution.is_object())
+            .map(resolution_from_json)
+            .transpose()?,
+    })
+}
+
+fn resolution_from_json(value: &Value) -> Result<Resolution, String> {
+    let strings = |key: &str| -> Vec<String> {
+        let all = array(value, key).filter_map(Value::as_str);
+        all.map(str::to_owned).collect()
+    };
+    let numbers = array(value, "open").filter_map(Value::as_u64);
+    Ok(Resolution {
+        base_branch: string(value, "base_branch"),
+        reviewed: string(value, "reviewed"),
+        merges: strings("merges"),
+        files: strings("files"),
+        again: value.get("again").and_then(Value::as_bool).unwrap_or(false),
+        before: verdict_from_json(value.get("before").unwrap_or(&Value::Null))?,
+        open: numbers
+            .filter_map(|number| u32::try_from(number).ok())
+            .collect(),
     })
 }
 
@@ -479,7 +726,171 @@ mod tests {
             since: "0000".to_owned(),
             earlier: vec![point(1, true, "")],
             agreed: None,
+            resolution: None,
         }
+    }
+
+    fn changed() -> Since {
+        Since {
+            changed: true,
+            ..Since::default()
+        }
+    }
+
+    fn resolved() -> Since {
+        Since {
+            changed: false,
+            merges: vec!["bbbb".to_owned()],
+            files: vec!["notes".to_owned()],
+        }
+    }
+
+    /// The review that begins of how conflicts were resolved after `before`.
+    fn resolving(before: &Kept, answers: &[PointAnswer], done: Since) -> Kept {
+        let Next::Begin {
+            round,
+            since,
+            earlier,
+            resolution,
+        } = next(Some(before), answers, done, "main")
+        else {
+            panic!("nothing is read");
+        };
+        assert!(resolution.is_some(), "the change is read again");
+        Kept {
+            review: Review {
+                step: ReviewStep::Running,
+                round,
+                head: "cccc".to_owned(),
+                verdict: None,
+                ..before.review.clone()
+            },
+            since,
+            earlier,
+            resolution: resolution.map(|resolution| *resolution),
+            ..before.clone()
+        }
+    }
+
+    /// Has it say what it found.
+    fn found(kept: &mut Kept, points: Vec<Point>) {
+        let (verdict, step) = settle(
+            verdict(points),
+            &kept.earlier,
+            kept.review.round,
+            true,
+            kept.resolution.as_mut(),
+        );
+        kept.review.verdict = Some(verdict);
+        kept.review.step = step;
+    }
+
+    #[test]
+    fn a_resolution_is_read_apart_and_goes_back_once() {
+        // The task had its three reviews, and left a point to the user.
+        let before = kept(ReviewStep::Over, 3, vec![point(2, true, "On purpose.")]);
+        assert_eq!(before.read_last(), "aaaa");
+        let mut first = resolving(&before, &[], resolved());
+        assert_eq!((first.review.round, first.since.as_str()), (3, "aaaa"));
+        assert_eq!(first.read_last(), "aaaa");
+        // It raises one of its own, and one of the change again.
+        found(&mut first, vec![point(0, true, ""), point(2, true, "")]);
+        assert_eq!(first.review.step, ReviewStep::Returned);
+        let given: Vec<u32> = first
+            .to_give_back()
+            .iter()
+            .map(|point| point.number)
+            .collect();
+        assert_eq!(given, [3]);
+
+        // Corrected in the merge commit: it is read once more.
+        let mut second = resolving(&first, &[], resolved());
+        assert!(second.resolution.as_ref().is_some_and(|it| it.again));
+        assert_eq!((second.review.round, second.since.as_str()), (3, "cccc"));
+        let mut kept_point = second.clone();
+        found(&mut second, Vec::new());
+        assert_eq!(second.review.step, ReviewStep::Over);
+        // What was open before it still is, and it stops nothing.
+        assert_eq!(second.review.points_open(), 1);
+        assert_eq!(second.stops_the_set(), None);
+        // Nothing new: it holds.
+        assert!(matches!(
+            next(Some(&second), &[], Since::default(), "main"),
+            Next::Keep(_)
+        ));
+
+        found(&mut kept_point, vec![point(3, true, "")]);
+        assert_eq!(kept_point.review.step, ReviewStep::Over);
+        assert_eq!(kept_point.review.points_open(), 2);
+        assert_eq!(
+            kept_point.stops_the_set().as_deref(),
+            Some("its reviewer found what blocks in how its agent resolved it")
+        );
+    }
+
+    #[test]
+    fn a_resolution_with_other_changes_is_read_with_them_while_reviews_are_left() {
+        let before = kept(ReviewStep::Over, 1, Vec::new());
+        let both = Since {
+            changed: true,
+            ..resolved()
+        };
+        assert!(matches!(
+            next(Some(&before), &[], both.clone(), "main"),
+            Next::Begin {
+                round: 2,
+                resolution: None,
+                ..
+            }
+        ));
+        // The reviewer of a resolution ended without a verdict: again.
+        let mut void = resolving(&before, &[], resolved());
+        void.review.step = ReviewStep::Void("it ended".to_owned());
+        assert_eq!(
+            void.stops_the_set().as_deref(),
+            Some("how its agent resolved it was not reviewed: it ended")
+        );
+        let again = resolving(&void, &[], resolved());
+        assert!(again.resolution.as_ref().is_some_and(|it| !it.again));
+        assert_eq!(again.since, "aaaa");
+        assert!(matches!(
+            next(Some(&void), &[], both, "main"),
+            Next::Begin {
+                round: 2,
+                resolution: None,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn what_is_found_of_a_resolution_is_added_to_what_was_found_of_the_change() {
+        let mut before = verdict(vec![point(1, false, "")]);
+        before.tests.added = 2;
+        let mut of_it = verdict(vec![point(2, true, "")]);
+        of_it.does = "It keeps both.".to_owned();
+        of_it.asked = Asked::Partly;
+        of_it.missing = "the wheel".to_owned();
+        of_it.tests.removed = 1;
+        let both = added_to(&before, of_it);
+        assert_eq!(both.does, "It does this.");
+        assert_eq!(both.outcome, Outcome::Blocking);
+        assert_eq!(
+            (both.asked, both.missing.as_str()),
+            (Asked::Partly, "the wheel")
+        );
+        assert_eq!((both.tests.added, both.tests.removed), (2, 1));
+        let unable = Verdict {
+            outcome: Outcome::Unable,
+            unable: "no commit".to_owned(),
+            ..Verdict::default()
+        };
+        let both = added_to(&before, unable);
+        assert_eq!(both.outcome, Outcome::Unable);
+        assert_eq!(
+            (both.unable.as_str(), both.asked),
+            ("no commit", Asked::Yes)
+        );
     }
 
     #[test]
@@ -491,6 +902,15 @@ mod tests {
             ReviewStep::Void("it changed the worktree".to_owned()),
         ] {
             let mut kept = kept(step, 2, vec![point(2, true, "on purpose")]);
+            kept.resolution = Some(Resolution {
+                base_branch: "main".to_owned(),
+                reviewed: "0000".to_owned(),
+                merges: vec!["bbbb".to_owned()],
+                files: vec!["notes".to_owned()],
+                again: true,
+                before: verdict(vec![point(1, true, "")]),
+                open: vec![2],
+            });
             kept.review.once_reviewed = "aaaa".to_owned();
             kept.agreed = Some(Agreed {
                 repository: "app".to_owned(),
@@ -526,11 +946,12 @@ mod tests {
     #[test]
     fn the_first_review_begins_and_the_next_ones_read_what_changed() {
         assert_eq!(
-            next(None, &[], true),
+            next(None, &[], changed(), "main"),
             Next::Begin {
                 round: 1,
                 since: String::new(),
                 earlier: Vec::new(),
+                resolution: None,
             }
         );
         let returned = kept(ReviewStep::Returned, 1, vec![point(2, true, "")]);
@@ -539,16 +960,17 @@ mod tests {
             answer: "It is\n on purpose.".to_owned(),
         }];
         assert_eq!(
-            next(Some(&returned), &answers, true),
+            next(Some(&returned), &answers, changed(), "main"),
             Next::Begin {
                 round: 2,
                 since: "aaaa".to_owned(),
                 earlier: vec![point(1, true, ""), point(2, true, "It is on purpose.")],
+                resolution: None,
             }
         );
         // Only answers, and nothing changed: the reviewer reads them.
         assert!(matches!(
-            next(Some(&returned), &answers, false),
+            next(Some(&returned), &answers, Since::default(), "main"),
             Next::Begin { round: 2, .. }
         ));
     }
@@ -557,24 +979,28 @@ mod tests {
     fn what_was_found_holds_when_nothing_changed_or_the_reviews_are_spent() {
         let over = kept(ReviewStep::Over, 1, Vec::new());
         assert_eq!(
-            next(Some(&over), &[], false),
+            next(Some(&over), &[], Since::default(), "main"),
             Next::Keep(Box::new(over.clone()))
         );
         let spent = kept(ReviewStep::Over, 3, Vec::new());
-        assert_eq!(next(Some(&spent), &[], true), Next::Keep(Box::new(spent)));
+        assert_eq!(
+            next(Some(&spent), &[], changed(), "main"),
+            Next::Keep(Box::new(spent))
+        );
         let returned = kept(ReviewStep::Returned, 3, vec![point(2, true, "")]);
-        let Next::Keep(kept_as_is) = next(Some(&returned), &[], true) else {
+        let Next::Keep(kept_as_is) = next(Some(&returned), &[], changed(), "main") else {
             panic!("a fourth review began");
         };
         assert_eq!(kept_as_is.review.step, ReviewStep::Over);
         // A review that gave nothing is done again, as it was to be.
         let void = kept(ReviewStep::Void("it ended".to_owned()), 2, Vec::new());
         assert_eq!(
-            next(Some(&void), &[], true),
+            next(Some(&void), &[], changed(), "main"),
             Next::Begin {
                 round: 2,
                 since: "0000".to_owned(),
                 earlier: vec![point(1, true, "")],
+                resolution: None,
             }
         );
     }
@@ -588,7 +1014,7 @@ mod tests {
             point(9, true, ""),
             point(2, false, ""),
         ]);
-        let (verdict, step) = settle(found, &earlier, 2, true);
+        let (verdict, step) = settle(found, &earlier, 2, true, None);
         let numbers: Vec<(u32, &str)> = verdict
             .points
             .iter()
@@ -602,18 +1028,24 @@ mod tests {
     #[test]
     fn blocking_points_go_back_to_the_author_while_reviews_are_left() {
         let blocking = || verdict(vec![point(0, true, "")]);
-        assert_eq!(settle(blocking(), &[], 1, true).1, ReviewStep::Returned);
-        assert_eq!(settle(blocking(), &[], 2, true).1, ReviewStep::Returned);
-        assert_eq!(settle(blocking(), &[], 3, true).1, ReviewStep::Over);
-        assert_eq!(settle(blocking(), &[], 1, false).1, ReviewStep::Over);
+        assert_eq!(
+            settle(blocking(), &[], 1, true, None).1,
+            ReviewStep::Returned
+        );
+        assert_eq!(
+            settle(blocking(), &[], 2, true, None).1,
+            ReviewStep::Returned
+        );
+        assert_eq!(settle(blocking(), &[], 3, true, None).1, ReviewStep::Over);
+        assert_eq!(settle(blocking(), &[], 1, false, None).1, ReviewStep::Over);
         let notes = verdict(vec![point(0, false, "")]);
-        assert_eq!(settle(notes, &[], 1, true).1, ReviewStep::Over);
+        assert_eq!(settle(notes, &[], 1, true, None).1, ReviewStep::Over);
         let unable = Verdict {
             outcome: Outcome::Unable,
             unable: "no commit".to_owned(),
             ..Verdict::default()
         };
-        assert_eq!(settle(unable, &[], 1, true).1, ReviewStep::Over);
+        assert_eq!(settle(unable, &[], 1, true, None).1, ReviewStep::Over);
     }
 
     #[test]
