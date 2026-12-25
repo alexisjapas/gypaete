@@ -133,7 +133,7 @@ window does. "Stop everything" stops this computer.
 
 - [ADR-0050](0050-other-computers-are-reached-through-a-link-program-over-iroh.md),
   [ADR-0051](0051-two-computers-are-paired-by-a-code-shown-on-both.md),
-  [ADR-0053](0053-a-branch-reaches-the-main-of-another-computer-by-git-over-the-link.md).
+  [ADR-0053](0053-each-computer-merges-into-its-own-main-branch.md).
 - What the window keys by session and by number:
   `crates/gypaete-desktop/src/workspace.rs` (struct `Workspace`),
   `crates/gypaete-desktop/src/left.rs` (`window.json`),

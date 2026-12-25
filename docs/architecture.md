@@ -379,7 +379,7 @@ There is one protocol, defined in `gypaete-proto`, and two transports:
   `gypaete-link`, carries the socket of the daemon over iroh, and clients
   hold one connection per computer
   ([ADR-0050](adr/0050-other-computers-are-reached-through-a-link-program-over-iroh.md)
-  to [ADR-0053](adr/0053-a-branch-reaches-the-main-of-another-computer-by-git-over-the-link.md)).
+  to [ADR-0053](adr/0053-each-computer-merges-into-its-own-main-branch.md)).
   Only a trial exists, on branch `iroh-trial`.
 
 The messages are the same on both. A feature that works locally works remotely

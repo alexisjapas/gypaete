@@ -361,21 +361,21 @@ is made for it. All of this is planned, none of it exists.
 
 For the two computers, the steps proposed on 2026-12-25 with
 [ADR-0050](adr/0050-other-computers-are-reached-through-a-link-program-over-iroh.md)
-to [ADR-0053](adr/0053-a-branch-reaches-the-main-of-another-computer-by-git-over-the-link.md),
+to [ADR-0053](adr/0053-each-computer-merges-into-its-own-main-branch.md),
 which are not accepted yet. Each one is used before the next is started.
 
-1. **The desktop from the command line of the laptop.** The program
-   `gypaete-link`, the pairing with a code on both screens, in a terminal, and
-   forgetting a computer; `gypaete --computer <name>` for every command. Agents
-   run on the desktop and are started, listed, attached to and answered from
-   the laptop. A worktree of the desktop is merged on the desktop and reaches
-   the laptop through the remote, as today.
-2. **The desktop in the window of the laptop.** One connection per computer;
+1. **Each computer from the command line of the other.** The program
+   `gypaete-link` on both, the pairing with a code on both screens, in a
+   terminal, and forgetting a computer; `gypaete --computer <name>` for every
+   command. Agents are started, listed, attached to and answered on either
+   computer from the other. A worktree is merged on its own computer, and the
+   main branches meet through the remote, as today.
+2. **The other computer in the window of each.** One connection per computer;
    a repository shown once, its worktrees saying their computer, those of a
    computer that does not answer grayed; the arrow beside the button that
    starts a task; what waits on every computer in the panel.
-3. **Branches by git over the link.** A worktree of the desktop merged into the
-   main branch of the laptop, and the desktop made to follow.
+3. **Main branches that follow each other by git over the link**, and are
+   joined on request when both moved while apart.
 4. **The icon of every computer, and pairing from the window.**
 5. **Another network**: the choice of a relay.
 - Android supervision client: session status, the agent's terminal, sending a

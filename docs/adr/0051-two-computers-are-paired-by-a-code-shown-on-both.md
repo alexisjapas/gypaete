@@ -9,8 +9,9 @@
 other, both in front of the user, on the same local network. Each one shows
 six digits made from the two keys; the user checks that they are the same
 and says so on both. Each computer then keeps the key of the other. Either
-one forgets the other at any time, and its connections end at once. A
-computer only lets the other in when it was told to accept.
+one forgets the other at any time, and its connections end at once. Pairing
+goes both ways: each computer can then drive the other, as the owner asked on
+2026-12-25.
 
 ## Context
 
@@ -55,10 +56,12 @@ the two codes are the same and accepts on both. Only then does each computer
 keep the key of the other. A refusal on either, a code that differs, or two
 minutes that pass, end it, and nothing is kept.
 
-**A computer lets the other in only if it accepts connections**, a setting of
-each computer, off until it is turned on. On the desktop it is on, on the
-laptop it can stay off: the laptop then reaches the desktop, and nothing
-reaches the laptop. Turning it on is what opens the UDP port of ADR-0050.
+**Pairing goes both ways.** Once paired, each computer lets the other in and
+reaches it: the owner starts work on the desktop from the laptop and on the
+laptop from the desktop. Accepting connections is a setting of each computer,
+on once it is paired; turning it off on one, the laptop in a place it does not
+trust for instance, closes the UDP port of ADR-0050 there, and that computer
+still reaches the other.
 
 **Without a local network in common**, the computer that is asked shows a
 line of text instead: its key, its addresses and a secret used once that ends
@@ -95,8 +98,10 @@ another computer is asked by name, "on <computer>".
   encrypted, as for what ADR-0023 keeps.
 - The list of paired computers is the one place where access is granted, and
   it is short enough to read: `gypaete computer list` shows it.
-- Two computers that both accept can drive each other. The setting keeps that
-  a choice.
+- Each of the two computers is a way into the other: the one that is the
+  least guarded sets how well both are guarded. With accepting turned off on the
+  laptop while it travels, the laptop still drives the desktop, and nothing
+  reaches the laptop.
 - The code needs SHA-256, which Gypaete already has, and no other library of
   cryptography.
 
@@ -118,6 +123,10 @@ another computer is asked by name, "on <computer>".
 - **A QR code read by a webcam.** What ADR-0007 planned for the phone. Not
   every computer has a camera turned towards the other's screen, and the
   owner asked for pairing without one.
+- **Pairing one way only**, the laptop reaching the desktop and nothing
+  reaching the laptop, which is what this record first proposed. One way in
+  less, and no port open on the laptop where it travels. The owner wants to
+  drive each computer from the other.
 - **Rights narrower than a client's for a paired computer.** It would read
   better in a list of permissions; a terminal would bypass it.
 

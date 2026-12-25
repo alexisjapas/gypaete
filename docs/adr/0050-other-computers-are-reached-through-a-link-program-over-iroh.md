@@ -7,10 +7,11 @@
   [ADR-0019](0019-the-daemon-is-replaced-on-request.md)
 
 **In short.** A program of its own, `gypaete-link`, is the only one that
-holds iroh and the network. On the computer that does the heavy work it lets
-paired computers in and joins each of their streams to the socket of the
-daemon there. On the computer of the window it gives each paired computer a
-socket that looks like the one of a daemon. The window, the icon and the
+holds iroh and the network. It runs on each computer, and does two things
+there: it lets the paired computers in and joins each of their streams to the
+socket of the daemon, and it gives each paired computer a socket that looks
+like the one of a daemon. Both computers are equal: each works alone, and
+each one's window drives the other. The window, the icon and the
 command line then speak to another computer as they speak to their own, and
 hold one connection per computer. No relay and nothing on the Internet by
 default: the two computers find each other on the local network.
@@ -20,8 +21,10 @@ default: the two computers find each other on the local network.
 The owner has a laptop and a desktop computer, and is the only user. On
 2026-12-24 they asked for heavy work (Rust builds, tests, simulations) to run
 on the desktop and light work on the laptop, all seen and driven from one
-window: compilation is what limits how many agents they run today. They
-decided on the same day that the two computers come before the phone, with
+window: compilation is what limits how many agents they run today. On
+2026-12-25 they made it clear that neither computer is the one that drives:
+each must stay usable alone, with its own window, and each must start work
+on the other, back and forth. They decided on 2026-12-24 that the two computers come before the phone, with
 the same connection ([roadmap](../roadmap.md#4-remote-and-android)).
 
 [ADR-0002](0002-daemon-per-machine-with-thin-clients.md) already says that a
@@ -72,17 +75,18 @@ It is the only program of Gypaete with iroh, with an asynchronous runtime
 (tokio, which iroh needs) and with a socket on the network. The daemon, the
 hosts, the window and `gypaete` do not change their transport.
 
-**On a computer that accepts**, the link binds one UDP port, the same one each
+**On each computer, the link accepts.** It binds one UDP port, the same one each
 time so that a firewall needs one rule. It lets in the computers that were
 paired with it, by their key, and refuses every other key
 ([ADR-0051](0051-two-computers-are-paired-by-a-code-shown-on-both.md)). Each
 stream of a connection is joined to the socket of the daemon. Its first
 message to the daemon, after the handshake, says which paired computer the
 connection comes from, so that the daemon can say it in its log and in what
-it lists of its clients. A computer that does not accept binds nothing that
-the network can reach.
+it lists of its clients. A computer whose user turned accepting off
+([ADR-0051](0051-two-computers-are-paired-by-a-code-shown-on-both.md))
+binds nothing that the network can reach, and can still reach the others.
 
-**On the computer of the window**, the link gives each paired computer a
+**On each computer, the link also dials.** It gives each paired computer a
 socket in the runtime directory, `computers/<name>/daemon.sock`. A client
 connects to it as to a daemon. The link dials when the first client
 connects, keeps one QUIC connection per computer and one stream per client
@@ -122,10 +126,10 @@ window, which is not there. The protocol of the link itself is named in the
 ALPN of iroh, `gypaete/link/1`; another version is another name, and both
 can be offered.
 
-**The link starts with the session of the user** on a computer that accepts,
-from an entry of the desktop's autostart that is written when accepting is
-turned on: nothing else runs there when no window was opened. On the
-computer of the window, the window starts it, as it starts the icon.
+**The link starts with the session of the user** on every computer that is
+paired, from an entry of the desktop's autostart that is written at the first
+pairing: the other computer must reach this one when no window was opened
+here. A window that finds it missing starts it, as it starts the icon.
 
 ## Consequences
 
@@ -172,11 +176,14 @@ computer of the window, the window starts it, as it starts the icon.
   running where they are.
 - The daemon learns that a client comes from another computer only from the
   link, which it trusts as a process of the same user.
-- A computer that accepts has a UDP port open on its network. A key that is
+- Each computer has a UDP port open on the network it is on, the laptop in a
+  café as well, and announces itself there by mDNS under its key: a stranger
+  on that network learns that a Gypaete is there, and can reach it no further.
+  Turning accepting off on a computer closes both. A key that is
   not paired gets through the handshake of QUIC and is then closed, before
   any byte reaches the daemon: seen in the trial. Whether iroh can refuse it
   before the handshake was not looked into. Its firewall needs a rule; on
-  NixOS a line of its configuration.
+  NixOS a line of its configuration, on each computer.
 - Away from the local network nothing works until a relay is chosen. That is
   the price of using nothing on the Internet by default.
 
@@ -222,4 +229,4 @@ computer of the window, the window starts it, as it starts the icon.
   commands for the two computers.
 - [ADR-0051](0051-two-computers-are-paired-by-a-code-shown-on-both.md),
   [ADR-0052](0052-what-a-client-keeps-of-a-daemon-is-named-by-its-computer.md),
-  [ADR-0053](0053-a-branch-reaches-the-main-of-another-computer-by-git-over-the-link.md).
+  [ADR-0053](0053-each-computer-merges-into-its-own-main-branch.md).
