@@ -39,8 +39,8 @@ mod wire {
 }
 
 pub use changes::{
-    ChangedFile, ChangedLine, ChangedLines, FileChange, FileExtent, LineChange, ReadChange,
-    WorktreeChanges,
+    ChangedFile, ChangedLine, ChangedLines, CommitChanges, FileChange, FileExtent, LineChange,
+    ReadChange, WorktreeChanges,
 };
 pub use frame::{Frame, FrameError};
 pub use framing::{MAX_MESSAGE_BYTES, ProtocolError, Receiver, Sender, WireMessage};

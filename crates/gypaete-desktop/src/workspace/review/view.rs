@@ -4,6 +4,10 @@
 //! Only the rows on the screen are drawn, and the lines of a file are asked
 //! for when it comes close to the screen: one request at a time, away from
 //! the UI thread.
+//!
+//! What is not committed is committed from under its heading (ADR 0060).
+
+mod commit;
 
 use std::cell::Cell;
 use std::ops::Range;
@@ -102,6 +106,8 @@ pub(crate) struct ReviewView {
     /// The mouse is held on them.
     dragging: bool,
     writing: Option<Writing>,
+    /// The message of a commit of what is not committed.
+    commit: commit::Commit,
     rows: ListState,
     files: UniformListScrollHandle,
     /// The file that was marked in the list of files in the last frame.
@@ -148,6 +154,7 @@ impl ReviewView {
             from: None,
             dragging: false,
             writing: None,
+            commit: commit::Commit::default(),
             rows: ListState::new(0, ListAlignment::Top, BEYOND),
             files: UniformListScrollHandle::new(),
             marked: None,
@@ -460,9 +467,10 @@ impl ReviewView {
 
     /// What has the keys: the comment that is being written, if one is.
     pub(in crate::workspace) fn focus(&self, cx: &App) -> FocusHandle {
-        match &self.writing {
-            Some(writing) => writing.text.focus_handle(cx),
-            None => self.focus_handle.clone(),
+        match (&self.writing, self.commit.typed_into()) {
+            (Some(writing), _) => writing.text.focus_handle(cx),
+            (None, Some(message)) => message.focus_handle(cx),
+            (None, None) => self.focus_handle.clone(),
         }
     }
 
@@ -1005,7 +1013,7 @@ impl ReviewView {
                 .into_any_element()
         };
         match row {
-            Row::Section { uncommitted } => self.section(uncommitted),
+            Row::Section { uncommitted } => self.section(uncommitted, cx),
             Row::File(file) => {
                 // Two that follow each other have one line between them.
                 let after_a_file = at > 0 && matches!(self.changes.rows()[at - 1], Row::File(_));
@@ -1022,27 +1030,35 @@ impl ReviewView {
         }
     }
 
-    fn section(&self, uncommitted: bool) -> AnyElement {
+    fn section(&self, uncommitted: bool, cx: &mut Context<Self>) -> AnyElement {
         let colors = self.look.colors;
         let besides = if uncommitted {
             "on the disk, and in no commit yet".to_owned()
         } else {
             status::commits_in_words(self.changes.told.commits)
         };
+        let commit = uncommitted.then(|| self.commit_box(cx)).flatten();
         div()
             .px(px(18.))
             .pt(px(14.))
             .pb(px(8.))
             .flex()
-            .items_baseline()
-            .gap(px(10.))
+            .flex_col()
+            .gap(px(8.))
             .child(
                 div()
-                    .font_family(TITLE_FONT)
-                    .text_size(px(19.))
-                    .child(section_name(uncommitted)),
+                    .flex()
+                    .items_baseline()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .font_family(TITLE_FONT)
+                            .text_size(px(19.))
+                            .child(section_name(uncommitted)),
+                    )
+                    .child(small(besides).ours().text_color(colors.dim)),
             )
-            .child(small(besides).ours().text_color(colors.dim))
+            .children(commit)
             .into_any_element()
     }
 
@@ -1385,8 +1401,11 @@ fn cursor_mark(color: Hsla) -> impl IntoElement {
 }
 
 impl Render for ReviewView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.read(cx);
+        if self.changes.files.iter().any(|file| file.file.uncommitted) {
+            self.prepare_commit(window, cx);
+        }
         let colors = self.look.colors;
         let on_top = self.file_on_top();
         let with_files = self.width >= WITH_FILES && !self.changes.rows().is_empty();

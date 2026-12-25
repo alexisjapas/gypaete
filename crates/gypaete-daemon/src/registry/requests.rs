@@ -350,6 +350,15 @@ impl Registry {
                         .map(ServerReply::Changes)
                 });
             }
+            ClientRequest::CommitChanges(commit) => {
+                // What the agents do is known here, and checked again there
+                // against the name of the repository.
+                let sessions = self.listed();
+                self.work(request, Work::Changes, move |all| {
+                    all.commit_changes(&commit, &sessions)
+                        .map(|()| ServerReply::Ok)
+                });
+            }
             ClientRequest::PushBranch { repository, name } => {
                 self.work(request, Work::Changes, move |all| {
                     all.push(&repository, &name).map(|()| ServerReply::Ok)

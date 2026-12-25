@@ -240,8 +240,10 @@ impl Workspace {
     pub(super) fn review_page(&self, look: Look, cx: &mut Context<Self>) -> Option<AnyElement> {
         let view = self.review()?.clone();
         let beside = &self.beside;
+        let hindrance = self.commit_hindrance();
         view.update(cx, |view, _| {
-            view.fit(look, beside.width(), beside.extent())
+            view.fit(look, beside.width(), beside.extent());
+            view.hold_commits(hindrance);
         });
         Some(
             div()

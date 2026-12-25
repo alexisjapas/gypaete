@@ -122,3 +122,20 @@ enum LineChange {
   // Not a line of the file: something git says of the one before.
   LINE_CHANGE_NOTE = 4;
 }
+
+// Commits files of a working tree that `ListChanges` told of as not
+// committed, as they are on the disk, with a message of the user. Refused
+// while an agent of a session of that working tree is not at rest, and when
+// it no longer has `head` checked out.
+message CommitChanges {
+  // As in `ListChanges`.
+  string repository = 1;
+  string name = 2;
+  // As in the `WorktreeChanges` the files are from.
+  string head = 3;
+  // From the top of the working tree; both names of a file that was
+  // renamed. None of them is a pattern.
+  repeated string paths = 4;
+  // Given to git as it is.
+  string message = 5;
+}

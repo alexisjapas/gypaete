@@ -13,8 +13,8 @@ use std::fmt;
 use gypaete_term::{GridSize, LineText, Palette, Rgb};
 
 use crate::changes::{
-    ChangedLines, ReadChange, WorktreeChanges, changes_from_wire, changes_to_wire, lines_from_wire,
-    lines_to_wire, read_from_wire, read_to_wire,
+    ChangedLines, CommitChanges, ReadChange, WorktreeChanges, changes_from_wire, changes_to_wire,
+    commit_from_wire, commit_to_wire, lines_from_wire, lines_to_wire, read_from_wire, read_to_wire,
 };
 use crate::frame::Frame;
 use crate::framing::{ProtocolError, WireMessage};
@@ -802,6 +802,11 @@ pub enum ClientRequest {
     /// Asks for the lines of one of those files. Answered with
     /// [`ServerReply::ChangedLines`].
     ReadChange(ReadChange),
+    /// Commits files that were told of as not committed (ADR 0060). Refused
+    /// while an agent of a session of that working tree is not at rest
+    /// ([`SessionInfo::is_at_rest`]). Answered with [`ServerReply::Ok`] once
+    /// it is committed.
+    CommitChanges(CommitChanges),
     /// Hands a message of the user to the agent of a session, as if they had
     /// typed it there. Refused unless the agent is at rest
     /// ([`SessionInfo::is_at_rest`]). Answered with
@@ -1276,6 +1281,9 @@ impl WireMessage for ClientMessage {
                 }),
             ),
             ClientRequest::ReadChange(read) => (None, Body::ReadChange(read_to_wire(read))),
+            ClientRequest::CommitChanges(commit) => {
+                (None, Body::CommitChanges(commit_to_wire(commit)))
+            }
             ClientRequest::TellAgent {
                 session,
                 words,
@@ -1547,6 +1555,9 @@ impl WireMessage for ClientMessage {
                 unless_within_seconds: fetch.unless_within_seconds,
             },
             Some(Body::ReadChange(read)) => ClientRequest::ReadChange(read_from_wire(read)),
+            Some(Body::CommitChanges(commit)) => {
+                ClientRequest::CommitChanges(commit_from_wire(commit))
+            }
             Some(Body::TellAgent(tell)) => ClientRequest::TellAgent {
                 session: session()?,
                 words: tell.words,
@@ -2796,6 +2807,13 @@ mod tests {
                 head: "16e6af1".to_owned(),
                 file: changed_files().remove(1),
                 skip: 2000,
+            }),
+            ClientRequest::CommitChanges(CommitChanges {
+                repository: "gypaete".to_owned(),
+                name: String::new(),
+                head: "16e6af1".to_owned(),
+                paths: vec!["README.md".to_owned(), "docs/old.md".to_owned()],
+                message: "docs: what was left\n\nTwo lines.".to_owned(),
             }),
             ClientRequest::MarkReady {
                 directory: "/data/worktrees/gypaete/tarn".to_owned(),

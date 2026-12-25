@@ -515,7 +515,7 @@ fn lines_are_commented_on_and_the_comments_are_sent_to_the_agent_at_once() {
     status(&mut harness, &other, AgentEventKind::Started, Status::Idle);
     harness.press("ctrl-shift-f");
     harness.draw();
-    harness.press("n n n n");
+    harness.press("n");
     harness.click_on("change-line:3:4");
     type_words(&mut harness, "One more.");
     // It is not lost by going elsewhere.
@@ -852,4 +852,68 @@ fn a_line_that_is_cut_has_its_dots_whole_in_small_capitals() {
             assert!(!shortened);
         })
         .expect("window is open");
+}
+
+/// What git says of a working tree.
+fn git_says(directory: &Path, args: &[&str]) -> String {
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(directory)
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .expect("run git");
+    String::from_utf8_lossy(&output.stdout).trim().to_owned()
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn what_is_not_committed_is_committed_from_under_its_heading() {
+    let mut harness = Harness::start("printf one; cat");
+    harness.resize(1200., 760.);
+    harness.wait_until("the first session", |snapshot| {
+        snapshot.row_text(0) == "one"
+    });
+    let (app, path, _) = a_worktree_with_a_tab(&mut harness);
+    let work = PathBuf::from(path);
+    git(&app, &["config", "user.name", "Test"]);
+    git(&app, &["config", "user.email", "test@example.invalid"]);
+    write(&work, "README", "two\n");
+    write(&work, "src/left.rs", "pub const LEFT: bool = true;\n");
+    open_whole(&mut harness);
+    let uncommitted = |changes: &Changes| {
+        changes
+            .files
+            .iter()
+            .filter(|file| file.file.uncommitted)
+            .count()
+    };
+    wait_for_changes(&mut harness, "what is not committed is read", |changes| {
+        all_is_read(changes) && uncommitted(changes) == 2
+    });
+
+    // Nothing is committed without words.
+    harness.click_on("commit-changes");
+    harness.click_on("commit-message");
+    harness.press("enter");
+    harness.draw();
+    assert_eq!(git_says(&work, &["rev-list", "--count", "HEAD"]), "1");
+
+    // The keys of the page are not taken by the box.
+    type_words(&mut harness, "chore: what was left n");
+    harness.press("shift-enter");
+    type_words(&mut harness, "Two files.");
+    harness.draw();
+    harness.picture("commit_written");
+    harness.press("enter");
+    wait_for_changes(&mut harness, "all of it is committed", |changes| {
+        uncommitted(changes) == 0
+    });
+    assert_eq!(
+        git_says(&work, &["log", "-1", "--format=%B"]),
+        "chore: what was left n\nTwo files."
+    );
+    assert_eq!(git_says(&work, &["status", "--porcelain"]), "");
+    harness.picture("commit_done");
 }

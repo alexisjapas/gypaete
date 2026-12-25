@@ -2,14 +2,15 @@
 //!
 //! Nothing is kept here: git is asked each time, and answers with no more
 //! than what fits in a message of a reasonable size. As all that runs git, it
-//! is called from a thread of its own.
+//! is called from a thread of its own. What is not committed can be
+//! committed from there too (ADR 0060).
 
 use std::path::{Component, Path, PathBuf};
 
 use gypaete_git::{Against, Change, ChangeKind, Extent, Line, LineKind, Part};
 use gypaete_proto::{
-    ChangedFile, ChangedLine, ChangedLines, ErrorReply, FileChange, FileExtent, LineChange,
-    ReadChange, WorktreeChanges,
+    ChangedFile, ChangedLine, ChangedLines, CommitChanges, ErrorReply, FileChange, FileExtent,
+    LineChange, ReadChange, SessionInfo, Status, WorktreeChanges,
 };
 
 use crate::repositories::{Repositories, called, failed, git_error, invalid, usable};
@@ -153,6 +154,70 @@ impl Repositories {
             lines: lines.lines.into_iter().map(line).collect(),
             more: lines.more,
         })
+    }
+
+    /// Commits files that [`Self::list_changes`] told of as not committed
+    /// (ADR 0060). `sessions` are all those the daemon knows of: none of
+    /// them is to have an agent at work in that working tree.
+    pub(crate) fn commit_changes(
+        &self,
+        commit: &CommitChanges,
+        sessions: &[SessionInfo],
+    ) -> Result<(), ErrorReply> {
+        if commit.message.trim().is_empty() {
+            return Err(invalid("a commit needs a message"));
+        }
+        if commit.paths.is_empty() {
+            return Err(invalid("there is no file to commit"));
+        }
+        if let Some(path) = commit.paths.iter().find(|path| !is_inside(path)) {
+            return Err(invalid(format!(
+                "a path inside the worktree is expected, not {path}"
+            )));
+        }
+        if commit.paths.iter().any(|path| path.contains('\u{fffd}')) {
+            return Err(failed(
+                "the name of a file is not valid Unicode: it cannot be committed from here",
+            ));
+        }
+        let _changing = self.changing();
+        let known = self.resolve(&commit.repository, None)?;
+        let place = if commit.name.is_empty() {
+            "the main working tree".to_owned()
+        } else {
+            commit.name.clone()
+        };
+        let at_work = sessions.iter().find(|session| {
+            session.repository == known.name
+                && session.worktree == commit.name
+                && !session.agent.is_empty()
+                && session.exit.is_none()
+                && !session.stopped
+                && !session.is_at_rest()
+        });
+        if let Some(session) = at_work {
+            let why = match session.status {
+                Status::Waiting => "waits for an answer",
+                Status::None => "has said nothing yet of what it does",
+                Status::Idle | Status::Done | Status::Working => "is at work",
+            };
+            return Err(failed(format!(
+                "nothing is committed in {place} while an agent {why} there (session {})",
+                session.id
+            )));
+        }
+        let listed = self.listed(&known.path)?;
+        let worktree = called(&listed, &known.name, &commit.name)?;
+        if worktree.head != commit.head {
+            return Err(failed(format!(
+                "{place} has another commit checked out than when its changes were listed: \
+                 list them again"
+            )));
+        }
+        let paths: Vec<&Path> = commit.paths.iter().map(Path::new).collect();
+        self.git
+            .commit(&worktree.path, &paths, &commit.message)
+            .map_err(git_error)
     }
 }
 

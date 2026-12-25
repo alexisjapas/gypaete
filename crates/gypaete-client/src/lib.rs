@@ -42,12 +42,12 @@ pub use gypaete_proto::local::{
 };
 pub use gypaete_proto::{
     AgentChoice, AgentEvent, AgentEventKind, AgentInfo, AgentModel, Ask, Candidate, ChangedFile,
-    ChangedLine, ChangedLines, Combination, CombinedMember, Comparison, Conflict, CreateSession,
-    Document, ErrorCode, Exit, FileChange, FileExtent, FollowUp, Handover, HandoverStep,
-    InWorktree, LineChange, MergeTogether, MergedTogether, Proposal, Query, QueryAnswer, Question,
-    QuestionChange, QuestionList, QuestionStep, ReadChange, Readiness, RemoteBranch,
-    RepositoryInfo, SessionId, SessionInfo, Sheet, StartSession, Status, Tell, Together,
-    TogetherMember, TogetherRequest, TogetherStep, Update, UpdateStep, Usage, UsageLimit,
+    ChangedLine, ChangedLines, Combination, CombinedMember, CommitChanges, Comparison, Conflict,
+    CreateSession, Document, ErrorCode, Exit, FileChange, FileExtent, FollowUp, Handover,
+    HandoverStep, InWorktree, LineChange, MergeTogether, MergedTogether, Proposal, Query,
+    QueryAnswer, Question, QuestionChange, QuestionList, QuestionStep, ReadChange, Readiness,
+    RemoteBranch, RepositoryInfo, SessionId, SessionInfo, Sheet, StartSession, Status, Tell,
+    Together, TogetherMember, TogetherRequest, TogetherStep, Update, UpdateStep, Usage, UsageLimit,
     WorktreeChanges, WorktreeInfo,
 };
 
@@ -564,6 +564,13 @@ impl Client {
             ServerReply::Changes(changes) => Ok(changes),
             other => Err(unexpected(other)),
         }
+    }
+
+    /// Commits files that [`Self::list_changes`] told of as not committed,
+    /// as they are on the disk, and returns once they are (ADR 0060).
+    /// Refused while an agent of that working tree is not at rest.
+    pub fn commit_changes(&self, commit: CommitChanges) -> Result<(), ClientError> {
+        self.inner.request_ok(ClientRequest::CommitChanges(commit))
     }
 
     /// Sends the branch of a worktree to the one of the same name on its

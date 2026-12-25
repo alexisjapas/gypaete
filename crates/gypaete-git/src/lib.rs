@@ -14,6 +14,7 @@
 mod changes;
 mod cli;
 mod combine;
+mod commit;
 mod porcelain;
 mod remote;
 
@@ -326,4 +327,12 @@ pub trait Git: Send + Sync + fmt::Debug + 'static {
     /// Unless the user is there to answer (`attended`), nothing that would
     /// ask for a password on the screen is allowed to.
     fn fetch(&self, directory: &Path, attended: bool) -> Result<bool, GitError>;
+
+    /// Commits the files at `paths` in the working tree at `path`, as they
+    /// are on the disk, with `message`: new ones, changed ones and deleted
+    /// ones, and nothing else the index holds. The paths are from the top of
+    /// the working tree, and none of them is a pattern. Hooks, signing and
+    /// identity are those of the configuration; nothing can ask on a
+    /// terminal.
+    fn commit(&self, path: &Path, paths: &[&Path], message: &str) -> Result<(), GitError>;
 }

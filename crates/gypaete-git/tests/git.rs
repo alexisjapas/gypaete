@@ -410,6 +410,59 @@ fn work_that_is_not_committed_is_seen() {
 }
 
 #[test]
+fn the_files_that_are_named_are_committed_and_nothing_else() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo();
+    fixture.run(&["config", "user.name", "Test"]);
+    fixture.run(&["config", "user.email", "test@example.invalid"]);
+    let write = |path: &str, text: &str| std::fs::write(repo.join(path), text).expect("write");
+    write("gone", "gone\n");
+    write("old", "moved\n");
+    write("kept", "kept\n");
+    fixture.run(&["add", "gone", "old", "kept"]);
+    fixture.commit("second");
+
+    // Changed, new, deleted, renamed, one whose name would be a pattern,
+    // and one put in the index by other means, which is not named.
+    write("README", "two\n");
+    write("new", "new\n");
+    write("*", "star\n");
+    std::fs::remove_file(repo.join("gone")).expect("delete");
+    fixture.run(&["mv", "old", "moved"]);
+    write("kept", "staged\n");
+    fixture.run(&["add", "kept"]);
+    write("left", "not named\n");
+
+    let named = ["README", "new", "*", "gone", "old", "moved"].map(Path::new);
+    fixture
+        .git
+        .commit(&repo, &named, "what was left\n\nwith more lines")
+        .expect("the files are committed");
+    let message = fixture.run(&["log", "-1", "--format=%B"]);
+    assert_eq!(message, "what was left\n\nwith more lines");
+    let committed = fixture.run(&["show", "--name-status", "--no-renames", "--format=", "HEAD"]);
+    let mut committed: Vec<&str> = committed.lines().collect();
+    committed.sort_unstable();
+    assert_eq!(
+        committed,
+        [
+            "A\t*",
+            "A\tmoved",
+            "A\tnew",
+            "D\tgone",
+            "D\told",
+            "M\tREADME"
+        ]
+    );
+    // What was not named is as it was.
+    assert_eq!(fixture.run(&["status", "--porcelain"]), "M  kept\n?? left");
+
+    // Nothing to commit is refused, with git's words.
+    let refused = fixture.git.commit(&repo, &[Path::new("README")], "again");
+    assert!(matches!(refused, Err(GitError::Refused(_))), "{refused:?}");
+}
+
+#[test]
 fn what_a_branch_has_that_another_lacks_is_counted() {
     let fixture = Fixture::new();
     let head = |name: &str| fixture.run(&["rev-parse", name]);
