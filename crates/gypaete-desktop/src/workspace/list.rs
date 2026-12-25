@@ -176,6 +176,14 @@ impl Look {
     }
 }
 
+/// How wide the list has to be for the name to be drawn, with the pill that
+/// tells how many agents wait when `waits`. The least width of the list
+/// follows from it.
+pub(crate) fn name_width(waits: bool) -> Pixels {
+    let name = EYE_LEFT + SMALL_EYE + px(10.) + WORDMARK.width + px(12.);
+    if waits { name + WAITING_WIDTH } else { name }
+}
+
 impl Workspace {
     /// What the line of a place says under its name.
     pub(super) fn words_of_place(&self, place: &Place, tabs: &[&SessionInfo]) -> Option<Voices> {
@@ -242,8 +250,7 @@ impl Workspace {
     /// How wide the list has to be for the eye, the name of the window and,
     /// when an agent waits, how many do.
     fn brand_width(waits: bool) -> Pixels {
-        let name = EYE_LEFT + SMALL_EYE + px(10.) + WORDMARK.width + px(12.);
-        if waits { name + WAITING_WIDTH } else { name }
+        name_width(waits)
     }
 
     /// The name of the window, with the eye that says at a glance how much

@@ -285,7 +285,7 @@ fn a_tour_of_the_list_and_of_what_is_asked() {
     };
     let (whole, word) = under(300.);
     let (still_whole, sign) = under(220.);
-    let (cut, still_sign) = under(180.);
+    let (cut, still_sign) = under(181.);
     assert!(sign < word && still_sign == sign, "{word:?} {sign:?}");
     assert!(still_whole == whole && cut < whole, "{whole:?} {cut:?}");
     under(292.);

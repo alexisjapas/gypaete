@@ -10,11 +10,16 @@ use std::path::{Path, PathBuf};
 
 use gpui::{App, Global, Pixels, px};
 
+use crate::workspace::name_width;
+
 /// How wide the list is when it is folded: enough for two worktrees next to
 /// each other, beside the name of their repository.
 pub(crate) const FOLDED: Pixels = px(76.);
-/// The least the edge of the list can be dragged to while it has its words.
-const LEAST: Pixels = px(180.);
+/// The least the edge of the list can be dragged to while it has its words:
+/// what the name needs when nothing waits, so that it is always there.
+fn least() -> Pixels {
+    name_width(false).ceil()
+}
 /// Dragged nearer to the side of the window than this, the list folds.
 const FOLDS_UNDER: Pixels = px(120.);
 
@@ -46,7 +51,7 @@ impl Panel {
     pub(crate) fn width(self, window: Pixels) -> Pixels {
         match self.asked {
             _ if self.folded => FOLDED,
-            Some(asked) => asked.clamp(LEAST, most(window)),
+            Some(asked) => asked.clamp(least(), most(window)),
             None => standard(window),
         }
     }
@@ -55,14 +60,14 @@ impl Panel {
     pub(crate) fn drag(&mut self, at: Pixels, window: Pixels) {
         self.folded = at < FOLDS_UNDER;
         if !self.folded {
-            self.asked = Some(at.clamp(LEAST, most(window)).round());
+            self.asked = Some(at.clamp(least(), most(window)).round());
         }
     }
 
     /// Makes the list as wide as what is written in it, which is `words`;
     /// asked again when it is, gives it back its standard width.
     pub(crate) fn fit(&mut self, words: Pixels, window: Pixels) {
-        let fits = words.clamp(LEAST, most(window)).ceil();
+        let fits = words.clamp(least(), most(window)).ceil();
         let does = !self.folded && (self.width(window) - fits).abs() < px(1.);
         self.folded = false;
         self.asked = (!does).then_some(fits);
@@ -148,13 +153,22 @@ mod tests {
     }
 
     #[test]
+    fn the_name_fits_at_the_least_width() {
+        assert!(name_width(false) <= least());
+        assert!(least() - name_width(false) < px(1.));
+        let mut panel = Panel::default();
+        panel.drag(least() - px(1.), WINDOW);
+        assert!(!panel.folded && panel.width(WINDOW) >= name_width(false));
+    }
+
+    #[test]
     fn the_edge_is_dragged_and_folds_the_list_near_the_side() {
         let mut panel = Panel::default();
         panel.drag(px(341.4), WINDOW);
         assert_eq!(panel.width(WINDOW), px(341.));
         // It stops where the words would no longer fit, then folds.
         panel.drag(px(150.), WINDOW);
-        assert_eq!((panel.folded, panel.width(WINDOW)), (false, LEAST));
+        assert_eq!((panel.folded, panel.width(WINDOW)), (false, least()));
         panel.drag(px(60.), WINDOW);
         assert_eq!((panel.folded, panel.width(WINDOW)), (true, FOLDED));
         // And unfolds when it is dragged back.

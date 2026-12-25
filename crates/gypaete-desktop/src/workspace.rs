@@ -43,6 +43,7 @@ mod usage;
 
 #[cfg(test)]
 pub(crate) use frame::NoFrame;
+pub(crate) use list::name_width;
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
