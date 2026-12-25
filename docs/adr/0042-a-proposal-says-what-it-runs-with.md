@@ -64,14 +64,29 @@ arrow.
 
 **`gypaete-agents` knows the models of each agent, and `ListAgents` gives
 them** to the window and to the command line alike. For Claude Code it is a
-list in our code, of the four aliases. For Codex it is what its own file has
-to be listed, read when the agents are asked for. No program is run to find
-out, as in ADR-0025.
+list in our code, of the four aliases, each standing for the latest model of its
+kind. For Codex it is what its own file has to be listed, read when the agents
+are asked for, and only the latest of each kind: see below. No program is run
+to find out, as in ADR-0025.
 
 **The daemon refuses what cannot be started**: an agent that is not kept or
 takes no first message, and an effort the model does not have. A model that
 is not in the list is taken in when it is written as one: the user may have
 asked for a precise version.
+
+**Codex lists the latest of each kind.** Its models have the version in their
+names, and no alias for the latest of a kind: `gpt-6.2-sol` is the 6.2 of Sol,
+and `gpt-6-sol` and `gpt-5.6-sol` are older ones that its file still lists.
+The file has no field for the kind or the generation. What it has is the
+version in the name, and `priority`, the place of the model in the list Codex
+shows, where the newer one of a kind comes first. A model is left out of what
+the agent is told only when another of its kind is newer by its name and ranked
+earlier by Codex: where the two disagree, or a name is not of the shape
+`gpt-<version>-<kind>`, the model stays. Looked up on 2026-12-25 with Codex
+0.177.4, with `codex debug models`: of 12 models listed, 5 remain, for Astra,
+Sol, Terra and Luna, and `gpt-5.5`, which has no kind. The name given to
+`--model` is the one of the latest model when the list is read, as Codex has
+no alias for it: a proposal made before a new model comes keeps its name.
 
 **"Start" starts what is shown.** Changed or not, the choice goes with the
 request that starts the proposal. It is kept by the window until then, for
@@ -102,10 +117,12 @@ Nothing is built for it.
   options. One that forgets any is refused, and types it again.
 - Our list for Claude Code has to follow its aliases. They name no version,
   so that a new model of a kind changes nothing here.
-- The file of Codex is its own, with no promise that it stays. When it cannot
-  be read, no model of Codex is listed: one can still be proposed by its
-  name, and the menu offers that one only. The effort relies on an option
-  that is called deprecated.
+- The file of Codex is its own, with no promise that it stays, nor that its
+  names and its order keep telling which model is the latest of a kind: a model
+  that the rule cannot tell about stays, so that it errs towards a longer
+  list. When it cannot be read, no model of Codex is listed: one can still be
+  proposed by its name, and the menu offers that one only. The effort relies on
+  an option that is called deprecated.
 - Purple is no longer the color of every main button: this one has that of its
   agent. The magenta of Codex is close to it in the light theme, and the grey
   of OpenCode looks like a button that cannot be used, which is to be dealt
