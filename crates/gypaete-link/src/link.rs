@@ -433,7 +433,7 @@ impl Link {
             if way == Way::Out
                 && let ConnectionError::ApplicationClosed(closed) = &reason
                 && [close::NOT_PAIRED, close::FORGOTTEN]
-                    .map(|code| u64::from(code))
+                    .map(u64::from)
                     .contains(&closed.error_code.into_inner())
             {
                 let name = link
