@@ -530,12 +530,21 @@ client.
   once an endpoint is closed, the link drops the connections it kept and
   waits, for 2 seconds at most, until those it follows are gone, so that the
   port is free when it binds again.
+- **Offline** (`offline` in `computers.json`,
+  [ADR-0062](adr/0062-the-computers-are-kept-on-a-page-of-the-window.md)).
+  The link closes every connection with a code that says so, binds no
+  endpoint, and so sends and listens to nothing on the network; it reaches
+  nobody, and refuses to pair. The choice of accepting is kept for when it
+  is left, which binds the endpoint again.
 - **The gate.** After the handshake of QUIC, and before any byte reaches the
-  link, a connection for `gypaete/link/1` whose key is not in the list is
-  closed with a code that says so, and one for `gypaete/pair/1` when no
-  pairing waits. The list is read again for each connection, and when it
+  link, a connection for `gypaete/link/1` whose key is not in the list, or
+  is marked `disconnected` there, is closed with a code that says which, and
+  one for `gypaete/pair/1` when no pairing waits. The list is read again for each connection, and when it
   changes the connections of a computer that left it are closed at once,
-  with a code that tells the other computer that it was forgotten.
+  with a code that tells the other computer that it was forgotten, and so
+  are those of a computer that is disconnected, with its own code. A
+  disconnected computer is not dialed either, until it is connected again;
+  pairing it again connects it again.
 - **Accepting.** Each stream of a computer that is let in is a client of the
   daemon of this computer, which the link starts when none runs. The link
   reads the `Hello` of the client, gives it to the daemon, then the message
@@ -577,14 +586,15 @@ client.
   only once both said yes, under the name the user gave or the host name of
   the other.
 - **Its control socket**, `link.sock`, takes `status`, `watch`, `reload`,
-  `pair`, `join`, `accept`, `forget` and `stop`. `accept` and `forget` change
+  `pair`, `join`, `accept`, `offline`, `disconnect`, `connect`, `forget` and
+  `stop`. `accept`, `offline`, `disconnect`, `connect` and `forget` change
   `computers.json` as `gypaete computer` does, and are answered once the
   link read it again. `watch` answers with the status, again each time it
   changes: the name of this computer, the build and the version of the
-  link, whether this computer wants to accept and whether it does, on which
-  addresses, why it cannot, the computers that wait to be paired, and for
+  link, whether it is offline, whether it wants to accept and whether it
+  does, on which addresses, why it cannot, the computers that wait to be paired, and for
   each paired computer whether it is connected each way, heard on the local
-  network, or refused, which is what the window shows.
+  network, disconnected, or refused, which is what the window shows.
 - **Replaced with the daemon.** The link says its build as the daemon does
   ([ADR-0019](adr/0019-the-daemon-is-replaced-on-request.md)). Restarting
   the daemon also replaces a link of another build by the `gypaete-link`
@@ -626,14 +636,17 @@ client.
   proposed). The indicator under the list is always there, and a click on it
   shows the page in the place of the terminal, as the settings are. What it
   changes it asks of the link on `link.sock`, starting the link when none
-  runs: `accept`, `forget` after a question, and a pairing, `pair` or `join`,
+  runs: `accept` and `offline` for the three choices Open, Closed and
+  Offline, `disconnect` and `connect` from the menu of a computer, `forget`
+  after a question, and a pairing, `pair` or `join`,
   whose request stays open while it runs and is answered by each step, the
   line, the code, the end. The window answers the code on the same
   connection. A link whose build is not the one beside the window is said
-  there, with a button that replaces it.
+  there, with a button that replaces it. A computer that is disconnected,
+  or all of them while this one is offline, are not tried, and say so; one
+  connected again, or all of them once offline is left, are tried at once.
 - **Not built yet**: trying again when the network of this computer changes,
-  the icon, which ADR-0050 and ADR-0051 describe, and going offline or
-  disconnecting one computer without forgetting it, which ADR-0062 proposes.
+  and the icon, which ADR-0050 and ADR-0051 describe.
 
 ## Sessions and survival
 

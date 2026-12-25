@@ -456,6 +456,8 @@ gypaete --computer desktop new -C /home/me/project -- claude
 gypaete --computer desktop attach 3    # Ctrl+\ detaches
 gypaete computer list                  # the paired computers, and whether this one accepts
 gypaete computer accept off            # let nobody in, as in a café; this one still reaches the others
+gypaete computer offline on            # no connection either way, nothing on the network
+gypaete computer disconnect desktop    # refused both ways until `gypaete computer connect desktop`
 gypaete computer forget desktop        # refused at once, its connections closed
 ```
 
@@ -483,9 +485,16 @@ Once they are paired, the window of each shows the other too:
   to this one, or when you click on something of it.
 - Under the list, a dot says whether this computer lets the others in, and
   how many of those paired with it are connected now.
-- A click on that line opens the page "Computers": whether this computer
-  lets the others in, *Open* or *Closed*, the computers paired with it, and
-  in the menu of each, "Forget computer", which asks first. When the link
+- A click on that line opens the page "Computers". This computer is one of
+  three there: *Open*, the paired computers come in and this one reaches
+  them; *Closed*, none comes in and this one still reaches them; *Offline*,
+  no connection either way and nothing sent on the network, until you choose
+  another, also when the computer starts again. Below are the computers
+  paired with it. The menu of each has "Disconnect", which refuses it both
+  ways until "Connect", without pairing again, and "Forget computer", which
+  asks first and is for good: only a new pairing, in front of both, brings
+  it back. The other computer says which it was: disconnected, forgotten or
+  offline. When the link
   that runs is another build than the window, the page says so, and "Restart
   the link" starts the one of the window. Restarting the daemon replaces it
   too.

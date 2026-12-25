@@ -410,12 +410,11 @@ have the command line alone first.
    joined on request, by "Join", when both moved while apart.
 3. **The icon of every computer, and pairing from the window.**
    Built: the page "Computers", opened by the indicator, where this computer
-   is open or closed, a computer is forgotten after a question, and pairing
-   is done in both directions, with the computers of the local network that
-   wait to be paired
-   ([ADR-0062](adr/0062-the-computers-are-kept-on-a-page-of-the-window.md),
-   proposed for the rest: going offline, and disconnecting one computer
-   without forgetting it). The icon of every computer is not built.
+   is open, closed or offline, a computer is disconnected and connected
+   again or forgotten after a question, and pairing is done in both
+   directions, with the computers of the local network that wait to be
+   paired ([ADR-0062](adr/0062-the-computers-are-kept-on-a-page-of-the-window.md)).
+   The icon of every computer is not built.
 4. **Another network**: the choice of a relay.
 
 - Android supervision client: session status, the agent's terminal, sending a

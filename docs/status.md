@@ -35,8 +35,7 @@ the [user guide](guide.md).
 | Commit from the window of what is not committed in a working tree, all of it, with a message of the user, refused while an agent there is not at rest | 3 | Implemented, tried in tests only |
 | Two computers of one user: `gypaete-link`, pairing in a terminal by six digits shown on both, forgetting a computer, accepting turned off, and `gypaete --computer <name>` | 4 | Implemented without the window; tried in tests and by hand with two computers on one, on the loopback interface. Finding them by mDNS is not tried |
 | The other computer in the window: one connection to each, a repository of both shown once, its worktrees labelled with its name and grayed while it does not answer, the arrow beside the "+", what waits there in the panel, and whether this computer is open and to how many it is connected | 4 | Implemented, tried in tests only, with a second daemon and a stand-in for the link |
-| The page "Computers", opened by the indicator: this computer open or closed, pairing in both directions with the computers of the local network that wait to be paired, forgetting a computer after a question, a link of another build said and restarted | 4 | Implemented; tried with two links on one computer, in a window test and by hand, not between two computers. What was not tried is said below |
-| Going offline, disconnecting one computer without forgetting it ([ADR-0062](adr/0062-the-computers-are-kept-on-a-page-of-the-window.md), proposed) | 4 | Planned |
+| The page "Computers", opened by the indicator: this computer open, closed or offline, a computer disconnected and connected again, pairing in both directions with the computers of the local network that wait to be paired, forgetting a computer after a question, a link of another build said and restarted | 4 | Implemented; tried with two links on one computer, in a window test and by hand, not between two computers. What was not tried is said below |
 | The icon for the other computer, main branches that follow each other, relays, QR pairing, Android client | 4 | Planned |
 | GitHub pull requests and CI status | 6 | Planned |
 | macOS, push notifications, Windows, structured (ACP) mode, minimal editor, plugins | 7 | Planned |
@@ -90,9 +89,15 @@ The X11 backend is compiled in but has not been tried.
   each with directories of its own and a port of 127.0.0.1: the page opened
   from the indicator, a pairing asked there and joined by the other link from
   its command line, the same code on both, this computer closed and opened
-  again at once, and the other computer forgotten after the question.
-  Opening again at once found the port still held by the connections of the
-  endpoint closed a moment before, which is fixed. Through the socket of the
+  again at once, the other computer disconnected from its menu and
+  connected again from its line, this computer offline and open again, and
+  the other computer forgotten after the question. In the tests of the link,
+  a computer disconnected while connected is hung up on and refused both
+  ways, with words that say so on each, until it is connected again; offline,
+  a computer hangs up on the others, binds nothing, reaches nobody and pairs
+  with none, and is reached again once it is left. Opening this computer
+  again at once after closing it found the port still held by the
+  connections of the endpoint closed a moment before, which is fixed. Through the socket of the
   link, as the window asks it, a pairing refused on either side keeps
   nothing. The list of the local network was tried by hand between two links
   on one computer: one that waits is listed within five seconds, and stays
