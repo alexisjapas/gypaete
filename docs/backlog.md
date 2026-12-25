@@ -14,17 +14,6 @@ taken out by the change that does it.
 
 ## Quick features
 
-### Other bones for each worktree that falls
-
-Asked for on 2026-12-24. When a second worktree falls while the bones of the
-first are still there, it breaks into other bones, and what is left of it is
-added to what is there already. No two that fall leave the same ones.
-
-Today every line after the first leaves a single bone, whose place in a folded
-list is always the same: `bones_of` in `crates/gypaete-desktop/src/feast.rs`.
-The bird has to come for all of them, and the owner approves drawings before
-anything changes in the window.
-
 ### The latest model of each kind in a proposal
 
 Asked for on 2026-12-25, for every vendor, Claude first. The agent that
@@ -44,13 +33,3 @@ Gypaete, which would get old, and to keep Claude Code up to date. What is left
 to do is to show in the window which version an agent really runs, for an old
 one to be seen. For Codex, the list has versions in its names: how to tell the
 latest of each kind was not looked at.
-
-## Quick fixes
-
-### A window test that depends on time
-
-`a_drag_past_the_top_scrolls_and_selects_until_it_is_released` failed once on
-2026-12-24, while other agents were compiling, and passed the 29 times that
-followed. It waits 50 ms for a scroll to be over, which was not enough:
-`crates/gypaete-desktop/src/window_tests.rs`. It should wait for the event
-instead.
