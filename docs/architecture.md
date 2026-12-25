@@ -727,7 +727,7 @@ comments and 34 KB, with accents, blank lines and blocks of code, was found
 whole in its conversation, and it started on it. Tabs become four spaces
 there. `ListAgents` tells which agents can be told something.
 
-### What is left of the subscription
+### What is used of the subscription
 
 **Exists today, for Claude Code**
 ([ADR-0048](adr/0048-the-limits-of-an-account-come-from-the-status-line-of-its-agent.md)).
@@ -745,7 +745,7 @@ memory, and tells the clients that subscribed (`UsageChanged`); `ListUsage`
 answers what is known. A report carries a mark, for Claude Code the time it
 waited for its model: a session that says again what it said, as one at rest
 does, is not news. The window shows one gauge for each agent under the
-terminal, for the window of which the least is left; nothing is asked on a
+terminal, filled with the share used of the limit closest to its end; nothing is asked on a
 timer, and the window draws again only when the time of a limit comes. With
 Claude Code 2.1.347, a real session reported its limits to a daemon of its
 own on 2026-12-25.
@@ -2044,7 +2044,7 @@ What repositories and worktrees leave out so far:
 - Two daemons can share a data directory and its list of repositories, but
   each only knows its own sessions: one does not see that a session of the
   other runs in a worktree it is asked to remove.
-- What is left of the subscription is only known for Claude Code. Codex
+- What is used of the subscription is only known for Claude Code. Codex
   writes its limits in the files of its sessions
   (`~/.codex/sessions/.../rollout-*.jsonl`, events `token_count`), in a
   format it does not document, and gives them to no hook nor to a command of

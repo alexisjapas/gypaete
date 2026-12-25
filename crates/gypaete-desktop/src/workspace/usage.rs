@@ -1,11 +1,12 @@
-//! What is left of the subscription of each agent (ADR 0048): a bar under
+//! What is used of the subscription of each agent (ADR 0048): a bar under
 //! the terminal, with a gauge for each agent the daemon knows something of,
-//! and none when it knows nothing. A gauge shows the limit of which the
-//! least is left; the pointer on it says all of them, and how old that is.
+//! and none when it knows nothing. A gauge fills with what is used, of the
+//! limit that is the closest to its end; the pointer on it says all of them,
+//! and how old that is.
 //!
 //! Nothing is asked for on a timer: what is shown is what the agents last
 //! said. Only once the time of a limit comes does the window draw again, for
-//! that limit to be shown as starting again.
+//! that limit to be shown as starting again, with nothing used.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -29,13 +30,23 @@ pub(super) fn now() -> i64 {
     })
 }
 
-/// The limit of which the least is left at `now`: of two that have as
-/// much, the shorter one, which comes back first.
+/// How much of a limit is used, in percent, from 0 to 100, at `now`: nothing
+/// once its window has started again.
+fn used_percent(limit: &UsageLimit, now: i64) -> f64 {
+    if limit.is_over(now) {
+        0.
+    } else {
+        limit.used_percent.clamp(0., 100.)
+    }
+}
+
+/// The limit of which the most is used at `now`, the closest to its end: of
+/// two that have as much, the shorter one, which comes back first.
 fn tightest(usage: &Usage, now: i64) -> Option<&UsageLimit> {
-    usage.limits.iter().min_by(|one, other| {
-        one.left_percent(now)
-            .total_cmp(&other.left_percent(now))
-            .then(one.minutes.cmp(&other.minutes))
+    usage.limits.iter().max_by(|one, other| {
+        used_percent(one, now)
+            .total_cmp(&used_percent(other, now))
+            .then(other.minutes.cmp(&one.minutes))
     })
 }
 
@@ -69,9 +80,9 @@ fn span(seconds: i64) -> String {
     }
 }
 
-/// A share, as a person reads it.
+/// A share, as a person reads it: rounded down, so that a share just below
+/// the limit is not shown as all of it, and a little is not shown as nothing.
 fn percent(share: f64) -> String {
-    // Below one, what is left is not nothing: it is not rounded to it.
     let shown = if share > 0. && share < 1. {
         1.
     } else {
@@ -87,13 +98,13 @@ fn in_words(label: &str, usage: &Usage, now: i64) -> String {
     for limit in &usage.limits {
         let (_, name) = window_names(limit.minutes);
         let line = if limit.is_over(now) {
-            format!("{name}: started again since, all of it left")
+            format!("{name}: started again since, nothing used")
         } else if limit.resets_at == 0 {
-            format!("{name}: {} left", percent(limit.left_percent(now)))
+            format!("{name}: {} used", percent(used_percent(limit, now)))
         } else {
             format!(
-                "{name}: {} left, all of it in {}",
-                percent(limit.left_percent(now)),
+                "{name}: {} used, starts again in {}",
+                percent(used_percent(limit, now)),
                 span(limit.resets_at - now)
             )
         };
@@ -128,7 +139,7 @@ impl Workspace {
             let color = colors
                 .agent(&usage.agent)
                 .map_or(colors.dim_on_stone, |agent| agent.full);
-            let left = limit.left_percent(now);
+            let used = used_percent(limit, now);
             let (short, _) = window_names(limit.minutes);
             let label = label_of(&self.agents, &usage.agent);
             Some(
@@ -142,11 +153,11 @@ impl Workspace {
                     .tooltip(Tip::of(in_words(&label, usage, now), look))
                     .child(div().w(px(3.)).h(px(14.)).rounded(px(1.5)).bg(color))
                     .child(div().ours().child(short))
-                    .child(gauge(left, color, colors.line_on_stone))
+                    .child(gauge(used, color, colors.line_on_stone))
                     .child(
                         div()
                             .text_color(colors.text)
-                            .child(SharedString::from(percent(left))),
+                            .child(SharedString::from(format!("{} used", percent(used)))),
                     ),
             )
         });
@@ -171,7 +182,7 @@ impl Workspace {
     }
 
     /// Draws the window again when the first limit that is known starts
-    /// again, and only then: it is then shown with all of it left.
+    /// again, and only then: it is then shown with nothing used.
     pub(super) fn redraw_at_the_next_reset(&mut self, cx: &mut Context<Self>) {
         let now = now();
         let next = self
@@ -227,9 +238,9 @@ impl Workspace {
     }
 }
 
-/// A thin line, of which the color of the agent fills what is left.
-fn gauge(left: f64, color: Hsla, track: Hsla) -> impl IntoElement {
-    let filled = GAUGE * (left / 100.).clamp(0., 1.) as f32;
+/// A thin line, of which the color of the agent fills what is used.
+fn gauge(used: f64, color: Hsla, track: Hsla) -> impl IntoElement {
+    let filled = GAUGE * (used / 100.).clamp(0., 1.) as f32;
     div()
         .relative()
         .w(GAUGE)
@@ -261,7 +272,7 @@ mod tests {
     }
 
     #[test]
-    fn the_limit_of_which_the_least_is_left_is_the_one_shown() {
+    fn the_limit_closest_to_its_end_is_the_one_shown() {
         let mut usage = Usage {
             agent: "claude".to_owned(),
             limits: vec![limit(300, 22., 2_000), limit(10_080, 60., 9_000)],
@@ -271,7 +282,7 @@ mod tests {
         assert_eq!(tightest(&usage, 1_000).map(|l| l.minutes), Some(10_080));
         usage.limits[0].used_percent = 70.;
         assert_eq!(tightest(&usage, 1_000).map(|l| l.minutes), Some(300));
-        // Once the five hours started again, all of them is left.
+        // Once the five hours started again, nothing of them is used.
         assert_eq!(tightest(&usage, 2_000).map(|l| l.minutes), Some(10_080));
     }
 
@@ -285,14 +296,16 @@ mod tests {
         };
         assert_eq!(
             in_words("Claude Code", &usage, 1_000),
-            "Claude Code\n5 hours: 78% left, all of it in 2 h\nWeek: 87% left\nSaid 12 min ago"
+            "Claude Code\n5 hours: 22% used, starts again in 2 h\nWeek: 12% used\nSaid 12 min ago"
         );
         assert_eq!(
             in_words("Claude Code", &usage, 1_000 + 3 * 3600),
-            "Claude Code\n5 hours: started again since, all of it left\nWeek: 87% left\n\
+            "Claude Code\n5 hours: started again since, nothing used\nWeek: 12% used\n\
              Said 3 h ago"
         );
         assert_eq!(percent(0.4), "1%");
+        assert_eq!(percent(99.6), "99%");
+        assert_eq!(percent(100.), "100%");
         assert_eq!(percent(0.), "0%");
         assert_eq!(window_names(43_200).0, "30 d");
     }

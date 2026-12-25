@@ -747,7 +747,7 @@ fn a_tour_of_two_agents_in_one_folder() {
 
 #[test]
 #[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
-fn a_tour_of_what_is_left_of_the_subscription() {
+fn a_tour_of_what_is_used_of_the_subscription() {
     let mut harness = Harness::start(r"printf '\033]0;~\007$ \r\n'; cat");
     let (width, height) = Size::Wide.of();
     harness.resize(width, height);
@@ -794,7 +794,7 @@ fn a_tour_of_what_is_left_of_the_subscription() {
     .expect("the daemon takes it in");
     harness.wait_for_window("the window is told", |window| !window.usage.is_empty());
     harness.draw();
-    // The week is the one of which the least is left.
+    // The week is the one closest to its end.
     let bar = harness.part("usage-claude");
     assert!(bar.size.width > px(0.));
     show(&mut harness, "usage", WIDE_AND_NARROW);
