@@ -14,10 +14,10 @@ use std::path::Path;
 
 use gpui::Pixels;
 
-use crate::zoom::px;
 use gypaete_client::{SessionId, SessionInfo, WorktreeInfo, worktree_label};
 
 use crate::computers;
+use crate::zoom::px;
 
 /// Where sessions are: one working tree of a repository, or outside of
 /// every repository.
