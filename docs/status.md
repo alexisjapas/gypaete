@@ -78,7 +78,8 @@ The X11 backend is compiled in but has not been tried.
   repository with the same first commit was shown once, its worktree below,
   its question in the panel, a worktree started there from the arrow and
   merged into the main branch there, by what the window sends rather than
-  by clicks, what it had kept, as it was, once it stopped, and the computer
+  by clicks, one of its tabs closed after a question that named it, what it
+  had kept, as it was, once it stopped, and the computer
   reached again once the link said it heard it. The other ways of trying
   again, when it connects to this one or on a click, are not tried, nor the
   window with the real link, nor between two computers.

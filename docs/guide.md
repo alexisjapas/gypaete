@@ -441,6 +441,8 @@ Once they are paired, the window of each shows the other too:
   beside it, on another that has the repository too. A worktree is merged on
   its own computer, into the main branch there.
 - What the agents of every computer ask waits in the same panel.
+- Closing the tab of a session of another computer ends it there, as here,
+  after a question that names the computer.
 - While a computer does not answer, what it has stays, as it was last known,
   in italics. It is asked again when the link hears of it, when it connects
   to this one, or when you click on something of it.
