@@ -1,6 +1,5 @@
 //! What the window says or asks over everything else, until it is answered:
-//! what cannot be done, what is about to be removed, merged or closed, and
-//! the prompts for a task, a worktree and the name of a branch.
+//! what cannot be done, and what is about to be removed, merged or closed.
 
 use gpui::{
     ClickEvent, Context, Div, MouseButton, MouseDownEvent, Pixels, SharedString, Stateful, Window,

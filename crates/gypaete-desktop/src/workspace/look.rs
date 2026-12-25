@@ -1,8 +1,9 @@
-//! How the window is drawn: the list on marble, the tabs of the place that
-//! is shown over their terminals, and what is asked over all of it.
+//! How the window is drawn: what every part of it is drawn with, the pieces
+//! they share, and how the list, the tabs over their terminals and what is
+//! asked over all of it are put together. Each part is drawn in the module
+//! of its subject.
 //!
-//! What a click does is in the parent module. Here is where things are,
-//! and how they give way when the window is small.
+//! Here is where things are, and how they give way when the window is small.
 
 use gpui::{
     AnyView, App, Bounds, ClickEvent, Context, CursorStyle, Div, DragMoveEvent, ElementId,
