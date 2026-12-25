@@ -634,6 +634,7 @@ impl Tray {
             }
             ClientEvent::WorktreesChanged
             | ClientEvent::AgentsChanged
+            | ClientEvent::UsageChanged
             | ClientEvent::MergedTogether(_) => {}
             ClientEvent::Quitting => self.leaving = true,
             ClientEvent::Disconnected => {

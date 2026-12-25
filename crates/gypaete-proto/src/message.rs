@@ -25,6 +25,7 @@ use crate::together::{
     combination_to_wire, merged_from_wire, merged_to_wire, request_from_wire, request_to_wire,
     together_from_wire, together_to_wire,
 };
+use crate::usage::{Usage, usage_from_wire, usage_to_wire};
 use crate::wire;
 
 /// Identifies a session on one daemon.
@@ -871,6 +872,11 @@ pub enum ClientRequest {
         offered: Vec<String>,
         preferred: String,
     },
+    /// What the agent of a session said of the limits of its account
+    /// (ADR 0048). Answered with [`ServerReply::Ok`].
+    ReportUsage { session: SessionId, usage: Usage },
+    /// Answered with [`ServerReply::Usage`].
+    ListUsage,
     /// About what waits for the user (ADR 0043).
     Questions(QuestionRequest),
     /// Stops the daemon, which hangs up on its clients; the sessions go on.
@@ -920,6 +926,9 @@ pub enum ServerReply {
     Questions(QuestionList),
     /// The number of what was taken in.
     Number(u64),
+    /// What the agents last said of the limits of their accounts, one for
+    /// each agent that said any, in the order of [`ServerReply::Agents`].
+    Usage(Vec<Usage>),
     Document(Document),
 }
 
@@ -947,6 +956,9 @@ pub enum ServerEvent {
     QuestionsChanged,
     /// Worktrees were merged at once.
     MergedTogether(MergedTogether),
+    /// An agent said something new of the limits of its account: a list
+    /// that was asked for is out of date.
+    UsageChanged,
     /// The daemon was asked to stop every session and to stop, and does it
     /// next. A client that starts a daemon when it finds none must not do
     /// it when this one hangs up.
@@ -1284,6 +1296,10 @@ impl WireMessage for ClientMessage {
                     withdraw: *withdraw,
                 }),
             ),
+            ClientRequest::ReportUsage { session, usage } => {
+                (Some(session), Body::ReportUsage(usage_to_wire(usage)))
+            }
+            ClientRequest::ListUsage => (None, Body::ListUsage(wire::ListUsage {})),
             ClientRequest::Questions(request) => {
                 let (session, body) = questions::request_to_wire(request);
                 (session, Body::Questions(body))
@@ -1489,6 +1505,11 @@ impl WireMessage for ClientMessage {
                 session: session()?,
                 proposal: proposal_from_wire(proposal),
             },
+            Some(Body::ReportUsage(usage)) => ClientRequest::ReportUsage {
+                session: session()?,
+                usage: usage_from_wire(usage),
+            },
+            Some(Body::ListUsage(_)) => ClientRequest::ListUsage,
             Some(Body::Questions(request)) => questions::request_from_wire(request, session)?
                 .map_or(ClientRequest::Unknown, ClientRequest::Questions),
             Some(Body::DismissProposal(dismiss)) => ClientRequest::DismissProposal(dismiss.id),
@@ -1588,6 +1609,9 @@ impl WireMessage for ServerMessage {
                     ServerReply::Lines(lines) => Body::Lines(lines::to_wire(lines)),
                     ServerReply::Questions(list) => Body::Questions(questions::to_wire(list)),
                     ServerReply::Number(number) => Body::Number(*number),
+                    ServerReply::Usage(usage) => Body::Usage(wire::UsageList {
+                        usage: usage.iter().map(usage_to_wire).collect(),
+                    }),
                     ServerReply::Document(document) => {
                         Body::Document(questions::document_to_wire(document))
                     }
@@ -1677,6 +1701,7 @@ impl WireMessage for ServerMessage {
                     ServerEvent::MergedTogether(merged) => {
                         Body::MergedTogether(merged_to_wire(merged))
                     }
+                    ServerEvent::UsageChanged => Body::UsageChanged(wire::UsageChanged {}),
                     ServerEvent::Quitting => Body::Quitting(wire::Quitting {}),
                 },
             ),
@@ -1744,6 +1769,9 @@ impl WireMessage for ServerMessage {
                 reply(ServerReply::Questions(questions::from_wire(list)?))
             }
             Some(Body::Number(number)) => reply(ServerReply::Number(number)),
+            Some(Body::Usage(list)) => reply(ServerReply::Usage(
+                list.usage.into_iter().map(usage_from_wire).collect(),
+            )),
             Some(Body::Document(document)) => reply(ServerReply::Document(
                 questions::document_from_wire(document),
             )),
@@ -1823,6 +1851,7 @@ impl WireMessage for ServerMessage {
             Some(Body::MergedTogether(merged)) => {
                 ServerMessage::Event(ServerEvent::MergedTogether(merged_from_wire(merged)))
             }
+            Some(Body::UsageChanged(_)) => ServerMessage::Event(ServerEvent::UsageChanged),
             Some(Body::Quitting(_)) => ServerMessage::Event(ServerEvent::Quitting),
             None => ServerMessage::Unknown,
         })
@@ -2714,6 +2743,20 @@ mod tests {
                 offered: vec!["claude".to_owned(), "codex".to_owned()],
                 preferred: "claude".to_owned(),
             },
+            ClientRequest::ReportUsage {
+                session: SessionId::new("s1"),
+                usage: Usage {
+                    agent: "claude".to_owned(),
+                    limits: vec![crate::UsageLimit {
+                        minutes: crate::UsageLimit::FIVE_HOURS,
+                        used_percent: 23.5,
+                        resets_at: 1_798_161_000,
+                    }],
+                    mark: "1293".to_owned(),
+                    told_at: 0,
+                },
+            },
+            ClientRequest::ListUsage,
             ClientRequest::SetAgents {
                 offered: Vec::new(),
                 preferred: String::new(),
@@ -3013,6 +3056,17 @@ mod tests {
                 },
             ]),
             ServerReply::Agents(Vec::new()),
+            ServerReply::Usage(vec![Usage {
+                agent: "claude".to_owned(),
+                limits: vec![crate::UsageLimit {
+                    minutes: crate::UsageLimit::WEEK,
+                    used_percent: 12.,
+                    resets_at: 1_798_664_400,
+                }],
+                mark: String::new(),
+                told_at: 1_798_156_587,
+            }]),
+            ServerReply::Usage(Vec::new()),
         ];
         let mut messages: Vec<ServerMessage> = replies
             .into_iter()
@@ -3033,6 +3087,7 @@ mod tests {
                 ServerEvent::WorktreesChanged,
                 ServerEvent::AgentsChanged,
                 ServerEvent::QuestionsChanged,
+                ServerEvent::UsageChanged,
                 ServerEvent::MergedTogether(MergedTogether {
                     repository: "gypaete".to_owned(),
                     base: "main".to_owned(),

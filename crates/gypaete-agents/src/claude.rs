@@ -16,7 +16,7 @@ use std::fs;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 
-use gypaete_proto::{AgentEvent, AgentEventKind, AgentModel};
+use gypaete_proto::{AgentEvent, AgentEventKind, AgentModel, Usage, UsageLimit};
 use serde_json::{Map, Value, json};
 
 use crate::options::{Takes, kept};
@@ -104,6 +104,32 @@ pub(crate) const ABOUT_BACKGROUND_TASKS: &str = "As long as a command you starte
     a development server, a watcher or an application left open for the user, begin its \
     `description` with `Server:`: it is then not waited for. Never do so for one that ends, \
     such as a build or tests.";
+
+/// The setting of the status line. Claude Code runs its command whenever
+/// what it shows may have changed, chiefly after each answer of the model,
+/// and gives it what it knows of the session, the limits of the account
+/// among it: no hook is given those. There is one status line: the one of
+/// the settings that come first, and those of its command line come before
+/// those of the user and of their projects. Gypaete's own runs the one the
+/// user had, so that it is still shown.
+const STATUS_LINE: &str = "statusLine";
+
+/// The command of Gypaete's status line, after the `gypaete` program, and
+/// what comes before the command it runs after it.
+pub(crate) const STATUS_LINE_COMMAND: &str = "status-line";
+pub(crate) const THEN: &str = "--then";
+
+/// Where Claude Code keeps the settings of the user, when the environment
+/// does not say: in their home.
+const CONFIG_VARIABLE: &str = "CLAUDE_CONFIG_DIR";
+const CONFIG_DIRECTORY: &str = ".claude";
+
+/// The windows of the limits of an account, as the status line names them,
+/// and how long they last in minutes.
+const LIMITS: &[(&str, u32)] = &[
+    ("five_hour", UsageLimit::FIVE_HOURS),
+    ("seven_day", UsageLimit::WEEK),
+];
 
 /// The option that makes Claude Code go on with a conversation.
 const RESUME_OPTION: &str = "--resume";
@@ -196,7 +222,12 @@ pub(crate) fn prepare(start: Start<'_>) -> Result<Vec<String>, PrepareError> {
                 .map(|(event, timeout)| (*event, command.clone(), *timeout)),
         );
     }
-    let settings = with_hooks(base, hooks)?;
+    let status_line = status_line(&base, start.cwd, claude_directory().as_deref());
+    let mut settings = with_hooks(base, hooks)?;
+    settings.insert(
+        STATUS_LINE.to_owned(),
+        our_status_line(program, status_line),
+    );
 
     let path = start.dir.join(SETTINGS_FILE);
     let Some(path_text) = path.to_str() else {
@@ -289,6 +320,105 @@ fn read_settings(given: &str, cwd: &Path) -> Result<Map<String, Value>, PrepareE
         )),
         Err(error) => Err(PrepareError::Settings(error.to_string())),
     }
+}
+
+/// The directory of the settings of the user, as the environment of the
+/// daemon has it. None in tests, which must not depend on the user.
+fn claude_directory() -> Option<PathBuf> {
+    if cfg!(test) {
+        return None;
+    }
+    match std::env::var_os(CONFIG_VARIABLE).filter(|value| !value.is_empty()) {
+        Some(directory) => Some(PathBuf::from(directory)),
+        None => Some(PathBuf::from(std::env::var_os("HOME")?).join(CONFIG_DIRECTORY)),
+    }
+}
+
+/// The status line the agent would have shown without Gypaete: the one of
+/// the settings given on its command line, else of the settings of the
+/// project it starts in, local ones first, else of those of the user in
+/// `user_directory`. As they are when it starts: one the user sets up
+/// later is shown from the next start on. Those of an administrator come
+/// before every other one, and before Gypaete's: they are left to Claude
+/// Code.
+fn status_line(
+    given: &Map<String, Value>,
+    cwd: &Path,
+    user_directory: Option<&Path>,
+) -> Option<Map<String, Value>> {
+    let of = |settings: &Map<String, Value>| match settings.get(STATUS_LINE) {
+        Some(Value::Object(line)) if line.get("command").is_some_and(Value::is_string) => {
+            Some(line.clone())
+        }
+        _ => None,
+    };
+    let in_file = |path: PathBuf| {
+        let text = fs::read_to_string(path).ok()?;
+        match serde_json::from_str(&text) {
+            Ok(Value::Object(settings)) => of(&settings),
+            _ => None,
+        }
+    };
+    let project = cwd.join(CONFIG_DIRECTORY);
+    of(given)
+        .or_else(|| in_file(project.join("settings.local.json")))
+        .or_else(|| in_file(project.join("settings.json")))
+        .or_else(|| in_file(user_directory?.join("settings.json")))
+}
+
+/// Gypaete's status line: the one of the user with its command run by
+/// Gypaete's, or one that shows nothing.
+fn our_status_line(program: &str, theirs: Option<Map<String, Value>>) -> Value {
+    let ours = format!(
+        "{} {STATUS_LINE_COMMAND} {}",
+        shell_word(program),
+        Agent::Claude.name()
+    );
+    let Some(mut line) = theirs else {
+        return json!({"type": "command", "command": ours});
+    };
+    let their_command = line
+        .get("command")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let command = format!("{ours} {THEN} {}", shell_word(their_command));
+    line.insert("command".to_owned(), Value::String(command));
+    Value::Object(line)
+}
+
+/// What the agent says of the limits of its account in what it gives its
+/// status line. `None` when it says nothing of them, as before its first
+/// answer and for an account that has no subscription.
+pub(crate) fn usage(payload: &[u8]) -> Option<Usage> {
+    let payload: Value = serde_json::from_slice(payload).ok()?;
+    let said = payload.get("rate_limits")?;
+    let limits: Vec<UsageLimit> = LIMITS
+        .iter()
+        .filter_map(|(name, minutes)| {
+            let limit = said.get(name)?;
+            Some(UsageLimit {
+                minutes: *minutes,
+                used_percent: limit.get("used_percentage")?.as_f64()?,
+                resets_at: limit.get("resets_at").and_then(Value::as_i64).unwrap_or(0),
+            })
+        })
+        .collect();
+    if limits.is_empty() {
+        return None;
+    }
+    // The time spent waiting for the model grows with each of its answers,
+    // and only then: a status line shown again for anything else gives
+    // the same.
+    let waited = payload
+        .pointer("/cost/total_api_duration_ms")
+        .map(Value::to_string)
+        .unwrap_or_default();
+    Some(Usage {
+        agent: Agent::Claude.name().to_owned(),
+        limits,
+        mark: format!("{waited} {said}"),
+        told_at: 0,
+    })
 }
 
 /// Adds hooks to settings, after the hooks that are already there. Each is
@@ -642,7 +772,12 @@ mod tests {
         );
         let reload = json!([environment_hook(&directory, 1800)]);
         assert_eq!(hooks["FileChanged"], reload);
-        assert_eq!(settings.as_object().map(Map::len), Some(1));
+        // And a status line, which shows nothing of its own.
+        assert_eq!(
+            settings["statusLine"],
+            json!({"type": "command", "command": "/opt/gypaete/bin/gypaete status-line claude"})
+        );
+        assert_eq!(settings.as_object().map(Map::len), Some(2));
     }
 
     #[test]
@@ -832,6 +967,118 @@ mod tests {
 
     /// What Claude Code 2.1.347 gave its hooks, with the fields every event
     /// carries left out of most of them.
+    #[test]
+    fn the_status_line_of_the_user_is_kept_inside_ours() {
+        let directory = TempDir::new();
+        let user = directory.0.join("home");
+        let project = directory.0.join(".claude");
+        fs::create_dir_all(&user).expect("create");
+        fs::create_dir_all(&project).expect("create");
+        let line = |command: &str| json!({"statusLine": {"type": "command", "command": command}});
+        let found = |given: &Map<String, Value>| {
+            status_line(given, &directory.0, Some(&user))
+                .and_then(|line| line["command"].as_str().map(str::to_owned))
+        };
+        let none = Map::new();
+        assert_eq!(found(&none), None);
+        fs::write(user.join("settings.json"), line("~/bin/mine").to_string()).expect("write");
+        assert_eq!(found(&none).as_deref(), Some("~/bin/mine"));
+        fs::write(project.join("settings.json"), line("project").to_string()).expect("write");
+        assert_eq!(found(&none).as_deref(), Some("project"));
+        let local = line("local").to_string();
+        fs::write(project.join("settings.local.json"), local).expect("write");
+        assert_eq!(found(&none).as_deref(), Some("local"));
+        let Value::Object(given) = line("given") else {
+            unreachable!()
+        };
+        assert_eq!(found(&given).as_deref(), Some("given"));
+
+        // Its other settings are kept, and its command is run by ours.
+        let theirs = json!({
+            "type": "command",
+            "command": "echo \"$(whoami)\"",
+            "padding": 2,
+            "refreshInterval": 30,
+        });
+        let Value::Object(theirs) = theirs else {
+            unreachable!()
+        };
+        assert_eq!(
+            our_status_line("/opt/gypaete", Some(theirs)),
+            json!({
+                "type": "command",
+                "command": r#"/opt/gypaete status-line claude --then 'echo "$(whoami)"'"#,
+                "padding": 2,
+                "refreshInterval": 30,
+            })
+        );
+        // What the user gave on the command line comes first.
+        let given = r#"{"statusLine": {"type": "command", "command": "given"}}"#;
+        let (_, settings) = prepared(&directory, &["--settings", given]);
+        assert_eq!(
+            settings["statusLine"]["command"],
+            "/opt/gypaete/bin/gypaete status-line claude --then given"
+        );
+    }
+
+    /// What Claude Code 2.1.347 gave its status line after an answer, but
+    /// for what is of no use here.
+    const SHOWN: &str = r#"{"session_id":"1bad6705-9610-448f-8d75-fb1f30186e65","model":{"id":"claude-haiku-5-5","display_name":"Haiku 5.5"},"version":"2.1.347","cost":{"total_cost_usd":0.0036214800000000007,"total_duration_ms":16859,"total_api_duration_ms":1293,"total_lines_added":0,"total_lines_removed":0},"fast_mode":false,"rate_limits":{"five_hour":{"used_percentage":22,"resets_at":1798161000},"seven_day":{"used_percentage":12,"resets_at":1798664400}}}"#;
+
+    #[test]
+    fn the_limits_of_the_account_are_read_from_the_status_line() {
+        let usage = usage(SHOWN.as_bytes()).expect("limits");
+        assert_eq!(usage.agent, "claude");
+        assert_eq!(
+            usage.limits,
+            [
+                UsageLimit {
+                    minutes: 300,
+                    used_percent: 22.,
+                    resets_at: 1_798_161_000,
+                },
+                UsageLimit {
+                    minutes: 10_080,
+                    used_percent: 12.,
+                    resets_at: 1_798_664_400,
+                },
+            ]
+        );
+        // Shown again without a new answer, it is marked the same; after
+        // one, it is not, even with the same limits.
+        assert_eq!(
+            usage.mark,
+            self::usage(SHOWN.as_bytes()).expect("same").mark
+        );
+        let later = SHOWN.replace("1293", "2410");
+        assert_ne!(
+            usage.mark,
+            self::usage(later.as_bytes()).expect("later").mark
+        );
+
+        // A window can be missing, and a share a fraction.
+        let one = r#"{"rate_limits":{"seven_day":{"used_percentage":41.2}}}"#;
+        let limits = self::usage(one.as_bytes()).expect("one").limits;
+        assert_eq!(
+            limits,
+            [UsageLimit {
+                minutes: 10_080,
+                used_percent: 41.2,
+                resets_at: 0,
+            }]
+        );
+        // Before the first answer, and without a subscription, there are
+        // none; nor is a limit of spending one of them.
+        for payload in [
+            r#"{"session_id":"x"}"#,
+            r#"{"rate_limits":{}}"#,
+            r#"{"rate_limits":{"spend_limit":{"used_percentage":62.8,"resets_at":1}}}"#,
+            "not json",
+        ] {
+            assert_eq!(self::usage(payload.as_bytes()), None, "{payload}");
+        }
+    }
+
     fn said(payload: &str) -> Option<AgentEvent> {
         event(payload.as_bytes())
     }
