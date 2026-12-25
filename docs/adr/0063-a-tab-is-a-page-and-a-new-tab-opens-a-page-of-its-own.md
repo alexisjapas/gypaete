@@ -1,6 +1,6 @@
 # ADR-0063: A tab is a page, which holds one terminal or several, and a new tab opens a page of its own
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-25
 - Refines: [ADR-0024](0024-the-window-shows-worktrees-with-tabs.md)
 
