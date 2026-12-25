@@ -6440,7 +6440,12 @@ fn what_blocks_goes_back_to_its_author_and_the_review_is_over_once_it_answered()
 
     // The user merges all the same. Its reviewer, which still runs, goes
     // with it without being named, and holds nothing back.
-    assert!(client.list().iter().any(|session| session.id == reviewer.id));
+    assert!(
+        client
+            .list()
+            .iter()
+            .any(|session| session.id == reviewer.id)
+    );
     client.expect_ok(ClientRequest::MergeWorktree {
         repository: "app".to_owned(),
         name: "fix".to_owned(),

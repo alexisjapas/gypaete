@@ -67,7 +67,10 @@ fn the_line_and_the_merge_say_what_its_reviewer_found() {
     harness.wait_for_window("its reviewer reads it", |window| {
         window.sessions.iter().any(SessionInfo::is_reviewer)
             && window.worktrees.iter().any(|known| {
-                known.readiness.as_ref().is_some_and(|ready| ready.review.is_some())
+                known
+                    .readiness
+                    .as_ref()
+                    .is_some_and(|ready| ready.review.is_some())
             })
     });
     // Its reviewer at work holds nothing back.
@@ -77,9 +80,15 @@ fn the_line_and_the_merge_say_what_its_reviewer_found() {
     });
     harness.report(&reviewer, AgentEvent::new(AgentEventKind::TurnStarted));
     harness.wait_for_window("it works", |window| {
-        window.sessions.iter().any(|tab| tab.id == reviewer && tab.status == Status::Working)
+        window
+            .sessions
+            .iter()
+            .any(|tab| tab.id == reviewer && tab.status == Status::Working)
     });
-    assert_eq!(line_of(&mut harness, "fix"), "ready · being reviewed · the wheel scrolls");
+    assert_eq!(
+        line_of(&mut harness, "fix"),
+        "ready · being reviewed · the wheel scrolls"
+    );
     let fix = Place::new("app", "fix");
     assert!(harness.act_for(|window| window.end_of(&fix) == Some(End::Ready)));
     harness.click_on(&format!("end:{}", place("app", "fix")));
@@ -107,7 +116,10 @@ fn the_line_and_the_merge_say_what_its_reviewer_found() {
     harness.report(&reviewer, AgentEvent::new(AgentEventKind::TurnEnded));
     harness.wait_for_window("its points went to its author", |window| {
         window.worktrees.iter().any(|known| {
-            let review = known.readiness.as_ref().and_then(|ready| ready.review.as_ref());
+            let review = known
+                .readiness
+                .as_ref()
+                .and_then(|ready| ready.review.as_ref());
             review.is_some_and(|review| review.verdict.is_some())
         })
     });
@@ -115,11 +127,17 @@ fn the_line_and_the_merge_say_what_its_reviewer_found() {
     harness.report(&author.id, AgentEvent::new(AgentEventKind::TurnEnded));
     harness.wait_for_window("it is over", |window| {
         window.worktrees.iter().any(|known| {
-            let review = known.readiness.as_ref().and_then(|ready| ready.review.as_ref());
+            let review = known
+                .readiness
+                .as_ref()
+                .and_then(|ready| ready.review.as_ref());
             review.is_some_and(Review::is_over)
         })
     });
-    assert_eq!(line_of(&mut harness, "fix"), "reviewed · 1 point open · the wheel scrolls");
+    assert_eq!(
+        line_of(&mut harness, "fix"),
+        "reviewed · 1 point open · the wheel scrolls"
+    );
     harness.click_on(&format!("end:{}", place("app", "fix")));
     harness.wait_for_window("it is asked", |window| {
         matches!(window.said, Some(Said::Ending { .. }))
