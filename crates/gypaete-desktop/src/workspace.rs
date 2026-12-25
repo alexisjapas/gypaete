@@ -21,6 +21,7 @@ mod look;
 mod menus;
 mod notifications;
 mod order;
+mod page;
 mod panes;
 mod proposals;
 mod questions;
