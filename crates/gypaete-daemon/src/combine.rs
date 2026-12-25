@@ -591,6 +591,27 @@ impl Repositories {
         }
     }
 
+    /// Notes, for each worktree that was merged, whether it would have gone
+    /// without the user (ADR 0058). Returns the names of those.
+    pub(crate) fn note_merged_together(&self, merge: &Merge) -> Vec<String> {
+        let known = self.resolve(&merge.repository, None);
+        let Ok(listed) = known.and_then(|known| self.listed(&known.path)) else {
+            return Vec::new();
+        };
+        let mut would_go = Vec::new();
+        for member in &merge.members {
+            let name = &member.about.name;
+            // One that is gone was noted before the daemon was restarted.
+            let Ok(worktree) = called(&listed, &merge.repository, name) else {
+                continue;
+            };
+            if self.note_merged(&merge.repository, worktree, &merge.base, &member.head, true) {
+                would_go.push(name.clone());
+            }
+        }
+        would_go
+    }
+
     /// Removes the worktrees that were merged, then the folder apart. Returns
     /// a sentence for each that is still there.
     ///

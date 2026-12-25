@@ -5190,6 +5190,7 @@ fn worktrees_that_go_together_are_tested_as_one_and_merged_at_once() {
             left: Vec::new(),
             round: 0,
             resolved: Vec::new(),
+            would_go: Vec::new(),
         }
     );
     // One merge commit for each, by the user, on what main had.
@@ -6192,6 +6193,7 @@ fn a_set_goes_on_by_itself_through_its_conflicts_within_bounds() {
             left: Vec::new(),
             round: 1,
             resolved: vec!["b: its agent resolved notes".to_owned()],
+            would_go: Vec::new(),
         }
     );
     let kept = "its merge of main changed extra besides what conflicted";
@@ -6775,6 +6777,127 @@ fn verdict(blocking: bool) -> Verdict {
         touches: vec!["what the user sees".to_owned()],
         ..Verdict::default()
     }
+}
+
+#[test]
+fn each_merge_notes_whether_it_would_have_gone_without_the_user() {
+    let directory = TestDir::new();
+    let app = directory.repository("app");
+    git(&app, &["config", "user.name", "Someone"]);
+    git(&app, &["config", "user.email", "someone@example.invalid"]);
+    write_program(&app.join(".gypaete/check"), "#!/bin/sh\n");
+    git(&app, &["add", "."]);
+    git(&app, &["commit", "--quiet", "--message", "check"]);
+    let agent = directory.fake_agent();
+    let _daemon = directory.start();
+    let mut client = directory.client();
+    client.add_repository(&app, "").expect("added");
+    client.expect_ok(ClientRequest::Subscribe);
+    // A worktree with a file, reviewed: nothing blocks. Its author.
+    let reviewed = |client: &mut TestClient, name: &str, file: &str| {
+        let author = client
+            .try_create(CreateSession {
+                program: agent.clone(),
+                cwd: "/".to_owned(),
+                size: GridSize::new(80, 8),
+                worktree: Some(branch("app", name)),
+                ..CreateSession::default()
+            })
+            .expect("the author starts");
+        let path = directory.worktree("app", name);
+        let file = path.join(file);
+        std::fs::create_dir_all(file.parent().expect("a folder")).expect("create it");
+        std::fs::write(&file, "done\n").expect("write a file");
+        git(&path, &["add", "."]);
+        git(&path, &["commit", "--quiet", "--message", name]);
+        let reply = client.request(ClientRequest::MarkReady {
+            directory: text(&path),
+            summary: String::new(),
+            session: Some(author.id.clone()),
+            answers: Vec::new(),
+            card: Card::default(),
+        });
+        assert!(matches!(reply, ServerReply::Comparison(_)), "{reply:?}");
+        let added = client.event(
+            |event| matches!(event, ServerEvent::SessionAdded(session) if session.is_reviewer()),
+        );
+        let ServerEvent::SessionAdded(reviewer) = added else {
+            unreachable!()
+        };
+        let reply = client.request(ClientRequest::Reviewed {
+            session: reviewer.id,
+            verdict: verdict(false),
+        });
+        assert!(matches!(&reply, ServerReply::Note(_)), "{reply:?}");
+        // It is kept on a thread of its own, after the answer.
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            let worktrees = client.worktrees("app");
+            let worktree = worktrees.iter().find(|worktree| worktree.name == name);
+            let readiness = worktree.and_then(|worktree| worktree.readiness.as_ref());
+            let review = readiness.and_then(|readiness| readiness.review.as_ref());
+            if review.is_some_and(|review| review.step == ReviewStep::Over) {
+                break;
+            }
+            assert!(Instant::now() < deadline, "{name} is not reviewed");
+            thread::sleep(Duration::from_millis(5));
+        }
+        (author.id, git(&path, &["rev-parse", "HEAD"]))
+    };
+    let noted = || -> Vec<serde_json::Value> {
+        let list = std::fs::read_to_string(directory.data_dir().join("dry-run.jsonl"));
+        let list = list.expect("it was kept");
+        list.lines()
+            .map(|line| serde_json::from_str(line).expect("one merge a line"))
+            .collect()
+    };
+
+    let base = git(&app, &["rev-parse", "HEAD"]);
+    let (guide_author, guide) = reviewed(&mut client, "guide", "docs/guide.md");
+    let (code_author, code) = reviewed(&mut client, "code", "src/main.rs");
+    let candidate = |name: &str, head: &str| Candidate {
+        name: name.to_owned(),
+        head: head.to_owned(),
+    };
+    client.expect_ok(ClientRequest::Together {
+        repository: "app".to_owned(),
+        request: TogetherRequest::Merge(MergeTogether {
+            worktrees: vec![candidate("guide", &guide), candidate("code", &code)],
+            close: vec![guide_author, code_author],
+            ..MergeTogether::default()
+        }),
+    });
+    let merged = client.event(|event| matches!(event, ServerEvent::MergedTogether(_)));
+    let ServerEvent::MergedTogether(merged) = merged else {
+        unreachable!()
+    };
+    assert_eq!(merged.names, ["guide", "code"]);
+    assert_eq!(merged.would_go, ["guide"]);
+    let list = noted();
+    let of = |at: usize, key: &str| list[at][key].clone();
+    assert_eq!(list.len(), 2);
+    assert_eq!(of(0, "worktree"), "guide");
+    assert_eq!(of(0, "head"), guide.as_str());
+    assert_eq!(of(0, "base"), base.as_str());
+    assert_eq!(of(0, "would_go"), true);
+    assert_eq!(of(0, "checked"), true);
+    assert_eq!(of(1, "would_go"), false);
+    let why = of(1, "why_not").to_string();
+    assert!(why.contains("src/main.rs"), "{why}");
+
+    // One that is merged by itself, without the check.
+    let (author, head) = reviewed(&mut client, "more", "docs/more.md");
+    client.expect_ok(ClientRequest::MergeWorktree {
+        repository: "app".to_owned(),
+        name: "more".to_owned(),
+        head,
+        close: vec![author],
+        delete_branch: false,
+    });
+    let list = noted();
+    assert_eq!(list.len(), 3);
+    assert_eq!(list[2]["would_go"], true);
+    assert_eq!(list[2]["checked"], false);
 }
 
 #[test]

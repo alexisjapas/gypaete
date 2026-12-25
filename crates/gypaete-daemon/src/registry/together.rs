@@ -124,6 +124,8 @@ pub(crate) enum Done {
     /// The worktrees went, but for those that are `left`.
     Removed {
         left: Vec<String>,
+        /// Those that would have gone without the user (ADR 0058).
+        would_go: Vec<String>,
     },
     GivenUp {
         request: Request,
@@ -634,7 +636,7 @@ impl Registry {
                 );
                 self.tell_merges();
             }
-            Done::Removed { left } => {
+            Done::Removed { left, would_go } => {
                 let merged = MergedTogether {
                     repository: repository.to_owned(),
                     base: one.merge.branch.clone(),
@@ -644,6 +646,7 @@ impl Registry {
                     left,
                     round: one.merge.carry.round,
                     resolved: one.merge.carry.resolved.clone(),
+                    would_go,
                 };
                 // Those that conflicted go next, once their agents resolved
                 // it, if the user agreed to it (ADR 0056).
@@ -868,12 +871,17 @@ impl Registry {
     }
 
     fn remove_merged(&mut self, repository: &str) {
-        self.go_on(repository, |all, events, merge| Done::Removed {
-            left: all.remove_merged(
-                merge,
-                || what_runs(events),
-                |sessions| close_and_wait(events, sessions),
-            ),
+        self.go_on(repository, |all, events, merge| {
+            // Before what is known of them goes with them.
+            let would_go = all.note_merged_together(merge);
+            Done::Removed {
+                left: all.remove_merged(
+                    merge,
+                    || what_runs(events),
+                    |sessions| close_and_wait(events, sessions),
+                ),
+                would_go,
+            }
         });
     }
 

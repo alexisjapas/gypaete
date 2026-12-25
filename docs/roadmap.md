@@ -330,8 +330,10 @@ What came out of it:
   throwaway repository; it is to be tried on the next ten worktrees that are
   ready here. The review of how conflicts were resolved and that of what an
   agent repairs in a merge together **exist** since 2026-12-26, tried in tests
-  only. The dry run, the model in the settings, other authors and the "Review"
-  page are **planned**.
+  only. The dry run of merges without the owner **exists** since that day too,
+  tried in tests only: its list is to be looked at after two weeks of use, which
+  is **planned**, as are the model in the settings, other authors and the
+  "Review" page.
 - The review in words, for someone who does not read code
   ([ADR-0059](adr/0059-a-review-in-words-tells-what-was-checked-from-what-is-claimed.md)).
   Accepted on 2026-12-25. Its first step **exists** since that day, tried in

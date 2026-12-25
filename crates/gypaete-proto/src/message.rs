@@ -3465,6 +3465,7 @@ mod tests {
                     left: vec!["ibex has 1 commit since".to_owned()],
                     round: 1,
                     resolved: vec!["tarn: its agent resolved src/tabs.rs".to_owned()],
+                    would_go: vec!["tarn".to_owned()],
                 }),
                 ServerEvent::Quitting,
             ]

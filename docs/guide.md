@@ -278,6 +278,11 @@ terminal can be started too.
   It uses the subscription of Claude Code. A reviewer can only run the usual
   test runners, such as `cargo test`, by their name: not a script of the
   repository.
+- **What could go without you: a dry run.** For each worktree you merge, Gypaete
+  notes whether it could have gone without you: only documentation, or only tests
+  that were added, and nothing that blocks for its reviewer. The notification of a
+  merge of several names them. Nothing is ever merged that way: the list, in
+  `dry-run.jsonl` where Gypaete keeps its data, is there to decide later.
 - **The review in words.** On a worktree that is ready, "Changes" above its
   terminal is called "Review", with a gold dot until you saw it as it is
   now. It opens on "In words", for someone who does not read code; "The

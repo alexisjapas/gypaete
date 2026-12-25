@@ -155,6 +155,9 @@ pub struct MergedTogether {
     /// For each whose agent resolved a conflict, a sentence that names the
     /// files.
     pub resolved: Vec<String>,
+    /// The names of those that would have been merged without the user, by
+    /// the rule that is tried without being followed (ADR 0058).
+    pub would_go: Vec<String>,
 }
 
 fn candidates_to_wire(candidates: &[Candidate]) -> Vec<wire::Candidate> {
@@ -357,6 +360,7 @@ pub(crate) fn merged_to_wire(merged: &MergedTogether) -> wire::MergedTogether {
         left: merged.left.clone(),
         round: merged.round,
         resolved: merged.resolved.clone(),
+        would_go: merged.would_go.clone(),
     }
 }
 
@@ -368,5 +372,6 @@ pub(crate) fn merged_from_wire(merged: wire::MergedTogether) -> MergedTogether {
         left: merged.left,
         round: merged.round,
         resolved: merged.resolved,
+        would_go: merged.would_go,
     }
 }

@@ -369,6 +369,7 @@ not the runtime directory: `$GYPAETE_DATA_DIR` if set, else
 | `ready.json` | The worktrees that were said to be ready to be merged ([ADR-0028](adr/0028-the-agent-of-a-worktree-says-it-is-ready-to-merge.md)): the path of each, the commit it was said of, what was done, the session it was said from, and the card of its author for the user ([ADR-0059](adr/0059-a-review-in-words-tells-what-was-checked-from-what-is-claimed.md)), cut at 1200 characters a heading; and where its review is ([ADR-0058](adr/0058-an-agent-that-did-not-write-a-change-reviews-it.md)): its step and round, the commit it read, its reviewer and its author, the verdict, with each point and what the author answered, and the commit the user agreed to merge once it is reviewed, with its repository and worktree ([ADR-0064](adr/0064-merge-waits-for-the-review-at-work-unless-asked-not-to.md)). Written beside itself and renamed, under the lock `ready.lock`. A file that cannot be read is left as it is: nothing is shown as ready until it is dealt with. |
 | `worktrees/<repository>/<worktree>/` | The worktrees Gypaete created. They hold work that may not be committed, which is why they are not in the runtime directory. |
 | `sessions/<runtime directory>/sessions.json` | What it takes to start each session of that runtime directory again ([ADR-0023](adr/0023-sessions-are-kept-and-started-again-on-request.md)): the command that was asked for, the directory, the agent and its conversation, the last title. The directory is named after the path of the runtime directory, with `%2F` for each `/`, so that two daemons that share a data directory keep their sessions apart. For the user alone, like its directory: the arguments of an agent hold what was asked of it. Written beside itself and renamed. A file that cannot be read is put aside as `sessions.json.unusable`, and the list starts empty. |
+| `dry-run.jsonl` | The worktrees that the user merged, one JSON object a line, the oldest first ([ADR-0058](adr/0058-an-agent-that-did-not-write-a-change-reviews-it.md)): when, the repository and the worktree, the commits it goes from and to, how many files and reviews, whether the check ran on it, and whether it would have gone without the user by the rule that is tried, or why not. Only added to, under the lock `dry-run.lock`. Nothing in Gypaete reads it. |
 | `sessions/<runtime directory>/asked.json` | What the user typed in each session of a worktree, the last 200 requests of each, and the request a handover carried, for the reviewer of that worktree ([ADR-0058](adr/0058-an-agent-that-did-not-write-a-change-reviews-it.md)). What Gypaete typed there itself is left out. For the user alone. Forgotten with its session. |
 | `sessions/<runtime directory>/questions.json` | What agents ask, the answers, the points to follow ([ADR-0043](adr/0043-what-waits-for-the-user-is-kept-in-one-panel.md)), and the sheets they tell ([ADR-0049](adr/0049-an-explanation-is-told-on-a-sheet-beside-the-terminal.md)). For the user alone. Written beside itself and renamed, before the daemon says that it has what it was given. |
 | `sessions/<runtime directory>/proposals.json` | The sessions agents proposed and the user did not start or dismiss yet ([ADR-0061](adr/0061-what-waits-for-the-user-is-kept-on-disk.md)), with the repository and the worktree of each, and the dismissals their agents are not told of yet. For the user alone: it holds what agents are to be asked. When that session is closed they wait in the main working tree of its repository, and are no longer told to anyone. |
@@ -1265,7 +1266,14 @@ command line, and from the window for what is said at the end:
   points go back to the agent that repairs, three reviews at most; without
   it, they are for the user. The page of the merge says what it found, asks
   the user to read the repair first only when it did not come out clear, and
-  has "Merge without waiting" meanwhile.
+  has "Merge without waiting" meanwhile. `dry_run.rs` is the dry run of
+  merges without the user: nothing is merged by it. When the user merges a
+  worktree, alone or with others, it looks at the files git says it changes
+  and at its review, and notes in `dry-run.jsonl` whether the rule that is
+  tried would have let it go: all in `docs/` but `docs/adr/`, or nothing but
+  lines added to files of tests, known by their names, and a review that
+  found nothing that blocks. `MergedTogether.would_go` names those, for the
+  notification of a merge together.
   `registry/reviews.rs` holds what is under way, and keeps it on a thread of
   its own; `reviews.rs` decides the next round and numbers the points. The
   reviewer is not the agent of its worktree: it cannot say `gypaete ready`,

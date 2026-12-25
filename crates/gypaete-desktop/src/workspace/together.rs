@@ -250,6 +250,18 @@ fn told_of(together: &Together, reviewed: bool) -> (String, String) {
     }
 }
 
+/// What the dry run of merges without the user says of one (ADR 0058):
+/// nothing when it needed them, as most do.
+fn would_have_gone(names: &[String]) -> Option<String> {
+    match names {
+        [] => None,
+        names => Some(format!(
+            "Dry run: {} would have gone without you",
+            names.join(", ")
+        )),
+    }
+}
+
 /// Whether the reviewer of what an agent repaired found nothing against it,
 /// so that the user does not have to read it (ADR 0058).
 fn is_repair_cleared(merge: &Together) -> bool {
@@ -1374,6 +1386,7 @@ impl Workspace {
             .into_iter()
             .chain(merged.resolved.iter().cloned())
             .chain(merged.left.iter().cloned())
+            .chain(would_have_gone(&merged.would_go))
             .collect();
         let notice = Notice {
             about: About::Merge(merged.repository.clone()),
@@ -2004,6 +2017,16 @@ mod tests {
         // It is not for the user yet.
         assert!(!told(TogetherStep::Reviewing, 1).2);
         assert!(told(TogetherStep::Stopped(why()), 0).2);
+    }
+
+    #[test]
+    fn a_merge_says_which_would_have_gone_without_the_user() {
+        assert_eq!(would_have_gone(&[]), None);
+        let names = ["docs-fix".to_owned(), "more-tests".to_owned()];
+        assert_eq!(
+            would_have_gone(&names).as_deref(),
+            Some("Dry run: docs-fix, more-tests would have gone without you")
+        );
     }
 
     #[test]

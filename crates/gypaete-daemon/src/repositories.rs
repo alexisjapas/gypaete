@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 
-use gypaete_git::{Checkout, Git, GitError, Worktree};
+use gypaete_git::{Against, Checkout, Git, GitError, Worktree};
 use gypaete_proto::{
     Card, Comparison, ErrorCode, ErrorReply, InWorktree, PointAnswer, Readiness, RepositoryInfo,
     Review, ReviewStep, SessionId, SessionInfo, Status, Together, WorktreeInfo,
@@ -24,6 +24,7 @@ use gypaete_proto::{
 use serde_json::{Value, json};
 
 use crate::combine::{self, Answers};
+use crate::dry_run;
 use crate::files;
 use crate::in_the_way::Trying;
 use crate::launcher::Report;
@@ -1381,6 +1382,74 @@ impl Repositories {
         })
     }
 
+    /// Notes that the user merged a worktree at `head` into the main branch,
+    /// which was at `main`, and whether the rule that is tried would have let
+    /// it go without them (ADR 0058), which is returned. Nothing depends on
+    /// it: what goes wrong is only logged.
+    pub(crate) fn note_merged(
+        &self,
+        repository: &str,
+        worktree: &Worktree,
+        main: &str,
+        head: &str,
+        checked: bool,
+    ) -> bool {
+        let noted = self.try_to_note_merged(repository, worktree, main, head, checked);
+        noted.unwrap_or_else(|error| {
+            log::warn!("a merge was not noted for the dry run: {}", error.message);
+            false
+        })
+    }
+
+    fn try_to_note_merged(
+        &self,
+        repository: &str,
+        worktree: &Worktree,
+        main: &str,
+        head: &str,
+        checked: bool,
+    ) -> Result<bool, ErrorReply> {
+        let path = &worktree.path;
+        let base = self.git.common_ancestor(path, main, head);
+        let base = (base.map_err(git_error)?)
+            .ok_or_else(|| failed("it has no commit in common with the main branch"))?;
+        let changes = self
+            .git
+            .changes(path, &base, Against::Commit(head), usize::MAX)
+            .map_err(git_error)?;
+        let marks = self.marks()?;
+        let mark = marks
+            .iter()
+            .find(|mark| mark.path == *path && mark.head == head);
+        let review = mark
+            .and_then(|mark| mark.review.as_ref())
+            .map(|kept| &kept.review);
+        // What only came from the main branch was read there.
+        let unread = match review {
+            Some(review) if review.head != head => {
+                let since = self.git.commit_messages(path, head, &[&review.head, main]);
+                !since.map_err(git_error)?.is_empty()
+            }
+            _ => false,
+        };
+        let kept_back = dry_run::needs_the_user(&changes, review, unread);
+        let would_go = kept_back.is_none();
+        let merged = dry_run::Merged {
+            at_unix_ms: crate::registry::now_ms(),
+            repository,
+            worktree: &name_of(1, worktree),
+            base: &base,
+            head,
+            checked,
+            files: changes.files.len() as u64 + changes.left_out,
+            reviews: review.map_or(0, |review| review.round),
+            points_open: review.map_or(0, Review::points_open),
+            kept_back,
+        };
+        dry_run::keep(&self.data_dir, &merged)?;
+        Ok(would_go)
+    }
+
     /// Deletes a worktree, unless there is a session in it that was not
     /// said to be one to close. When it is to be merged first, nothing is
     /// deleted unless it was.
@@ -1530,7 +1599,9 @@ impl Repositories {
             }
         }
         if let Some(head) = merge {
-            self.merge(usable(&listed[0])?, worktree, head)?;
+            let main = usable(&listed[0])?;
+            self.merge(main, worktree, head)?;
+            self.note_merged(&known.name, worktree, &main.head, head, false);
         }
         // From here on it is merged, if it was to be: whoever asked is not
         // to think that nothing was done.
