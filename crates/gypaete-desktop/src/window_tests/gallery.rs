@@ -8,6 +8,7 @@
 //! through.
 
 use super::*;
+use crate::task_prompt::WorktreePrompt;
 
 /// The seed of the marble of every picture.
 const STONE: u32 = 7;
@@ -429,6 +430,11 @@ fn a_tour_of_the_list_and_of_what_is_asked() {
     // What is typed.
     harness.click_on("new-worktree:gypaete");
     harness.wait_for_window("a name is asked", |window| window.naming.is_some());
+    // The daemon proposes a name by the clock: the tour has the same each time.
+    harness.act(|window, _, _| {
+        let naming = window.naming.take().expect("a name is asked");
+        window.naming = Some(WorktreePrompt::new(naming.repository, naming.runs, "larch"));
+    });
     show(&mut harness, "ask-name", ALL);
     harness.press("backspace");
     show(&mut harness, "ask-name-empty", WIDE);

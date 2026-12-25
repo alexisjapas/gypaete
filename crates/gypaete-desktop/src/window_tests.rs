@@ -73,6 +73,32 @@ struct Harness {
     daemon: Option<Daemon>,
 }
 
+/// The name of the directory of a harness. Short on purpose: the path of a
+/// socket is limited to about a hundred bytes.
+///
+/// Where pictures are kept to be compared (ADR 0059), what they show must
+/// be the same from one run to the next: the name is made of the test and
+/// of how many harnesses it opened before, not of the process.
+fn harness_directory() -> String {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    thread_local! {
+        static OPENED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    }
+    if std::env::var_os("GYPAETE_SCREENSHOT_DIR").is_none() {
+        return format!(
+            "gyp-w-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        );
+    }
+    let test = std::thread::current().name().unwrap_or("").to_owned();
+    let opened = OPENED.with(|opened| opened.replace(opened.get() + 1));
+    // The same name gives the same hash in every run: FNV-1a.
+    let hash = test.bytes().fold(0x811c_9dc5_u32, |hash, byte| {
+        (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
+    });
+    format!("gyp-t-{hash:08x}-{opened}")
+}
 impl Harness {
     /// Opens the window on a new session running `script` with `sh`.
     fn start(script: &str) -> Self {
@@ -81,14 +107,9 @@ impl Harness {
 
     /// Opens the window on a new session running `program`.
     fn with_program(program: &[&str]) -> Self {
-        static NEXT: AtomicU32 = AtomicU32::new(0);
-        // Short on purpose: the path of a socket is limited to about a
-        // hundred bytes.
-        let directory = std::env::temp_dir().join(format!(
-            "gyp-w-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
+        let directory = std::env::temp_dir().join(harness_directory());
+        // What a run that was killed left there.
+        let _ = std::fs::remove_dir_all(&directory);
         let connector = Connector {
             // No agent of the machine the tests run on is found, and none
             // is started: only those a test puts there.
