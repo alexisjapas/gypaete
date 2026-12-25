@@ -7,12 +7,13 @@
 
 use std::fs;
 use std::io::{BufRead, BufReader, Write as _};
+use std::net::{SocketAddr, UdpSocket};
 use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Output, Stdio};
-use std::sync::atomic::{AtomicU16, Ordering};
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -448,6 +449,83 @@ fn a_code_refused_on_either_side_keeps_nothing_on_both() {
         assert!(!asked.ended() && !joining.ended());
         assert!(!laptop.book().contains("\"name\""), "{refusing}");
         assert!(!desktop.book().contains("\"name\""), "{refusing}");
+    }
+}
+
+#[test]
+fn a_refusal_that_the_network_holds_back_still_reaches_the_other_computer() {
+    let laptop = Computer::new("held", "laptop");
+    let desktop = Computer::new("held", "desktop");
+    let relay = Relay::new(&laptop);
+    let mut asked = laptop.pair(&[]);
+    let line = relay.line(&asked.line());
+    let mut joining = desktop.pair(&["with", &line]);
+    assert_eq!(asked.code(), joining.code());
+    joining.answer("yes");
+    // The no leaves the laptop while nothing it sends gets through, as on a
+    // network that loses a few packets: it is sent again afterwards, as
+    // long as the laptop has not closed the connection meanwhile.
+    relay.hold(true);
+    asked.answer("no");
+    thread::sleep(Duration::from_millis(500));
+    relay.hold(false);
+    asked.expect("it was refused here");
+    joining.expect("it was refused on the other computer");
+    assert!(!asked.ended() && !joining.ended());
+}
+
+/// A relay of UDP in front of the link of a computer, which can hold back
+/// what that link sends. Its threads wait until the tests end.
+struct Relay {
+    address: SocketAddr,
+    holding: Arc<AtomicBool>,
+}
+
+impl Relay {
+    fn new(computer: &Computer) -> Relay {
+        let front = Arc::new(UdpSocket::bind("127.0.0.1:0").expect("a port"));
+        let back = Arc::new(UdpSocket::bind("127.0.0.1:0").expect("a port"));
+        let link = SocketAddr::from(([127, 0, 0, 1], computer.port));
+        let address = front.local_addr().expect("its address");
+        let holding = Arc::new(AtomicBool::new(false));
+        let dialer = Arc::new(Mutex::new(None));
+        {
+            let (front, back, dialer) = (front.clone(), back.clone(), dialer.clone());
+            thread::spawn(move || {
+                let mut buffer = [0; 65_536];
+                while let Ok((length, from)) = front.recv_from(&mut buffer) {
+                    *dialer.lock().expect("the dialer") = Some(from);
+                    let _ = back.send_to(&buffer[..length], link);
+                }
+            });
+        }
+        {
+            let holding = holding.clone();
+            thread::spawn(move || {
+                let mut buffer = [0; 65_536];
+                while let Ok(length) = back.recv(&mut buffer) {
+                    let dialer = *dialer.lock().expect("the dialer");
+                    if let Some(dialer) = dialer
+                        && !holding.load(Ordering::SeqCst)
+                    {
+                        let _ = front.send_to(&buffer[..length], dialer);
+                    }
+                }
+            });
+        }
+        Relay { address, holding }
+    }
+
+    /// `line`, which leads through the relay.
+    fn line(&self, line: &str) -> String {
+        let (key, rest) = line.split_once('@').expect("a key");
+        let (_, secret) = rest.rsplit_once('#').expect("a secret");
+        format!("{key}@{}#{secret}", self.address)
+    }
+
+    /// Drops what the link sends while `held`.
+    fn hold(&self, held: bool) {
+        self.holding.store(held, Ordering::SeqCst);
     }
 }
 
