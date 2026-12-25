@@ -241,6 +241,79 @@ again and again. The use of the processor can only be read at intervals. The
 project has no periodic timer and does not want one: such a monitor could
 only read while it is on the screen, and that needs a decision.
 
+## The work of the sessions at a low priority
+
+Asked for by the owner on 2026-12-25, while a game stuttered, then put aside
+the same day: on their computer, the agents and their builds were already
+well below the game, and what weighed was the builds of nix-daemon, which
+their own configuration of NixOS now puts in a group of its own at the idle
+weight (`CPUWeight=idle` on a slice of nix-daemon). It would still matter on
+a desktop with nothing like system76-scheduler, where the agents run at the
+priority of the game.
+
+What was measured that day (NixOS with COSMIC, kernel 7.3.9, systemd 262, 16
+threads), with a stand-in for a game, 2 threads that each need 5 ms of
+processor in every frame of 16.7 ms, against 4 threads that keep the
+processor busy, all on the same 2 threads, 8 seconds for each case, out of
+960 frames:
+
+| The busy threads | Middle frame | 1 in 100 | Worst | Late |
+|---|---|---|---|---|
+| None | 5.1 ms | 5.2 ms | 5.4 ms | 0 |
+| In the same group, same priority | 15.3 ms | 25.9 ms | 29.0 ms | 92 |
+| In the same group, 10 nice levels lower (close to how system76-scheduler sets them) | 6.9 ms | 12.4 ms | 12.9 ms | 0 |
+| In a group of their own, weight 100 | 806 ms | 1385 ms | 1397 ms | 960 |
+| The same, idle class inside | 865 ms | 1619 ms | 1636 ms | 960 |
+| In a group of their own at the idle weight (two runs) | 5.8 to 6.0 ms | 6.7 to 11.1 ms | 10.4 to 27.2 ms | 0 to 2 |
+
+What follows from it:
+
+- **Linux shares the processor between groups first** (cgroups with the cpu
+  controller), then inside each group. A group at the weight of an
+  application is the worst case: the group of the game is spread over all
+  the threads, and weighs little on those where the load is. The priority of
+  the processes inside a group changes nothing for the others. Only the idle
+  weight of the group (`cpu.idle`) gives way.
+- **Lowering each process does not hold** where system76-scheduler runs: it
+  set a process at the idle class back to the normal class, at nice 9,
+  within the minute, and at once when that process started a program. It
+  leaves alone what is started through `nice` or `chrt`. And a user cannot
+  raise again a priority they lowered (`RLIMIT_NICE` was 0): a setting that
+  lowers processes cannot be undone for those that run.
+- **What would work**: the program of each session, not its host, started by
+  `systemd-run --user --scope` in a slice of Gypaete at the top of the user's
+  manager, named after the data directory so that a daemon of trials has its
+  own; the pictures of a review and the script that clears a worktree there
+  too. The setting is the weight of that slice, idle or 100: it applies at
+  once to what runs, and can be undone. Creating a scope took 5 ms, changing
+  the weight 4 ms. systemd enables the cpu controller inside that slice only,
+  not in the group of the applications. Sessions started before stay where
+  they are until started again; with no user's manager of systemd, and on
+  macOS, it needs another way.
+- **What it would cost**: code that speaks to one service manager, and a
+  unit for each session in `systemctl --user`. While it is off, the sessions
+  together weigh as much as all the applications, which on threads where
+  their work is concentrated is more than they take in the group of the
+  window today. What an agent draws of the typing is drawn by its own
+  process, which waits when the applications keep the processor busy.
+- **The builds of nix-daemon** are out of reach: they are not processes of
+  the user. `cores` and `max-jobs` given in `NIX_CONFIG` do reach nix-daemon
+  from a user it does not trust (3 cores seen, two builds one after the
+  other), and `NIX_CONFIG` can `!include` a file that each command of nix
+  reads, which a setting could change. That is a limit, not a priority: it
+  slows the builds when nothing else runs too. The idle class of nix-daemon
+  alone (`nix.daemonCPUSchedPolicy`) would not do, by the measure, since its
+  group still has the weight of the system services.
+- **The disk, the memory, the graphics card**: on that computer the NVMe disk
+  has no scheduler, so `ionice` does nothing, and the user's manager is not
+  given the control of input and output. A limit of memory (`MemoryHigh`)
+  would be one more property of the same slice. The window tests and the
+  pictures draw on the card the toolkit picks; the pictures could draw with
+  lavapipe on the processor, as `nix flake check` does.
+
+Holding the heavy work until the user says so was turned down: the owner
+wants the work to go on and give way, however slow it gets.
+
 ## An agent that organizes the others
 
 Put off by the owner on 2026-12-25. Their aim is many agents on many different
