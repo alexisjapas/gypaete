@@ -6,9 +6,9 @@ finished when its exit criterion is met, not when its list is ticked.
 
 **Current status: milestones 0, 1 and 2 done; milestone 3 in progress.** Of
 milestone 3, the review by an agent that did not write the change and the
-review in words are left. Of milestone 4, the link between two computers
-exists, from the command line only; the other computer in the window comes
-next.
+review in words are left. Of milestone 4, the link between two computers,
+the other computer in the window and pairing from the window exist, tried on
+one computer; not yet between two.
 
 | # | Milestone | Exit criterion |
 |---|---|---|
@@ -409,6 +409,13 @@ have the command line alone first.
 2. **Main branches that follow each other by git over the link**, and are
    joined on request, by "Join", when both moved while apart.
 3. **The icon of every computer, and pairing from the window.**
+   Built: the page "Computers", opened by the indicator, where this computer
+   is open or closed, a computer is forgotten after a question, and pairing
+   is done in both directions, with the computers of the local network that
+   wait to be paired
+   ([ADR-0062](adr/0062-the-computers-are-kept-on-a-page-of-the-window.md),
+   proposed for the rest: going offline, and disconnecting one computer
+   without forgetting it). The icon of every computer is not built.
 4. **Another network**: the choice of a relay.
 
 - Android supervision client: session status, the agent's terminal, sending a

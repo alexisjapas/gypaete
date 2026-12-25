@@ -294,7 +294,7 @@ the program.
   agent of a session of this computer types. `gypaete pair` and `gypaete
   computer` are the commands of `gypaete-link`.
 - **Link to the other computers** (`gypaete-link`, **exists today**, on
-  Linux, without the window and without the icon): see
+  Linux, without the icon): see
   [Other computers](#other-computers).
 
 All of them use `gypaete-client`, a Rust library that implements the
@@ -325,7 +325,7 @@ creates it readable by its owner only.
 | `tray.memory` | What an icon that starts again leaves to the program it becomes, for a moment: what it had told, and the notifications it shows. |
 | `windows/<process>-<n>.sock` | The socket of a window that is open, on which the icon asks it to hide or to show a session, and the window says which one is looked at. The window removes it when it closes, and the icon removes that of a window that crashed. |
 | `icons/` | The drawings of the icon, which the notification area is told to look for there. Written by the icon when it starts. |
-| `link.sock` | The socket on which `gypaete pair`, `gypaete computer` and the window ask the link to pair, to say what it is connected to, and to stop. One line of JSON a request. |
+| `link.sock` | The socket on which `gypaete pair`, `gypaete computer` and the window ask the link to pair, to accept or not, to forget a computer, to say what it is connected to, and to stop. One line of JSON a request. |
 | `link.lock` | Locked by the link for as long as it runs, which is what makes it one per directory. Holds its process identifier. |
 | `link.starting` | Locked by a link while it starts, so that a client waiting for one knows when it is ready. |
 | `link.log` | What a link started by a client logs. Put aside as `link.log.old` like the log of the daemon. It names computers, never their keys. |
@@ -524,7 +524,10 @@ client.
   a computer is paired and accepting is on, or while a pairing waits.
   Otherwise it binds a port the system chooses, on which nothing can be
   asked of it, only to dial. A change of the list binds it again, except
-  while a pairing runs.
+  while a pairing runs. Each connection holds the socket of the endpoint:
+  once an endpoint is closed, the link drops the connections it kept and
+  waits, for 2 seconds at most, until those it follows are gone, so that the
+  port is free when it binds again.
 - **The gate.** After the handshake of QUIC, and before any byte reaches the
   link, a connection for `gypaete/link/1` whose key is not in the list is
   closed with a code that says so, and one for `gypaete/pair/1` when no
@@ -550,9 +553,16 @@ client.
   link listens there by mDNS under the service `gypaete`, and announces
   itself under its key while it accepts. It asks the network every 5
   seconds at least, not every 0.7 as swarm-discovery would. What it hears of
-  a paired computer is used when it dials and said in its status; the rest
-  is ignored. **Not tried**: the tests turn it off, so that nothing is sent
-  beyond the computer they run on.
+  a paired computer is used when it dials and said in its status. While a
+  pairing waits, the announcement carries as user data
+  `gypaete-pairing:<secret>:<host name>`, and the status lists as `pairable`
+  the computers that are not paired and announce so, each with the line made
+  of its key, its addresses and that secret: choosing one joins it with that
+  line. An announcement that ends is not heard: the computer stays listed
+  until the lookup lets it expire, about fifteen seconds later. The rest is
+  ignored. Tried by hand between two links on one computer; the tests turn
+  the local network off, so that nothing is sent beyond the computer they
+  run on.
 - **Pairing**, with the line of ADR-0051 only for now: `gypaete pair` opens
   the endpoint for two minutes and shows `gypaete-pair:<key>@<addresses>#<secret>`,
   the secret being 16 random bytes. `gypaete pair with <line>` dials the key
@@ -563,18 +573,31 @@ client.
   numbers. A line with another secret ends the pairing, so that nobody gets
   a second try; one attempt is taken at a time. Each end keeps the other
   only once both said yes, under the name the user gave or the host name of
-  the other. Finding the computers that wait to be paired on the local
-  network, without the line, is not built.
+  the other.
 - **Its control socket**, `link.sock`, takes `status`, `watch`, `reload`,
-  `pair`, `join` and `stop`. `watch` answers with the status, again each
-  time it changes: whether this computer accepts, on which addresses, and
-  for each computer whether it is connected each way, heard on the local
+  `pair`, `join`, `accept`, `forget` and `stop`. `accept` and `forget` change
+  `computers.json` as `gypaete computer` does, and are answered once the
+  link read it again. `watch` answers with the status, again each time it
+  changes: the name of this computer, the build and the version of the
+  link, whether this computer wants to accept and whether it does, on which
+  addresses, why it cannot, the computers that wait to be paired, and for
+  each paired computer whether it is connected each way, heard on the local
   network, or refused, which is what the window shows.
+- **Replaced with the daemon.** The link says its build as the daemon does
+  ([ADR-0019](adr/0019-the-daemon-is-replaced-on-request.md)). Restarting
+  the daemon also replaces a link of another build by the `gypaete-link`
+  beside the program that restarts: it is stopped, its lock waited for, and
+  the new one started. The connections to the other computers end for a
+  moment.
 - **The autostart entry** of the desktop, `gypaete-link.desktop`, is written
-  at the first pairing, so that the other computer reaches this one when no
-  window was opened. Not when `GYPAETE_RUNTIME_DIR` or `GYPAETE_DATA_DIR` is
-  set: such a link is a trial, and the entry would start the link of the
-  user.
+  at each pairing and each time the link starts with a computer paired, so
+  that the other computer reaches this one when no window was opened. It
+  runs the `gypaete-link` of the `PATH`, as the `PATH` names it, or else the
+  program that writes it; one that runs another program is written again,
+  unless it was turned off (`Hidden=true` or
+  `X-GNOME-Autostart-enabled=false`). Not when the runtime or the data
+  directory is not the user's, whatever variable says where they are: such a
+  link is a trial, and the entry would start the link of the user.
 - **In the window**
   ([ADR-0052](adr/0052-what-a-client-keeps-of-a-daemon-is-named-by-its-computer.md)).
   The window follows `watch` on `link.sock`, and waits by inotify for the
@@ -596,9 +619,19 @@ client.
   it on the local network, when it connects to this one, or when the user
   clicks on something of it. What waits on every computer is in one panel;
   notifications and the icon are still of this computer only.
+- **The page "Computers"**
+  ([ADR-0062](adr/0062-the-computers-are-kept-on-a-page-of-the-window.md),
+  proposed). The indicator under the list is always there, and a click on it
+  shows the page in the place of the terminal, as the settings are. What it
+  changes it asks of the link on `link.sock`, starting the link when none
+  runs: `accept`, `forget` after a question, and a pairing, `pair` or `join`,
+  whose request stays open while it runs and is answered by each step, the
+  line, the code, the end. The window answers the code on the same
+  connection. A link whose build is not the one beside the window is said
+  there, with a button that replaces it.
 - **Not built yet**: trying again when the network of this computer changes,
-  the icon, and pairing from the window, which ADR-0050 and ADR-0051
-  describe.
+  the icon, which ADR-0050 and ADR-0051 describe, and going offline or
+  disconnecting one computer without forgetting it, which ADR-0062 proposes.
 
 ## Sessions and survival
 
@@ -1839,7 +1872,7 @@ power, leaves what the stop before wrote, or nothing.
 | `gypaete-marble` | The marble of the desktop application, as pixels. No UI dependency. | Exists today |
 | `gypaete-eye` | The eye that the window and the icon show: its shape, and how it blinks. No dependency. | Exists today |
 | `gypaete-tray` | Binary `gypaete-tray`: the icon of the notification area, with its drawings. | Exists today, on Linux |
-| `gypaete-link` | Binary `gypaete-link`: the link to the other computers of the user, over iroh, and their pairing. The only crate with iroh and tokio. | Exists today, on Linux, without the window |
+| `gypaete-link` | Binary `gypaete-link`: the link to the other computers of the user, over iroh, and their pairing. The only crate with iroh and tokio. | Exists today, on Linux, without the icon |
 | `gypaete-agents` | Agent adapters: how to start an agent so that it reports its status, and what its reports mean. | Exists today, for Claude Code |
 | `gypaete-git` | Git and GitHub layer: the `git` program behind a trait. | Exists today, for worktrees; the rest in milestones 3 and 6 |
 

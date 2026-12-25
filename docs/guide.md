@@ -432,13 +432,18 @@ history without moving the other.
 
 Two computers of yours, a laptop and a desktop say, can drive each other: each
 lists, starts and types in the sessions of the other, in the window or from a
-terminal. They are paired from a terminal for now.
+terminal.
 
-Pair them once. On one, type `gypaete pair`: for two minutes it shows a line to
-type on the other, `gypaete pair with gypaete-pair:…`. Both then show six digits.
-If they are the same on both screens, answer `yes` on both; anything else, or
-two minutes that pass, ends it and nothing is kept. `--name desktop` chooses what
-this computer calls the other; by default, its host name.
+Pair them once, in the window or in a terminal. In the window, a click on the
+line under the list, "No computer paired" at first, opens the page
+"Computers". On one computer, "Pair a computer" shows for two minutes a line
+to copy; on the other, "Pair with a computer" lists the computers of the same
+network that wait to be paired: choose it, or paste the line. Both then show
+six digits. If they are the same on both screens, say so on both; anything
+else, or two minutes that pass, ends it and nothing is kept. In a terminal,
+`gypaete pair` shows the line, `gypaete pair with gypaete-pair:…` on the other
+joins it, and `yes` on both says that the digits are the same. `--name desktop`
+chooses what this computer calls the other; by default, its host name.
 
 ```sh
 gypaete --computer desktop list        # the sessions of the desktop
@@ -473,6 +478,12 @@ Once they are paired, the window of each shows the other too:
   to this one, or when you click on something of it.
 - Under the list, a dot says whether this computer lets the others in, and
   how many of those paired with it are connected now.
+- A click on that line opens the page "Computers": whether this computer
+  lets the others in, *Open* or *Closed*, the computers paired with it, and
+  in the menu of each, "Forget computer", which asks first. When the link
+  that runs is another build than the window, the page says so, and "Restart
+  the link" starts the one of the window. Restarting the daemon replaces it
+  too.
 - The task asked for with Ctrl+Shift+N, and putting worktrees together, are
   of this computer only.
 
@@ -495,6 +506,5 @@ Once they are paired, the window of each shows the other too:
 - Showing text while an input method composes it, and the kitty keyboard
   protocol.
 - Scrolling back in `gypaete attach`.
-- Pairing a computer from the window, by a click on the local network, and the
-  icon of the other computer.
+- The icon of the other computer.
 - The rest of [the known gaps](architecture.md#known-gaps).
