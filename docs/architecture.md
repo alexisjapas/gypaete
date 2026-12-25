@@ -1046,6 +1046,16 @@ command line, and from the window for what is said at the end:
   refused, and names it. Only the window asks for it. A worktree that is
   ready but behind is not brought forward to: the window has it merged as
   one worktree merged together, below.
+- **Whose way a merge is in.** `in_the_way.rs` says, of each worktree that
+  is ready, which other worktrees of its repository would conflict with the
+  main working tree once it is merged, in a file where they do not now. It
+  reads the answers that `combine.rs` keeps for each pair of commits, below:
+  a listing runs no git for it. The pairs git was not asked yet are asked on
+  a thread of their own, which then has the clients told that the worktrees
+  changed, as for any change, and they list again. A new pair comes only
+  with a commit, a worktree that becomes ready or a main working tree that
+  moves. `Readiness.in_the_way_of` carries the names, and nothing while git
+  was not asked.
 - **Several merged at once**
   ([ADR-0044](adr/0044-worktrees-are-merged-together-once-tested-together.md)).
   `combine.rs` asks `git merge-tree` which worktrees go together, in the order

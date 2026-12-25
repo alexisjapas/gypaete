@@ -3741,6 +3741,8 @@ fn a_worktree_is_ready_to_be_merged_until_something_moves() {
             behind,
             session: None,
             goes_with_main: false,
+            // Nobody else is there to be in the way of.
+            in_the_way_of: (ahead > 0 && behind == 0).then(Vec::new),
         })
     };
 
@@ -5755,6 +5757,48 @@ fn the_agent_of_a_set_of_one_whose_check_fails_is_asked_once() {
     }
     assert_eq!(git(&app, &["log", "--format=%s", "-1"]), "Merge branch 'a'");
     client.expect_ok(ClientRequest::CloseSession(b));
+}
+
+#[test]
+fn a_worktree_that_is_ready_says_whose_way_its_merge_is_in() {
+    let mut group = Group::new(&["a"], "true");
+    // Two at work: one wrote the same file in other words, one another file.
+    let at_work = |group: &mut Group, name: &str, file: &str| {
+        let session = group
+            .client
+            .create_in_worktree(branch("app", name), "exec cat")
+            .expect("the session starts");
+        let path = group.directory.worktree("app", name);
+        std::fs::write(path.join(file), "other words\n").expect("write a file");
+        git(&path, &["add", file]);
+        git(&path, &["commit", "--quiet", "--message", name]);
+        group
+            .client
+            .expect_ok(ClientRequest::CloseSession(session.id));
+        path
+    };
+    let w = at_work(&mut group, "w", "a");
+    at_work(&mut group, "x", "x");
+    // What git was not asked yet is not told, then told once it answered.
+    let in_the_way = |group: &mut Group| loop {
+        let worktrees = group.client.worktrees("app");
+        let a = worktrees.iter().find(|worktree| worktree.name == "a");
+        let readiness = a.and_then(|a| a.readiness.clone()).expect("a is ready");
+        if let Some(names) = readiness.in_the_way_of {
+            return names;
+        }
+        group
+            .client
+            .event(|event| *event == ServerEvent::WorktreesChanged);
+    };
+    assert_eq!(in_the_way(&mut group), ["w"]);
+    // Its agent takes it in: it is in nobody's way any more.
+    git(&w, &["merge", "--quiet", "--strategy-option=theirs", "a"]);
+    assert_eq!(in_the_way(&mut group), Vec::<String>::new());
+    // The worktree at work is not told of: it is not ready.
+    let worktrees = group.client.worktrees("app");
+    let x = worktrees.iter().find(|worktree| worktree.name == "x");
+    assert_eq!(x.and_then(|x| x.readiness.clone()), None);
 }
 
 /// Worktrees of a repository that all write the same file, each with a

@@ -25,6 +25,7 @@ use serde_json::{Value, json};
 
 use crate::combine::{self, Answers};
 use crate::files;
+use crate::in_the_way::Trying;
 use crate::launcher::Report;
 use crate::names;
 use crate::ready::{Mark, Marks};
@@ -187,7 +188,9 @@ pub(crate) struct Repositories {
     /// When the remotes were asked last, and what came of it.
     pub(crate) remotes: Remotes,
     /// Which commits go together, as far as git was asked.
-    answers: Mutex<Answers>,
+    answers: Arc<Mutex<Answers>>,
+    /// What git is being asked, to tell whose way a merge is in.
+    pub(crate) trying: Arc<Trying>,
     /// One change at a time: two requests for the same new worktree must
     /// not both create it.
     changing: Mutex<()>,
@@ -203,7 +206,8 @@ impl Repositories {
             git,
             ready: Marks::new(data_dir.clone()),
             remotes: Remotes::default(),
-            answers: Mutex::default(),
+            answers: Arc::default(),
+            trying: Arc::default(),
             data_dir,
             changing: Mutex::new(()),
         }
@@ -224,6 +228,11 @@ impl Repositories {
     /// folder in it.
     pub(crate) fn together_dir(&self) -> PathBuf {
         self.data_dir.join("together")
+    }
+
+    /// The answers of git, for a thread that asks it more.
+    pub(crate) fn kept_answers(&self) -> &Arc<Mutex<Answers>> {
+        &self.answers
     }
 
     pub(crate) fn answers(&self) -> MutexGuard<'_, Answers> {
@@ -573,6 +582,7 @@ impl Repositories {
                         let place = order.iter().position(|name| *name == worktree.name);
                         (!worktree.name.is_empty(), place)
                     });
+                    self.tell_in_the_way(&known.path, &mut described);
                     worktrees.extend(described);
                 }
                 // The repository is no longer where it was: that is said of
@@ -625,6 +635,7 @@ impl Repositories {
                 behind,
                 session: mark.session.clone(),
                 goes_with_main,
+                in_the_way_of: None,
             }))
         };
         asked().unwrap_or_else(|error| {

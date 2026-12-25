@@ -209,6 +209,16 @@ terminal can be started too.
   together and runs `.gypaete/check` first, as for several at once. Only one
   that conflicts, or a repository without that script, has its agent asked
   to take the main branch in.
+- **Whose way a merge is in.** The line of a worktree that is ready says
+  whether merging it now would make the agents at work elsewhere adapt: "in
+  nobody's way", or "in the way of" the worktrees that would conflict with the
+  main branch once it is merged, and not before. Its question says it too.
+  Gypaete tries the merges with `git merge-tree`, as for several at once, and
+  only knows what the others committed so far: what they have not committed,
+  and two changes that merge without a conflict but break one another, it
+  cannot tell. It is told and prevents nothing: merging early is the better
+  way most of the time, as the agent at work has to take the main branch in
+  anyway.
 - **Merge several at once.** When worktrees that are ready go together without a
   conflict, the line of the main working tree offers to merge them together. You
   agree once: they are put together apart, `.gypaete/check` runs on the result,

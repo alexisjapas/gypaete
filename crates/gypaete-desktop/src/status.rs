@@ -531,6 +531,7 @@ mod tests {
             behind: 0,
             session: None,
             goes_with_main: false,
+            in_the_way_of: None,
         };
         let behind = Readiness {
             behind: 1,
@@ -579,6 +580,7 @@ mod tests {
         // Unless what main got goes with it: it is tested with it once merged.
         let goes = Readiness {
             goes_with_main: true,
+            in_the_way_of: None,
             ..behind.clone()
         };
         assert_eq!(

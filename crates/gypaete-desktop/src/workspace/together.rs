@@ -1389,6 +1389,9 @@ impl Workspace {
                 _ => about.map_or_else(String::new, |about| about.summary.clone()),
             };
             let is_out = matches!(fate, Fate::Out(_));
+            let in_the_way = (!is_out)
+                .then(|| self.in_the_way_in_the_question(&place))
+                .flatten();
             div()
                 .id(("pick", at))
                 .named(&self.drawn, || format!("pick:{}", pick.name))
@@ -1425,7 +1428,13 @@ impl Workspace {
                         .child(div().truncate().child(SharedString::from(name)))
                         .when(!more.is_empty(), |row| {
                             row.child(small(more).line_clamp(2).text_color(colors.dim))
-                        }),
+                        })
+                        .children(in_the_way.map(|words| {
+                            small(words)
+                                .named(&self.drawn, || format!("in the way:{}", pick.name))
+                                .line_clamp(2)
+                                .text_color(colors.dim)
+                        })),
                 )
                 .child(self.details(at, &place, look, cx))
         });

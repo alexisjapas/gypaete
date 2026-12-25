@@ -18,6 +18,7 @@ mod connection;
 mod environment;
 mod files;
 mod handovers;
+mod in_the_way;
 mod launcher;
 mod messages;
 mod names;
@@ -255,6 +256,11 @@ impl Daemon {
         let identity = Arc::new(Identity { build, replaced });
         let (events, inbox) = mpsc::sync_channel(INBOX_EVENTS);
         let (ask_to_stop, stop_asked) = mpsc::sync_channel(1);
+        let repositories = Repositories::new(config.git, config.data_dir.clone());
+        let news = events.clone();
+        repositories.trying.tell_with(move || {
+            let _ = news.send(Event::WorktreesChanged);
+        });
         let mut registry = Registry::new(Parts {
             directory: directory.clone(),
             launcher: config.launcher,
@@ -263,7 +269,7 @@ impl Daemon {
             records: Records::open(&config.data_dir, directory.path()),
             questions: Questions::open(&config.data_dir, directory.path(), events.clone()),
             agents: Agents::new(config.data_dir.clone()),
-            repositories: Repositories::new(config.git, config.data_dir),
+            repositories,
             events: events.clone(),
             stop_asked: ask_to_stop.clone(),
         });

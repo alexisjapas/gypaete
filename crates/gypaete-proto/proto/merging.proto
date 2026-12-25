@@ -48,6 +48,12 @@ message Readiness {
   // still ready then, and is merged once tested with it (ADR 0057). False
   // from a daemon that does not tell.
   bool goes_with_main = 5;
+  // When it is ready: the worktrees whose agents would have to adapt if it
+  // were merged now, as far as what they committed tells. Only told when
+  // `in_the_way_known`, which is false while git was not asked yet, and
+  // from a daemon that does not tell.
+  repeated string in_the_way_of = 6;
+  bool in_the_way_known = 7;
 }
 
 // Asks what was committed in a worktree that the main working tree of its
