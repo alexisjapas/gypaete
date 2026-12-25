@@ -8,7 +8,8 @@ use gpui::{
     SharedString, Stateful, Window, div, point, prelude::*, px,
 };
 
-use super::look::{CELL_GAP, Dragged, Look};
+use super::folded::CELL_GAP;
+use super::look::{Dragged, Look};
 use super::{Said, Workspace};
 use crate::describe;
 use crate::places::{self, Place};

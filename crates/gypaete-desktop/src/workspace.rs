@@ -12,6 +12,7 @@ mod company;
 mod connection;
 mod dialogs;
 mod ending;
+mod folded;
 mod frame;
 mod handovers;
 mod keys;

@@ -24,7 +24,6 @@ const NARROW_TABS: Pixels = px(480.);
 
 /// The widest a tab gets: the title a program sets can be long.
 pub(super) const TAB_WIDTH: Pixels = px(210.);
-
 const TAB_RADIUS: Pixels = px(6.);
 
 /// The room on both sides of what is written on a tab.
