@@ -19,6 +19,7 @@ mod marble;
 mod marks;
 mod menu;
 mod metrics;
+mod pages;
 mod panel;
 mod places;
 mod prose;

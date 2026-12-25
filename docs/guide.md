@@ -53,13 +53,16 @@ The window lists working trees: "Terminals" for what is in no repository, then
 each repository with its main working tree and, drawn under it as a tree, its
 worktrees. "Add a repository" is under the list. The sessions of the working
 tree that is chosen are tabs above the terminal, as many agents and shells as
-you open there.
+you open there. Each tab is a page, which holds one terminal or several side
+by side.
 
 | Keys | What they do |
 |---|---|
-| Ctrl+Shift+T | Opens a terminal tab |
-| Ctrl+Shift+W | Closes the tab shown |
-| Ctrl+Tab, Ctrl+Shift+Tab | The next tab, the one before |
+| Ctrl+Shift+T | Opens a terminal on a page of its own |
+| Ctrl+Shift+O, Ctrl+Shift+E | Opens a terminal at the right of the one that has the keys, or under it, on its page |
+| Ctrl+Shift+arrows | The terminal on that side, on the page |
+| Ctrl+Shift+W | Closes the terminal that has the keys |
+| Ctrl+Tab, Ctrl+Shift+Tab | The next page, the one before |
 | Ctrl+Shift+PageDown, Ctrl+Shift+PageUp | The next working tree, the one before |
 | Ctrl+Shift+N | Asks for a branch and a command, and starts them as a task |
 | Ctrl+Shift+D | Shows the changes of the working tree |
@@ -79,12 +82,35 @@ you open there.
 - `exit` in a terminal closes its tab. Any other session whose program ended
   stays, with its last screen, until it is closed. Closing one whose program
   still runs is asked first.
-- **Several tabs share the screen.** Drag a tab onto a terminal, near an edge
-  to put it on that side, in the middle to put it in its place. The tab that
-  is shown can be dragged to a side of its own terminal: the one you looked at
-  before it takes the rest. Drag what is between two terminals to give one
-  more room, and double-click it to make them even again. "Show alone" in the
-  menu of a tab goes back to one.
+- **A new tab is a page of its own**, at the end of the tabs, whatever is
+  arranged on the others: they stay as they were. Going back to a page finds
+  its terminals where you left them, and the keys with the one that had them.
+  A notification, or the list of what waits, shows the page of its agent as it
+  is.
+- **Terminals share a page.** Drag a tab onto a terminal: it goes on the side
+  of the edge you are nearest to, with all the terminals of its page. To bring
+  it to a page that is not shown, hold it still over the tab of that page: the
+  page opens after a moment, and you drop it on a terminal there. Let go on a
+  tab at once, it goes beside the terminal that has the keys there. The tab
+  that is shown, alone on its page, can be dragged to a side of its own
+  terminal: the page you looked at before it takes the rest.
+- **The tab of a page of several** shows the mark of each of its terminals,
+  and the name of the one that has the keys. It is drawn as waiting when one
+  of them waits.
+- **Each terminal of such a page has a bar** above it, with its mark and its
+  name, to hold it by. Dragged onto another terminal, it moves there; dragged
+  between two tabs, or after the last one, it is a page of its own there; held
+  over a tab, it goes to that page. "Move to a page of its own" in the menu of
+  the bar does the same, and the others take its room. "Close page" in the
+  menu of the tab closes all of it, after a question when something still
+  runs.
+- **Tabs are put in another order** by dragging them between two others.
+- Drag what is between two terminals to give one more room, down to some
+  twenty columns, and double-click it to make them even again. Where the
+  window is so small that a terminal of a page would have fewer than twenty
+  columns or five rows, the page shows the one that has the keys alone, under
+  the bars of all of them: a click on a bar shows that one. They are side by
+  side again as soon as there is room.
 - **The list.** Drag its edge to give it another width, and double-click the
   edge to fit the list to its words, or to give it back its standard width. A
   click on the eye folds the list to the names of the repositories, written
@@ -105,7 +131,7 @@ you open there.
 - The window has a light theme and a dark one: the sun or the moon under the
   list changes it, for the terminals too.
 - The next window opens as the last one was left: its size, its theme, the tab
-  it showed, and the tabs that shared the screen.
+  it showed, its pages and their order.
 
 ## Worktrees
 
@@ -301,6 +327,19 @@ terminal can be started too.
   agree once: they are put together apart, `.gypaete/check` runs on the result,
   and the main branch only moves if it succeeds. When it fails, a Claude Code is
   asked to repair. Without that script, nothing is merged together.
+- **Which ones go.** The most of them that go together, whatever their order
+  in the list: one that conflicts with two others that go together leaves them
+  the place, even when it comes first. Of sets as large, the one of those that
+  come first goes. They are merged in the order of the list. The line of one
+  left out says what it conflicts with ("ready to merge · conflicts with
+  zoom"), the main branch or all of them together, and says so also when no
+  two go. Unticking a box in the question chooses again among the others.
+- **When they all conflict.** When no two go together, the button says "Merge
+  3 one after the other": the first that goes with the main branch is merged,
+  then the agents of the others resolve their conflicts and each goes once the
+  check passes, as below, without you coming back. After the first, two go
+  that way at most; those left stay ready, or late, as usual. Unticking the
+  box for those that conflict merges only the first.
 - **Those that conflict, next.** The same question has a box, ticked: "Then
   merge those that conflict, once their agents resolved it and the check
   passes". Their agents are asked at once to take the main branch in, and those
@@ -394,8 +433,8 @@ passes it on with `gypaete propose` instead of mixing the two.
   working tree has checked out.
 
 A proposal is shown at the top of the terminal of the agent that made it, as
-wide as that terminal: when several share the screen, the others keep all
-their room. While that terminal is not on the screen, its tab says
+wide as that terminal, under its bar: when several share a page, the others
+keep all their room. While that terminal is not on the screen, its tab says
 "proposes". You see the message the new agent would get, with the agent, the
 model and the effort, which you can change. Nothing starts until you click
 "Start".

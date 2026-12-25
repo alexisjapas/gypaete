@@ -70,6 +70,10 @@ pub(crate) struct Picks {
     /// The same, for those that conflict to go after, once their agents
     /// resolved it and the check passes (ADR 0056).
     pub(crate) carry_on: bool,
+    /// It was asked from the button that merges them one after the other
+    /// (ADR 0063): without the script that runs the tests, it is offered to
+    /// have it written rather than to merge the first one alone.
+    pub(crate) in_turn: bool,
     /// The box that Space is for, once the arrows were used: a row or, past
     /// the last one, the box of the branches.
     at: Option<usize>,
@@ -503,16 +507,47 @@ impl Workspace {
         }
     }
 
-    /// The names of the worktrees of a repository that go together, when at
-    /// least two do.
-    pub(super) fn group_of(&self, repository: &str) -> Option<Vec<&str>> {
-        let answer = self.groups.tried.get(repository)?.answer.as_ref()?;
+    /// The names of the worktrees of a repository that the button merges:
+    /// those that go together, when at least two do, or else all of them,
+    /// one after the other (ADR 0063).
+    pub(crate) fn group_of(&self, repository: &str) -> Option<Vec<&str>> {
+        let answer = self.answer_of(repository)?;
+        if answer.base.is_empty() {
+            return None;
+        }
+        let names = || answer.members.iter().map(|member| member.name.as_str());
         let going = answer.members.iter();
         let going: Vec<&str> = going
             .filter(|member| member.conflict.is_none())
             .map(|member| member.name.as_str())
             .collect();
-        (going.len() > 1 && !answer.base.is_empty()).then_some(going)
+        match going.len() {
+            0 => None,
+            1 if answer.members.len() > 1 => Some(names().collect()),
+            1 => None,
+            _ => Some(going),
+        }
+    }
+
+    /// What the daemon said of a repository, while it is still about what
+    /// would be asked now: until it is asked again, a worktree whose agent
+    /// began to work since is not among them any more.
+    fn answer_of(&self, repository: &str) -> Option<&Combination> {
+        let tried = self.groups.tried.get(repository)?;
+        let (main, candidates) = self.to_try(repository)?;
+        (tried.main == main && tried.candidates == candidates)
+            .then_some(tried.answer.as_ref())
+            .flatten()
+    }
+
+    /// Whether none of them go together: the button merges one, and the
+    /// others after it once their agents resolved their conflicts (ADR 0063).
+    pub(crate) fn is_in_turn(&self, repository: &str) -> bool {
+        let answer = self.answer_of(repository);
+        answer.is_some_and(|answer| {
+            let going = answer.members.iter();
+            going.filter(|member| member.conflict.is_none()).count() == 1
+        }) && self.group_of(repository).is_some()
     }
 
     /// What the list calls a worktree, by its name.
@@ -563,8 +598,11 @@ impl Workspace {
         if self.is_merging(&place.repository) {
             return Some(Voices::ours("to update after this merge"));
         }
-        self.group_of(&place.repository)?;
-        let answer = self.groups.tried.get(&place.repository)?.answer.as_ref()?;
+        // Said whether others go or not: that is why there is no button.
+        let answer = self.answer_of(&place.repository)?;
+        if answer.base.is_empty() {
+            return None;
+        }
         let mut members = answer.members.iter();
         let member = members.find(|member| member.name == place.worktree)?;
         let label = |name: &str| self.label_of(&place.repository, name);
@@ -611,12 +649,16 @@ impl Workspace {
 
     /// What the button on the line of the main working tree says, when some
     /// worktrees go together.
-    pub(super) fn words_of_group(&self, place: &Place) -> Option<String> {
+    pub(crate) fn words_of_group(&self, place: &Place) -> Option<String> {
         if place.is_attached() || place.is_loose() {
             return None;
         }
         let group = self.group_of(&place.repository)?;
-        Some(format!("Merge {} together", group.len()))
+        Some(if self.is_in_turn(&place.repository) {
+            format!("Merge {} one after the other", group.len())
+        } else {
+            format!("Merge {} together", group.len())
+        })
     }
 
     /// That button.
@@ -795,6 +837,7 @@ impl Workspace {
             rows: rows.collect(),
             delete_branches: true,
             carry_on: true,
+            in_turn: self.is_in_turn(repository),
             ..Picks::default()
         };
         // As it was left, for those that are still what they were.
@@ -1027,7 +1070,7 @@ impl Workspace {
         let repository = picks.repository.clone();
         let has_check = picks.told.as_ref().is_some_and(|(_, told)| told.has_check);
         let then = self.to_carry_on(picks);
-        if self.is_alone(picks, &going) && then.is_empty() {
+        if self.is_alone(picks, &going) && !self.goes_in_turn(picks, &going) {
             let (name, head) = (going[0].name.clone(), going[0].head.clone());
             let delete = picks.delete_branches;
             self.remove_worktree(repository, name, Some(head), delete, window, cx);
@@ -1086,6 +1129,16 @@ impl Workspace {
                     && members.any(|member| member.name == pick.name && member.conflict.is_some())
             })
             .collect()
+    }
+
+    /// Whether one goes, and those that conflict after it, once their agents
+    /// resolved it (ADR 0063).
+    fn goes_in_turn(&self, picks: &Picks, going: &[&Pick]) -> bool {
+        let has_check = picks.told.as_ref().is_some_and(|(_, told)| told.has_check);
+        going.len() == 1
+            && picks.carry_on
+            && (has_check || picks.in_turn)
+            && !self.conflicting(picks).is_empty()
     }
 
     fn to_carry_on<'a>(&self, picks: &'a Picks) -> Vec<&'a Pick> {
@@ -1318,10 +1371,13 @@ impl Workspace {
         let going = self.going(picks);
         let told = picks.told.as_ref().map(|(_, told)| told);
         let base = base_in_words(told.map_or("", |told| &told.base));
-        let alone = self.is_alone(picks, &going) && self.to_carry_on(picks).is_empty();
+        let in_turn = self.goes_in_turn(picks, &going);
+        let alone = self.is_alone(picks, &going) && !in_turn;
         let has_check = alone || told.is_none_or(|told| told.has_check);
+        let after = self.conflicting(picks).len();
         let title = match going[..] {
             [] => "Merge together?".to_owned(),
+            [_] if in_turn => format!("Merge {} one after the other?", after + 1),
             [one] => format!("Merge {}?", self.label_of(&picks.repository, &one.name)),
             _ => format!("Merge {} together?", going.len()),
         };
@@ -1347,6 +1403,10 @@ impl Workspace {
         let (first, text, agree) = if !has_check {
             (
                 match going[..] {
+                    [_] if in_turn => format!(
+                        "Each has to be tested with {base} first, and {} does not say how.",
+                        picks.repository
+                    ),
                     [_] => format!(
                         "It is behind {base} and has to be tested with it first, and {} does not say how.",
                         picks.repository
@@ -1368,6 +1428,26 @@ impl Workspace {
                     "Nothing is pushed. Once it is merged into {base}, its folder is removed.{ends}"
                 ),
                 "Merge and remove",
+            )
+        } else if in_turn {
+            // Two rounds after the first, at most (ADR 0056).
+            let beyond = if after > 2 {
+                " After the first, two go that way at most: those left stay ready, or late, as \
+                 usual."
+            } else {
+                ""
+            };
+            (
+                format!(
+                    "These conflict and cannot be merged at once. {} is merged first.",
+                    self.label_of(&picks.repository, &going[0].name)
+                ),
+                format!(
+                    "Then the agents of the others take it in, resolve the conflict and run \
+                     their tests, and each is merged once the check passes, without you coming \
+                     back.{beyond} Nothing is pushed, and their folders are removed.{ends}"
+                ),
+                "Check and merge",
             )
         } else if going.len() == 1 {
             // Late, so it is not what was tested that would be merged.

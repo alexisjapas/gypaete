@@ -13,8 +13,9 @@ pub struct Candidate {
 /// What is asked about the worktrees of a repository that go together.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TogetherRequest {
-    /// Which of these can be merged at once, in this order. Nothing is
-    /// changed. Answered with [`crate::ServerReply::Combination`].
+    /// Which of these can be merged at once: the most of them, merged in
+    /// this order, and of sets as large the one of those that come first.
+    /// Nothing is changed. Answered with [`crate::ServerReply::Combination`].
     Try(Vec<Candidate>),
     /// Puts them together in a folder apart and tests the result there. What
     /// the main working tree has checked out is then brought forward to it,
@@ -72,9 +73,9 @@ pub struct CombinedMember {
 /// What a worktree conflicts with.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Conflict {
-    /// The names of worktrees that come before it. Several when it is only
-    /// with all of them together, and none when it is with what the main
-    /// working tree has.
+    /// The names of worktrees that go, before or after it in the list.
+    /// Several when it is only with all of them together, and none when it
+    /// is with what the main working tree has.
     pub with: Vec<String>,
     /// The files both changed.
     pub files: Vec<String>,

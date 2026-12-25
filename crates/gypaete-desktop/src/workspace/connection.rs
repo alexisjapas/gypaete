@@ -213,7 +213,7 @@ impl Workspace {
         for session in gone {
             self.forget(&session);
         }
-        self.tidy_layouts();
+        self.tidy_pages();
         // Those that were stopped meanwhile have no terminal to follow.
         let sessions = &self.sessions;
         self.views.retain(|session, _| {

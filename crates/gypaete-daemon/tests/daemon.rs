@@ -4987,13 +4987,20 @@ impl Group {
     /// Makes the worktree `name` with a commit that writes a file, and says
     /// that it is ready. It has no session.
     fn make(&mut self, name: &str, file: &str, text: &str) {
+        self.make_files(name, &[file], text);
+    }
+
+    /// The same, with several files.
+    fn make_files(&mut self, name: &str, files: &[&str], text: &str) {
         let session = self
             .client
             .create_in_worktree(branch("app", name), "exec cat")
             .expect("the session starts");
         let path = self.directory.worktree("app", name);
-        std::fs::write(path.join(file), text).expect("write a file");
-        git(&path, &["add", file]);
+        for file in files {
+            std::fs::write(path.join(file), text).expect("write a file");
+            git(&path, &["add", file]);
+        }
         git(&path, &["commit", "--quiet", "--message", name]);
         self.ready(&path).expect("it is ready");
         self.client
@@ -5192,6 +5199,72 @@ fn worktrees_that_go_together_are_tested_as_one_and_merged_at_once() {
     // The one that was left out has to take it in.
     let blocked = UpdateStep::Blocked("no agent has a session there".to_owned());
     wait_for_update(&mut group.client, "c", Some(&blocked));
+}
+
+#[test]
+fn the_most_go_together_whatever_the_order_of_the_list() {
+    // As on 2026-12-25: the first conflicts with each of two that go
+    // together, and nothing was offered.
+    let mut group = Group::new(&[], "exit 0");
+    let first = "review-in-words-step-1";
+    group.make_files(first, &["zoom", "tile"], "in words\n");
+    group.make("zoom", "zoom", "zoomed\n");
+    group.make("proposal-in-its-tile", "tile", "in its tile\n");
+    let names = [first, "zoom", "proposal-in-its-tile"];
+    let main = group.head("");
+    let heads = [group.head("zoom"), group.head("proposal-in-its-tile")];
+
+    let member = |name: &str, conflict| CombinedMember {
+        name: name.to_owned(),
+        conflict,
+    };
+    let conflict = |with: &str, file: &str| Conflict {
+        with: vec![with.to_owned()],
+        files: vec![file.to_owned()],
+    };
+    let answer = |members| {
+        ServerReply::Combination(Combination {
+            base: "main".to_owned(),
+            has_check: true,
+            members,
+        })
+    };
+    let request = Group::asked(TogetherRequest::Try(group.candidates(&names)));
+    assert_eq!(
+        group.client.request(request),
+        answer(vec![
+            member(first, Some(conflict("zoom", "zoom"))),
+            member("zoom", None),
+            member("proposal-in-its-tile", None),
+        ])
+    );
+    // When the user unticks the last one, the first goes rather than the
+    // second: as many go, and it comes first in the list.
+    let request = Group::asked(TogetherRequest::Try(group.candidates(&names[..2])));
+    assert_eq!(
+        group.client.request(request),
+        answer(vec![
+            member(first, None),
+            member("zoom", Some(conflict(first, "zoom"))),
+        ])
+    );
+
+    // The two that go are merged in the order of the list.
+    let request = group.merge(&names[1..]);
+    group.client.expect_ok(request);
+    let merged = group.wait_for_the_merge();
+    assert_eq!(merged.names, ["zoom", "proposal-in-its-tile"]);
+    let log = ["log", "--first-parent", "--format=%s|%P", "-2"];
+    let log = git(&group.app, &log);
+    let between = git(&group.app, &["rev-parse", "HEAD^"]);
+    assert_eq!(
+        log.lines().collect::<Vec<_>>(),
+        [
+            format!("Merge branch 'proposal-in-its-tile'|{between} {}", heads[1]),
+            format!("Merge branch 'zoom'|{main} {}", heads[0]),
+        ]
+    );
+    assert_eq!(group.names(), ["", first]);
 }
 
 #[test]

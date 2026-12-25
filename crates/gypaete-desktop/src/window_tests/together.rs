@@ -29,6 +29,24 @@ impl Bench {
     /// `check` is what the script that runs the tests does; there is none
     /// without it. `$OUT` is a directory that is in no working tree.
     fn new(check: Option<&str>) -> Self {
+        let mut bench = Self::empty(check);
+        bench.make(
+            COLORS,
+            "tabs",
+            "the eye and the color of its agent on each tab",
+        );
+        bench.make(ROUTE, "tabs", "a request goes to the agent on its subject");
+        bench.make(
+            BLINKS,
+            "tray",
+            "the window is hidden from the menu of the icon",
+        );
+        bench.harness.click_on(&place("app", ""));
+        bench
+    }
+
+    /// The same, without a worktree.
+    fn empty(check: Option<&str>) -> Self {
         let mut harness = Harness::start("printf one; cat");
         harness.resize(1240., 720.);
         harness.wait_until("the first session", |snapshot| {
@@ -47,29 +65,21 @@ impl Bench {
         }
         let socket = harness.connector.runtime_dir.daemon_socket();
         let client = Client::connect(&socket, "test", |_| {}).expect("connect to the daemon");
-        let mut bench = Self {
+        Self {
             harness,
             client,
             app,
-        };
-        bench.make(
-            COLORS,
-            "tabs",
-            "the eye and the color of its agent on each tab",
-        );
-        bench.make(ROUTE, "tabs", "a request goes to the agent on its subject");
-        bench.make(
-            BLINKS,
-            "tray",
-            "the window is hidden from the menu of the icon",
-        );
-        bench.harness.click_on(&place("app", ""));
-        bench
+        }
     }
 
     /// Makes a worktree with a commit that writes a file, says that it is
     /// ready, and leaves it without a session.
     fn make(&mut self, name: &str, file: &str, summary: &str) {
+        self.make_files(name, &[file], summary);
+    }
+
+    /// The same, with several files.
+    fn make_files(&mut self, name: &str, files: &[&str], summary: &str) {
         let session = self
             .client
             .create_session(CreateSession {
@@ -85,8 +95,10 @@ impl Bench {
             })
             .expect("the session starts");
         let path = PathBuf::from(&session.cwd);
-        std::fs::write(path.join(file), format!("{name}\n")).expect("write a file");
-        git(&path, &["add", file]);
+        for file in files {
+            std::fs::write(path.join(file), format!("{name}\n")).expect("write a file");
+            git(&path, &["add", file]);
+        }
         git(&path, &["commit", "--quiet", "--message", summary]);
         self.client
             .mark_ready(&session.cwd, summary, None)
@@ -283,6 +295,69 @@ fn worktrees_that_go_together_are_shown_asked_about_and_merged_at_once() {
         last.is_some_and(|notice| notice.title == "2 merged into main")
     });
     assert!(bench.app.join("tabs").exists() && bench.app.join("tray").exists());
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn the_most_go_together_and_those_that_all_conflict_go_one_after_the_other() {
+    // As on 2026-12-25: the first conflicts with each of two that go
+    // together, and nothing was offered.
+    let first = "review-in-words";
+    let mut bench = Bench::empty(Some("exit 0"));
+    bench.make_files(first, &["zoom", "tile"], "the review in words");
+    bench.make("zoom", "zoom", "the zoom");
+    bench.harness.click_on(&place("app", ""));
+    let says = |bench: &mut Bench, name: &str, words: &str| {
+        let (place, words) = (Place::new("app", name), words.to_owned());
+        bench.harness.wait_for_window("the line says it", |window| {
+            let (_, told) = window.told_of(&place);
+            told.is_some_and(|told| told == words)
+        });
+    };
+    // Two that conflict: the line says why, and the button merges them one
+    // after the other (ADR 0063).
+    says(
+        &mut bench,
+        "zoom",
+        &format!("ready to merge · conflicts with {first}"),
+    );
+    bench.show_the_button();
+    let main = Place::new("app", "");
+    let words = bench.harness.act_for(|window| window.words_of_group(&main));
+    assert_eq!(words.as_deref(), Some("Merge 2 one after the other"));
+    bench.in_both_themes("together_in_turn");
+    bench.harness.click_on("together:app");
+    bench
+        .harness
+        .wait_for_window("it can be agreed to", |window| {
+            window.said.is_some() && window.can_agree()
+        });
+    assert_eq!(bench.wanted(), [first, "zoom"]);
+    assert!(bench.picks().carry_on);
+    bench.in_both_themes("together_in_turn_asked");
+    bench.harness.click_on("refuse");
+    bench
+        .harness
+        .wait_for_window("nothing is asked", |window| window.said.is_none());
+
+    // A third that goes with the second: those two go, though the first
+    // comes before them.
+    bench.make("proposal-in-its-tile", "tile", "the proposal in its tile");
+    bench.harness.wait_for_window("two go together", |window| {
+        window.words_of_group(&main).as_deref() == Some("Merge 2 together")
+    });
+    let group = bench.harness.act_for(|window| {
+        let group = window.group_of("app").unwrap_or_default();
+        group.into_iter().map(str::to_owned).collect::<Vec<_>>()
+    });
+    assert_eq!(group, ["zoom", "proposal-in-its-tile"]);
+    says(&mut bench, first, "ready to merge · conflicts with zoom");
+    bench.merge();
+    bench.harness.wait_for_window("they are merged", |window| {
+        let last = window.notices.last();
+        last.is_some_and(|notice| notice.title == "2 merged into main")
+    });
+    assert!(bench.app.join("zoom").exists() && bench.app.join("tile").exists());
 }
 
 #[test]

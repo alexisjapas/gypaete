@@ -7,6 +7,7 @@ use gypaete_client::{CreateSession, SessionId};
 use super::{Said, Selection, Shown, WINDOW_TITLE, Workspace, session_to_create};
 use crate::menu::Runs;
 use crate::places::{self, Place};
+use crate::split::Zone;
 use crate::terminal_view::{Open, TerminalView};
 use crate::{describe, status};
 
@@ -81,17 +82,84 @@ impl Workspace {
         self.show_selection(window, cx);
     }
 
-    /// Shows a tab alone, where several shared the screen.
-    pub(crate) fn show_alone(
+    /// Takes a terminal off the page it shares, to a page of its own just
+    /// after it, which is shown. The others share its room.
+    pub(crate) fn put_apart(
         &mut self,
         session: SessionId,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(place) = self.session(&session).map(Place::of) {
-            self.layouts.remove(&place);
+        if let Some((_, at)) = self.pages.find(&session) {
+            self.pages.put_apart(&session, at + 1);
         }
         self.select(session, window, cx);
+    }
+
+    /// Closes a page with all of its terminals, and asks first when a
+    /// program still runs there: closing ends it.
+    pub(super) fn ask_to_close_page(
+        &mut self,
+        session: &SessionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(page) = self.pages.page_of(session) else {
+            return;
+        };
+        let tabs: Vec<SessionId> = page.tabs().into_iter().cloned().collect();
+        let runs = self
+            .sessions_of_page(page)
+            .iter()
+            .any(|tab| tab.exit.is_none());
+        if runs {
+            self.say(Said::ClosingPage(tabs), window, cx);
+        } else {
+            for tab in &tabs {
+                self.close(tab, cx);
+            }
+        }
+    }
+
+    /// Opens a terminal on the page that is shown, on a side of the one
+    /// that has the keys, in the same working tree.
+    pub(super) fn open_beside(&mut self, zone: Zone, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(beside) = self.selected().cloned() else {
+            return;
+        };
+        if self.is_covered() || self.keys_are_for_side() {
+            return;
+        }
+        let place = self.place.clone();
+        self.open_tab(&place, &Runs::Terminal, window, cx);
+        if matches!(self.selection, Selection::Starting(..)) {
+            self.starting_beside = Some((beside, zone));
+            cx.notify();
+        }
+    }
+
+    /// Gives the keys to the terminal next to the one that has them, on
+    /// its page, towards `zone`. Returns whether there was one.
+    pub(super) fn select_towards(
+        &mut self,
+        zone: Zone,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(selected) = self.selected() else {
+            return false;
+        };
+        let next = self
+            .pages
+            .page_of(selected)
+            .and_then(|page| page.neighbour(selected, zone));
+        match next.cloned() {
+            Some(next) => {
+                self.select(next, window, cx);
+                true
+            }
+            None => false,
+        }
     }
 
     /// Shows a place whose line was clicked: where it came to its end, what
@@ -206,29 +274,25 @@ impl Workspace {
         }
     }
 
-    /// Moves the selection by `step` tabs in the place that is shown,
-    /// around its ends. Where several share the screen, among those: the
-    /// keys go from one to the next, and what is on the screen stays.
+    /// Moves to the page `step` tabs further in the place that is shown,
+    /// around its ends: to the terminal that has the keys there. The
+    /// terminals of one page are gone through with the arrows.
     pub(super) fn select_neighbour(
         &mut self,
         step: isize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let panes = self.panes();
-        let tabs: Vec<&SessionId> = if panes.is_empty() {
-            self.tabs().map(|tab| &tab.id).collect()
-        } else {
-            panes.iter().map(|pane| &pane.id).collect()
-        };
-        let Some(next) = neighbour(
-            tabs.len(),
-            tabs.iter().position(|tab| self.selected() == Some(tab)),
-            step,
-        ) else {
+        let pages = self.pages.of(&self.place);
+        let current = self
+            .selected()
+            .and_then(|selected| pages.iter().position(|page| page.holds(selected)));
+        let Some(next) = neighbour(pages.len(), current, step) else {
             return;
         };
-        let session = tabs[next].clone();
+        let Some(session) = self.focus_of(&pages[next]).cloned() else {
+            return;
+        };
         self.select(session, window, cx);
     }
 

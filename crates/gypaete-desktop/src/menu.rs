@@ -112,10 +112,14 @@ pub(crate) enum Action {
         /// What it is called now.
         branch: String,
     },
-    /// Shows a tab alone, where several share the screen.
-    ShowAlone(SessionId),
+    /// Takes a terminal off the page it shares, to a page of its own just
+    /// after it.
+    OwnPage(SessionId),
     /// Closes a tab, after a question if its program still runs.
     CloseSession(SessionId),
+    /// Closes a page with all of its terminals, after a question if a
+    /// program still runs there.
+    ClosePage(SessionId),
     /// Removes a worktree, after a question.
     RemoveWorktree {
         repository: String,
@@ -194,8 +198,9 @@ impl Action {
             Self::LeaveOut { worktree, .. } if worktree.is_empty() => "Stop all updates".to_owned(),
             Self::LeaveOut { .. } => "Leave out of the updates".to_owned(),
             Self::RenameBranch { .. } => "Rename branch".to_owned(),
-            Self::ShowAlone(_) => "Show alone".to_owned(),
+            Self::OwnPage(_) => "Move to a page of its own".to_owned(),
             Self::CloseSession(_) => "Close tab".to_owned(),
+            Self::ClosePage(_) => "Close page".to_owned(),
             Self::RemoveWorktree { .. } => "Remove worktree".to_owned(),
             Self::FindRepository { .. } => "Find its new location".to_owned(),
             Self::ForgetRepository { .. } => "Forget repository".to_owned(),
@@ -265,7 +270,7 @@ impl Action {
             | Self::AskToUpdate { .. }
             | Self::LeaveOut { .. }
             | Self::RenameBranch { .. }
-            | Self::ShowAlone(_)
+            | Self::OwnPage(_)
             | Self::GiveAnswer { .. }
             | Self::PutAway(_)
             | Self::BringBack(_)
@@ -273,6 +278,7 @@ impl Action {
             | Self::DisconnectComputer { .. }
             | Self::SetReview { .. } => false,
             Self::CloseSession(_)
+            | Self::ClosePage(_)
             | Self::RemoveWorktree { .. }
             | Self::ForgetRepository { .. }
             | Self::ForgetComputer(_) => true,
@@ -376,13 +382,20 @@ pub(crate) fn of_repository(
 /// Everything that can be done from a tab: where several share the screen,
 /// it is shown alone; any is closed. It is dragged onto a terminal to share
 /// the screen with it.
-pub(crate) fn of_tab(tab: &SessionId, shared: bool) -> Vec<Action> {
-    let mut actions = Vec::new();
-    if shared {
-        actions.push(Action::ShowAlone(tab.clone()));
+pub(crate) fn of_tab(tab: &SessionId, several: bool) -> Vec<Action> {
+    if several {
+        vec![Action::ClosePage(tab.clone())]
+    } else {
+        vec![Action::CloseSession(tab.clone())]
     }
-    actions.push(Action::CloseSession(tab.clone()));
-    actions
+}
+
+/// What can be done from the bar of a terminal that shares its page.
+pub(crate) fn of_bar(tab: &SessionId) -> Vec<Action> {
+    vec![
+        Action::OwnPage(tab.clone()),
+        Action::CloseSession(tab.clone()),
+    ]
 }
 
 /// What can be done about the update of a worktree: asking for it where it
@@ -830,13 +843,16 @@ mod tests {
     }
 
     #[test]
-    fn a_tab_is_shown_alone_and_closed() {
+    fn a_page_and_its_terminals_are_closed_and_taken_apart() {
         let tab = SessionId::new("3");
-        // One tab at a time: it can only be closed.
+        // A page that holds one terminal is that terminal.
         assert_eq!(labels(&of_tab(&tab, false)), ["Close tab"]);
-        // Several share the screen: any is shown alone, on it or not.
-        let actions = of_tab(&tab, true);
-        assert_eq!(labels(&actions), ["Show alone", "Close tab"]);
+        // One that holds several is closed with all of them.
+        assert_eq!(labels(&of_tab(&tab, true)), ["Close page"]);
+        assert!(of_tab(&tab, true)[0].takes_away());
+        // Each of them is taken off it from its bar, or closed.
+        let actions = of_bar(&tab);
+        assert_eq!(labels(&actions), ["Move to a page of its own", "Close tab"]);
         // Only closing takes something away.
         let taking: Vec<bool> = actions.iter().map(Action::takes_away).collect();
         assert_eq!(taking, [false, true]);
