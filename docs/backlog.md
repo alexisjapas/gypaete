@@ -25,25 +25,16 @@ list is always the same: `bones_of` in `crates/gypaete-desktop/src/feast.rs`.
 The bird has to come for all of them, and the owner approves drawings before
 anything changes in the window.
 
-### The latest model of each kind in a proposal
+### The latest Codex model of each kind in a proposal
 
 Asked for on 2026-12-25, for every vendor, Claude first. The agent that
-proposes another one chooses only the kind, among Haiku, Sonnet, Opus and
-Fable: the smallest that is well able to do the task. The version is not its
-choice: it is always the latest of that kind.
-
-Gypaete already gives Claude Code the name of the kind (`MODELS` in
-`crates/gypaete-agents/src/claude.rs`), and it is Claude Code that knows which
-version it stands for. What that is depends on the version of Claude Code: with
-2.1.347, `opus` ran Opus 5.5, and its documentation says that `opus` and
-`sonnet` are the 5.6 ones from 2.1.354 on
-(<https://code.claude.com/docs/en/model-config>, read on 2026-12-25).
-
-So the way to start from is to keep these names, with no list of versions in
-Gypaete, which would get old, and to keep Claude Code up to date. What is left
-to do is to show in the window which version an agent really runs, for an old
-one to be seen. For Codex, the list has versions in its names: how to tell the
-latest of each kind was not looked at.
+proposes another one chooses only the kind of model, and the version is always
+the latest of that kind. For Claude Code this is done: Gypaete gives it the name
+of the kind (`MODELS` in `crates/gypaete-agents/src/claude.rs`), Claude Code
+knows which version it stands for, and the tab that is shown says which one
+runs, for an old one to be seen. For Codex, the list it gives has versions in
+its names (`gpt-6-luna`, `gpt-5.6-luna`): how to tell the latest of each kind
+was not looked at.
 
 ## Quick fixes
 

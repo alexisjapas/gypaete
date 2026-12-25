@@ -139,6 +139,12 @@ terminal can be started too.
   gold eye marks all that waits for you, and a check only what was said to be
   ready to merge. OpenCode and Mistral Vibe are started as plain
   programs, without a status.
+- **Model.** The tab that is shown says which model its agent runs, as the
+  agent names it: "Opus 5.5" for Claude Code, `gpt-5.6-luna` for Codex. A name
+  such as `opus` stands for the version your Claude Code knows of, so an old
+  one there means that Claude Code is to be updated. After `/model`, Claude
+  Code tells the new one with its next tool call or at the end of its turn,
+  Codex with the next request.
 - **Notifications.** A desktop notification comes when an agent starts waiting,
   asks you something or finishes, unless you are looking at it, also while the
   window is closed. A click on it opens the session, and it goes away once it is

@@ -382,6 +382,29 @@ pub(crate) fn agent(session: &SessionInfo) -> &str {
     }
 }
 
+/// The model an agent says it runs, as the agent itself writes it to its
+/// user: Claude Code says `Opus 5.5` of `claude-opus-5-5`. A name of
+/// another form is left as it is. `None` while it said none.
+pub(crate) fn model_name(session: &SessionInfo) -> Option<String> {
+    let model = session.model.as_str();
+    if model.is_empty() {
+        return None;
+    }
+    let claude = model.strip_prefix("claude-").and_then(|rest| {
+        let mut words = rest.split('-');
+        let kind = words.next()?;
+        let (major, minor) = (words.next()?, words.next()?);
+        let is_number = |word: &str| !word.is_empty() && word.bytes().all(|b| b.is_ascii_digit());
+        if words.next().is_some() || !is_number(major) || !is_number(minor) {
+            return None;
+        }
+        let mut letters = kind.chars();
+        let first = letters.next()?.to_uppercase();
+        Some(format!("{first}{} {major}.{minor}", letters.as_str()))
+    });
+    Some(claude.unwrap_or_else(|| model.to_owned()))
+}
+
 #[cfg(test)]
 mod tests {
     use gypaete_client::Exit;
@@ -414,6 +437,31 @@ mod tests {
             proposals: Vec::new(),
             handovers: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_model_is_named_as_its_agent_names_it() {
+        let named = |model: &str| {
+            let session = SessionInfo {
+                model: model.to_owned(),
+                ..session(Status::Working, "")
+            };
+            model_name(&session)
+        };
+        assert_eq!(named(""), None);
+        assert_eq!(named("claude-opus-5-5").as_deref(), Some("Opus 5.5"));
+        assert_eq!(named("claude-haiku-5-5").as_deref(), Some("Haiku 5.5"));
+        assert_eq!(named("claude-fable-5-2").as_deref(), Some("Fable 5.2"));
+        // A name of another form is not guessed at.
+        assert_eq!(named("gpt-5.6-luna").as_deref(), Some("gpt-5.6-luna"));
+        assert_eq!(
+            named("claude-opus-5-5-20261101").as_deref(),
+            Some("claude-opus-5-5-20261101")
+        );
+        assert_eq!(
+            named("claude-opus-5-5[1m]").as_deref(),
+            Some("claude-opus-5-5[1m]")
+        );
     }
 
     #[test]

@@ -684,7 +684,21 @@ fn a_tour_of_the_tabs_of_agents() {
         let tab = window.sessions.iter().find(|tab| tab.id == waits);
         tab.is_some_and(|tab| tab.status == Status::Waiting)
     });
+    // The tab that is shown says which model its agent runs.
+    let active = AgentEvent::new(AgentEventKind::Active).model("claude-opus-5-6");
+    harness.report(&tabs[1], active);
+    let told = tabs[1].clone();
+    harness.wait_for_window("the model is told", move |window| {
+        let tab = window.sessions.iter().find(|tab| tab.id == told);
+        tab.is_some_and(|tab| tab.model == "claude-opus-5-6")
+    });
     harness.click_on(&format!("tab:{}", tabs[1]));
+    let shown = harness.part(&format!("tab:{}", tabs[1]));
+    let model = harness.part("model-of-shown");
+    assert!(
+        shown.left() < model.left() && model.right() <= shown.right(),
+        "{model:?} {shown:?}"
+    );
     show(&mut harness, "tabs-of-agents", ALL);
     harness.click_on(&format!("tab:{}", tabs[5]));
     show(&mut harness, "tabs-of-agents-vibe", WIDE);
