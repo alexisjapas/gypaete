@@ -159,7 +159,11 @@ impl Workspace {
         let gone = self.gone();
         let without_marble = if self.in_settings {
             // In the place of the terminal, until the user has chosen.
-            Some(self.settings_page(look, cx))
+            Some(if self.others.shown {
+                self.computers_page(look, cx)
+            } else {
+                self.settings_page(look, cx)
+            })
         } else if self.is_side_whole() {
             self.side_page(look, window, cx)
         } else if gone.is_some() {

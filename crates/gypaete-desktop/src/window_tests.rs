@@ -3919,6 +3919,8 @@ fn what_is_handed_over_is_shown_on_both_sides_and_can_be_withdrawn() {
 #[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
 fn a_worktree_says_that_its_work_is_ready_to_be_merged() {
     let mut harness = Harness::start("printf one; cat");
+    // High enough for the line of the worktree above what is under the list.
+    harness.resize(900., 320.);
     harness.wait_until("the first session", |snapshot| {
         snapshot.row_text(0) == "one"
     });

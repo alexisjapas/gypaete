@@ -9,6 +9,7 @@
 mod beside;
 mod bones;
 mod company;
+mod computers_page;
 mod connection;
 mod dialogs;
 mod ending;
@@ -83,6 +84,8 @@ use self::beside::Beside;
 #[cfg(test)]
 pub(crate) use self::beside::Side;
 use self::bones::Bones;
+#[cfg(test)]
+pub(crate) use self::computers_page::Step as PairingStep;
 pub(crate) use self::connection::{Connection, Connector, DaemonBuild, Reopen};
 pub(crate) use self::dialogs::{Compared, Said};
 pub(crate) use self::ending::End;
@@ -181,8 +184,8 @@ pub(crate) struct Workspace {
     listing_usage_again: bool,
     /// What draws the window again when a limit starts again.
     next_reset: Option<Task<()>>,
-    /// The agents are shown in the place of a terminal, for the user to
-    /// choose those that are offered.
+    /// A page is shown in the place of a terminal: the settings, or the
+    /// other computers when `others.shown` says so.
     pub(crate) in_settings: bool,
     /// The changes of a worktree, which are shown in the place of a
     /// terminal too.

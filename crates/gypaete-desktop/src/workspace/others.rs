@@ -116,6 +116,14 @@ pub(crate) struct Others {
     pub(crate) here: Vec<RepositoryInfo>,
     /// What follows what the link says.
     watching: Option<Task<()>>,
+    /// Which build the link of this window is, to tell from the one that
+    /// runs (ADR 0062).
+    pub(crate) link_build: Option<String>,
+    /// The page of the computers is the one in the place of the terminal,
+    /// when a page is.
+    pub(crate) shown: bool,
+    /// The pairing asked for in this window.
+    pub(crate) pairing: Option<super::computers_page::PairingShown>,
 }
 
 impl Others {
@@ -277,6 +285,7 @@ impl Workspace {
     /// that is not a trial starts the link when a computer is paired and
     /// none runs, as it starts the icon.
     pub(super) fn watch_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.others.link_build = gypaete_client::build_of(&link_program());
         let directory = self.connector.runtime_dir.clone();
         if self.connector.starts_daemon
             && gypaete_client::data_dir_from_env()
@@ -774,6 +783,9 @@ pub(crate) struct Indicator {
 impl Indicator {
     /// What the indicator says, in a few words.
     pub(crate) fn in_words(&self) -> String {
+        if self.paired == 0 {
+            return "No computer paired".to_owned();
+        }
         if self.no_link {
             return "Not linked".to_owned();
         }
@@ -783,6 +795,9 @@ impl Indicator {
 
     /// The same, in a sentence, for its tip.
     pub(crate) fn in_a_sentence(&self) -> String {
+        if self.paired == 0 {
+            return "No other computer is paired with this one. A click here pairs one.".to_owned();
+        }
         if self.no_link {
             return "The link to the other computers does not run.".to_owned();
         }
@@ -805,8 +820,8 @@ impl Indicator {
 }
 
 impl Others {
-    /// What the indicator says; `None` while this computer has no link and
-    /// is paired with none: nothing is said of other computers then.
+    /// What the indicator says. It is always there, for it opens the page of
+    /// the computers (ADR 0062).
     pub(crate) fn indicator(&self) -> Option<Indicator> {
         match &self.link {
             Some(link) => Some(Indicator {
@@ -815,13 +830,12 @@ impl Others {
                 paired: link.computers.len(),
                 no_link: false,
             }),
-            None if !self.computers.is_empty() => Some(Indicator {
+            None => Some(Indicator {
                 open: false,
                 connected: 0,
                 paired: self.computers.len(),
                 no_link: true,
             }),
-            None => None,
         }
     }
 }

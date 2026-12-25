@@ -139,6 +139,8 @@ pub(crate) enum Action {
     ForgetRepository {
         repository: String,
     },
+    /// Forgets a paired computer, after a question (ADR 0051).
+    ForgetComputer(String),
     /// Has the work of the worktrees of a repository reviewed when it is
     /// ready, by an agent that did not write it (ADR 0058), or not.
     SetReview {
@@ -191,6 +193,7 @@ impl Action {
             Self::RemoveWorktree { .. } => "Remove worktree".to_owned(),
             Self::FindRepository { .. } => "Find its new location".to_owned(),
             Self::ForgetRepository { .. } => "Forget repository".to_owned(),
+            Self::ForgetComputer(_) => "Forget computer".to_owned(),
             Self::SetReview { on: true, .. } => "Review the work that is ready".to_owned(),
             Self::SetReview { on: false, .. } => "Stop reviewing the work that is ready".to_owned(),
         }
@@ -255,9 +258,10 @@ impl Action {
             | Self::BringBack(_)
             | Self::FindRepository { .. }
             | Self::SetReview { .. } => false,
-            Self::CloseSession(_) | Self::RemoveWorktree { .. } | Self::ForgetRepository { .. } => {
-                true
-            }
+            Self::CloseSession(_)
+            | Self::RemoveWorktree { .. }
+            | Self::ForgetRepository { .. }
+            | Self::ForgetComputer(_) => true,
         }
     }
 }

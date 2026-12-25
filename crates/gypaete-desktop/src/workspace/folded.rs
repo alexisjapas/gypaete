@@ -72,6 +72,10 @@ impl Workspace {
             // What is said of it is a line of words.
             footer += TEXT_SIZE * 1.3 + FOLDED_FOOTER_GAP;
         }
+        if self.others.indicator().is_some() {
+            // The dot that says whether the others come in.
+            footer += super::list::INDICATOR_DOT + FOLDED_FOOTER_GAP;
+        }
         let (above, under) = look.around_the_list();
         window.viewport_size().height - HEADER_HEIGHT - above - under - GROUND - footer
     }
