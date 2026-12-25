@@ -9,6 +9,7 @@
 mod beside;
 mod bones;
 mod company;
+mod folds;
 mod frame;
 mod handovers;
 mod look;
@@ -67,6 +68,7 @@ use self::beside::Beside;
 #[cfg(test)]
 pub(crate) use self::beside::Side;
 use self::bones::Bones;
+use self::folds::Folds;
 use self::order::Landing;
 use self::questions::Questions;
 use self::remotes::{Exchange, Remotes};
@@ -412,6 +414,7 @@ pub(crate) struct Workspace {
     beside: Beside,
     /// Which worktrees can be merged at once.
     groups: Groups,
+    folds: Folds,
     /// What goes on with the remotes.
     remotes: Remotes,
     /// The place whose tabs are shown.
@@ -582,6 +585,7 @@ impl Workspace {
             sheets: Sheets::new(cx),
             beside: Beside::new(left.side_share),
             groups: Groups::default(),
+            folds: Folds::default(),
             remotes: Remotes::default(),
             place: Place::default(),
             looked_at: left.looked_at.clone(),
@@ -2495,7 +2499,10 @@ impl Workspace {
             let _ = this.update_in(cx, |this, window, cx| match added {
                 // As for a removal: a daemon older than this window does
                 // not say that its repositories changed.
-                Ok(_) => this.list_worktrees(window, cx),
+                Ok(added) => {
+                    this.folds.unfold(&added.name);
+                    this.list_worktrees(window, cx);
+                }
                 Err(why) => {
                     let refusal = Said::Refusal {
                         what: "The repository was not added".to_owned(),
@@ -2536,7 +2543,10 @@ impl Workspace {
             let relocated = relocating.await;
             let _ = this.update_in(cx, |this, window, cx| match relocated {
                 // As for an addition: asked without waiting to be told.
-                Ok(_) => this.list_worktrees(window, cx),
+                Ok(added) => {
+                    this.folds.unfold(&added.name);
+                    this.list_worktrees(window, cx);
+                }
                 Err(why) => {
                     let refusal = Said::Refusal {
                         what: format!("{repository} was not found there"),

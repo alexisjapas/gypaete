@@ -25,6 +25,7 @@ the [user guide](guide.md).
 | What agents ask, the documents to accept and the points to follow, in one panel by project, kept on disk; the answers given to the agent as a message | 3 | Implemented for Claude Code, tried in tests; the real one asked, and went on with the answer, in a few tries on a throwaway repository |
 | An explanation an agent writes with `gypaete tell`, read on a sheet beside its terminal, selected and copied | 3 | Implemented for Claude Code, tried in tests; the command was run by hand in a session, not yet by the real agent |
 | A word in the window when a second agent is opened in a folder where one runs | 3 | Implemented, tried in tests only |
+| Repositories where nothing is active folded to their name in the list, and unfolded by a click on it | 3 | Implemented, tried in tests only |
 | What is left of the subscription of Claude Code, in a bar under the terminal | 3 | Implemented; the real Claude Code 2.1.347 reported it to a daemon once, and the bar was tried in tests only |
 | The changes of a worktree, file by file, opened before it is merged | 3 | Implemented, tried in tests only |
 | Comments on the lines of these changes, sent to an agent of the worktree at once | 3 | Implemented for Claude Code, tried in tests; the real one took such a message whole |

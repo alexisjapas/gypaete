@@ -1111,7 +1111,7 @@ impl Workspace {
     /// The mark of a place. A question that is open there comes first: what
     /// is ready stays so meanwhile. One that came to its end has that of what
     /// is done, whatever its tabs are.
-    fn mark_of(&self, place: &Place, tabs: &[&SessionInfo]) -> Option<Mark> {
+    pub(super) fn mark_of(&self, place: &Place, tabs: &[&SessionInfo]) -> Option<Mark> {
         if let Some(mark) = self.mark_of_merge(place) {
             return Some(mark);
         }
@@ -1254,7 +1254,7 @@ impl Workspace {
             .flex_col()
             .pt(above)
             .pb(under);
-        list = Self::takes_places(list, cx);
+        list = self.notes_the_pointer(Self::takes_places(list, cx), cx);
         let rows = places::rows(&self.sessions, &self.worktrees);
         if look.folded {
             return list
@@ -1262,6 +1262,9 @@ impl Workspace {
                 .child(self.empty_part_of_the_list(look, cx));
         }
         for (index, row) in rows.into_iter().enumerate() {
+            if matches!(&row, Row::Worktree(line) if self.is_folded(&line.place.repository)) {
+                continue;
+            }
             let onto = self.repository_at(&row).map(str::to_owned);
             let ends = match &row {
                 Row::Terminals | Row::Separator => (false, false),
@@ -1940,6 +1943,7 @@ impl Workspace {
                     .truncate()
                     .child(SharedString::from(name.clone())),
             );
+        let line = self.foldable(line, &name, look, cx);
         if !listed {
             return line;
         }
@@ -4034,6 +4038,7 @@ impl Render for Workspace {
         self.say_what_is_looked_at(window);
         self.note_what_is_reviewed(window, cx);
         self.try_groups(cx);
+        self.look_at_folds();
         // Let go of where it goes nowhere: it is no longer over anything.
         if !cx.has_active_drag() {
             self.dropping = None;
