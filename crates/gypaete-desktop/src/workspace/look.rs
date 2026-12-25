@@ -9,8 +9,7 @@ use std::time::Duration;
 use gpui::{
     AnyElement, AnyView, App, Bounds, ClickEvent, Context, CursorStyle, Div, DragMoveEvent,
     ElementId, EmptyView, FontWeight, Hsla, MouseButton, MouseDownEvent, Pixels, Point,
-    SharedString, Stateful, Window, anchored, deferred, div, font, img, point, prelude::*, px,
-    relative, size,
+    SharedString, Stateful, Window, div, font, img, point, prelude::*, px, relative, size,
 };
 use gypaete_client::{SessionInfo, Status, WorktreeInfo};
 
@@ -276,30 +275,6 @@ pub(super) fn button(
     } else {
         button.hover(move |style| style.border_color(colors.accent))
     }
-}
-
-/// The box of a menu. A click elsewhere closes it.
-pub(super) fn menu_box(look: Look, cx: &mut Context<Workspace>) -> Stateful<Div> {
-    let colors = look.colors;
-    div()
-        .id("menu")
-        .occlude()
-        .flex()
-        .flex_col()
-        .p(px(4.))
-        .bg(colors.raised)
-        .border_1()
-        .border_color(colors.line)
-        .rounded(px(8.))
-        .shadow_lg()
-        .ours()
-        .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, window, cx| {
-            this.menu = None;
-            this.show_selection(window, cx);
-            // The terminal keeps the focus it was just given, even
-            // when the click is on nothing.
-            window.prevent_default();
-        }))
 }
 
 /// The main button of what is asked, which is red when it takes something
@@ -2133,77 +2108,6 @@ impl Workspace {
     }
 
     // --------------------------------------------------------------- Asked
-
-    /// The keys that do what a menu offers. They are for what is shown: a
-    /// menu of something else does not have them.
-    fn keys_of(&self, action: &Action) -> Option<&'static str> {
-        match action {
-            Action::NewTab {
-                place,
-                runs: Runs::Terminal,
-            } if *place == self.place => Some("Ctrl+Shift+T"),
-            Action::NewTask { repository } if *repository == self.place.repository => {
-                Some("Ctrl+Shift+N")
-            }
-            Action::ShowChanges(place) if *place == self.place && self.review().is_none() => {
-                Some("Ctrl+Shift+D")
-            }
-            // It closes what is on the side while that has the keys.
-            Action::CloseSession(tab)
-                if self.selected() == Some(tab) && !self.keys_are_for_side() =>
-            {
-                Some("Ctrl+Shift+W")
-            }
-            _ => None,
-        }
-    }
-
-    /// The menu that is open, kept inside the window.
-    fn open_menu_box(&self, look: Look, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let colors = look.colors;
-        // What is chosen for a proposal is under its button.
-        let menu = self.menu.as_ref().filter(|menu| menu.choice.is_none())?;
-        let mut items = menu_box(look, cx);
-        for (index, action) in menu.actions.iter().enumerate() {
-            if index > 0 && action.is_apart_from(&menu.actions[index - 1]) {
-                items = items.child(div().my(px(4.)).border_t_1().border_color(colors.line));
-            }
-            let to_do = action.clone();
-            let color = if action.takes_away() {
-                colors.failed
-            } else {
-                colors.text
-            };
-            items = items.child(
-                div()
-                    .id(("menu-item", index))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(28.))
-                    .px(px(12.))
-                    .py(px(4.))
-                    .rounded(px(5.))
-                    .text_color(color)
-                    .cursor_pointer()
-                    .hover(move |style| style.bg(colors.accent).text_color(colors.on_accent))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.choose(to_do.clone(), window, cx);
-                    }))
-                    .child(action.said())
-                    // Of the color of the line, which changes under the
-                    // pointer.
-                    .children(self.keys_of(action).map(|keys| small(keys).opacity(0.7))),
-            );
-        }
-        let menu = deferred(
-            anchored()
-                .position(menu.at)
-                .snap_to_window_with_margin(px(4.))
-                .child(items),
-        );
-        Some(menu.into_any_element())
-    }
 }
 
 impl Workspace {

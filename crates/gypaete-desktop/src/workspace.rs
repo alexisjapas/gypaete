@@ -14,6 +14,7 @@ mod ending;
 mod frame;
 mod handovers;
 mod look;
+mod menus;
 mod order;
 mod panes;
 mod proposals;
@@ -45,8 +46,8 @@ use gpui::{
 };
 use gypaete_client::{
     self as client, AgentChoice, AgentInfo, Client, ClientError, ClientEvent, CreateSession, Known,
-    Question, QuestionChange, RuntimeDir, SessionId, SessionInfo, Usage, WindowRequest,
-    WindowSocket, WorktreeInfo, notices, place_label, replace_daemon,
+    Question, RuntimeDir, SessionId, SessionInfo, Usage, WindowRequest, WindowSocket, WorktreeInfo,
+    notices, place_label, replace_daemon,
 };
 
 use crate::cli::Options;
@@ -76,7 +77,7 @@ pub(crate) use self::ending::End;
 use self::order::Landing;
 use self::panes::Dropping;
 use self::questions::Questions;
-use self::remotes::{Exchange, Remotes};
+use self::remotes::Remotes;
 use self::review::Reviews;
 use self::sheets::Sheets;
 use self::together::Groups;
@@ -1294,97 +1295,6 @@ impl Workspace {
             .map(|session| (session.id.clone(), session.status_unix_ms))
             .collect();
         self.read.extend(on_screen);
-    }
-
-    /// Opens a menu where a line of the list, or a tab, was clicked.
-    fn open_menu(
-        &mut self,
-        at: Point<Pixels>,
-        actions: Vec<Action>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if actions.is_empty() {
-            return;
-        }
-        self.prompt = None;
-        self.naming = None;
-        self.renaming = None;
-        self.said = None;
-        self.menu = Some(Menu {
-            at,
-            actions,
-            choice: None,
-        });
-        // The next key closes it, and is not for the terminal.
-        window.focus(&self.focus_handle, cx);
-        cx.notify();
-    }
-
-    /// Does what was chosen in a menu. What takes something away that
-    /// cannot be brought back is asked first.
-    pub(crate) fn choose(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
-        self.menu = None;
-        // What is shown has the keys again, unless what follows takes them.
-        self.show_selection(window, cx);
-        match action {
-            Action::NewTab { place, runs } => self.open_tab(&place, &runs, window, cx),
-            Action::NewWorktree { repository, runs } => {
-                self.ask_for_worktree(repository, runs, window, cx);
-            }
-            Action::ShowChanges(place) => self.open_review(&place, window, cx),
-            Action::GiveAnswer {
-                question, session, ..
-            } => self.send_answer(question, Some(session), window, cx),
-            Action::PutAway(id) => {
-                self.change_question(id, QuestionChange::PutAway, window, cx);
-            }
-            Action::BringBack(id) => {
-                self.change_question(id, QuestionChange::BringBack, window, cx);
-            }
-            Action::Push { place, .. } => self.exchange(place, Exchange::Push, window, cx),
-            Action::Pull { place, .. } => self.exchange(place, Exchange::Pull, window, cx),
-            Action::Fetch(place) => self.exchange(place, Exchange::Fetch, window, cx),
-            Action::NewTask { repository } => self.ask_for_task(Some(repository), window, cx),
-            Action::MarkReady { name, path, ready } => {
-                self.mark_ready(name, path, ready, window, cx);
-            }
-            Action::AskToUpdate {
-                repository,
-                worktree,
-            } => self.ask_to_update(repository, worktree, window, cx),
-            Action::LeaveOut {
-                repository,
-                worktree,
-            } => self.leave_out(repository, worktree, window, cx),
-            Action::RenameBranch {
-                repository,
-                worktree,
-                branch,
-            } => {
-                self.prompt = None;
-                self.naming = None;
-                self.said = None;
-                self.renaming = Some(RenamePrompt::new(&repository, &worktree, &branch));
-                // What is typed is for the prompt, not for the terminal.
-                window.focus(&self.focus_handle, cx);
-                cx.notify();
-            }
-            Action::ShowAlone(session) => self.show_alone(session, window, cx),
-            Action::CloseSession(session) => self.ask_to_close(session, window, cx),
-            Action::RemoveWorktree {
-                repository,
-                worktree,
-            } => {
-                self.ask_to_remove(repository, worktree, window, cx);
-            }
-            Action::FindRepository { repository } => {
-                self.ask_for_location(repository, window, cx);
-            }
-            Action::ForgetRepository { repository } => {
-                self.say(Said::Forgetting { repository }, window, cx);
-            }
-        }
     }
 
     /// Opens a tab in a place: an agent or a shell, started in the
