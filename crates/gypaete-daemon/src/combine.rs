@@ -96,15 +96,179 @@ pub(crate) fn try_pair(
     Ok(answer)
 }
 
+/// Above so many that go with the main branch, the largest set is not looked
+/// for: each is taken, in the order of the list, that goes with those before
+/// it. Up to there, the sets that are gone through are at most 2^16, which
+/// takes no time beside one run of git.
+const LARGEST_AMONG: usize = 16;
+
+/// What [`try_pair`] answers: the commit two make, or the files that
+/// conflict.
+type Trial = Result<String, Vec<String>>;
+
+/// Which of these commits are merged at once onto `base`: the most of them,
+/// and of sets as large, the one whose first ones come first in the list.
+/// They are merged in the order of the list. Each that is left out says what
+/// it conflicts with: the main branch, one that goes, or all of them
+/// together.
+///
+/// Each one is tried on `base`, then each pair, the second on what the first
+/// makes with `base`: for ten, 10 + 45 trials, which `tried` keeps. The
+/// largest set where no two conflict is then merged one after the other,
+/// which costs one trial more for each beyond the second: the first two are
+/// already known. One that conflicts all the same, as three can where no two
+/// do, gives way to the next, but not to more than one for each candidate.
+pub(crate) fn largest_set<E>(
+    base: &str,
+    candidates: &[&Candidate],
+    mut tried: impl FnMut(&str, &str) -> Result<Trial, E>,
+) -> Result<Vec<CombinedMember>, E> {
+    let alone = (candidates.iter())
+        .map(|candidate| tried(base, &candidate.head))
+        .collect::<Result<Vec<Trial>, E>>()?;
+    let fine: Vec<usize> = (0..candidates.len())
+        .filter(|&at| alone[at].is_ok())
+        .collect();
+    let mut chosen = None;
+    if fine.len() <= LARGEST_AMONG {
+        // Which of them conflict two by two, as bits of their places in `fine`.
+        let mut apart = vec![0_u32; fine.len()];
+        for first in 0..fine.len() {
+            for second in first + 1..fine.len() {
+                let onto = made(base, &alone, fine[first]);
+                if tried(onto, &candidates[fine[second]].head)?.is_err() {
+                    apart[first] |= 1 << second;
+                    apart[second] |= 1 << first;
+                }
+            }
+        }
+        let mut failed = 0;
+        'sizes: for size in (1..=fine.len()).rev() {
+            for set in combinations(fine.len(), size) {
+                let bits = set.iter().fold(0_u32, |bits, &at| bits | 1 << at);
+                if set.iter().any(|&at| apart[at] & bits != 0) {
+                    continue;
+                }
+                let members: Vec<usize> = set.iter().map(|&at| fine[at]).collect();
+                if chained(base, candidates, &members, &mut tried)?.is_some() {
+                    chosen = Some(members);
+                    break 'sizes;
+                }
+                failed += 1;
+                if failed > fine.len() {
+                    break 'sizes;
+                }
+            }
+        }
+    }
+    let chosen = match chosen {
+        Some(chosen) => chosen,
+        None => {
+            let mut together = base.to_owned();
+            let mut chosen = Vec::new();
+            for &at in &fine {
+                if let Ok(commit) = tried(&together, &candidates[at].head)? {
+                    together = commit;
+                    chosen.push(at);
+                }
+            }
+            chosen
+        }
+    };
+    let together = chained(base, candidates, &chosen, &mut tried)?;
+    let mut members = Vec::with_capacity(candidates.len());
+    for (at, candidate) in candidates.iter().enumerate() {
+        let conflict = if chosen.contains(&at) {
+            None
+        } else if let Err(files) = &alone[at] {
+            Some(Conflict {
+                with: Vec::new(),
+                files: files.clone(),
+            })
+        } else {
+            let mut with_one = None;
+            for &other in &chosen {
+                let (first, second) = (at.min(other), at.max(other));
+                let onto = made(base, &alone, first);
+                if let Err(files) = tried(onto, &candidates[second].head)? {
+                    with_one = Some(Conflict {
+                        with: vec![candidates[other].name.clone()],
+                        files,
+                    });
+                    break;
+                }
+            }
+            let files = match (&with_one, &together) {
+                (None, Some(together)) => tried(together, &candidate.head)?.err(),
+                _ => None,
+            };
+            Some(with_one.unwrap_or_else(|| Conflict {
+                with: (chosen.iter())
+                    .map(|&other| candidates[other].name.clone())
+                    .collect(),
+                files: files.unwrap_or_default(),
+            }))
+        };
+        members.push(CombinedMember {
+            name: candidate.name.clone(),
+            conflict,
+        });
+    }
+    Ok(members)
+}
+
+/// What the candidate at `at` makes with `base`, which goes.
+fn made<'a>(base: &'a str, alone: &'a [Trial], at: usize) -> &'a str {
+    alone[at].as_deref().unwrap_or(base)
+}
+
+/// What these candidates make, merged one after the other onto `base`, or
+/// nothing if one of them conflicts.
+fn chained<E>(
+    base: &str,
+    candidates: &[&Candidate],
+    members: &[usize],
+    tried: &mut impl FnMut(&str, &str) -> Result<Trial, E>,
+) -> Result<Option<String>, E> {
+    let mut together = base.to_owned();
+    for &at in members {
+        match tried(&together, &candidates[at].head)? {
+            Ok(commit) => together = commit,
+            Err(_) => return Ok(None),
+        }
+    }
+    Ok(Some(together))
+}
+
+/// The sets of `size` numbers below `count`, each in increasing order, the
+/// sets in the order of a dictionary: those with the smallest numbers first.
+fn combinations(count: usize, size: usize) -> impl Iterator<Item = Vec<usize>> {
+    let mut next = (size <= count).then(|| (0..size).collect::<Vec<usize>>());
+    std::iter::from_fn(move || {
+        let current = next.take()?;
+        let mut moved = current.clone();
+        // The last place that can still go further.
+        let last = (0..size).rev().find(|&place| moved[place] < count - size + place);
+        if let Some(place) = last {
+            moved[place] += 1;
+            for after in place + 1..size {
+                moved[after] = moved[after - 1] + 1;
+            }
+            next = Some(moved);
+        }
+        Some(current)
+    })
+}
+
 impl Repositories {
     /// Where the worktrees of a repository are put together.
     pub(crate) fn merging_folder(&self, repository: &str) -> PathBuf {
         self.together_dir().join(repository).join(MERGING_FOLDER)
     }
 
-    /// Which of these worktrees can be merged at once, in this order: each
-    /// that does not conflict with those before it that can. One that is not
-    /// there, or not at that commit, is not told of.
+    /// Which of these worktrees can be merged at once: the most of them, in
+    /// the order of the list (see [`largest_set`]). One that is not there, or
+    /// not at that commit, is not told of.
     pub(crate) fn try_together(
         &self,
         repository: &str,
@@ -147,55 +311,8 @@ impl Repositories {
         base: &str,
         candidates: &[&Candidate],
     ) -> Result<Vec<CombinedMember>, GitError> {
-        let mut together = base.to_owned();
-        let mut taken: Vec<&Candidate> = Vec::new();
-        let mut members = Vec::new();
-        for candidate in candidates {
-            let conflict = match self.tried(directory, &together, &candidate.head)? {
-                Ok(commit) => {
-                    together = commit;
-                    taken.push(candidate);
-                    None
-                }
-                Err(files) => {
-                    Some(self.conflict_of(directory, base, &taken, &candidate.head, files)?)
-                }
-            };
-            members.push(CombinedMember {
-                name: candidate.name.clone(),
-                conflict,
-            });
-        }
-        Ok(members)
-    }
-
-    /// What a commit conflicts with that does not go with `taken`, one or all
-    /// of them.
-    fn conflict_of(
-        &self,
-        directory: &Path,
-        base: &str,
-        taken: &[&Candidate],
-        head: &str,
-        files: Vec<String>,
-    ) -> Result<Conflict, GitError> {
-        if let Err(files) = self.tried(directory, base, head)? {
-            return Ok(Conflict {
-                with: Vec::new(),
-                files,
-            });
-        }
-        for other in taken {
-            if let Err(files) = self.tried(directory, &other.head, head)? {
-                return Ok(Conflict {
-                    with: vec![other.name.clone()],
-                    files,
-                });
-            }
-        }
-        Ok(Conflict {
-            with: taken.iter().map(|other| other.name.clone()).collect(),
-            files,
+        largest_set(base, candidates, |onto, merged| {
+            self.tried(directory, onto, merged)
         })
     }
 
@@ -733,4 +850,165 @@ pub(crate) fn has_check(main: &Path) -> Result<(), ErrorReply> {
         return Err(failed(format!("{} is not executable", script.display())));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+    use std::convert::Infallible;
+
+    use super::*;
+
+    /// A git where a commit is the names that were merged, after `base`, and
+    /// where these sets conflict once all of them are in. A set of one
+    /// conflicts with the main branch. It counts what it is asked, once for
+    /// each pair, as `answers` keeps them.
+    struct Trials {
+        conflicts: Vec<Vec<&'static str>>,
+        answers: HashMap<(String, String), Trial>,
+    }
+
+    impl Trials {
+        fn new(conflicts: &[&[&'static str]]) -> Self {
+            Self {
+                conflicts: conflicts.iter().map(|set| set.to_vec()).collect(),
+                answers: HashMap::new(),
+            }
+        }
+
+        fn choose(&mut self, names: &[&str]) -> Vec<(String, Option<Vec<String>>)> {
+            let candidates: Vec<Candidate> = (names.iter())
+                .map(|name| Candidate {
+                    name: (*name).to_owned(),
+                    head: (*name).to_owned(),
+                })
+                .collect();
+            let candidates: Vec<&Candidate> = candidates.iter().collect();
+            let members = largest_set("base", &candidates, |onto, merged| {
+                Ok::<_, Infallible>(self.tried(onto, merged))
+            });
+            let members = members.unwrap_or_else(|never| match never {});
+            (members.into_iter())
+                .map(|member| (member.name, member.conflict.map(|conflict| conflict.with)))
+                .collect()
+        }
+
+        fn tried(&mut self, onto: &str, merged: &str) -> Trial {
+            let pair = (onto.to_owned(), merged.to_owned());
+            if let Some(answer) = self.answers.get(&pair) {
+                return answer.clone();
+            }
+            let mut there: Vec<&str> = onto.split('+').skip(1).collect();
+            there.push(merged);
+            let conflicts = self.conflicts.iter().any(|set| {
+                set.contains(&merged) && set.iter().all(|name| there.contains(name))
+            });
+            let answer = if conflicts {
+                Err(vec![format!("{merged}.rs")])
+            } else {
+                Ok(format!("{onto}+{merged}"))
+            };
+            self.answers.insert(pair, answer.clone());
+            answer
+        }
+    }
+
+    fn goes(name: &str) -> (String, Option<Vec<String>>) {
+        (name.to_owned(), None)
+    }
+
+    fn out(name: &str, with: &[&str]) -> (String, Option<Vec<String>>) {
+        let with = with.iter().map(|other| (*other).to_owned()).collect();
+        (name.to_owned(), Some(with))
+    }
+
+    #[test]
+    fn the_first_that_conflicts_with_two_that_go_together_is_left_out() {
+        // As on 2026-12-25: the first conflicted with each of the two others.
+        let first = "review-in-words-step-1";
+        let mut trials = Trials::new(&[&[first, "zoom"], &[first, "proposal-in-its-tile"]]);
+        assert_eq!(
+            trials.choose(&[first, "zoom", "proposal-in-its-tile"]),
+            [
+                out(first, &["zoom"]),
+                goes("zoom"),
+                goes("proposal-in-its-tile"),
+            ]
+        );
+    }
+
+    #[test]
+    fn of_sets_as_large_the_one_of_the_first_goes() {
+        let mut trials = Trials::new(&[&["a", "b"]]);
+        assert_eq!(
+            trials.choose(&["a", "b", "c"]),
+            [goes("a"), out("b", &["a"]), goes("c")]
+        );
+        let mut trials = Trials::new(&[&["a", "b"], &["a", "c"], &["b", "c"]]);
+        assert_eq!(
+            trials.choose(&["a", "b", "c"]),
+            [goes("a"), out("b", &["a"]), out("c", &["a"])]
+        );
+    }
+
+    #[test]
+    fn three_that_conflict_only_together_leave_one_out() {
+        let mut trials = Trials::new(&[&["a", "b", "c"]]);
+        assert_eq!(
+            trials.choose(&["a", "b", "c", "d"]),
+            [goes("a"), goes("b"), out("c", &["a", "b", "d"]), goes("d")]
+        );
+    }
+
+    #[test]
+    fn one_that_conflicts_with_the_main_branch_says_so() {
+        let mut trials = Trials::new(&[&["a"]]);
+        assert_eq!(
+            trials.choose(&["a", "b", "c"]),
+            [out("a", &[]), goes("b"), goes("c")]
+        );
+    }
+
+    #[test]
+    fn ten_that_are_ready_cost_a_trial_for_each_pair() {
+        let names = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"];
+        let mut trials = Trials::new(&[]);
+        assert!(trials.choose(&names).iter().all(|(_, out)| out.is_none()));
+        // Each on the main branch, each pair, and the eight that are added
+        // to the first two.
+        assert_eq!(trials.answers.len(), 10 + 45 + 8);
+        // Asked again, nothing is run.
+        trials.choose(&names);
+        assert_eq!(trials.answers.len(), 63);
+
+        // The first conflicts with all others: it costs no more.
+        let conflicts: Vec<[&str; 2]> = names[1..].iter().map(|name| ["a", *name]).collect();
+        let conflicts: Vec<&[&str]> = conflicts.iter().map(<[&str; 2]>::as_slice).collect();
+        let mut trials = Trials::new(&conflicts);
+        let chosen = trials.choose(&names);
+        assert_eq!(chosen[0], out("a", &["b"]));
+        assert!(chosen[1..].iter().all(|(_, out)| out.is_none()));
+        assert_eq!(trials.answers.len(), 10 + 45 + 7);
+    }
+
+    #[test]
+    fn many_are_taken_in_the_order_of_the_list() {
+        let names: Vec<String> = (0..=LARGEST_AMONG).map(|at| format!("w{at}")).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let mut trials = Trials::new(&[&["w0", "w1"]]);
+        let chosen = trials.choose(&names);
+        assert_eq!(chosen[1], out("w1", &["w0"]));
+        assert!(chosen.iter().filter(|(_, out)| out.is_some()).count() == 1);
+    }
+
+    #[test]
+    fn combinations_come_in_the_order_of_a_dictionary() {
+        let all: Vec<Vec<usize>> = combinations(4, 2).collect();
+        assert_eq!(
+            all,
+            [[0, 1], [0, 2], [0, 3], [1, 2], [1, 3], [2, 3]].map(Vec::from)
+        );
+        assert_eq!(combinations(3, 3).count(), 1);
+        assert_eq!(combinations(2, 3).count(), 0);
+    }
 }

@@ -505,7 +505,7 @@ impl Workspace {
 
     /// The names of the worktrees of a repository that go together, when at
     /// least two do.
-    pub(super) fn group_of(&self, repository: &str) -> Option<Vec<&str>> {
+    pub(crate) fn group_of(&self, repository: &str) -> Option<Vec<&str>> {
         let answer = self.groups.tried.get(repository)?.answer.as_ref()?;
         let going = answer.members.iter();
         let going: Vec<&str> = going
@@ -563,8 +563,11 @@ impl Workspace {
         if self.is_merging(&place.repository) {
             return Some(Voices::ours("to update after this merge"));
         }
-        self.group_of(&place.repository)?;
+        // Said whether others go or not: that is why there is no button.
         let answer = self.groups.tried.get(&place.repository)?.answer.as_ref()?;
+        if answer.base.is_empty() {
+            return None;
+        }
         let mut members = answer.members.iter();
         let member = members.find(|member| member.name == place.worktree)?;
         let label = |name: &str| self.label_of(&place.repository, name);
