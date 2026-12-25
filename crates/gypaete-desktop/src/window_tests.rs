@@ -4971,6 +4971,11 @@ fn terminals_are_taken_apart_and_brought_together_over_the_tabs() {
     harness.resize(700., 700.);
     harness.part("cramped");
     harness.picture("a_cramped_page");
+    harness.click_on(&format!("bar:{one}"));
+    harness.wait_for_window("a click on a bar shows that one", |window| {
+        window.selected() == Some(one)
+    });
+    harness.part(&format!("pane:{one}"));
     harness.resize(1100., 700.);
     harness.draw();
     harness.act(|window, _, _| {

@@ -183,8 +183,10 @@ the program.
   trees of the repositories the daemon knows, and the sessions of the one
   that is chosen as tabs above their terminal
   ([ADR-0024](adr/0024-the-window-shows-worktrees-with-tabs.md)).
-  A tab is an agent or a shell, and a working tree holds as many as are
-  opened in it; several share the screen once they are dragged there. The
+  A tab is a page, which holds one terminal or several side by side
+  ([ADR-0063](adr/0063-a-tab-is-a-page-and-a-new-tab-opens-a-page-of-its-own.md)):
+  each terminal is an agent or a shell, and a working tree holds as many as
+  are opened in it. The
   `+` of a repository makes a worktree, for which a name is proposed, and
   starts the agent that is preferred in it
   ([ADR-0025](adr/0025-the-daemon-knows-which-agents-are-offered.md)).
@@ -354,7 +356,7 @@ not the runtime directory: `$GYPAETE_DATA_DIR` if set, else
 | `theme` | The theme the window was left in, `light` or `dark`. Written by the window, not by the daemon. |
 | `list` | The width the user gave the list of the window, in pixels, and `folded` when it was left folded. Written by the window, not by the daemon. |
 | `settings` | Who draws the title and the buttons of the window (`frame desktop`, `own` or `bare`), and whether anything moves in it (`animations on` or `off`). Written by the window, not by the daemon, once a choice is made. |
-| `window.json` | How the last window was left: its size and whether it filled the screen, the tab it showed, the tabs that were looked at, how they shared the screen, which turns of agents were read, of which commits the changes were opened, the comments on them that were not sent, and the answers to questions that were not. Written by the window, not by the daemon, half a second after one of them changed and when it closes. Written beside itself and renamed. What cannot be read of it is as if it were not there. |
+| `window.json` | How the last window was left: its size and whether it filled the screen, the tab it showed, the tabs that were looked at, the pages of each working tree in their order, which turns of agents were read, of which commits the changes were opened, the comments on them that were not sent, and the answers to questions that were not. Written by the window, not by the daemon, half a second after one of them changed and when it closes. Written beside itself and renamed. What cannot be read of it is as if it were not there. |
 | `repositories.lock` | Locked while that list is changed, so that two daemons sharing the directory do not lose each other's change. |
 | `agents.json` | Which agents the user wants offered where one is started, and which one is preferred ([ADR-0025](adr/0025-the-daemon-knows-which-agents-are-offered.md)). Not there until a choice is made. Written beside itself and renamed. A file that cannot be read is left as it is: the agents are not listed until it is dealt with. |
 | `ready.json` | The worktrees that were said to be ready to be merged ([ADR-0028](adr/0028-the-agent-of-a-worktree-says-it-is-ready-to-merge.md)): the path of each, the commit it was said of, what was done, and the session it was said from; and where its review is ([ADR-0058](adr/0058-an-agent-that-did-not-write-a-change-reviews-it.md)): its step and round, the commit it read, its reviewer and its author, and the verdict, with each point and what the author answered. Written beside itself and renamed, under the lock `ready.lock`. A file that cannot be read is left as it is: nothing is shown as ready until it is dealt with. |
@@ -1665,23 +1667,50 @@ one that is shown is brought into sight. From the list and the tabs:
   close its tabs. One that is merged has it at once: the question says, when
   it is so, that its agent said something that was not read. One that is in the main branch without having been said to be ready
   says nothing: it cannot be told for sure from one whose work begins.
-- **Tabs share the screen** once one is dragged onto a terminal: near an
-  edge it goes on that side, left, right, above or below, and in the middle
-  it takes the place of what is there; where it would go is shown before it
-  is let go. A tab that is on the screen already is moved the same way.
-  Dragged to a side of its own terminal, the tab that is shown goes on that
-  side, and another one has the rest: the one that was looked at last among
-  those that are not on the screen, or else the nearest among the tabs. It
-  is named there before the tab is let go.
-  What is between two terminals is dragged to give one more room, and a
+- **Each tab is a page**
+  ([ADR-0063](adr/0063-a-tab-is-a-page-and-a-new-tab-opens-a-page-of-its-own.md)),
+  which holds one terminal or several that share its room. Every session of
+  a working tree is on one of its pages (`pages.rs`), and one that no page
+  holds, because it was opened from anywhere, or before the window, gets a
+  page of its own at the end. Showing a terminal shows its page as it is: a
+  click on a tab, a notification, the list of what waits, a merge. Each page
+  gives the keys back to the terminal that was looked at last on it.
+- **Terminals are put together** by dragging a tab onto a terminal: it goes
+  on the side of the edge it is nearest to, with all the terminals of its
+  page, and where it would go is shown before it is let go. A terminal has
+  no middle. Dragged to a side of its own terminal, the tab of a page that
+  holds one terminal goes on that side, and another page has the rest: the
+  one that was looked at last, or else the nearest. It is named there before
+  the tab is let go. Held 0.6 seconds over the middle of the tab of another
+  page, what is dragged opens that page, and is dropped on one of its
+  terminals; let go there at once, it goes beside the terminal that has the
+  keys on that page, at its right where it is wider than high and under it
+  otherwise. Ctrl+Shift+O and Ctrl+Shift+E open a terminal at the right of
+  the one that has the keys, or under it.
+- **Terminals are taken apart** by their bar, a line above each terminal of
+  a page of several with its mark and its name. Dragged between two tabs, or
+  after the last one, a line shows where it goes, and it is a page of its own
+  there; "Move to a page of its own" in its menu puts it just after its page.
+  A tab dragged between two others is put there. "Close page" in the menu of
+  the tab of a page of several asks first when a program still runs there,
+  and names them.
+- **The tab of a page of several** has the mark of each of its terminals, in
+  their order on the page, and the name and the colour of the agent of the
+  one that has the keys. It is drawn as waiting when one of them waits.
+- What is between two terminals is dragged to give one more room, never so
+  far that a terminal has fewer than twenty columns or five rows, and a
   double click there gives all those of the row or column the same. A line
-  along the top marks the terminal that has the keys, and its tab. A click
-  in a terminal gives it the keys, and Ctrl+Tab goes from one to the next. A
-  tab that is selected while it is not on the screen takes the place of the
-  one that had the keys, and so does a tab that is opened. A tab that is
-  stopped says so where its terminal would be, and a click there starts it.
-  "Show alone" in the menu of a tab shows one tab again. How the tabs of a
-  place share the screen is kept by the window, until it closes.
+  along the top marks the terminal that has the keys. A click in a terminal
+  gives it the keys, Ctrl+Shift and the arrows give them to the terminal on
+  that side, and Ctrl+Tab goes from page to page. A page that is drawn so
+  small that one of its terminals would have fewer than twenty columns or
+  five rows shows the one that has the keys alone, under the bars of all of
+  them in one row; it is measured as it is drawn, and the arrangement comes
+  back with the room. A terminal that is stopped says so where it would be,
+  and a click there starts it. The pages, their order and their
+  arrangements are kept by the window in `window.json`; an arrangement kept
+  before pages is read as one page, put where its first terminal was among
+  the other tabs.
 - **A repository is added**, with the folder dialog of the desktop: any
   folder inside the repository will do.
 - **A repository whose folder was moved** says so in the place of its tabs,
@@ -2206,12 +2235,12 @@ What the tabs of the window leave out so far:
 
 - A session has no line of its own in the list. A tab that waits in a place
   that is not shown is told by the line of its place and by a notification.
-- Tabs are in the order their sessions were created in. A tab is not moved,
-  nor given a name from the window: it is called by the title its program
-  set, or by its program.
-- No key puts tabs side by side, nor gives one more
-  room. While several share the screen, a tab that is not on it is only
-  reached with the mouse.
+- A tab is not given a name from the window: it is called by the title its
+  program set, or by its program. A page of several is called by the
+  terminal that has the keys there.
+- No key gives a terminal more room, nor takes one off its page but the menu
+  of its bar. The order of the tabs is kept by the window alone: another
+  window, of another computer, has its own.
 - The shell of the user, Claude Code and Codex take their tab along when they
   are left. The tab of another program stays, that of OpenCode and of Mistral
   Vibe among them. Zsh told to hang up ends with the
