@@ -16,7 +16,9 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::Duration;
 
-use gypaete_proto::local::{READY_LINE, RUNTIME_DIR_VARIABLE, RuntimeDir, is_computer_name};
+use gypaete_proto::local::{
+    READY_LINE, RUNTIME_DIR_VARIABLE, RuntimeDir, build_of, is_computer_name,
+};
 use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
 
 use crate::start::{open_log, sibling};
@@ -84,6 +86,63 @@ pub fn start_link(program: &Path, directory: &RuntimeDir) -> Result<(), ClientEr
     }
 }
 
+/// What a request to the link says it speaks (see `control.rs` there).
+const LINK_VERSION: u64 = 1;
+
+/// Asks the link of `directory` one thing, as a line of JSON, and returns
+/// its first answer; `None` when no link runs. An answer that says `error`
+/// is returned as an error, in the words of the link.
+pub fn ask_link(
+    directory: &RuntimeDir,
+    mut request: serde_json::Value,
+) -> io::Result<Option<serde_json::Value>> {
+    let Ok(stream) = UnixStream::connect(directory.link_socket()) else {
+        return Ok(None);
+    };
+    request["link"] = serde_json::json!(LINK_VERSION);
+    let mut writer = &stream;
+    writeln!(writer, "{request}")?;
+    let mut line = String::new();
+    BufReader::new(&stream).read_line(&mut line)?;
+    if line.is_empty() {
+        return Err(io::Error::other("the link hung up"));
+    }
+    let answer: serde_json::Value = serde_json::from_str(&line).map_err(io::Error::other)?;
+    match answer.get("error").and_then(serde_json::Value::as_str) {
+        Some(why) => Err(io::Error::other(why.to_owned())),
+        None => Ok(Some(answer)),
+    }
+}
+
+/// Puts `program` in the place of the link that runs for `directory`, when
+/// it is another build (ADR 0062), as the daemon is replaced on request
+/// (ADR 0019). Whether it did: nothing is done when no link runs, or when
+/// it is this build. The connections to the other computers end, and their
+/// clients connect again as after any loss.
+pub fn replace_link(program: &Path, directory: &RuntimeDir) -> Result<bool, ClientError> {
+    let failed = |reason: String| ClientError::StartLink {
+        program: program.to_owned(),
+        reason,
+    };
+    let Some(status) = ask_link(directory, serde_json::json!({"ask": "status"}))
+        .map_err(|error| failed(error.to_string()))?
+    else {
+        return Ok(false);
+    };
+    let running = status.get("build").and_then(serde_json::Value::as_str);
+    if running.is_some() && running == build_of(program).as_deref() {
+        return Ok(false);
+    }
+    ask_link(directory, serde_json::json!({"ask": "stop"}))
+        .map_err(|error| failed(format!("the link that runs did not stop: {error}")))?;
+    // Gone once its lock is free, which it holds until it ends.
+    if let Ok(lock) = std::fs::File::open(directory.link_lock()) {
+        let _ = lock.lock();
+    }
+    start_link(program, directory)?;
+    Ok(true)
+}
+
 impl Client {
     /// Connects to the daemon of the paired computer called `computer`,
     /// through the link, which is started if it does not run. `software`
@@ -120,6 +179,9 @@ pub struct LinkStatus {
     pub accepting: bool,
     /// The paired computers, in the order of their list.
     pub computers: Vec<ComputerStatus>,
+    /// Which build of `gypaete-link` runs (ADR 0019 and 0062): `None` for a
+    /// link too old to say it.
+    pub build: Option<String>,
 }
 
 /// One paired computer, as the link tells of it.
@@ -178,6 +240,10 @@ impl LinkStatus {
         Some(Self {
             accepting: line.get("accepting").and_then(serde_json::Value::as_bool) == Some(true),
             computers,
+            build: line
+                .get("build")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned),
         })
     }
 }
@@ -337,6 +403,7 @@ mod tests {
             let expected = LinkStatus {
                 accepting,
                 computers: Vec::new(),
+                build: None,
             };
             assert_eq!(told.recv_timeout(patience), Ok(Some(expected)));
         }

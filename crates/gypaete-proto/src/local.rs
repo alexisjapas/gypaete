@@ -291,6 +291,26 @@ pub fn data_dir_from_env() -> PathBuf {
     std::path::absolute(&directory).unwrap_or(directory)
 }
 
+/// Whether the runtime and the data directories of this process are those
+/// the user has when neither variable is set: those of their own Gypaete,
+/// and not of a test or a trial, whatever says where they are. A client that
+/// starts a program gives it the variable of the runtime directory, which is
+/// then the one it would have had anyway.
+pub fn directories_are_the_users() -> bool {
+    directories_are_the_users_with(|name| std::env::var_os(name).map(PathBuf::from))
+}
+
+fn directories_are_the_users_with(variable: impl Fn(&str) -> Option<PathBuf>) -> bool {
+    let without = |unset: &'static str| {
+        let variable = &variable;
+        move |name: &str| if name == unset { None } else { variable(name) }
+    };
+    let absolute = |path: PathBuf| std::path::absolute(&path).unwrap_or(path);
+    absolute(resolve(&variable)) == absolute(resolve(without(RUNTIME_DIR_VARIABLE)))
+        && absolute(resolve_data_dir(&variable))
+            == absolute(resolve_data_dir(without(DATA_DIR_VARIABLE)))
+}
+
 fn resolve_data_dir(variable: impl Fn(&str) -> Option<PathBuf>) -> PathBuf {
     let set = |name: &str| variable(name).filter(|path| !path.as_os_str().is_empty());
     if let Some(path) = set(DATA_DIR_VARIABLE) {
@@ -354,6 +374,36 @@ mod tests {
             PathBuf::from("data")
         );
         assert!(data_dir_from_env().is_absolute());
+    }
+
+    /// A program that a client starts is given the variable of the runtime
+    /// directory: it is still the Gypaete of the user when the variable
+    /// names the directory it would have had.
+    #[test]
+    fn the_directories_of_the_user_are_told_from_those_of_a_trial() {
+        let users = |variables: &[(&str, &str)]| {
+            directories_are_the_users_with(|name| {
+                variables
+                    .iter()
+                    .find(|(key, _)| *key == name)
+                    .map(|(_, value)| PathBuf::from(value))
+            })
+        };
+        let session = [
+            ("XDG_RUNTIME_DIR", "/run/user/1000"),
+            ("HOME", "/home/someone"),
+        ];
+        assert!(users(&session));
+        let started = [(RUNTIME_DIR_VARIABLE, "/run/user/1000/gypaete")];
+        assert!(users(&[started[0], session[0], session[1]]));
+        let data = [(DATA_DIR_VARIABLE, "/home/someone/.local/share/gypaete")];
+        assert!(users(&[data[0], session[0], session[1]]));
+        for trial in [
+            (RUNTIME_DIR_VARIABLE, "/tmp/trial/run"),
+            (DATA_DIR_VARIABLE, "/tmp/trial/data"),
+        ] {
+            assert!(!users(&[trial, session[0], session[1]]), "{trial:?}");
+        }
     }
 
     fn resolve_with(variables: &[(&str, &str)]) -> PathBuf {

@@ -199,10 +199,22 @@ pub fn start_daemon(program: &Path, directory: &RuntimeDir) -> Result<(), Client
 /// if it is connected, find the new daemon when they connect again, and
 /// not a daemon that one of them started first. The sessions go on.
 ///
+/// A link of another build than the `gypaete-link` beside `program` is
+/// replaced too, after the daemon (ADR 0062).
+///
 /// [`ClientError::TooOldToStop`] when the daemon that runs does not know
 /// how to stop: it is left as it is.
 pub fn replace_daemon(program: &Path, directory: &RuntimeDir) -> Result<(), ClientError> {
-    run_daemon(program, directory, true)
+    run_daemon(program, directory, true)?;
+    // The link of the same build comes with it (ADR 0062): a link of a
+    // build before may not know what this one asks.
+    let link = program.with_file_name("gypaete-link");
+    if link.is_file()
+        && let Err(error) = crate::computers::replace_link(&link, directory)
+    {
+        log::warn!("the link was not replaced: {error}");
+    }
+    Ok(())
 }
 
 fn run_daemon(program: &Path, directory: &RuntimeDir, replace: bool) -> Result<(), ClientError> {

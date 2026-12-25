@@ -114,6 +114,9 @@ pub(crate) struct Link {
     pub(crate) nearby: Mutex<HashMap<PublicKey, Vec<SocketAddr>>>,
     /// What listens on the local network for the endpoint there is.
     listening: Mutex<Option<tokio::task::AbortHandle>>,
+    /// Which build of the link this is, as the daemon says its own (ADR
+    /// 0019): a client tells from it that another build is installed.
+    build: Option<String>,
     /// Counts what changed in what the link says of itself.
     pub(crate) changed: watch::Sender<u64>,
     stopping: watch::Sender<bool>,
@@ -149,6 +152,9 @@ impl Link {
             refusals: Mutex::new(HashMap::new()),
             nearby: Mutex::new(HashMap::new()),
             listening: Mutex::new(None),
+            build: std::env::current_exe()
+                .ok()
+                .and_then(|program| gypaete_proto::local::build_of(&program)),
             changed: watch::Sender::new(0),
             stopping: watch::Sender::new(false),
         });
@@ -701,6 +707,8 @@ impl Link {
             "port": book.port,
             "addresses": addresses,
             "computers": computers,
+            "build": self.build,
+            "software": crate::SOFTWARE,
         });
         if let Some(why) = lock(&self.book_error).clone() {
             status["book_error"] = Value::String(why);

@@ -116,6 +116,11 @@ fn run() -> Result<ExitCode, String> {
     let _ = (&held).write_all(format!("{}\n", std::process::id()).as_bytes());
     let files = files();
     let secret = files.secret()?;
+    // Also for a computer paired before the link wrote the entry, or with
+    // a build that wrote another program in it.
+    if files.read().is_ok_and(|book| !book.computers.is_empty()) {
+        autostart::add();
+    }
     let host_name = host_name();
     let daemon = bridge::Daemon {
         directory: runtime.clone(),

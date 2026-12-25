@@ -217,14 +217,13 @@ async fn keep(
 ) -> Result<Paired, String> {
     let key = peer.connection.remote_id();
     let files = link.files.clone();
-    let (name, first) = tokio::task::spawn_blocking(move || {
+    let name = tokio::task::spawn_blocking(move || {
         files.change(|book| {
-            let first = book.computers.is_empty();
             if let Some(known) = book.computers.iter_mut().find(|c| c.key == key) {
                 // Paired again: it keeps the name it had.
                 known.addresses = addresses;
                 known.paired = now();
-                return Ok((known.name.clone(), first));
+                return Ok(known.name.clone());
             }
             let name = book.free_name(wanted.as_deref().unwrap_or(&offered));
             book.computers.push(Computer {
@@ -234,16 +233,14 @@ async fn keep(
                 connected: now(),
                 addresses,
             });
-            Ok((name, first))
+            Ok(name)
         })
     })
     .await
     .map_err(|error| error.to_string())??;
     link.reload();
     log::info!("paired with {name}");
-    if first {
-        crate::autostart::add();
-    }
+    let _ = tokio::task::spawn_blocking(crate::autostart::add).await;
     peer.say(&json!({"kept": true})).await?;
     let confirmed = matches!(
         tokio::time::timeout(KEPT_PATIENCE, peer.hear()).await,

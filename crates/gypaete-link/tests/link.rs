@@ -33,21 +33,42 @@ static NEXT_PORT: AtomicU16 = AtomicU16::new(0);
 struct Computer {
     root: PathBuf,
     port: u16,
+    /// Its directories are where the user has theirs when no variable says
+    /// otherwise, under `root`, and the link is given only the runtime
+    /// directory, as a client gives it.
+    users: bool,
+    /// The program of its link.
+    program: PathBuf,
 }
 
 impl Computer {
     fn new(test: &str, name: &str) -> Computer {
+        Self::with(test, name, false)
+    }
+
+    /// A computer whose directories are those a user has, under a home of
+    /// its own.
+    fn like_the_users(test: &str, name: &str) -> Computer {
+        Self::with(test, name, true)
+    }
+
+    fn with(test: &str, name: &str, users: bool) -> Computer {
         let root =
             std::env::temp_dir().join(format!("gypaete-link-{}-{test}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
-        for directory in ["run", "data", "config"] {
+        for directory in ["run", "data", "config", "xdg", ".local/share/gypaete"] {
             fs::create_dir_all(root.join(directory)).expect("create the directories");
             fs::set_permissions(root.join(directory), fs::Permissions::from_mode(0o700))
                 .expect("keep them to the user");
         }
         let base = 40_000 + (std::process::id() % 2000) as u16 * 10;
         let port = base + NEXT_PORT.fetch_add(1, Ordering::Relaxed);
-        let computer = Computer { root, port };
+        let computer = Computer {
+            root,
+            port,
+            users,
+            program: PathBuf::from(LINK),
+        };
         computer.write_book(&format!(
             r#"{{"accepting": true, "port": {port}, "bind": ["127.0.0.1"], "local_network": false, "computers": []}}"#
         ));
@@ -55,11 +76,19 @@ impl Computer {
     }
 
     fn data(&self) -> PathBuf {
-        self.root.join("data")
+        if self.users {
+            self.root.join(".local/share/gypaete")
+        } else {
+            self.root.join("data")
+        }
     }
 
     fn runtime(&self) -> RuntimeDir {
-        RuntimeDir::new(self.root.join("run"))
+        if self.users {
+            RuntimeDir::new(self.root.join("xdg/gypaete"))
+        } else {
+            RuntimeDir::new(self.root.join("run"))
+        }
     }
 
     fn write_book(&self, text: &str) {
@@ -74,17 +103,26 @@ impl Computer {
 
     /// A command of the link, run on this computer.
     fn command(&self, args: &[&str]) -> Command {
-        let mut command = Command::new(LINK);
+        self.command_of(&self.program, args)
+    }
+
+    /// A command of `program`, run on this computer: with its variables
+    /// only, and none of the user.
+    fn command_of(&self, program: &Path, args: &[&str]) -> Command {
+        let mut command = Command::new(program);
         command
             .args(args)
             .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("HOME", &self.root)
             .env("XDG_CONFIG_HOME", self.root.join("config"))
-            .env("GYPAETE_RUNTIME_DIR", self.root.join("run"))
-            .env("GYPAETE_DATA_DIR", self.data())
+            .env("XDG_RUNTIME_DIR", self.root.join("xdg"))
+            .env("GYPAETE_RUNTIME_DIR", self.runtime().path())
             .env("GYPAETE_BIN", gypaete())
             .env("GYPAETE_LOG", "debug");
+        if !self.users {
+            command.env("GYPAETE_DATA_DIR", self.data());
+        }
         command
     }
 
@@ -172,9 +210,12 @@ impl Computer {
     }
 
     fn log(&self) -> String {
-        let mut log = fs::read_to_string(self.root.join("run/link.log")).unwrap_or_default();
+        let mut log =
+            fs::read_to_string(self.runtime().path().join("link.log")).unwrap_or_default();
         log.push_str(&fs::read_to_string(self.root.join("link.err")).unwrap_or_default());
-        log.push_str(&fs::read_to_string(self.root.join("run/daemon.log")).unwrap_or_default());
+        log.push_str(
+            &fs::read_to_string(self.runtime().path().join("daemon.log")).unwrap_or_default(),
+        );
         log
     }
 }
@@ -184,7 +225,7 @@ impl Drop for Computer {
         let _ = self.run(&["stop"]);
         let _ = Command::new(gypaete())
             .args(["daemon", "stop"])
-            .env("GYPAETE_RUNTIME_DIR", self.root.join("run"))
+            .env("GYPAETE_RUNTIME_DIR", self.runtime().path())
             .env("GYPAETE_DATA_DIR", self.data())
             .stdin(Stdio::null())
             .output();
@@ -648,4 +689,79 @@ fn a_key_or_a_list_others_could_read_or_change_is_not_used() {
     assert!(!listed.status.success());
     let said = String::from_utf8_lossy(&listed.stderr).into_owned();
     assert!(said.contains("can be changed by other users"), "{said}");
+}
+
+/// A link that a client starts is given the runtime directory. With the
+/// directories of the user, it is no trial for all that: once paired, it
+/// writes the entry that starts it with the session, and writes it again
+/// when it starts and finds none (ADR 0062). A trial writes none.
+#[test]
+fn a_link_with_the_directories_of_the_user_writes_its_autostart_entry() {
+    let laptop = Computer::like_the_users("autostart", "laptop");
+    let desktop = Computer::new("autostart", "desktop");
+    pair(&laptop, "laptop", &desktop, "desktop");
+    let entry = laptop.root.join("config/autostart/gypaete-link.desktop");
+    let written = fs::read_to_string(&entry).expect("the entry is written at the pairing");
+    assert!(written.contains("gypaete-link run\n"), "{written}");
+    assert!(
+        !desktop.root.join("config/autostart").exists(),
+        "a trial writes no entry"
+    );
+
+    fs::remove_file(&entry).expect("remove the entry");
+    laptop.run(&["stop"]);
+    laptop.start(None);
+    assert_eq!(
+        fs::read_to_string(&entry).expect("written again as the link starts"),
+        written
+    );
+}
+
+/// Restarting the daemon replaces a link of another build by the one
+/// beside the program that restarts it, and leaves one of the same build
+/// as it is (ADR 0062).
+#[test]
+fn restarting_the_daemon_replaces_a_link_of_another_build() {
+    let mut laptop = Computer::new("replaced", "laptop");
+    // Another path is another build. A link rather than a copy: a file
+    // being written cannot be run, and other tests start programs
+    // meanwhile, which can hold it open for an instant.
+    let directory = Path::new(LINK).with_file_name(format!("other-build-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&directory);
+    fs::create_dir_all(&directory).expect("create it");
+    let other = directory.join("gypaete-link");
+    fs::hard_link(LINK, &other).expect("another build of the link");
+    laptop.program = other.clone();
+    laptop.start(None);
+    let build = |computer: &Computer| {
+        gypaete_client::ask_link(&computer.runtime(), serde_json::json!({"ask": "status"}))
+            .expect("asked")
+            .expect("a link runs")["build"]
+            .as_str()
+            .map(str::to_owned)
+    };
+    assert_eq!(build(&laptop), gypaete_proto::local::build_of(&other));
+
+    let restart = |computer: &Computer| {
+        let restarted = computer
+            .command_of(&gypaete(), &["daemon", "restart"])
+            .stdin(Stdio::null())
+            .output()
+            .expect("restart");
+        assert!(restarted.status.success(), "{restarted:?}");
+    };
+    restart(&laptop);
+    laptop.program = PathBuf::from(LINK);
+    let this_build = gypaete_proto::local::build_of(Path::new(LINK));
+    assert_eq!(build(&laptop), this_build, "{}", laptop.log());
+
+    let process = fs::read_to_string(laptop.runtime().link_lock()).expect("its lock");
+    restart(&laptop);
+    assert_eq!(build(&laptop), this_build);
+    assert_eq!(
+        fs::read_to_string(laptop.runtime().link_lock()).expect("its lock"),
+        process,
+        "the link of this build is kept"
+    );
+    let _ = fs::remove_dir_all(&directory);
 }
