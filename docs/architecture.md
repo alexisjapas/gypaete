@@ -231,7 +231,7 @@ the program.
   stops all that moves in it.
   The zoom (`zoom.rs`) is one for the application, kept with the settings,
   and reaches all of the window
-  ([ADR-0065](adr/0065-one-zoom-for-the-whole-window.md), proposed). GPUI has
+  ([ADR-0065](adr/0065-one-zoom-for-the-whole-window.md)). GPUI has
   none: sizes are written as they are at 100%, with the `px` of `zoom.rs` or as
   a `Px`, which multiply them, and `gpui::px` is only for what is measured on
   the screen already. The list keeps its width without zoom, and is folded

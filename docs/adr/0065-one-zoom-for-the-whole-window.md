@@ -1,6 +1,6 @@
 # ADR-0065: One zoom for the whole window
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-26
 
 ## Context
@@ -9,7 +9,8 @@ Ctrl+plus, Ctrl+minus, Ctrl+0 and Ctrl+wheel zoomed the terminals and what is
 read beside them: the changes, the sheets and the questions. The list, the
 tabs, the buttons and the dialogs kept their size. On 2026-12-25 the owner
 asked for all of it to be zoomed. Whether there is one zoom for everything, or
-one for the window and another for the content on top, was left open.
+one for the window and another for the content on top, was left open; on
+2026-12-26 the owner chose one zoom for the whole window.
 
 GPUI 0.3 has no zoom. Its `Window::set_scale_factor` is only compiled for
 tests. The rem size of a window changes only what is given in rems, and nearly
