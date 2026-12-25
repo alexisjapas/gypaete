@@ -1194,6 +1194,9 @@ impl Registry {
             let readiness = worktree.and_then(|worktree| worktree.readiness.as_ref());
             match (worktree, readiness) {
                 (Some(_), _) if self.updates.waits_for(repository, &agreed.name) => return,
+                // An agent says that it is ready before its turn ends: what
+                // it does until then would not be merged.
+                (Some(_), _) if self.is_at_work(repository, &agreed.name) => return,
                 (Some(worktree), Some(readiness)) if readiness.is_ready() => {
                     ready.push((agreed.clone(), worktree.head.clone()));
                 }
@@ -1223,6 +1226,16 @@ impl Registry {
         if begun.is_err() {
             self.end_the_set(repository);
         }
+    }
+
+    /// Whether an agent works in a worktree, or waits for the user there.
+    fn is_at_work(&self, repository: &str, name: &str) -> bool {
+        self.listed().iter().any(|session| {
+            session.repository == repository
+                && session.worktree == name
+                && session.exit.is_none()
+                && matches!(session.status, Status::Working | Status::Waiting)
+        })
     }
 
     /// Takes what git told of the agents of a set: those that keep to the
