@@ -333,7 +333,12 @@ What came out of it:
   in the settings, other authors and the "Review" page are **planned**.
 - The review in words, for someone who does not read code
   ([ADR-0059](adr/0059-a-review-in-words-tells-what-was-checked-from-what-is-claimed.md)).
-  **Planned**: accepted on 2026-12-25.
+  Accepted on 2026-12-25. Its first step **exists** since that day, tried in
+  tests: the page in words with its three marks, the card of `gypaete ready`,
+  `.gypaete/areas`, and the rows of the question of a merge. Its pictures are
+  **planned**: `.gypaete/pictures` draws this repository's 249 scenes the same
+  at every run, in about 3.5 minutes, and when Gypaete runs it is being
+  decided with the owner.
 - The changes of a worktree, file by file, against the branch of the main
   working tree, opened before it is merged
   ([ADR-0032](adr/0032-the-changes-of-a-worktree-are-read-in-its-place.md)).
