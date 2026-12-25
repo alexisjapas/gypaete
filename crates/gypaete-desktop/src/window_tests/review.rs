@@ -917,3 +917,31 @@ fn what_is_not_committed_is_committed_from_under_its_heading() {
     assert_eq!(git_says(&work, &["status", "--porcelain"]), "");
     harness.picture("commit_done");
 }
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn the_changes_follow_the_zoom() {
+    let mut harness = Harness::start("printf one; cat");
+    harness.resize(1200., 760.);
+    harness.wait_until("the first session", |snapshot| {
+        snapshot.row_text(0) == "one"
+    });
+    a_worktree_with_changes(&mut harness);
+    open_whole(&mut harness);
+    wait_for_changes(&mut harness, "all of it is read", all_is_read);
+    harness.press("n n n n");
+    harness.draw();
+    let line = harness.part("change-line:3:4");
+    let tabs = harness.part("new-tab");
+    // 110, 125, 150, 175, 200.
+    harness.press("ctrl-+ ctrl-+ ctrl-+ ctrl-+ ctrl-+");
+    harness.draw();
+    harness.picture("changes_zoomed");
+    let zoomed = harness.part("change-line:3:4");
+    assert_eq!(zoomed.size.height, line.size.height * 2.);
+    assert!(zoomed.origin.y > line.origin.y, "the lines above grew too");
+    assert_eq!(harness.part("new-tab"), tabs, "the rest keeps its size");
+    harness.press("ctrl-0");
+    harness.draw();
+    assert_eq!(harness.part("change-line:3:4"), line);
+}

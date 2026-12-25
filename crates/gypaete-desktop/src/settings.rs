@@ -1,5 +1,6 @@
 //! What the user can choose of the window itself: who draws what is around
-//! it, whether anything moves in it, and whether it has the remotes asked.
+//! it, whether anything moves in it, whether it has the remotes asked, and
+//! how large what is read in it is.
 //!
 //! The settings are those of the application, as the theme is, and are kept
 //! in a file: one word and its value on each line. A line that is not
@@ -10,6 +11,8 @@ use std::path::{Path, PathBuf};
 
 use gpui::{App, Global, WindowDecorations};
 use gypaete_client::animations_in;
+
+use crate::zoom::Zoom;
 
 /// What is around the window, and what closes it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -51,6 +54,8 @@ pub(crate) struct Settings {
     /// Whether the remotes of the repositories are asked now and then what
     /// they have.
     pub(crate) fetches: bool,
+    /// How large what is read is.
+    pub(crate) zoom: Zoom,
 }
 
 impl Default for Settings {
@@ -59,6 +64,7 @@ impl Default for Settings {
             frame: Frame::default(),
             animations: true,
             fetches: true,
+            zoom: Zoom::default(),
         }
     }
 }
@@ -76,6 +82,11 @@ impl Settings {
                     settings.frame = named.unwrap_or_default();
                 }
                 Some(("fetches", value)) => settings.fetches = value != "off",
+                Some(("zoom", percent)) => {
+                    if let Ok(percent) = percent.parse() {
+                        settings.zoom = Zoom::percent(percent);
+                    }
+                }
                 _ => {}
             }
         }
@@ -85,10 +96,11 @@ impl Settings {
     fn in_words(self) -> String {
         let word = |is_on| if is_on { "on" } else { "off" };
         format!(
-            "frame {}\nanimations {}\nfetches {}\n",
+            "frame {}\nanimations {}\nfetches {}\nzoom {}\n",
             self.frame.name(),
             word(self.animations),
-            word(self.fetches)
+            word(self.fetches),
+            self.zoom.in_percent()
         )
     }
 
@@ -153,6 +165,7 @@ mod tests {
                     frame,
                     animations,
                     fetches,
+                    zoom: Zoom::percent(125),
                 };
                 assert_eq!(Settings::from_words(&settings.in_words()), settings);
             }
@@ -160,11 +173,12 @@ mod tests {
         // Nothing chosen, and what this version does not know.
         assert_eq!(Settings::from_words(""), Settings::default());
         assert_eq!(
-            Settings::from_words("frame round\nsounds loud\nanimations off\n"),
+            Settings::from_words("frame round\nsounds loud\nanimations off\nzoom large\n"),
             Settings {
                 animations: false,
                 ..Settings::default()
             }
         );
+        assert_eq!(Settings::from_words("zoom 1000\n").zoom, Zoom::percent(300));
     }
 }

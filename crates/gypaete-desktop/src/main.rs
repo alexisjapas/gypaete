@@ -36,6 +36,7 @@ mod voices;
 #[cfg(test)]
 mod window_tests;
 mod workspace;
+mod zoom;
 
 use std::cell::RefCell;
 use std::process::ExitCode;

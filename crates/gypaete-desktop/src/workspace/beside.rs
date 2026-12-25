@@ -11,11 +11,12 @@ use gpui::{
 };
 
 use super::Workspace;
-use super::look::{DIVIDER_WIDTH, Ground, Look, Tip, gold_count, touched};
+use super::look::{DIVIDER_WIDTH, Ground, Look, TEXT_SIZE, Tip, gold_count, touched};
 use super::tabs::{tab_face, tab_label};
 use crate::drawn::{Drawn, Named as _};
 use crate::marks::{self, PanelSign};
 use crate::voices::Voices;
+use crate::zoom;
 
 /// The least the terminals keep, and the least the side has.
 const TERMINALS: Pixels = px(360.);
@@ -242,11 +243,14 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        match self.side()? {
+        let page = match self.side()? {
             Side::Changes => self.review_page(look, cx),
             Side::Questions => Some(self.questions_page(look, window, cx)),
             Side::Sheet => self.sheet_page(look, cx),
-        }
+        }?;
+        // What it says is read, and follows the zoom.
+        let zoomed = div().size_full().text_size(zoom::read(TEXT_SIZE));
+        Some(zoomed.child(page).into_any_element())
     }
 
     /// The same to the right of the terminals, when that is where it is.
