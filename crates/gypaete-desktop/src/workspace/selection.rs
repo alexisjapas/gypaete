@@ -139,22 +139,26 @@ impl Workspace {
     }
 
     /// Gives the keys to the terminal next to the one that has them, on
-    /// its page, towards `zone`.
+    /// its page, towards `zone`. Returns whether there was one.
     pub(super) fn select_towards(
         &mut self,
         zone: Zone,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let Some(selected) = self.selected() else {
-            return;
+            return false;
         };
         let next = self
             .pages
             .page_of(selected)
             .and_then(|page| page.neighbour(selected, zone));
-        if let Some(next) = next.cloned() {
-            self.select(next, window, cx);
+        match next.cloned() {
+            Some(next) => {
+                self.select(next, window, cx);
+                true
+            }
+            None => false,
         }
     }
 

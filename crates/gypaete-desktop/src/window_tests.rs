@@ -3835,6 +3835,22 @@ fn what_an_agent_proposes_is_in_its_own_terminal() {
     assert!(!is_drawn(&mut harness, &box_of(&terminal)));
     assert!(!is_drawn(&mut harness, "proposals"));
     harness.picture("proposal_in_its_tile");
+    // Ctrl+Shift and an arrow select a word in its box there, and do not
+    // give the keys to the other terminal of the page.
+    harness.click_on("reason-of-proposal");
+    let shown = harness.act_for(|window| window.selected().cloned());
+    review::type_words(&mut harness, "Done here already");
+    harness.press("ctrl-shift-left");
+    review::type_words(&mut harness, "now");
+    harness.act(|window, _, cx| {
+        let written: Vec<&str> = window
+            .reasons
+            .values()
+            .map(|reason| reason.written(cx))
+            .collect();
+        assert_eq!(written, ["Done here now"]);
+        assert_eq!(window.selected().cloned(), shown);
+    });
     // Its terminal has fewer rows, the other one all it had.
     harness.wait_for_window("only its terminal is lower", |window| {
         let rows = |id: &SessionId| {

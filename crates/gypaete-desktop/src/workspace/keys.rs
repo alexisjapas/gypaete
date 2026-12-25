@@ -148,6 +148,30 @@ impl Workspace {
         if !held.control || held.alt || held.platform {
             return;
         }
+        // The terminals of a page, by where they are on it: only from a
+        // terminal, or from nothing in particular, since a box where
+        // something is written selects with these keys; and only when
+        // there is one on that side.
+        let towards = match event.keystroke.key.as_str() {
+            "left" => Some(Zone::Left),
+            "right" => Some(Zone::Right),
+            "up" => Some(Zone::Above),
+            "down" => Some(Zone::Below),
+            _ => None,
+        };
+        if let Some(zone) = towards.filter(|_| held.shift) {
+            let terminal_has_keys = !self.is_covered()
+                && !self.keys_are_for_side()
+                && (window.focused(cx).is_none()
+                    || self.focus_handle.is_focused(window)
+                    || self
+                        .shown_view()
+                        .is_some_and(|view| view.read(cx).focus_handle.is_focused(window)));
+            if terminal_has_keys && self.select_towards(zone, window, cx) {
+                cx.stop_propagation();
+            }
+            return;
+        }
         match (event.keystroke.key.as_str(), held.shift) {
             ("t", true) => {
                 let place = self.place.clone();
@@ -163,11 +187,6 @@ impl Workspace {
             // The side is what has the keys, and not the tab next to it.
             ("w", true) if self.keys_are_for_side() => self.close_side(window, cx),
             ("w", true) => self.close_selected(window, cx),
-            // The terminals of a page, by where they are on it.
-            ("left", true) => self.select_towards(Zone::Left, window, cx),
-            ("right", true) => self.select_towards(Zone::Right, window, cx),
-            ("up", true) => self.select_towards(Zone::Above, window, cx),
-            ("down", true) => self.select_towards(Zone::Below, window, cx),
             ("tab", false) => self.select_neighbour(1, window, cx),
             ("tab", true) => self.select_neighbour(-1, window, cx),
             ("pagedown", true) => self.select_neighbour_place(1, window, cx),
