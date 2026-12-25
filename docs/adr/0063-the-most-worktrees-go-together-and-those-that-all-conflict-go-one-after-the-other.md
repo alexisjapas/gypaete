@@ -1,6 +1,6 @@
 # ADR-0063: The most worktrees go together, and those that all conflict go one after the other
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-25
 - Refines: [ADR-0044](0044-worktrees-are-merged-together-once-tested-together.md) and
   [ADR-0056](0056-one-agreement-carries-a-set-of-worktrees-through-their-conflicts.md)
