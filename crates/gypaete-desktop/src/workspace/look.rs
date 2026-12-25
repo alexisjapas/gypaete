@@ -4125,6 +4125,7 @@ impl Render for Workspace {
             .children(self.company_shown(look, cx))
             .children(self.together_shown(look, cx))
             .children(self.update_shown(look, cx))
+            .children(self.question_gone(look, cx))
             .children(self.handed_over(look, cx))
             .children(self.proposed(look, window.viewport_size().height, cx))
             .child(

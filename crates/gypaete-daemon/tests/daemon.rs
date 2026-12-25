@@ -5320,6 +5320,7 @@ fn a_question_is_answered_after_the_daemon_was_started_again() {
             document: Some(Document {
                 name: "0043.md".to_owned(),
                 text: "# One panel".to_owned(),
+                ..Document::default()
             }),
             ..Ask::default()
         },

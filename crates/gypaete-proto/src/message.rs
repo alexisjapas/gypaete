@@ -2988,6 +2988,7 @@ mod tests {
             ServerReply::Document(Document {
                 name: "0043.md".to_owned(),
                 text: "# ADR\n".to_owned(),
+                path: String::new(),
             }),
             ServerReply::Lines(Vec::new()),
             ServerReply::Comparison(Comparison {

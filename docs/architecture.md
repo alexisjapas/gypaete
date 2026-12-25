@@ -1126,7 +1126,15 @@ command line, and from the window for what is said at the end:
   `gypaete ask`, typed by an agent in its session, reads a context and one to
   four questions with their choices on the standard input, and returns at
   once. `--read <file>` keeps the text of a document with it, and
-  `--answered <number>` says what the user decided in the terminal.
+  `--answered <number>` says what the user decided in the terminal. An
+  agent takes back one of its open questions with `--withdraw <number>`, or
+  asks another in its place with `--replaces <number>`; what it takes back or
+  replaces stays among what is over, with why or by what
+  ([ADR-0054](adr/0054-an-agent-keeps-what-it-asks-up-to-date.md)).
+  What `ask` answers lists the other open questions of the session. As a
+  turn of the session ends, the daemon reads again the files of its open
+  questions; one that changed is marked, and the `Stop` hook of Claude Code
+  answers with it, which makes the turn go on.
   `gypaete follow` adds a point to follow. `questions.rs` keeps them, with the
   last hundred of a project that are over: a change is answered once it is on
   disk, by a thread that only writes them, and is undone and refused when it

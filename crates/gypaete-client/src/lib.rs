@@ -737,6 +737,21 @@ impl Client {
         })
     }
 
+    /// Takes back, for the agent of `session`, a question it asked and that
+    /// is not answered, for `reason`. Returns once it is on disk.
+    pub fn withdraw_question(
+        &self,
+        session: &SessionId,
+        id: u64,
+        reason: &str,
+    ) -> Result<(), ClientError> {
+        self.change_questions(QuestionRequest::Withdraw {
+            session: session.clone(),
+            id,
+            reason: reason.to_owned(),
+        })
+    }
+
     /// Takes the answer to a question back, puts the question away without
     /// one, or brings it back.
     pub fn change_question(&self, id: u64, change: QuestionChange) -> Result<(), ClientError> {

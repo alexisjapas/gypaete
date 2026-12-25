@@ -6,7 +6,7 @@ use gypaete_client::{Ask, Query};
 /// What `gypaete ask --help` prints. The format is told here, and not when a
 /// conversation starts: only those that ask read it.
 pub(crate) const HELP: &str = "\
-Usage: gypaete ask [--read <file>] \"<what it is about, in one line>\" <<'END'
+Usage: gypaete ask [--read <file>] [--replaces <number>] \"<what it is about, in one line>\" <<'END'
 What the user has to know to decide, in the language you speak with them.
 They have not read your conversation, and may answer in a few days: say what
 is so today, what it changes for them, and what each way costs. Paragraphs,
@@ -30,9 +30,20 @@ The user can always answer in their own words: no choice is needed for that.
   --read <file>             A document to read before answering, such as a
                             decision record to accept. Its text is kept as
                             it is now. Write the context all the same: it is
-                            what they read first
+                            what they read first. When you change the file
+                            while the question is open, ask again with
+                            --replaces
+  --replaces <number>       Put this question in the place of one you asked
+                            that is not answered yet, when it is no longer
+                            what is to be decided. The user sees which one
+                            it replaces. Asking again under the same title
+                            does so too
   --answered <number> \"<what they decided>\"
                             The user answered this question in the terminal
+  --withdraw <number> \"<why, in one line>\"
+                            Take back a question you asked that is not
+                            answered, when it no longer needs to be: the
+                            user reads why where it was
 
 Ask what is theirs to decide: what neither their request nor the repository
 settles, and without which the work would go another way. Decide the rest,
@@ -76,6 +87,7 @@ pub(crate) fn parse(title: &str, text: &str) -> Result<Ask, String> {
         context: context.join("\n").trim().to_owned(),
         queries: queries.into_iter().map(Written::done).collect(),
         document: None,
+        replaces: None,
     })
 }
 
@@ -146,19 +158,36 @@ fn marked(line: &str, mark: char) -> Option<&str> {
 }
 
 /// What the agent is told once its question is taken in. `is_told` when the
-/// answer can be written to it, and `ask` is how it typed the command.
-pub(crate) fn taken(number: u64, is_told: bool, ask: &str) -> String {
+/// answer can be written to it, `ask` is how it typed the command, and
+/// `others` are the questions it asked before that are still open: it is
+/// the time to see whether this one makes any of them out of date, and it
+/// is told so here rather than at the start of every conversation.
+pub(crate) fn taken(number: u64, is_told: bool, ask: &str, others: &[(u64, String)]) -> String {
     let answer = if is_told {
         "the answer comes to you as a message, which can take long"
     } else {
         "the user brings you the answer, which can take long"
     };
-    format!(
+    let mut taken = format!(
         "Question {number} is shown to the user in Gypaete. End your turn now, or go on with what \
          does not depend on it: {answer}. Do not wait for it and do not ask it again in your \
          text: say in one line that it is there. If they answer it in the terminal instead, note \
          what they decided: {ask} --answered {number} \"<what they decided>\""
-    )
+    );
+    if !others.is_empty() {
+        let listed: Vec<String> = others
+            .iter()
+            .map(|(id, title)| format!("{id}: {title}"))
+            .collect();
+        taken.push_str(&format!(
+            "\n\nYou asked these before, and they are still open:\n{}\nThe user is to read only \
+             what is up to date: take back each that this one, or what you learned since, makes \
+             out of date, with {ask} --withdraw <number> \"<why>\". Next time, ask with \
+             --replaces <number> instead.",
+            listed.join("\n")
+        ));
+    }
+    taken
 }
 
 #[cfg(test)]
@@ -225,6 +254,20 @@ In two parts.
         assert!(refusal("? Which?\n* This\n* That\n").starts_with("line 3: "));
         let after = refusal("? Which?\n* This\n- That\n\nBecause.\n");
         assert!(after.starts_with("line 5: "), "{after}");
+    }
+
+    #[test]
+    fn an_agent_is_shown_what_else_it_asked() {
+        let alone = taken(17, true, "gypaete ask", &[]);
+        assert!(alone.contains("--answered 17"));
+        assert!(!alone.contains("--withdraw"));
+        let others = [
+            (13, "Accept ADR-0050".to_owned()),
+            (16, "Pair how".to_owned()),
+        ];
+        let with_others = taken(17, true, "gypaete ask", &others);
+        assert!(with_others.contains("13: Accept ADR-0050\n16: Pair how\n"));
+        assert!(with_others.contains("gypaete ask --withdraw <number>"));
     }
 
     /// An agent that writes what the help shows is understood.

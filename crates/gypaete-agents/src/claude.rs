@@ -586,6 +586,15 @@ pub(crate) fn environment_answer(
     Some(answer.to_string())
 }
 
+/// What the `Stop` hook answers for the turn to go on with `note`: Claude
+/// Code gives it to its model as the reason it was stopped from ending.
+/// Nothing for the other hooks that end a turn, whose answer is not read.
+pub(crate) fn told_at_end(payload: &[u8], note: &str) -> Option<String> {
+    let payload: Value = serde_json::from_slice(payload).ok()?;
+    let name = payload.get("hook_event_name").and_then(Value::as_str);
+    (name == Some("Stop")).then(|| json!({ "decision": "block", "reason": note }).to_string())
+}
+
 /// The words are typed and the rest is pasted: Claude Code tells its model
 /// apart what was pasted, as text its user may not have written, to be
 /// followed as far as what they typed asks for it. Enter comes in the same
@@ -657,6 +666,26 @@ fn asked(payload: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_turn_that_ends_is_told_to_go_on_only_by_its_stop_hook() {
+        let note = "The file changed.";
+        let stop = br#"{"hook_event_name":"Stop","stop_hook_active":false}"#;
+        let told = super::told_at_end(stop, note).expect("it is told");
+        let told: serde_json::Value = serde_json::from_str(&told).expect("JSON");
+        assert_eq!(
+            told,
+            serde_json::json!({"decision": "block", "reason": note})
+        );
+        let others: [&[u8]; 3] = [
+            br#"{"hook_event_name":"StopFailure"}"#,
+            br#"{"hook_event_name":"Interrupt"}"#,
+            b"no",
+        ];
+        for other in others {
+            assert_eq!(super::told_at_end(other, note), None);
+        }
+    }
+
     #[test]
     fn a_message_is_typed_then_pasted_then_sent() {
         let told =

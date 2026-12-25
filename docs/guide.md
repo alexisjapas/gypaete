@@ -224,6 +224,14 @@ answer, the question goes.
   open by itself: the gold button shows it.
 - **Several terminals on the screen**: the question is that of the one that has
   the keys.
+- **What is no longer asked** goes. An agent can take back one of its questions
+  you have not answered, with a reason, or ask another in its place: the new
+  one says which it replaces, and starts empty. If you had begun to answer one
+  that is taken back, a line under the tabs says so, and what you wrote is
+  read on it, among what is over.
+- **A document that changed** since it was asked, in a turn of its agent, is
+  said so on its card: what you read is the text that was asked. Claude Code
+  is told of it as its turn ends, and asks again.
 - **All that waits for you**, in every project, is under the pill at the top of
   the list ("3 waiting"), which is only there when something waits: what is
   asked, the agents that cannot go on, the questions whose session was closed,

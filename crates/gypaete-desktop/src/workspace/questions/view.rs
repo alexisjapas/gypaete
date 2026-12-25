@@ -448,6 +448,8 @@ impl Workspace {
         let mut aside = Vec::new();
         match &question.step {
             QuestionStep::Held(_) | QuestionStep::Written => aside.push("sent".to_owned()),
+            QuestionStep::Replaced(by) => aside.push(format!("replaced by {by}")),
+            QuestionStep::Withdrawn(_) => aside.push("taken back".to_owned()),
             QuestionStep::Open if question.queries.len() > 1 => {
                 aside.push(format!("{} questions", question.queries.len()));
             }
@@ -458,7 +460,10 @@ impl Workspace {
         }
         aside.push(age(question.asked_unix_ms, now_unix_ms()));
         let mark = match &question.step {
-            QuestionStep::PutAway | QuestionStep::Unknown => None,
+            QuestionStep::PutAway
+            | QuestionStep::Unknown
+            | QuestionStep::Withdrawn(_)
+            | QuestionStep::Replaced(_) => None,
             QuestionStep::Open => Some(Mark::Waiting),
             _ => Some(Mark::Done),
         };
@@ -743,6 +748,78 @@ impl Workspace {
 
     /// Who something comes from, and when, with what leads to its terminal
     /// when it is not beside it.
+    /// The line under the tabs that says which question its agent took back
+    /// while the user was answering it, and why (ADR 0054). What they wrote
+    /// stays with it, and is read there.
+    pub(in crate::workspace) fn question_gone(
+        &self,
+        look: Look,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if self.in_settings {
+            return None;
+        }
+        let question = self.questions.question(self.questions.gone?)?;
+        if question.session.as_ref() != self.selected() {
+            return None;
+        }
+        let QuestionStep::Withdrawn(why) = &question.step else {
+            return None;
+        };
+        let colors = look.colors;
+        let id = question.id;
+        let words = format!("Question {id}, which you were answering, was taken back by its agent");
+        Some(
+            div()
+                .id("question-gone")
+                .named(&self.drawn, || "question-gone".to_owned())
+                .px(px(20.))
+                .py(px(8.))
+                .bg(colors.raised)
+                .border_b_1()
+                .border_color(colors.line)
+                .flex()
+                .items_center()
+                .gap(px(16.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(small(words).truncate().text_color(colors.dim).ours())
+                        .child(
+                            div()
+                                .truncate()
+                                .font_weight(FontWeight::BOLD)
+                                .child(SharedString::from(question.title.clone())),
+                        )
+                        .child(
+                            small_said(Voices::theirs(why.as_str()))
+                                .truncate()
+                                .text_color(colors.dim),
+                        ),
+                )
+                .child(
+                    button("show-gone", "Show it", false, look)
+                        .named(&self.drawn, || "show-gone".to_owned())
+                        .relative()
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            this.questions.gone = None;
+                            this.show_question(id, window, cx);
+                        })),
+                )
+                .child(
+                    button("dismiss-gone", "Dismiss", false, look)
+                        .named(&self.drawn, || "dismiss-gone".to_owned())
+                        .relative()
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.questions.gone = None;
+                            cx.notify();
+                        })),
+                )
+                .into_any_element(),
+        )
+    }
+
     pub(in crate::workspace) fn origin(
         &self,
         place: String,
@@ -792,6 +869,61 @@ impl Workspace {
             .children(to_it)
     }
 
+    /// Above a question that took the place of another, while it is open:
+    /// which one, in plain ink, since nothing more waits (ADR 0054). What
+    /// the user had begun stays with the one before, and is read there.
+    fn replaces(&self, question: &Question, look: Look, cx: &mut Context<Self>) -> Option<Div> {
+        let old = question.replaces.filter(|_| question.is_open())?;
+        let colors = look.colors;
+        let before = self.questions.question(old);
+        let has_draft = self
+            .questions
+            .drafts
+            .get(&old)
+            .is_some_and(|draft| drafts::answered(draft) > 0);
+        let mut words = Voices::ours(format!("Replaces question {old}"));
+        if let Some(before) = before {
+            words = words.then_theirs(&before.title);
+        }
+        Some(
+            div()
+                .named(&self.drawn, || "replaces".to_owned())
+                .relative()
+                .mb(px(10.))
+                .px(px(10.))
+                .py(px(6.))
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .rounded(px(6.))
+                .border_1()
+                .border_l_3()
+                .border_color(colors.line)
+                .bg(colors.background)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(small_said(words).truncate())
+                        .when(has_draft, |text| {
+                            text.child(
+                                small("What you had begun stays with it.")
+                                    .text_color(colors.dim)
+                                    .ours(),
+                            )
+                        }),
+                )
+                .children(before.map(|_| {
+                    link("read-replaced", "Read it", look)
+                        .named(&self.drawn, || "read-replaced".to_owned())
+                        .relative()
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            this.show_question(old, window, cx);
+                        }))
+                })),
+        )
+    }
+
     fn question_detail(
         &self,
         question: &Question,
@@ -805,6 +937,15 @@ impl Workspace {
         let place = self.name_of_origin(&question.repository, &question.worktree, true);
         let context = shown.context.iter().enumerate();
         let context = context.map(|(index, block)| prose::block(index, block, inks));
+        // Its file changed since it was asked (ADR 0054): what is read is
+        // the text that was asked, and the card says so, in the wash of what
+        // waits.
+        let changed = question.document_changed && question.is_open();
+        let (card, card_line) = if changed {
+            (colors.wash, colors.wash_line)
+        } else {
+            (colors.background, colors.line)
+        };
         let document = (!question.document.is_empty()).then(|| {
             div()
                 .id("read-document")
@@ -818,8 +959,8 @@ impl Workspace {
                 .gap(px(10.))
                 .rounded(px(6.))
                 .border_1()
-                .border_color(colors.line)
-                .bg(colors.background)
+                .border_color(card_line)
+                .bg(card)
                 .cursor_pointer()
                 .hover(move |style| style.border_color(colors.accent))
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -830,8 +971,20 @@ impl Workspace {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .truncate()
-                        .child(SharedString::from(question.document.clone())),
+                        .child(
+                            div()
+                                .truncate()
+                                .child(SharedString::from(question.document.clone())),
+                        )
+                        .when(changed, |name| {
+                            name.child(
+                                small("Changed since it was asked. You read the text it had then.")
+                                    .named(&self.drawn, || "document-changed".to_owned())
+                                    .relative()
+                                    .text_color(colors.gold_text)
+                                    .ours(),
+                            )
+                        }),
                 )
                 .child(
                     small("Read it")
@@ -865,6 +1018,7 @@ impl Workspace {
         div()
             .flex()
             .flex_col()
+            .children(self.replaces(question, look, cx))
             .child(self.origin(
                 place,
                 &question.agent,
@@ -1177,6 +1331,17 @@ impl Workspace {
                         footer.child(copy(false, !is_busy)).children(give(!is_busy))
                     }
                 }
+            }
+            step @ QuestionStep::Replaced(by) => {
+                let by = *by;
+                let footer = Self::footer_words(step_in_words(step), look);
+                footer.children(self.questions.question(by).map(|_| {
+                    act("show-replacing", "Show it", false).on_click(cx.listener(
+                        move |this, _: &ClickEvent, window, cx| {
+                            this.show_question(by, window, cx);
+                        },
+                    ))
+                }))
             }
             step => {
                 let footer = Self::footer_words(step_in_words(step), look);

@@ -33,7 +33,8 @@ pub fn report(
 }
 
 /// The same, from a hook that hands its agent what the daemon has to tell it
-/// as its turn starts, when `takes_note`: returns it, if there is any.
+/// as its turn starts or ends, when `takes_note`: returns it, if there is
+/// any.
 pub fn report_with_note(
     socket: &Path,
     software: &str,
