@@ -90,6 +90,10 @@ Repositories and worktrees:
                             Say what the user answered in the terminal
   follow <point>            Write down something the user wants to come back
                             to, among what waits for them in the window
+  tell <title>              Show the user of the session this is typed in
+                            an explanation, beside its terminal: for its
+                            agent to type. The Markdown is on the standard
+                            input; tell --help says when
 
   daemon                    Run the daemon in the foreground; the other
                             commands start one when none is running
@@ -188,6 +192,10 @@ pub(crate) enum Command {
     },
     /// Write down something to come back to.
     Follow(String),
+    TellHelp,
+    /// Show the user an explanation, which the standard input has, under
+    /// this title.
+    Tell(String),
     Daemon {
         /// In the place of the daemon that runs, instead of leaving it
         /// alone.
@@ -312,6 +320,7 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command,
         "propose" => parse_propose(rest),
         "ask" => parse_ask(rest),
         "follow" => parse_follow(rest),
+        "tell" => parse_tell(rest),
         _ => Err(format!("{command:?} is not a command")),
     }
 }
@@ -640,6 +649,25 @@ fn parse_follow(args: Vec<String>) -> Result<Command, String> {
     Ok(Command::Follow(words.join(" ")))
 }
 
+fn parse_tell(args: Vec<String>) -> Result<Command, String> {
+    let mut words = Vec::new();
+    let mut args = Arguments::new("tell", args);
+    while let Some(argument) = args.next() {
+        match argument {
+            Argument::Option(option, _) if matches!(option.as_str(), "-h" | "--help") => {
+                return Ok(Command::TellHelp);
+            }
+            Argument::Option(option, _) => return Err(args.unknown(&option)),
+            Argument::Word(word) => words.push(word),
+            Argument::End => words.extend(args.rest.by_ref()),
+        }
+    }
+    if words.is_empty() {
+        return Ok(Command::TellHelp);
+    }
+    Ok(Command::Tell(words.join(" ")))
+}
+
 fn parse_ready(args: Vec<String>) -> Result<Command, String> {
     let mut directory = None;
     let mut undo = false;
@@ -708,6 +736,13 @@ mod tests {
         assert_eq!(follow(&["Try the", "icon"]), point);
         assert!(follow(&[]).is_err());
         assert!(follow(&["--done", "1"]).is_err());
+
+        let tell = |words: &[&str]| parse_words(&[&["tell"], words].concat());
+        assert_eq!(tell(&[]), Ok(Command::TellHelp));
+        assert_eq!(tell(&["Why", "--help"]), Ok(Command::TellHelp));
+        let told = Ok(Command::Tell("Why it compiles".to_owned()));
+        assert_eq!(tell(&["Why it", "compiles"]), told);
+        assert!(tell(&["--read", "a", "Why"]).is_err());
     }
 
     #[test]
