@@ -5947,6 +5947,10 @@ fn a_set_waits_for_the_agent_that_resolved_to_end_its_turn() {
     assert_eq!(trial.names(), ["", "b"]);
     trial.end_turn("b");
     let merged = trial.merged();
+    // It went with its agent, which was asked once.
+    assert_eq!(merged.left, Vec::<String>::new());
+    assert_eq!(trial.names(), [""]);
+    assert_eq!(trial.asked("b").matches("in one merge commit").count(), 1);
     assert_eq!((merged.names, merged.round), (vec!["b".to_owned()], 1));
     assert_eq!(
         git(&trial.app, &["log", "--format=%s", "-1"]),
@@ -5970,5 +5974,9 @@ fn a_daemon_that_starts_asks_the_agents_of_a_set_that_were_not_asked_yet() {
     trial.resolve("b", "a\nb\n");
     trial.end_turn("b");
     let merged = trial.merged();
+    // It went with its agent, which was asked once.
+    assert_eq!(merged.left, Vec::<String>::new());
+    assert_eq!(trial.names(), [""]);
+    assert_eq!(trial.asked("b").matches("in one merge commit").count(), 1);
     assert_eq!((merged.names, merged.round), (vec!["b".to_owned()], 1));
 }
