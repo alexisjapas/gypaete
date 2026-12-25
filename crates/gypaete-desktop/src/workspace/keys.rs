@@ -5,6 +5,7 @@ use gpui::{Context, KeyDownEvent, Window};
 
 use super::{Said, Workspace};
 use crate::menu::Runs;
+use crate::split::Zone;
 use crate::task_prompt::Outcome;
 
 impl Workspace {
@@ -145,6 +146,9 @@ impl Workspace {
                 let place = self.place.clone();
                 self.open_tab(&place, &Runs::Terminal, window, cx);
             }
+            // A terminal beside the one that has the keys, on its page.
+            ("o", true) => self.open_beside(Zone::Right, window, cx),
+            ("e", true) => self.open_beside(Zone::Below, window, cx),
             ("n", true) => self.ask_for_task(None, window, cx),
             ("d", true) => self.toggle_review(window, cx),
             ("q", true) => self.toggle_questions(window, cx),
@@ -152,6 +156,11 @@ impl Workspace {
             // The side is what has the keys, and not the tab next to it.
             ("w", true) if self.keys_are_for_side() => self.close_side(window, cx),
             ("w", true) => self.close_selected(window, cx),
+            // The terminals of a page, by where they are on it.
+            ("left", true) => self.select_towards(Zone::Left, window, cx),
+            ("right", true) => self.select_towards(Zone::Right, window, cx),
+            ("up", true) => self.select_towards(Zone::Above, window, cx),
+            ("down", true) => self.select_towards(Zone::Below, window, cx),
             ("tab", false) => self.select_neighbour(1, window, cx),
             ("tab", true) => self.select_neighbour(-1, window, cx),
             ("pagedown", true) => self.select_neighbour_place(1, window, cx),

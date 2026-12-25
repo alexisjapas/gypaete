@@ -65,6 +65,9 @@ pub(crate) enum Said {
     /// A session whose program still runs is about to be closed: Enter does
     /// it, any other key does not.
     Closing(SessionId),
+    /// A page where a program still runs is about to be closed, with all
+    /// of its terminals: Enter does it, any other key does not.
+    ClosingPage(Vec<SessionId>),
 }
 
 /// What the daemon says of the commits of a worktree next to those of the
@@ -120,6 +123,11 @@ impl Workspace {
                 self.forget_other_computer(name, window, cx);
             }
             Some(Said::Closing(session)) if agreed => self.close(&session, cx),
+            Some(Said::ClosingPage(tabs)) if agreed => {
+                for tab in &tabs {
+                    self.close(tab, cx);
+                }
+            }
             Some(Said::Together(picks)) if agreed => self.merge_together(&picks, window, cx),
             Some(Said::GivingUp { repository }) if agreed => {
                 self.give_up(repository, window, cx);
@@ -396,6 +404,27 @@ impl Workspace {
                     first: None,
                     text: format!("{asks}{}", session.map_or("", status::before_closing)),
                     agree: Some("Close tab"),
+                    takes_away: true,
+                    refuse: "Keep it",
+                    tick: None,
+                }
+            }
+            Said::ClosingPage(tabs) => {
+                // What still runs there is named: closing ends each of them.
+                let running: Vec<&str> = tabs
+                    .iter()
+                    .filter_map(|tab| self.session(tab))
+                    .filter(|tab| tab.exit.is_none() && !tab.stopped)
+                    .map(status::label)
+                    .collect();
+                Question {
+                    title: format!("Close the page of {} terminals?", tabs.len()),
+                    first: None,
+                    text: format!(
+                        "Still running there: {}. Closing the page ends each of them.",
+                        running.join(", ")
+                    ),
+                    agree: Some("Close page"),
                     takes_away: true,
                     refuse: "Keep it",
                     tick: None,

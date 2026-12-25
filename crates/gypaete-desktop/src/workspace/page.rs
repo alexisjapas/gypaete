@@ -13,6 +13,7 @@ use crate::marble::{PAGE, marble};
 use crate::marks::{Eye, LARGE_EYE};
 use crate::menu::{self, Action, Runs};
 use crate::places::{self, Place};
+use crate::split::Layout;
 use crate::status;
 use crate::theme::{PAGE_TITLE_SIZE, TITLE_FONT};
 
@@ -71,7 +72,7 @@ impl Workspace {
         let content = self.shown_content(look, window, cx);
         let alone = self
             .selected()
-            .filter(|_| !self.is_covered() && !self.layouts.contains_key(&self.place));
+            .filter(|_| !self.is_covered() && !self.shown_page().is_some_and(Layout::is_split));
         let target = alone.and_then(|tab| self.drop_target(tab, look, cx));
         // What its agent proposes, at the top of its terminal.
         let height = window.viewport_size().height;

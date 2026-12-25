@@ -569,7 +569,7 @@ pub(crate) fn heading(repository: &str, worktree: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use gypaete_client::{Status, Together};
     use gypaete_term::GridSize;
 
@@ -760,7 +760,7 @@ mod tests {
         assert_eq!(moved("a", "", "z"), "xyz");
     }
 
-    fn session(id: &str, created: u64, repository: &str, worktree: &str) -> SessionInfo {
+    pub(crate) fn session(id: &str, created: u64, repository: &str, worktree: &str) -> SessionInfo {
         SessionInfo {
             id: SessionId::new(id),
             name: String::new(),

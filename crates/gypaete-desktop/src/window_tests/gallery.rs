@@ -620,7 +620,7 @@ fn a_tour_of_what_is_gone_stopped_or_out_of_reach() {
         window.panes().len() == 2
     });
     show(&mut harness, "stopped-shared", WIDE_AND_NARROW);
-    harness.act(|window, w, cx| window.show_alone(beside.clone(), w, cx));
+    harness.act(|window, w, cx| window.put_apart(beside.clone(), w, cx));
 
     // The daemon.
     for (name, daemon) in [

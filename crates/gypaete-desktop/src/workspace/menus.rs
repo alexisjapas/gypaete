@@ -94,7 +94,8 @@ impl Workspace {
                 window.focus(&self.focus_handle, cx);
                 cx.notify();
             }
-            Action::ShowAlone(session) => self.show_alone(session, window, cx),
+            Action::OwnPage(session) => self.put_apart(session, window, cx),
+            Action::ClosePage(session) => self.ask_to_close_page(&session, window, cx),
             Action::CloseSession(session) => self.ask_to_close(session, window, cx),
             Action::RemoveWorktree {
                 repository,

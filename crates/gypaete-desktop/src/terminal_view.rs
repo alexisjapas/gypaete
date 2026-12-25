@@ -204,6 +204,12 @@ impl TerminalView {
         }
     }
 
+    /// How wide and how high a cell of its grid is, in pixels, once it was
+    /// drawn.
+    pub(crate) fn cell_pixels(&self) -> Option<(u16, u16)> {
+        self.grid.map(|(_, cell)| cell)
+    }
+
     /// Follows the session through another connection, after the previous
     /// one was lost: the session went on without us.
     pub(crate) fn reconnect(
