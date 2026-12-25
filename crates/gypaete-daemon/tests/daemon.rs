@@ -3741,6 +3741,8 @@ fn a_worktree_is_ready_to_be_merged_until_something_moves() {
             behind,
             session: None,
             goes_with_main: false,
+            // Nobody else is there to be in the way of.
+            in_the_way_of: (ahead > 0 && behind == 0).then(Vec::new),
         })
     };
 
@@ -5755,6 +5757,272 @@ fn the_agent_of_a_set_of_one_whose_check_fails_is_asked_once() {
     }
     assert_eq!(git(&app, &["log", "--format=%s", "-1"]), "Merge branch 'a'");
     client.expect_ok(ClientRequest::CloseSession(b));
+}
+
+#[test]
+fn a_worktree_that_is_ready_says_whose_way_its_merge_is_in() {
+    let mut group = Group::new(&["a"], "true");
+    // Two at work: one wrote the same file in other words, one another file.
+    let at_work = |group: &mut Group, name: &str, file: &str| {
+        let session = group
+            .client
+            .create_in_worktree(branch("app", name), "exec cat")
+            .expect("the session starts");
+        let path = group.directory.worktree("app", name);
+        std::fs::write(path.join(file), "other words\n").expect("write a file");
+        git(&path, &["add", file]);
+        git(&path, &["commit", "--quiet", "--message", name]);
+        group
+            .client
+            .expect_ok(ClientRequest::CloseSession(session.id));
+        path
+    };
+    let w = at_work(&mut group, "w", "a");
+    at_work(&mut group, "x", "x");
+    // What git was not asked yet is not told, then told once it answered.
+    let in_the_way = |group: &mut Group| loop {
+        let worktrees = group.client.worktrees("app");
+        let a = worktrees.iter().find(|worktree| worktree.name == "a");
+        let readiness = a.and_then(|a| a.readiness.clone()).expect("a is ready");
+        if let Some(names) = readiness.in_the_way_of {
+            return names;
+        }
+        group
+            .client
+            .event(|event| *event == ServerEvent::WorktreesChanged);
+    };
+    assert_eq!(in_the_way(&mut group), ["w"]);
+    // Its agent takes it in: it is in nobody's way any more.
+    git(&w, &["merge", "--quiet", "--strategy-option=theirs", "a"]);
+    assert_eq!(in_the_way(&mut group), Vec::<String>::new());
+    // The worktree at work is not told of: it is not ready.
+    let worktrees = group.client.worktrees("app");
+    let x = worktrees.iter().find(|worktree| worktree.name == "x");
+    assert_eq!(x.and_then(|x| x.readiness.clone()), None);
+}
+
+/// Worktrees of a repository that all write the same file, each with a
+/// stand-in for Claude Code, for the sets that go on through their
+/// conflicts (ADR 0056).
+struct Conflicting {
+    directory: TestDir,
+    daemon: Option<Daemon>,
+    client: TestClient,
+    app: PathBuf,
+    sessions: Vec<(String, SessionId)>,
+}
+
+impl Conflicting {
+    /// `check` is the whole script that runs the tests.
+    fn new(names: &[&str], check: &str) -> Self {
+        let directory = TestDir::new();
+        let app = directory.repository("app");
+        git(&app, &["config", "user.name", "Someone"]);
+        git(&app, &["config", "user.email", "someone@example.invalid"]);
+        write_program(&app.join(".gypaete/check"), check);
+        git(&app, &["add", "."]);
+        git(&app, &["commit", "--quiet", "--message", "check"]);
+        let daemon = directory.start();
+        let mut client = directory.client();
+        client.add_repository(&app, "").expect("added");
+        let claude = text(&write_program(
+            &directory.0.path().join("bin").join("claude"),
+            FAKE_CLAUDE,
+        ));
+        client.expect_ok(ClientRequest::Subscribe);
+        let mut trial = Self {
+            directory,
+            daemon: Some(daemon),
+            client,
+            app,
+            sessions: Vec::new(),
+        };
+        for name in names {
+            let session = trial
+                .client
+                .try_create(CreateSession {
+                    program: claude.clone(),
+                    env: vec![("PATH".to_owned(), std::env::var("PATH").expect("a PATH"))],
+                    cwd: "/".to_owned(),
+                    size: GridSize::new(80, 8),
+                    worktree: Some(branch("app", name)),
+                    ..CreateSession::default()
+                })
+                .expect("the agent starts");
+            let path = trial.path(name);
+            std::fs::write(path.join("notes"), format!("{name}\n")).expect("write a file");
+            git(&path, &["add", "notes"]);
+            git(&path, &["commit", "--quiet", "--message", name]);
+            trial.turn(&session.id, AgentEventKind::Started, Status::Idle);
+            trial.ready(name, &session.id);
+            trial.sessions.push(((*name).to_owned(), session.id));
+        }
+        trial
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.directory.worktree("app", name)
+    }
+
+    fn session(&self, name: &str) -> SessionId {
+        let mut sessions = self.sessions.iter();
+        let found = sessions.find(|(known, _)| known == name);
+        found.expect("a worktree of the trial").1.clone()
+    }
+
+    fn turn(&mut self, session: &SessionId, kind: AgentEventKind, status: Status) {
+        self.client.report(session, AgentEvent::new(kind));
+        self.client.status(session, status);
+    }
+
+    fn ready(&mut self, name: &str, session: &SessionId) {
+        let mark = ClientRequest::MarkReady {
+            directory: text(&self.path(name)),
+            summary: String::new(),
+            session: Some(session.clone()),
+        };
+        let reply = self.client.request(mark);
+        assert!(matches!(reply, ServerReply::Comparison(_)), "{reply:?}");
+    }
+
+    /// Merges `first`, and `then` once their agents resolved their conflicts.
+    fn merge(&mut self, first: &[&str], then: &[&str]) {
+        let candidates = |names: &[&str]| -> Vec<Candidate> {
+            let one = |name: &&str| Candidate {
+                name: (*name).to_owned(),
+                head: git(&self.path(name), &["rev-parse", "HEAD"]),
+            };
+            names.iter().map(one).collect()
+        };
+        let request = ClientRequest::Together {
+            repository: "app".to_owned(),
+            request: TogetherRequest::Merge(MergeTogether {
+                worktrees: candidates(first),
+                close: self.sessions.iter().map(|(_, id)| id.clone()).collect(),
+                delete_branches: true,
+                start: start(),
+                then: candidates(then),
+            }),
+        };
+        self.client.expect_ok(request);
+    }
+
+    fn merged(&mut self) -> MergedTogether {
+        let is_it = |event: &ServerEvent| matches!(event, ServerEvent::MergedTogether(_));
+        match self.client.event(is_it) {
+            ServerEvent::MergedTogether(merged) => merged,
+            other => unreachable!("{other:?}"),
+        }
+    }
+
+    /// What was typed to the agent of a worktree.
+    fn asked(&self, name: &str) -> String {
+        let file = self.directory.data_dir().join("worktrees/app");
+        std::fs::read_to_string(file.join(format!("{name}.asked"))).unwrap_or_default()
+    }
+
+    fn wait_until_asked(&self, name: &str, words: &str) {
+        let deadline = Instant::now() + PATIENCE;
+        while !self.asked(name).contains(words) {
+            assert!(Instant::now() < deadline, "{name}: {:?}", self.asked(name));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Has the agent of a worktree begin a turn, take main in, resolve the
+    /// conflict with `notes`, commit, and say that it is ready, as Claude
+    /// Code does: before its turn ends.
+    fn resolve(&mut self, name: &str, notes: &str) {
+        let session = self.session(name);
+        self.turn(&session, AgentEventKind::TurnStarted, Status::Working);
+        let path = self.path(name);
+        let merging = Command::new("git")
+            .arg("-C")
+            .arg(&path)
+            .args(["merge", "--quiet", "--no-edit", "main"])
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .output()
+            .expect("git runs");
+        assert!(!merging.status.success(), "it conflicts");
+        std::fs::write(path.join("notes"), notes).expect("write a file");
+        git(&path, &["add", "notes"]);
+        git(&path, &["commit", "--quiet", "--no-edit"]);
+        self.ready(name, &session);
+    }
+
+    fn end_turn(&mut self, name: &str) {
+        let session = self.session(name);
+        self.turn(&session, AgentEventKind::TurnEnded, Status::Done);
+    }
+
+    /// Has another daemon take the place of the one that runs.
+    fn restart(&mut self) {
+        drop(self.daemon.take());
+        self.daemon = Some(self.directory.start());
+        self.client = self.directory.client();
+        self.client.expect_ok(ClientRequest::Subscribe);
+    }
+    fn update(&mut self, name: &str) -> Option<UpdateStep> {
+        let worktrees = self.client.worktrees("app");
+        let worktree = worktrees.into_iter().find(|worktree| worktree.name == name);
+        worktree.and_then(|worktree| worktree.update.map(|update| update.step))
+    }
+
+    fn names(&mut self) -> Vec<String> {
+        let worktrees = self.client.worktrees("app").into_iter();
+        worktrees.map(|worktree| worktree.name).collect()
+    }
+}
+
+#[test]
+fn a_set_waits_for_the_agent_that_resolved_to_end_its_turn() {
+    let mut trial = Conflicting::new(&["a", "b"], "#!/bin/sh\nexit 0\n");
+    trial.merge(&["a"], &["b"]);
+    assert_eq!(trial.merged().round, 0);
+    trial.wait_until_asked("b", "in one merge commit");
+
+    trial.resolve("b", "a\nb\n");
+    // What it does until the end of its turn would not be merged: the set
+    // waits for it, and does not leave it out.
+    for _ in 0..3 {
+        let update = trial.update("b");
+        assert!(!matches!(update, Some(UpdateStep::Kept(_))), "{update:?}");
+    }
+    assert_eq!(trial.names(), ["", "b"]);
+    trial.end_turn("b");
+    let merged = trial.merged();
+    // It went with its agent, which was asked once.
+    assert_eq!(merged.left, Vec::<String>::new());
+    assert_eq!(trial.names(), [""]);
+    assert_eq!(trial.asked("b").matches("in one merge commit").count(), 1);
+    assert_eq!((merged.names, merged.round), (vec!["b".to_owned()], 1));
+    assert_eq!(
+        git(&trial.app, &["log", "--format=%s", "-1"]),
+        "Merge branch 'b'"
+    );
+}
+
+#[test]
+fn a_daemon_that_starts_asks_the_agents_of_a_set_that_were_not_asked_yet() {
+    let mut trial = Conflicting::new(&["a", "b"], "#!/bin/sh\nexit 0\n");
+    // Its agent is at work on something else: it is to be asked once it is
+    // at rest.
+    let b = trial.session("b");
+    trial.turn(&b, AgentEventKind::TurnStarted, Status::Working);
+    trial.merge(&["a"], &["b"]);
+    assert_eq!(trial.merged().round, 0);
+
+    trial.restart();
+    trial.end_turn("b");
+    trial.wait_until_asked("b", "in one merge commit");
+    trial.resolve("b", "a\nb\n");
+    trial.end_turn("b");
+    let merged = trial.merged();
+    // It went with its agent, which was asked once.
+    assert_eq!(merged.left, Vec::<String>::new());
+    assert_eq!(trial.names(), [""]);
+    assert_eq!(trial.asked("b").matches("in one merge commit").count(), 1);
+    assert_eq!((merged.names, merged.round), (vec!["b".to_owned()], 1));
 }
 
 #[test]

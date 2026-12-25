@@ -495,6 +495,11 @@ pub struct Readiness {
     /// it without a conflict, and the repository says how the result is
     /// tested (ADR 0057).
     pub goes_with_main: bool,
+    /// When it is ready: the names of the worktrees whose agents would have
+    /// to adapt if it were merged now, as far as what they committed tells.
+    /// Empty when it is in nobody's way. `None` while git was not asked yet,
+    /// and from a daemon that does not tell.
+    pub in_the_way_of: Option<Vec<String>>,
 }
 
 impl Readiness {
@@ -1705,6 +1710,11 @@ impl WireMessage for ServerMessage {
                                         behind: readiness.behind,
                                         session: name_of_session(readiness.session.as_ref()),
                                         goes_with_main: readiness.goes_with_main,
+                                        in_the_way_of: readiness
+                                            .in_the_way_of
+                                            .clone()
+                                            .unwrap_or_default(),
+                                        in_the_way_known: readiness.in_the_way_of.is_some(),
                                     }
                                 }),
                                 update: worktree.update.as_ref().map(update_to_wire),
@@ -1866,6 +1876,9 @@ impl WireMessage for ServerMessage {
                             behind: readiness.behind,
                             session: session_named(readiness.session),
                             goes_with_main: readiness.goes_with_main,
+                            in_the_way_of: readiness
+                                .in_the_way_known
+                                .then_some(readiness.in_the_way_of),
                         }),
                         update: worktree.update.map(update_from_wire),
                         remote: worktree.remote.map(|remote| RemoteBranch {
@@ -3082,6 +3095,7 @@ mod tests {
                         behind: 1,
                         session: Some(SessionId::new("s7")),
                         goes_with_main: true,
+                        in_the_way_of: Some(vec!["ibex".to_owned()]),
                     }),
                     update: Some(Update {
                         step: UpdateStep::After("ibex".to_owned()),

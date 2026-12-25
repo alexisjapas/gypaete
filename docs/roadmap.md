@@ -381,7 +381,9 @@ have the command line alone first.
    connected. A worktree is merged on its own computer, and the main branches
    meet through the remote, as today.
    What is under the window is built: the link, the pairing in a terminal,
-   forgetting, and `--computer`. The window part is left.
+   forgetting, and `--computer`. The window part is left. The owner asks
+   whether closing the tab of a session of another computer should offer to
+   detach rather than end it: `exit` in it ends it there, as here.
 2. **Main branches that follow each other by git over the link**, and are
    joined on request, by "Join", when both moved while apart.
 3. **The icon of every computer, and pairing from the window.**

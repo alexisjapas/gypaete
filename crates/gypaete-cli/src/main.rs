@@ -1757,6 +1757,7 @@ gone        -           -           -         ~/Code/gone (missing)
                 behind,
                 session: None,
                 goes_with_main: name == "pika",
+                in_the_way_of: None,
             }),
             ..WorktreeInfo::default()
         };
