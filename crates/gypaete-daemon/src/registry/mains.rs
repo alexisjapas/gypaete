@@ -164,8 +164,9 @@ impl Registry {
             .any(|worktree| {
                 let last = self.mains.last.iter();
                 let mut last = last.filter(|main| main.repository == worktree.repository);
-                last.next()
-                    .is_some_and(|main| (&main.branch, &main.head) != (&worktree.branch, &worktree.head))
+                last.next().is_some_and(|main| {
+                    (&main.branch, &main.head) != (&worktree.branch, &worktree.head)
+                })
             });
         if moved {
             self.mains_may_have_moved();

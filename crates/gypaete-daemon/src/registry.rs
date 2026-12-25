@@ -23,8 +23,8 @@ use std::time::{Duration, Instant};
 
 use gypaete_proto::local::RuntimeDir;
 use gypaete_proto::{
-    AgentEvent, ClientMessage, ErrorCode, ErrorReply, HostMessage, HostRequest, MainBranch, ServerEvent,
-    ServerMessage, ServerReply, SessionId, SessionInfo, StartSession, WorktreeInfo,
+    AgentEvent, ClientMessage, ErrorCode, ErrorReply, HostMessage, HostRequest, MainBranch,
+    ServerEvent, ServerMessage, ServerReply, SessionId, SessionInfo, StartSession, WorktreeInfo,
 };
 
 use crate::agents::Agents;

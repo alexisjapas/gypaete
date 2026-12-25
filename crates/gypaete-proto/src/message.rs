@@ -916,8 +916,9 @@ pub enum ClientRequest {
     /// 0053): forward when that loses nothing, else with a merge commit,
     /// tested first when the repository has tests. An agent is started on
     /// it when the two conflict. Answered with [`ServerReply::Note`], what
-    /// was done or begun in words for the user, or with the
-    /// [`ServerReply::Session`] of that agent.
+    /// was done in words for the user, with [`ServerReply::Ok`] when the
+    /// two are being tested apart, as worktrees merged together are, or with
+    /// the [`ServerReply::Session`] of that agent.
     JoinMain {
         repository: String,
         computer: String,

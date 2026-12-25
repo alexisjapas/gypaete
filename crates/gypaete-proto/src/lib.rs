@@ -51,9 +51,8 @@ pub use message::{
     AgentChoice, AgentEvent, AgentEventKind, AgentInfo, AgentModel, ClientMessage, ClientRequest,
     Comparison, CreateSession, ErrorCode, ErrorReply, Exit, Handover, HandoverStep, HostMessage,
     HostRequest, InWorktree, Input, MainBranch, OtherMain, Proposal, Readiness, RemoteBranch,
-    RepositoryInfo, Resize,
-    ServerEvent, ServerMessage, ServerReply, SessionId, SessionInfo, SessionReview, StartSession,
-    Status, Update, UpdateStep, WorktreeInfo,
+    RepositoryInfo, Resize, ServerEvent, ServerMessage, ServerReply, SessionId, SessionInfo,
+    SessionReview, StartSession, Status, Update, UpdateStep, WorktreeInfo,
 };
 pub use pictures::{ChangedScene, Pictures, PicturesStep, ReadPicture};
 pub use questions::{

@@ -1245,7 +1245,10 @@ fn only_the_main_branch_is_served_to_another_computer() {
         .args(["fetch", "--quiet", &served, &path, &secret])
         .output()
         .expect("run git");
-    assert!(!guess.status.success(), "a commit that is not told is given");
+    assert!(
+        !guess.status.success(),
+        "a commit that is not told is given"
+    );
     fixture.run(&["fetch", "--quiet", &served, &path, "main"]);
     assert_eq!(fixture.run(&["rev-parse", "FETCH_HEAD"]), head);
 }

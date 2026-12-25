@@ -590,8 +590,8 @@ impl Registry {
                     reading: None,
                 });
                 self.run_the_tests(&repository, true);
-                "Both are put together apart, and main goes forward by itself once the tests \
-                 passed."
+                self.reply(request, ServerReply::Ok);
+                return;
             }
             Ok(Joining::Nothing) => "There is nothing to join: everything it has is here already.",
             Ok(Joining::Forward) => {

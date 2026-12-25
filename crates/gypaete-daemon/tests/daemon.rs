@@ -21,11 +21,11 @@ use gypaete_proto::{
     AgentEvent, AgentEventKind, Ask, Asked, Candidate, Card, ChangedFile, ClientMessage,
     ClientRequest, Combination, CombinedMember, CommitChanges, Comparison, Conflict, CreateSession,
     Document, ErrorCode, ErrorReply, Exit, FileExtent, HandoverStep, InWorktree, Input, LineChange,
-    MainBranch, MergeTogether, MergedTogether, OtherMain, Outcome, Point, Proposal, Query, QueryAnswer, Question,
-    QuestionRequest, QuestionStep, ReadChange, ReadLines, Readiness, Receiver, RemoteBranch,
-    RepositoryInfo, Resize, ReviewStep, Sender, ServerEvent, ServerMessage, ServerReply, SessionId,
-    SessionInfo, SessionReview, StartSession, Status, Together, TogetherRequest, TogetherStep,
-    UpdateStep, Usage, UsageLimit, Verdict, WorktreeInfo,
+    MainBranch, MergeTogether, MergedTogether, OtherMain, Outcome, Point, Proposal, Query,
+    QueryAnswer, Question, QuestionRequest, QuestionStep, ReadChange, ReadLines, Readiness,
+    Receiver, RemoteBranch, RepositoryInfo, Resize, ReviewStep, Sender, ServerEvent, ServerMessage,
+    ServerReply, SessionId, SessionInfo, SessionReview, StartSession, Status, Together,
+    TogetherRequest, TogetherStep, UpdateStep, Usage, UsageLimit, Verdict, WorktreeInfo,
 };
 use gypaete_term::{GridSize, Modes, Snapshot};
 
@@ -7247,10 +7247,7 @@ impl TwoComputers {
         let (laptop, desktop) = (TestDir::new(), TestDir::new());
         let app = laptop.repository("app");
         std::fs::create_dir_all(desktop.0.path()).expect("create the directory");
-        git(
-            desktop.0.path(),
-            &["clone", "--quiet", &text(&app), "app"],
-        );
+        git(desktop.0.path(), &["clone", "--quiet", &text(&app), "app"]);
         // The merge commit of a join is one of the user.
         for app in [&app, &desktop.0.path().join("app")] {
             git(app, &["config", "user.name", "Test"]);
@@ -7375,9 +7372,15 @@ fn main_branches_that_parted_stay_where_they_are_and_are_told() {
         trouble: String::new(),
     };
     let main = main_until(&mut two.at_laptop, |main| !main.mains.is_empty());
-    assert_eq!((main.head, main.mains), (here, vec![parted("desktop", 1, 2)]));
+    assert_eq!(
+        (main.head, main.mains),
+        (here, vec![parted("desktop", 1, 2)])
+    );
     let main = main_until(&mut two.at_desktop, |main| !main.mains.is_empty());
-    assert_eq!((main.head, main.mains), (there, vec![parted("laptop", 2, 1)]));
+    assert_eq!(
+        (main.head, main.mains),
+        (there, vec![parted("laptop", 2, 1)])
+    );
 
     // Once one has all of the other, nothing is parted any more.
     git(
@@ -7435,14 +7438,17 @@ fn a_main_branch_follows_only_the_same_branch_of_the_same_repository() {
     // A repository that only one of them has comes in after it.
     let site = two.laptop.repository("site");
     two.at_laptop.add_repository(&site, "").expect("added");
-    let mains = |client: &mut TestClient| match client.request(ClientRequest::ListMains {
-        follow: false,
-    }) {
+    let mains = |client: &mut TestClient| match client
+        .request(ClientRequest::ListMains { follow: false })
+    {
         ServerReply::Mains(mains) => mains,
         other => panic!("expected the main branches, got {other:?}"),
     };
     assert_eq!(mains(&mut two.at_laptop).len(), 2);
-    assert_eq!(git(&desktop, &["rev-parse", "main", "other"]), format!("{first}\n{first}"));
+    assert_eq!(
+        git(&desktop, &["rev-parse", "main", "other"]),
+        format!("{first}\n{first}")
+    );
 
     // Back on it, it follows again.
     git(&desktop, &["checkout", "--quiet", "main"]);
@@ -7546,7 +7552,10 @@ fn main_branches_that_parted_are_joined_on_request_and_the_other_follows() {
         computer: "tablet".to_owned(),
         start: start(),
     });
-    assert!(nothing.message.contains("nothing was fetched"), "{nothing:?}");
+    assert!(
+        nothing.message.contains("nothing was fetched"),
+        "{nothing:?}"
+    );
 
     two.part(("here", "here"), ("there", "there"));
     let done = said(two.join(Vec::new()));
@@ -7584,8 +7593,7 @@ fn joined_main_branches_are_tested_before_main_moves() {
     two.part(("here", "here"), ("there", "there"));
     let parted = git(&laptop, &["rev-parse", "HEAD"]);
 
-    let begun = said(two.join(Vec::new()));
-    assert!(begun.contains("once the tests"), "{begun}");
+    assert_eq!(two.join(Vec::new()), ServerReply::Ok);
     let merge = |client: &mut TestClient| {
         let mut worktrees = client.worktrees("app").into_iter();
         worktrees.find_map(|worktree| worktree.together)
@@ -7611,7 +7619,7 @@ fn joined_main_branches_are_tested_before_main_moves() {
     // With what it lacked, main goes forward, and the other follows.
     let go = commit(&laptop, "go");
     main_until(&mut two.at_laptop, |main| main.head == go);
-    said(two.join(Vec::new()));
+    assert_eq!(two.join(Vec::new()), ServerReply::Ok);
     let main = main_until(&mut two.at_laptop, |main| main.head != go);
     main_until(&mut two.at_desktop, |other| other.head == main.head);
     let merged = two

@@ -52,6 +52,7 @@ use crate::workspace::{
 use crate::zoom;
 
 mod gallery;
+mod mains;
 mod readme;
 
 /// The line of what is in no repository, in the list.

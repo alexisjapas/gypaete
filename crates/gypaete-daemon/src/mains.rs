@@ -116,8 +116,16 @@ impl Mains {
     pub(crate) fn gone(&self, computer: &str) -> bool {
         let mut computers = self.computers();
         let mut changed = false;
-        for seen in computers.get_mut(computer).into_iter().flat_map(HashMap::values_mut) {
-            if seen.trouble.as_ref().is_some_and(|trouble| trouble.of_fetching) {
+        for seen in computers
+            .get_mut(computer)
+            .into_iter()
+            .flat_map(HashMap::values_mut)
+        {
+            if seen
+                .trouble
+                .as_ref()
+                .is_some_and(|trouble| trouble.of_fetching)
+            {
                 seen.trouble = None;
                 changed = true;
             }
@@ -211,9 +219,7 @@ impl Repositories {
             let found = self.git.references(&known.path, &under).unwrap_or_default();
             let heads: HashMap<String, String> = found
                 .into_iter()
-                .filter_map(|(name, commit)| {
-                    Some((name.strip_prefix(&under)?.to_owned(), commit))
-                })
+                .filter_map(|(name, commit)| Some((name.strip_prefix(&under)?.to_owned(), commit)))
                 .collect();
             self.mains
                 .change(computer, &known.path, |seen| seen.heads = heads);
@@ -353,7 +359,9 @@ impl Repositories {
         }
         let fetched = self
             .mains
-            .change(computer, &known.path, |seen| seen.heads.get(branch).cloned())
+            .change(computer, &known.path, |seen| {
+                seen.heads.get(branch).cloned()
+            })
             .flatten();
         let there = match fetched {
             Some(head) if head == theirs.head => head,
@@ -372,7 +380,8 @@ impl Repositories {
             // It parted, and is joined on request.
             Some((ahead, behind)) if ahead > 0 && behind > 0 => Ok(false),
             Some((_, behind)) if behind > 0 => {
-                self.go_forward(known, main, &there).map_err(trouble(false))?;
+                self.go_forward(known, main, &there)
+                    .map_err(trouble(false))?;
                 Ok(true)
             }
             _ => Ok(false),

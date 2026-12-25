@@ -207,7 +207,10 @@ impl Follower {
 
     fn lose(&mut self) {
         if self.following.take().is_some() {
-            log::info!("the main branches of {} are not followed now", self.computer);
+            log::info!(
+                "the main branches of {} are not followed now",
+                self.computer
+            );
         }
         if self.repositories.mains.gone(&self.computer) {
             let _ = self.events.send(Event::OtherMains);

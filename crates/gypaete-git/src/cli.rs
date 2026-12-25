@@ -375,11 +375,7 @@ impl Git for GitCli {
         self.fetch_one(directory, from, branch, into)
     }
 
-    fn references(
-        &self,
-        directory: &Path,
-        under: &str,
-    ) -> Result<Vec<(String, String)>, GitError> {
+    fn references(&self, directory: &Path, under: &str) -> Result<Vec<(String, String)>, GitError> {
         self.list_references(directory, under)
     }
 

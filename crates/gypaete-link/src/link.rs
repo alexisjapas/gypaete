@@ -758,7 +758,10 @@ impl Link {
 
     /// A connection of its own to the computer called `name`, to fetch from
     /// one of its repositories.
-    pub(crate) async fn connect_for_git(self: &Arc<Self>, name: &str) -> Result<Connection, String> {
+    pub(crate) async fn connect_for_git(
+        self: &Arc<Self>,
+        name: &str,
+    ) -> Result<Connection, String> {
         let key = self
             .book
             .borrow()

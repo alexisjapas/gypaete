@@ -362,11 +362,7 @@ pub trait Git: Send + Sync + fmt::Debug + 'static {
 
     /// The references under `under`, such as `refs/gypaete/`, each with its
     /// commit.
-    fn references(
-        &self,
-        directory: &Path,
-        under: &str,
-    ) -> Result<Vec<(String, String)>, GitError> {
+    fn references(&self, directory: &Path, under: &str) -> Result<Vec<(String, String)>, GitError> {
         let _ = (directory, under);
         Ok(Vec::new())
     }

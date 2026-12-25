@@ -618,7 +618,10 @@ impl Repositories {
     ) -> Vec<String> {
         let mut left = Vec::new();
         // The main branch of another computer is no worktree to remove.
-        let worktrees = merge.members.iter().filter(|member| member.computer.is_empty());
+        let worktrees = merge
+            .members
+            .iter()
+            .filter(|member| member.computer.is_empty());
         for member in worktrees {
             let name = &member.about.name;
             match self.head_of(&merge.repository, name) {

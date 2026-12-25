@@ -6,9 +6,9 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
+use crate::GitError;
 use crate::cli::{GitCli, REPOSITORY_VARIABLES, refusal, unexpected};
 use crate::remote::within;
-use crate::GitError;
 
 /// How long a fetch from another computer is given. What two clones lack of
 /// each other is small most often, but a computer that was away for long can

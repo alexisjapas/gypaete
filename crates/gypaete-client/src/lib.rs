@@ -44,13 +44,13 @@ pub use gypaete_proto::{
     AgentChoice, AgentEvent, AgentEventKind, AgentInfo, AgentModel, Ask, Asked, Candidate, Card,
     ChangedFile, ChangedLine, ChangedLines, ChangedScene, Combination, CombinedMember,
     CommitChanges, Comparison, Conflict, CreateSession, Document, ErrorCode, Exit, FileChange,
-    FileExtent, FollowUp, Handover, HandoverStep, InWorktree, LineChange, MainBranch, MergeTogether,
-    MergedTogether, NamedTest, OtherMain, Outcome, Pictures, PicturesStep, Point, PointAnswer, Proposal,
-    Query, QueryAnswer, Question, QuestionChange, QuestionList, QuestionStep, ReadChange,
-    ReadPicture, Readiness, RemoteBranch, RepositoryInfo, Review, ReviewNews, ReviewStep,
-    ReviewedTests, SessionId, SessionInfo, SessionReview, Sheet, StartSession, Status, Tell,
-    Together, TogetherMember, TogetherRequest, TogetherStep, Update, UpdateStep, Usage, UsageLimit,
-    Verdict, WorktreeChanges, WorktreeInfo,
+    FileExtent, FollowUp, Handover, HandoverStep, InWorktree, LineChange, MainBranch,
+    MergeTogether, MergedTogether, NamedTest, OtherMain, Outcome, Pictures, PicturesStep, Point,
+    PointAnswer, Proposal, Query, QueryAnswer, Question, QuestionChange, QuestionList,
+    QuestionStep, ReadChange, ReadPicture, Readiness, RemoteBranch, RepositoryInfo, Review,
+    ReviewNews, ReviewStep, ReviewedTests, SessionId, SessionInfo, SessionReview, Sheet,
+    StartSession, Status, Tell, Together, TogetherMember, TogetherRequest, TogetherStep, Update,
+    UpdateStep, Usage, UsageLimit, Verdict, WorktreeChanges, WorktreeInfo,
 };
 
 pub use crate::computers::{
@@ -134,8 +134,11 @@ impl ClientError {
 /// What came of [`Client::join_main`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum JoinedMain {
-    /// What was done or begun, in words for the user.
+    /// What was done, in words for the user.
     Said(String),
+    /// The two are put together apart, and the main branch moves by itself
+    /// once the tests passed there.
+    UnderTest,
     /// The two conflict, and the agent of this session is to resolve it.
     ToAgent(Box<SessionInfo>),
 }
@@ -676,6 +679,7 @@ impl Client {
         };
         match self.inner.request(request)? {
             ServerReply::Note(done) => Ok(JoinedMain::Said(done)),
+            ServerReply::Ok => Ok(JoinedMain::UnderTest),
             ServerReply::Session(session) => Ok(JoinedMain::ToAgent(session)),
             other => Err(unexpected(other)),
         }

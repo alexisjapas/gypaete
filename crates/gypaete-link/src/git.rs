@@ -19,7 +19,9 @@ use gypaete_client::Client;
 use gypaete_git::serve_branch;
 use iroh::endpoint::{Connection, RecvStream, SendStream};
 use serde_json::json;
-use tokio::io::{AsyncBufRead, AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, BufReader};
+use tokio::io::{
+    AsyncBufRead, AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, BufReader,
+};
 use tokio::process::{Child, Command};
 
 use crate::SOFTWARE;
@@ -48,7 +50,12 @@ pub(crate) async fn serve(link: Arc<Link>, connection: Connection, computer: Str
     connection.closed().await;
 }
 
-async fn answer(daemon: &Daemon, computer: &str, mut send: SendStream, mut recv: BufReader<RecvStream>) {
+async fn answer(
+    daemon: &Daemon,
+    computer: &str,
+    mut send: SendStream,
+    mut recv: BufReader<RecvStream>,
+) {
     let Ok(Some(request)) = lines::read(&mut recv).await else {
         return;
     };
@@ -81,7 +88,10 @@ async fn answer(daemon: &Daemon, computer: &str, mut send: SendStream, mut recv:
     }
     match git.wait().await {
         Ok(status) if status.success() => {}
-        Ok(_) => log::warn!("git did not serve {repository} to {computer}: {}", said.trim()),
+        Ok(_) => log::warn!(
+            "git did not serve {repository} to {computer}: {}",
+            said.trim()
+        ),
         Err(error) => log::warn!("cannot tell how git ended: {error}"),
     }
 }
@@ -148,8 +158,13 @@ where
 /// Fetches from the repository `repository` of `computer`, for the git of
 /// this computer that asked for it on the socket of the link: a line that
 /// says `ok` or why not, then the bytes of git.
-pub(crate) async fn ask<R, W>(link: Arc<Link>, read: R, mut write: W, computer: &str, repository: &str)
-where
+pub(crate) async fn ask<R, W>(
+    link: Arc<Link>,
+    read: R,
+    mut write: W,
+    computer: &str,
+    repository: &str,
+) where
     R: AsyncBufRead + Unpin,
     W: AsyncWrite + Unpin,
 {

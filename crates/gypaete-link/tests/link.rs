@@ -1166,7 +1166,13 @@ fn only_a_repository_the_daemon_knows_is_served_and_only_to_a_paired_computer() 
             .map_err(|error| error.to_string())
     };
     fetch("app").expect("a repository it knows");
-    for unknown in ["private", &private.to_string_lossy(), "../private", "", "--help"] {
+    for unknown in [
+        "private",
+        &private.to_string_lossy(),
+        "../private",
+        "",
+        "--help",
+    ] {
         let refused = fetch(unknown).expect_err("it is not known");
         assert!(refused.contains("no repository is called"), "{refused}");
     }
@@ -1201,7 +1207,10 @@ fn nothing_is_pushed_into_another_computer() {
     let path = std::env::var("PATH").expect("a PATH");
     let run = |args: &[&str]| {
         laptop
-            .command_of(Path::new("git"), &[&["-C", &app.to_string_lossy()], args].concat())
+            .command_of(
+                Path::new("git"),
+                &[&["-C", &app.to_string_lossy()], args].concat(),
+            )
             .env("PATH", format!("{}:{path}", helper.display()))
             .output()
             .expect("run git")
