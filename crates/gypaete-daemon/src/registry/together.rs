@@ -79,6 +79,10 @@ struct Following {
     checking: bool,
     /// The worktrees of that set, at the commits they have now.
     going: Vec<Agreed>,
+    /// The listing that a daemon which started asked for, for those that are
+    /// still late to be asked again: nothing is decided before it is in. A
+    /// listing begun after it can be in first, and says nothing of them.
+    restoring: Option<u64>,
 }
 
 struct UnderWay {
@@ -1141,6 +1145,12 @@ impl Registry {
             .following
             .entry(repository.to_owned())
             .or_default();
+        if let Some(restoring) = following.restoring {
+            if ticket != restoring {
+                return;
+            }
+            following.restoring = None;
+        }
         if ticket >= following.ticket {
             following.ticket = ticket;
             listed.clone_into(&mut following.listed);
@@ -1173,11 +1183,13 @@ impl Registry {
             // Kept by a daemon that stopped: the next listing tells. Those
             // that are still late are asked again, as the line that asked
             // them went with that daemon.
+            let ticket = self.next_ticket.load(Ordering::Relaxed);
             self.list_to_update(repository.to_owned(), super::Listing::MergedTogether);
             self.merges.following.insert(
                 repository.to_owned(),
                 Following {
-                    ticket: self.next_ticket.load(Ordering::Relaxed),
+                    ticket,
+                    restoring: Some(ticket),
                     ..Following::default()
                 },
             );
