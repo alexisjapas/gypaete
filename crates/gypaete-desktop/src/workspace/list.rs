@@ -4,7 +4,7 @@
 
 use gpui::{
     AnyElement, ClickEvent, Context, EmptyView, FontWeight, Hsla, MouseButton, MouseDownEvent,
-    Pixels, SharedString, Window, div, font, img, prelude::*, px,
+    Pixels, Window, div, font, img, prelude::*, px,
 };
 use gypaete_client::{SessionInfo, Status, WorktreeInfo};
 
@@ -344,7 +344,7 @@ impl Workspace {
             .flex_col()
             .pt(above)
             .pb(under);
-        list = Self::takes_places(list, cx);
+        list = self.notes_the_pointer(Self::takes_places(list, cx), cx);
         let rows = places::rows(&self.sessions, &self.worktrees);
         if look.folded {
             return list
@@ -352,6 +352,9 @@ impl Workspace {
                 .child(self.empty_part_of_the_list(look, cx));
         }
         for (index, row) in rows.into_iter().enumerate() {
+            if matches!(&row, Row::Worktree(line) if self.is_folded(&line.place.repository)) {
+                continue;
+            }
             let onto = self.repository_at(&row).map(str::to_owned);
             let ends = match &row {
                 Row::Terminals | Row::Separator => (false, false),
@@ -646,13 +649,8 @@ impl Workspace {
             .text_color(look.colors.title_on_stone)
             // Its button ends where what is at the end of a line does.
             .px(px(18.))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .child(SharedString::from(name.clone())),
-            );
+            .child(self.name_that_folds(&name, cx));
+        let line = self.foldable(line, &name, look, cx);
         if !listed {
             return line;
         }

@@ -79,6 +79,17 @@ you open there.
   edge to fit the list to its words, or to give it back its standard width. A
   click on the eye folds the list to the names of the repositories, written
   upwards, and unfolds it.
+- **Folded repositories.** A repository where nothing is active is folded to
+  its name: no session runs there, no question waits, no worktree is ready to
+  be merged. Beside its name are how many working trees it hides and, if you
+  folded it while an agent works or waits there, that agent's mark. Its `+`
+  stays. A click on its name folds or unfolds it. What you choose lasts until
+  something starts or stops being active there. Then the repository unfolds
+  if it became active, and folds if it did not. Anything that takes you to one
+  of its places unfolds it, a key or a notification for example. The
+  repository you are in does not fold by itself. One you leave folds only once
+  the pointer is off the list, so that no line moves from under it. Nothing is ended or forgotten, and the
+  next window starts again from what is active.
 - A right click on a line or a tab opens a menu. What closes, removes or
   forgets something is there.
 - The window has a light theme and a dark one: the sun or the moon under the

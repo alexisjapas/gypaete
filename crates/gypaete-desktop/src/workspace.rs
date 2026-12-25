@@ -13,6 +13,7 @@ mod connection;
 mod dialogs;
 mod ending;
 mod folded;
+mod folds;
 mod frame;
 mod handovers;
 mod keys;
@@ -82,6 +83,7 @@ use self::bones::Bones;
 pub(crate) use self::connection::{Connection, Connector, DaemonBuild, Reopen};
 pub(crate) use self::dialogs::{Compared, Said};
 pub(crate) use self::ending::End;
+use self::folds::Folds;
 use self::order::Landing;
 use self::panes::Dropping;
 use self::questions::Questions;
@@ -189,6 +191,7 @@ pub(crate) struct Workspace {
     beside: Beside,
     /// Which worktrees can be merged at once.
     groups: Groups,
+    folds: Folds,
     /// What goes on with the remotes.
     remotes: Remotes,
     /// The place whose tabs are shown.
@@ -359,6 +362,7 @@ impl Workspace {
             sheets: Sheets::new(cx),
             beside: Beside::new(left.side_share),
             groups: Groups::default(),
+            folds: Folds::default(),
             remotes: Remotes::default(),
             place: Place::default(),
             looked_at: left.looked_at.clone(),

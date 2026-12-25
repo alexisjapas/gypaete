@@ -493,6 +493,7 @@ impl Render for Workspace {
         self.say_what_is_looked_at(window);
         self.note_what_is_reviewed(window, cx);
         self.try_groups(cx);
+        self.look_at_folds();
         // Let go of where it goes nowhere: it is no longer over anything.
         if !cx.has_active_drag() {
             self.dropping = None;

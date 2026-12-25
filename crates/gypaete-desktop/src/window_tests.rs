@@ -8,6 +8,7 @@
 //! fonts the flake gives.
 //! Set `GYPAETE_SCREENSHOT_DIR` to keep the rendered images.
 
+mod folds;
 mod questions;
 mod review;
 mod together;
