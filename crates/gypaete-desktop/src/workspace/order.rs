@@ -296,3 +296,11 @@ impl Workspace {
         .detach();
     }
 }
+
+impl Workspace {
+    /// Whether what is dragged would land somewhere if it were let go.
+    #[cfg(test)]
+    pub(crate) fn would_land_somewhere(&self) -> bool {
+        self.landing.is_some()
+    }
+}
