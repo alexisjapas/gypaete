@@ -4,7 +4,7 @@
 
 mod page;
 
-pub(crate) use page::{Facts, GOOD_TO_KNOW, Page, ToLookAt, Who, page};
+pub(crate) use page::{Drawn, Facts, GOOD_TO_KNOW, Page, ToLookAt, Who, page};
 
 use gypaete_client::{Review, ReviewStep, SessionInfo};
 

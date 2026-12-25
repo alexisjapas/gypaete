@@ -6,7 +6,9 @@
 //! the change, gave its opinion; its author claims the rest. The marks do
 //! not depend on whether the news is good.
 
-use gypaete_client::{Asked, Outcome, Readiness, ReviewStep, WorktreeChanges};
+use gypaete_client::{
+    Asked, ChangedScene, Outcome, Pictures, PicturesStep, Readiness, ReviewStep, WorktreeChanges,
+};
 
 /// Who stands behind what is said.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,10 +74,12 @@ pub(crate) struct Page {
     pub(crate) state: Option<Said>,
     /// What changes for the user.
     pub(crate) for_you: Vec<Said>,
-    /// Why there are no pictures.
+    /// What the pictures show, or why there are none.
     pub(crate) pictures: String,
     /// The same, in a few words, for the question of a merge.
     pub(crate) pictures_short: String,
+    /// The scenes that changed, to be shown before and after.
+    pub(crate) drawn: Option<Drawn>,
     pub(crate) to_look_at: Vec<ToLookAt>,
     /// The notes of the reviewer and the risks its author gave.
     pub(crate) good_to_know: Vec<Said>,
@@ -97,6 +101,16 @@ impl Page {
     pub(crate) fn points(&self) -> usize {
         self.to_look_at.iter().filter(|point| !point.waved).count()
     }
+}
+
+/// The pictures that were drawn and differ, to be read from the daemon.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Drawn {
+    /// What the pictures of main, and those of the worktree, are kept by.
+    pub(crate) before: String,
+    pub(crate) after: String,
+    /// The scenes on both sides that differ, the first shown.
+    pub(crate) changed: Vec<ChangedScene>,
 }
 
 /// What the page is made of.
@@ -287,6 +301,19 @@ pub(crate) fn page(facts: &Facts) -> Page {
             gold: false,
         });
     }
+    let documentation = facts.changes.is_some_and(is_documentation);
+    let shown = pictures(
+        facts.readiness.pictures.as_ref(),
+        documentation,
+        facts.now_unix_ms,
+    );
+    if let Some(chip) = shown.chip {
+        page.chips.push(Chip {
+            said: Said::new(Who::Checked, chip),
+            gold: false,
+        });
+    }
+    (page.pictures, page.pictures_short, page.drawn) = (shown.line, shown.short, shown.drawn);
     let points = page.points();
     let reviewed = verdict.is_some();
     let (said, gold) = match (review, points) {
@@ -415,20 +442,120 @@ pub(crate) fn page(facts: &Facts) -> Page {
         ));
     }
 
-    // The pictures come with `.gypaete/pictures`: until then, why not.
-    let documentation = facts.changes.is_some_and(is_documentation);
-    (page.pictures, page.pictures_short) = if documentation {
-        (
-            "No pictures: it changes the documentation only.".to_owned(),
-            "nothing to draw: the documentation only".to_owned(),
-        )
-    } else {
-        (
-            "No pictures: this repository does not draw its window for a review yet.".to_owned(),
-            "no pictures yet".to_owned(),
-        )
-    };
     page
+}
+
+/// What is said of the pictures.
+struct Shown {
+    /// On the page, in one line.
+    line: String,
+    /// In the question of a merge.
+    short: String,
+    /// In the row of marks, once they were compared.
+    chip: Option<String>,
+    drawn: Option<Drawn>,
+}
+
+/// What the page says of the pictures the daemon drew, or of why there are
+/// none (ADR 0059).
+fn pictures(pictures: Option<&Pictures>, documentation: bool, now_unix_ms: u64) -> Shown {
+    let none = |line: String, short: &str| Shown {
+        line,
+        short: short.to_owned(),
+        chip: None,
+        drawn: None,
+    };
+    let Some(pictures) = pictures else {
+        return if documentation {
+            none(
+                "No pictures: it changes the documentation only.".to_owned(),
+                "nothing to draw: the documentation only",
+            )
+        } else {
+            none(
+                "No pictures: this repository does not draw its window for a review.".to_owned(),
+                "no pictures",
+            )
+        };
+    };
+    match &pictures.step {
+        PicturesStep::None(why) if why.is_empty() => none("No pictures.".to_owned(), "no pictures"),
+        PicturesStep::None(why) => {
+            none(format!("No pictures: {}", end_sentence(why)), "no pictures")
+        }
+        PicturesStep::Failed(why) => none(
+            format!(
+                "No pictures: Gypaete could not draw the window. {}",
+                upper_first(&end_sentence(why))
+            ),
+            "no pictures: the window could not be drawn",
+        ),
+        PicturesStep::SameCode => none(
+            "No pictures: it changes nothing the window is drawn from, so it looks as in main."
+                .to_owned(),
+            "the window looks as in main",
+        ),
+        PicturesStep::Waiting => none(
+            "Gypaete draws the window before and after, once it has drawn what came first."
+                .to_owned(),
+            "pictures waiting",
+        ),
+        PicturesStep::Drawing => {
+            let minutes = now_unix_ms.saturating_sub(pictures.since_unix_ms) / 60_000;
+            let since = match minutes {
+                0 => "less than a minute".to_owned(),
+                1 => "1 minute".to_owned(),
+                minutes => format!("{minutes} minutes"),
+            };
+            none(
+                format!("Gypaete is drawing the window before and after, for {since}."),
+                "pictures being drawn",
+            )
+        }
+        PicturesStep::Compared => compared(pictures),
+    }
+}
+
+/// What two sets of pictures that were compared say.
+fn compared(pictures: &Pictures) -> Shown {
+    let changed = pictures.changed.len();
+    let (added, gone) = (pictures.added.len(), pictures.gone.len());
+    let scenes = pictures.scenes as usize;
+    if changed + added + gone == 0 {
+        return Shown {
+            line: format!("The window looks the same in all {scenes} scenes."),
+            short: "the window looks the same".to_owned(),
+            chip: Some("The window looks the same".to_owned()),
+            drawn: None,
+        };
+    }
+    let count = |count: usize, one: &str, more: &str| match count {
+        1 => format!("1 {one}"),
+        _ => format!("{count} {more}"),
+    };
+    let mut parts = Vec::new();
+    if changed > 0 {
+        parts.push(count(changed, "scene changes", "scenes change"));
+    }
+    if added > 0 {
+        parts.push(count(added, "scene is new", "scenes are new"));
+    }
+    if gone > 0 {
+        parts.push(count(gone, "scene is gone", "scenes are gone"));
+    }
+    let same = scenes.saturating_sub(changed + added + gone);
+    parts.push(count(same, "looks the same", "look the same"));
+    let short = parts[0].clone();
+    Shown {
+        chip: Some(upper_first(&short)),
+        line: parts.join(" · "),
+        short,
+        drawn: (changed > 0).then(|| Drawn {
+            before: pictures.before.clone(),
+            after: pictures.after.clone(),
+            changed: pictures.changed.clone(),
+        }),
+    }
 }
 
 /// "1 point to look at".
@@ -760,7 +887,7 @@ mod tests {
         );
         assert_eq!(
             shown.pictures,
-            "No pictures: this repository does not draw its window for a review yet."
+            "No pictures: this repository does not draw its window for a review."
         );
 
         let unable = Readiness {
@@ -829,5 +956,84 @@ mod tests {
         };
         assert!(is_documentation(&docs));
         assert!(!is_documentation(&changes()));
+    }
+
+    #[test]
+    fn the_pictures_say_what_changed_or_why_there_are_none() {
+        let with = |pictures: Pictures| {
+            let readiness = Readiness {
+                pictures: Some(pictures),
+                ..ready()
+            };
+            page(&facts(&readiness, None, &[]))
+        };
+        let scene = |name: &str| ChangedScene {
+            name: name.to_owned(),
+            width: 4,
+            height: 2,
+            ..ChangedScene::default()
+        };
+        let shown = with(Pictures {
+            step: PicturesStep::Compared,
+            scenes: 249,
+            changed: vec![scene("merge"), scene("list")],
+            added: vec!["new".to_owned()],
+            before: "b".to_owned(),
+            after: "a".to_owned(),
+            ..Pictures::default()
+        });
+        assert_eq!(
+            shown.pictures,
+            "2 scenes change · 1 scene is new · 246 look the same"
+        );
+        assert_eq!(shown.pictures_short, "2 scenes change");
+        let chips: Vec<&str> = shown.chips.iter().map(|chip| &*chip.said.words).collect();
+        assert!(chips.contains(&"2 scenes change"), "{chips:?}");
+        let drawn = shown.drawn.expect("they are shown");
+        assert_eq!((&*drawn.before, &*drawn.after), ("b", "a"));
+        assert_eq!(drawn.changed[0].name, "merge");
+
+        let same = with(Pictures {
+            step: PicturesStep::Compared,
+            scenes: 249,
+            ..Pictures::default()
+        });
+        assert_eq!(
+            same.pictures,
+            "The window looks the same in all 249 scenes."
+        );
+        assert_eq!(same.drawn, None);
+
+        let drawing = with(Pictures {
+            step: PicturesStep::Drawing,
+            since_unix_ms: 7 * 60_000,
+            ..Pictures::default()
+        });
+        assert_eq!(
+            drawing.pictures,
+            "Gypaete is drawing the window before and after, for 3 minutes."
+        );
+        assert_eq!(
+            with(Pictures {
+                step: PicturesStep::SameCode,
+                ..Pictures::default()
+            })
+            .pictures_short,
+            "the window looks as in main"
+        );
+        let failed = with(Pictures {
+            step: PicturesStep::Failed(".gypaete/pictures failed: no adapter".to_owned()),
+            ..Pictures::default()
+        });
+        assert_eq!(
+            failed.pictures,
+            "No pictures: Gypaete could not draw the window. .gypaete/pictures failed: no \
+             adapter."
+        );
+        // Nothing is said in the marks before they are compared.
+        assert_eq!(
+            failed.chips.len(),
+            page(&facts(&ready(), None, &[])).chips.len()
+        );
     }
 }

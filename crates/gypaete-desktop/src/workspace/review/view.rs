@@ -8,6 +8,7 @@
 //! What is not committed is committed from under its heading (ADR 0060).
 
 mod commit;
+mod pictures;
 mod words;
 
 pub(crate) use words::{Face, Held};

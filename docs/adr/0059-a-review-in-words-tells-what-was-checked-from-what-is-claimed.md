@@ -172,6 +172,16 @@ would run the scenes of the window tests, as `scripts/readme-images` does.
 - What it checks is what the code of that commit draws, on invented content.
   The scenes themselves were written by the authors of the repository.
 
+*Amended 2026-12-25: the owner asked that nothing be drawn again when it is
+not needed. A repository lists in `.gypaete/pictures-from` the files and
+folders its window is drawn from, and pictures are kept by a fingerprint of
+what git has there at the commit, not by commit: a worktree whose fingerprint
+is that of main is not drawn, and the page says that the window looks as in
+main; a main that moved without touching them, or an author who fixed
+another file, draws nothing again. Drawing starts as soon as a worktree is
+ready, in the background, at the lowest priority so that the agents go
+first. The pictures of the last five versions of main are kept.*
+
 A picture taken by the author is refused: it can show the user's real
 sessions, and proves nothing.
 

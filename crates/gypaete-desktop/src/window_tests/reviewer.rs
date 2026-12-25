@@ -388,3 +388,122 @@ fn the_review_in_words_says_who_says_what_and_asks_its_author_for_a_fix() {
     harness.draw();
     harness.picture("review_in_words_merge_light");
 }
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn the_review_in_words_shows_a_scene_that_changed_before_and_after() {
+    use gypaete_client::PicturesStep;
+    use image::{Rgba, RgbaImage};
+
+    let mut harness = Harness::start("printf one; cat");
+    harness.resize(1100., 900.);
+    harness.wait_until("the first session", |snapshot| {
+        snapshot.row_text(0) == "one"
+    });
+    let app = add_a_repository(&mut harness, "app");
+    // Its window is drawn by copying three scenes; one of them gets a blue
+    // band in the worktree, and another one a dot.
+    let picture = |path: &std::path::Path, band: Option<(u32, u32, u32, u32)>| {
+        let mut picture = RgbaImage::from_pixel(320, 200, Rgba([236, 232, 224, 255]));
+        if let Some((left, top, right, bottom)) = band {
+            for x in left..right {
+                for y in top..bottom {
+                    picture.put_pixel(x, y, Rgba([60, 90, 160, 255]));
+                }
+            }
+        }
+        std::fs::create_dir_all(path.parent().expect("a folder")).expect("make it");
+        picture.save(path).expect("save it");
+    };
+    write_program(
+        &app.join(".gypaete/pictures"),
+        "#!/bin/sh\ncp scenes/*.png \"$1\"/\n",
+    );
+    std::fs::write(app.join(".gypaete/pictures-from"), "scenes\n").expect("write a file");
+    for scene in ["list", "merge", "menu"] {
+        picture(&app.join(format!("scenes/{scene}.png")), None);
+    }
+    git(&app, &["add", "."]);
+    git(&app, &["commit", "--quiet", "--message", "pictures"]);
+    harness.act(|window, w, cx| window.set_review("app".to_owned(), false, w, cx));
+    harness.wait_for_window("its review is off", |window| !window.is_reviewed("app"));
+
+    let claude = harness.connector.runtime_dir.path().join("claude");
+    write_program(&claude, FAKE_CLAUDE);
+    let socket = harness.connector.runtime_dir.daemon_socket();
+    let client = Client::connect(&socket, "test", |_| {}).expect("connect to the daemon");
+    let author = client
+        .create_session(CreateSession {
+            program: claude.to_string_lossy().into_owned(),
+            cwd: "/".to_owned(),
+            size: GridSize::new(80, 20),
+            env: vec![("PATH".to_owned(), std::env::var("PATH").expect("a PATH"))],
+            worktree: Some(InWorktree {
+                repository: "app".to_owned(),
+                branch: "blue".to_owned(),
+                base: String::new(),
+            }),
+            ..CreateSession::default()
+        })
+        .expect("the agent starts");
+    let path = std::path::PathBuf::from(&author.cwd);
+    picture(&path.join("scenes/merge.png"), Some((200, 40, 260, 70)));
+    picture(&path.join("scenes/menu.png"), Some((10, 150, 12, 152)));
+    git(&path, &["add", "."]);
+    git(&path, &["commit", "--quiet", "--message", "Blue"]);
+    client
+        .mark_ready_with(
+            &author.cwd,
+            "the merge is blue",
+            Some(author.id.clone()),
+            Vec::new(),
+            Card::default(),
+        )
+        .expect("it is ready");
+    harness.wait_for_window("its pictures are compared", |window| {
+        let mut worktrees = window.worktrees.iter();
+        let worktree = worktrees.find(|known| known.repository == "app" && known.name == "blue");
+        let pictures = worktree.and_then(|known| known.readiness.as_ref()?.pictures.as_ref());
+        pictures.is_some_and(|pictures| pictures.step == PicturesStep::Compared)
+    });
+    harness.click_on(&place("app", "blue"));
+    harness.click_on("changes");
+    let page = words_of(&mut harness).1.expect("the page is drawn");
+    assert_eq!(page.pictures, "2 scenes change · 1 looks the same");
+    let chips: Vec<&str> = page.chips.iter().map(|chip| &*chip.said.words).collect();
+    assert!(chips.contains(&"2 scenes change"), "{chips:?}");
+    let drawn = page.drawn.expect("they are shown");
+    assert_eq!(drawn.changed[0].name, "menu");
+    assert_eq!(
+        (drawn.changed[1].x, drawn.changed[1].y),
+        (200, 40),
+        "the band of merge"
+    );
+    let read = |harness: &mut Harness| {
+        harness.draw();
+        harness
+            .window
+            .update(&mut harness.cx, |window, _, cx| {
+                window.review().map(|view| view.read(cx).pictures_read())
+            })
+            .expect("window is open")
+            .expect("the review is open")
+    };
+    let deadline = Instant::now() + TIMEOUT;
+    while read(&mut harness).0 < 2 {
+        assert!(Instant::now() < deadline, "the pictures are never read");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(is_drawn(&mut harness, "picture:before"));
+    assert!(is_drawn(&mut harness, "picture:after"));
+    // The other scene is behind "1 more".
+    assert!(is_drawn(&mut harness, "pictures-more"));
+    harness.click_on("pictures-more");
+    harness.click_on("scene:merge");
+    while read(&mut harness).0 < 4 {
+        assert!(Instant::now() < deadline, "the pictures are never read");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(read(&mut harness).1.as_deref(), Some("merge"));
+    harness.picture("review_in_words_pictures_light");
+}

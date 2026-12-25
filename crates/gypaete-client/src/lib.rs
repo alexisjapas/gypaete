@@ -42,14 +42,15 @@ pub use gypaete_proto::local::{
 };
 pub use gypaete_proto::{
     AgentChoice, AgentEvent, AgentEventKind, AgentInfo, AgentModel, Ask, Asked, Candidate, Card,
-    ChangedFile, ChangedLine, ChangedLines, Combination, CombinedMember, CommitChanges, Comparison,
-    Conflict, CreateSession, Document, ErrorCode, Exit, FileChange, FileExtent, FollowUp, Handover,
-    HandoverStep, InWorktree, LineChange, MergeTogether, MergedTogether, NamedTest, Outcome, Point,
-    PointAnswer, Proposal, Query, QueryAnswer, Question, QuestionChange, QuestionList,
-    QuestionStep, ReadChange, Readiness, RemoteBranch, RepositoryInfo, Review, ReviewNews,
-    ReviewStep, ReviewedTests, SessionId, SessionInfo, SessionReview, Sheet, StartSession, Status,
-    Tell, Together, TogetherMember, TogetherRequest, TogetherStep, Update, UpdateStep, Usage,
-    UsageLimit, Verdict, WorktreeChanges, WorktreeInfo,
+    ChangedFile, ChangedLine, ChangedLines, ChangedScene, Combination, CombinedMember,
+    CommitChanges, Comparison, Conflict, CreateSession, Document, ErrorCode, Exit, FileChange,
+    FileExtent, FollowUp, Handover, HandoverStep, InWorktree, LineChange, MergeTogether,
+    MergedTogether, NamedTest, Outcome, Pictures, PicturesStep, Point, PointAnswer, Proposal,
+    Query, QueryAnswer, Question, QuestionChange, QuestionList, QuestionStep, ReadChange,
+    ReadPicture, Readiness, RemoteBranch, RepositoryInfo, Review, ReviewNews, ReviewStep,
+    ReviewedTests, SessionId, SessionInfo, SessionReview, Sheet, StartSession, Status, Tell,
+    Together, TogetherMember, TogetherRequest, TogetherStep, Update, UpdateStep, Usage, UsageLimit,
+    Verdict, WorktreeChanges, WorktreeInfo,
 };
 
 pub use crate::computers::{
@@ -641,6 +642,15 @@ impl Client {
     pub fn read_change(&self, read: ReadChange) -> Result<ChangedLines, ClientError> {
         match self.inner.request(ClientRequest::ReadChange(read))? {
             ServerReply::ChangedLines(lines) => Ok(lines),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// A picture of the window the daemon drew for a review in words, as
+    /// it was written: a PNG.
+    pub fn read_picture(&self, read: ReadPicture) -> Result<Vec<u8>, ClientError> {
+        match self.inner.request(ClientRequest::ReadPicture(read))? {
+            ServerReply::Picture(png) => Ok(png),
             other => Err(unexpected(other)),
         }
     }

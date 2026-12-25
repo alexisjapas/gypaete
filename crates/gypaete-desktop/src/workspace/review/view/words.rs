@@ -57,13 +57,15 @@ pub(super) struct Words {
     /// All of what is good to know is shown, and the points that were waved.
     more: bool,
     unfolded: Vec<String>,
+    /// The pictures of the window, before and after.
+    pub(super) shots: super::pictures::Shots,
     /// The page as it was drawn last.
     pub(super) page: Option<Page>,
 }
 
 const ASK_HINT_FOR_NO_ONE: &str = "Ask for a change…";
 /// How wide the words of the page go at most, to be read.
-const READABLE: f32 = 760.;
+pub(super) const READABLE: f32 = 760.;
 
 impl Words {
     /// What is written in the field, which goes with a point sent from here.
@@ -266,14 +268,7 @@ impl ReviewView {
             section("What changes for you", look).children(lines)
         });
 
-        let pictures = div()
-            .named(&self.drawn, || "words-pictures".to_owned())
-            .relative()
-            .flex()
-            .gap(px(8.))
-            .text_color(colors.dim)
-            .child(mark(Who::Checked, colors.dim).mt(px(3.)))
-            .child(div().flex_1().min_w_0().ours().child(page.pictures.clone()));
+        let pictures = self.pictures(&page, cx);
 
         let to_look_at = (!page.to_look_at.is_empty()).then(|| {
             let points: Vec<AnyElement> = page
@@ -595,7 +590,7 @@ impl ReviewView {
 }
 
 /// The heading of what goes together on the page, with it under.
-fn section(title: &'static str, look: Look) -> Div {
+pub(super) fn section(title: &'static str, look: Look) -> Div {
     div().flex().flex_col().gap(px(8.)).child(
         div()
             .text_size(HEADING_SIZE)
