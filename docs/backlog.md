@@ -14,13 +14,4 @@ taken out by the change that does it.
 
 ## Quick features
 
-### The latest Codex model of each kind in a proposal
-
-Asked for on 2026-12-25, for every vendor, Claude first. The agent that
-proposes another one chooses only the kind of model, and the version is always
-the latest of that kind. For Claude Code this is done: Gypaete gives it the name
-of the kind (`MODELS` in `crates/gypaete-agents/src/claude.rs`), Claude Code
-knows which version it stands for, and the tab that is shown says which one
-runs, for an old one to be seen. For Codex, the list it gives has versions in
-its names (`gpt-6-luna`, `gpt-5.6-luna`): how to tell the latest of each kind
-was not looked at.
+Nothing is waiting here.
