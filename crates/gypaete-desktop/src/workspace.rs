@@ -14,6 +14,7 @@ mod dialogs;
 mod ending;
 mod frame;
 mod handovers;
+mod keys;
 mod look;
 mod menus;
 mod order;
@@ -41,8 +42,8 @@ use std::rc::Weak;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, Context, Entity, FocusHandle, Focusable, KeyDownEvent, Pixels, Point, ScrollHandle,
-    SharedString, Subscription, SystemNotification, Task, Window, prelude::*,
+    App, Context, Entity, FocusHandle, Focusable, Pixels, Point, ScrollHandle, SharedString,
+    Subscription, SystemNotification, Task, Window, prelude::*,
 };
 use gypaete_client::{
     self as client, AgentChoice, AgentInfo, Client, ClientEvent, CreateSession, Known, Question,
@@ -55,14 +56,14 @@ use crate::gaze::Gaze;
 use crate::left::{self, Left};
 use crate::marble::Surface;
 use crate::marks::{Eyes, Wordmark};
-use crate::menu::{Action, Runs};
+use crate::menu::Action;
 use crate::panel::Panel;
 use crate::places::{self, Place};
 use crate::settings::{self, Settings};
 use crate::spine::Spines;
 use crate::split::Layout;
 use crate::status::{self, About, Mark, Notice};
-use crate::task_prompt::{Outcome, RenamePrompt, TaskPrompt, WorktreePrompt};
+use crate::task_prompt::{RenamePrompt, TaskPrompt, WorktreePrompt};
 use crate::terminal_view::{Open, SharedMetrics, TerminalView, ViewEvent, pick_font};
 use crate::theme;
 use crate::{Failure, describe};
@@ -1181,156 +1182,6 @@ impl Workspace {
             eprint!("{}", self.metrics.borrow().report(Instant::now()));
             self.print_metrics = false;
         }
-    }
-
-    // --------------------------------------------------------------- Input
-
-    /// The keys of the window itself, taken before the terminal sees them.
-    fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.client.is_none() {
-            // Nothing can be typed into a session we cannot reach: any key
-            // asks to try again.
-            self.reconnect(window, cx);
-            cx.stop_propagation();
-            return;
-        }
-        // A menu is for the mouse: any key closes it, and is for nothing
-        // else.
-        if self.menu.take().is_some() {
-            self.show_selection(window, cx);
-            cx.stop_propagation();
-            return;
-        }
-        // Escape folds the list of all that waits.
-        if self.questions.overview && event.keystroke.key == "escape" {
-            self.fold_overview(window, cx);
-            cx.stop_propagation();
-            return;
-        }
-        // What the window said or asked is answered by the next key: Enter
-        // for what was asked to be done, any key for the rest to go away.
-        if self.said.is_some() {
-            let held = event.keystroke.modifiers;
-            // The arrows are for the boxes, where there are several.
-            if let (Some(Said::Together(picks)), "up" | "down") =
-                (&mut self.said, event.keystroke.key.as_str())
-            {
-                picks.step(event.keystroke.key == "down");
-                cx.stop_propagation();
-                cx.notify();
-                return;
-            }
-            // Space is for the box, where there is one to tick.
-            if event.keystroke.key == "space" && !held.modified() && self.toggle_box(cx) {
-                cx.stop_propagation();
-                return;
-            }
-            let agreed = event.keystroke.key == "enter" && !held.modified();
-            self.answer(agreed, window, cx);
-            cx.stop_propagation();
-            return;
-        }
-        // While a name is asked for, every key is for its prompt.
-        if let Some(prompt) = &mut self.naming {
-            let held = event.keystroke.modifiers;
-            if held.control && !held.alt && !held.platform && event.keystroke.key == "v" {
-                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                    prompt.insert(&text);
-                }
-            } else {
-                let named = prompt.key(&event.keystroke);
-                self.named(named, window, cx);
-            }
-            cx.stop_propagation();
-            cx.notify();
-            return;
-        }
-        if let Some(prompt) = &mut self.renaming {
-            let held = event.keystroke.modifiers;
-            if held.control && !held.alt && !held.platform && event.keystroke.key == "v" {
-                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                    prompt.insert(&text);
-                }
-                cx.stop_propagation();
-                cx.notify();
-                return;
-            }
-            let renamed = prompt.key(&event.keystroke);
-            self.renamed(renamed, window, cx);
-            cx.stop_propagation();
-            cx.notify();
-            return;
-        }
-        // While a task is asked for, every key is for its prompt.
-        if let Some(prompt) = &mut self.prompt {
-            let held = event.keystroke.modifiers;
-            // The key that pastes in a terminal, and the one that pastes
-            // everywhere else.
-            if held.control && !held.alt && !held.platform && event.keystroke.key == "v" {
-                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                    prompt.insert(&text);
-                }
-                cx.stop_propagation();
-                cx.notify();
-                return;
-            }
-            match prompt.key(&event.keystroke) {
-                Outcome::Open => {}
-                Outcome::Cancelled => {
-                    self.prompt = None;
-                    self.show_selection(window, cx);
-                }
-                Outcome::Asked(task) => {
-                    self.prompt = None;
-                    self.start_task(task, window, cx);
-                }
-            }
-            cx.stop_propagation();
-            cx.notify();
-            return;
-        }
-        let held = event.keystroke.modifiers;
-        // The agents are shown in the place of the terminal: Escape puts
-        // it back, and no other key is for it meanwhile.
-        if self.in_settings && event.keystroke.key == "escape" && !held.modified() {
-            self.close_settings(window, cx);
-            cx.stop_propagation();
-            return;
-        }
-        // A stopped session that is looked at is started by Enter, as by
-        // a click on its tab.
-        if event.keystroke.key == "enter"
-            && !held.modified()
-            && !self.is_covered()
-            && !self.keys_are_for_side()
-            && self.stopped_shown(cx).is_some()
-        {
-            self.start_shown(window, cx);
-            cx.stop_propagation();
-            return;
-        }
-        if !held.control || held.alt || held.platform {
-            return;
-        }
-        match (event.keystroke.key.as_str(), held.shift) {
-            ("t", true) => {
-                let place = self.place.clone();
-                self.open_tab(&place, &Runs::Terminal, window, cx);
-            }
-            ("n", true) => self.ask_for_task(None, window, cx),
-            ("d", true) => self.toggle_review(window, cx),
-            ("q", true) => self.toggle_questions(window, cx),
-            ("f", true) if self.side().is_some() => self.spread_side(window, cx),
-            // The side is what has the keys, and not the tab next to it.
-            ("w", true) if self.keys_are_for_side() => self.close_side(window, cx),
-            ("w", true) => self.close_selected(window, cx),
-            ("tab", false) => self.select_neighbour(1, window, cx),
-            ("tab", true) => self.select_neighbour(-1, window, cx),
-            ("pagedown", true) => self.select_neighbour_place(1, window, cx),
-            ("pageup", true) => self.select_neighbour_place(-1, window, cx),
-            _ => return,
-        }
-        cx.stop_propagation();
     }
 }
 
