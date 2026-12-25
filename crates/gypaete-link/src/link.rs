@@ -33,6 +33,9 @@ pub(crate) const PAIR_ALPN: &[u8] = b"gypaete/pair/1";
 /// How long a computer is given to answer when it is dialed.
 const DIAL_PATIENCE: Duration = Duration::from_secs(10);
 
+/// How many addresses are kept of each computer, the last that worked first.
+const KEPT_ADDRESSES: usize = 4;
+
 /// The codes a link closes a connection with, which the other end tells in
 /// words.
 pub(crate) mod close {
@@ -72,6 +75,9 @@ struct Tracked {
 struct Bound {
     /// Whether it lets other computers in.
     accepting: bool,
+    /// Whether it listens on the local network, and announces itself
+    /// there when it accepts.
+    local_network: bool,
     addresses: Vec<SocketAddr>,
 }
 
@@ -104,6 +110,10 @@ pub(crate) struct Link {
     /// again: a computer that forgot this one may no longer accept anyone,
     /// and then only this tells why it does not answer.
     refusals: Mutex<HashMap<PublicKey, String>>,
+    /// Where the paired computers heard on the local network say they are.
+    pub(crate) nearby: Mutex<HashMap<PublicKey, Vec<SocketAddr>>>,
+    /// What listens on the local network for the endpoint there is.
+    listening: Mutex<Option<tokio::task::AbortHandle>>,
     /// Counts what changed in what the link says of itself.
     pub(crate) changed: watch::Sender<u64>,
     stopping: watch::Sender<bool>,
@@ -137,6 +147,8 @@ impl Link {
             outgoing: Mutex::new(HashMap::new()),
             connections: Mutex::new(Vec::new()),
             refusals: Mutex::new(HashMap::new()),
+            nearby: Mutex::new(HashMap::new()),
+            listening: Mutex::new(None),
             changed: watch::Sender::new(0),
             stopping: watch::Sender::new(false),
         });
@@ -200,6 +212,7 @@ impl Link {
         self.stopped().await;
         log::info!("the link stops");
         // The other computers are told, rather than left to find out.
+        self.stop_listening();
         let endpoint = self.endpoint.send_replace(None);
         for tracked in lock(&self.connections).drain(..) {
             tracked
@@ -221,6 +234,7 @@ impl Link {
         let port = if accepting { book.port } else { 0 };
         Bound {
             accepting,
+            local_network: book.local_network,
             addresses: book.bind_addresses(port),
         }
     }
@@ -244,6 +258,7 @@ impl Link {
                     // A computer that was forgotten is told so before the
                     // endpoint closes under it.
                     self.hang_up_on_strangers();
+                    self.stop_listening();
                     old.close().await;
                 }
                 let endpoint = match self.bind(&wanted).await {
@@ -257,6 +272,7 @@ impl Link {
                         // This computer still reaches the others.
                         let dialing = Bound {
                             accepting: false,
+                            local_network: wanted.local_network,
                             addresses: self.book.borrow().bind_addresses(0),
                         };
                         match self.bind(&dialing).await {
@@ -274,6 +290,14 @@ impl Link {
                     log::info!("accepting on {:?}", endpoint.bound_sockets());
                     tokio::spawn(Arc::clone(&self).accept(endpoint.clone()));
                 }
+                if let Some((bound, endpoint)) = &endpoint
+                    && bound.local_network
+                {
+                    match crate::nearby::listen(&self, endpoint, bound.accepting) {
+                        Ok(task) => *lock(&self.listening) = Some(task),
+                        Err(why) => log::warn!("{why}"),
+                    }
+                }
                 self.endpoint.send_replace(endpoint);
                 self.bump();
             }
@@ -284,6 +308,13 @@ impl Link {
                 _ = stopping.wait_for(|stop| *stop) => return,
             }
         }
+    }
+
+    fn stop_listening(&self) {
+        if let Some(task) = lock(&self.listening).take() {
+            task.abort();
+        }
+        lock(&self.nearby).clear();
     }
 
     async fn bind(&self, bound: &Bound) -> Result<Endpoint, String> {
@@ -421,12 +452,31 @@ impl Link {
         self.bump();
         let link = Arc::clone(self);
         let (key, connection) = (*key, connection.clone());
+        // The address that worked is kept, first, when this computer dialed:
+        // one the other dialed from says nothing of where it accepts.
+        let worked = (way == Way::Out)
+            .then(|| {
+                connection
+                    .paths()
+                    .iter()
+                    .find(|path| path.is_selected())
+                    .and_then(|path| match path.remote_addr() {
+                        TransportAddr::Ip(address) => Some(*address),
+                        _ => None,
+                    })
+            })
+            .flatten();
         tokio::spawn(async move {
             let files = link.files.clone();
             let _ = tokio::task::spawn_blocking(move || {
                 files.change(|book| {
                     if let Some(computer) = book.computers.iter_mut().find(|c| c.key == key) {
                         computer.connected = now();
+                        if let Some(address) = worked {
+                            computer.addresses.retain(|kept| *kept != address);
+                            computer.addresses.insert(0, address);
+                            computer.addresses.truncate(KEPT_ADDRESSES);
+                        }
                     }
                     Ok(())
                 })
@@ -574,7 +624,12 @@ impl Link {
         let endpoint = self.endpoint().await?;
         let target = EndpointAddr::from_parts(
             *key,
-            computer.addresses.iter().copied().map(TransportAddr::Ip),
+            computer
+                .addresses
+                .iter()
+                .chain(lock(&self.nearby).get(key).into_iter().flatten())
+                .copied()
+                .map(TransportAddr::Ip),
         );
         let connection =
             match tokio::time::timeout(DIAL_PATIENCE, endpoint.connect(target, LINK_ALPN)).await {
@@ -606,6 +661,7 @@ impl Link {
         let book = self.book.borrow().clone();
         let bound = self.endpoint.borrow().clone();
         let refusals = lock(&self.refusals).clone();
+        let nearby = lock(&self.nearby).clone();
         let connections = lock(&self.connections);
         let computers: Vec<Value> = book
             .computers
@@ -624,6 +680,7 @@ impl Link {
                     "paired": computer.paired,
                     "connected": computer.connected,
                     "refused": refusals.get(&computer.key),
+                    "nearby": nearby.contains_key(&computer.key),
                 })
             })
             .collect();

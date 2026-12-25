@@ -16,6 +16,7 @@ mod code;
 mod control;
 mod lines;
 mod link;
+mod nearby;
 mod pairing;
 mod watch;
 

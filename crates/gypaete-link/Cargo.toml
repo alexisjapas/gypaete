@@ -19,6 +19,9 @@ gypaete-proto.workspace = true
 # address lookup on the Internet. The only crate of Gypaete with iroh and
 # tokio.
 iroh = { version = "1.7", default-features = false, features = ["tls-ring"] }
+# Finding the paired computers on the local network (ADR 0050).
+iroh-mdns-address-lookup = "0.6"
+n0-future = "0.3"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "macros", "time", "sync", "signal"] }
 
 getrandom = "0.3"
