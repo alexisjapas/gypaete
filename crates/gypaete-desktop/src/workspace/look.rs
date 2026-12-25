@@ -1958,30 +1958,6 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// Says that a worktree is being made: git may have many files to write.
-    fn making_a_worktree(&self, look: Look) -> impl IntoElement + use<> {
-        self.turns.set(look.moves);
-        div()
-            .named(&self.drawn, || "making-a-worktree".to_owned())
-            .absolute()
-            .inset_0()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap(px(16.))
-            .when(!look.compact, |page| {
-                page.child(marks::lids(LARGE_EYE, look.colors.working, look.turn))
-            })
-            .child(
-                div()
-                    .font_family(TITLE_FONT)
-                    .text_size(PAGE_TITLE_SIZE)
-                    .text_color(look.colors.text)
-                    .child("Creating the worktree"),
-            )
-    }
-
     /// The place that is shown when its directory is gone and nothing that
     /// is there to see runs in it.
     fn gone(&self) -> Option<&Place> {
