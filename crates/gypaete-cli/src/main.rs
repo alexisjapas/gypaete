@@ -120,6 +120,7 @@ fn run(command: Command) -> Result<ExitCode, String> {
         }
         Command::Host(args) => return host(args),
         Command::Hook(args) => return Ok(hook(&args)),
+        Command::StatusLine(args) => return Ok(status_line(args)),
         Command::KeepEnvironment(args) => return Ok(keep_environment(args)),
         Command::AfterSetup(args) => return Ok(after_setup(args)),
         Command::RunAgain(args) => return Ok(run_again(args)),
@@ -661,6 +662,86 @@ fn report(args: &[OsString]) -> Result<(), Unreported> {
         HOOK_PATIENCE,
     )
     .map_err(|error| Unreported::Failed(explain(error)))
+}
+
+/// Shows the status line of an agent (ADR 0048): reports what the agent
+/// says there of the limits of its account, and runs the status line the
+/// user had, given after `--then`, which is given what the agent said and
+/// whose output and exit are this one's. Without it nothing is shown. A
+/// report that cannot be made is only logged, as for a hook.
+fn status_line(args: Vec<OsString>) -> ExitCode {
+    let (agent, theirs) = match args.as_slice() {
+        [agent] => (agent, None),
+        [agent, then, command] if then == "--then" => (agent, Some(command)),
+        _ => {
+            log::warn!("status-line: the name of an agent is expected, then --then and a command");
+            return ExitCode::SUCCESS;
+        }
+    };
+    let said = what_the_agent_says().unwrap_or_else(|reason| {
+        log::debug!("status-line: {reason}");
+        Vec::new()
+    });
+    // Theirs is shown while the report is made.
+    let shown = theirs.map(|command| show_their_status_line(command, &said));
+    let report = || {
+        let agent = agent
+            .to_str()
+            .and_then(Agent::from_name)
+            .ok_or("the agent is not one this program knows")?;
+        let session = std::env::var(SESSION_VARIABLE)
+            .map_err(|_| format!("{SESSION_VARIABLE} is not set"))?;
+        let Some(usage) = agent.usage(&said) else {
+            return Ok(());
+        };
+        gypaete_client::report_usage(
+            &RuntimeDir::from_env().daemon_socket(),
+            SOFTWARE,
+            &SessionId::new(session),
+            usage,
+            HOOK_PATIENCE,
+        )
+        .map_err(explain)
+    };
+    if let Err(reason) = report() {
+        log::debug!("status-line: {reason}");
+    }
+    match shown {
+        None => ExitCode::SUCCESS,
+        Some(Ok(mut child)) => match child.wait() {
+            Ok(status) => status
+                .code()
+                .and_then(|code| u8::try_from(code).ok())
+                .map_or(ExitCode::FAILURE, ExitCode::from),
+            Err(error) => {
+                log::warn!("status-line: {error}");
+                ExitCode::FAILURE
+            }
+        },
+        Some(Err(error)) => {
+            log::warn!("status-line: cannot run the status line of the user: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Starts the status line of the user on what the agent said, as the agent
+/// would have: by the shell, with what it prints going where this
+/// program's goes.
+fn show_their_status_line(command: &OsString, said: &[u8]) -> io::Result<std::process::Child> {
+    let mut child = std::process::Command::new("sh")
+        .arg("-c")
+        .arg(command)
+        .stdin(std::process::Stdio::piped())
+        .spawn()?;
+    if let Some(mut input) = child.stdin.take() {
+        let said = said.to_vec();
+        // A command that reads nothing does not hold this one up.
+        std::thread::spawn(move || {
+            let _ = input.write_all(&said);
+        });
+    }
+    Ok(child)
 }
 
 /// What the agent that runs a hook gives it.
@@ -1329,6 +1410,7 @@ mod tests {
             status_detail: String::new(),
             status_unix_ms: 0,
             background_tasks: 0,
+            model: String::new(),
             repository: String::new(),
             worktree: String::new(),
             host_is_another_build: false,

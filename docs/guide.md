@@ -139,6 +139,12 @@ terminal can be started too.
   gold eye marks all that waits for you, and a check only what was said to be
   ready to merge. OpenCode and Mistral Vibe are started as plain
   programs, without a status.
+- **Model.** The tab that is shown says which model its agent runs, as the
+  agent names it: "Opus 5.5" for Claude Code, `gpt-5.6-luna` for Codex. A name
+  such as `opus` stands for the version your Claude Code knows of, so an old
+  one there means that Claude Code is to be updated. After `/model`, Claude
+  Code tells the new one with its next tool call or at the end of its turn,
+  Codex with the next request.
 - **Notifications.** A desktop notification comes when an agent starts waiting,
   asks you something or finishes, unless you are looking at it, also while the
   window is closed. A click on it opens the session, and it goes away once it is
@@ -150,6 +156,14 @@ terminal can be started too.
   works and what it gets wrong.
 - **Two agents in one folder.** The window says so when a second one is opened
   where one runs.
+- **What is left of your subscription.** Once Claude Code has answered once,
+  a bar under the terminal shows, for each agent, the share left of its
+  tightest limit: the five hours or the week, whichever has less left. The
+  pointer on it gives both, when each comes back in full, and how long ago an
+  agent said it. Nothing is asked of Anthropic: what is shown is what the last
+  answer of an agent said, and a limit whose time has come is shown full
+  again. Your own status line of Claude Code is still shown; without one,
+  Claude Code keeps an empty line at its bottom. Codex is not shown yet.
 
 ## Review and merge
 

@@ -2420,6 +2420,9 @@ impl Workspace {
             let actions = menu::of_tab(&tab.id, !panes.is_empty());
             // Its mark is the only one: that of the title says the same.
             let label = SharedString::from(status::label_without_sign(tab).to_owned());
+            // The model the agent runs, for an old one to be seen: said of
+            // the tab that is shown, after its name.
+            let model = is_selected.then(|| status::model_name(tab)).flatten();
             let dragged = label.clone();
             let group = SharedString::from(format!("tab-{index}"));
             // What a place looks like in the list, a tab does here.
@@ -2510,7 +2513,20 @@ impl Workspace {
                                 ground.dim,
                                 Look { colors: on, ..look },
                             ))
-                            .child(tab_label(Voices::theirs(label), is_selected || waiting)),
+                            // Where there is too little room, the name is cut
+                            // first and the model last.
+                            .child(
+                                tab_label(Voices::theirs(label), is_selected || waiting)
+                                    .when(model.is_some(), |label| label.flex_shrink(1000.)),
+                            )
+                            .children(model.map(|model| {
+                                small(model)
+                                    .relative()
+                                    .named(&self.drawn, || "model-of-shown".to_owned())
+                                    .min_w_0()
+                                    .truncate()
+                                    .opacity(0.8)
+                            })),
                     ),
             );
         }
@@ -4049,6 +4065,8 @@ impl Render for Workspace {
                     )
                     .children(self.side_beside(look, window, cx)),
             );
+        // Under the terminal, as wide as it.
+        let main = main.children(self.usage_bar(look));
 
         // One stone behind the list and the tabs.
         let room = to_the_last_pixel(window.viewport_size(), window.scale_factor());

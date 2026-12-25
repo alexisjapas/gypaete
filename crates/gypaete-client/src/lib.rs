@@ -46,14 +46,15 @@ pub use gypaete_proto::{
     InWorktree, LineChange, MergeTogether, MergedTogether, Proposal, Query, QueryAnswer, Question,
     QuestionChange, QuestionList, QuestionStep, ReadChange, Readiness, RemoteBranch,
     RepositoryInfo, SessionId, SessionInfo, StartSession, Status, Together, TogetherMember,
-    TogetherRequest, TogetherStep, Update, UpdateStep, WorktreeChanges, WorktreeInfo,
+    TogetherRequest, TogetherStep, Update, UpdateStep, Usage, UsageLimit, WorktreeChanges,
+    WorktreeInfo,
 };
 
 pub use crate::notices::{
     Known, Notice, Subject, asks, notices, notices_missed, place_label, program_name,
     worktree_label,
 };
-pub use crate::report::report;
+pub use crate::report::{report, report_usage};
 pub use crate::settings::{animations_in, settings_file};
 pub use crate::start::{
     OwnProgram, PROGRAM_VARIABLE, REPLACE_OPTION, daemon_program, replace_daemon, start_daemon,
@@ -142,6 +143,10 @@ pub enum ClientEvent {
     QuestionsChanged,
     /// Worktrees were merged at once. Only after [`Client::subscribe`].
     MergedTogether(MergedTogether),
+    /// An agent said something new of the limits of its account: they are no
+    /// longer what [`Client::list_usage`] answered. Only after
+    /// [`Client::subscribe`].
+    UsageChanged,
     /// The daemon was asked to stop every session and to stop, and does it
     /// next: [`ClientEvent::Disconnected`] follows. Whoever starts a daemon
     /// when it finds none must not do it then. Only after
@@ -362,7 +367,7 @@ impl Client {
     pub fn create_session(&self, mut create: CreateSession) -> Result<SessionInfo, ClientError> {
         create.palette = create.palette.or_else(|| self.inner.palette.lock().clone());
         match self.inner.request(ClientRequest::CreateSession(create))? {
-            ServerReply::Session(session) => Ok(session),
+            ServerReply::Session(session) => Ok(*session),
             other => Err(unexpected(other)),
         }
     }
@@ -384,7 +389,7 @@ impl Client {
             start,
         };
         match self.inner.request(request)? {
-            ServerReply::Session(session) => Ok(session),
+            ServerReply::Session(session) => Ok(*session),
             other => Err(unexpected(other)),
         }
     }
@@ -818,7 +823,7 @@ impl Client {
     ) -> Result<Option<SessionInfo>, ClientError> {
         match self.inner.request(together(repository, asked))? {
             ServerReply::Ok => Ok(None),
-            ServerReply::Session(session) => Ok(Some(session)),
+            ServerReply::Session(session) => Ok(Some(*session)),
             other => Err(unexpected(other)),
         }
     }
@@ -832,7 +837,7 @@ impl Client {
     ) -> Result<SessionInfo, ClientError> {
         let asked = TogetherRequest::WriteCheck(start);
         match self.inner.request(together(repository, asked))? {
-            ServerReply::Session(session) => Ok(session),
+            ServerReply::Session(session) => Ok(*session),
             other => Err(unexpected(other)),
         }
     }
@@ -894,6 +899,16 @@ impl Client {
         }
     }
 
+    /// What the agents last said of the limits of their accounts, one for
+    /// each agent that said any (ADR 0048). A daemon that does not know of
+    /// them refuses to say.
+    pub fn list_usage(&self) -> Result<Vec<Usage>, ClientError> {
+        match self.inner.request(ClientRequest::ListUsage)? {
+            ServerReply::Usage(usage) => Ok(usage),
+            other => Err(unexpected(other)),
+        }
+    }
+
     /// Chooses the agents that are offered, by their names, and the one
     /// that is started where no choice is given: one of those, or nothing
     /// for none.
@@ -924,7 +939,7 @@ impl Client {
             let on_event: Box<dyn Fn(RemoteEvent) + Send + Sync> = Box::new(on_event);
             Box::new(move |client, reply| {
                 if let ServerReply::Session(info) = reply {
-                    *made.lock() = Some(RemoteTerminal::new(client, info.clone(), on_event));
+                    *made.lock() = Some(RemoteTerminal::new(client, (**info).clone(), on_event));
                 }
             })
         };
@@ -1086,12 +1101,12 @@ impl Inner {
 
     fn handle_event(&self, event: ServerEvent) {
         match event {
-            ServerEvent::SessionAdded(info) => (self.on_event)(ClientEvent::SessionAdded(info)),
+            ServerEvent::SessionAdded(info) => (self.on_event)(ClientEvent::SessionAdded(*info)),
             ServerEvent::SessionChanged(info) => {
                 if let Some(terminal) = self.terminal(&info.id) {
                     terminal.session_changed(&info);
                 }
-                (self.on_event)(ClientEvent::SessionChanged(info));
+                (self.on_event)(ClientEvent::SessionChanged(*info));
             }
             ServerEvent::SessionRemoved(session) => {
                 if let Some(terminal) = self.terminal(&session) {
@@ -1112,6 +1127,7 @@ impl Inner {
             ServerEvent::WorktreesChanged => (self.on_event)(ClientEvent::WorktreesChanged),
             ServerEvent::AgentsChanged => (self.on_event)(ClientEvent::AgentsChanged),
             ServerEvent::QuestionsChanged => (self.on_event)(ClientEvent::QuestionsChanged),
+            ServerEvent::UsageChanged => (self.on_event)(ClientEvent::UsageChanged),
             ServerEvent::MergedTogether(merged) => {
                 (self.on_event)(ClientEvent::MergedTogether(merged));
             }
