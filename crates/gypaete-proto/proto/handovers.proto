@@ -1,0 +1,54 @@
+// Requests that the agent of a session passes on to that of another.
+
+syntax = "proto3";
+
+package gypaete;
+
+// A request of the user that the agent of one session passes on to the agent
+// of another, which works on its subject already. The daemon writes it in the
+// terminal of that one once it can take it.
+message Handover {
+  enum Step {
+    // Never sent. From a newer daemon: a step this version does not know.
+    STEP_UNSPECIFIED = 0;
+    // Not written yet: `words` says why.
+    STEP_HELD = 1;
+    // Written in the terminal of the agent it is for.
+    STEP_GIVEN = 2;
+    // It never will be: `words` says why.
+    STEP_LOST = 3;
+  }
+  // Given by the daemon: no two have the same.
+  uint64 id = 1;
+  // `Session.id` of the one it comes from.
+  string from = 2;
+  // `Session.id` of the one it is for.
+  string to = 3;
+  // The worktrees of the two, as they were called when it was handed over.
+  // Empty for the main working tree.
+  string from_worktree = 4;
+  string to_worktree = 5;
+  // What it is about, in one line.
+  string summary = 6;
+  // What the other agent is asked.
+  string message = 7;
+  Step step = 8;
+  string words = 9;
+}
+
+message HandOver {
+  // `Session.id` of the agent it is for.
+  string to = 1;
+  // What it is about, in one line.
+  string summary = 2;
+  // What the agent is asked.
+  string message = 3;
+}
+
+// Forgets a request that was handed over.
+message EndHandover {
+  // `Handover.id`.
+  uint64 id = 1;
+  // Only if it was not written: refused otherwise.
+  bool withdraw = 2;
+}

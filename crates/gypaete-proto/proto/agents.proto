@@ -1,0 +1,151 @@
+// The agents that can be started by their name, and what they report and are told.
+
+syntax = "proto3";
+
+package gypaete;
+
+// A coding agent that can be started by its name: one of the programs
+// Gypaete knows of.
+message Agent {
+  // What it is called in a request, such as `claude`.
+  string name = 1;
+  // What it is called for a person to read, such as `Claude Code`.
+  string label = 2;
+  // The program that starts it: where it was found, when it is installed,
+  // and else its name.
+  string program = 3;
+  // The program was found where `ListAgents.path` said to look.
+  bool installed = 4;
+  // It is offered where something is started. Until the user chooses,
+  // every agent that is installed is.
+  bool offered = 5;
+  // It is the one started where no choice is given. At most one is.
+  bool preferred = 6;
+  // Gypaete is told what it does: its status is shown, and it takes its
+  // conversation up again in a session that was stopped.
+  bool reports_status = 7;
+  // It can be handed a message of the user with `TellAgent`.
+  bool can_be_told = 8;
+  // The models to choose from where it is started on a first message. None
+  // when it is not known to take one, or when they are not known.
+  repeated AgentModel models = 9;
+  // It can be started on a first message: a session can be proposed for it.
+  bool takes_a_request = 10;
+}
+
+// A model of an agent.
+message AgentModel {
+  // What the agent calls it.
+  string name = 1;
+  // What it is called for a person to read.
+  string label = 2;
+  // What it is for, in a few words. Empty when it is not known.
+  string about = 3;
+  // Its efforts, from the least. Empty when it has none.
+  repeated string efforts = 4;
+  // The one it has where none is given.
+  string usual_effort = 5;
+}
+
+// What an agent runs with.
+message AgentChoice {
+  // `Agent.name`.
+  string agent = 1;
+  // Empty for its default.
+  string model = 2;
+  string effort = 3;
+}
+
+// Something an agent reports about itself, through the hooks it runs. The
+// status of its session follows from the events received so far: it waits
+// as long as one wait is not over, and otherwise it is what the last turn
+// event says.
+message AgentEvent {
+  AgentEventKind kind = 1;
+  // A few words to show with the status this leads to; may be empty.
+  string detail = 2;
+  // For a wait and for what ends it: who waits. An agent that runs
+  // sub-agents gives each of them a key of its own, and the empty one to
+  // itself, so that what one of them does never hides that another waits.
+  string key = 3;
+  // How the agent itself names the conversation it is in, when it has such
+  // a name: what it is given to take the conversation up again, in a
+  // session that is started again. Empty when it gave none.
+  string conversation = 4;
+  // For the end of a turn: how many tasks the agent left in the background
+  // and waits for. With any, it is not done: it goes on once they end, and
+  // `detail` says what they are.
+  uint32 background_tasks = 5;
+  // The model the agent itself runs, by the name the agent gives it, when
+  // the event tells it. Empty when it does not, and for what a sub-agent
+  // does: that one may run another model.
+  string model = 6;
+  // Sent by a hook that prints what the agent is to be told as its turn
+  // starts: the reply to the start of a turn is then a `Note` when there is
+  // something to tell. A daemon that does not know of it answers `Ok`, and
+  // keeps for later what it had to tell.
+  bool takes_note = 7;
+}
+
+enum AgentEventKind {
+  AGENT_EVENT_KIND_UNSPECIFIED = 0;
+  // The agent is there and nothing was asked of it yet. Every wait is over.
+  AGENT_EVENT_KIND_STARTED = 1;
+  // It was given a request and works on it. Every wait is over.
+  AGENT_EVENT_KIND_TURN_STARTED = 2;
+  // It is at work, whatever started it. Waits are left as they are.
+  AGENT_EVENT_KIND_ACTIVE = 3;
+  // `key` cannot go on without the user. A second wait of the same key
+  // replaces the first, and keeps its detail if it brings none.
+  AGENT_EVENT_KIND_BLOCKED = 4;
+  // What `key` waited for was given or refused.
+  AGENT_EVENT_KIND_UNBLOCKED = 5;
+  // It finished its turn and waits for the next request, or for what it left
+  // in the background (`background_tasks`). The waits of `key` are over.
+  AGENT_EVENT_KIND_TURN_ENDED = 6;
+  // The agent is gone: there is no status any more.
+  AGENT_EVENT_KIND_ENDED = 7;
+}
+
+message TellAgent {
+  // What the user asks for, on one line.
+  string words = 1;
+  // What goes with it, on as many lines as it takes. Can be empty.
+  string besides = 2;
+}
+
+// The agents that can be started by their name, each with whether it is
+// installed and whether the user wants it offered.
+message ListAgents {
+  // Where the programs are looked for: what `PATH` holds for the programs
+  // the client starts. Empty: the `PATH` of the daemon.
+  string path = 1;
+}
+
+// Chooses the agents that are offered, and the one that is started where
+// no choice is given. The daemon keeps the choice from one run to the next.
+message SetAgents {
+  // The names of those that are offered. A name the daemon does not know
+  // is refused.
+  repeated string offered = 1;
+  // The name of the one that is preferred, which must be offered. Empty:
+  // none, and a shell is started where no choice is given.
+  string preferred = 2;
+}
+
+message AgentList {
+  // Every agent the daemon knows of, installed or not, always in the same
+  // order.
+  repeated Agent agents = 1;
+}
+
+// What the agent that starts a turn is told with what it was asked, by the
+// hook that reported it.
+message Note {
+  string text = 1;
+}
+
+// Sent to the clients that subscribed: the agents that are offered, or the
+// one that is preferred, changed. Whoever shows them asks again
+// (`list_agents`). A program that is installed or removed is not told.
+message AgentsChanged {}

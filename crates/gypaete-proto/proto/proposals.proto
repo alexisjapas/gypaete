@@ -1,0 +1,40 @@
+// Sessions that agents propose to start.
+
+syntax = "proto3";
+
+package gypaete;
+
+// A session an agent proposes to start in a new worktree, or in one that is
+// there and has no agent, for something that has nothing to do with what it
+// works on. Nothing starts until the user says so.
+message Proposal {
+  // Given by the daemon: no two have the same.
+  uint64 id = 1;
+  // What to call the worktree and its branch: letters, digits and dashes.
+  // With a number after it if something has the name when it is started.
+  string name = 2;
+  // What it is about, in one line.
+  string summary = 3;
+  // What the new agent is asked: all it is told.
+  string message = 4;
+  // The agent that is started, by its name. Empty in a request of a client
+  // that says none: the daemon takes the one that proposes, or else the one
+  // that is preferred.
+  string agent = 5;
+  // The model it is started with, as the agent calls it. Empty: its default.
+  string model = 6;
+  // The worktree to start it in, by its name, for one that is there already:
+  // `name` is then not read, and is the same. Empty for a new one.
+  string worktree = 7;
+  // The effort it is started with, as the agent calls it. Empty: its default.
+  string effort = 8;
+}
+
+// Forgets what an agent proposed, and tells it so. A daemon before the
+// reason ignores it, and tells nothing.
+message DismissProposal {
+  // `Proposal.id`.
+  uint64 id = 1;
+  // Why, in the words of the user. Empty when none is given.
+  string reason = 2;
+}
