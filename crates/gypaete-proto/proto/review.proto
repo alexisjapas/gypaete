@@ -129,6 +129,20 @@ message SetReview {
   bool off = 2;
 }
 
+// What the author of a change says of it with `gypaete ready`, besides its
+// line, for the review in words (ADR 0059). Each part can be empty. It is
+// its word only.
+message Card {
+  // What changes for the user, in three sentences at most.
+  string for_you = 1;
+  // How the user can see it.
+  string how_to_see = 2;
+  // What could go wrong.
+  string could_go_wrong = 3;
+  // What was not done.
+  string not_done = 4;
+}
+
 // What the author answers to a point it does not correct.
 message PointAnswer {
   uint32 number = 1;

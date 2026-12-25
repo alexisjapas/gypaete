@@ -394,11 +394,12 @@ impl Registry {
                 summary,
                 session,
                 answers,
+                card,
             } => {
                 if self.said_repaired(request, &directory) {
                     return;
                 }
-                self.mark_ready(request, directory, summary, session, answers);
+                self.mark_ready(request, directory, summary, session, answers, card);
             }
             ClientRequest::Reviewed { session, verdict } => {
                 self.reviewed(request, &session, verdict);

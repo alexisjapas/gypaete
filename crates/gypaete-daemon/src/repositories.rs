@@ -17,8 +17,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 
 use gypaete_git::{Checkout, Git, GitError, Worktree};
 use gypaete_proto::{
-    Comparison, ErrorCode, ErrorReply, InWorktree, PointAnswer, Readiness, RepositoryInfo, Review,
-    ReviewStep, SessionId, SessionInfo, Status, Together, WorktreeInfo,
+    Card, Comparison, ErrorCode, ErrorReply, InWorktree, PointAnswer, Readiness, RepositoryInfo,
+    Review, ReviewStep, SessionId, SessionInfo, Status, Together, WorktreeInfo,
     local::{REPOSITORY_VARIABLE, WORKTREE_VARIABLE},
 };
 use serde_json::{Value, json};
@@ -745,6 +745,7 @@ impl Repositories {
                 goes_with_main,
                 in_the_way_of: None,
                 review: mark.review.as_ref().map(|kept| kept.review.clone()),
+                card: mark.card.clone(),
             }))
         };
         asked().unwrap_or_else(|error| {
@@ -1013,6 +1014,7 @@ impl Repositories {
         &self,
         directory: &str,
         summary: &str,
+        card: &Card,
         session: Option<SessionId>,
         reviewing: &Reviewing,
     ) -> Result<Readied, ErrorReply> {
@@ -1065,15 +1067,18 @@ impl Repositories {
             )));
         }
         let wants = known.review && reviewing.by_an_author && session.is_some();
-        let before = if wants {
-            let marks = self.ready.load()?;
-            marks
-                .into_iter()
-                .find(|mark| mark.path == worktree.path)
-                .and_then(|mark| mark.review)
-        } else {
-            None
+        let said_before = self
+            .ready
+            .load()?
+            .into_iter()
+            .find(|mark| mark.path == worktree.path);
+        // A card given before still says what the work is, when the agent
+        // says that it is ready again without one (ADR 0059).
+        let card = match (&said_before, card.is_empty()) {
+            (Some(said), true) => said.card.clone(),
+            _ => card.clone(),
         };
+        let before = said_before.and_then(|mark| mark.review).filter(|_| wants);
         let next = wants.then(|| {
             // Whether its author changed anything since the last review, but
             // for what came from the main working tree.
@@ -1121,6 +1126,7 @@ impl Repositories {
             summary: summary.to_owned(),
             session,
             review: kept.clone(),
+            card,
         })?;
         Ok(Readied {
             comparison: Comparison {

@@ -20,7 +20,7 @@ use crate::frame::Frame;
 use crate::framing::{ProtocolError, WireMessage};
 use crate::lines::{self, ReadLines};
 use crate::questions::{self, Document, QuestionList, QuestionRequest};
-use crate::review::{self, PointAnswer, Review, ReviewNews, Verdict};
+use crate::review::{self, Card, PointAnswer, Review, ReviewNews, Verdict};
 use crate::together::{
     Combination, MergedTogether, Together, TogetherRequest, combination_from_wire,
     combination_to_wire, merged_from_wire, merged_to_wire, request_from_wire, request_to_wire,
@@ -548,6 +548,9 @@ pub struct Readiness {
     pub in_the_way_of: Option<Vec<String>>,
     /// Where its review is (ADR 0058). `None` when it is not reviewed.
     pub review: Option<Review>,
+    /// What its author said of it besides its line (ADR 0059): empty when
+    /// it said nothing more.
+    pub card: Card,
 }
 
 impl Readiness {
@@ -883,6 +886,8 @@ pub enum ClientRequest {
         /// What its author answers to the blocking points of the last
         /// review that it does not correct (ADR 0058).
         answers: Vec<PointAnswer>,
+        /// What it says of it besides its line (ADR 0059).
+        card: Card,
     },
     /// The verdict of the reviewer of a worktree, which runs in `session`
     /// (ADR 0058). Refused from any other session, and once one was taken.
@@ -1369,6 +1374,7 @@ impl WireMessage for ClientMessage {
                 summary,
                 session,
                 answers,
+                card,
             } => (
                 None,
                 Body::MarkReady(wire::MarkReady {
@@ -1376,6 +1382,7 @@ impl WireMessage for ClientMessage {
                     summary: summary.clone(),
                     session: name_of_session(session.as_ref()),
                     answers: review::answers_to_wire(answers),
+                    card: review::card_to_wire(card),
                 }),
             ),
             ClientRequest::Reviewed { session, verdict } => (
@@ -1652,6 +1659,7 @@ impl WireMessage for ClientMessage {
                 summary: mark.summary,
                 session: session_named(mark.session),
                 answers: review::answers_from_wire(mark.answers),
+                card: review::card_from_wire(mark.card),
             },
             Some(Body::Reviewed(reviewed)) => ClientRequest::Reviewed {
                 session: session()?,
@@ -1824,6 +1832,7 @@ impl WireMessage for ServerMessage {
                                             .review
                                             .as_ref()
                                             .map(review::review_to_wire),
+                                        card: review::card_to_wire(&readiness.card),
                                     }
                                 }),
                                 update: worktree.update.as_ref().map(update_to_wire),
@@ -1991,6 +2000,7 @@ impl WireMessage for ServerMessage {
                                 .in_the_way_known
                                 .then_some(readiness.in_the_way_of),
                             review: readiness.review.map(review::review_from_wire),
+                            card: review::card_from_wire(readiness.card),
                         }),
                         update: worktree.update.map(update_from_wire),
                         remote: worktree.remote.map(|remote| RemoteBranch {
@@ -2938,12 +2948,18 @@ mod tests {
                 summary: "the wheel scrolls the right way".to_owned(),
                 session: None,
                 answers: Vec::new(),
+                card: Card {
+                    for_you: "The wheel scrolls the page.".to_owned(),
+                    not_done: "Nothing for touchpads.".to_owned(),
+                    ..Card::default()
+                },
             },
             ClientRequest::MarkReady {
                 directory: "/data/worktrees/gypaete/tarn".to_owned(),
                 summary: String::new(),
                 session: Some(SessionId::new("s7")),
                 answers: Vec::new(),
+                card: Card::default(),
             },
             ClientRequest::MergeWorktree {
                 repository: "gypaete".to_owned(),
@@ -3237,6 +3253,10 @@ mod tests {
                         goes_with_main: true,
                         in_the_way_of: Some(vec!["ibex".to_owned()]),
                         review: None,
+                        card: Card {
+                            how_to_see: "Scroll a long page.".to_owned(),
+                            ..Card::default()
+                        },
                     }),
                     update: Some(Update {
                         step: UpdateStep::After("ibex".to_owned()),

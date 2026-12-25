@@ -66,6 +66,8 @@ Repositories and worktrees:
       --undo                    It is not ready any more
       --answer <number> <why>   Why a blocking point of its reviewer was not
                                 corrected; once for each such point
+                            A card for the user can be given on the
+                            standard input: ready --help says how
   reviewed                  Say what the work of the worktree was found to
                             be: for the reviewer that Gypaete starts when it
                             is ready to type. What it found is on the
@@ -204,6 +206,7 @@ pub(crate) enum Command {
         /// corrected, and why.
         answers: Vec<(u32, String)>,
     },
+    ReadyHelp,
     /// Say what a review found, from the standard input.
     Reviewed,
     ReviewedHelp,
@@ -764,6 +767,7 @@ fn parse_ready(args: Vec<String>) -> Result<Command, String> {
                     flag(&option, inline)?;
                     undo = true;
                 }
+                "-h" | "--help" => return Ok(Command::ReadyHelp),
                 "--answer" => {
                     let number = args.value(&option, inline)?;
                     let number = number.trim().trim_start_matches('#');
@@ -1141,6 +1145,7 @@ mod tests {
             ready(Some("/srv/fix"), false, "the wheel --undo")
         );
         assert_eq!(parse_words(&["ready", "--undo"]), ready(None, true, ""));
+        assert_eq!(parse_words(&["ready", "--help"]), Ok(Command::ReadyHelp));
         assert_eq!(
             parse_words(&[
                 "ready",

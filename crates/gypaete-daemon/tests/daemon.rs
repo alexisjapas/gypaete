@@ -17,9 +17,9 @@ use gypaete_daemon::{
 use gypaete_proto::handshake::{self, Peer, Protocol};
 use gypaete_proto::local::{REPOSITORY_VARIABLE, RuntimeDir, WORKTREE_VARIABLE, build_of};
 use gypaete_proto::{
-    AgentEvent, AgentEventKind, Ask, Asked, Candidate, ChangedFile, ClientMessage, ClientRequest,
-    Combination, CombinedMember, CommitChanges, Comparison, Conflict, CreateSession, Document,
-    ErrorCode, ErrorReply, Exit, FileExtent, HandoverStep, InWorktree, Input, LineChange,
+    AgentEvent, AgentEventKind, Ask, Asked, Candidate, Card, ChangedFile, ClientMessage,
+    ClientRequest, Combination, CombinedMember, CommitChanges, Comparison, Conflict, CreateSession,
+    Document, ErrorCode, ErrorReply, Exit, FileExtent, HandoverStep, InWorktree, Input, LineChange,
     MergeTogether, MergedTogether, Outcome, Point, Proposal, Query, QueryAnswer, Question,
     QuestionRequest, QuestionStep, ReadChange, ReadLines, Readiness, Receiver, RemoteBranch,
     RepositoryInfo, Resize, ReviewStep, Sender, ServerEvent, ServerMessage, ServerReply, SessionId,
@@ -3817,6 +3817,7 @@ fn a_worktree_is_ready_to_be_merged_until_something_moves() {
         summary: summary.to_owned(),
         session: None,
         answers: Vec::new(),
+        card: Card::default(),
     };
     let undo = |at: &Path| ClientRequest::UnmarkReady {
         directory: text(at),
@@ -3833,6 +3834,7 @@ fn a_worktree_is_ready_to_be_merged_until_something_moves() {
             // Nobody else is there to be in the way of.
             in_the_way_of: (ahead > 0 && behind == 0).then(Vec::new),
             review: None,
+            card: Card::default(),
         })
     };
 
@@ -3927,6 +3929,55 @@ fn a_worktree_is_ready_to_be_merged_until_something_moves() {
 }
 
 #[test]
+fn what_its_author_says_of_the_work_is_kept_with_it() {
+    let directory = TestDir::new();
+    let _daemon = directory.start();
+    let mut client = directory.client();
+    let app = directory.repository("app");
+    client.add_repository(&app, "").expect("added");
+    client
+        .create_in_worktree(branch("app", "fix"), "exec cat")
+        .expect("the session starts");
+    let fix = directory.worktree("app", "fix");
+    let commit = ["commit", "--quiet", "--allow-empty", "--message", "work"];
+    let ready = |card: Card| ClientRequest::MarkReady {
+        directory: text(&fix),
+        summary: "the wheel scrolls".to_owned(),
+        session: None,
+        answers: Vec::new(),
+        card,
+    };
+    let card = |client: &mut TestClient| {
+        let readiness = client.worktrees("app")[1].readiness.clone();
+        readiness.expect("it is ready").card
+    };
+    let said = Card {
+        for_you: "  The wheel scrolls the page.\n".to_owned(),
+        could_go_wrong: "A touchpad scrolls fast.".to_owned(),
+        ..Card::default()
+    };
+    git(&fix, &commit);
+    client.request(ready(said.clone()));
+    let kept = Card {
+        for_you: "The wheel scrolls the page.".to_owned(),
+        ..said
+    };
+    assert_eq!(card(&mut client), kept);
+
+    // Said again without one, after a correction: it still says what the
+    // work is.
+    git(&fix, &commit);
+    client.request(ready(Card::default()));
+    assert_eq!(card(&mut client), kept);
+    let other = Card {
+        not_done: "Touchpads.".to_owned(),
+        ..Card::default()
+    };
+    client.request(ready(other.clone()));
+    assert_eq!(card(&mut client), other);
+}
+
+#[test]
 fn a_worktree_that_is_ready_is_merged_and_removed_with_its_sessions() {
     let directory = TestDir::new();
     let _daemon = directory.start();
@@ -3946,6 +3997,7 @@ fn a_worktree_that_is_ready_is_merged_and_removed_with_its_sessions() {
             summary: String::new(),
             session: Some(session.id.clone()),
             answers: Vec::new(),
+            card: Card::default(),
         };
         let reply = client.request(mark);
         assert!(matches!(reply, ServerReply::Comparison(_)), "{reply:?}");
@@ -4055,6 +4107,7 @@ fn the_agents_of_those_a_merge_makes_late_are_asked_one_at_a_time() {
             summary: String::new(),
             session: Some(session.clone()),
             answers: Vec::new(),
+            card: Card::default(),
         };
         let reply = client.request(mark);
         assert!(matches!(reply, ServerReply::Comparison(_)), "{reply:?}");
@@ -4194,6 +4247,7 @@ fn a_worktree_is_not_merged_once_the_main_working_tree_moved_on() {
         summary: String::new(),
         session: None,
         answers: Vec::new(),
+        card: Card::default(),
     };
     assert!(matches!(client.request(mark), ServerReply::Comparison(_)));
     let elsewhere = commit(&app, "elsewhere");
@@ -4261,6 +4315,7 @@ fn a_worktree_goes_with_its_branch_and_what_is_kept_for_it_elsewhere() {
         summary: String::new(),
         session: None,
         answers: Vec::new(),
+        card: Card::default(),
     };
     assert!(matches!(client.request(mark), ServerReply::Comparison(_)));
     client.expect_ok(ClientRequest::MergeWorktree {
@@ -4301,6 +4356,7 @@ fn only_a_worktree_on_a_branch_is_said_to_be_ready() {
         summary: String::new(),
         session: None,
         answers: Vec::new(),
+        card: Card::default(),
     };
     // A repository the daemon was not told of.
     assert_eq!(
@@ -4929,6 +4985,7 @@ impl Group {
             summary: "it works".to_owned(),
             session: None,
             answers: Vec::new(),
+            card: Card::default(),
         };
         match self.client.request(mark) {
             ServerReply::Comparison(comparison) => Ok(comparison),
@@ -5679,6 +5736,7 @@ fn a_set_goes_on_by_itself_through_its_conflicts_within_bounds() {
             summary: String::new(),
             session: Some(session.clone()),
             answers: Vec::new(),
+            card: Card::default(),
         };
         let reply = client.request(mark);
         assert!(matches!(reply, ServerReply::Comparison(_)), "{reply:?}");
@@ -5843,6 +5901,7 @@ fn the_agent_of_a_set_of_one_whose_check_fails_is_asked_once() {
             summary: String::new(),
             session: Some(session.clone()),
             answers: Vec::new(),
+            card: Card::default(),
         };
         let reply = client.request(mark);
         assert!(matches!(reply, ServerReply::Comparison(_)), "{reply:?}");
@@ -6074,6 +6133,7 @@ impl Conflicting {
             summary: String::new(),
             session: Some(session.clone()),
             answers: Vec::new(),
+            card: Card::default(),
         };
         let reply = self.client.request(mark);
         assert!(matches!(reply, ServerReply::Comparison(_)), "{reply:?}");
@@ -6323,6 +6383,7 @@ fn work_that_is_ready_is_reviewed_by_an_agent_that_did_not_write_it() {
             summary: "the wheel scrolls".to_owned(),
             session: Some(session.clone()),
             answers,
+            card: Card::default(),
         })
     };
     let reply = ready(&mut client, &author.id, Vec::new());
@@ -6372,6 +6433,7 @@ fn work_that_is_ready_is_reviewed_by_an_agent_that_did_not_write_it() {
         summary: String::new(),
         session: Some(reviewer.id.clone()),
         answers: Vec::new(),
+        card: Card::default(),
     });
     assert!(
         refusal.message.contains("gypaete reviewed"),
@@ -6492,6 +6554,7 @@ fn a_reviewer_that_ends_without_a_verdict_reviewed_nothing_and_a_repository_can_
             summary: String::new(),
             session: Some(author.id.clone()),
             answers: Vec::new(),
+            card: Card::default(),
         })
     };
     ready(&mut client);
@@ -6575,6 +6638,7 @@ fn what_blocks_goes_back_to_its_author_and_the_review_is_over_once_it_answered()
         summary: String::new(),
         session: Some(author.id.clone()),
         answers: Vec::new(),
+        card: Card::default(),
     });
     assert!(matches!(reply, ServerReply::Comparison(_)), "{reply:?}");
     let added = client.event(|event| matches!(event, ServerEvent::SessionAdded(_)));

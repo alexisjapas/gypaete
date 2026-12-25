@@ -41,7 +41,7 @@ pub use gypaete_proto::local::{
     MERGING_FOLDER, RUNTIME_DIR_VARIABLE, RuntimeDir, build_of, data_dir_from_env,
 };
 pub use gypaete_proto::{
-    AgentChoice, AgentEvent, AgentEventKind, AgentInfo, AgentModel, Ask, Asked, Candidate,
+    AgentChoice, AgentEvent, AgentEventKind, AgentInfo, AgentModel, Ask, Asked, Candidate, Card,
     ChangedFile, ChangedLine, ChangedLines, Combination, CombinedMember, CommitChanges, Comparison,
     Conflict, CreateSession, Document, ErrorCode, Exit, FileChange, FileExtent, FollowUp, Handover,
     HandoverStep, InWorktree, LineChange, MergeTogether, MergedTogether, Outcome, Point,
@@ -675,23 +675,26 @@ impl Client {
         summary: &str,
         session: Option<SessionId>,
     ) -> Result<Comparison, ClientError> {
-        self.mark_ready_answering(directory, summary, session, Vec::new())
+        self.mark_ready_with(directory, summary, session, Vec::new(), Card::default())
     }
 
     /// [`Self::mark_ready`], with why blocking points of the review before
-    /// were not corrected (ADR 0058).
-    pub fn mark_ready_answering(
+    /// were not corrected (ADR 0058), and what its author says of it besides
+    /// its line (ADR 0059).
+    pub fn mark_ready_with(
         &self,
         directory: &str,
         summary: &str,
         session: Option<SessionId>,
         answers: Vec<PointAnswer>,
+        card: Card,
     ) -> Result<Comparison, ClientError> {
         let request = ClientRequest::MarkReady {
             directory: directory.to_owned(),
             summary: summary.to_owned(),
             session,
             answers,
+            card,
         };
         match self.inner.request(request)? {
             ServerReply::Comparison(comparison) => Ok(comparison),

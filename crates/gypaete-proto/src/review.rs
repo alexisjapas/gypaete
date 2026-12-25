@@ -342,6 +342,54 @@ pub(crate) fn answers_from_wire(answers: Vec<wire::PointAnswer>) -> Vec<PointAns
         .collect()
 }
 
+/// What the author of a change says of it with `gypaete ready`, besides its
+/// line, for the review in words (ADR 0059). It is its word only: the page
+/// shows it in italics.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Card {
+    /// What changes for the user, in three sentences at most.
+    pub for_you: String,
+    /// How the user can see it.
+    pub how_to_see: String,
+    /// What could go wrong.
+    pub could_go_wrong: String,
+    /// What was not done.
+    pub not_done: String,
+}
+
+impl Card {
+    /// Whether it says nothing.
+    pub fn is_empty(&self) -> bool {
+        [
+            &self.for_you,
+            &self.how_to_see,
+            &self.could_go_wrong,
+            &self.not_done,
+        ]
+        .iter()
+        .all(|part| part.trim().is_empty())
+    }
+}
+
+pub(crate) fn card_to_wire(card: &Card) -> Option<wire::Card> {
+    (!card.is_empty()).then(|| wire::Card {
+        for_you: card.for_you.clone(),
+        how_to_see: card.how_to_see.clone(),
+        could_go_wrong: card.could_go_wrong.clone(),
+        not_done: card.not_done.clone(),
+    })
+}
+
+pub(crate) fn card_from_wire(card: Option<wire::Card>) -> Card {
+    let card = card.unwrap_or_default();
+    Card {
+        for_you: card.for_you,
+        how_to_see: card.how_to_see,
+        could_go_wrong: card.could_go_wrong,
+        not_done: card.not_done,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

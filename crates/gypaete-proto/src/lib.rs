@@ -58,8 +58,8 @@ pub use questions::{
     QuestionRequest, QuestionStep, Sheet, Tell,
 };
 pub use review::{
-    Asked, NamedTest, Outcome, Point, PointAnswer, Review, ReviewNews, ReviewStep, ReviewedTests,
-    Verdict,
+    Asked, Card, NamedTest, Outcome, Point, PointAnswer, Review, ReviewNews, ReviewStep,
+    ReviewedTests, Verdict,
 };
 pub use together::{
     Candidate, Combination, CombinedMember, Conflict, MergeTogether, MergedTogether, Together,

@@ -11,7 +11,7 @@
 
 use std::path::{Path, PathBuf};
 
-use gypaete_proto::{ErrorCode, ErrorReply, SessionId};
+use gypaete_proto::{Card, ErrorCode, ErrorReply, SessionId};
 use serde_json::{Value, json};
 
 use crate::files;
@@ -40,6 +40,8 @@ pub(crate) struct Mark {
     pub(crate) session: Option<SessionId>,
     /// Its review, when it is reviewed (ADR 0058).
     pub(crate) review: Option<Kept>,
+    /// What its author said of it besides its line (ADR 0059).
+    pub(crate) card: Card,
 }
 
 #[derive(Debug)]
@@ -76,6 +78,7 @@ impl Marks {
             marks.retain(|other| other.path != mark.path);
             marks.push(Mark {
                 summary: in_a_line(&mark.summary),
+                card: kept_card(&mark.card),
                 ..mark
             });
         })
@@ -176,6 +179,7 @@ fn parse(text: &str) -> Result<Vec<Mark>, String> {
                     .filter(|review| !review.is_null())
                     .map(reviews::from_json)
                     .transpose()?,
+                card: entry.get("card").map(card_from_json).unwrap_or_default(),
             })
         })
         .collect()
@@ -191,12 +195,65 @@ fn render(marks: &[Mark]) -> String {
                 "summary": mark.summary,
                 "session": mark.session.as_ref().map(SessionId::as_str),
                 "review": mark.review.as_ref().map(reviews::to_json),
+                "card": card_to_json(&mark.card),
             })
         })
         .collect();
     let mut text = format!("{:#}", json!({ "version": FILE_VERSION, "ready": entries }));
     text.push('\n');
     text
+}
+
+/// The most characters of each part of a card that are kept: it is read in
+/// a page, not a document.
+const CARD_CHARACTERS: usize = 1200;
+
+/// A card as it is kept: each part without blanks around it, and cut when it
+/// is too long.
+fn kept_card(card: &Card) -> Card {
+    let kept = |part: &str| {
+        let part = part.trim();
+        if part.chars().count() <= CARD_CHARACTERS {
+            return part.to_owned();
+        }
+        let kept: String = part.chars().take(CARD_CHARACTERS - 1).collect();
+        format!("{}…", kept.trim_end())
+    };
+    Card {
+        for_you: kept(&card.for_you),
+        how_to_see: kept(&card.how_to_see),
+        could_go_wrong: kept(&card.could_go_wrong),
+        not_done: kept(&card.not_done),
+    }
+}
+
+fn card_to_json(card: &Card) -> Value {
+    if card.is_empty() {
+        return Value::Null;
+    }
+    json!({
+        "for_you": card.for_you,
+        "how_to_see": card.how_to_see,
+        "could_go_wrong": card.could_go_wrong,
+        "not_done": card.not_done,
+    })
+}
+
+/// A card that is not as this program writes it is no card.
+fn card_from_json(value: &Value) -> Card {
+    let part = |key: &str| {
+        value
+            .get(key)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned()
+    };
+    Card {
+        for_you: part("for_you"),
+        how_to_see: part("how_to_see"),
+        could_go_wrong: part("could_go_wrong"),
+        not_done: part("not_done"),
+    }
 }
 
 #[cfg(test)]
@@ -212,6 +269,11 @@ mod tests {
                 summary: "the \"wheel\" scrolls".to_owned(),
                 session: Some(SessionId::new("7")),
                 review: Some(Kept::default()),
+                card: Card {
+                    for_you: "The wheel scrolls the page.\nNot the history.".to_owned(),
+                    could_go_wrong: "A touchpad scrolls too fast.".to_owned(),
+                    ..Card::default()
+                },
             },
             Mark {
                 path: PathBuf::from("/data/worktrees/app/tarn"),
@@ -219,6 +281,7 @@ mod tests {
                 summary: String::new(),
                 session: None,
                 review: None,
+                card: Card::default(),
             },
         ];
         assert_eq!(parse(&render(&marks)), Ok(marks));
@@ -250,5 +313,23 @@ mod tests {
         let long = in_a_line(&"é".repeat(500));
         assert_eq!(long.chars().count(), SUMMARY_CHARACTERS);
         assert!(long.ends_with("é…"));
+    }
+
+    #[test]
+    fn a_card_is_kept_without_blanks_around_and_not_too_long() {
+        let card = kept_card(&Card {
+            for_you: "  It scrolls.\n".to_owned(),
+            not_done: "é".repeat(2000),
+            ..Card::default()
+        });
+        assert_eq!(card.for_you, "It scrolls.");
+        assert_eq!(card.not_done.chars().count(), CARD_CHARACTERS);
+        assert!(kept_card(&Card::default()).is_empty());
+        // One written by an older Gypaete has none.
+        let old = r#"{"version": 1, "ready": [{"path": "/a", "head": "1", "summary": ""}]}"#;
+        assert_eq!(
+            parse(old).map(|marks| marks[0].card.clone()),
+            Ok(Card::default())
+        );
     }
 }
