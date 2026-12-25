@@ -344,7 +344,10 @@ terminal can be started too.
   conflict, the line of the main working tree offers to merge them together. You
   agree once: they are put together apart, `.gypaete/check` runs on the result,
   and the main branch only moves if it succeeds. When it fails, a Claude Code is
-  asked to repair. Without that script, nothing is merged together.
+  asked to repair. Where work is reviewed, a second one then reads what it
+  repaired, and the page of the merge shows what it found: you only have to read
+  the repair yourself when it left a point open or could not tell. "Merge without
+  waiting" is there meanwhile. Without that script, nothing is merged together.
 - **Which ones go.** The most of them that go together, whatever their order
   in the list: one that conflicts with two others that go together leaves them
   the place, even when it comes first. Of sets as large, the one of those that

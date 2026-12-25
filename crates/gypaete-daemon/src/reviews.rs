@@ -107,7 +107,7 @@ impl Kept {
     }
 
     /// What was found, with what the author answers to it now.
-    fn answered_verdict(&self, answers: &[PointAnswer]) -> Verdict {
+    pub(crate) fn answered_verdict(&self, answers: &[PointAnswer]) -> Verdict {
         let mut verdict = self.review.verdict.clone().unwrap_or_default();
         verdict.points = (verdict.points.into_iter())
             .map(|point| with_answer(point, answers))

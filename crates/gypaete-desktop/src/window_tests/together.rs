@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use gypaete_client::{Ask, Query, TogetherStep};
+use gypaete_client::{Ask, Asked, Outcome, Query, TogetherStep, Verdict};
 
 use super::*;
 use crate::status::Mark;
@@ -360,9 +360,9 @@ fn the_most_go_together_and_those_that_all_conflict_go_one_after_the_other() {
     assert!(bench.app.join("zoom").exists() && bench.app.join("tile").exists());
 }
 
-#[test]
-#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
-fn what_an_agent_repairs_is_reviewed_before_it_is_merged() {
+/// A merge whose tests failed and were repaired, and which a reviewer reads:
+/// the session of the agent that repaired, and that of the reviewer.
+fn repaired() -> (Bench, SessionId, SessionId) {
     let check = "test -f fixed && exit\necho 'test the_menu_says_hide ... FAILED'\nexit 1";
     let mut bench = Bench::new(Some(check));
     bench.harness.install_agent("claude");
@@ -422,7 +422,96 @@ fn what_an_agent_repairs_is_reviewed_before_it_is_merged() {
         &session.id,
         AgentEvent::new(AgentEventKind::TurnEnded).detail("I kept both, and the tests pass."),
     );
-    bench.wait_for("the tests pass", |step| {
+    bench.wait_for("it is reviewed", |step| *step == TogetherStep::Reviewing);
+    let reviewer = |window: &Workspace| {
+        let mut tabs = window.sessions.iter();
+        let found = tabs.find(|tab| tab.is_reviewer() && tab.worktree == FOLDER);
+        found.map(|tab| tab.id.clone())
+    };
+    bench
+        .harness
+        .wait_for_window("its reviewer is there", |window| reviewer(window).is_some());
+    let reviewer = bench.harness.act_for(|window| reviewer(window));
+    (bench, session.id, reviewer.expect("it is there"))
+}
+
+/// What the reviewer of a repair found, with a point that blocks or not.
+fn found(blocking: bool) -> Verdict {
+    Verdict {
+        outcome: if blocking {
+            Outcome::Blocking
+        } else {
+            Outcome::Clear
+        },
+        does: "The menu says Hide again, and the colors stay.".to_owned(),
+        asked: Asked::Yes,
+        points: vec![gypaete_client::Point {
+            blocking,
+            what: "The menu says Hide where nothing can be hidden.".to_owned(),
+            ..gypaete_client::Point::default()
+        }],
+        ..Verdict::default()
+    }
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_repair_that_its_reviewer_cleared_is_merged_without_being_read() {
+    let (mut bench, _, reviewer) = repaired();
+    bench.in_both_themes("together_repair_being_reviewed");
+    bench
+        .client
+        .reviewed(&reviewer, found(false))
+        .expect("it is taken");
+    bench.wait_for("the user is asked", |step| {
+        matches!(step, TogetherStep::Passed(_))
+    });
+    bench
+        .harness
+        .wait_for_window("what it found is shown", |window| {
+            window.drawn.at("found-of-the-repair").is_some()
+        });
+    bench.in_both_themes("together_repair_cleared");
+    assert!(!bench.app.join("fixed").exists());
+    bench.harness.click_on("next-step");
+    bench.harness.wait_for_window("they are merged", |window| {
+        window.worktrees.len() == 2 && window.place == Place::new("app", "")
+    });
+    assert!(bench.app.join("fixed").exists());
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn what_blocks_in_a_repair_is_shown_and_the_repair_is_read_first() {
+    let (mut bench, agent, reviewer) = repaired();
+    // The agent that repaired is gone: its points are for the user.
+    bench.client.close_session(&agent).expect("it is closed");
+    bench
+        .client
+        .reviewed(&reviewer, found(true))
+        .expect("it is taken");
+    bench.wait_for("the user is asked", |step| {
+        matches!(step, TogetherStep::Passed(_))
+    });
+    bench
+        .harness
+        .wait_for_window("what it found is shown", |window| {
+            window.drawn.at("found-of-the-repair").is_some()
+        });
+    bench.in_both_themes("together_repair_with_a_point");
+    bench.harness.click_on("next-step");
+    bench
+        .harness
+        .wait_for_window("the repair is shown", |window| window.review().is_some());
+    assert!(!bench.app.join("fixed").exists());
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn what_an_agent_repairs_is_read_by_the_user_when_nobody_reviewed_it() {
+    let (mut bench, _, reviewer) = repaired();
+    bench.client.close_session(&reviewer).expect("it is closed");
+    bench.wait_for("the user is asked", |step| {
         matches!(step, TogetherStep::Passed(_))
     });
     bench.in_both_themes("together_fixed");

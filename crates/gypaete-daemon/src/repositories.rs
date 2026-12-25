@@ -31,6 +31,7 @@ use crate::names;
 use crate::ready::{Mark, Marks};
 use crate::remotes::Remotes;
 use crate::reviews::{self, Kept, Next, Since};
+use crate::together::Merge;
 
 const FILE_NAME: &str = "repositories.json";
 
@@ -1219,6 +1220,40 @@ impl Repositories {
             commits,
             rules,
         }
+    }
+
+    /// What a reviewer is to be told of what an agent repaired in the folder
+    /// of a merge, and what that agent did since the commit `read` of the
+    /// last review. `None` when the repository has its work not reviewed.
+    pub(crate) fn plan_of_repair(
+        &self,
+        merge: &Merge,
+        read: Option<&str>,
+    ) -> Option<(Plan, Since)> {
+        let known = self.resolve(&merge.repository, None).ok()?;
+        if !known.review {
+            return None;
+        }
+        let commits = self
+            .git
+            .commit_messages(&merge.folder, &merge.tested, &[&merge.combined])
+            .unwrap_or_default();
+        let plan = Plan {
+            repository: known.name.clone(),
+            worktree: gypaete_proto::local::MERGING_FOLDER.to_owned(),
+            branch: String::new(),
+            base_branch: merge.branch.clone(),
+            head: merge.tested.clone(),
+            base: merge.combined.clone(),
+            main_head: merge.combined.clone(),
+            commits,
+            rules: std::fs::read_to_string(merge.root.join(REVIEW_RULES)).ok(),
+        };
+        let done = Since {
+            changed: read.is_none_or(|read| read != merge.tested),
+            ..Since::default()
+        };
+        Some((plan, done))
     }
 
     /// Keeps where the review of the worktree at `path`, said to be ready at

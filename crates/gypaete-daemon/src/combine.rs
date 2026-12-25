@@ -415,6 +415,7 @@ impl Repositories {
             ask: String::new(),
             failure: String::new(),
             carry: Carry::default(),
+            review: None,
         })
     }
 

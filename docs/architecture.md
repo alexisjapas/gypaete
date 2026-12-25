@@ -374,7 +374,7 @@ not the runtime directory: `$GYPAETE_DATA_DIR` if set, else
 | `sessions/<runtime directory>/proposals.json` | The sessions agents proposed and the user did not start or dismiss yet ([ADR-0061](adr/0061-what-waits-for-the-user-is-kept-on-disk.md)), with the repository and the worktree of each, and the dismissals their agents are not told of yet. For the user alone: it holds what agents are to be asked. When that session is closed they wait in the main working tree of its repository, and are no longer told to anyone. |
 | `sessions/<runtime directory>/handovers.json` | The requests handed over from one agent to another ([ADR-0038](adr/0038-a-request-goes-to-the-agent-on-its-subject.md)), and the step of each: held, given, or lost. A daemon that starts holds again those not written. For the user alone. |
 | `sessions/<runtime directory>/<session>.terminal` | What the terminal of a session held when its host ended on request: its history and its screen, as the bytes that print them again. For the user alone. Removed when the session is closed, and before a new session is given the same number. |
-| `sessions/<runtime directory>/together.json` | The worktrees that are being merged together ([ADR-0044](adr/0044-worktrees-are-merged-together-once-tested-together.md)): the commit of each, where the main branch was, what was put together, which step it is at, and the sessions of the tests and of the agent that repairs. The next daemon goes on from there. |
+| `sessions/<runtime directory>/together.json` | The worktrees that are being merged together ([ADR-0044](adr/0044-worktrees-are-merged-together-once-tested-together.md)): the commit of each, where the main branch was, what was put together, which step it is at, and the sessions of the tests and of the agent that repairs, and the review of what it repaired. The next daemon goes on from there. |
 | `together/<repository>/merging..together/` | The folder where they are put together: a worktree on no branch, which is there for as long as the merge lasts. No branch can have that name. |
 | `computer.key` | The secret key of this computer for the link ([ADR-0051](adr/0051-two-computers-are-paired-by-a-code-shown-on-both.md)): 32 bytes, made the first time the link runs, for the user alone. A key that others can read, or that is a link to another file, stops the link. |
 | `computers.json` | The paired computers: for each, its name, its key, when it was paired and last connected, and its last addresses, the last that worked first. Also whether this computer accepts them, its port (7393 by default), the addresses it binds, and whether it uses the local network. Written beside itself and renamed, under the lock `computers.lock`. One that others can change, or that cannot be read, lets nobody in and reaches nobody until it is dealt with. |
@@ -1230,7 +1230,7 @@ command line, and from the window for what is said at the end:
   one worktree merged together, below.
 - **The review by an agent that did not write it**
   ([ADR-0058](adr/0058-an-agent-that-did-not-write-a-change-reviews-it.md)),
-  its first step and the review of resolutions. `gypaete ready` said from Claude Code in a worktree of a
+  its first step, the review of resolutions and that of repairs. `gypaete ready` said from Claude Code in a worktree of a
   repository whose review is on, as it is by default, starts a reviewer:
   Claude Code, in a tab "Reviewer" of that worktree, with Opus at effort
   `high`, `--permission-mode dontAsk`, its tools that write denied, and only
@@ -1257,7 +1257,15 @@ command line, and from the window for what is said at the end:
   merge commit itself, and what it finds is added to the verdict on the
   change (`Resolution` in `reviews.rs`). A set that goes by itself, below,
   waits for it: a worktree whose resolution has a blocking point left, or
-  was not reviewed, stops there and its line says why.
+  was not reviewed, stops there and its line says why. What an agent
+  repaired in the folder of a merge together is reviewed too, once the check
+  passes and before the user is asked (`review_the_repair` in
+  `registry/together.rs`): the reviewer is told what was put together, and
+  its verdict is kept with the merge, in `together.json`. Its blocking
+  points go back to the agent that repairs, three reviews at most; without
+  it, they are for the user. The page of the merge says what it found, asks
+  the user to read the repair first only when it did not come out clear, and
+  has "Merge without waiting" meanwhile.
   `registry/reviews.rs` holds what is under way, and keeps it on a thread of
   its own; `reviews.rs` decides the next round and numbers the points. The
   reviewer is not the agent of its worktree: it cannot say `gypaete ready`,
@@ -1686,7 +1694,8 @@ one that is shown is brought into sight. From the list and the tabs:
   last words were not read when they were not. What an agent said last is
   read when its terminal is on the screen of the window that is active. The
   window still notes which commit had its changes opened, for what an agent
-  repaired in a merge together, which is reviewed first. The question is
+  repaired in a merge together, which the user reads first unless its
+  reviewer found nothing that blocks. The question is
   answered with Enter: the worktree is merged and removed with its tabs, and its
   branch is deleted, unless the box for it is unticked. Nothing has to be
   ticked: a terminal that still runs there is ended, and the question says

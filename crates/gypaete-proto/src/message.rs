@@ -3137,6 +3137,7 @@ mod tests {
             TogetherStep::Merging,
             TogetherStep::Failed("exit code 1".to_owned()),
             TogetherStep::Repairing,
+            TogetherStep::Reviewing,
             TogetherStep::Passed(String::new()),
             TogetherStep::Stopped("main has another branch".to_owned()),
         ];
@@ -3154,6 +3155,11 @@ mod tests {
                 tests: Some(SessionId::new("s9")),
                 agent: None,
                 repairs: 1,
+                review: Some(crate::Review {
+                    round: 2,
+                    head: "bb".to_owned(),
+                    ..crate::Review::default()
+                }),
             }),
             ..WorktreeInfo::default()
         };

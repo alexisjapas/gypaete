@@ -12,9 +12,9 @@ use gpui::{
     prelude::*, px,
 };
 use gypaete_client::{
-    Candidate, Client, ClientError, Combination, Conflict, MergeTogether, MergedTogether,
-    SessionId, SessionInfo, StartSession, Together, TogetherMember, TogetherRequest, TogetherStep,
-    WorktreeInfo,
+    Candidate, Client, ClientError, Combination, Conflict, MergeTogether, MergedTogether, Outcome,
+    ReviewStep, SessionId, SessionInfo, StartSession, Together, TogetherMember, TogetherRequest,
+    TogetherStep, WorktreeInfo,
 };
 
 use super::list::{tie, tree_line};
@@ -217,9 +217,17 @@ fn told_of(together: &Together, reviewed: bool) -> (String, String) {
             "An agent looks for what is wrong".to_owned(),
             format!("The tests failed · {has_not_moved}"),
         ),
+        TogetherStep::Reviewing => (
+            "Fixed: what was repaired is being reviewed".to_owned(),
+            format!("The tests pass · {has_not_moved}"),
+        ),
         TogetherStep::Passed(why) => {
             let to_review = (together.repairs > 0).then(|| {
                 let commits = status::commits_in_words(together.repairs);
+                // What its reviewer found is said in its place (ADR 0058).
+                if let Some(review) = together.review.as_ref().filter(|review| review.is_over()) {
+                    return format!("{commits} {}", review.in_words());
+                }
                 let state = if reviewed { "reviewed" } else { "to review" };
                 format!("{commits} {state}")
             });
@@ -240,6 +248,17 @@ fn told_of(together: &Together, reviewed: bool) -> (String, String) {
             format!("{why} · {has_not_moved}"),
         ),
     }
+}
+
+/// Whether the reviewer of what an agent repaired found nothing against it,
+/// so that the user does not have to read it (ADR 0058).
+fn is_repair_cleared(merge: &Together) -> bool {
+    merge.review.as_ref().is_some_and(|review| {
+        let verdict = review.verdict.as_ref();
+        review.step == ReviewStep::Over
+            && verdict.is_some_and(|verdict| verdict.outcome == Outcome::Clear)
+            && review.points_open() == 0
+    })
 }
 
 /// What is said to a user who is not looking, when a merge comes to a step
@@ -571,6 +590,7 @@ impl Workspace {
             let state = match merge.step {
                 TogetherStep::Failed(_) => "the tests failed",
                 TogetherStep::Repairing => "being repaired",
+                TogetherStep::Reviewing => "being reviewed",
                 TogetherStep::Passed(_) => "waits for you",
                 TogetherStep::Stopped(_) => "stopped",
                 TogetherStep::Unknown | TogetherStep::Testing | TogetherStep::Merging => {
@@ -616,7 +636,7 @@ impl Workspace {
             TogetherStep::Failed(_) | TogetherStep::Stopped(_) => Mark::Failed,
             TogetherStep::Passed(_) => Mark::Waiting,
             // As its agent is, which can wait for the user.
-            TogetherStep::Repairing => {
+            TogetherStep::Repairing | TogetherStep::Reviewing => {
                 let tabs: Vec<&SessionInfo> = places::tabs(&self.sessions, place).collect();
                 status::mark_of_place(&tabs).unwrap_or(Mark::Working)
             }
@@ -1693,6 +1713,7 @@ impl Workspace {
             TogetherStep::Failed(_) => Some("Ask an agent to fix it"),
             TogetherStep::Passed(_) if self.is_repair_unreviewed(merge) => Some("Review"),
             TogetherStep::Passed(_) => Some("Merge"),
+            TogetherStep::Reviewing => Some("Merge without waiting"),
             _ => None,
         };
         answers = answers.children(next.map(|words| {
@@ -1742,6 +1763,7 @@ impl Workspace {
                         .child(Self::brought(merge, look))
                         .child(self.steps(merge, look))
                 })
+                .children(self.found_of_the_repair(merge, look))
                 .into_any_element(),
         )
     }
@@ -1823,9 +1845,53 @@ impl Workspace {
             .children(steps)
     }
 
-    /// Whether an agent repaired something that the user has not seen.
+    /// Whether an agent repaired something that nobody else has seen: neither
+    /// the user, nor a reviewer that found nothing against it.
     fn is_repair_unreviewed(&self, merge: &Together) -> bool {
-        merge.repairs > 0 && self.is_unreviewed(&self.place)
+        merge.repairs > 0 && !is_repair_cleared(merge) && self.is_unreviewed(&self.place)
+    }
+
+    /// What the reviewer of a repair found, for the user: what it does, and
+    /// each point that is left open, with what its author answered.
+    fn found_of_the_repair(
+        &self,
+        merge: &Together,
+        look: Look,
+    ) -> Option<impl IntoElement + use<>> {
+        let review = merge.review.as_ref();
+        let over = review.filter(|review| review.step == ReviewStep::Over);
+        let verdict = over.and_then(|review| review.verdict.as_ref())?;
+        if !matches!(merge.step, TogetherStep::Passed(_)) {
+            return None;
+        }
+        let colors = look.colors;
+        let points = verdict.blocking().map(|point| {
+            let answer = (!point.answer.is_empty())
+                .then(|| small(format!("Its author: “{}”", point.answer)).italic());
+            div()
+                .flex()
+                .flex_col()
+                .pl(px(10.))
+                .border_l_2()
+                .border_color(colors.gold)
+                .child(SharedString::from(point.what.clone()))
+                .children(answer.map(|answer| answer.text_color(colors.dim)))
+        });
+        let points: Vec<Div> = points.collect();
+        let does =
+            (!verdict.does.is_empty()).then(|| small(verdict.does.clone()).text_color(colors.dim));
+        Some(
+            div()
+                .id("found-of-the-repair")
+                .named(&self.drawn, || "found-of-the-repair".to_owned())
+                .max_h(px(130.))
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .gap(px(5.))
+                .children(does)
+                .children(points),
+        )
     }
 
     /// Does what the main button of the page of a merge says.
@@ -1848,7 +1914,7 @@ impl Workspace {
             TogetherStep::Passed(_) if self.is_repair_unreviewed(merge) => {
                 self.open_review(&place, window, cx);
             }
-            TogetherStep::Passed(_) => {
+            TogetherStep::Passed(_) | TogetherStep::Reviewing => {
                 let agree = TogetherRequest::Agree {
                     head: self.head_of(&place),
                 };
@@ -1861,7 +1927,7 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use gypaete_client::TogetherMember;
+    use gypaete_client::{Point, Review, TogetherMember, Verdict};
 
     use super::*;
 
@@ -1935,7 +2001,42 @@ mod tests {
             is("The tests pass", "main moved on · main has not moved", true)
         );
         assert!(!told(TogetherStep::Merging, 0).2);
+        // It is not for the user yet.
+        assert!(!told(TogetherStep::Reviewing, 1).2);
         assert!(told(TogetherStep::Stopped(why()), 0).2);
+    }
+
+    #[test]
+    fn a_repair_that_its_reviewer_cleared_is_not_for_the_user_to_read() {
+        let review = |outcome, step| Review {
+            step,
+            verdict: Some(Verdict {
+                outcome,
+                points: vec![Point {
+                    blocking: outcome == Outcome::Blocking,
+                    ..Point::default()
+                }],
+                ..Verdict::default()
+            }),
+            ..Review::default()
+        };
+        let mut fixed = merge(TogetherStep::Passed(String::new()), &["a", "b"], 1);
+        assert!(!is_repair_cleared(&fixed));
+        fixed.review = Some(review(Outcome::Clear, ReviewStep::Over));
+        assert!(is_repair_cleared(&fixed));
+        assert_eq!(
+            told_of(&fixed, true).1,
+            "1 commit reviewed · nothing blocks · main has not moved"
+        );
+        for (outcome, step) in [
+            (Outcome::Blocking, ReviewStep::Over),
+            (Outcome::Unable, ReviewStep::Over),
+            (Outcome::Clear, ReviewStep::Void("it ended".to_owned())),
+            (Outcome::Clear, ReviewStep::Running),
+        ] {
+            fixed.review = Some(review(outcome, step));
+            assert!(!is_repair_cleared(&fixed), "{:?}", fixed.review);
+        }
     }
 
     #[test]

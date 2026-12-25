@@ -33,7 +33,7 @@ use gypaete_client::{
     Proposal, RuntimeDir, SessionId, Status, Subject, WindowLink, WindowRequest, WindowSocket,
     WindowWord, window_sockets,
 };
-use gypaete_daemon::{Daemon, DaemonConfig, GitCli, ThreadLauncher};
+use gypaete_daemon::{Daemon, DaemonConfig, GitCli, HostLauncher, Launch, ThreadLauncher};
 use gypaete_term::{Modes, Palette, Rgb, Snapshot};
 
 use crate::Failure;
@@ -853,11 +853,26 @@ fn write_program(path: &std::path::Path, script: &str) {
         .expect("make it a program");
 }
 
+/// Starts hosts as [`ThreadLauncher`] does, where an agent that the daemon
+/// starts by itself, by its name alone, is the one of the test: never that
+/// of whoever runs it.
+struct StandIns(std::path::PathBuf);
+
+impl HostLauncher for StandIns {
+    fn launch(&self, mut launch: Launch) -> Result<(), String> {
+        let program = &mut launch.config.command.program;
+        if launch.env.is_none() && program.as_deref() == Some(std::ffi::OsStr::new("claude")) {
+            *program = Some(self.0.join("claude").into());
+        }
+        ThreadLauncher.launch(launch)
+    }
+}
+
 /// What the daemon of a test is started with.
 fn daemon_config(connector: &Connector) -> DaemonConfig {
     DaemonConfig {
         runtime_dir: connector.runtime_dir.clone(),
-        launcher: Arc::new(ThreadLauncher),
+        launcher: Arc::new(StandIns(connector.runtime_dir.path().join("agents"))),
         // The program that goes with the window, when a test wrote one: the
         // daemon is then the build the window expects.
         program: connector
