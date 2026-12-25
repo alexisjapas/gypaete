@@ -380,10 +380,11 @@ There is one protocol, defined in `gypaete-proto`, and two transports:
   one connection per computer
   ([ADR-0050](adr/0050-other-computers-are-reached-through-a-link-program-over-iroh.md)),
   and name what they keep by its computer
-  ([ADR-0052](adr/0052-what-a-client-keeps-of-a-daemon-is-named-by-its-computer.md));
-  pairing and branches are proposed
-  ([ADR-0051](adr/0051-two-computers-are-paired-by-a-code-shown-on-both.md),
-  [ADR-0053](adr/0053-each-computer-merges-into-its-own-main-branch.md)).
+  ([ADR-0052](adr/0052-what-a-client-keeps-of-a-daemon-is-named-by-its-computer.md)); the computers
+  are paired by a code shown on both
+  ([ADR-0051](adr/0051-two-computers-are-paired-by-a-code-shown-on-both.md)); how
+  branches reach the other computer is proposed
+  ([ADR-0053](adr/0053-each-computer-merges-into-its-own-main-branch.md)).
   Only a trial exists, on branch `iroh-trial`.
 
 The messages are the same on both. A feature that works locally works remotely

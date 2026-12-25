@@ -1,6 +1,6 @@
 # ADR-0051: Two computers are paired by a code shown on both, and either one forgets the other
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-25
 - Refines: [ADR-0007](0007-iroh-for-remote-transport-and-pairing.md),
   [ADR-0050](0050-other-computers-are-reached-through-a-link-program-over-iroh.md)
@@ -63,6 +63,11 @@ on once it is paired; turning it off on one, the laptop in a place it does not
 trust for instance, closes the UDP port of ADR-0050 there, and that computer
 still reaches the other.
 
+**The window always shows whether this computer is open, and to how many
+computers it is connected**, as the owner asked on 2026-12-25: an indicator on
+the main screen, which says whether accepting connections is on and how many
+paired computers are connected now, in either direction. Where it stands and
+how it looks are chosen on drawings, with the step that brings the window.
 **Without a local network in common**, the computer that is asked shows a
 line of text instead: its key, its addresses and a secret used once that ends
 with the two minutes, about a hundred characters, to carry to the other by any
