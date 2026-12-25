@@ -9,6 +9,9 @@
 
 use super::*;
 
+/// The seed of the marble of every picture.
+const STONE: u32 = 7;
+
 /// The sizes a state is drawn at.
 #[derive(Clone, Copy)]
 pub(super) enum Size {
@@ -43,6 +46,8 @@ impl Size {
 /// Draws the window as it is, at each size and in each theme, and leaves it
 /// wide and light.
 pub(super) fn show(harness: &mut Harness, name: &str, sizes: &[Size]) {
+    // The same stone each time: two tours can be compared to the pixel.
+    harness.act(|window, _, _| window.leave_nothing_to_chance(STONE, 0));
     if std::env::var_os("GYPAETE_SCREENSHOT_DIR").is_none() {
         harness.draw();
         return;
@@ -69,6 +74,7 @@ pub(super) fn show(harness: &mut Harness, name: &str, sizes: &[Size]) {
 /// says is shown, and draws it. A theme or a size that changes takes the
 /// pointer away: each picture is made on its own.
 fn show_under_the_pointer(harness: &mut Harness, name: &str, part: &str) {
+    harness.act(|window, _, _| window.leave_nothing_to_chance(STONE, 0));
     for theme in ["light", "dark"] {
         harness.wait_for_marble();
         move_to(harness, NOTHING);
