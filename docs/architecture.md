@@ -398,8 +398,9 @@ rots.
   ([ADR-0014](adr/0014-protocol-buffers-in-length-prefixed-frames.md)).
   Messages are Protocol Buffers, each preceded by its length on four bytes,
   and limited to 16 MiB. The schema is
-  `crates/gypaete-proto/proto/gypaete.proto`; the rest of the code base sees
-  Rust types of our own, not the generated ones. A connection opens with a
+  the `.proto` files of `crates/gypaete-proto/proto/`, one by subject, of which
+  `gypaete.proto` holds the handshake; the rest of the code base sees Rust
+  types of our own, not the generated ones. A connection opens with a
   handshake in which each side names the protocol versions it speaks, because
   clients and daemons are upgraded independently: a phone application updates
   on its own schedule, and a daemon on a VPS may lag behind the desktop. The

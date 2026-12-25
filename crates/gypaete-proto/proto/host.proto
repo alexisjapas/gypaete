@@ -1,0 +1,55 @@
+// The host protocol: between the daemon and the host process of one session.
+
+syntax = "proto3";
+
+package gypaete;
+
+import "agents.proto";
+import "sessions.proto";
+import "terminal.proto";
+
+// Daemon to host.
+message ToHost {
+  // Which of the daemon's clients this is about. The host keeps, for each
+  // subscription, what it last sent and where in the history it looks.
+  // For `next_frame`, `unsubscribe`, `set_palette` and `read_lines`, and for `input` and `scroll`, where
+  // 0 stands for every subscription: a daemon built before 2026-12-23 did
+  // not say who typed or scrolled, and its clients shared one view.
+  uint64 subscription = 1;
+
+  oneof body {
+    // An unknown subscription is created, and its first frame is full.
+    // Answered with `FromHost.frame`.
+    NextFrame next_frame = 10;
+    Unsubscribe unsubscribe = 11;
+    Input input = 12;
+    Resize resize = 13;
+    Scroll scroll = 14;
+    // Hang up on the program if it still runs, then exit.
+    Close close = 15;
+    AgentEvent agent_event = 16;
+    Palette set_palette = 17;
+    // Answered with `FromHost.lines`, each in its turn.
+    ReadLines read_lines = 18;
+  }
+}
+
+message Unsubscribe {}
+
+message Close {}
+
+// Host to daemon.
+message FromHost {
+  // For `frame` and `lines`: the subscription that asked.
+  uint64 subscription = 1;
+
+  oneof body {
+    // Sent first, then again whenever the title, the size, the exit status or
+    // the status of the agent changes.
+    Session info = 10;
+    Frame frame = 11;
+    Bell bell = 12;
+    string clipboard_store = 13;
+    Lines lines = 14;
+  }
+}

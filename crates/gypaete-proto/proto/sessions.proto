@@ -1,0 +1,224 @@
+// Sessions, what they are started with, and what is shared by every request: errors and the end of the daemon.
+
+syntax = "proto3";
+
+package gypaete;
+
+import "agents.proto";
+import "handovers.proto";
+import "proposals.proto";
+import "terminal.proto";
+
+// What the agent in a session is doing, as the agent itself reported it
+// (see `AgentEvent`). Nothing is guessed from the screen.
+enum Status {
+  // Nothing was reported: a plain program, or an agent that says nothing.
+  STATUS_UNSPECIFIED = 0;
+  // At work, or done with its turn while tasks it waits for still run in the
+  // background (`Session.background_tasks`).
+  STATUS_WORKING = 1;
+  // It cannot go on without its user: a permission to give, a question to
+  // answer.
+  STATUS_WAITING = 2;
+  // It finished what it was asked, and waits for the next request.
+  STATUS_DONE = 3;
+  // It is there, and nothing was asked of it yet.
+  STATUS_IDLE = 4;
+}
+
+// A session: one program running in a pseudo-terminal.
+message Session {
+  string id = 1;
+  // Label chosen when the session was created; may be empty.
+  string name = 2;
+  string program = 3;
+  repeated string args = 4;
+  string cwd = 5;
+  // When the program was started, in milliseconds since the Unix epoch.
+  uint64 created_unix_ms = 6;
+  GridSize size = 7;
+  // Window title set by the program; empty when it set none.
+  string title = 8;
+  // The program has exited. The session stays, with its last screen, until
+  // it is closed. The daemon closes it itself when the program was the
+  // shell of the user, who left it.
+  bool exited = 9;
+  // Exit code of the program; absent while it runs, when a signal ended it
+  // and when the code could not be read.
+  optional uint32 exit_code = 10;
+  // Process identifier of the program on the daemon's machine; 0 if unknown.
+  uint32 pid = 11;
+  Status status = 12;
+  // A few words that came with the status, such as the permission the agent
+  // waits for; may be empty.
+  string status_detail = 13;
+  // When the status or its detail last changed, in milliseconds since the
+  // Unix epoch; 0 when nothing was ever reported.
+  uint64 status_unix_ms = 14;
+  // The agent the program is, such as "claude"; empty for a plain program.
+  string agent = 15;
+  // The repository the session was started in, by its name; empty outside
+  // the repositories the daemon knows.
+  string repository = 16;
+  // The worktree of that repository it was started in, by its name; empty
+  // in the main working tree.
+  string worktree = 17;
+  // The host of the session is another build of its program than the
+  // daemon, or told the daemon none. A host stays the build it was started
+  // as until its session ends, so what was changed in the host since is not
+  // in that session. Set by the daemon, which knows both builds from the
+  // two handshakes; a host leaves it unset.
+  bool host_is_another_build = 18;
+  // No program runs in the session: it was stopped with everything else,
+  // by a restart of the machine, or its host was lost. The daemon kept
+  // what it was started with, and starts it again when asked
+  // (`start_session`). It has no terminal to attach to meanwhile, no
+  // process and no status, and its size says nothing.
+  bool stopped = 19;
+  // The sessions its agent proposed to start, which the user neither started
+  // nor dismissed. Set by the daemon; a host leaves it empty.
+  repeated Proposal proposals = 20;
+  // The requests of the user that go from this session to the agent of
+  // another one, and those that this one waits to be written. Set by the
+  // daemon; a host leaves it empty.
+  repeated Handover handovers = 21;
+  // The agent ended its turn, and so many tasks it left in the background
+  // still run: it goes on once they end. Its status is `STATUS_WORKING`
+  // meanwhile, and it can be told something. 0 in every other case.
+  uint32 background_tasks = 22;
+  // The model the agent last said it runs, by the name the agent gives
+  // it, such as "claude-opus-5-5": what it was asked for, made precise by
+  // the agent. Empty while it said none, and for a plain program. Older
+  // hosts never set it.
+  string model = 23;
+}
+
+enum ErrorCode {
+  ERROR_CODE_UNSPECIFIED = 0;
+  // The receiver does not know this request.
+  ERROR_CODE_UNSUPPORTED = 1;
+  // No such session.
+  ERROR_CODE_NOT_FOUND = 2;
+  // The request was understood and could not be carried out.
+  ERROR_CODE_FAILED = 3;
+  // The request is malformed.
+  ERROR_CODE_INVALID = 4;
+}
+
+message Error {
+  ErrorCode code = 1;
+  // In words meant for the user.
+  string message = 2;
+}
+
+message Ok {}
+
+message ListSessions {}
+
+message Subscribe {}
+
+message Attach {}
+
+message Detach {}
+
+message CloseSession {}
+
+message EnvVar {
+  string name = 1;
+  string value = 2;
+}
+
+// What a session that is started again is given anew: the rest is what it
+// was first started with, which the daemon kept.
+message StartSession {
+  // The complete environment of the program. Empty: the daemon's own.
+  repeated EnvVar env = 1;
+  GridSize size = 2;
+  uint32 cell_width = 3;
+  uint32 cell_height = 4;
+  // As in `CreateSession`.
+  Palette palette = 5;
+}
+
+message CreateSession {
+  // Empty: the shell of the daemon's user.
+  string program = 1;
+  repeated string args = 2;
+  // Empty: the home directory of the daemon's user.
+  string cwd = 3;
+  // The complete environment of the program. Empty: the daemon's own.
+  repeated EnvVar env = 4;
+  GridSize size = 5;
+  uint32 cell_width = 6;
+  uint32 cell_height = 7;
+  string name = 8;
+  // Which agent the program is, such as "claude": the daemon then starts it
+  // the way that makes it report its status. Empty: told from the name of
+  // the program. "none": a plain program, whatever its name.
+  string agent = 9;
+  // Start the program in a worktree instead of `cwd`.
+  InWorktree worktree = 10;
+  // The colors of the client that creates it: what the program is told when
+  // it asks for them as it starts, before anyone is attached. Absent: those
+  // of the host.
+  Palette palette = 11;
+  // Start what an agent proposed (`Proposal.id`), in the worktree it names or
+  // else in a new one of the repository of its session, from what the main
+  // working tree has checked out. `program` is where the client found the agent, or empty for its
+  // name; `args`, `cwd`, `agent` and `worktree` are not read. The proposal is
+  // gone once the session is there. 0 for none.
+  uint64 proposal = 12;
+  // What the user chose to start it with, in the place of what was proposed.
+  // Absent: what was proposed.
+  AgentChoice choice = 13;
+}
+
+// The worktree a new session starts in: the one a branch has, created if
+// the branch has none. A worktree that is created is set up before the
+// program starts: the setup script of its repository, if it has one, runs
+// first in the terminal of the session.
+message InWorktree {
+  // The repository: its name, or an absolute path anywhere inside it.
+  // Empty: the repository `CreateSession.cwd` is in.
+  string repository = 1;
+  // The branch. It is created if it does not exist. Empty: a new branch
+  // and a new worktree, which the daemon gives a name that nothing has in
+  // the repository. The session tells which (`Session.worktree`).
+  string branch = 2;
+  // Where a branch that is created starts: any commit git can name. Empty:
+  // what the main working tree of the repository has checked out.
+  string base = 3;
+}
+
+// Stops the daemon. Its clients are hung up on. The sessions and their
+// programs go on: the daemon that is started next finds them.
+message StopDaemon {}
+
+// Stops every session, then the daemon: nothing is left running. The
+// sessions are not forgotten, as `close_session` forgets one: the daemon
+// that is started next lists them, stopped, and starts each again when
+// asked. While it waits for the programs to end, the daemon starts no
+// session.
+message Quit {}
+
+message SessionList {
+  repeated Session sessions = 1;
+}
+
+// Sent to the clients that subscribed. `changed` and `removed` are also sent
+// to the clients attached to the session, subscribed or not.
+message SessionEvent {
+  oneof event {
+    Session added = 1;
+    // Title, size, exit, status.
+    Session changed = 2;
+    // The identifier of a session that was closed.
+    string removed = 3;
+  }
+}
+
+// Sent to the clients that subscribed when the daemon was asked to end
+// every session and to stop (`quit`), before it does. A client that starts
+// a daemon when it finds none must not do it when this daemon hangs up:
+// the user asked for nothing to be left running. A window closes.
+message Quitting {}
