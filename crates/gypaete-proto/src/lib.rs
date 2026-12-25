@@ -23,6 +23,7 @@ pub mod handshake;
 mod lines;
 pub mod local;
 mod message;
+mod pictures;
 mod questions;
 mod review;
 mod together;
@@ -53,6 +54,7 @@ pub use message::{
     ServerEvent, ServerMessage, ServerReply, SessionId, SessionInfo, SessionReview, StartSession,
     Status, Update, UpdateStep, WorktreeInfo,
 };
+pub use pictures::{ChangedScene, Pictures, PicturesStep, ReadPicture};
 pub use questions::{
     Ask, Document, FollowUp, Query, QueryAnswer, Question, QuestionChange, QuestionList,
     QuestionRequest, QuestionStep, Sheet, Tell,

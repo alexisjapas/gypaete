@@ -1,0 +1,65 @@
+// The pictures of the window that Gypaete draws for the review in words of a
+// worktree that is ready, before and after its change (ADR 0059).
+
+syntax = "proto3";
+
+package gypaete;
+
+// What was drawn of a worktree that is ready, and what comparing the two
+// found.
+message Pictures {
+  enum Step {
+    STEP_UNSPECIFIED = 0;
+    // There are none, for the reason in `why`.
+    NONE = 1;
+    // They wait for others to be drawn first: one at a time on a machine.
+    WAITING = 2;
+    // They are being drawn, since `since_unix_ms`.
+    DRAWING = 3;
+    // They could not be drawn, for the reason in `why`.
+    FAILED = 4;
+    // What the window is drawn from is the same as in main: it cannot look
+    // otherwise, and nothing was drawn.
+    SAME_CODE = 5;
+    // Drawn and compared.
+    COMPARED = 6;
+  }
+  Step step = 1;
+  string why = 2;
+  uint64 since_unix_ms = 3;
+  // Once compared: how many scenes there are, before or after.
+  uint32 scenes = 4;
+  // The scenes that are on both sides and differ.
+  repeated ChangedScene changed = 5;
+  // Those that are only after, and only before.
+  repeated string added = 6;
+  repeated string gone = 7;
+  // What the pictures of main, and those of the worktree, are kept by: to
+  // read them with `ReadPicture`.
+  string before = 8;
+  string after = 9;
+}
+
+// A scene whose pictures differ, and where: the smallest rectangle that has
+// every pixel that changed, in pixels of the picture after.
+message ChangedScene {
+  string name = 1;
+  uint32 x = 2;
+  uint32 y = 3;
+  uint32 width = 4;
+  uint32 height = 5;
+}
+
+// Asks for one picture that was drawn. Reply: `Picture`.
+message ReadPicture {
+  // The repository: its name, or an absolute path anywhere inside it.
+  string repository = 1;
+  // `Pictures.before` or `Pictures.after`.
+  string kept = 2;
+  string scene = 3;
+}
+
+message Picture {
+  // As it was written: a PNG.
+  bytes png = 1;
+}

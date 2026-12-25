@@ -18,6 +18,9 @@ gypaete-host.workspace = true
 gypaete-proto.workspace = true
 gypaete-term.workspace = true
 
+# Reads the pictures of the window to compare them (ADR 0059); the version
+# GPUI already uses.
+image = { version = "0.25", default-features = false, features = ["png"] }
 log.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

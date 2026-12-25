@@ -244,6 +244,8 @@ pub(crate) struct Repositories {
     answers: Arc<Mutex<Answers>>,
     /// What git is being asked, to tell whose way a merge is in.
     pub(crate) trying: Arc<Trying>,
+    /// What is drawn of the window for the review in words (ADR 0059).
+    pub(crate) drawing: Arc<crate::pictures::Drawing>,
     /// One change at a time: two requests for the same new worktree must
     /// not both create it.
     changing: Mutex<()>,
@@ -261,9 +263,15 @@ impl Repositories {
             remotes: Remotes::default(),
             answers: Arc::default(),
             trying: Arc::default(),
+            drawing: Arc::default(),
             data_dir,
             changing: Mutex::new(()),
         }
+    }
+
+    /// What the daemon keeps from one run to the next.
+    pub(crate) fn data_dir(&self) -> &Path {
+        &self.data_dir
     }
 
     /// Held by whoever changes the repositories or their worktrees.
@@ -690,6 +698,7 @@ impl Repositories {
                         (!worktree.name.is_empty(), place)
                     });
                     self.tell_in_the_way(&known.path, &mut described);
+                    self.tell_pictures(&known.name, &mut described);
                     worktrees.extend(described);
                 }
                 // The repository is no longer where it was: that is said of
@@ -746,6 +755,7 @@ impl Repositories {
                 in_the_way_of: None,
                 review: mark.review.as_ref().map(|kept| kept.review.clone()),
                 card: mark.card.clone(),
+                pictures: None,
             }))
         };
         asked().unwrap_or_else(|error| {

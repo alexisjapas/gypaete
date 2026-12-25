@@ -24,6 +24,7 @@ mod in_the_way;
 mod launcher;
 mod messages;
 mod names;
+mod pictures;
 mod proposals;
 mod questions;
 mod ready;
@@ -262,6 +263,10 @@ impl Daemon {
         let repositories = Repositories::new(config.git, config.data_dir.clone());
         let news = events.clone();
         repositories.trying.tell_with(move || {
+            let _ = news.send(Event::WorktreesChanged);
+        });
+        let news = events.clone();
+        repositories.drawing.tell_with(move || {
             let _ = news.send(Event::WorktreesChanged);
         });
         let mut registry = Registry::new(Parts {

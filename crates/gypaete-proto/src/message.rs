@@ -19,6 +19,7 @@ use crate::changes::{
 use crate::frame::Frame;
 use crate::framing::{ProtocolError, WireMessage};
 use crate::lines::{self, ReadLines};
+use crate::pictures::{self, Pictures, ReadPicture};
 use crate::questions::{self, Document, QuestionList, QuestionRequest};
 use crate::review::{self, Card, PointAnswer, Review, ReviewNews, Verdict};
 use crate::together::{
@@ -551,6 +552,8 @@ pub struct Readiness {
     /// What its author said of it besides its line (ADR 0059): empty when
     /// it said nothing more.
     pub card: Card,
+    /// What was drawn of it (ADR 0059). `None` where nothing is drawn.
+    pub pictures: Option<Pictures>,
 }
 
 impl Readiness {
@@ -856,6 +859,9 @@ pub enum ClientRequest {
     /// Asks for the lines of one of those files. Answered with
     /// [`ServerReply::ChangedLines`].
     ReadChange(ReadChange),
+    /// One picture drawn for a review in words. Reply:
+    /// [`ServerReply::Picture`].
+    ReadPicture(ReadPicture),
     /// Commits files that were told of as not committed (ADR 0060). Refused
     /// while an agent of a session of that working tree is not at rest
     /// ([`SessionInfo::is_at_rest`]). Answered with [`ServerReply::Ok`] once
@@ -1050,6 +1056,8 @@ pub enum ServerReply {
     Comparison(Comparison),
     Changes(WorktreeChanges),
     ChangedLines(ChangedLines),
+    /// A PNG.
+    Picture(Vec<u8>),
     Combination(Combination),
     /// The lines from the first one asked for on; none when the terminal
     /// does not hold it.
@@ -1355,6 +1363,9 @@ impl WireMessage for ClientMessage {
                 }),
             ),
             ClientRequest::ReadChange(read) => (None, Body::ReadChange(read_to_wire(read))),
+            ClientRequest::ReadPicture(read) => {
+                (None, Body::ReadPicture(pictures::read_to_wire(read)))
+            }
             ClientRequest::CommitChanges(commit) => {
                 (None, Body::CommitChanges(commit_to_wire(commit)))
             }
@@ -1646,6 +1657,9 @@ impl WireMessage for ClientMessage {
                 unless_within_seconds: fetch.unless_within_seconds,
             },
             Some(Body::ReadChange(read)) => ClientRequest::ReadChange(read_from_wire(read)),
+            Some(Body::ReadPicture(read)) => {
+                ClientRequest::ReadPicture(pictures::read_from_wire(read))
+            }
             Some(Body::CommitChanges(commit)) => {
                 ClientRequest::CommitChanges(commit_from_wire(commit))
             }
@@ -1793,6 +1807,7 @@ impl WireMessage for ServerMessage {
                     }),
                     ServerReply::Changes(changes) => Body::Changes(changes_to_wire(changes)),
                     ServerReply::ChangedLines(lines) => Body::ChangedLines(lines_to_wire(lines)),
+                    ServerReply::Picture(png) => Body::Picture(wire::Picture { png: png.clone() }),
                     ServerReply::Combination(combination) => {
                         Body::Combination(combination_to_wire(combination))
                     }
@@ -1833,6 +1848,10 @@ impl WireMessage for ServerMessage {
                                             .as_ref()
                                             .map(review::review_to_wire),
                                         card: review::card_to_wire(&readiness.card),
+                                        pictures: readiness
+                                            .pictures
+                                            .as_ref()
+                                            .map(pictures::pictures_to_wire),
                                     }
                                 }),
                                 update: worktree.update.as_ref().map(update_to_wire),
@@ -1965,6 +1984,7 @@ impl WireMessage for ServerMessage {
             Some(Body::ChangedLines(lines)) => {
                 reply(ServerReply::ChangedLines(lines_from_wire(lines)))
             }
+            Some(Body::Picture(picture)) => reply(ServerReply::Picture(picture.png)),
             Some(Body::Combination(combination)) => {
                 reply(ServerReply::Combination(combination_from_wire(combination)))
             }
@@ -2001,6 +2021,7 @@ impl WireMessage for ServerMessage {
                                 .then_some(readiness.in_the_way_of),
                             review: readiness.review.map(review::review_from_wire),
                             card: review::card_from_wire(readiness.card),
+                            pictures: readiness.pictures.map(pictures::pictures_from_wire),
                         }),
                         update: worktree.update.map(update_from_wire),
                         remote: worktree.remote.map(|remote| RemoteBranch {
@@ -2928,6 +2949,11 @@ mod tests {
                 repository: String::new(),
                 unless_within_seconds: 300,
             },
+            ClientRequest::ReadPicture(crate::ReadPicture {
+                repository: "gypaete".to_owned(),
+                kept: "0123456789abcdef".to_owned(),
+                scene: "merge".to_owned(),
+            }),
             ClientRequest::ReadChange(ReadChange {
                 repository: "gypaete".to_owned(),
                 name: "tarn".to_owned(),
@@ -3206,6 +3232,7 @@ mod tests {
                 since_reviewed: 2,
             }),
             ServerReply::ChangedLines(ChangedLines::default()),
+            ServerReply::Picture(vec![137, 80, 78, 71]),
             ServerReply::ChangedLines(ChangedLines {
                 lines: [
                     LineChange::Hunk,
@@ -3262,6 +3289,21 @@ mod tests {
                             how_to_see: "Scroll a long page.".to_owned(),
                             ..Card::default()
                         },
+                        pictures: Some(crate::Pictures {
+                            step: crate::PicturesStep::Compared,
+                            scenes: 249,
+                            changed: vec![crate::ChangedScene {
+                                name: "merge".to_owned(),
+                                x: 4,
+                                y: 5,
+                                width: 6,
+                                height: 7,
+                            }],
+                            added: vec!["new".to_owned()],
+                            before: "0123456789abcdef".to_owned(),
+                            after: "fedcba9876543210".to_owned(),
+                            ..crate::Pictures::default()
+                        }),
                     }),
                     update: Some(Update {
                         step: UpdateStep::After("ibex".to_owned()),

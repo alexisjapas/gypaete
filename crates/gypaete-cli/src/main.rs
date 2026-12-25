@@ -1838,6 +1838,7 @@ gone        -           -           -         ~/Code/gone (missing)
                 in_the_way_of: None,
                 review: None,
                 card: Card::default(),
+                pictures: None,
             }),
             ..WorktreeInfo::default()
         };

@@ -389,6 +389,11 @@ impl Registry {
                     all.read_change(&read).map(ServerReply::ChangedLines)
                 });
             }
+            ClientRequest::ReadPicture(read) => {
+                self.work(request, Work::Reads, move |all| {
+                    all.read_picture(&read).map(ServerReply::Picture)
+                });
+            }
             ClientRequest::MarkReady {
                 directory,
                 summary,

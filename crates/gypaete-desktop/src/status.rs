@@ -544,6 +544,7 @@ mod tests {
             in_the_way_of: None,
             review: None,
             card: Card::default(),
+            pictures: None,
         };
         let behind = Readiness {
             behind: 1,

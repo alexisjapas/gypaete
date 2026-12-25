@@ -2806,6 +2806,7 @@ dependencies = [
  "gypaete-host",
  "gypaete-proto",
  "gypaete-term",
+ "image",
  "log",
  "serde_json",
  "thiserror 2.0.21",

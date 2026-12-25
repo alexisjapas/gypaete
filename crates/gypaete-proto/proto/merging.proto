@@ -4,6 +4,7 @@ syntax = "proto3";
 
 package gypaete;
 
+import "pictures.proto";
 import "review.proto";
 
 // What becomes of a worktree that was ready to be merged and that a merge
@@ -62,6 +63,9 @@ message Readiness {
   // What its author said of it besides its line (ADR 0059). Absent when it
   // said nothing more, and from a daemon that does not keep it.
   Card card = 9;
+  // What was drawn of it (ADR 0059). Absent where nothing is drawn, and from
+  // a daemon that does not draw.
+  Pictures pictures = 10;
 }
 
 // Asks what was committed in a worktree that the main working tree of its
