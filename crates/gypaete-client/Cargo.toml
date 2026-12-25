@@ -17,6 +17,10 @@ gypaete-term.workspace = true
 
 log.workspace = true
 parking_lot.workspace = true
+# Waiting for the link to start, as the icon waits for a daemon.
+rustix = { workspace = true, features = ["fs"] }
+# What the link says of itself, in lines of JSON.
+serde_json.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]

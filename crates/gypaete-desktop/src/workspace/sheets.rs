@@ -222,23 +222,19 @@ impl Workspace {
         if !is_new || !window.is_window_active() {
             return;
         }
-        let Some(client) = self.client.clone() else {
-            return;
-        };
+        let daemons = self.daemons();
         self.sheets.told_seen.insert(id);
         // A daemon that does not hear it says it is new to the next window.
-        cx.background_spawn(async move { client.seen_sheets(vec![id]) })
+        cx.background_spawn(async move { daemons.seen_sheets(vec![id]) })
             .detach();
     }
 
     fn read_sheet(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(client) = self.client.clone() else {
-            return;
-        };
+        let daemons = self.daemons();
         self.sheets.shown = Some(Shown { id, text: None });
         self.sheets.selectable.clear();
         let reading = cx.background_spawn(async move {
-            let document = client.read_document(id);
+            let document = daemons.read_document(id);
             document.map(|Document { text, .. }| {
                 let blocks = prose::parse(&text);
                 (text, blocks)

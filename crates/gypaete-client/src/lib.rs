@@ -52,7 +52,9 @@ pub use gypaete_proto::{
     WorktreeChanges, WorktreeInfo,
 };
 
-pub use crate::computers::{link_is_running, link_program, start_link};
+pub use crate::computers::{
+    ComputerStatus, LinkStatus, link_is_running, link_program, start_link, watch_link,
+};
 pub use crate::notices::{
     Known, Notice, Subject, asks, notices, notices_missed, place_label, program_name,
     worktree_label,
@@ -86,6 +88,9 @@ pub enum ClientError {
     /// The connection to the daemon was lost, or closed with [`Client::close`].
     #[error("the connection to the daemon was lost")]
     Disconnected,
+    /// The paired computer of this name is not connected now.
+    #[error("{0} does not answer")]
+    Away(String),
     #[error(transparent)]
     Protocol(#[from] ProtocolError),
     /// The daemon answered that it could not do what was asked.

@@ -41,7 +41,7 @@ impl Workspace {
     /// The requests that are passed on from the place that is shown, or to
     /// it, if there are any.
     pub(super) fn handed_over(&self, look: Look, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.in_settings || self.client.is_none() {
+        if self.in_settings || !self.answers(&self.place.repository) {
             return None;
         }
         let is_here = |id: &SessionId| self.tabs().any(|tab| tab.id == *id);
@@ -168,10 +168,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(client) = self.client.clone() else {
-            return;
-        };
-        let ending = cx.background_spawn(async move { client.end_handover(id, withdraw) });
+        let daemons = self.daemons();
+        let ending = cx.background_spawn(async move { daemons.end_handover(id, withdraw) });
         cx.spawn_in(window, async move |this, cx| {
             if let Err(error) = ending.await {
                 let _ = this.update_in(cx, |this, window, cx| {

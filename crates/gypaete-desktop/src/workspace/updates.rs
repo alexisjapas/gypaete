@@ -6,10 +6,11 @@
 use gpui::{
     AnyElement, ClickEvent, Context, FontWeight, SharedString, Window, div, prelude::*, px,
 };
-use gypaete_client::{Client, ClientError, SessionInfo, Update, UpdateStep};
+use gypaete_client::{ClientError, SessionInfo, Update, UpdateStep};
 
 use super::look::{Look, button, small};
 use super::{Said, Workspace};
+use crate::computers::Daemons;
 use crate::describe;
 use crate::drawn::Named as _;
 use crate::places::Place;
@@ -79,7 +80,7 @@ impl Workspace {
 
     /// What is said of the update of the worktree that is shown.
     pub(super) fn update_shown(&self, look: Look, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.in_settings || self.client.is_none() {
+        if self.in_settings || !self.answers(&self.place.repository) {
             return None;
         }
         let worktree = self.worktree(&self.place)?;
@@ -184,7 +185,7 @@ impl Workspace {
     ) {
         self.tell_of_update(
             "Its agent was not asked.",
-            move |client| client.update_worktree(&repository, &name),
+            move |daemons| daemons.update_worktree(&repository, &name),
             window,
             cx,
         );
@@ -201,7 +202,7 @@ impl Workspace {
     ) {
         self.tell_of_update(
             "The updates were not stopped.",
-            move |client| client.leave_worktree(&repository, &name),
+            move |daemons| daemons.leave_worktree(&repository, &name),
             window,
             cx,
         );
@@ -212,14 +213,12 @@ impl Workspace {
     fn tell_of_update(
         &mut self,
         failed: &'static str,
-        ask: impl FnOnce(&Client) -> Result<(), ClientError> + Send + 'static,
+        ask: impl FnOnce(&Daemons) -> Result<(), ClientError> + Send + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(client) = self.client.clone() else {
-            return;
-        };
-        let asking = cx.background_spawn(async move { ask(&client) });
+        let daemons = self.daemons();
+        let asking = cx.background_spawn(async move { ask(&daemons) });
         cx.spawn_in(window, async move |this, cx| {
             if let Err(error) = asking.await {
                 let _ = this.update_in(cx, |this, window, cx| {

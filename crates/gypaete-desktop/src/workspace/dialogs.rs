@@ -11,6 +11,7 @@ use super::look::{Look, TITLE_SIZE, asked, button, main_button, small, tabs_in_w
 use super::questions::left_open;
 use super::together::Picks;
 use super::{End, Workspace};
+use crate::computers::computer_of;
 use crate::drawn::Named as _;
 use crate::places::Place;
 use crate::review;
@@ -192,6 +193,12 @@ impl Workspace {
         self.answer(false, window, cx);
     }
 
+    /// The title of what the window says or asks now, as the tests read it.
+    #[cfg(test)]
+    pub(crate) fn said_title(&self) -> Option<String> {
+        self.said.as_ref().map(|said| self.question(said).title)
+    }
+
     /// What the window says or asks, in words.
     fn question(&self, said: &Said) -> Question {
         match said {
@@ -358,8 +365,14 @@ impl Workspace {
                 let asks = left_open(self.open_questions_where(asks));
                 let session = self.session(session);
                 let label = session.map_or("", status::label);
+                // One of another computer ends there, as here: the question
+                // says where.
+                let title = match session.and_then(|known| computer_of(known.id.as_str())) {
+                    Some(computer) => format!("Close {label} on {computer}?"),
+                    None => format!("Close {label}?"),
+                };
                 Question {
-                    title: format!("Close {label}?"),
+                    title,
                     first: None,
                     text: format!("{asks}{}", session.map_or("", status::before_closing)),
                     agree: Some("Close tab"),

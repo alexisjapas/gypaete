@@ -363,8 +363,8 @@ impl Workspace {
         bar = bar.child(row);
         // What opens a tab here: one thing to start needs no menu, and
         // nothing starts where the directory is gone.
-        if making.is_none() && self.client.is_some() && !self.is_missing(place) {
-            let actions = menu::to_start(place, &self.agents);
+        if making.is_none() && self.answers(&place.repository) && !self.is_missing(place) {
+            let actions = menu::to_start(place, self.agents_of(&place.repository));
             bar = bar.child(
                 div()
                     .flex_shrink_0()

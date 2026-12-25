@@ -328,6 +328,10 @@ impl Git for GitCli {
         self.find_common_ancestor(directory, one, other)
     }
 
+    fn first_commits(&self, directory: &Path) -> Result<Vec<String>, GitError> {
+        self.find_first_commits(directory)
+    }
+
     fn changes(
         &self,
         path: &Path,

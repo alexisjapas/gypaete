@@ -23,6 +23,7 @@ mod look;
 mod menus;
 mod notifications;
 mod order;
+mod others;
 mod page;
 mod panes;
 mod prompts;
@@ -58,6 +59,7 @@ use gypaete_client::{
 };
 
 use crate::cli::Options;
+use crate::computers::Computer;
 use crate::drawn::Drawn;
 use crate::gaze::Gaze;
 use crate::left::{self, Left};
@@ -86,6 +88,7 @@ pub(crate) use self::dialogs::{Compared, Said};
 pub(crate) use self::ending::End;
 use self::folds::Folds;
 use self::order::Landing;
+use self::others::Others;
 use self::panes::Dropping;
 use self::questions::Questions;
 use self::remotes::Remotes;
@@ -195,6 +198,8 @@ pub(crate) struct Workspace {
     folds: Folds,
     /// What goes on with the remotes.
     remotes: Remotes,
+    /// The other computers, and what their daemons tell.
+    pub(crate) others: Others,
     /// The place whose tabs are shown.
     pub(crate) place: Place,
     /// The tabs that were looked at, the last one at the end. The last one
@@ -365,6 +370,7 @@ impl Workspace {
             groups: Groups::default(),
             folds: Folds::default(),
             remotes: Remotes::default(),
+            others: Others::default(),
             place: Place::default(),
             looked_at: left.looked_at.clone(),
             layouts: left.layouts.clone(),
@@ -426,6 +432,7 @@ impl Workspace {
             notices: Vec::new(),
         };
         workspace.adopt(connection, window, cx);
+        workspace.watch_link(window, cx);
 
         // What was asked for on the command line; failing that what the last
         // window showed; failing that the most recent session; failing that
@@ -491,10 +498,12 @@ impl Workspace {
     }
 
     /// What a place is called in a sentence and above its tabs: its
-    /// repository, then what the list calls it. Nothing for what is in no
-    /// repository.
+    /// repository, then what the list calls it, and the computer it is on
+    /// when it is another one. Nothing for what is in no repository here.
     fn place_label(&self, place: &Place) -> String {
-        place_label(&place.repository, &place.worktree, self.worktree(place))
+        let repository = crate::computers::bare(&place.repository);
+        let label = place_label(repository, &place.worktree, self.worktree(place));
+        on_its_computer(label, &place.repository)
     }
 
     /// The same, for what is said or asked about a whole repository or one
@@ -503,7 +512,8 @@ impl Workspace {
         if place.is_attached() {
             self.place_label(place)
         } else {
-            place.repository.clone()
+            let repository = crate::computers::bare(&place.repository).to_owned();
+            on_its_computer(repository, &place.repository)
         }
     }
 
@@ -584,33 +594,48 @@ impl Workspace {
 
     // ---------------------------------------------------------- Connection
 
-    fn handle_event(&mut self, event: ClientEvent, window: &mut Window, cx: &mut Context<Self>) {
+    /// Takes in what the daemon of a computer says. What another computer
+    /// says is named by it first.
+    fn handle_event(
+        &mut self,
+        computer: &Computer,
+        event: ClientEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let added = matches!(&event, ClientEvent::SessionAdded(_));
+        let here = computer.is_here();
         match event {
             ClientEvent::WorktreesChanged => {
-                self.list_worktrees(window, cx);
+                self.list_worktrees_of(computer.clone(), window, cx);
                 self.refresh_review(cx);
             }
-            ClientEvent::AgentsChanged => self.list_agents(window, cx),
-            ClientEvent::QuestionsChanged => self.list_questions(window, cx),
-            ClientEvent::UsageChanged => self.list_usage(window, cx),
+            ClientEvent::AgentsChanged => self.list_agents_of(computer.clone(), window, cx),
+            ClientEvent::QuestionsChanged => self.list_questions_of(computer.clone(), window, cx),
+            // The limits of the accounts are those of this computer.
+            ClientEvent::UsageChanged if here => self.list_usage(window, cx),
+            ClientEvent::UsageChanged => {}
             ClientEvent::MergedTogether(merged) => {
-                self.were_merged(&merged, cx);
-                self.list_worktrees(window, cx);
+                if here {
+                    self.were_merged(&merged, cx);
+                }
+                self.list_worktrees_of(computer.clone(), window, cx);
             }
-            ClientEvent::SessionAdded(info) | ClientEvent::SessionChanged(info) => {
+            ClientEvent::SessionAdded(mut info) | ClientEvent::SessionChanged(mut info) => {
+                computer.name_session(&mut info);
                 // A session in a worktree the daemon did not list: one that
                 // was made with git itself, of which the daemon tells
                 // nothing.
                 if added && !places::is_listed(&info, &self.worktrees) {
-                    self.list_worktrees(window, cx);
+                    self.list_worktrees_of(computer.clone(), window, cx);
                 }
                 let selected = self.selected() == Some(&info.id);
                 let before = self.sessions.iter().find(|known| known.id == info.id);
                 // Only what changes is news, and whoever is looking at the
-                // session sees what it does.
+                // session sees what it does. The icon tells of this computer
+                // only, for now.
                 let news = match before {
-                    Some(before) if self.looks_at(window) != Some(&info.id) => {
+                    Some(before) if here && self.looks_at(window) != Some(&info.id) => {
                         notices(&Known::from(before), &info)
                     }
                     _ => Vec::new(),
@@ -644,6 +669,7 @@ impl Workspace {
                 cx.notify();
             }
             ClientEvent::SessionRemoved(session) => {
+                let session = computer.session(&session);
                 let neighbour = self.forget(&session);
                 self.removed.insert(session.clone());
                 self.forget_choices(window, cx);
@@ -665,6 +691,9 @@ impl Workspace {
                 }
                 cx.notify();
             }
+            ClientEvent::Quitting if !here => {
+                // That computer stops everything: its link hangs up next.
+            }
             ClientEvent::Quitting => {
                 // Everything was asked to stop, and this window is part of
                 // it: left open, it would start the next daemon as soon as
@@ -672,6 +701,7 @@ impl Workspace {
                 self.quitting = true;
                 cx.quit();
             }
+            ClientEvent::Disconnected if !here => self.lost(computer, cx),
             ClientEvent::Disconnected => {
                 self.client = None;
                 self.prompt = None;
@@ -693,9 +723,7 @@ impl Workspace {
     /// shows.
     pub(crate) fn switch_theme(&mut self, cx: &mut Context<Self>) {
         let theme = theme::switch(cx);
-        if let Some(client) = &self.client {
-            client.set_palette(theme.palette());
-        }
+        self.daemons().set_palette(&theme.palette());
         cx.refresh_windows();
     }
 
@@ -766,9 +794,17 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(client) = self.client.clone() else {
-            return;
+        // Where it is to run: in the worktree it names, for the proposal it
+        // starts, or else in the place that is shown.
+        let computer = match &create.worktree {
+            Some(worktree) => self.computer_of(&worktree.repository),
+            None if create.proposal != 0 => self.daemons().computer_of_number(create.proposal),
+            None => self.computer_of(&self.place.repository),
         };
+        let daemons = self.daemons();
+        if daemons.client(&computer).is_err() {
+            return;
+        }
         self.in_settings = false;
         // A worktree that is being made has no changes to be beside.
         if making.is_some() {
@@ -779,8 +815,8 @@ impl Workspace {
         let metrics = self.metrics.clone();
         let view = cx.new(|cx| {
             TerminalView::new(
-                client,
-                Open::Create(Box::new(create)),
+                daemons,
+                Open::Create(Box::new(create), computer),
                 bench_typing,
                 metrics,
                 window,
@@ -1089,5 +1125,15 @@ pub(crate) fn session_to_create(program: &[String]) -> CreateSession {
 impl Focusable for Workspace {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
+    }
+}
+
+/// What is said of something of another computer says which: `label` with
+/// "on desktop" after it, or alone for what is of this computer.
+fn on_its_computer(label: String, name: &str) -> String {
+    match (crate::computers::computer_of(name), label.is_empty()) {
+        (None, _) => label,
+        (Some(computer), true) => format!("Terminals on {computer}"),
+        (Some(computer), false) => format!("{label} on {computer}"),
     }
 }

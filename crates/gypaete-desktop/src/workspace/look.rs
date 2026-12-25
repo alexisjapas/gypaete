@@ -374,6 +374,28 @@ pub(super) fn plus(
         .child("+")
 }
 
+/// The arrow beside a "+", that opens the menu of the same on another
+/// computer.
+pub(super) fn arrow(id: impl Into<ElementId>, tip: String, look: Look) -> Stateful<Div> {
+    let (ground, sign) = under_the_pointer(false, &look.colors);
+    div()
+        .id(id)
+        .flex_shrink_0()
+        .h(PLUS)
+        .w(px(14.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(5.))
+        .font_family(TEXT_FONT)
+        .text_size(px(11.))
+        .text_color(look.colors.dim_on_stone)
+        .cursor_pointer()
+        .hover(move |style| style.bg(ground).text_color(sign))
+        .tooltip(Tip::ours(tip, look))
+        .child("▾")
+}
+
 /// What marks the tab that has the keys: a line along the top of it and,
 /// among several that share the screen, of its terminal. Laid over what it
 /// is the child of, which has to be `relative`.

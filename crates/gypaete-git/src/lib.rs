@@ -292,6 +292,11 @@ pub trait Git: Send + Sync + fmt::Debug + 'static {
         other: &str,
     ) -> Result<Option<String>, GitError>;
 
+    /// The commits without a parent that the branch checked out at
+    /// `directory` goes back to: one, unless its history merged others.
+    /// None while it has no commit at all.
+    fn first_commits(&self, directory: &Path) -> Result<Vec<String>, GitError>;
+
     /// The files that changed since the commit `from` in the working tree at
     /// `path`, and how much of each: no more than `most` of them.
     fn changes(

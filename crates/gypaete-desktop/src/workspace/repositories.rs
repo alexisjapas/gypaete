@@ -5,10 +5,11 @@
 use std::path::PathBuf;
 
 use gpui::{Context, PathPromptOptions, Window, div, prelude::*, px};
-use gypaete_client::{CreateSession, InWorktree};
+use gypaete_client::{CreateSession, InWorktree, RepositoryInfo, WorktreeInfo};
 
 use super::look::Look;
 use super::{Compared, Said, Selection, Workspace, session_to_create};
+use crate::computers::Computer;
 use crate::describe;
 use crate::drawn::Named as _;
 use crate::marks::{self, LARGE_EYE};
@@ -18,49 +19,28 @@ use crate::task_prompt::{RenamePrompt, WorktreePrompt};
 use crate::theme::{PAGE_TITLE_SIZE, TITLE_FONT};
 
 impl Workspace {
-    /// Asks the daemon again for the worktrees it knows, away from the UI
-    /// thread. One question at a time: what changes meanwhile is asked for
-    /// when the answer is there.
+    /// Asks the daemon of this computer again for the worktrees it knows,
+    /// and its repositories, away from the UI thread. One question at a
+    /// time: what changes meanwhile is asked for when the answer is there.
     pub(crate) fn list_worktrees(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(client) = self.client.clone() else {
+        if self.client.is_none() {
             return;
-        };
+        }
         if self.listing {
             self.listing_again = true;
             return;
         }
         self.listing = true;
-        let listing = cx.background_spawn(async move { client.list_worktrees("") });
+        let daemons = self.daemons();
+        let listing = cx.background_spawn(async move { daemons.list(&Computer::here()) });
         cx.spawn_in(window, async move |this, cx| {
             let listed = listing.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.listing = false;
                 match listed {
-                    Ok(mut worktrees) => {
-                        places::merges_first(&mut worktrees);
-                        let before = std::mem::replace(&mut this.worktrees, worktrees);
-                        this.follow_merges(&before, window, cx);
-                        this.forget_reviews();
-                        places::arrange(&mut this.sessions, &this.worktrees);
-                        // A session that came meanwhile can be in a worktree
-                        // made since: the next answer tells.
-                        if !this.listing_again {
-                            this.note_what_was_removed();
-                        }
-                        this.withdraw_what_goes_on(window, cx);
-                        let left = this.leave_what_is_gone();
-                        // What could not be started because its directory is
-                        // gone gives way to what says so.
-                        let failed = matches!(
-                            &this.selection,
-                            Selection::Starting(shown, _) if shown.view.read(cx).failure().is_some()
-                        ) && this.is_missing(&this.place);
-                        if failed {
-                            this.selection = this.tab_to_show(&this.place);
-                        }
-                        if left || failed {
-                            this.show_selection(window, cx);
-                        }
+                    Ok((worktrees, repositories)) => {
+                        let here = Computer::here();
+                        this.take_worktrees(&here, worktrees, repositories, window, cx);
                     }
                     Err(error) => {
                         log::warn!("cannot list the worktrees: {}", describe(&error));
@@ -75,6 +55,46 @@ impl Workspace {
         .detach();
     }
 
+    /// Takes in what the daemon of a computer lists of its worktrees and
+    /// repositories, in the place of what it listed before.
+    pub(super) fn take_worktrees(
+        &mut self,
+        computer: &Computer,
+        worktrees: Vec<WorktreeInfo>,
+        repositories: Vec<RepositoryInfo>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let before = self.worktrees.clone();
+        self.set_worktrees(computer, worktrees);
+        // A daemon older than this window lists no repository with them.
+        if !repositories.is_empty() || computer.is_here() {
+            self.set_repositories(computer, repositories);
+        }
+        self.follow_merges(&before, window, cx);
+        self.forget_reviews();
+        places::arrange(&mut self.sessions, &self.worktrees);
+        // A session that came meanwhile can be in a worktree made since: the
+        // next answer tells.
+        if !self.listing_again {
+            self.note_what_was_removed();
+        }
+        self.withdraw_what_goes_on(window, cx);
+        let left = self.leave_what_is_gone();
+        // What could not be started because its directory is gone gives way
+        // to what says so.
+        let failed = matches!(
+            &self.selection,
+            Selection::Starting(shown, _) if shown.view.read(cx).failure().is_some()
+        ) && self.is_missing(&self.place);
+        if failed {
+            self.selection = self.tab_to_show(&self.place);
+        }
+        if left || failed {
+            self.show_selection(window, cx);
+        }
+    }
+
     /// Asks whether to remove a worktree. Whether its work is merged is
     /// asked of the daemon meanwhile, and said in the question.
     pub(super) fn ask_to_remove(
@@ -85,20 +105,22 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let place = (repository.clone(), worktree.clone());
-        let client = self.client.clone();
+        let answers = self.answers(&repository);
         let removal = Said::Removal {
             repository,
             worktree,
             ending: Vec::new(),
-            compared: match client {
-                Some(_) => Compared::Asked,
-                None => Compared::Unknown,
+            compared: if answers {
+                Compared::Asked
+            } else {
+                Compared::Unknown
             },
         };
         self.say(removal, window, cx);
-        let Some(client) = client else {
+        if !answers {
             return;
-        };
+        }
+        let client = self.daemons();
         let asked = place.clone();
         let comparing =
             cx.background_spawn(async move { client.compare_worktree(&asked.0, &asked.1) });
@@ -132,9 +154,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(client) = self.client.clone() else {
+        if !self.answers(&repository) {
+            self.reach_again(&repository, window, cx);
             return;
-        };
+        }
+        let client = self.daemons();
         if self.asking {
             return;
         }
@@ -206,26 +230,26 @@ impl Workspace {
     pub(super) fn mark_ready(
         &mut self,
         name: String,
+        repository: String,
         path: String,
         ready: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(client) = self.client.clone() else {
-            return;
-        };
+        let daemons = self.daemons();
+        let computer = self.computer_of(&repository);
         let marking = cx.background_spawn(async move {
             if ready {
-                client.mark_ready(&path, "", None).map(|_| ())
+                daemons.mark_ready(&repository, &path, "", None).map(|_| ())
             } else {
-                client.unmark_ready(&path)
+                daemons.unmark_ready(&repository, &path)
             }
         });
         cx.spawn_in(window, async move |this, cx| {
             let marked = marking.await;
             let _ = this.update_in(cx, |this, window, cx| match marked {
                 // As for a worktree: asked without waiting to be told.
-                Ok(()) => this.list_worktrees(window, cx),
+                Ok(()) => this.list_worktrees_of(computer, window, cx),
                 Err(error) => {
                     let refusal = Said::Refusal {
                         what: if ready {
@@ -258,15 +282,14 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(client) = self.client.clone() else {
-            return;
-        };
+        let daemons = self.daemons();
+        let computer = self.computer_of(&repository);
         let name = repository.clone();
-        let setting = cx.background_spawn(async move { client.set_review(&name, on) });
+        let setting = cx.background_spawn(async move { daemons.set_review(&name, on) });
         cx.spawn_in(window, async move |this, cx| {
             let set = setting.await;
             let _ = this.update_in(cx, |this, window, cx| match set {
-                Ok(()) => this.list_worktrees(window, cx),
+                Ok(()) => this.list_worktrees_of(computer, window, cx),
                 Err(error) => {
                     let refusal = Said::Refusal {
                         what: format!("The review of {repository} is as it was"),
@@ -289,9 +312,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(client) = self.client.clone() else {
-            return;
-        };
+        let client = self.daemons();
+        let computer = self.computer_of(&asked.repository);
         let (repository, worktree) = (asked.repository.clone(), asked.worktree.clone());
         let before = asked.branch.clone();
         let renaming = cx
@@ -301,7 +323,7 @@ impl Workspace {
             let _ = this.update_in(cx, |this, window, cx| match renamed {
                 // The daemon says that its worktrees changed: asked without
                 // waiting to be told, all the same.
-                Ok(()) => this.list_worktrees(window, cx),
+                Ok(()) => this.list_worktrees_of(computer.clone(), window, cx),
                 Err(error) => {
                     let refusal = Said::Refusal {
                         what: format!("The branch {before} was not renamed"),
@@ -322,16 +344,15 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(client) = self.client.clone() else {
-            return;
-        };
+        let client = self.daemons();
+        let computer = self.computer_of(&repository);
         let name = repository.clone();
         let forgetting = cx.background_spawn(async move { client.remove_repository(&name) });
         cx.spawn_in(window, async move |this, cx| {
             let forgotten = forgetting.await;
             let _ = this.update_in(cx, |this, window, cx| match forgotten {
                 // As for a worktree: asked without waiting to be told.
-                Ok(()) => this.list_worktrees(window, cx),
+                Ok(()) => this.list_worktrees_of(computer.clone(), window, cx),
                 Err(error) => {
                     let refusal = Said::Refusal {
                         what: format!("{repository} was not forgotten"),
@@ -358,9 +379,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(client) = self.client.clone() else {
-            return;
-        };
+        let client = self.daemons();
+        let computer = self.computer_of(&repository);
         // The first steps can be done when another one is not.
         let done = match (merge.is_some(), delete_branch) {
             (true, _) => "fully merged and removed",
@@ -390,7 +410,7 @@ impl Workspace {
                 // older than this window: asked without waiting to be told.
                 Ok(()) => {
                     this.bones.left(place, true);
-                    this.list_worktrees(window, cx);
+                    this.list_worktrees_of(computer.clone(), window, cx);
                 }
                 Err(error) => {
                     this.bones.left(place, false);
@@ -400,7 +420,7 @@ impl Workspace {
                     };
                     this.say(refusal, window, cx);
                     // What it was refused for may not be shown yet.
-                    this.list_worktrees(window, cx);
+                    this.list_worktrees_of(computer.clone(), window, cx);
                 }
             });
         })

@@ -64,7 +64,7 @@ impl Workspace {
     /// until the user puts it away or is left with one. Nothing where the
     /// changes are in the place of the terminal: no agent is shown there.
     pub(super) fn company_shown(&self, look: Look, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.in_settings || self.client.is_none() || self.is_side_whole() {
+        if self.in_settings || !self.answers(&self.place.repository) || self.is_side_whole() {
             return None;
         }
         let selected = self.selected().and_then(|shown| self.session(shown));

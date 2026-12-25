@@ -422,6 +422,11 @@ pub struct RepositoryInfo {
     pub path: String,
     /// The work of its worktrees is reviewed when it is ready (ADR 0058).
     pub review: bool,
+    /// The commits without a parent that its main branch goes back to: one,
+    /// unless its history merged others. A repository of another computer
+    /// with one of them is the same repository (ADR 0052). Empty while it
+    /// has no commit, and from a daemon that does not tell them.
+    pub first_commits: Vec<String>,
 }
 
 /// One working tree of a repository, as git describes it.
@@ -2321,6 +2326,7 @@ fn repository_to_wire(repository: &RepositoryInfo) -> wire::Repository {
         name: repository.name.clone(),
         path: repository.path.clone(),
         review_off: !repository.review,
+        first_commits: repository.first_commits.clone(),
     }
 }
 
@@ -2329,6 +2335,7 @@ fn repository_from_wire(repository: wire::Repository) -> RepositoryInfo {
         name: repository.name,
         path: repository.path,
         review: !repository.review_off,
+        first_commits: repository.first_commits,
     }
 }
 
@@ -2634,6 +2641,7 @@ mod tests {
             name: "gypaete".to_owned(),
             path: "/home/someone/Code/gypaete".to_owned(),
             review: true,
+            first_commits: vec!["4b825dc642cb6eb9a060e54bf8d69288fbee4904".to_owned()],
         }
     }
 

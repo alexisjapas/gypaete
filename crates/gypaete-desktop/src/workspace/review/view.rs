@@ -16,12 +16,13 @@ use gpui::{
     Subscription, Task, UniformListScrollHandle, Window, div, list, prelude::*, px, relative,
     uniform_list,
 };
-use gypaete_client::{Client, FileExtent, LineChange, ReadChange};
+use gypaete_client::{FileExtent, LineChange, ReadChange};
 
 use super::super::beside::{Extent, SPREAD, UNSPREAD, sign_button};
 use super::super::look::{Look, Tip, button, small};
 use crate::changes::{Changes, File, Line, Replaced, Row, in_words};
 use crate::comments::{self, Comment};
+use crate::computers::Daemons;
 use crate::describe;
 use crate::drawn::{Drawn, Named as _};
 use crate::marks::PanelSign;
@@ -82,7 +83,7 @@ struct Writing {
 pub(crate) struct ReviewView {
     pub(crate) place: Place,
     /// `None` while the connection to the daemon is lost.
-    client: Option<Client>,
+    client: Option<Daemons>,
     pub(crate) changes: Changes,
     /// The files were listed once, or could not be.
     answered: bool,
@@ -129,7 +130,7 @@ impl Focusable for ReviewView {
 impl ReviewView {
     pub(super) fn new(
         place: Place,
-        client: Option<Client>,
+        client: Option<Daemons>,
         font_family: SharedString,
         look: Look,
         drawn: Drawn,
@@ -175,7 +176,7 @@ impl ReviewView {
     }
 
     /// Goes on with another connection to the daemon.
-    pub(super) fn reconnect(&mut self, client: Client, cx: &mut Context<Self>) {
+    pub(super) fn reconnect(&mut self, client: Daemons, cx: &mut Context<Self>) {
         self.client = Some(client);
         // What was asked of the other one is not answered.
         self.listing = None;

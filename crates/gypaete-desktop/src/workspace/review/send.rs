@@ -86,9 +86,10 @@ impl Workspace {
 
     /// Hands the comments on the changes that are shown to an agent.
     pub(crate) fn send_comments(&mut self, session: &SessionId, cx: &mut Context<Self>) {
-        let (Some(view), Some(client)) = (self.review().cloned(), self.client.clone()) else {
+        let Some(view) = self.review().cloned() else {
             return;
         };
+        let daemons = self.daemons();
         let awaited = self.reviews.sent.as_ref();
         if awaited.is_some_and(|sent| sent.answer == Answer::Awaited) {
             return;
@@ -101,8 +102,8 @@ impl Workspace {
         };
         let message = comments::message(&comments);
         let to = session.clone();
-        let sending =
-            cx.background_spawn(async move { client.tell_agent(&to, comments::REQUEST, &message) });
+        let sending = cx
+            .background_spawn(async move { daemons.tell_agent(&to, comments::REQUEST, &message) });
         let sending = cx.spawn(async move |this, cx| {
             let answer = match sending.await {
                 Ok(()) => Answer::OnTheirWay,

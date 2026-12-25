@@ -110,7 +110,7 @@ impl Workspace {
     /// other. The agents share theirs, and go on under it when they are too
     /// many for it. All share one in a window that is too low for several.
     fn to_open_first(&self, look: Look, cx: &mut Context<Self>) -> Div {
-        let mut lines = menu::of_empty_place(&self.place, &self.agents);
+        let mut lines = menu::of_empty_place(&self.place, self.agents_of(&self.place.repository));
         if look.compact {
             lines = vec![lines.concat()];
         }
@@ -248,6 +248,24 @@ impl Workspace {
                     .cursor_pointer()
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                         this.start_shown(window, cx);
+                    }))
+                    .into_any_element()
+            }
+            None if self.others.is_away(&self.place.repository) => {
+                let computer = crate::computers::computer_of(&self.place.repository);
+                let computer = computer.unwrap_or_default().to_owned();
+                let content = content(
+                    format!("{computer} does not answer"),
+                    "What is shown of it is as it was when it last answered. It is asked \
+                     again when the link hears of it, or when you click here."
+                        .to_owned(),
+                );
+                let repository = self.place.repository.clone();
+                self.page(stone_of_place(&self.place), Eye::Asleep, content, look)
+                    .id("away")
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.reach_again(&repository, window, cx);
                     }))
                     .into_any_element()
             }

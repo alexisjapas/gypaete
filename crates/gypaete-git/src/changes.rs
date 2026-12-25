@@ -136,6 +136,25 @@ pub struct Lines {
 }
 
 impl GitCli {
+    pub(crate) fn find_first_commits(&self, directory: &Path) -> Result<Vec<String>, GitError> {
+        // A branch without a commit is not an error here: it has none.
+        let head = ["rev-parse", "--verify", "--quiet", "HEAD"];
+        if !self.git(Some(directory), head)?.status.success() {
+            return Ok(Vec::new());
+        }
+        let output = self.git(
+            Some(directory),
+            ["rev-list", "--max-parents=0", "HEAD", "--"],
+        )?;
+        refusal(&output)?;
+        let listed = String::from_utf8_lossy(&output.stdout);
+        let commits: Vec<String> = listed.lines().map(str::to_owned).collect();
+        if commits.is_empty() {
+            return Err(unexpected("rev-list", &output));
+        }
+        Ok(commits)
+    }
+
     pub(crate) fn find_common_ancestor(
         &self,
         directory: &Path,

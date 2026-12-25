@@ -17,13 +17,14 @@ use gpui::{
     ListAlignment, ListState, Pixels, Subscription, Window, prelude::*, px,
 };
 use gypaete_client::{
-    self as client, Client, ClientError, Document, FollowUp, QueryAnswer, Question, QuestionChange,
+    self as client, ClientError, Document, FollowUp, QueryAnswer, Question, QuestionChange,
     QuestionList, QuestionStep, SessionId, SessionInfo,
 };
 
 use super::beside::{Extent, Side};
 use super::look::Look;
 use super::{Said, Workspace};
+use crate::computers::{self, Daemons};
 use crate::drafts::{self, Drafts};
 use crate::places::{self, Place};
 use crate::prose::{self, Block, Words};
@@ -71,7 +72,10 @@ struct Reading {
 }
 
 pub(super) struct Questions {
+    /// What waits on every computer: this one first.
     pub(super) list: QuestionList,
+    /// What the daemon of this computer last listed.
+    here: QuestionList,
     /// The daemon gave the list once: what is new from then on is news.
     known: bool,
     /// Why it could not be had the last time.
@@ -115,6 +119,7 @@ impl Questions {
     pub(super) fn new(drafts: Drafts, cx: &mut App) -> Self {
         Self {
             list: QuestionList::default(),
+            here: QuestionList::default(),
             known: false,
             refused: None,
             listing: false,
@@ -259,7 +264,10 @@ impl Workspace {
             let _ = this.update_in(cx, |this, window, cx| {
                 this.questions.listing = false;
                 match listed {
-                    Ok(list) => this.take_questions(list, window, cx),
+                    Ok(list) => {
+                        this.questions.here = list;
+                        this.gather_questions(window, cx);
+                    }
                     Err(error) if error.is_unsupported() => {
                         this.questions.refused = Some(
                             "the daemon that runs is older than this window, and does not know \
@@ -278,6 +286,18 @@ impl Workspace {
         .detach();
     }
 
+    /// Takes in what waits on every computer, this one first.
+    pub(super) fn gather_questions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut list = self.questions.here.clone();
+        for other in &self.others.computers {
+            let theirs = other.questions.clone();
+            list.questions.extend(theirs.questions);
+            list.follow_ups.extend(theirs.follow_ups);
+            list.sheets.extend(theirs.sheets);
+        }
+        self.take_questions(list, window, cx);
+    }
+
     fn take_questions(&mut self, list: QuestionList, window: &mut Window, cx: &mut Context<Self>) {
         let questions = &mut self.questions;
         questions.refused = None;
@@ -291,6 +311,8 @@ impl Workspace {
             .questions
             .iter()
             .filter(|question| !is_first && question.is_open())
+            // The icon tells of this computer only, for now.
+            .filter(|question| computers::is_of_this_computer(question.id))
             .filter(is_new)
             .cloned()
             .collect();
@@ -837,7 +859,7 @@ impl Workspace {
         self.tell_daemon(
             Item::Question(id),
             "The answer was not sent",
-            move |client| client.answer(id, answers, to),
+            move |daemons| daemons.answer(id, answers, to),
             window,
             cx,
         );
@@ -872,7 +894,7 @@ impl Workspace {
         self.tell_daemon(
             Item::Question(id),
             what,
-            move |client| client.change_question(id, change),
+            move |daemons| daemons.change_question(id, change),
             window,
             cx,
         );
@@ -882,7 +904,7 @@ impl Workspace {
         self.tell_daemon(
             Item::Point(id),
             "The point was not changed",
-            move |client| client.tick_follow_up(id, done),
+            move |daemons| daemons.tick_follow_up(id, done),
             window,
             cx,
         );
@@ -894,17 +916,15 @@ impl Workspace {
         &mut self,
         item: Item,
         what: &'static str,
-        tell: impl FnOnce(&Client) -> Result<(), ClientError> + Send + 'static,
+        tell: impl FnOnce(&Daemons) -> Result<(), ClientError> + Send + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(client) = self.client.clone() else {
-            return;
-        };
+        let daemons = self.daemons();
         if !self.questions.sending.insert(item) {
             return;
         }
-        let telling = cx.background_spawn(async move { tell(&client) });
+        let telling = cx.background_spawn(async move { tell(&daemons) });
         cx.spawn_in(window, async move |this, cx| {
             let told = telling.await;
             let _ = this.update_in(cx, |this, window, cx| {
@@ -949,9 +969,10 @@ impl Workspace {
     /// Writes down the point that was typed. What is typed stays until the
     /// daemon has it.
     fn add_point(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(adding), Some(client)) = (&self.questions.adding, self.client.clone()) else {
+        let Some(adding) = &self.questions.adding else {
             return;
         };
+        let daemons = self.daemons();
         let text = adding.text.read(cx).text().trim().to_owned();
         if text.is_empty() {
             self.questions.adding = None;
@@ -960,7 +981,8 @@ impl Workspace {
         }
         let repository = self.place.repository.clone();
         let typed = text.clone();
-        let following = cx.background_spawn(async move { client.follow(None, &repository, &text) });
+        let following =
+            cx.background_spawn(async move { daemons.follow(None, &repository, &text) });
         cx.spawn_in(window, async move |this, cx| {
             let followed = following.await;
             let _ = this.update_in(cx, |this, window, cx| {
@@ -995,17 +1017,17 @@ impl Workspace {
     /// Shows the document that goes with a question, in the place of the
     /// list.
     fn read_document(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(question), Some(client)) = (self.questions.question(id), self.client.clone())
-        else {
+        let Some(question) = self.questions.question(id) else {
             return;
         };
+        let daemons = self.daemons();
         self.questions.reading = Some(Reading {
             question: id,
             name: question.document.clone(),
             text: None,
         });
         let reading = cx.background_spawn(async move {
-            let document = client.read_document(id);
+            let document = daemons.read_document(id);
             document.map(|Document { text, .. }| prose::parse(&text))
         });
         cx.spawn_in(window, async move |this, cx| {
