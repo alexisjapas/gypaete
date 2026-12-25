@@ -1936,13 +1936,7 @@ impl Workspace {
             .text_color(look.colors.title_on_stone)
             // Its button ends where what is at the end of a line does.
             .px(px(18.))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .child(SharedString::from(name.clone())),
-            );
+            .child(self.name_that_folds(&name, cx));
         let line = self.foldable(line, &name, look, cx);
         if !listed {
             return line;

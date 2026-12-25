@@ -189,9 +189,36 @@ impl Workspace {
         places
     }
 
-    /// What the name of a repository has for its folding: a click on it
-    /// folds or unfolds it. Folded, it says how many lines it hides, and
-    /// whether an agent works or waits under it.
+    /// The name of a repository: a click on it folds or unfolds it. Not on
+    /// the buttons beside it, which have clicks of their own.
+    pub(super) fn name_that_folds(&self, name: &str, cx: &mut Context<Self>) -> Stateful<Div> {
+        let folds = div()
+            .id(SharedString::from(format!("fold:{name}")))
+            .flex_1()
+            .min_w_0()
+            .truncate()
+            .child(SharedString::from(name.to_owned()));
+        self.folds_on_click(folds, name, cx)
+    }
+
+    fn folds_on_click(
+        &self,
+        part: Stateful<Div>,
+        name: &str,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let repository = name.to_owned();
+        part.on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+            // A right click opens its menu.
+            if event.standard_click() {
+                this.fold(&repository, cx);
+            }
+        }))
+    }
+
+    /// What the line of a repository that is folded says: how many lines it
+    /// hides, and whether an agent works or waits under it. A click on it
+    /// unfolds it, as one on the name does.
     pub(super) fn foldable(
         &self,
         line: Stateful<Div>,
@@ -199,13 +226,6 @@ impl Workspace {
         look: Look,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let repository = name.to_owned();
-        let line = line.on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-            // A right click opens its menu.
-            if event.standard_click() {
-                this.fold(&repository, cx);
-            }
-        }));
         if !self.is_folded(name) {
             return line;
         }
@@ -225,21 +245,20 @@ impl Workspace {
             1 => "Its working tree is folded: click to show it".to_owned(),
             count => format!("Its {count} working trees are folded: click to show them"),
         };
-        line.child(
-            div()
-                .id(SharedString::from(format!("folded:{name}")))
-                .named(&self.drawn, || format!("folded:{name}"))
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .ml(px(8.))
-                .mr(px(6.))
-                .font_family(TEXT_FONT)
-                .tooltip(Tip::ours(tip, look))
-                .children(mark.map(|mark| self.mark_of_line(MARK, Some(mark), false, dim, look)))
-                .child(small(count.to_string()).text_color(dim)),
-        )
+        let folded = div()
+            .id(SharedString::from(format!("folded:{name}")))
+            .named(&self.drawn, || format!("folded:{name}"))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .ml(px(8.))
+            .mr(px(6.))
+            .font_family(TEXT_FONT)
+            .tooltip(Tip::ours(tip, look))
+            .children(mark.map(|mark| self.mark_of_line(MARK, Some(mark), false, dim, look)))
+            .child(small(count.to_string()).text_color(dim));
+        line.child(self.folds_on_click(folded, name, cx))
     }
 }
 

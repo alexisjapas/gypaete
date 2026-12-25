@@ -76,6 +76,11 @@ fn a_repository_where_nothing_is_active_is_folded_to_its_name() {
     assert!(!is_drawn(&mut harness, &place("quiet", "")));
     assert!(is_drawn(&mut harness, "folded:quiet"));
     assert!(is_drawn(&mut harness, "new-worktree:quiet"));
+    harness.click_on("new-worktree:quiet");
+    harness.wait_for_window("a name is asked", |window| window.naming.is_some());
+    harness.press("escape");
+    harness.wait_for_window("nothing is asked", |window| window.naming.is_none());
+    assert!(is_folded(&mut harness, "quiet"), "its button folds nothing");
 
     // A click on its name unfolds it, and another one folds it again. A
     // right click opens its menu, and folds nothing.
