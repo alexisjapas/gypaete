@@ -407,18 +407,20 @@ pub(crate) async fn asked(link: Arc<Link>, connection: Connection) {
         let taken = crate::link::lock(&link.window)
             .as_mut()
             .and_then(|window| window.events.take());
-        if let Some(events) = taken {
-            let _ = events.try_send(Event::TurnedAway(
-                "a computer came with a line that is not the one shown here".to_owned(),
-            ));
-        }
         let _ = peer
             .say(
                 &json!({"refused": "the line is not the one the other computer shows: \
                                     its two minutes may have passed"}),
             )
             .await;
-        return peer.end().await;
+        peer.end().await;
+        // Told only now, as the outcome at the end of this function is.
+        if let Some(events) = taken {
+            let _ = events.try_send(Event::TurnedAway(
+                "a computer came with a line that is not the one shown here".to_owned(),
+            ));
+        }
+        return;
     }
     let Some(commitment) = bytes::<32>(&hello, "commit") else {
         return peer.end().await;
@@ -481,8 +483,12 @@ pub(crate) async fn asked(link: Arc<Link>, connection: Connection) {
     })
     .await
     .unwrap_or_else(|_| Err("the two minutes passed".to_owned()));
-    let _ = outcome.send(result);
+    // The user is told only once the other end has heard all. Telling them
+    // ends the pairing here, and an endpoint that accepted only for it is
+    // then closed, the connection with it: what it had not sent yet would
+    // be dropped, a "no" included.
     peer.end().await;
+    let _ = outcome.send(result);
 }
 
 /// Pairing this computer with the one that shows `line`.
