@@ -9,6 +9,7 @@
 mod beside;
 mod bones;
 mod company;
+mod dialogs;
 mod frame;
 mod handovers;
 mod look;
@@ -41,9 +42,9 @@ use gpui::{
     ScrollHandle, SharedString, Subscription, SystemNotification, Task, Window, prelude::*,
 };
 use gypaete_client::{
-    self as client, AgentChoice, AgentInfo, Client, ClientError, ClientEvent, Comparison,
-    CreateSession, InWorktree, Known, Question, QuestionChange, RuntimeDir, SessionId, SessionInfo,
-    Usage, WindowRequest, WindowSocket, WorktreeInfo, notices, place_label, replace_daemon,
+    self as client, AgentChoice, AgentInfo, Client, ClientError, ClientEvent, CreateSession,
+    InWorktree, Known, Question, QuestionChange, RuntimeDir, SessionId, SessionInfo, Usage,
+    WindowRequest, WindowSocket, WorktreeInfo, notices, place_label, replace_daemon,
 };
 
 use crate::cli::Options;
@@ -59,9 +60,7 @@ use crate::settings::{self, Settings};
 use crate::spine::Spines;
 use crate::split::Layout;
 use crate::status::{self, About, Mark, Notice};
-use crate::task_prompt::{
-    Named, Outcome, RenamePrompt, Task as AskedTask, TaskPrompt, WorktreePrompt,
-};
+use crate::task_prompt::{Outcome, RenamePrompt, TaskPrompt, WorktreePrompt};
 use crate::terminal_view::{Open, SharedMetrics, TerminalView, ViewEvent, pick_font};
 use crate::theme;
 use crate::{Failure, describe};
@@ -70,6 +69,7 @@ use self::beside::Beside;
 #[cfg(test)]
 pub(crate) use self::beside::Side;
 use self::bones::Bones;
+pub(crate) use self::dialogs::{Compared, Said};
 use self::order::Landing;
 use self::panes::Dropping;
 use self::questions::Questions;
@@ -77,6 +77,7 @@ use self::remotes::{Exchange, Remotes};
 use self::review::Reviews;
 use self::sheets::Sheets;
 use self::together::Groups;
+#[cfg(test)]
 pub(crate) use self::together::Picks;
 
 pub(crate) const WINDOW_TITLE: &str = "Gypaete";
@@ -165,51 +166,6 @@ pub(crate) enum DaemonBuild {
     Successor,
 }
 
-/// What the window says or asks, over everything else, until it is answered:
-/// with a key, or with a click.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Said {
-    /// Something that could not be done, and why. Any key closes it.
-    Refusal { what: String, why: String },
-    /// A worktree is about to be removed, with its tabs: Enter does it, any
-    /// other key does not. When something runs there, it is done only once
-    /// a box was ticked for it, with a click or with Space.
-    Removal {
-        repository: String,
-        worktree: String,
-        /// The sessions that ran when the box was ticked, for which it was.
-        /// One that is started meanwhile is not among them, and the box is
-        /// then to be ticked again.
-        ending: Vec<SessionId>,
-        /// Whether what was committed there is merged.
-        compared: Compared,
-    },
-    /// A worktree that came to its end is about to go, with its tabs, once
-    /// it is merged: Enter does it, any other key does not. No box has to
-    /// be ticked first: it is only asked where no agent works.
-    Ending {
-        repository: String,
-        worktree: String,
-        /// The commit it had when it was asked: what the user agrees to.
-        head: String,
-        /// Its branch goes too: a box that is ticked unless the user
-        /// unticks it, with a click or with Space.
-        delete_branch: bool,
-    },
-    /// A repository is about to be forgotten: Enter does it, any other key
-    /// does not.
-    Forgetting { repository: String },
-    /// Worktrees are about to be merged at once: Enter does it, any other
-    /// key does not.
-    Together(Box<Picks>),
-    /// Such a merge is about to be given up, with what an agent did for it:
-    /// Enter does it, any other key does not.
-    GivingUp { repository: String },
-    /// A session whose program still runs is about to be closed: Enter does
-    /// it, any other key does not.
-    Closing(SessionId),
-}
-
 /// How a worktree came to its end.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum End {
@@ -230,18 +186,6 @@ impl End {
             Self::Removed => "removed",
         }
     }
-}
-
-/// What the daemon says of the commits of a worktree next to those of the
-/// main working tree.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Compared {
-    /// It was asked, and has not answered.
-    Asked,
-    Told(Comparison),
-    /// It could not tell. A daemon older than this window does not know the
-    /// question.
-    Unknown,
 }
 
 /// The edge of the list, while it is dragged.
@@ -1350,102 +1294,6 @@ impl Workspace {
         self.show_selection(window, cx);
     }
 
-    /// Opens the prompt for a task: a branch, in whose worktree a program
-    /// is started. The repositories are asked for first, away from the UI
-    /// thread. The prompt opens on `repository`, or else on that of what is
-    /// being looked at.
-    pub(crate) fn ask_for_task(
-        &mut self,
-        repository: Option<String>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(client) = self.client.clone() else {
-            return;
-        };
-        if self.asking || self.prompt.is_some() {
-            return;
-        }
-        self.naming = None;
-        self.renaming = None;
-        self.asking = true;
-        let listing = cx.background_spawn(async move { client.list_repositories() });
-        cx.spawn_in(window, async move |this, cx| {
-            let listed = listing.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.asking = false;
-                this.said = None;
-                this.menu = None;
-                match listed {
-                    Ok(repositories) => {
-                        let preferred = repository.unwrap_or_else(|| this.place.repository.clone());
-                        this.prompt = Some(TaskPrompt::new(repositories, &preferred));
-                        // What is typed is for the prompt, not for the
-                        // terminal, however it is typed.
-                        window.focus(&this.focus_handle, cx);
-                    }
-                    // A daemon older than this window, for one: said where
-                    // the prompt would be, rather than nothing happening.
-                    Err(error) => {
-                        let refusal = Said::Refusal {
-                            what: "The repositories cannot be listed".to_owned(),
-                            why: describe(&error),
-                        };
-                        this.say(refusal, window, cx);
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    /// Says or asks something over the window. The next key answers it, and
-    /// is for nothing else.
-    fn say(&mut self, said: Said, window: &mut Window, cx: &mut Context<Self>) {
-        self.prompt = None;
-        self.naming = None;
-        self.renaming = None;
-        self.menu = None;
-        self.said = Some(said);
-        // Whatever the key and however it is typed, it is not for the
-        // terminal.
-        window.focus(&self.focus_handle, cx);
-        cx.notify();
-    }
-
-    /// Takes the answer to what the window said or asked: what was asked is
-    /// done if the user agreed, and nothing is otherwise. Agreeing to what a
-    /// box is to be ticked for first is no answer: it is still asked.
-    pub(crate) fn answer(&mut self, agreed: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if agreed && !self.can_agree() {
-            return;
-        }
-        match self.said.take() {
-            Some(Said::Removal {
-                repository,
-                worktree,
-                ..
-            }) if agreed => self.remove_worktree(repository, worktree, None, false, window, cx),
-            Some(Said::Ending {
-                repository,
-                worktree,
-                head,
-                delete_branch,
-            }) if agreed => self.end(repository, worktree, head, delete_branch, window, cx),
-            Some(Said::Forgetting { repository }) if agreed => {
-                self.forget_repository(repository, window, cx);
-            }
-            Some(Said::Closing(session)) if agreed => self.close(&session, cx),
-            Some(Said::Together(picks)) if agreed => self.merge_together(&picks, window, cx),
-            Some(Said::GivingUp { repository }) if agreed => {
-                self.give_up(repository, window, cx);
-            }
-            _ => {}
-        }
-        self.show_selection(window, cx);
-    }
-
     /// Notes which worktrees that have tabs git does not know any more: an
     /// agent, or the user, removed them without Gypaete.
     fn note_what_was_removed(&mut self) {
@@ -1666,24 +1514,6 @@ impl Workspace {
         (ids(active), ids(inactive))
     }
 
-    /// Whether what is asked can be agreed to: for a worktree where
-    /// something runs, once the box was ticked for all of it.
-    pub(crate) fn can_agree(&self) -> bool {
-        match &self.said {
-            Some(Said::Removal {
-                repository,
-                worktree,
-                ending,
-                ..
-            }) => {
-                let (active, _) = self.inside(repository, worktree);
-                active.iter().all(|session| ending.contains(session))
-            }
-            Some(Said::Together(picks)) => self.can_merge_together(picks),
-            _ => true,
-        }
-    }
-
     /// The branch that can go with a worktree that came to its end: none
     /// when git does not have the worktree any more, or on no branch.
     pub(crate) fn branch_to_delete(&self, place: &Place) -> Option<&str> {
@@ -1692,94 +1522,6 @@ impl Workspace {
         }
         let branch = self.worktree(place)?.branch.as_str();
         (!branch.is_empty()).then_some(branch)
-    }
-
-    /// Ticks the box of what is asked, or unticks it: that of a removal is
-    /// for what runs in the worktree now, that of a worktree that came to
-    /// its end for its branch. Returns whether there is such a box.
-    pub(crate) fn toggle_box(&mut self, cx: &mut Context<Self>) -> bool {
-        if matches!(self.said, Some(Said::Together(_))) {
-            self.toggle_pick_shown(cx);
-            return true;
-        }
-        if let Some(Said::Ending {
-            repository,
-            worktree,
-            ..
-        }) = &self.said
-        {
-            let place = Place::new(repository, worktree);
-            let there = self.branch_to_delete(&place).is_some();
-            if let Some(Said::Ending { delete_branch, .. }) = &mut self.said
-                && there
-            {
-                *delete_branch = !*delete_branch;
-                cx.notify();
-            }
-            return there;
-        }
-        let Some(Said::Removal {
-            repository,
-            worktree,
-            ..
-        }) = &self.said
-        else {
-            return false;
-        };
-        let (active, _) = self.inside(repository, worktree);
-        if active.is_empty() {
-            return false;
-        }
-        let ticked = self.can_agree();
-        if let Some(Said::Removal { ending, .. }) = &mut self.said {
-            *ending = if ticked { Vec::new() } else { active };
-        }
-        cx.notify();
-        true
-    }
-
-    /// Closes what the window asks, with nothing done.
-    fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.prompt = None;
-        self.naming = None;
-        self.renaming = None;
-        self.answer(false, window, cx);
-    }
-
-    /// Starts the task that is typed in the prompt, if it is one yet.
-    fn submit_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(task) = self.prompt.as_ref().and_then(TaskPrompt::task) {
-            self.prompt = None;
-            self.start_task(task, window, cx);
-        }
-    }
-
-    /// Does what a key, or the button that stands for it, did to the prompt
-    /// for the name of a new worktree.
-    fn named(&mut self, named: Named, window: &mut Window, cx: &mut Context<Self>) {
-        let asked = match named {
-            Named::Open => return,
-            Named::Cancelled => None,
-            Named::Asked(name) => Some(name),
-        };
-        if let (Some(prompt), Some(name)) = (self.naming.take(), asked) {
-            self.new_worktree(prompt.repository, name, &prompt.runs, window, cx);
-        }
-        self.show_selection(window, cx);
-    }
-
-    /// Does what a key, or the button that stands for it, did to the prompt
-    /// for another name.
-    fn renamed(&mut self, renamed: Named, window: &mut Window, cx: &mut Context<Self>) {
-        let asked = match renamed {
-            Named::Open => return,
-            Named::Cancelled => None,
-            Named::Asked(branch) => Some(branch),
-        };
-        if let (Some(prompt), Some(branch)) = (self.renaming.take(), asked) {
-            self.rename_branch(&prompt, branch, window, cx);
-        }
-        self.show_selection(window, cx);
     }
 
     /// Opens a menu where a line of the list, or a tab, was clicked.
@@ -2349,17 +2091,6 @@ impl Workspace {
             });
         })
         .detach();
-    }
-
-    /// Starts what the prompt asked for. A task that cannot be started
-    /// says why where its terminal would be.
-    fn start_task(&mut self, task: AskedTask, window: &mut Window, cx: &mut Context<Self>) {
-        let create = CreateSession {
-            cwd: task.directory,
-            worktree: Some(task.worktree),
-            ..session_to_create(&task.program)
-        };
-        self.start(create, None, window, cx);
     }
 
     /// Shows a session. One that is stopped is not started for that: what
