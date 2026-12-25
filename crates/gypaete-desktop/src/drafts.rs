@@ -118,7 +118,7 @@ mod tests {
     fn list(questions: Vec<Question>) -> QuestionList {
         QuestionList {
             questions,
-            follow_ups: Vec::new(),
+            ..QuestionList::default()
         }
     }
 

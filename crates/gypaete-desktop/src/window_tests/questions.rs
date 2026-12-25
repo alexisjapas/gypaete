@@ -1,6 +1,6 @@
 //! What waits for the user, in the window.
 
-use gypaete_client::{Ask, Document, Query, QueryAnswer, QuestionStep};
+use gypaete_client::{Ask, Document, Query, QueryAnswer, QuestionStep, Tell};
 
 use super::gallery::{ALL, WIDE, WIDE_AND_NARROW, client, show, turn};
 use super::*;
@@ -779,4 +779,154 @@ fn the_list_tells_who_asks_from_who_is_ready_and_from_a_turn_that_is_over() {
     show(&mut harness, "list-who-asks", WIDE_AND_NARROW);
     harness.act(|window, _, cx| window.toggle_list(cx));
     show(&mut harness, "list-who-asks-folded", WIDE);
+}
+
+const SHEET: &str = "\
+The first build takes most of its time in the dependencies, which are compiled once.
+
+| Part | First time | Again |
+|:-----|-----------:|------:|
+| Dependencies | 6 min | — |
+| **Our crates** | 1 min 40 | 12 s |
+
+- `cargo build` keeps what did not change.
+- The window tests need a graphics adapter.
+
+```sh
+cargo test --workspace -- --ignored
+```
+";
+
+fn tell(harness: &mut Harness, session: &SessionId, title: &str) -> u64 {
+    let told = Tell {
+        title: title.to_owned(),
+        text: SHEET.to_owned(),
+    };
+    let id = client(harness).tell(session, told).expect("it is told");
+    harness.wait_for_window("the sheet is known", |window| {
+        let mut sheets = window.known_questions().sheets.iter();
+        sheets.any(|sheet| sheet.id == id)
+    });
+    id
+}
+
+/// The sheet on the side, if there is one.
+fn sheet(harness: &mut Harness) -> Option<u64> {
+    harness.draw();
+    harness.act_for(Workspace::sheet_on_side)
+}
+
+fn is_seen(window: &Workspace, id: u64) -> bool {
+    let mut sheets = window.known_questions().sheets.iter();
+    sheets.any(|sheet| sheet.id == id && sheet.seen_unix_ms.is_some())
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_sheet_is_read_beside_its_agent_and_waits_for_nothing() {
+    let mut harness = Harness::start("printf one; cat");
+    let agents = agents_in(&mut harness, &["bones", "fix-tabs"]);
+    let here = &agents[1];
+    assert!(!is_drawn(&mut harness, "sheet"));
+    let id = tell(&mut harness, here, "Why the first build is slow");
+    // It opens beside the terminal, which keeps the keys, and nothing
+    // waits: no pill, no notice.
+    harness.wait_for_window("the sheet opened", |window| {
+        window.side() == Some(Side::Sheet)
+    });
+    harness.act(|window, _, _| {
+        assert_eq!(window.sheet_on_side(), Some(id));
+        assert!(!window.keys_are_for_side() && !window.is_covered());
+        assert!(window.notices.is_empty(), "{:?}", window.notices);
+    });
+    assert!(!is_drawn(&mut harness, "waiting"));
+    // Once on the screen, it is seen.
+    harness.wait_for_window("it is seen", move |window| is_seen(window, id));
+    assert!(is_drawn(&mut harness, "sheet"));
+    assert!(!is_drawn(&mut harness, "new-sheet"));
+    harness.picture("sheet");
+
+    // Its words are selected with the mouse, and copied.
+    let page = harness.part("sheet-text");
+    let from = point(page.left() + px(24.), page.top() + px(70.));
+    harness.press_button_at(from);
+    harness.draw();
+    harness.drag_to(point(page.left() + px(160.), page.top() + px(150.)));
+    harness.release_button_at(point(page.left() + px(160.), page.top() + px(150.)));
+    harness.draw();
+    let selected = harness.act_for(Workspace::sheet_selection);
+    let selected = selected.expect("something is selected");
+    assert!(selected.contains("dependencies"), "{selected:?}");
+    assert!(harness.act_for(Workspace::keys_are_for_side));
+    harness.picture("sheet_selected");
+    harness.press("ctrl-c");
+    assert_eq!(harness.clipboard(), Some(selected));
+    // The button copies all of it, as it was written.
+    harness.click_on("copy-side");
+    assert_eq!(harness.clipboard().as_deref(), Some(SHEET.trim_end()));
+
+    // Closed, it is behind "Sheet", and does not open by itself again.
+    harness.click_on("close-side");
+    assert_eq!(sheet(&mut harness), None);
+    select(&mut harness, &agents[0]);
+    assert!(!is_drawn(&mut harness, "sheet"));
+    select(&mut harness, here);
+    assert_eq!(sheet(&mut harness), None);
+    harness.click_on("sheet");
+    assert_eq!(sheet(&mut harness), Some(id));
+    harness.click_on("sheet");
+    assert_eq!(sheet(&mut harness), None);
+
+    // A new one opens, and the one before is a step away. Told again under
+    // its title, a sheet takes the place of the one before.
+    let other = tell(&mut harness, here, "Where the time goes");
+    assert_eq!(sheet(&mut harness), Some(other));
+    harness.click_on("previous-sheet");
+    assert_eq!(sheet(&mut harness), Some(id));
+    let again = tell(&mut harness, here, "Why the first build is slow");
+    assert_eq!(sheet(&mut harness), Some(again));
+    harness.act(|window, _, _| assert_eq!(window.known_questions().sheets.len(), 2));
+
+    // A question comes first, and the sheet is back once it is closed.
+    let question = ask(&mut harness, here, merge_together());
+    assert_eq!(panel(&mut harness), Some(question));
+    harness.press("ctrl-shift-q");
+    assert_eq!(sheet(&mut harness), Some(again));
+    // Opened by the user, the sheet is over it, which waits behind its gold
+    // button.
+    harness.click_on("question");
+    assert_eq!(panel(&mut harness), Some(question));
+    harness.click_on("sheet");
+    assert_eq!(sheet(&mut harness), Some(again));
+    assert!(is_drawn(&mut harness, "question"));
+    harness.click_on("close-side");
+
+    // The changes stay, and what is new waits behind "Sheet", with a dot.
+    harness.click_on("changes");
+    let last = tell(&mut harness, here, "The last word");
+    harness.draw();
+    assert_eq!(harness.act_for(Workspace::side), Some(Side::Changes));
+    assert!(is_drawn(&mut harness, "new-sheet"));
+    harness.picture("sheet_behind_the_changes");
+    harness.click_on("sheet");
+    assert_eq!(sheet(&mut harness), Some(last));
+    harness.wait_for_window("it is seen", move |window| is_seen(window, last));
+    harness.click_on("close-side");
+    assert_eq!(harness.act_for(Workspace::side), Some(Side::Changes));
+    harness.click_on("changes");
+
+    // Its session closed, it is found under the pill.
+    let close = Action::CloseSession(here.clone());
+    harness.act(|window, w, cx| window.choose(close, w, cx));
+    harness.draw();
+    harness.click_on("agree");
+    let gone = here.clone();
+    harness.wait_for_window("it is closed", move |window| {
+        window.sessions.iter().all(|known| known.id != gone)
+    });
+    harness.click_on("waiting");
+    harness.click_on("show-sheets");
+    harness.picture("sheet_left");
+    harness.click_on(&format!("sheet:{last}"));
+    assert_eq!(sheet(&mut harness), Some(last));
 }
