@@ -5,7 +5,9 @@
 //! for when it comes close to the screen: one request at a time, away from
 //! the UI thread.
 
+use std::cell::Cell;
 use std::ops::Range;
+use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, FollowMode,
@@ -28,6 +30,15 @@ use crate::status;
 use crate::text_box::{Inks, TextBox, TextBoxEvent};
 use crate::theme::{TITLE_FONT, Words as _};
 use crate::voices::Voices;
+
+/// A tooltip that shows nothing: what is hovered has nothing more to say.
+struct Nothing;
+
+impl Render for Nothing {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
 
 /// The text of the lines, and how far apart they are.
 const LINE_SIZE: Pixels = px(13.);
@@ -103,6 +114,8 @@ pub(crate) struct ReviewView {
     width: Pixels,
     extent: Extent,
     drawn: Drawn,
+    /// Whether the summary of what is compared was drawn in its short form.
+    summary_shortened: Rc<Cell<bool>>,
 }
 
 impl EventEmitter<ReviewEvent> for ReviewView {}
@@ -144,6 +157,7 @@ impl ReviewView {
             width: px(0.),
             extent: Extent::Beside,
             drawn,
+            summary_shortened: Rc::default(),
         };
         view.refresh(cx);
         view
@@ -691,7 +705,7 @@ impl ReviewView {
             .gap(px(14.))
             .border_b_1()
             .border_color(colors.line)
-            .child(div().min_w_0().truncate().child(self.compared()))
+            .child(self.summary(look))
             .when(files > 0, |header| {
                 header.child(counts(added, removed, look).flex_shrink_0())
             })
@@ -736,10 +750,42 @@ impl ReviewView {
             ))
     }
 
-    /// What is compared with what, in words.
-    fn compared(&self) -> Voices {
+    /// Whether the summary was drawn in its short form.
+    #[cfg(test)]
+    pub(crate) fn summary_is_shortened(&self) -> bool {
+        self.summary_shortened.get()
+    }
+
+    /// What is compared with what, in words, and what says only how much
+    /// changed, for the room that may be lacking.
+    fn summary(&self, look: Look) -> impl IntoElement + use<> {
+        let (whole, short) = self.compared();
+        let shortened = self.summary_shortened.clone();
+        let words = whole.clone().into_element();
+        let words = match short {
+            Some(short) => words.or_shorter(short, shortened.clone()),
+            None => words,
+        };
+        // The sentence is given where it is not all there.
+        let tip = Tip::of(whole.to_string(), look);
+        div()
+            .id("compared")
+            .named(&self.drawn, || "compared".to_owned())
+            .min_w_0()
+            .truncate()
+            .child(words)
+            .tooltip(move |window, cx| {
+                if shortened.get() {
+                    tip(window, cx)
+                } else {
+                    cx.new(|_| Nothing).into()
+                }
+            })
+    }
+
+    fn compared(&self) -> (Voices, Option<Voices>) {
         if !self.answered {
-            return Voices::ours("Comparing…");
+            return (Voices::ours("Comparing…"), None);
         }
         let told = &self.changes.told;
         let (files, _, _) = self.changes.totals();
@@ -748,14 +794,21 @@ impl ReviewView {
             1 => "1 file changed".to_owned(),
             _ => format!("{files} files changed"),
         };
+        let short = Some(Voices::ours(&files));
         if !self.place.is_attached() {
-            return Voices::ours(format!("{files} since the last commit"));
+            return (
+                Voices::ours(format!("{files} since the last commit")),
+                short,
+            );
         }
         let base = match told.base_branch.as_str() {
             "" => Voices::ours("the main working tree"),
             branch => Voices::theirs(branch),
         };
-        Voices::ours(format!("{files} since it left ")).and(base)
+        (
+            Voices::ours(format!("{files} since it left ")).and(base),
+            short,
+        )
     }
 
     /// The files, for where there is room for them beside their lines.

@@ -8,9 +8,9 @@ the [user guide](guide.md).
 | Feature | Milestone | Status |
 |---|---|---|
 | Cargo workspace, Nix flake, CI, GPUI terminal prototype | 0 | Done |
-| Daemon, session host processes, attach and detach, CLI | 1 | Implemented, not proven in daily work yet |
-| Agent status for Claude Code, shown in the window and in the list of sessions, with desktop notifications | 2 | Implemented, tried in one short session |
-| Repositories, a worktree and a branch per task, setup scripts; tasks started from the window | 2 | Implemented, tried on a throwaway repository |
+| Daemon, session host processes, attach and detach, CLI | 1 | Used every day |
+| Agent status for Claude Code, shown in the window and in the list of sessions, with desktop notifications | 2 | Used every day |
+| Repositories, a worktree and a branch per task, setup scripts; tasks started from the window | 2 | Used every day |
 | Adding a repository, finding one that was moved, opening and removing a worktree from the window | 2 | Implemented, tried in tests only |
 | The window arranged by working tree, with tabs in each (agents and terminals), dragged beside or above one another; a worktree made under a name that is proposed; agents found on the machine and chosen in the window | 2 | Implemented, tried in tests only, with stand-ins for the agents |
 | Replacing the daemon without ending a session; a client says when the daemon is another build, when its own build was replaced, and which sessions run in a host of another build | 2 | Implemented, tried from the command line |
@@ -20,9 +20,11 @@ the [user guide](guide.md).
 | Merging a worktree that is ready from the window, once what its agent said was read, and removing it with its tabs | 3 | Implemented, tried in tests; a first worktree was merged with it on 2026-12-23 |
 | Several worktrees that are ready, merged one after the other | 3 | Implemented for Claude Code: the agents of those that fell behind are asked, one at a time, to take the merge in |
 | Several worktrees that go together, tested as one with `.gypaete/check` and merged at once; an agent repairs when the tests fail | 3 | Implemented for Claude Code, tried in tests only |
-| A request that is off topic handed over to the agent that is on its subject, or proposed as a session in its worktree or in a new one | 3 | Implemented; Claude Code did its part in a few tries, on a throwaway repository |
+| A request that is off topic handed over to the agent that is on its subject, or proposed as a session in its worktree or in a new one | 3 | Implemented; Claude Code did its part in a few tries, on a throwaway repository. That it is told of a proposal the user dismissed, with or without a reason, is tried in tests only, with stand-ins |
 | What agents ask, the documents to accept and the points to follow, in one panel by project, kept on disk; the answers given to the agent as a message | 3 | Implemented for Claude Code, tried in tests; the real one asked, and went on with the answer, in a few tries on a throwaway repository |
+| An explanation an agent writes with `gypaete tell`, read on a sheet beside its terminal, selected and copied | 3 | Implemented for Claude Code, tried in tests; the command was run by hand in a session, not yet by the real agent |
 | A word in the window when a second agent is opened in a folder where one runs | 3 | Implemented, tried in tests only |
+| What is left of the subscription of Claude Code, in a bar under the terminal | 3 | Implemented; the real Claude Code 2.1.347 reported it to a daemon once, and the bar was tried in tests only |
 | The changes of a worktree, file by file, opened before it is merged | 3 | Implemented, tried in tests only |
 | Comments on the lines of these changes, sent to an agent of the worktree at once | 3 | Implemented for Claude Code, tried in tests; the real one took such a message whole |
 | Push, pull and fetch from the window, and how far a branch is from its remote | 3 | Implemented, tried in tests only |
@@ -33,7 +35,7 @@ the [user guide](guide.md).
 
 ## How far it was tried
 
-Gypaete has been exercised on NixOS under Wayland only, by tests and benchmarks.
+Gypaete has been exercised on NixOS under Wayland only.
 The X11 backend is compiled in but has not been tried.
 
 - **By automated tests:** the daemon killed under running sessions, with real
@@ -52,5 +54,7 @@ The X11 backend is compiled in but has not been tried.
   stand-in for Claude Code, not with the real one.
 - **The icon of the notification area** is tested on a session bus of its own, and
   was seen in one panel only, that of COSMIC, before its last changes.
-- **In daily work:** the prototype of milestone 0 ran one working session of
-  Claude Code. The [roadmap](roadmap.md) says what came out of using it since.
+- **In daily work:** the owner said on 2026-12-25 that Gypaete is the tool they
+  use every day, with Claude Code on NixOS. That covers the daemon, the
+  sessions, the worktrees and the status of agents, not each thing listed above.
+  The [roadmap](roadmap.md) says what came out of using it.

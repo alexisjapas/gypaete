@@ -172,6 +172,67 @@ fn draw_lids(pen: &mut Pen<'_>, color: Hsla, turn: f32) {
     pen.fill(color, |pen, path| pen.circle(path, (8., 8.), 2.5 * pupil));
 }
 
+/// An eye whose lids do not move. How high the edges of each lid are in its
+/// middle, outside and inside, how far their ends are above and under the
+/// middle of the eye, and where the middle of the pupil is and how large it
+/// is.
+struct StillLids {
+    upper: (f32, f32),
+    lower: (f32, f32),
+    ends: f32,
+    pupil: (f32, f32),
+}
+
+const HALF_CLOSED: StillLids = StillLids {
+    upper: (3.4, 6.2),
+    lower: (14.9, 12.3),
+    ends: 0.9,
+    pupil: (8.6, 2.6),
+};
+
+const WIDE_OPEN: StillLids = StillLids {
+    upper: (0.6, 3.4),
+    lower: (15.4, 12.6),
+    ends: 1.,
+    pupil: (8., 2.75),
+};
+
+/// Two lids like those that go round the eye, at rest, and the pupil between
+/// them, of which what the upper lid covers is not drawn.
+fn draw_still_lids(pen: &mut Pen<'_>, color: Hsla, lids: StillLids) {
+    /// What is seen between the upper lid and the pupil.
+    const APART: f32 = 1.1;
+    let StillLids {
+        upper,
+        lower,
+        ends,
+        pupil: (middle, radius),
+    } = lids;
+    pen.fill(color, |pen, path| {
+        for ((outside, inside), end) in [(upper, 8. - ends), (lower, 8. + ends)] {
+            // A curve from one end to the other that is at `height` in the
+            // middle.
+            let through = |height: f32| pen.at(8., 2. * height - end);
+            path.move_to(pen.at(0.75, end));
+            path.curve_to(pen.at(15.25, end), through(outside));
+            path.curve_to(pen.at(0.75, end), through(inside));
+            path.close();
+        }
+    });
+    let cut = upper.1 + APART;
+    pen.fill(color, |pen, path| {
+        if cut <= middle - radius {
+            pen.circle(path, (8., middle), radius);
+            return;
+        }
+        let half = (radius * radius - (cut - middle).powi(2)).sqrt();
+        let radii = point(px(radius * pen.unit), px(radius * pen.unit));
+        path.move_to(pen.at(8. - half, cut));
+        path.arc_to(radii, px(0.), cut < middle, false, pen.at(8. + half, cut));
+        path.close();
+    });
+}
+
 /// The mark of what works, as large as `side`: for what takes a while.
 pub(crate) fn lids(side: Pixels, color: Hsla, turn: f32) -> impl IntoElement {
     drawing(side, move |pen| draw_lids(pen, color, turn))
@@ -195,7 +256,8 @@ pub(crate) fn mark(
             pen.fill(color, |pen, path| pen.circle(path, (8., 8.), 6.75));
             pen.fill(pupil, |pen, path| pen.circle(path, (8., 8.), 2.5));
         }
-        Mark::Over => pen.fill(color, |pen, path| pen.circle(path, (8., 8.), 2.75)),
+        // The lids, still and half closed: it rests until it is asked again.
+        Mark::Over => draw_still_lids(pen, color, HALF_CLOSED),
         // The lids of the eye, which go round it.
         Mark::Working => draw_lids(pen, color, turn),
         Mark::Done => pen.line(2.2, color, |pen, path| {
@@ -203,7 +265,8 @@ pub(crate) fn mark(
             path.line_to(pen.at(6.25, 12.));
             path.line_to(pen.at(13.25, 4.25));
         }),
-        Mark::Idle => pen.line(1.5, color, |pen, path| pen.circle(path, (8., 8.), 3.5)),
+        // The lids, still and wide open: it looks out for what it is asked.
+        Mark::Idle => draw_still_lids(pen, color, WIDE_OPEN),
         // A prompt.
         Mark::Program => pen.line(1.5, color, |pen, path| {
             path.move_to(pen.at(2.75, 4.5));
@@ -332,6 +395,8 @@ pub(crate) enum PanelSign {
     /// It goes back beside the terminals.
     Beside,
     Close,
+    /// What it says goes to the clipboard.
+    Copy,
 }
 
 impl PanelSign {
@@ -340,6 +405,7 @@ impl PanelSign {
             Self::Spread => "spread-side",
             Self::Beside => "side-beside",
             Self::Close => "close-side",
+            Self::Copy => "copy-side",
         }
     }
 }
@@ -375,6 +441,17 @@ pub(crate) fn panel_sign(sign: PanelSign, color: Hsla) -> impl IntoElement {
                 path.line_to(pen.at(12., 12.));
                 path.move_to(pen.at(12., 4.));
                 path.line_to(pen.at(4., 12.));
+            }
+            // A sheet, and the one under it.
+            PanelSign::Copy => {
+                path.move_to(pen.at(6., 6.));
+                path.line_to(pen.at(13., 6.));
+                path.line_to(pen.at(13., 13.));
+                path.line_to(pen.at(6., 13.));
+                path.close();
+                path.move_to(pen.at(10., 3.5));
+                path.line_to(pen.at(3.5, 3.5));
+                path.line_to(pen.at(3.5, 10.));
             }
         });
     })

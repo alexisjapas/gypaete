@@ -87,6 +87,24 @@ pub(crate) struct Line {
     /// No other working tree of the repository follows: where what ties
     /// the attached worktrees to the main one ends.
     pub(crate) last: bool,
+    /// Where it is among the lines of a merge that is under way, if it is
+    /// one of them.
+    pub(crate) merge: Option<InMerge>,
+}
+
+/// The lines of a merge that is under way (ADR 0044): that of the folder
+/// where worktrees are put together, then those of the worktrees, which are
+/// drawn under it for as long as it lasts. Their own order is not changed:
+/// they are back at their place once it is over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct InMerge {
+    /// The line of the folder, rather than one of a worktree.
+    pub(crate) folder: bool,
+    /// No other worktree of the merge follows. That of a folder without
+    /// one under it is the last.
+    pub(crate) last: bool,
+    /// A worktree that is not being merged follows.
+    pub(crate) others_follow: bool,
 }
 
 /// Puts the folder where worktrees are put together right under the main
@@ -331,21 +349,73 @@ pub(crate) fn rows(sessions: &[SessionInfo], worktrees: &[WorktreeInfo]) -> Vec<
             name: name.to_owned(),
             listed,
         });
+        let (places, merged) = under_the_merge(places, worktrees);
         let count = places.len();
         rows.extend(
             places
                 .into_iter()
                 .enumerate()
                 .map(|(index, (place, listed))| {
+                    let merge = merged.as_ref().and_then(|merged| {
+                        let at = index.checked_sub(merged.start)?;
+                        (at < merged.lines).then_some(InMerge {
+                            folder: at == 0,
+                            last: at + 1 == merged.lines,
+                            others_follow: merged.start + merged.lines < count,
+                        })
+                    });
                     Row::Worktree(Line {
                         place,
                         listed,
                         last: index + 1 == count,
+                        merge,
                     })
                 }),
         );
     }
     rows
+}
+
+/// Where the lines of a merge are among those of a repository.
+struct Merged {
+    /// That of its folder.
+    start: usize,
+    /// How many there are, the folder and the worktrees.
+    lines: usize,
+}
+
+/// Puts the worktrees that a merge of a repository puts together right under
+/// its folder, in the order they have.
+fn under_the_merge(
+    places: Vec<(Place, Option<usize>)>,
+    worktrees: &[WorktreeInfo],
+) -> (Vec<(Place, Option<usize>)>, Option<Merged>) {
+    let together = |listed: &Option<usize>| {
+        let worktree = listed.and_then(|listed| worktrees.get(listed))?;
+        worktree.together.as_ref()
+    };
+    let found = places.iter().enumerate();
+    let Some((folder, merge)) = found
+        .into_iter()
+        .find_map(|(at, (_, listed))| Some((at, together(listed)?)))
+    else {
+        return (places, None);
+    };
+    let is_member = |place: &Place| {
+        let mut members = merge.members.iter();
+        place.is_attached() && members.any(|member| member.name == place.worktree)
+    };
+    let (members, mut others): (Vec<_>, Vec<_>) = places
+        .into_iter()
+        .enumerate()
+        .partition(|(at, (place, _))| *at != folder && is_member(place));
+    // What was above the folder is still above it.
+    let start = others.iter().position(|(at, _)| *at == folder);
+    let start = start.unwrap_or_default();
+    let lines = members.len() + 1;
+    others.splice(start + 1..start + 1, members);
+    let places = others.into_iter().map(|(_, place)| place).collect();
+    (places, Some(Merged { start, lines }))
 }
 
 /// The repositories the daemon listed, in its order, which is that of the
@@ -497,6 +567,63 @@ mod tests {
     }
 
     #[test]
+    fn the_worktrees_of_a_merge_are_listed_under_it_and_keep_their_order() {
+        let worktree = |name: &str| WorktreeInfo {
+            repository: "app".to_owned(),
+            name: name.to_owned(),
+            ..WorktreeInfo::default()
+        };
+        let member = |name: &str| gypaete_client::TogetherMember {
+            name: name.to_owned(),
+            ..Default::default()
+        };
+        let mut listed = vec![
+            worktree(""),
+            worktree("fix"),
+            worktree("tabs"),
+            worktree("docs"),
+            worktree("tray"),
+            WorktreeInfo {
+                together: Some(Together {
+                    members: vec![member("tabs"), member("tray")],
+                    ..Together::default()
+                }),
+                ..worktree("merging..together")
+            },
+        ];
+        merges_first(&mut listed);
+        let before: Vec<String> = listed.iter().map(|known| known.name.clone()).collect();
+        let lines: Vec<(String, Option<InMerge>)> = rows(&[], &listed)
+            .into_iter()
+            .filter_map(|row| match row {
+                Row::Worktree(line) => Some((line.place.worktree, line.merge)),
+                _ => None,
+            })
+            .collect();
+        let merge = |folder, last| {
+            Some(InMerge {
+                folder,
+                last,
+                others_follow: true,
+            })
+        };
+        assert_eq!(
+            lines,
+            [
+                (String::new(), None),
+                ("merging..together".to_owned(), merge(true, false)),
+                ("tabs".to_owned(), merge(false, false)),
+                ("tray".to_owned(), merge(false, true)),
+                ("fix".to_owned(), None),
+                ("docs".to_owned(), None),
+            ]
+        );
+        // What the daemon listed is as it was.
+        let after: Vec<String> = listed.iter().map(|known| known.name.clone()).collect();
+        assert_eq!(before, after);
+    }
+
+    #[test]
     fn a_folded_list_leaves_out_what_matters_least() {
         let that_fit = |ranks: &[u8]| that_fit(ranks, 4);
         assert_eq!(that_fit(&[]), Vec::<usize>::new());
@@ -609,6 +736,7 @@ mod tests {
             status_detail: String::new(),
             status_unix_ms: 0,
             background_tasks: 0,
+            model: String::new(),
             repository: repository.to_owned(),
             worktree: worktree.to_owned(),
             host_is_another_build: false,
@@ -669,6 +797,7 @@ mod tests {
             place: Place::new(repository, worktree),
             listed,
             last,
+            merge: None,
         })
     }
 

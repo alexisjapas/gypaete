@@ -152,6 +152,11 @@ message Session {
   // still run: it goes on once they end. Its status is `STATUS_WORKING`
   // meanwhile, and it can be told something. 0 in every other case.
   uint32 background_tasks = 22;
+  // The model the agent last said it runs, by the name the agent gives
+  // it, such as "claude-opus-5-5": what it was asked for, made precise by
+  // the agent. Empty while it said none, and for a plain program. Older
+  // hosts never set it.
+  string model = 23;
 }
 
 // A request of the user that the agent of one session passes on to the agent
@@ -359,6 +364,39 @@ message AgentChoice {
   string effort = 3;
 }
 
+// How much of what its account may use an agent has left, as the agent
+// itself last said it: the limits of a subscription, which come back after
+// a while. Nothing is asked of the provider: what is known is what the
+// agents say as they work.
+message Usage {
+  // `Agent.name`.
+  string agent = 1;
+  // Those the agent spoke of. One it did not speak of in a report is left
+  // as it was.
+  repeated UsageLimit limits = 2;
+  // In a report: what changes each time the agent heard of its limits
+  // again. A report with the same mark as the one before from the same
+  // session only says that again, and is not taken as news. Not sent to
+  // the clients.
+  string mark = 3;
+  // When the daemon was last told, in seconds since the Unix epoch. Not
+  // read in a report.
+  int64 told_at = 4;
+}
+
+message UsageLimit {
+  // How long its window lasts, in minutes: 300 for five hours, 10080 for a
+  // week.
+  uint32 minutes = 1;
+  // How much of it is used, in percent: from 0, and above 100 when more
+  // was used than it allows.
+  double used_percent = 2;
+  // When it starts again from nothing, in seconds since the Unix epoch. 0
+  // when it was not said. Once it is past, nothing is known of what was
+  // used since.
+  int64 resets_at = 3;
+}
+
 enum ErrorCode {
   ERROR_CODE_UNSPECIFIED = 0;
   // The receiver does not know this request.
@@ -563,6 +601,15 @@ message AgentEvent {
   // and waits for. With any, it is not done: it goes on once they end, and
   // `detail` says what they are.
   uint32 background_tasks = 5;
+  // The model the agent itself runs, by the name the agent gives it, when
+  // the event tells it. Empty when it does not, and for what a sub-agent
+  // does: that one may run another model.
+  string model = 6;
+  // Sent by a hook that prints what the agent is to be told as its turn
+  // starts: the reply to the start of a turn is then a `Note` when there is
+  // something to tell. A daemon that does not know of it answers `Ok`, and
+  // keeps for later what it had to tell.
+  bool takes_note = 7;
 }
 
 enum AgentEventKind {
@@ -710,6 +757,11 @@ message ClientMessage {
     QuestionRequest questions = 70;
     // Merging several worktrees of a repository at once.
     TogetherRequest together = 80;
+    // What an agent said of the limits of the account it runs with, from
+    // the session this is about. Reply: `Ok`.
+    Usage report_usage = 90;
+    // Reply: `UsageList`.
+    ListUsage list_usage = 91;
   }
 }
 
@@ -961,10 +1013,13 @@ message UnmarkReady {
   string directory = 1;
 }
 
-// Forgets what an agent proposed.
+// Forgets what an agent proposed, and tells it so. A daemon before the
+// reason ignores it, and tells nothing.
 message DismissProposal {
   // `Proposal.id`.
   uint64 id = 1;
+  // Why, in the words of the user. Empty when none is given.
+  string reason = 2;
 }
 
 message HandOver {
@@ -1135,12 +1190,20 @@ message QuestionRequest {
     AnsweredInTerminal answered = 4;
     // Reply: `Ok`.
     ChangeQuestion change = 5;
-    // Reply: `Document`, the text of the one that goes with a question.
+    // Reply: `Document`, the text of the one that goes with a question, or
+    // that of a sheet.
     uint64 read_document = 6;
     // Reply: `Ok`.
     Follow follow = 7;
     // Reply: `Ok`.
     TickFollowUp tick = 8;
+    // Reply: `Number`, that of the sheet.
+    Tell tell = 9;
+    // Reply: `Ok`.
+    SeenSheets seen = 10;
+    // The agent of a session takes back a question it asked, which is still
+    // open. Reply: `Ok`.
+    Withdraw withdraw = 11;
   }
 }
 
@@ -1157,6 +1220,9 @@ message Ask {
   repeated Query queries = 3;
   // What there is to read before answering; absent for nothing.
   Document document = 4;
+  // `Question.id` of a question the same session asked, which is still open
+  // and which this one takes the place of; 0 for none.
+  uint64 replaces = 5;
 }
 
 // One question, among those that are answered together.
@@ -1174,6 +1240,9 @@ message Document {
   // The name of its file.
   string name = 1;
   string text = 2;
+  // Where it was read, as an absolute path, when an agent asks: the daemon
+  // tells it when the file is no longer what was asked. Empty otherwise.
+  string path = 3;
 }
 
 // What the user answers to one `Query`: a choice, words of their own, or
@@ -1198,6 +1267,13 @@ message AnsweredInTerminal {
   uint64 id = 1;
   // What was decided, in the words of the agent.
   string answer = 2;
+}
+
+message Withdraw {
+  // `Question.id`.
+  uint64 id = 1;
+  // Why, in one line: it is kept with it.
+  string reason = 2;
 }
 
 message ChangeQuestion {
@@ -1249,6 +1325,11 @@ message Question {
     STEP_BY_HAND = 6;
     // The user put it away without an answer: over.
     STEP_PUT_AWAY = 7;
+    // The agent that asked took it back, and `words` says why: over.
+    STEP_WITHDRAWN = 8;
+    // The agent that asked put the question `replaced_by` in its place:
+    // over.
+    STEP_REPLACED = 9;
   }
   // Given by the daemon: no two have the same.
   uint64 id = 1;
@@ -1272,6 +1353,13 @@ message Question {
   uint64 asked_unix_ms = 14;
   // When it came to this step.
   uint64 step_unix_ms = 15;
+  // At `STEP_REPLACED`, the question that took its place.
+  uint64 replaced_by = 16;
+  // The question this one took the place of; 0 for none.
+  uint64 replaces = 17;
+  // The file of its document was no longer what was asked, the last time
+  // the turn of its agent ended: the text that is kept is the one asked.
+  bool document_changed = 18;
 }
 
 message FollowUp {
@@ -1289,10 +1377,45 @@ message FollowUp {
   uint64 done_unix_ms = 7;
 }
 
+// What the agent of a session explains to its user, to be read beside its
+// terminal (ADR-0049). It replaces what the same session told under the
+// same title.
+message Tell {
+  // In one line.
+  string title = 1;
+  // Markdown.
+  string text = 2;
+}
+
+// The user had these sheets on the screen.
+message SeenSheets {
+  // `Sheet.id`.
+  repeated uint64 ids = 1;
+}
+
+// What an agent told, without its text, which is read with
+// `QuestionRequest.read_document`. Nothing waits for it.
+message Sheet {
+  // Given by the daemon, among the numbers of the questions.
+  uint64 id = 1;
+  // `Session.id` of the one that told it. It may be closed since.
+  string session = 2;
+  // Where the session was, and its agent, as they were then.
+  string repository = 3;
+  string worktree = 4;
+  string agent = 5;
+  string title = 6;
+  uint64 told_unix_ms = 7;
+  // When it was first on the screen; 0 before.
+  uint64 seen_unix_ms = 8;
+}
+
 message QuestionList {
   // In the order they were asked and written down.
   repeated Question questions = 1;
   repeated FollowUp follow_ups = 2;
+  // In the order they were told.
+  repeated Sheet sheets = 3;
 }
 
 // Stops the daemon. Its clients are hung up on. The sessions and their
@@ -1331,6 +1454,7 @@ message ServerMessage {
     uint64 number = 71;
     Document document = 72;
     Combination combination = 80;
+    Note note = 82;
 
     SessionEvent session_event = 20;
     TerminalEvent terminal_event = 21;
@@ -1339,6 +1463,8 @@ message ServerMessage {
     AgentsChanged agents_changed = 24;
     QuestionsChanged questions_changed = 73;
     MergedTogether merged_together = 81;
+    UsageList usage = 90;
+    UsageChanged usage_changed = 91;
   }
 }
 
@@ -1350,6 +1476,12 @@ message AgentList {
 
 message ProposedName {
   string name = 1;
+}
+
+// What the agent that starts a turn is told with what it was asked, by the
+// hook that reported it.
+message Note {
+  string text = 1;
 }
 
 // Which worktrees can be merged at once.
@@ -1577,6 +1709,18 @@ message AgentsChanged {}
 // written down or ticked, or an answer went further. Whoever shows them asks
 // again (`QuestionRequest.list`).
 message QuestionsChanged {}
+
+message ListUsage {}
+
+// What the agents last said of the limits of their accounts, one for each
+// agent that said any, in the order of `AgentList`.
+message UsageList {
+  repeated Usage usage = 1;
+}
+
+// Sent to the clients that subscribed: an agent said something new of its
+// limits. Whoever shows them asks again (`list_usage`).
+message UsageChanged {}
 
 // Sent to the clients that subscribed when the daemon was asked to end
 // every session and to stop (`quit`), before it does. A client that starts

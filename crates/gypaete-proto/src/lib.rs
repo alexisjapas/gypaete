@@ -25,6 +25,7 @@ pub mod local;
 mod message;
 mod questions;
 mod together;
+mod usage;
 
 /// The types `prost` generates from `proto/gypaete.proto`.
 #[allow(
@@ -53,9 +54,10 @@ pub use message::{
 };
 pub use questions::{
     Ask, Document, FollowUp, Query, QueryAnswer, Question, QuestionChange, QuestionList,
-    QuestionRequest, QuestionStep,
+    QuestionRequest, QuestionStep, Sheet, Tell,
 };
 pub use together::{
     Candidate, Combination, CombinedMember, Conflict, MergeTogether, MergedTogether, Together,
     TogetherMember, TogetherRequest, TogetherStep,
 };
+pub use usage::{Usage, UsageLimit};

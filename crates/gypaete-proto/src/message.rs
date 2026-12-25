@@ -25,6 +25,7 @@ use crate::together::{
     combination_to_wire, merged_from_wire, merged_to_wire, request_from_wire, request_to_wire,
     together_from_wire, together_to_wire,
 };
+use crate::usage::{Usage, usage_from_wire, usage_to_wire};
 use crate::wire;
 
 /// Identifies a session on one daemon.
@@ -129,6 +130,11 @@ pub struct AgentEvent {
     /// background and waits for. With any, it is not done: it goes on once
     /// they end, and `detail` says what they are.
     pub background_tasks: u32,
+    /// The model the agent itself runs, by the name the agent gives it,
+    /// such as `claude-opus-5-5`, when the event tells it. Empty when it
+    /// does not, and for what a sub-agent does: that one may run another
+    /// model.
+    pub model: String,
 }
 
 impl AgentEvent {
@@ -140,6 +146,7 @@ impl AgentEvent {
             key: String::new(),
             conversation: String::new(),
             background_tasks: 0,
+            model: String::new(),
         }
     }
 
@@ -160,6 +167,11 @@ impl AgentEvent {
 
     pub fn background_tasks(mut self, count: u32) -> Self {
         self.background_tasks = count;
+        self
+    }
+
+    pub fn model(mut self, model: impl Into<String>) -> Self {
+        self.model = model.into();
         self
     }
 }
@@ -198,6 +210,11 @@ pub struct SessionInfo {
     /// [`Status::Working`] meanwhile, and it can be told something
     /// ([`SessionInfo::is_at_rest`]). 0 in every other case.
     pub background_tasks: u32,
+    /// The model the agent last said it runs, by the name the agent gives
+    /// it, such as `claude-opus-5-5`: what it was asked for, made precise
+    /// by the agent. Empty while it said none, for a plain program, and
+    /// from a host too old to tell.
+    pub model: String,
     /// The repository the session was started in, by its name; empty
     /// outside the repositories the daemon knows.
     pub repository: String,
@@ -677,10 +694,13 @@ pub enum ClientRequest {
         start: StartSession,
     },
     /// What the agent of a session reports about itself. Answered with
-    /// [`ServerReply::Ok`].
+    /// [`ServerReply::Ok`], or with [`ServerReply::Note`] for the start of a
+    /// turn when there is something to tell its agent and `takes_note`.
     AgentEvent {
         session: SessionId,
         event: AgentEvent,
+        /// It comes from a hook that can hand its agent a note.
+        takes_note: bool,
     },
     /// Makes the repository `path` is in known, under `name` or, when it
     /// is empty, under a name made from that of its directory. `path` is
@@ -795,9 +815,14 @@ pub enum ClientRequest {
         session: SessionId,
         proposal: Proposal,
     },
-    /// Forgets what an agent proposed, by its identifier. Answered with
+    /// Forgets what an agent proposed, by its identifier, and tells the
+    /// agent so, with why when the user says it. Answered with
     /// [`ServerReply::Ok`].
-    DismissProposal(u64),
+    DismissProposal {
+        id: u64,
+        /// Empty when the user gives none.
+        reason: String,
+    },
     /// Passes a request of the user on to the agent of another session of
     /// the same repository, which is given it once it is at rest. Answered
     /// with [`ServerReply::Ok`] once the daemon holds it.
@@ -871,6 +896,11 @@ pub enum ClientRequest {
         offered: Vec<String>,
         preferred: String,
     },
+    /// What the agent of a session said of the limits of its account
+    /// (ADR 0048). Answered with [`ServerReply::Ok`].
+    ReportUsage { session: SessionId, usage: Usage },
+    /// Answered with [`ServerReply::Usage`].
+    ListUsage,
     /// About what waits for the user (ADR 0043).
     Questions(QuestionRequest),
     /// Stops the daemon, which hangs up on its clients; the sessions go on.
@@ -899,7 +929,7 @@ pub enum ServerReply {
     Ok,
     Error(ErrorReply),
     Sessions(Vec<SessionInfo>),
-    Session(SessionInfo),
+    Session(Box<SessionInfo>),
     Frame(Frame),
     Repository(RepositoryInfo),
     Repositories(Vec<RepositoryInfo>),
@@ -910,6 +940,8 @@ pub enum ServerReply {
     /// same order.
     Agents(Vec<AgentInfo>),
     ProposedName(String),
+    /// What the agent that starts a turn is told with what it was asked.
+    Note(String),
     Comparison(Comparison),
     Changes(WorktreeChanges),
     ChangedLines(ChangedLines),
@@ -920,15 +952,18 @@ pub enum ServerReply {
     Questions(QuestionList),
     /// The number of what was taken in.
     Number(u64),
+    /// What the agents last said of the limits of their accounts, one for
+    /// each agent that said any, in the order of [`ServerReply::Agents`].
+    Usage(Vec<Usage>),
     Document(Document),
 }
 
 /// Something the daemon tells a client without being asked.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ServerEvent {
-    SessionAdded(SessionInfo),
+    SessionAdded(Box<SessionInfo>),
     /// Title, size, exit or status.
-    SessionChanged(SessionInfo),
+    SessionChanged(Box<SessionInfo>),
     SessionRemoved(SessionId),
     Bell(SessionId),
     /// The program asked to copy this text to the clipboard.
@@ -947,6 +982,9 @@ pub enum ServerEvent {
     QuestionsChanged,
     /// Worktrees were merged at once.
     MergedTogether(MergedTogether),
+    /// An agent said something new of the limits of its account: a list
+    /// that was asked for is out of date.
+    UsageChanged,
     /// The daemon was asked to stop every session and to stop, and does it
     /// next. A client that starts a daemon when it finds none must not do
     /// it when this one hangs up.
@@ -1094,9 +1132,17 @@ impl WireMessage for ClientMessage {
             ClientRequest::CloseSession(session) => {
                 (Some(session), Body::CloseSession(wire::CloseSession {}))
             }
-            ClientRequest::AgentEvent { session, event } => {
-                (Some(session), Body::AgentEvent(agent_event_to_wire(event)))
-            }
+            ClientRequest::AgentEvent {
+                session,
+                event,
+                takes_note,
+            } => (
+                Some(session),
+                Body::AgentEvent(wire::AgentEvent {
+                    takes_note: *takes_note,
+                    ..agent_event_to_wire(event)
+                }),
+            ),
             ClientRequest::AddRepository { path, name } => (
                 None,
                 Body::AddRepository(wire::AddRepository {
@@ -1284,13 +1330,20 @@ impl WireMessage for ClientMessage {
                     withdraw: *withdraw,
                 }),
             ),
+            ClientRequest::ReportUsage { session, usage } => {
+                (Some(session), Body::ReportUsage(usage_to_wire(usage)))
+            }
+            ClientRequest::ListUsage => (None, Body::ListUsage(wire::ListUsage {})),
             ClientRequest::Questions(request) => {
                 let (session, body) = questions::request_to_wire(request);
                 (session, Body::Questions(body))
             }
-            ClientRequest::DismissProposal(id) => (
+            ClientRequest::DismissProposal { id, reason } => (
                 None,
-                Body::DismissProposal(wire::DismissProposal { id: *id }),
+                Body::DismissProposal(wire::DismissProposal {
+                    id: *id,
+                    reason: reason.clone(),
+                }),
             ),
             ClientRequest::UnmarkReady { directory } => (
                 None,
@@ -1404,6 +1457,7 @@ impl WireMessage for ClientMessage {
             Some(Body::CloseSession(_)) => ClientRequest::CloseSession(session()?),
             Some(Body::AgentEvent(event)) => ClientRequest::AgentEvent {
                 session: session()?,
+                takes_note: event.takes_note,
                 event: agent_event_from_wire(event),
             },
             Some(Body::AddRepository(add)) => ClientRequest::AddRepository {
@@ -1489,9 +1543,17 @@ impl WireMessage for ClientMessage {
                 session: session()?,
                 proposal: proposal_from_wire(proposal),
             },
+            Some(Body::ReportUsage(usage)) => ClientRequest::ReportUsage {
+                session: session()?,
+                usage: usage_from_wire(usage),
+            },
+            Some(Body::ListUsage(_)) => ClientRequest::ListUsage,
             Some(Body::Questions(request)) => questions::request_from_wire(request, session)?
                 .map_or(ClientRequest::Unknown, ClientRequest::Questions),
-            Some(Body::DismissProposal(dismiss)) => ClientRequest::DismissProposal(dismiss.id),
+            Some(Body::DismissProposal(dismiss)) => ClientRequest::DismissProposal {
+                id: dismiss.id,
+                reason: dismiss.reason,
+            },
             Some(Body::HandOver(handed)) => ClientRequest::HandOver {
                 from: session()?,
                 to: session_id_from_wire(handed.to)?,
@@ -1575,6 +1637,7 @@ impl WireMessage for ServerMessage {
                     ServerReply::ProposedName(name) => {
                         Body::ProposedName(wire::ProposedName { name: name.clone() })
                     }
+                    ServerReply::Note(text) => Body::Note(wire::Note { text: text.clone() }),
                     ServerReply::Comparison(comparison) => Body::Comparison(wire::Comparison {
                         branch: comparison.branch.clone(),
                         base: comparison.base.clone(),
@@ -1588,6 +1651,9 @@ impl WireMessage for ServerMessage {
                     ServerReply::Lines(lines) => Body::Lines(lines::to_wire(lines)),
                     ServerReply::Questions(list) => Body::Questions(questions::to_wire(list)),
                     ServerReply::Number(number) => Body::Number(*number),
+                    ServerReply::Usage(usage) => Body::Usage(wire::UsageList {
+                        usage: usage.iter().map(usage_to_wire).collect(),
+                    }),
                     ServerReply::Document(document) => {
                         Body::Document(questions::document_to_wire(document))
                     }
@@ -1677,6 +1743,7 @@ impl WireMessage for ServerMessage {
                     ServerEvent::MergedTogether(merged) => {
                         Body::MergedTogether(merged_to_wire(merged))
                     }
+                    ServerEvent::UsageChanged => Body::UsageChanged(wire::UsageChanged {}),
                     ServerEvent::Quitting => Body::Quitting(wire::Quitting {}),
                 },
             ),
@@ -1714,7 +1781,7 @@ impl WireMessage for ServerMessage {
                     .collect::<Result<_, _>>()?,
             )),
             Some(Body::Session(session)) => {
-                reply(ServerReply::Session(session_from_wire(session)?))
+                reply(ServerReply::Session(Box::new(session_from_wire(session)?)))
             }
             Some(Body::Frame(frame)) => reply(ServerReply::Frame(Frame(frame))),
             Some(Body::Repository(repository)) => {
@@ -1727,6 +1794,7 @@ impl WireMessage for ServerMessage {
                     .collect(),
             )),
             Some(Body::ProposedName(proposed)) => reply(ServerReply::ProposedName(proposed.name)),
+            Some(Body::Note(note)) => reply(ServerReply::Note(note.text)),
             Some(Body::Comparison(comparison)) => reply(ServerReply::Comparison(Comparison {
                 branch: comparison.branch,
                 base: comparison.base,
@@ -1744,6 +1812,9 @@ impl WireMessage for ServerMessage {
                 reply(ServerReply::Questions(questions::from_wire(list)?))
             }
             Some(Body::Number(number)) => reply(ServerReply::Number(number)),
+            Some(Body::Usage(list)) => reply(ServerReply::Usage(
+                list.usage.into_iter().map(usage_from_wire).collect(),
+            )),
             Some(Body::Document(document)) => reply(ServerReply::Document(
                 questions::document_from_wire(document),
             )),
@@ -1794,12 +1865,12 @@ impl WireMessage for ServerMessage {
                     .collect(),
             )),
             Some(Body::SessionEvent(event)) => match event.event {
-                Some(session_event::Event::Added(session)) => {
-                    ServerMessage::Event(ServerEvent::SessionAdded(session_from_wire(session)?))
-                }
-                Some(session_event::Event::Changed(session)) => {
-                    ServerMessage::Event(ServerEvent::SessionChanged(session_from_wire(session)?))
-                }
+                Some(session_event::Event::Added(session)) => ServerMessage::Event(
+                    ServerEvent::SessionAdded(Box::new(session_from_wire(session)?)),
+                ),
+                Some(session_event::Event::Changed(session)) => ServerMessage::Event(
+                    ServerEvent::SessionChanged(Box::new(session_from_wire(session)?)),
+                ),
                 Some(session_event::Event::Removed(id)) => {
                     ServerMessage::Event(ServerEvent::SessionRemoved(session_id_from_wire(id)?))
                 }
@@ -1823,6 +1894,7 @@ impl WireMessage for ServerMessage {
             Some(Body::MergedTogether(merged)) => {
                 ServerMessage::Event(ServerEvent::MergedTogether(merged_from_wire(merged)))
             }
+            Some(Body::UsageChanged(_)) => ServerMessage::Event(ServerEvent::UsageChanged),
             Some(Body::Quitting(_)) => ServerMessage::Event(ServerEvent::Quitting),
             None => ServerMessage::Unknown,
         })
@@ -1964,6 +2036,7 @@ fn session_to_wire(session: &SessionInfo) -> wire::Session {
         status_detail: session.status_detail.clone(),
         status_unix_ms: session.status_unix_ms,
         background_tasks: session.background_tasks,
+        model: session.model.clone(),
         agent: session.agent.clone(),
         repository: session.repository.clone(),
         worktree: session.worktree.clone(),
@@ -2139,6 +2212,7 @@ fn session_from_wire(session: wire::Session) -> Result<SessionInfo, ProtocolErro
         status_detail: session.status_detail,
         status_unix_ms: session.status_unix_ms,
         background_tasks: session.background_tasks,
+        model: session.model,
         repository: session.repository,
         worktree: session.worktree,
         host_is_another_build: session.host_is_another_build,
@@ -2173,6 +2247,8 @@ fn agent_event_to_wire(event: &AgentEvent) -> wire::AgentEvent {
         key: event.key.clone(),
         conversation: event.conversation.clone(),
         background_tasks: event.background_tasks,
+        model: event.model.clone(),
+        takes_note: false,
     }
 }
 
@@ -2193,6 +2269,7 @@ fn agent_event_from_wire(event: wire::AgentEvent) -> AgentEvent {
         key: event.key,
         conversation: event.conversation,
         background_tasks: event.background_tasks,
+        model: event.model,
     }
 }
 
@@ -2349,6 +2426,7 @@ mod tests {
             status_detail: String::new(),
             status_unix_ms: 0,
             background_tasks: 0,
+            model: String::new(),
             repository: String::new(),
             worktree: String::new(),
             host_is_another_build: false,
@@ -2409,6 +2487,7 @@ mod tests {
             status_detail: detail.to_owned(),
             status_unix_ms: 1_798_000_060_000,
             background_tasks: u32::from(status == Status::Working),
+            model: "claude-opus-5-5".to_owned(),
             ..session(id)
         }
     }
@@ -2418,6 +2497,7 @@ mod tests {
             .detail("Bash: run the tests")
             .key("a96863dc")
             .conversation("bd1928a8-ced5-4400-81de-0b47fdcbde8e")
+            .model("claude-opus-5-5")
     }
 
     /// A session nothing runs in: what the daemon kept of it.
@@ -2539,10 +2619,12 @@ mod tests {
             ClientRequest::AgentEvent {
                 session: id.clone(),
                 event: blocked(),
+                takes_note: true,
             },
             ClientRequest::AgentEvent {
                 session: id,
                 event: AgentEvent::new(AgentEventKind::Unknown),
+                takes_note: false,
             },
             ClientRequest::TellAgent {
                 session: SessionId::new("3"),
@@ -2568,7 +2650,10 @@ mod tests {
                     ..Proposal::default()
                 },
             },
-            ClientRequest::DismissProposal(7),
+            ClientRequest::DismissProposal {
+                id: 7,
+                reason: "Done here already.".to_owned(),
+            },
             ClientRequest::HandOver {
                 from: SessionId::new("3"),
                 to: SessionId::new("4"),
@@ -2714,6 +2799,20 @@ mod tests {
                 offered: vec!["claude".to_owned(), "codex".to_owned()],
                 preferred: "claude".to_owned(),
             },
+            ClientRequest::ReportUsage {
+                session: SessionId::new("s1"),
+                usage: Usage {
+                    agent: "claude".to_owned(),
+                    limits: vec![crate::UsageLimit {
+                        minutes: crate::UsageLimit::FIVE_HOURS,
+                        used_percent: 23.5,
+                        resets_at: 1_798_161_000,
+                    }],
+                    mark: "1293".to_owned(),
+                    told_at: 0,
+                },
+            },
+            ClientRequest::ListUsage,
             ClientRequest::SetAgents {
                 offered: Vec::new(),
                 preferred: String::new(),
@@ -2861,18 +2960,20 @@ mod tests {
                 in_a_worktree("s8"),
             ]),
             ServerReply::Sessions(Vec::new()),
-            ServerReply::Session(session("s1")),
+            ServerReply::Session(Box::new(session("s1"))),
             ServerReply::Frame(frame()),
             ServerReply::Repository(repository()),
             ServerReply::Repositories(vec![repository()]),
             ServerReply::Repositories(Vec::new()),
             ServerReply::ProposedName("marmot".to_owned()),
+            ServerReply::Note("It was dismissed.".to_owned()),
             ServerReply::Lines(some_lines()),
             ServerReply::Questions(questions::tests::list()),
             ServerReply::Number(12),
             ServerReply::Document(Document {
                 name: "0043.md".to_owned(),
                 text: "# ADR\n".to_owned(),
+                path: String::new(),
             }),
             ServerReply::Lines(Vec::new()),
             ServerReply::Comparison(Comparison {
@@ -3013,6 +3114,17 @@ mod tests {
                 },
             ]),
             ServerReply::Agents(Vec::new()),
+            ServerReply::Usage(vec![Usage {
+                agent: "claude".to_owned(),
+                limits: vec![crate::UsageLimit {
+                    minutes: crate::UsageLimit::WEEK,
+                    used_percent: 12.,
+                    resets_at: 1_798_664_400,
+                }],
+                mark: String::new(),
+                told_at: 1_798_156_587,
+            }]),
+            ServerReply::Usage(Vec::new()),
         ];
         let mut messages: Vec<ServerMessage> = replies
             .into_iter()
@@ -3021,9 +3133,9 @@ mod tests {
             .collect();
         messages.extend(
             [
-                ServerEvent::SessionAdded(session("s1")),
-                ServerEvent::SessionChanged(exited("s1", Some(0))),
-                ServerEvent::SessionChanged(stopped("s1")),
+                ServerEvent::SessionAdded(Box::new(session("s1"))),
+                ServerEvent::SessionChanged(Box::new(exited("s1", Some(0)))),
+                ServerEvent::SessionChanged(Box::new(stopped("s1"))),
                 ServerEvent::SessionRemoved(id.clone()),
                 ServerEvent::Bell(id.clone()),
                 ServerEvent::ClipboardStore {
@@ -3033,6 +3145,7 @@ mod tests {
                 ServerEvent::WorktreesChanged,
                 ServerEvent::AgentsChanged,
                 ServerEvent::QuestionsChanged,
+                ServerEvent::UsageChanged,
                 ServerEvent::MergedTogether(MergedTogether {
                     repository: "gypaete".to_owned(),
                     base: "main".to_owned(),

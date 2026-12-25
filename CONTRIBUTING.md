@@ -73,12 +73,12 @@ Run these inside the development shell.
 | `run-gypaete list` | Builds and runs the command-line client; `--help` lists its commands |
 | `cargo build --workspace` | Builds the three programs. `cargo run -p gypaete-desktop` alone builds neither `gypaete` nor `gypaete-tray`, which the window needs next to it; `run-desktop` does |
 | `cargo test --workspace` | Runs the tests that need neither a display nor a graphics adapter |
-| `cargo test --workspace -- --ignored` | Runs the window tests (see below) |
+| `cargo test --workspace -- --ignored` | Runs the window tests on your graphics adapter (see below) |
 | `cargo fmt --all` | Formats the code |
 | `cargo clippy --workspace --all-targets -- --deny warnings` | Lints, as CI does |
 | `cargo deny check` | Licenses, banned crates, sources and security advisories |
 | `nixfmt flake.nix` | Formats the flake |
-| `nix flake check path:.` | Formatting, clippy, tests, licenses and the package build |
+| `nix flake check path:.` | Formatting, clippy, all the tests, window tests included, licenses and the package build |
 | `nix build path:.` / `nix run path:.` | Builds / runs the desktop app as a Nix package |
 | `nix run path:.#gypaete -- list` | Runs the command-line client of that package |
 
@@ -125,6 +125,13 @@ cache, which adds about 3% to the work.
 | The same with an empty cache, once for all worktrees | 259 s (CPU 3,637 s) | 96 s (CPU 1,159 s) |
 | `nix flake check` after a change to one file | 172 s (CPU 1,791 s) | 75 s (CPU 665 s) |
 | `nix flake check` after a change of dependencies | 354 s (CPU 3,508 s) | 274 s (CPU 3,351 s) |
+
+Since 2026-12-25, `nix flake check` runs the window tests too, on a software
+renderer (see [Tests](#tests)). On the same machine, while other builds kept
+its processors busy (a load of 13 to 17), they took 48 to 57 s in the build
+sandbox, and 79 s with a load of 25. With the graphics card,
+`cargo test --workspace -- --ignored` took 68 s under a load of 27 to 30.
+Nothing more is compiled for them.
 
 The window of a development build is as quick to use as before: a frame is
 built in 0.85 ms (p50, `--bench-typing`), against 0.69 ms with every
@@ -297,12 +304,17 @@ There are six kinds, from the cheapest to the most complete:
   directory of their own that the test cleans up.
 - **Window tests** (`crates/gypaete-desktop/src/window_tests.rs`): the same,
   through a real GPUI window that is rendered to an image instead of a screen.
-  They press keys and look at pixels. They need a graphics adapter (a software
-  one is enough) and installed fonts, which a Nix build sandbox does not have,
-  so they are marked `#[ignore]`: `nix flake check` and CI do not run them.
-  Run them yourself when you touch the desktop crate. Set
+  They press keys and look at pixels. They need a graphics adapter and fonts,
+  so plain `cargo test` skips them (they are marked `#[ignore]`):
+  `cargo test --workspace -- --ignored` runs them on your graphics adapter,
+  while you work on the desktop crate. `nix flake check`, and with it
+  `.gypaete/check` and CI, runs them in the build sandbox, on lavapipe, the
+  Vulkan renderer of Mesa that runs on the processor, and with the DejaVu
+  fonts the flake gives: what they draw there does not depend on the
+  graphics card. (No CI run has had them yet.) Set
   `GYPAETE_SCREENSHOT_DIR` to a directory to keep the images they render.
-  The pictures of the README are window tests as well: see below.
+  The pictures of the README are window tests as well (see below): without
+  `GYPAETE_README_DIR`, they are played and write nothing.
 - **Icon tests** (`crates/gypaete-tray/tests/`): the real `gypaete-tray` on
   a session bus the test starts for itself, so that nothing reaches the bus
   of your desktop, read and clicked as the panel of a desktop would. They
@@ -345,8 +357,7 @@ Prefer a small dependency you understand to a large one you do not.
 
 1. Branch from `main`.
 2. Keep the change focused; split unrelated work.
-3. Make sure `nix flake check path:.` passes, and the window tests if you
-   touched the desktop crate.
+3. Make sure `nix flake check path:.` passes.
 4. Describe what changed and why, and how you verified it.
 
 ## Licensing of contributions

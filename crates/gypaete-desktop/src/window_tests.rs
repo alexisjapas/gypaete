@@ -3,8 +3,9 @@
 //! the real renderer drawing into an image instead of onto a screen.
 //!
 //! They need a graphics adapter (a software one is enough) and at least one
-//! installed font, which a build sandbox does not have: they are ignored by
-//! default and run with `cargo test -p gypaete-desktop -- --ignored`.
+//! installed font. `cargo test` skips them unless it is given `-- --ignored`.
+//! `nix flake check` runs them in its build sandbox, on lavapipe and the
+//! fonts the flake gives.
 //! Set `GYPAETE_SCREENSHOT_DIR` to keep the rendered images.
 
 mod questions;
@@ -701,6 +702,34 @@ impl Harness {
         }
     }
 
+    /// Draws frames until the screen shown is the one the host holds, with
+    /// everything sent to the host so far dealt with: a scroll that is on
+    /// its way is not still to come. The host handles requests in the order
+    /// it got them, and a frame it owes goes before the answer to a question
+    /// asked after the change. So a question, then a frame drawn, brings the
+    /// screen up to date; the screen is settled when a second round adds
+    /// nothing.
+    fn settle(&mut self) {
+        let deadline = Instant::now() + TIMEOUT;
+        let mut before = self.screen();
+        loop {
+            let view = self.view();
+            let (reader, numbering) = self
+                .cx
+                .update(|cx| view.read(cx).host_barrier())
+                .expect("the session shown numbers its lines");
+            // Nothing is asked for in particular: the answer is the point.
+            reader.read(numbering, 0..0).expect("the host answers");
+            self.draw();
+            let now = self.screen();
+            if now == before {
+                return;
+            }
+            assert!(Instant::now() < deadline, "the screen never settled");
+            before = now;
+        }
+    }
+
     /// Draws frames until the primary selection holds something else than
     /// `before`: what is out of sight is read from the host first.
     fn primary_after(&mut self, before: Option<&str>) -> String {
@@ -1372,13 +1401,11 @@ fn a_drag_past_the_top_scrolls_and_selects_until_it_is_released() {
     // Back inside, it stops: time goes on, and nothing moves.
     harness.drag_on_to((0.2, 0.5), Modifiers::default());
     assert!(!harness.scrolls_to_select());
-    harness.draw();
-    std::thread::sleep(Duration::from_millis(50));
-    harness.draw();
+    // What was asked of the host before is over once it has answered.
+    harness.settle();
     let stopped = harness.screen();
     harness.cx.advance_clock(Duration::from_secs(2));
-    std::thread::sleep(Duration::from_millis(50));
-    harness.draw();
+    harness.settle();
     assert_eq!(harness.screen().display_offset, stopped.display_offset);
 
     // What is on the screen is highlighted to its last row.
@@ -2375,6 +2402,7 @@ fn line(repository: &str, worktree: &str, listed: Option<usize>, last: bool) -> 
         place: Place::new(repository, worktree),
         listed,
         last,
+        merge: None,
     })
 }
 
@@ -3697,6 +3725,26 @@ fn what_an_agent_proposes_is_started_by_a_click() {
     harness.click_on(&place("app", &here.0.worktree));
     harness.draw();
     assert!(is_shown(&mut harness));
+    // Why it is dismissed is written in its box, which takes the keys once
+    // it is clicked, and Enter dismisses it.
+    harness.click_on("reason-of-proposal");
+    review::type_words(&mut harness, "Done here already");
+    harness.picture("proposal_reason");
+    harness.act(|window, _, cx| {
+        let written: Vec<&str> = window
+            .reasons
+            .values()
+            .map(|reason| reason.written(cx))
+            .collect();
+        assert_eq!(written, ["Done here already"]);
+    });
+    harness.press("enter");
+    harness.wait_for_window("it is gone", |window| {
+        proposed(window, 0) && window.reasons.is_empty()
+    });
+    // Without one, Dismiss is all it takes.
+    propose("a-third");
+    harness.wait_for_window("it is proposed", |window| proposed(window, 1));
     harness.click_on("dismiss-proposal");
     harness.wait_for_window("it is gone", |window| proposed(window, 0));
 }
@@ -5536,6 +5584,8 @@ fn a_folded_list_stacks_the_worktrees_under_their_repository() {
     assert_eq!(main.size.width, main.size.height);
     assert!(first.size.width < main.size.width && main.bottom() <= first.top());
     assert!(first.top() == second.top() && first.right() < second.left());
+    // Their edges are those of the main working tree.
+    assert_eq!((first.left(), second.right()), (main.left(), main.right()));
     assert!(third.left() == first.left() && first.bottom() < third.top());
 
     // Another one is: seven, and how many are left out.

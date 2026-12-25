@@ -79,7 +79,7 @@ Repositories and worktrees:
       -a, --agent <agent>       What it runs with. With --in and --name all
       -m, --model <model>       three are needed: the user reads them before
       -e, --effort <effort>     they start it, and can change them
-  ask [--read <file>] <title>
+  ask [--read <file>] [--replaces <number>] <title>
                             Ask the user of the session this is typed in to
                             decide something: for its agent to type. What
                             they have to know, the questions and their
@@ -88,8 +88,15 @@ Repositories and worktrees:
                             answer comes to the agent as a message
   ask --answered <number> <answer>
                             Say what the user answered in the terminal
+  ask --withdraw <number> <why>
+                            Take back a question of this session that the
+                            user has not answered
   follow <point>            Write down something the user wants to come back
                             to, among what waits for them in the window
+  tell <title>              Show the user of the session this is typed in
+                            an explanation, beside its terminal: for its
+                            agent to type. The Markdown is on the standard
+                            input; tell --help says when
 
   daemon                    Run the daemon in the foreground; the other
                             commands start one when none is running
@@ -180,14 +187,25 @@ pub(crate) enum Command {
         title: String,
         /// What to read before answering.
         document: Option<PathBuf>,
+        /// The question of the same session it takes the place of.
+        replaces: Option<u64>,
     },
     /// Say what the user answered to a question in the terminal.
     Answered {
         id: u64,
         answer: String,
     },
+    /// Take back a question that is not answered.
+    Withdraw {
+        id: u64,
+        reason: String,
+    },
     /// Write down something to come back to.
     Follow(String),
+    TellHelp,
+    /// Show the user an explanation, which the standard input has, under
+    /// this title.
+    Tell(String),
     Daemon {
         /// In the place of the daemon that runs, instead of leaving it
         /// alone.
@@ -202,6 +220,11 @@ pub(crate) enum Command {
     /// not by hand: the argument is the name of the agent, and what it says
     /// comes on the standard input.
     Hook(Vec<OsString>),
+    /// Shows the status line of an agent, and reports what it says there of
+    /// the limits of its account. Run by the agent, not by hand: the
+    /// arguments are the name of the agent, then `--then` and the command of
+    /// the status line the user had, if they had one.
+    StatusLine(Vec<OsString>),
     /// Runs a setup script, then becomes a program. Started by the daemon
     /// in a session whose worktree was just created, not by hand: the
     /// arguments are the script, `--`, then the program and its arguments,
@@ -268,6 +291,9 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command,
     if command == "hook" {
         return Ok(Command::Hook(args.collect()));
     }
+    if command == "status-line" {
+        return Ok(Command::StatusLine(args.collect()));
+    }
     if command == "keep-environment" {
         return Ok(Command::KeepEnvironment(args.collect()));
     }
@@ -312,6 +338,7 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command,
         "propose" => parse_propose(rest),
         "ask" => parse_ask(rest),
         "follow" => parse_follow(rest),
+        "tell" => parse_tell(rest),
         _ => Err(format!("{command:?} is not a command")),
     }
 }
@@ -584,7 +611,9 @@ fn parse_ask(args: Vec<String>) -> Result<Command, String> {
         return Ok(Command::AskHelp);
     }
     let mut document = None;
-    let mut answered = None;
+    let mut replaces = None;
+    // What is said of a question that is there: answered, or taken back.
+    let mut about: Option<(&str, u64)> = None;
     let mut words = Vec::new();
     let mut args = Arguments::new("ask", args);
     while let Some(argument) = args.next() {
@@ -592,12 +621,16 @@ fn parse_ask(args: Vec<String>) -> Result<Command, String> {
             Argument::Option(option, inline) => match option.as_str() {
                 "-h" | "--help" => return Ok(Command::AskHelp),
                 "--read" => document = Some(PathBuf::from(args.value(&option, inline)?)),
-                "--answered" => {
+                "--answered" | "--withdraw" | "--replaces" => {
                     let number = args.value(&option, inline)?;
                     let id = number
                         .parse()
                         .map_err(|_| format!("{number:?} is not the number of a question"))?;
-                    answered = Some(id);
+                    match option.as_str() {
+                        "--replaces" => replaces = Some(id),
+                        "--answered" => about = Some(("--answered", id)),
+                        _ => about = Some(("--withdraw", id)),
+                    }
                 }
                 _ => return Err(args.unknown(&option)),
             },
@@ -606,20 +639,26 @@ fn parse_ask(args: Vec<String>) -> Result<Command, String> {
         }
     }
     let words = words.join(" ");
-    match answered {
-        Some(_) if words.is_empty() => {
+    match about {
+        Some((option, _)) if document.is_some() || replaces.is_some() => Err(format!(
+            "ask {option} takes neither a file nor a question to replace: it is about one that \
+             is there"
+        )),
+        Some(("--answered", _)) if words.is_empty() => {
             Err("ask --answered expects what the user decided".to_owned())
         }
-        Some(_) if document.is_some() => {
-            Err("ask --answered takes nothing to read: the question has it".to_owned())
+        Some(("--answered", id)) => Ok(Command::Answered { id, answer: words }),
+        Some(_) if words.is_empty() => {
+            Err("ask --withdraw expects why, in one line: the user reads it".to_owned())
         }
-        Some(id) => Ok(Command::Answered { id, answer: words }),
+        Some((_, id)) => Ok(Command::Withdraw { id, reason: words }),
         None if words.is_empty() => {
             Err("ask expects what it is about, in one line; ask --help says the rest".to_owned())
         }
         None => Ok(Command::Ask {
             title: words,
             document,
+            replaces,
         }),
     }
 }
@@ -638,6 +677,25 @@ fn parse_follow(args: Vec<String>) -> Result<Command, String> {
         return Err("follow expects what to come back to".to_owned());
     }
     Ok(Command::Follow(words.join(" ")))
+}
+
+fn parse_tell(args: Vec<String>) -> Result<Command, String> {
+    let mut words = Vec::new();
+    let mut args = Arguments::new("tell", args);
+    while let Some(argument) = args.next() {
+        match argument {
+            Argument::Option(option, _) if matches!(option.as_str(), "-h" | "--help") => {
+                return Ok(Command::TellHelp);
+            }
+            Argument::Option(option, _) => return Err(args.unknown(&option)),
+            Argument::Word(word) => words.push(word),
+            Argument::End => words.extend(args.rest.by_ref()),
+        }
+    }
+    if words.is_empty() {
+        return Ok(Command::TellHelp);
+    }
+    Ok(Command::Tell(words.join(" ")))
 }
 
 fn parse_ready(args: Vec<String>) -> Result<Command, String> {
@@ -688,8 +746,27 @@ mod tests {
             Ok(Command::Ask {
                 title: "Accept it".to_owned(),
                 document: Some(PathBuf::from("docs/adr/0043.md")),
+                replaces: None,
             })
         );
+        assert_eq!(
+            ask(&["--replaces", "16", "--read", "a.md", "Accept", "it"]),
+            Ok(Command::Ask {
+                title: "Accept it".to_owned(),
+                document: Some(PathBuf::from("a.md")),
+                replaces: Some(16),
+            })
+        );
+        assert_eq!(
+            ask(&["--withdraw", "16", "Asked", "again"]),
+            Ok(Command::Withdraw {
+                id: 16,
+                reason: "Asked again".to_owned(),
+            })
+        );
+        assert!(ask(&["--withdraw", "16"]).is_err());
+        assert!(ask(&["--withdraw", "16", "--replaces", "15", "Why"]).is_err());
+        assert!(ask(&["--replaces", "x", "Title"]).is_err());
         assert_eq!(
             ask(&["--answered", "12", "Yes, both"]),
             Ok(Command::Answered {
@@ -708,6 +785,13 @@ mod tests {
         assert_eq!(follow(&["Try the", "icon"]), point);
         assert!(follow(&[]).is_err());
         assert!(follow(&["--done", "1"]).is_err());
+
+        let tell = |words: &[&str]| parse_words(&[&["tell"], words].concat());
+        assert_eq!(tell(&[]), Ok(Command::TellHelp));
+        assert_eq!(tell(&["Why", "--help"]), Ok(Command::TellHelp));
+        let told = Ok(Command::Tell("Why it compiles".to_owned()));
+        assert_eq!(tell(&["Why it", "compiles"]), told);
+        assert!(tell(&["--read", "a", "Why"]).is_err());
     }
 
     #[test]

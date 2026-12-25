@@ -1,5 +1,5 @@
-//! What agents ask their user, what the user answers, and the points they
-//! follow (ADR 0043).
+//! What agents ask their user, what the user answers, the points they
+//! follow (ADR 0043), and the sheets agents tell them (ADR 0049).
 //!
 //! It is kept on disk, beside the list of sessions: a question outlives the
 //! session that asks it, and the daemon. Whoever changes something is
@@ -21,7 +21,7 @@ use std::thread::{self, JoinHandle};
 use gypaete_agents::Agent;
 use gypaete_proto::{
     Ask, Document, ErrorCode, ErrorReply, FollowUp, Query, QueryAnswer, Question, QuestionChange,
-    QuestionList, QuestionStep, ServerReply, SessionId, SessionInfo,
+    QuestionList, QuestionStep, ServerReply, SessionId, SessionInfo, Sheet, Tell,
 };
 use serde_json::{Value, json};
 
@@ -53,10 +53,13 @@ const TEXT_CHARACTERS: usize = 300;
 const CHOICE_CHARACTERS: usize = 200;
 const WHY_CHARACTERS: usize = 1000;
 const FOLLOWED_CHARACTERS: usize = 1000;
+const REASON_CHARACTERS: usize = 300;
 /// And in bytes, for what can be long.
 const CONTEXT_BYTES: usize = 12 << 10;
 const NOTE_BYTES: usize = 8 << 10;
 const DOCUMENT_BYTES: usize = 256 << 10;
+/// An explanation longer than this is not read beside a terminal.
+const SHEET_BYTES: usize = 64 << 10;
 
 /// A question, with the text of what there is to read with it: clients ask
 /// for it when it is read.
@@ -64,6 +67,16 @@ const DOCUMENT_BYTES: usize = 256 << 10;
 struct Kept {
     question: Question,
     document: String,
+    /// Where the document was read, to tell its agent when it changes;
+    /// empty when it is not known.
+    path: String,
+}
+
+/// A sheet, with its text: clients ask for it when it is read.
+#[derive(Clone, Debug, PartialEq)]
+struct Told {
+    sheet: Sheet,
+    text: String,
 }
 
 /// All there is to write, as it is at one time.
@@ -73,6 +86,7 @@ struct All {
     next: u64,
     questions: Vec<Kept>,
     follow_ups: Vec<FollowUp>,
+    sheets: Vec<Told>,
 }
 
 /// What was before a change, by its identifier: `None` for what was not
@@ -81,6 +95,7 @@ struct All {
 struct Before {
     questions: Vec<(u64, Option<Kept>)>,
     follow_ups: Vec<(u64, Option<FollowUp>)>,
+    sheets: Vec<(u64, Option<Told>)>,
 }
 
 /// What whoever asked for a change is answered once it is on disk.
@@ -152,6 +167,12 @@ impl Questions {
                 .map(|kept| kept.question.clone())
                 .collect(),
             follow_ups: self.all.follow_ups.clone(),
+            sheets: self
+                .all
+                .sheets
+                .iter()
+                .map(|told| told.sheet.clone())
+                .collect(),
         }
     }
 
@@ -164,8 +185,10 @@ impl Questions {
             .iter()
             .flat_map(|kept| [&kept.question.session, &kept.question.to]);
         let followed = self.all.follow_ups.iter().map(|one| &one.session);
+        let told = self.all.sheets.iter().map(|told| &told.sheet.session);
         asked
             .chain(followed)
+            .chain(told)
             .filter_map(|session| session.as_ref()?.as_str().parse().ok())
             .max()
             .unwrap_or(0)
@@ -183,15 +206,21 @@ impl Questions {
         now: u64,
     ) -> Result<(), ErrorReply> {
         let ask = checked_ask(ask)?;
+        if let Some(id) = ask.replaces {
+            self.own_and_open(&from.id, id)?;
+        }
         let of_this_one = |kept: &&Kept| {
             kept.question.is_open() && kept.question.session.as_ref() == Some(&from.id)
         };
+        // Asked again under the same title, it is replaced too.
         let replaced: Vec<u64> = self
             .all
             .questions
             .iter()
             .filter(of_this_one)
-            .filter(|kept| kept.question.title == ask.title)
+            .filter(|kept| {
+                kept.question.title == ask.title || Some(kept.question.id) == ask.replaces
+            })
             .map(|kept| kept.question.id)
             .collect();
         let open = self.all.questions.iter().filter(of_this_one).count();
@@ -205,10 +234,20 @@ impl Questions {
             ));
         }
         let mut before = Before::default();
-        for id in replaced {
-            before.questions.push((id, self.take(id)));
-        }
         let id = self.next_id();
+        // What it replaces stays, to be read, and says by what.
+        for old in &replaced {
+            if let Some(kept) = self
+                .all
+                .questions
+                .iter_mut()
+                .find(|kept| kept.question.id == *old)
+            {
+                before.questions.push((*old, Some(kept.clone())));
+                kept.question.step = QuestionStep::Replaced(id);
+                kept.question.step_unix_ms = now;
+            }
+        }
         before.questions.push((id, None));
         let document = ask.document.unwrap_or_default();
         self.all.questions.push(Kept {
@@ -227,11 +266,110 @@ impl Questions {
                 step: QuestionStep::Open,
                 asked_unix_ms: now,
                 step_unix_ms: now,
+                replaces: ask.replaces.or_else(|| replaced.first().copied()),
+                document_changed: false,
             },
             document: document.text,
+            path: document.path,
         });
         self.promise(request, ServerReply::Number(id), before);
         Ok(())
+    }
+
+    /// The agent of `session` takes back a question it asked, for `reason`:
+    /// it is over, and was not answered.
+    pub(crate) fn withdraw(
+        &mut self,
+        request: Request,
+        session: &SessionId,
+        id: u64,
+        reason: &str,
+        now: u64,
+    ) -> Result<(), ErrorReply> {
+        self.own_and_open(session, id)?;
+        let reason = in_one_line(reason);
+        if reason.is_empty() || reason.chars().count() > REASON_CHARACTERS {
+            return Err(ErrorReply::new(
+                ErrorCode::Invalid,
+                format!(
+                    "say why in one line, of {REASON_CHARACTERS} characters at most: the user \
+                     reads it where the question was"
+                ),
+            ));
+        }
+        self.change(request, id, now, |question| {
+            question.step = QuestionStep::Withdrawn(reason);
+        });
+        Ok(())
+    }
+
+    /// Refuses what the agent of `session` does to question `id`, unless it
+    /// asked it and the user has not answered it.
+    fn own_and_open(&self, session: &SessionId, id: u64) -> Result<(), ErrorReply> {
+        let question = &self.get(id)?.question;
+        if question.session.as_ref() != Some(session) {
+            return Err(ErrorReply::new(
+                ErrorCode::Invalid,
+                format!("question {id} was not asked from this session"),
+            ));
+        }
+        match &question.step {
+            QuestionStep::Open => Ok(()),
+            QuestionStep::Held(_) | QuestionStep::Written => Err(ErrorReply::new(
+                ErrorCode::Failed,
+                format!(
+                    "the user answered question {id} already, and the answer comes to you as a \
+                     message: go by it, and ask anew only what it leaves open"
+                ),
+            )),
+            _ => Err(over(question)),
+        }
+    }
+
+    /// What the agent of `session` is to be told as its turn ends: which of
+    /// the documents of its open questions are no longer what it asked
+    /// about, once each. The files are read now, and only those: a few
+    /// small files, once a turn.
+    pub(crate) fn at_turn_end(&mut self, session: &SessionId) -> Option<String> {
+        let mut changed = Vec::new();
+        for kept in &mut self.all.questions {
+            let question = &kept.question;
+            let is_to_look_at = question.is_open()
+                && question.session.as_ref() == Some(session)
+                && !question.document_changed
+                && !kept.path.is_empty();
+            if !is_to_look_at {
+                continue;
+            }
+            let now =
+                std::fs::read(&kept.path).map(|bytes| cleaned(&String::from_utf8_lossy(&bytes)));
+            if now.is_ok_and(|now| now == kept.document) {
+                continue;
+            }
+            changed.push((question.id, question.document.clone()));
+            kept.question.document_changed = true;
+        }
+        if changed.is_empty() {
+            return None;
+        }
+        self.changed = true;
+        self.write();
+        let program = std::env::current_exe().map_or_else(
+            |_| "gypaete".to_owned(),
+            |path| gypaete_agents::shell_word(&path.to_string_lossy()),
+        );
+        let which: Vec<String> = changed
+            .iter()
+            .map(|(id, name)| format!("question {id} ({name})"))
+            .collect();
+        Some(format!(
+            "Gypaete: the file you gave with {} changed since you asked, or is gone. The user \
+             would read the text it had then, and decide on it. Unless it changed only in form, \
+             ask again with `{program} ask --replaces <number> --read <file> \"<title>\"`, or \
+             take the question back with `{program} ask --withdraw <number> \"<why>\"`. Then end \
+             your turn.",
+            which.join(" and ")
+        ))
     }
 
     /// Takes in what the user answers, for the agent of `to` to be given it;
@@ -338,8 +476,84 @@ impl Questions {
         Ok(())
     }
 
-    /// The text of what goes with a question.
+    /// Takes in what the agent of `from` explains. `request` is answered once
+    /// it is on disk.
+    pub(crate) fn tell(
+        &mut self,
+        request: Request,
+        from: &SessionInfo,
+        tell: Tell,
+        now: u64,
+    ) -> Result<(), ErrorReply> {
+        let refused = |why: String| Err(ErrorReply::new(ErrorCode::Invalid, why));
+        let title = in_one_line(&tell.title);
+        if title.is_empty() || title.chars().count() > TITLE_CHARACTERS {
+            return refused(format!(
+                "the title is to say what it explains in one line, of {TITLE_CHARACTERS} \
+                 characters at most"
+            ));
+        }
+        let text = checked_text("the explanation", &tell.text, SHEET_BYTES)?;
+        if text.is_empty() {
+            return refused(
+                "there is nothing to read: the text comes on the standard input".into(),
+            );
+        }
+        let replaced: Vec<u64> = self
+            .all
+            .sheets
+            .iter()
+            .filter(|told| told.sheet.session.as_ref() == Some(&from.id))
+            .filter(|told| told.sheet.title == title)
+            .map(|told| told.sheet.id)
+            .collect();
+        let mut before = Before::default();
+        for id in replaced {
+            let index = self.all.sheets.iter().position(|told| told.sheet.id == id);
+            let gone = index.map(|index| self.all.sheets.remove(index));
+            before.sheets.push((id, gone));
+        }
+        let id = self.next_id();
+        before.sheets.push((id, None));
+        self.all.sheets.push(Told {
+            sheet: Sheet {
+                id,
+                session: Some(from.id.clone()),
+                repository: from.repository.clone(),
+                worktree: from.worktree.clone(),
+                agent: from.agent.clone(),
+                title,
+                told_unix_ms: now,
+                seen_unix_ms: None,
+            },
+            text,
+        });
+        self.promise(request, ServerReply::Number(id), before);
+        Ok(())
+    }
+
+    /// Takes note that the user had these sheets on the screen. Those that
+    /// are gone are no matter.
+    pub(crate) fn seen(&mut self, request: Request, ids: &[u64], now: u64) {
+        let mut before = Before::default();
+        for told in &mut self.all.sheets {
+            if ids.contains(&told.sheet.id) && told.sheet.seen_unix_ms.is_none() {
+                before.sheets.push((told.sheet.id, Some(told.clone())));
+                told.sheet.seen_unix_ms = Some(now);
+            }
+        }
+        self.promise(request, ServerReply::Ok, before);
+    }
+
+    /// The text of what goes with a question, or of a sheet.
     pub(crate) fn document(&self, id: u64) -> Result<Document, ErrorReply> {
+        if let Some(told) = self.all.sheets.iter().find(|told| told.sheet.id == id) {
+            return Ok(Document {
+                name: told.sheet.title.clone(),
+                text: told.text.clone(),
+                path: String::new(),
+            });
+        }
         let kept = self.get(id)?;
         if kept.question.document.is_empty() {
             return Err(ErrorReply::new(
@@ -350,6 +564,7 @@ impl Questions {
         Ok(Document {
             name: kept.question.document.clone(),
             text: kept.document.clone(),
+            path: String::new(),
         })
     }
 
@@ -549,12 +764,6 @@ impl Questions {
         })
     }
 
-    fn take(&mut self, id: u64) -> Option<Kept> {
-        let mut all = self.all.questions.iter();
-        let index = all.position(|kept| kept.question.id == id)?;
-        Some(self.all.questions.remove(index))
-    }
-
     /// Changes a question that is there, for whoever asked.
     fn change(&mut self, request: Request, id: u64, now: u64, change: impl FnOnce(&mut Question)) {
         let mut before = Before::default();
@@ -653,17 +862,30 @@ impl Questions {
             self.all.follow_ups.retain(|known| known.id != id);
             self.all.follow_ups.extend(kept);
         }
+        for (id, told) in before.sheets {
+            self.all.sheets.retain(|known| known.sheet.id != id);
+            self.all.sheets.extend(told);
+        }
         self.all.questions.sort_by_key(|kept| kept.question.id);
         self.all.follow_ups.sort_by_key(|one| one.id);
+        self.all.sheets.sort_by_key(|told| told.sheet.id);
     }
 
-    /// Of what is over, only the last of each repository is kept.
+    /// Of what is over, only the last of each repository is kept, and so of
+    /// the sheets.
     fn forget_the_oldest(&mut self) {
         let All {
             questions,
             follow_ups,
+            sheets,
             ..
         } = &mut self.all;
+        let told = sheets.iter().map(|told| {
+            let sheet = &told.sheet;
+            (sheet.repository.as_str(), sheet.told_unix_ms, sheet.id)
+        });
+        let gone = oldest(told.collect());
+        sheets.retain(|told| !gone.contains(&told.sheet.id));
         let over = questions.iter().filter_map(|kept| {
             let Question {
                 id,
@@ -705,6 +927,8 @@ fn over(question: &Question) -> ErrorReply {
     let id = question.id;
     let why = match question.step {
         QuestionStep::PutAway => format!("the user put question {id} away without an answer"),
+        QuestionStep::Withdrawn(_) => format!("question {id} was taken back"),
+        QuestionStep::Replaced(by) => format!("question {id} was replaced by question {by}"),
         _ => format!("question {id} was answered already"),
     };
     ErrorReply::new(ErrorCode::Failed, why)
@@ -807,7 +1031,11 @@ fn checked_ask(ask: Ask) -> Result<Ask, ErrorReply> {
             if name.is_empty() || text.is_empty() {
                 return refused("there is nothing in the document to read".to_owned());
             }
-            Some(Document { name, text })
+            Some(Document {
+                name,
+                text,
+                path: document.path,
+            })
         }
     };
     Ok(Ask {
@@ -815,6 +1043,7 @@ fn checked_ask(ask: Ask) -> Result<Ask, ErrorReply> {
         context,
         queries,
         document,
+        replaces: ask.replaces,
     })
 }
 
@@ -914,6 +1143,13 @@ fn render(all: &All) -> String {
                 "queries": queries,
                 "document": question.document,
                 "document_text": kept.document,
+                "document_path": kept.path,
+                "replaced_by": match question.step {
+                    QuestionStep::Replaced(by) => Some(by),
+                    _ => None,
+                },
+                "replaces": question.replaces,
+                "document_changed": question.document_changed,
                 "answers": answers,
                 "step": step,
                 "words": words,
@@ -937,6 +1173,24 @@ fn render(all: &All) -> String {
             })
         })
         .collect();
+    let sheets: Vec<Value> = all
+        .sheets
+        .iter()
+        .map(|told| {
+            let sheet = &told.sheet;
+            json!({
+                "id": sheet.id,
+                "session": name(&sheet.session),
+                "repository": sheet.repository,
+                "worktree": sheet.worktree,
+                "agent": sheet.agent,
+                "title": sheet.title,
+                "text": told.text,
+                "told_unix_ms": sheet.told_unix_ms,
+                "seen_unix_ms": sheet.seen_unix_ms,
+            })
+        })
+        .collect();
     let mut text = format!(
         "{:#}",
         json!({
@@ -944,6 +1198,7 @@ fn render(all: &All) -> String {
             "next": all.next,
             "questions": questions,
             "follow_ups": follow_ups,
+            "sheets": sheets,
         })
     );
     text.push('\n');
@@ -961,10 +1216,12 @@ fn step_to_text(step: &QuestionStep) -> (&'static str, &str) {
         QuestionStep::InTerminal(answer) => ("in_terminal", answer),
         QuestionStep::ByHand => ("by_hand", ""),
         QuestionStep::PutAway => ("put_away", ""),
+        QuestionStep::Withdrawn(why) => ("withdrawn", why),
+        QuestionStep::Replaced(_) => ("replaced", ""),
     }
 }
 
-fn step_from_text(step: &str, words: String) -> Result<QuestionStep, String> {
+fn step_from_text(step: &str, words: String, by: Option<u64>) -> Result<QuestionStep, String> {
     Ok(match step {
         "open" => QuestionStep::Open,
         "answered" => QuestionStep::Held(String::new()),
@@ -973,6 +1230,8 @@ fn step_from_text(step: &str, words: String) -> Result<QuestionStep, String> {
         "in_terminal" => QuestionStep::InTerminal(words),
         "by_hand" => QuestionStep::ByHand,
         "put_away" => QuestionStep::PutAway,
+        "withdrawn" => QuestionStep::Withdrawn(words),
+        "replaced" => QuestionStep::Replaced(by.ok_or("a question in it was replaced by nothing")?),
         _ => return Err(format!("a question in it is at an unknown step, {step:?}")),
     })
 }
@@ -1004,17 +1263,40 @@ fn parse(text: &str) -> Result<All, String> {
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
+    // A file from before there were sheets has none.
+    let sheets = value.get("sheets").and_then(Value::as_array);
+    let sheets = sheets
+        .into_iter()
+        .flatten()
+        .map(|entry| {
+            Ok(Told {
+                sheet: Sheet {
+                    id: number(entry, "id").ok_or("a sheet in it has no number")?,
+                    session: Some(session(entry, "session").ok_or("a sheet in it is nobody's")?),
+                    repository: string(entry, "repository"),
+                    worktree: string(entry, "worktree"),
+                    agent: string(entry, "agent"),
+                    title: string(entry, "title"),
+                    told_unix_ms: number(entry, "told_unix_ms").unwrap_or(0),
+                    seen_unix_ms: number(entry, "seen_unix_ms"),
+                },
+                text: string(entry, "text"),
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
     // Whatever the file says, no number is given twice.
     let highest = questions
         .iter()
         .map(|kept| kept.question.id)
         .chain(follow_ups.iter().map(|one| one.id))
+        .chain(sheets.iter().map(|told| told.sheet.id))
         .max()
         .unwrap_or(0);
     Ok(All {
         next: number(&value, "next").unwrap_or(1).max(highest + 1),
         questions,
         follow_ups,
+        sheets,
     })
 }
 
@@ -1078,11 +1360,21 @@ fn question_from_json(entry: &Value) -> Result<Kept, String> {
             queries,
             document: string(entry, "document"),
             answers,
-            step: step_from_text(&string(entry, "step"), string(entry, "words"))?,
+            step: step_from_text(
+                &string(entry, "step"),
+                string(entry, "words"),
+                number(entry, "replaced_by"),
+            )?,
             asked_unix_ms: number(entry, "asked_unix_ms").unwrap_or(0),
             step_unix_ms: number(entry, "step_unix_ms").unwrap_or(0),
+            replaces: number(entry, "replaces"),
+            document_changed: entry
+                .get("document_changed")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
         },
         document: string(entry, "document_text"),
+        path: string(entry, "document_path"),
     })
 }
 
@@ -1213,6 +1505,7 @@ mod tests {
                 recommended: Some(0),
             }],
             document: None,
+            replaces: None,
         }
     }
 
@@ -1240,6 +1533,7 @@ mod tests {
             status_detail: String::new(),
             status_unix_ms: 0,
             background_tasks: 0,
+            model: String::new(),
             repository: "app".to_owned(),
             worktree: worktree.to_owned(),
             host_is_another_build: false,
@@ -1399,17 +1693,128 @@ mod tests {
     fn a_session_does_not_ask_too_much_and_replaces_what_it_asks_again() {
         let mut bench = Bench::new();
         let here = session("1", "bones");
+        let mut first = 0;
         for number in 0..OPEN_AT_MOST {
             let title = format!("Question {number}");
-            bench.ask(&here, &title).expect("it is asked");
+            let id = bench.ask(&here, &title).expect("it is asked");
+            first = if number == 0 { id } else { first };
         }
         assert!(bench.ask(&here, "One more").is_err());
         let again = bench.ask(&here, "Question 0").expect("it replaces it");
-        let open = bench.questions().list().questions;
+        let all = bench.questions().list().questions;
+        let open: Vec<&Question> = all.iter().filter(|question| question.is_open()).collect();
         assert_eq!(open.len(), OPEN_AT_MOST);
         assert_eq!(open.last().map(|question| question.id), Some(again));
+        // What it replaced is kept, and says by what.
+        assert_eq!(bench.step(first), QuestionStep::Replaced(again));
+        assert_eq!(
+            open.last().and_then(|question| question.replaces),
+            Some(first)
+        );
         let there = session("2", "scroll");
         bench.ask(&there, "One more").expect("it is another one");
+    }
+
+    #[test]
+    fn an_agent_replaces_or_takes_back_only_what_it_asked_and_is_open() {
+        let mut bench = Bench::new();
+        let (here, there) = (session("1", "bones"), session("2", "scroll"));
+        let first = bench.ask(&here, "Pair how").expect("it is asked");
+        let replacing = |replaces: u64| Ask {
+            replaces: Some(replaces),
+            ..ask("Pair with a code")
+        };
+        let asked = |bench: &mut Bench, from: &SessionInfo, asked: Ask| {
+            let reply = bench.ask_for(|all, now| all.ask(REQUEST, from, asked, now));
+            reply.map(|reply| match reply {
+                ServerReply::Number(id) => id,
+                other => panic!("not a number: {other:?}"),
+            })
+        };
+        // Not those of another session.
+        let refusal = asked(&mut bench, &there, replacing(first)).expect_err("not its own");
+        assert!(refusal.message.contains("not asked from this session"));
+        let second = asked(&mut bench, &here, replacing(first)).expect("it replaces it");
+        bench.start_again();
+        assert_eq!(bench.step(first), QuestionStep::Replaced(second));
+        let list = bench.questions().list();
+        assert_eq!(list.questions[1].replaces, Some(first));
+        assert!(!list.questions[0].is_open());
+        // Nor what is over, nor what the user answered.
+        assert!(asked(&mut bench, &here, replacing(first)).is_err());
+        bench.answer(second, Some(&here)).expect("it is answered");
+        let refusal = asked(&mut bench, &here, replacing(second)).expect_err("answered");
+        assert!(refusal.message.contains("answered question"));
+
+        let third = bench.ask(&here, "Which port").expect("it is asked");
+        let mut withdraw = |session: &SessionInfo, id: u64, why: &str| {
+            let session = session.id.clone();
+            bench.ask_for(|all, now| all.withdraw(REQUEST, &session, id, why, now))
+        };
+        assert!(withdraw(&there, third, "Not needed.").is_err());
+        assert!(withdraw(&here, third, " ").is_err());
+        assert!(withdraw(&here, second, "Not needed.").is_err());
+        withdraw(&here, third, "The user\nsaid it.").expect("it is taken back");
+        assert!(withdraw(&here, third, "Again.").is_err());
+        bench.start_again();
+        let withdrawn = QuestionStep::Withdrawn("The user said it.".to_owned());
+        assert_eq!(bench.step(third), withdrawn);
+        // It was not the user's answer.
+        assert!(
+            bench
+                .questions()
+                .get(third)
+                .expect("it is there")
+                .question
+                .answers
+                .is_empty()
+        );
+        assert!(bench.answer(third, Some(&here)).is_err());
+        assert!(bench.change(third, QuestionChange::BringBack).is_err());
+    }
+
+    #[test]
+    fn its_agent_is_told_once_when_a_document_changed_in_its_turn() {
+        let mut bench = Bench::new();
+        let here = session("1", "bones");
+        std::fs::create_dir_all(&bench.directory).expect("a directory");
+        let path = bench.directory.join("0050.md");
+        std::fs::write(&path, "# Pairing\n\nBy a code.\n").expect("write");
+        let with_document = |title: &str| Ask {
+            document: Some(Document {
+                name: "0050.md".to_owned(),
+                text: "# Pairing\n\nBy a code.\n".to_owned(),
+                path: path.to_string_lossy().into_owned(),
+            }),
+            ..ask(title)
+        };
+        let reply = bench.ask_for(|all, now| all.ask(REQUEST, &here, with_document("Accept"), now));
+        let Ok(ServerReply::Number(id)) = reply else {
+            panic!("it is not asked: {reply:?}");
+        };
+        // Nothing changed: nothing is said, not even of another session.
+        assert_eq!(bench.questions().at_turn_end(&here.id), None);
+        std::fs::write(&path, "# Pairing\n\nBy a link.\n").expect("write");
+        assert_eq!(bench.questions().at_turn_end(&SessionId::new("2")), None);
+        let note = bench.questions().at_turn_end(&here.id).expect("it is told");
+        assert!(note.contains(&format!("question {id} (0050.md)")), "{note}");
+        assert!(note.contains("--replaces"));
+        // Once.
+        assert_eq!(bench.questions().at_turn_end(&here.id), None);
+        // The text that was asked is kept, and the change too.
+        while bench.questions().take_written().is_empty() && bench.questions().writing.is_some() {
+            drop(bench.written.recv());
+        }
+        bench.start_again();
+        let list = bench.questions().list();
+        assert!(list.questions[0].document_changed);
+        let document = bench.questions().document(id).expect("it is there");
+        assert_eq!(document.text, "# Pairing\n\nBy a code.");
+        // A file that is gone is no longer what was asked either.
+        let again = bench.ask_for(|all, now| all.ask(REQUEST, &here, with_document("Again"), now));
+        assert!(again.is_ok());
+        std::fs::remove_file(&path).expect("remove");
+        assert!(bench.questions().at_turn_end(&here.id).is_some());
     }
 
     #[test]
@@ -1477,6 +1882,63 @@ mod tests {
         let points = bench.questions().list().follow_ups;
         assert!(points[0].done_unix_ms.is_some());
         assert_eq!(points[1].done_unix_ms, None);
+    }
+
+    #[test]
+    fn a_sheet_is_kept_read_and_replaced_by_one_with_its_title() {
+        let mut bench = Bench::new();
+        let here = session("1", "bones");
+        let tell = |bench: &mut Bench, title: &str, text: &str| {
+            let told = Tell {
+                title: title.to_owned(),
+                text: text.to_owned(),
+            };
+            let reply = bench.ask_for(|all, now| all.tell(REQUEST, &here, told, now));
+            reply.map(|reply| match reply {
+                ServerReply::Number(id) => id,
+                other => panic!("not a number: {other:?}"),
+            })
+        };
+        let first = tell(
+            &mut bench,
+            "Why  it\ncompiles",
+            "| a | b |\n|---|---|\n| 1 | 2 |",
+        )
+        .expect("it is told");
+        let other = tell(&mut bench, "Another", "Text.").expect("it is told");
+        bench.start_again();
+        let sheets = bench.questions().list().sheets;
+        assert_eq!(sheets.len(), 2);
+        assert_eq!(sheets[0].title, "Why it compiles");
+        assert_eq!(sheets[0].seen_unix_ms, None);
+        assert_eq!(sheets[0].worktree, "bones");
+        let document = bench.questions().document(first).expect("it is there");
+        assert_eq!(document.text, "| a | b |\n|---|---|\n| 1 | 2 |");
+        // Nothing waits for it: no question is open.
+        assert!(bench.questions().list().questions.is_empty());
+
+        let seen = bench.ask_for(|all, now| {
+            all.seen(REQUEST, &[other, 99], now);
+            Ok(())
+        });
+        assert_eq!(seen, Ok(ServerReply::Ok));
+        bench.start_again();
+        let sheets = bench.questions().list().sheets;
+        assert!(sheets[1].seen_unix_ms.is_some());
+
+        // Told again, it is new.
+        let again = tell(&mut bench, "Another", "Better.").expect("it is told");
+        let sheets = bench.questions().list().sheets;
+        assert_eq!(sheets.len(), 2);
+        assert_eq!(sheets[1].id, again);
+        assert_eq!(sheets[1].seen_unix_ms, None);
+        assert!(bench.questions().document(other).is_err());
+
+        let refused = |reply: Result<u64, ErrorReply>| reply.expect_err("it is refused").message;
+        assert!(refused(tell(&mut bench, "", "Text.")).contains("title"));
+        assert!(refused(tell(&mut bench, "Empty", " \n")).contains("nothing to read"));
+        let long = "a".repeat(SHEET_BYTES + 1);
+        assert!(refused(tell(&mut bench, "Long", &long)).contains("64 KiB"));
     }
 
     #[test]

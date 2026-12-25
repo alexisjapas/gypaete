@@ -1,7 +1,7 @@
 # Instructions for coding agents
 
 Gypaete is a native cockpit, written in Rust, for supervising coding agents
-that run in parallel in git worktrees. Status: pre-alpha, milestone 2 in
+that run in parallel in git worktrees. Status: pre-alpha, milestone 3 in
 progress.
 
 ## Read first
@@ -9,7 +9,8 @@ progress.
 - [docs/architecture.md](docs/architecture.md) for how the system is put
   together. It marks what exists today and what is only planned.
 - [docs/adr/](docs/adr/README.md) for the decisions already taken and the
-  alternatives already rejected. Do not re-open one without new information.
+  alternatives already rejected, which `scripts/adr-index` lists. Do not
+  re-open one without new information.
 - [docs/roadmap.md](docs/roadmap.md) for what the current milestone covers.
   Do not build features from later milestones unless asked, and nothing from
   [docs/ideas.md](docs/ideas.md): what is there is not planned.
@@ -61,7 +62,8 @@ read (see CONTRIBUTING.md).
   the icon start a `dbus-daemon` of their own, which the development shell
   provides.
   `cargo test --workspace -- --ignored` runs the window tests, which
-  need a graphics adapter and fonts: run them when you touch the desktop crate.
+  need a graphics adapter and fonts: run them while you work on the desktop
+  crate. `nix flake check` runs them too, on a software renderer.
 - `nix flake check path:.` runs formatting, clippy, tests, cargo-deny and the
   package build. It is what CI runs. Run it before declaring a task finished:
   CI does not run on pushes to `main`, so between two tags it is the only

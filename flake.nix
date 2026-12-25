@@ -97,7 +97,10 @@
             name = "source";
             filter =
               path: type:
-              lib.hasSuffix ".proto" path || lib.hasSuffix ".svg" path || lib.hasSuffix ".ttf" path || craneLib.filterCargoSources path type;
+              lib.hasSuffix ".proto" path
+              || lib.hasSuffix ".svg" path
+              || lib.hasSuffix ".ttf" path
+              || craneLib.filterCargoSources path type;
           };
 
           commonArgs = {
@@ -264,13 +267,27 @@
             }
           );
 
+          # The window tests too, which the build sandbox can run: they draw
+          # with lavapipe, the Vulkan renderer of Mesa that runs on the
+          # processor, and with the fonts given here: what they draw does not
+          # depend on the graphics card of the machine. They run in the same
+          # derivation as the others, so that our crates are compiled once for
+          # both.
           test = craneLib.cargoTest (
             checkArgs
             // {
               cargoArtifacts = project.checkArtifacts;
               doInstallCargoArtifacts = false;
-              cargoTestExtraArgs = "--workspace";
+              cargoTestExtraArgs = "--workspace -- --include-ignored";
               nativeBuildInputs = commonArgs.nativeBuildInputs ++ project.testInputs;
+              LD_LIBRARY_PATH = project.runtimeLibraryPath;
+              VK_DRIVER_FILES = "${pkgs.mesa}/share/vulkan/icd.d/lvp_icd.${pkgs.stdenv.hostPlatform.parsed.cpu.name}.json";
+              FONTCONFIG_FILE = pkgs.makeFontsConf { fontDirectories = [ pkgs.dejavu_fonts ]; };
+              # A session started with no directory starts in the home
+              # directory, which the sandbox names but does not create.
+              preCheck = ''
+                export HOME=$(mktemp -d)
+              '';
             }
           );
 
@@ -280,6 +297,13 @@
             inherit (project) src;
             inherit (commonArgs) pname version;
           };
+
+          # The headings, statuses and links of the decisions. It reads only
+          # docs/adr.
+          adr = pkgs.runCommand "adr-index-check" { } ''
+            ${pkgs.bash}/bin/bash ${./scripts/adr-index} --check ${./docs/adr}
+            touch $out
+          '';
         }
       );
 

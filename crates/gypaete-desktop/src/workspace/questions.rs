@@ -5,6 +5,8 @@
 
 mod view;
 
+pub(super) use view::{HEADER_HEIGHT, TEXT_WIDTH};
+
 use std::cell::Cell;
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -85,6 +87,9 @@ pub(super) struct Questions {
     picked: Option<u64>,
     /// The session whose panel the user closed, while they stay on it.
     dismissed: Option<SessionId>,
+    /// The question on the screen that its agent took back while the user
+    /// was answering it: a line says so, under the tabs (ADR 0054).
+    pub(super) gone: Option<u64>,
     /// The session that was looked at the last time the panel was seen to.
     seen: Option<SessionId>,
     /// The list of all that waits is unfolded, under the pill.
@@ -117,6 +122,7 @@ impl Questions {
             panel: None,
             picked: None,
             dismissed: None,
+            gone: None,
             seen: None,
             overview: false,
             pill: Rc::default(),
@@ -277,7 +283,7 @@ impl Workspace {
         questions.refused = None;
         let is_first = !std::mem::replace(&mut questions.known, true);
         let before = std::mem::replace(&mut questions.list, list);
-        drafts::settle(&mut questions.drafts, &before, &questions.list);
+        drafts::settle(&mut questions.drafts, &questions.list);
         let is_new =
             |question: &&Question| !before.questions.iter().any(|known| known.id == question.id);
         let news: Vec<Question> = questions
@@ -291,19 +297,31 @@ impl Workspace {
         if let Some(picked) = questions.picked {
             let was = before.questions.iter().find(|known| known.id == picked);
             let now = questions.question(picked);
-            match (was, now) {
-                // What the user asked for is over: it goes, as one that
-                // opened by itself does. One that was over already stays,
-                // to be read.
-                (Some(was), Some(now)) if !was.step.is_over() && now.step.is_over() => {
-                    questions.picked = None;
-                }
-                // What replaces it is what was shown.
-                (Some(old), None) => {
-                    let again = news
-                        .iter()
-                        .find(|new| new.session == old.session && new.title == old.title);
-                    questions.picked = again.map(|again| again.id);
+            // What the user asked for is over: it goes, as one that opened
+            // by itself does. One that was over already stays, to be read.
+            if let (Some(was), Some(now)) = (was, now)
+                && !was.step.is_over()
+                && now.step.is_over()
+            {
+                questions.picked = None;
+            }
+        }
+        // What its agent no longer asks, on the screen (ADR 0054): the panel
+        // goes to what replaces it, or to what comes next, and a line says
+        // what went if the user had begun to answer.
+        if let Some(shown) = questions.panel
+            && before
+                .questions
+                .iter()
+                .any(|known| known.id == shown && !known.step.is_over())
+        {
+            match questions.question(shown).map(|now| &now.step) {
+                Some(QuestionStep::Replaced(by)) => questions.picked = Some(*by),
+                Some(QuestionStep::Withdrawn(_)) => {
+                    let draft = questions.drafts.get(&shown);
+                    if draft.is_some_and(|draft| drafts::answered(draft) > 0) {
+                        questions.gone = Some(shown);
+                    }
                 }
                 _ => {}
             }
@@ -331,9 +349,11 @@ impl Workspace {
         let Some(session) = &question.session else {
             return;
         };
-        // Something new opens it again, though it was closed.
+        // Something new opens it again, though it was closed, and over
+        // a sheet the user opened.
         if self.selected() == Some(session) {
             self.questions.dismissed = None;
+            self.sheets.give_way();
         }
         if self.shows_questions_of(window).contains(session) {
             return;
@@ -467,6 +487,11 @@ impl Workspace {
         {
             return Some(picked);
         }
+        // The user opened a sheet: what its agent asks waits behind its
+        // button.
+        if self.sheets.is_picked() {
+            return None;
+        }
         let session = self.selected()?;
         let is_away = questions.dismissed.as_ref() == Some(session)
             || self.in_settings
@@ -496,8 +521,15 @@ impl Workspace {
     }
 
     /// Brings what is shown in line with what is looked at and with the
-    /// list: the question of the panel, laid out.
+    /// list: the question of the panel, laid out, or else the sheet.
     pub(super) fn attend(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let sheet = self.sheet_shown();
+        self.follow_sheets();
+        self.attend_questions(window, cx);
+        self.attend_sheet(sheet, window, cx);
+    }
+
+    fn attend_questions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Another session is looked at: what was closed or asked for there
         // is not for this one.
         let looked_at = self.selected().cloned();
@@ -505,6 +537,7 @@ impl Workspace {
             self.questions.seen = looked_at;
             self.questions.dismissed = None;
             self.questions.picked = None;
+            self.questions.gone = None;
         }
         let before = self.questions.panel;
         let id = self.question_to_show();
@@ -589,6 +622,7 @@ impl Workspace {
         self.in_settings = false;
         self.questions.overview = false;
         self.questions.picked = Some(id);
+        self.sheets.give_way();
         self.questions.dismissed = None;
         self.show_selection(window, cx);
     }
@@ -758,7 +792,7 @@ impl Workspace {
     /// What there is to give for a question: what was chosen, or what was
     /// sent already.
     fn answers_of(&self, question: &Question) -> Vec<QueryAnswer> {
-        if question.is_open() {
+        if drafts::keeps_its_draft(question) {
             drafts::of(&self.questions.drafts, question)
         } else {
             question.answers.clone()
@@ -995,7 +1029,12 @@ impl Workspace {
 
     /// What the place a question or a point comes from is called: with its
     /// project, in the list of all that waits.
-    fn name_of_origin(&self, repository: &str, worktree: &str, with_project: bool) -> String {
+    pub(super) fn name_of_origin(
+        &self,
+        repository: &str,
+        worktree: &str,
+        with_project: bool,
+    ) -> String {
         let place = Place::new(repository, worktree);
         let name = places::name(&place, self.worktree(&place));
         if with_project && !repository.is_empty() {
@@ -1037,7 +1076,7 @@ impl Workspace {
     }
 }
 
-fn box_inks(look: Look) -> Inks {
+pub(super) fn box_inks(look: Look) -> Inks {
     let colors = look.colors;
     Inks {
         text: colors.text,
@@ -1061,6 +1100,10 @@ fn step_in_words(step: &QuestionStep) -> String {
         QuestionStep::InTerminal(_) => "Answered in the terminal.".to_owned(),
         QuestionStep::ByHand => "You passed the answer on.".to_owned(),
         QuestionStep::PutAway => "Put away without an answer.".to_owned(),
+        QuestionStep::Withdrawn(why) => format!("Taken back by its agent: {why}"),
+        QuestionStep::Replaced(by) => {
+            format!("Replaced by question {by}, which its agent asked instead.")
+        }
     }
 }
 
