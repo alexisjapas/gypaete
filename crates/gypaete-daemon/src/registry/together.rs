@@ -347,16 +347,24 @@ impl Registry {
         &mut self,
         request: Request,
         repository: &str,
-        asked: MergeTogether,
+        mut asked: MergeTogether,
         carry: Carry,
     ) -> Result<(), String> {
+        let is_there = |session: &gypaete_proto::SessionInfo| {
+            session.repository == repository
+                && session.exit.is_none()
+                && (asked.worktrees.iter()).any(|candidate| candidate.name == session.worktree)
+        };
+        // Their reviewers go with them, without being named, and hold
+        // nothing back (ADR 0058).
+        let reviewers: Vec<SessionId> = (self.listed().into_iter())
+            .filter(|session| session.is_reviewer() && is_there(session))
+            .map(|session| session.id)
+            .collect();
         // Later it does not matter: a worktree where something begins
         // meanwhile is merged at the commit that was agreed to, and stays.
         let in_the_way = self.listed().into_iter().find_map(|session| {
-            let is_there = session.repository == repository
-                && session.exit.is_none()
-                && (asked.worktrees.iter()).any(|candidate| candidate.name == session.worktree);
-            if !is_there {
+            if !is_there(&session) || session.is_reviewer() {
                 return None;
             }
             let name = &session.worktree;
@@ -371,6 +379,11 @@ impl Registry {
         });
         if let Some(why) = in_the_way {
             return Err(why);
+        }
+        for reviewer in reviewers {
+            if !asked.close.contains(&reviewer) {
+                asked.close.push(reviewer);
+            }
         }
         let of = repository.to_owned();
         self.aside(repository, move |all, _| Done::Begun {
