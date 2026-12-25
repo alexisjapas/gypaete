@@ -453,7 +453,7 @@ impl Workspace {
         let Some(client) = self.client.clone() else {
             return;
         };
-        let dismissing = cx.background_spawn(async move { client.dismiss_proposal(id) });
+        let dismissing = cx.background_spawn(async move { client.dismiss_proposal(id, "") });
         cx.spawn_in(window, async move |this, cx| {
             if let Err(error) = dismissing.await {
                 let _ = this.update_in(cx, |this, window, cx| {

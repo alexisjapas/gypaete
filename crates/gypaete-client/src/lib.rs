@@ -53,7 +53,7 @@ pub use crate::notices::{
     Known, Notice, Subject, asks, notices, notices_missed, place_label, program_name,
     worktree_label,
 };
-pub use crate::report::report;
+pub use crate::report::{report, report_with_note};
 pub use crate::settings::{animations_in, settings_file};
 pub use crate::start::{
     OwnProgram, PROGRAM_VARIABLE, REPLACE_OPTION, daemon_program, replace_daemon, start_daemon,
@@ -671,10 +671,14 @@ impl Client {
         })
     }
 
-    /// Forgets what an agent proposed. It is started with
+    /// Forgets what an agent proposed, and tells the agent so, with the
+    /// `reason` of the user, which can be empty. It is started with
     /// [`CreateSession::proposal`].
-    pub fn dismiss_proposal(&self, id: u64) -> Result<(), ClientError> {
-        self.inner.request_ok(ClientRequest::DismissProposal(id))
+    pub fn dismiss_proposal(&self, id: u64, reason: &str) -> Result<(), ClientError> {
+        self.inner.request_ok(ClientRequest::DismissProposal {
+            id,
+            reason: reason.to_owned(),
+        })
     }
 
     /// What agents ask the user and what the user follows, with what is kept

@@ -8,7 +8,12 @@
 //! its user says so.
 
 use gypaete_agents::Agent;
-use gypaete_proto::{AgentChoice, AgentInfo, ErrorCode, ErrorReply, Proposal, SessionId};
+use gypaete_proto::{
+    AgentChoice, AgentInfo, ErrorCode, ErrorReply, Proposal, SessionId, SessionInfo,
+};
+
+use crate::handovers::can_be_handed_one;
+use crate::messages::{Messages, Topic};
 
 /// How many sessions one agent can have proposed at a time. More than that
 /// is no longer something to choose from.
@@ -22,12 +27,18 @@ const EFFORT_CHARACTERS: usize = 20;
 /// How long what the new agent is asked can be, in bytes. It is an argument
 /// of its program, which the system limits to 128 KiB.
 const MESSAGE_BYTES: usize = 32 * 1024;
+/// How long the reason the user gives for dismissing one can be, in
+/// characters.
+const REASON_CHARACTERS: usize = 2000;
 
 /// What was proposed and not answered.
 #[derive(Debug)]
 pub(crate) struct Proposals {
     next: u64,
     waiting: Vec<Waiting>,
+    /// What the user dismissed and its agent is not told yet: the session
+    /// that proposed it, what it was about and why, which can be empty.
+    dismissed: Vec<(SessionId, String, String)>,
 }
 
 #[derive(Debug)]
@@ -46,6 +57,7 @@ impl Proposals {
         Self {
             next: first.max(1),
             waiting: Vec::new(),
+            dismissed: Vec::new(),
         }
     }
 
@@ -110,9 +122,80 @@ impl Proposals {
         Some(self.waiting.remove(index).by)
     }
 
-    /// Forgets what was proposed from a session that is gone.
-    pub(crate) fn forget(&mut self, session: &SessionId) {
+    /// Forgets a proposal the user dismissed, and has its agent told so,
+    /// with the `reason` they give, which can be empty: `by` is the session
+    /// that proposed it, while it runs. With a reason, `messages` writes it
+    /// to the agent as soon as it is at rest. Without, nothing is worth a
+    /// turn of its own: the agent is told as its next turn starts, see
+    /// [`Self::at_turn`], unless a message about others is held, which takes
+    /// it too. An agent that cannot be given either is told nothing. Returns
+    /// the session that proposed it.
+    pub(crate) fn dismiss(
+        &mut self,
+        id: u64,
+        reason: &str,
+        by: Option<&SessionInfo>,
+        messages: &mut Messages,
+    ) -> Result<Option<SessionId>, ErrorReply> {
+        let reason = checked_reason(reason)?;
+        let Some(index) = self
+            .waiting
+            .iter()
+            .position(|known| known.proposal.id == id)
+        else {
+            return Ok(None);
+        };
+        let known = self.waiting.remove(index);
+        let runs = by.is_some_and(|by| by.id == known.by && !by.stopped && can_be_handed_one(by));
+        if !runs {
+            return Ok(Some(known.by));
+        }
+        let now = !reason.is_empty() || messages.holds(&known.by, Topic::Dismissed);
+        self.dismissed
+            .push((known.by.clone(), known.proposal.summary, reason));
+        if now {
+            let (words, besides) = self.told_of(&known.by, false);
+            messages.post_with(&known.by, Topic::Dismissed, &words, &besides);
+        }
+        Ok(Some(known.by))
+    }
+
+    /// What the agent of a session is told of what was dismissed and it was
+    /// not told: the line that says so, and the rest.
+    fn told_of(&self, session: &SessionId, at_turn: bool) -> (String, String) {
+        let of_it = self.dismissed.iter().filter(|(by, ..)| by == session);
+        let of_it = of_it.map(|(_, summary, reason)| (summary.as_str(), reason.as_str()));
+        Agent::dismissed(of_it, at_turn)
+    }
+
+    /// What the agent of a session is told with what it is asked, as its
+    /// turn starts: all that was dismissed and that it was not told, if
+    /// anything, which no message is then to tell.
+    pub(crate) fn at_turn(
+        &mut self,
+        session: &SessionId,
+        messages: &mut Messages,
+    ) -> Option<String> {
+        if !self.dismissed.iter().any(|(by, ..)| by == session) {
+            return None;
+        }
+        let (words, besides) = self.told_of(session, true);
+        self.told(session);
+        messages.withdraw(session, Topic::Dismissed);
+        Some(format!("Gypaete: {words}\n\n{besides}"))
+    }
+
+    /// The agent of a session was told what was dismissed.
+    pub(crate) fn told(&mut self, session: &SessionId) {
+        self.dismissed.retain(|(by, ..)| by != session);
+    }
+
+    /// Forgets what was proposed from a session that is gone, and what its
+    /// agent was to be told of it: it no longer waits for any.
+    pub(crate) fn forget(&mut self, session: &SessionId, messages: &mut Messages) {
         self.waiting.retain(|known| known.by != *session);
+        self.told(session);
+        messages.withdraw(session, Topic::Dismissed);
     }
 }
 
@@ -274,6 +357,23 @@ pub(crate) fn checked_summary(summary: &str) -> Result<String, ErrorReply> {
     Ok(summary)
 }
 
+/// Why the user dismisses a proposal, or what is wrong with it. Empty when
+/// they give no reason.
+fn checked_reason(reason: &str) -> Result<String, ErrorReply> {
+    let reason: String = reason
+        .chars()
+        .filter(|character| matches!(character, '\n' | '\t') || !character.is_control())
+        .collect();
+    let reason = reason.trim();
+    if reason.chars().count() > REASON_CHARACTERS {
+        return Err(ErrorReply::new(
+            ErrorCode::Invalid,
+            format!("the reason is too long: {REASON_CHARACTERS} characters at most"),
+        ));
+    }
+    Ok(reason.to_owned())
+}
+
 /// What another agent is asked, or what is wrong with it. What the user is
 /// shown is all that the agent gets: nothing in it is there without being
 /// seen.
@@ -347,9 +447,110 @@ mod tests {
 
         assert_eq!(proposals.take(103), Some(one.clone()));
         assert_eq!(proposals.take(103), None);
-        proposals.forget(&one);
+        proposals.forget(&one, &mut Messages::default());
         assert!(proposals.of(&one).is_empty());
         assert_eq!(proposals.of(&two).len(), 1);
+    }
+
+    fn running(id: &str, agent: &str) -> SessionInfo {
+        SessionInfo {
+            id: SessionId::new(id),
+            name: String::new(),
+            program: agent.to_owned(),
+            args: Vec::new(),
+            cwd: "/".to_owned(),
+            created_unix_ms: 0,
+            size: gypaete_term::GridSize::new(30, 5),
+            title: String::new(),
+            exit: None,
+            pid: 1,
+            agent: agent.to_owned(),
+            status: gypaete_proto::Status::Idle,
+            status_detail: String::new(),
+            status_unix_ms: 0,
+            background_tasks: 0,
+            repository: "app".to_owned(),
+            worktree: String::new(),
+            host_is_another_build: false,
+            stopped: false,
+            proposals: Vec::new(),
+            handovers: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn its_agent_is_told_of_what_is_dismissed_once() {
+        let one = running("1", "claude");
+        let mut messages = Messages::default();
+        let mut proposals = Proposals::new(100);
+        for name in ["bones", "docs", "tray", "logo"] {
+            proposals
+                .add(&one.id, proposal(name, "Do."), "")
+                .expect("it is taken in");
+        }
+        // Without a reason it waits for the next turn.
+        let dismissed = proposals.dismiss(100, "", Some(&one), &mut messages);
+        assert_eq!(dismissed, Ok(Some(one.id.clone())));
+        assert!(!messages.holds(&one.id, Topic::Dismissed));
+        let note = proposals.at_turn(&one.id, &mut messages).expect("a note");
+        assert!(note.starts_with("Gypaete: The user dismissed"), "{note}");
+        assert!(note.ends_with("\n\nSomething else"), "{note}");
+        assert_eq!(proposals.at_turn(&one.id, &mut messages), None);
+        // With one, it is written at once, with what waits for the next turn.
+        proposals
+            .dismiss(101, "", Some(&one), &mut messages)
+            .expect("it is dismissed");
+        proposals
+            .dismiss(102, " Done in main. ", Some(&one), &mut messages)
+            .expect("it is dismissed");
+        assert!(messages.holds(&one.id, Topic::Dismissed));
+        assert_eq!(proposals.dismissed.len(), 2);
+        assert_eq!(proposals.dismissed[1].2, "Done in main.");
+        // Then one without a reason goes with them.
+        proposals
+            .dismiss(103, "", Some(&one), &mut messages)
+            .expect("it is dismissed");
+        assert_eq!(proposals.dismissed.len(), 3);
+        proposals.told(&one.id);
+        assert!(proposals.dismissed.is_empty());
+        // Nothing is known of it any more: it was started, or dismissed.
+        let again = proposals.dismiss(101, "", Some(&one), &mut messages);
+        assert_eq!(again, Ok(None));
+        // A turn that starts takes what a message was to tell.
+        proposals
+            .add(&one.id, proposal("bones", "Do."), "")
+            .expect("it is taken in");
+        proposals
+            .dismiss(104, "No.", Some(&one), &mut messages)
+            .expect("it is dismissed");
+        assert!(proposals.at_turn(&one.id, &mut messages).is_some());
+        assert!(!messages.holds(&one.id, Topic::Dismissed));
+        // A session that stopped is told nothing, nor is it later.
+        proposals
+            .add(&one.id, proposal("bones", "Do."), "")
+            .expect("it is taken in");
+        proposals
+            .dismiss(105, "No.", Some(&one), &mut messages)
+            .expect("it is dismissed");
+        proposals.forget(&one.id, &mut messages);
+        assert!(!messages.holds(&one.id, Topic::Dismissed));
+        assert_eq!(proposals.at_turn(&one.id, &mut messages), None);
+    }
+
+    #[test]
+    fn an_agent_that_cannot_be_told_is_told_nothing() {
+        let codex = running("2", "codex");
+        let mut messages = Messages::default();
+        let mut proposals = Proposals::new(100);
+        proposals
+            .add(&codex.id, proposal("bones", "Do."), "")
+            .expect("it is taken in");
+        let dismissed = proposals.dismiss(100, "No.", Some(&codex), &mut messages);
+        assert_eq!(dismissed, Ok(Some(codex.id.clone())));
+        assert!(!messages.holds(&codex.id, Topic::Dismissed));
+        assert!(proposals.dismissed.is_empty());
+        let long = "a".repeat(REASON_CHARACTERS + 1);
+        assert!(proposals.dismiss(100, &long, None, &mut messages).is_err());
     }
 
     #[test]

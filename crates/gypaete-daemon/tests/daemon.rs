@@ -528,6 +528,7 @@ impl TestClient {
         self.expect_ok(ClientRequest::AgentEvent {
             session: session.clone(),
             event,
+            takes_note: false,
         });
     }
 
@@ -867,12 +868,14 @@ fn what_an_agent_reports_while_its_session_starts_is_taken_in() {
     let reported = hook.ask(ClientRequest::AgentEvent {
         session: session.clone(),
         event: AgentEvent::new(AgentEventKind::Started).conversation("early"),
+        takes_note: false,
     });
     // One of a session nobody asked for is refused, and at once.
     let nobody = SessionId::new("7");
     let refused = hook.ask(ClientRequest::AgentEvent {
         session: nobody,
         event: AgentEvent::new(AgentEventKind::Started),
+        takes_note: false,
     });
     match hook.reply_to(refused) {
         ServerReply::Error(error) => assert_eq!(error.to_string(), "there is no session 7"),
@@ -2132,6 +2135,7 @@ fn what_an_agent_reports_reaches_the_clients_and_survives_the_daemon() {
     let error = client.expect_error(ClientRequest::AgentEvent {
         session: SessionId::new("99"),
         event: AgentEvent::new(AgentEventKind::Started),
+        takes_note: false,
     });
     assert_eq!(error.code, ErrorCode::NotFound);
     assert_eq!(error.message, "there is no session 99");
@@ -4221,6 +4225,7 @@ fn the_end_of_a_turn_in_a_repository_has_the_worktrees_listed_again() {
     let report = |session: &SessionId, kind| ClientRequest::AgentEvent {
         session: session.clone(),
         event: AgentEvent::new(kind),
+        takes_note: false,
     };
     watcher.expect_ok(ClientRequest::Subscribe);
     client.expect_ok(report(&inside.id, AgentEventKind::TurnStarted));

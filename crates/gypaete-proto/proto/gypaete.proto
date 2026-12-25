@@ -563,6 +563,11 @@ message AgentEvent {
   // and waits for. With any, it is not done: it goes on once they end, and
   // `detail` says what they are.
   uint32 background_tasks = 5;
+  // Sent by a hook that prints what the agent is to be told as its turn
+  // starts: the reply to the start of a turn is then a `Note` when there is
+  // something to tell. A daemon that does not know of it answers `Ok`, and
+  // keeps for later what it had to tell.
+  bool takes_note = 6;
 }
 
 enum AgentEventKind {
@@ -961,10 +966,13 @@ message UnmarkReady {
   string directory = 1;
 }
 
-// Forgets what an agent proposed.
+// Forgets what an agent proposed, and tells it so. A daemon before the
+// reason ignores it, and tells nothing.
 message DismissProposal {
   // `Proposal.id`.
   uint64 id = 1;
+  // Why, in the words of the user. Empty when none is given.
+  string reason = 2;
 }
 
 message HandOver {
@@ -1331,6 +1339,7 @@ message ServerMessage {
     uint64 number = 71;
     Document document = 72;
     Combination combination = 80;
+    Note note = 82;
 
     SessionEvent session_event = 20;
     TerminalEvent terminal_event = 21;
@@ -1350,6 +1359,12 @@ message AgentList {
 
 message ProposedName {
   string name = 1;
+}
+
+// What the agent that starts a turn is told with what it was asked, by the
+// hook that reported it.
+message Note {
+  string text = 1;
 }
 
 // Which worktrees can be merged at once.

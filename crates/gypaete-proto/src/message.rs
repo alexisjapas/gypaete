@@ -677,10 +677,13 @@ pub enum ClientRequest {
         start: StartSession,
     },
     /// What the agent of a session reports about itself. Answered with
-    /// [`ServerReply::Ok`].
+    /// [`ServerReply::Ok`], or with [`ServerReply::Note`] for the start of a
+    /// turn when there is something to tell its agent and `takes_note`.
     AgentEvent {
         session: SessionId,
         event: AgentEvent,
+        /// It comes from a hook that can hand its agent a note.
+        takes_note: bool,
     },
     /// Makes the repository `path` is in known, under `name` or, when it
     /// is empty, under a name made from that of its directory. `path` is
@@ -795,9 +798,14 @@ pub enum ClientRequest {
         session: SessionId,
         proposal: Proposal,
     },
-    /// Forgets what an agent proposed, by its identifier. Answered with
+    /// Forgets what an agent proposed, by its identifier, and tells the
+    /// agent so, with why when the user says it. Answered with
     /// [`ServerReply::Ok`].
-    DismissProposal(u64),
+    DismissProposal {
+        id: u64,
+        /// Empty when the user gives none.
+        reason: String,
+    },
     /// Passes a request of the user on to the agent of another session of
     /// the same repository, which is given it once it is at rest. Answered
     /// with [`ServerReply::Ok`] once the daemon holds it.
@@ -910,6 +918,8 @@ pub enum ServerReply {
     /// same order.
     Agents(Vec<AgentInfo>),
     ProposedName(String),
+    /// What the agent that starts a turn is told with what it was asked.
+    Note(String),
     Comparison(Comparison),
     Changes(WorktreeChanges),
     ChangedLines(ChangedLines),
@@ -1094,9 +1104,17 @@ impl WireMessage for ClientMessage {
             ClientRequest::CloseSession(session) => {
                 (Some(session), Body::CloseSession(wire::CloseSession {}))
             }
-            ClientRequest::AgentEvent { session, event } => {
-                (Some(session), Body::AgentEvent(agent_event_to_wire(event)))
-            }
+            ClientRequest::AgentEvent {
+                session,
+                event,
+                takes_note,
+            } => (
+                Some(session),
+                Body::AgentEvent(wire::AgentEvent {
+                    takes_note: *takes_note,
+                    ..agent_event_to_wire(event)
+                }),
+            ),
             ClientRequest::AddRepository { path, name } => (
                 None,
                 Body::AddRepository(wire::AddRepository {
@@ -1288,9 +1306,12 @@ impl WireMessage for ClientMessage {
                 let (session, body) = questions::request_to_wire(request);
                 (session, Body::Questions(body))
             }
-            ClientRequest::DismissProposal(id) => (
+            ClientRequest::DismissProposal { id, reason } => (
                 None,
-                Body::DismissProposal(wire::DismissProposal { id: *id }),
+                Body::DismissProposal(wire::DismissProposal {
+                    id: *id,
+                    reason: reason.clone(),
+                }),
             ),
             ClientRequest::UnmarkReady { directory } => (
                 None,
@@ -1404,6 +1425,7 @@ impl WireMessage for ClientMessage {
             Some(Body::CloseSession(_)) => ClientRequest::CloseSession(session()?),
             Some(Body::AgentEvent(event)) => ClientRequest::AgentEvent {
                 session: session()?,
+                takes_note: event.takes_note,
                 event: agent_event_from_wire(event),
             },
             Some(Body::AddRepository(add)) => ClientRequest::AddRepository {
@@ -1491,7 +1513,10 @@ impl WireMessage for ClientMessage {
             },
             Some(Body::Questions(request)) => questions::request_from_wire(request, session)?
                 .map_or(ClientRequest::Unknown, ClientRequest::Questions),
-            Some(Body::DismissProposal(dismiss)) => ClientRequest::DismissProposal(dismiss.id),
+            Some(Body::DismissProposal(dismiss)) => ClientRequest::DismissProposal {
+                id: dismiss.id,
+                reason: dismiss.reason,
+            },
             Some(Body::HandOver(handed)) => ClientRequest::HandOver {
                 from: session()?,
                 to: session_id_from_wire(handed.to)?,
@@ -1575,6 +1600,7 @@ impl WireMessage for ServerMessage {
                     ServerReply::ProposedName(name) => {
                         Body::ProposedName(wire::ProposedName { name: name.clone() })
                     }
+                    ServerReply::Note(text) => Body::Note(wire::Note { text: text.clone() }),
                     ServerReply::Comparison(comparison) => Body::Comparison(wire::Comparison {
                         branch: comparison.branch.clone(),
                         base: comparison.base.clone(),
@@ -1727,6 +1753,7 @@ impl WireMessage for ServerMessage {
                     .collect(),
             )),
             Some(Body::ProposedName(proposed)) => reply(ServerReply::ProposedName(proposed.name)),
+            Some(Body::Note(note)) => reply(ServerReply::Note(note.text)),
             Some(Body::Comparison(comparison)) => reply(ServerReply::Comparison(Comparison {
                 branch: comparison.branch,
                 base: comparison.base,
@@ -2173,6 +2200,7 @@ fn agent_event_to_wire(event: &AgentEvent) -> wire::AgentEvent {
         key: event.key.clone(),
         conversation: event.conversation.clone(),
         background_tasks: event.background_tasks,
+        takes_note: false,
     }
 }
 
@@ -2539,10 +2567,12 @@ mod tests {
             ClientRequest::AgentEvent {
                 session: id.clone(),
                 event: blocked(),
+                takes_note: true,
             },
             ClientRequest::AgentEvent {
                 session: id,
                 event: AgentEvent::new(AgentEventKind::Unknown),
+                takes_note: false,
             },
             ClientRequest::TellAgent {
                 session: SessionId::new("3"),
@@ -2568,7 +2598,10 @@ mod tests {
                     ..Proposal::default()
                 },
             },
-            ClientRequest::DismissProposal(7),
+            ClientRequest::DismissProposal {
+                id: 7,
+                reason: "Done here already.".to_owned(),
+            },
             ClientRequest::HandOver {
                 from: SessionId::new("3"),
                 to: SessionId::new("4"),
@@ -2867,6 +2900,7 @@ mod tests {
             ServerReply::Repositories(vec![repository()]),
             ServerReply::Repositories(Vec::new()),
             ServerReply::ProposedName("marmot".to_owned()),
+            ServerReply::Note("It was dismissed.".to_owned()),
             ServerReply::Lines(some_lines()),
             ServerReply::Questions(questions::tests::list()),
             ServerReply::Number(12),

@@ -28,6 +28,19 @@ pub fn report(
     event: AgentEvent,
     patience: Duration,
 ) -> Result<(), ClientError> {
+    report_with_note(socket, software, session, event, false, patience).map(drop)
+}
+
+/// The same, from a hook that hands its agent what the daemon has to tell it
+/// as its turn starts, when `takes_note`: returns it, if there is any.
+pub fn report_with_note(
+    socket: &Path,
+    software: &str,
+    session: &SessionId,
+    event: AgentEvent,
+    takes_note: bool,
+    patience: Duration,
+) -> Result<Option<String>, ClientError> {
     let connect = |source| ClientError::Connect {
         path: socket.to_owned(),
         source,
@@ -44,6 +57,7 @@ pub fn report(
         request: ClientRequest::AgentEvent {
             session: session.clone(),
             event,
+            takes_note,
         },
     })?;
     let mut messages = Receiver::<_, ServerMessage>::new(BufReader::new(reading));
@@ -52,7 +66,8 @@ pub fn report(
         // newer daemon might say before it is passed over.
         if let ServerMessage::Reply { to: REQUEST, reply } = messages.receive()? {
             return match reply {
-                ServerReply::Ok => Ok(()),
+                ServerReply::Ok => Ok(None),
+                ServerReply::Note(text) if takes_note => Ok(Some(text)),
                 ServerReply::Error(error) => Err(ClientError::Refused(error)),
                 _ => Err(ClientError::UnexpectedReply),
             };

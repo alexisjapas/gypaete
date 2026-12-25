@@ -1463,7 +1463,7 @@ fn a_notification_says_where_the_session_is() {
     notifications.closed(waits);
     let sessions = client.list_sessions().expect("the sessions");
     let proposal = sessions[0].proposals[0].id;
-    client.dismiss_proposal(proposal).expect("dismiss");
+    client.dismiss_proposal(proposal, "").expect("dismiss");
     notifications.closed(proposes);
 
     // An icon that leaves for good leaves nothing that a click would not

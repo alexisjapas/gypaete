@@ -444,7 +444,8 @@ repository; what a listing says of each worktree says where it is there. `Propos
 part of what is told of the session it comes from, with the agent, the model
 and the effort it would run with; a session is created from it by its number,
 with those or with what the user chose instead, and `DismissProposal` forgets
-it. `ListAgents` says which models and efforts there are to choose from. `HandOver` passes a
+it, and has the agent that proposed it told so, with the reason the user gives
+if any: a daemon of before ignores the reason and tells nothing. `ListAgents` says which models and efforts there are to choose from. `HandOver` passes a
 request of the user on from one session to the agent of another, which the
 daemon holds until it can write it, and tells of in both sessions;
 `EndHandover` withdraws it, or puts away one that is over. A client that subscribed is told

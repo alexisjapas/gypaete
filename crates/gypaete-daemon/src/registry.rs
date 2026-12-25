@@ -512,7 +512,7 @@ impl Registry {
                     }
                     // What its agent reported before it was there.
                     for (request, event) in self.take_early(&info.id) {
-                        self.agent_said(request, &info.id, event);
+                        self.agent_said(request, &info.id, event, false);
                     }
                     // It was being started when everything was asked to
                     // stop: it stops as the others do.
@@ -767,9 +767,13 @@ impl Registry {
                     self.no_such_session(request, &id);
                 }
             }
-            ClientRequest::AgentEvent { session, event } => {
+            ClientRequest::AgentEvent {
+                session,
+                event,
+                takes_note,
+            } => {
                 if self.sessions.contains_key(&session) {
-                    self.agent_said(request, &session, event);
+                    self.agent_said(request, &session, event, takes_note);
                 } else if self.starting.iter().any(|(_, id, _)| *id == session) {
                     // Its program runs already, and this thread has not
                     // heard of its host yet: the report waits for it,
@@ -997,9 +1001,12 @@ impl Registry {
             ClientRequest::Propose { session, proposal } => {
                 self.look_up_proposal(request, session, proposal);
             }
-            ClientRequest::DismissProposal(id) => {
-                self.forget_proposal(id);
-                self.reply(request, ServerReply::Ok);
+            ClientRequest::DismissProposal { id, reason } => {
+                let reply = self.dismiss_proposal(id, &reason);
+                self.reply(
+                    request,
+                    reply.map_or_else(ServerReply::Error, |()| ServerReply::Ok),
+                );
             }
             ClientRequest::UnmarkReady { directory } => {
                 self.work(request, Work::Changes, move |all| {
@@ -1287,7 +1294,22 @@ impl Registry {
         Ok(())
     }
 
-    /// Forgets what was proposed: it was started, or dismissed.
+    /// Forgets what the user dismissed, and has its agent told so.
+    fn dismiss_proposal(&mut self, id: u64, reason: &str) -> Result<(), ErrorReply> {
+        let by = self.proposals.get(id).map(|known| known.by.clone());
+        let info = by
+            .and_then(|by| self.sessions.get(&by))
+            .map(|session| &session.info);
+        if let Some(session) = self
+            .proposals
+            .dismiss(id, reason, info, &mut self.messages)?
+        {
+            self.tell_proposals(&session);
+        }
+        Ok(())
+    }
+
+    /// Forgets what was proposed: it was started.
     fn forget_proposal(&mut self, id: u64) {
         if let Some(session) = self.proposals.take(id) {
             self.tell_proposals(&session);
@@ -1688,8 +1710,16 @@ impl Registry {
             .collect()
     }
 
-    /// Takes in what the agent of a session that runs reports.
-    fn agent_said(&mut self, request: Request, session: &SessionId, event: AgentEvent) {
+    /// Takes in what the agent of a session that runs reports. A hook that
+    /// `takes_note` is answered with what the agent is to be told as its
+    /// turn starts, if anything.
+    fn agent_said(
+        &mut self,
+        request: Request,
+        session: &SessionId,
+        event: AgentEvent,
+        takes_note: bool,
+    ) {
         // Which conversation the agent is in is what the session is
         // started again with: it is kept as soon as it is told, and every
         // time it is another.
@@ -1706,8 +1736,11 @@ impl Registry {
         if event.kind == AgentEventKind::TurnStarted && self.questions.begun(session, now_ms()) {
             self.announce(&ServerEvent::QuestionsChanged, Vec::new());
         }
+        let note = (event.kind == AgentEventKind::TurnStarted && takes_note)
+            .then(|| self.proposals.at_turn(session, &mut self.messages))
+            .flatten();
         self.send_to_host(session, HostRequest::AgentEvent(event));
-        self.reply(request, ServerReply::Ok);
+        self.reply(request, note.map_or(ServerReply::Ok, ServerReply::Note));
         // Nothing watches the repositories, and what an agent did there in
         // its turn can change what is said of its worktree: another commit,
         // another branch, work that is no longer ready to be merged.
@@ -1819,6 +1852,7 @@ impl Registry {
             match advance.written {
                 Some(Topic::Update) => self.updates.written(&id),
                 Some(Topic::Repair) => {}
+                Some(Topic::Dismissed) => self.proposals.told(&id),
                 Some(Topic::Handover(number)) => changed.extend(self.handovers.written(number)),
                 Some(Topic::Answer(number)) => {
                     self.questions.written(number, now_ms());
@@ -2397,7 +2431,7 @@ impl Registry {
             return;
         };
         session.host.close();
-        self.proposals.forget(id);
+        self.proposals.forget(id, &mut self.messages);
         let attached = session.attached();
         let closed = session.closing;
         let mut changed = Vec::new();

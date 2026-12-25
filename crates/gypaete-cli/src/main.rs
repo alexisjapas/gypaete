@@ -22,9 +22,9 @@ use std::time::Duration;
 
 use gypaete_agents::Agent;
 use gypaete_client::{
-    Client, ClientEvent, Comparison, CreateSession, Document, InWorktree, Proposal, Readiness,
-    SessionId, SessionInfo, StartSession, Status, Together, TogetherStep, Update, UpdateStep,
-    WorktreeInfo, build_of, daemon_program, replace_daemon,
+    AgentEventKind, Client, ClientEvent, Comparison, CreateSession, Document, InWorktree, Proposal,
+    Readiness, SessionId, SessionInfo, StartSession, Status, Together, TogetherStep, Update,
+    UpdateStep, WorktreeInfo, build_of, daemon_program, replace_daemon,
 };
 use gypaete_daemon::{Daemon, DaemonConfig, DaemonError, GitCli, ProcessLauncher, Report};
 use gypaete_host::HostConfig;
@@ -272,11 +272,14 @@ fn run(command: Command) -> Result<ExitCode, String> {
                 ..Proposal::default()
             };
             client.propose(&session, proposal).map_err(explain)?;
+            let sessions = client.list_sessions().map_err(explain)?;
+            let is_told = sessions
+                .iter()
+                .find(|known| known.id == session)
+                .and_then(|known| Agent::from_name(&known.agent))
+                .is_some_and(Agent::takes_messages);
             // An agent reads it, and must not wait for the answer.
-            print(
-                "Proposed to the user, who starts it from the window of Gypaete or not: leave it \
-                 to them, and go on with the work here.",
-            );
+            print(proposed(is_told));
         }
         Command::AskHelp => print(ask::HELP.trim_end()),
         Command::Ask { title, document } => {
@@ -593,6 +596,19 @@ fn host(args: Vec<OsString>) -> Result<ExitCode, String> {
     }
 }
 
+/// What an agent is told once what it proposes is taken in. `is_told` when
+/// it can be told that the user dismissed it.
+fn proposed(is_told: bool) -> &'static str {
+    if is_told {
+        "Proposed to the user, who starts it from the window of Gypaete or not: leave it to \
+         them, and go on with the work here. If they dismiss it, a message tells you so, with \
+         their reason when they give one: there is nothing to do then but keep it in mind."
+    } else {
+        "Proposed to the user, who starts it from the window of Gypaete or not: leave it to \
+         them, and go on with the work here."
+    }
+}
+
 /// Reports what an agent says to one of its hooks.
 ///
 /// The agent waits for the hook, and takes what it prints and how it ends
@@ -653,14 +669,21 @@ fn report(args: &[OsString]) -> Result<(), Unreported> {
     let Some(event) = agent.event(&said) else {
         return Ok(());
     };
-    gypaete_client::report(
+    // What the daemon kept for the next turn is given with it.
+    let takes_note = event.kind == AgentEventKind::TurnStarted && agent.told_at_turn("").is_some();
+    let note = gypaete_client::report_with_note(
         &RuntimeDir::from_env().daemon_socket(),
         SOFTWARE,
         &SessionId::new(session),
         event,
+        takes_note,
         HOOK_PATIENCE,
     )
-    .map_err(|error| Unreported::Failed(explain(error)))
+    .map_err(|error| Unreported::Failed(explain(error)))?;
+    if let Some(told) = note.and_then(|note| agent.told_at_turn(&note)) {
+        print(&told);
+    }
+    Ok(())
 }
 
 /// What the agent that runs a hook gives it.
