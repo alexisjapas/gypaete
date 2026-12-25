@@ -253,7 +253,7 @@ impl Scene {
     pub(crate) fn fall(&mut self, line: Fallen, at: f64) {
         let drop = (self.high - line.high - line.top).max(0.);
         let lands = at + (0.028 * drop.sqrt()).clamp(0.18, 0.55);
-        let bones = self.bones_of(line, self.falls.len());
+        let bones = self.bones_of(line, self.falls.len(), lands);
         self.falls.push(Fall {
             line,
             at,
@@ -279,32 +279,54 @@ impl Scene {
     }
 
     /// The bones a line breaks into. A few of the first one stay, far
-    /// enough from each other to walk, and fewer of those that follow.
-    fn bones_of(&self, line: Fallen, index: usize) -> Vec<Bone> {
+    /// enough from each other to walk. Each one that follows breaks into
+    /// other pieces, and what is left of it is added to what is there.
+    fn bones_of(&self, line: Fallen, index: usize, lands: f64) -> Vec<Bone> {
         let (seed, wide, nth) = (self.seed, self.wide, index as f64);
-        let count: u8 = if self.is_narrow() { 4 } else { 16 };
-        let mut stays = vec![None; usize::from(count)];
-        if self.is_narrow() {
-            let places = if Visit::of(seed, 0.).from > 0. {
-                [0.12, 0.2, 0.42]
-            } else {
-                [0.58, 0.8, 0.88]
-            };
-            let kept: &[usize] = if index == 0 { &[0, 2] } else { &[1] };
-            for bone in kept {
-                stays[*bone] = Some(places[*bone]);
+        let narrow = self.is_narrow();
+        // Each one that follows breaks into other pieces than the first.
+        let count: u8 = match (narrow, index) {
+            (true, 0) => 4,
+            (false, 0) => 16,
+            (true, _) => [3, 5][usize::from(chance(seed, nth, 34.) < 0.5)],
+            (false, _) => {
+                let other = [12, 13, 14, 15, 17, 18, 19, 20];
+                other[(chance(seed, nth, 34.) * 8.) as usize % 8]
             }
-        } else {
+        };
+        // Where those that stay go, and how long they are.
+        let mut stays: Vec<Option<(f64, Option<f64>)>> = vec![None; usize::from(count)];
+        if index == 0 && narrow {
+            let places = if Visit::of(seed, 0.).from > 0. {
+                [0.1, 0.2, 0.3]
+            } else {
+                [0.7, 0.8, 0.9]
+            };
+            for bone in [0, 2] {
+                stays[bone] = Some((wide * places[bone], None));
+            }
+        } else if index == 0 {
             let start = 0.2 + 0.18 * chance(seed, nth, 31.);
             let step = 0.135 + 0.035 * chance(seed, nth, 32.);
             let places =
                 [0., 1., 2.].map(|bone| start + bone * step + 0.02 * chance(seed, nth, 33. + bone));
-            let after = [places[(index + 1) % 3] + 0.03];
-            let kept: &[f64] = if index == 0 { &places } else { &after };
-            for place in kept {
+            for place in places {
                 let of = (place * wide - line.left) / line.wide * f64::from(count);
                 let of = whole(of.clamp(0., f64::from(count) - 1.)) as usize;
-                stays[of] = Some(*place);
+                stays[of] = Some((wide * place, None));
+            }
+        } else {
+            for (place, long) in self.room_for(index, lands) {
+                let of = (place - line.left) / line.wide * f64::from(count) - 0.5;
+                let of = whole(of.clamp(0., f64::from(count) - 1.)) as usize;
+                // The piece nearest to it that is not already a bone that
+                // stays.
+                let piece = (0..usize::from(count))
+                    .filter(|piece| stays[*piece].is_none())
+                    .min_by_key(|piece| piece.abs_diff(of));
+                if let Some(piece) = piece {
+                    stays[piece] = Some((place, Some(long)));
+                }
             }
         }
         (0..count)
@@ -316,11 +338,13 @@ impl Scene {
                 Bone {
                     from,
                     to: match stays {
-                        Some(place) => wide * place,
+                        Some((place, _)) => place,
                         None => (from + (some(1.) - 0.5) * 16.).clamp(5., wide - 5.),
                     },
                     long: match stays {
-                        Some(_) => 8. + (some(2.) * 2.).round(),
+                        Some((_, Some(long))) => long,
+                        Some((_, None)) if narrow => 7. + some(2.).round(),
+                        Some((_, None)) => 8. + (some(2.) * 2.).round(),
                         None => 5. + (some(2.) * 4.).round(),
                     },
                     up: 9. + 13. * some(3.),
@@ -332,6 +356,73 @@ impl Scene {
                 }
             })
             .collect()
+    }
+
+    /// Where the bones of a line that follows the first one lie, and how
+    /// long they are: among those that are still there when it lands, none
+    /// on another one. One or two in a list that is wide, while there are
+    /// not many already, and one in a folded one. None where there is no
+    /// room left.
+    fn room_for(&self, index: usize, lands: f64) -> Vec<(f64, f64)> {
+        let (seed, wide, nth) = (self.seed, self.wide, index as f64);
+        let narrow = self.is_narrow();
+        let mut lying: Vec<(f64, f64)> = self
+            .falls
+            .iter()
+            .flat_map(|fall| &fall.bones)
+            .filter(|bone| bone.stays && bone.taken > lands)
+            .map(|bone| (bone.to, bone.long))
+            .collect();
+        let most = if !narrow && lying.len() < 3 && chance(seed, nth, 35.) < 0.6 {
+            2
+        } else {
+            1
+        };
+        // How far from the sides, and from each other. In a folded list the
+        // bird stays on the side it comes from: there has to be room for it
+        // between the bone and that side.
+        let (least, far, apart) = if !narrow {
+            (wide * 0.12, wide * 0.88, 6.)
+        } else if Visit::of(seed, 0.).from > 0. {
+            (wide * 0.08, wide - REACH - 1., 3.)
+        } else {
+            (REACH + 1., wide * 0.92, 3.)
+        };
+        let mut kept = Vec::new();
+        for bone in 0..most {
+            let some = |of: f64| chance(seed, nth, of + 10. * f64::from(bone));
+            let long = if narrow {
+                7. + some(36.).round()
+            } else {
+                7. + (4. * some(36.)).round()
+            };
+            let spots: Vec<f64> = (0..=whole(far - least))
+                .map(|step| least + f64::from(step))
+                .filter(|spot| {
+                    lying
+                        .iter()
+                        .all(|(to, other)| (spot - to).abs() >= (long + other) / 2. + apart)
+                })
+                .collect();
+            // Not where it would leave a room too small for another one.
+            let runs = spots.chunk_by(|one, next| next - one < 1.5);
+            let good: Vec<f64> = runs
+                .flat_map(|run| {
+                    let (start, end) = (run[0], run[run.len() - 1]);
+                    let wastes = |room: f64| room > 6. && room < 16.;
+                    run.iter()
+                        .copied()
+                        .filter(move |spot| !wastes(spot - start) && !wastes(end - spot))
+                })
+                .collect();
+            let spots = if good.is_empty() { spots } else { good };
+            let spot = spots.get((some(37.) * spots.len() as f64) as usize);
+            if let Some(spot) = spot.copied() {
+                lying.push((spot, long));
+                kept.push((spot, long));
+            }
+        }
+        kept
     }
 
     /// Says everything the bird does, one thing after the other. It comes
@@ -1152,7 +1243,12 @@ mod tests {
                 for again in [0.1, 6., 14.] {
                     let before = scene.clone();
                     scene.fall(line(wide, 100.), again);
-                    assert!(scene.ends > before.ends);
+                    // In a folded list, one that finds no room is all dust.
+                    let stays = scene
+                        .falls
+                        .last()
+                        .is_some_and(|fall| fall.bones.iter().any(|bone| bone.stays));
+                    assert!(scene.ends > before.ends || !stays && wide < NARROW);
                     let seen = moments(&before).filter(|at| *at < again);
                     for at in seen.step_by(if again < 1. { 1 } else { 23 }) {
                         assert_eq!(scene.picture(at), before.picture(at), "{at} of {seed}");
@@ -1239,6 +1335,95 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// Five lines that fall at once, from one under the other, and others
+    /// that fall while the bones of the first are there.
+    fn falls_of(wide: f64, seed: u16) -> [Scene; 3] {
+        let high = if wide < NARROW { 24. } else { 54. };
+        let mut at_once = Scene::new(seed, wide, 380.);
+        let mut one_by_one = Scene::new(seed, wide, 380.);
+        let mut early = Scene::new(seed, wide, 380.);
+        for nth in 0..5 {
+            at_once.fall(line(wide, 70. + high * f64::from(nth)), 0.);
+            one_by_one.fall(line(wide, 70.), 4.5 * f64::from(nth));
+            early.fall(line(wide, 70.), 0.6 * f64::from(nth));
+        }
+        [at_once, one_by_one, early]
+    }
+
+    #[test]
+    fn bones_that_lie_at_the_same_time_are_never_on_each_other() {
+        for wide in WIDTHS {
+            for seed in 0..30 {
+                for scene in falls_of(wide, seed) {
+                    let lying: Vec<(f64, f64, &Bone)> = scene
+                        .falls
+                        .iter()
+                        .flat_map(|fall| fall.bones.iter().map(move |bone| (fall.lands, bone)))
+                        .filter(|(_, bone)| bone.stays)
+                        .map(|(lands, bone)| (lands, bone.taken, bone))
+                        .collect();
+                    for (nth, (lands, taken, bone)) in lying.iter().enumerate() {
+                        assert!(taken.is_finite(), "{seed} at {wide}");
+                        for (other_lands, other_taken, other) in &lying[nth + 1..] {
+                            if lands.max(*other_lands) >= taken.min(*other_taken) {
+                                continue;
+                            }
+                            // A pixel at least between the ends of two.
+                            let apart = (bone.to - other.to).abs() - (bone.long + other.long) / 2.;
+                            assert!(apart >= 3., "{apart} of {seed} at {wide}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn each_line_that_follows_breaks_otherwise_and_adds_what_is_left() {
+        for wide in WIDTHS {
+            for seed in 0..30 {
+                let [at_once, one_by_one, early] = falls_of(wide, seed);
+                for scene in [&at_once, &one_by_one, &early] {
+                    let first = &scene.falls[0];
+                    for fall in &scene.falls[1..] {
+                        assert_ne!(fall.bones.len(), first.bones.len(), "{seed} at {wide}");
+                    }
+                }
+                // In a list that is wide, each line leaves something, and
+                // the bird does not stay for ever.
+                if wide >= NARROW {
+                    for fall in &at_once.falls {
+                        assert!(fall.bones.iter().any(|bone| bone.stays), "{seed} at {wide}");
+                    }
+                    assert!(at_once.ends < 80., "{} of {seed} at {wide}", at_once.ends);
+                }
+                // The second one leaves bones beside those of the first.
+                let second = early.falls[1].bones.iter().filter(|bone| bone.stays);
+                let is_there = |bone: &Bone| bone.taken > early.falls[1].lands;
+                if second.count() > 0 {
+                    assert!(early.falls[0].bones.iter().any(is_there));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn in_a_folded_list_the_bird_eats_inside_it() {
+        for seed in 0..40 {
+            let [at_once, ..] = falls_of(60., seed);
+            let eats = at_once
+                .acts
+                .iter()
+                .filter(|act| matches!(act.doing, Doing::Eats { .. }));
+            for act in eats {
+                assert!((0. ..=60.).contains(&act.x), "{} of {seed}", act.x);
+            }
+            // Three bones at most have room there at once.
+            let kept = at_once.falls.iter().flat_map(|fall| &fall.bones);
+            assert!((3..=3).contains(&kept.filter(|bone| bone.stays).count()));
         }
     }
 }

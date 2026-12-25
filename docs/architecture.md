@@ -1396,7 +1396,9 @@ bird Gypaete is named after, comes to eat the few that stay, then leaves.
 It is only a drawing. It starts once the daemon has said that the worktree is
 gone and the line has left the list, so nothing waits for it and a refusal
 shows none of it; a click goes to what is under it. Several worktrees removed
-in a row fall in the same scene. It ends when the list is folded or unfolded,
+in a row fall in the same scene: each one breaks into other pieces, and the
+bones it leaves lie beside those still there, never on one, where there is
+room. It ends when the list is folded or unfolded,
 and there is none when animations are off, nor where the list has less than 48 pixels of height. What is
 seen is computed from the time alone (`crates/gypaete-desktop/src/feast.rs`),
 without any UI type, and the window is drawn again as it is for an agent at
