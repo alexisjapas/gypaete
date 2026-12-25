@@ -1,6 +1,6 @@
 # ADR-0048: The limits of an account come from the status line of its agent, and the daemon keeps the last word
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-25
 - Refines: [ADR-0017](0017-agent-status-from-hooks-given-at-launch.md),
   whose settings given at launch it adds a status line to
@@ -107,6 +107,13 @@ shows all of it left, as what it knows for sure is only that it started
 again, and that what was used since is not known; the next answer of an agent
 says it.
 
+**The window shows it in a bar under the terminal**, as the owner chose on
+2026-12-25 among three places drawn for them: one gauge for each agent that
+said something, in its color, for the limit of which the least is left, and
+all of them under the pointer. The bar is not there while nothing is known.
+The window draws again when the time of a limit comes, once, and at no other
+time.
+
 **Codex is not covered yet.** Its limits are only in the files of its
 sessions, whose format it does not document. See the known gaps.
 
@@ -118,6 +125,9 @@ sessions, whose format it does not document. See the known gaps.
   `sh`, as a child of Gypaete's: one process more, and the time of one report
   more before it is shown.
 - The daemon has a new piece of state, small and only in memory.
+- Claude Code keeps a line for its status line even when it shows nothing:
+  without a status line of their own, the user loses one line at the bottom
+  of its screen (seen with 2.1.347: its prompt is one row higher).
 - A daemon from before refuses a report, which the status line passes over,
   and does not know `ListUsage`: the window then shows nothing. A window from
   before does not know `UsageChanged`, which it passes over, as every client

@@ -1715,6 +1715,10 @@ impl Registry {
             );
             return;
         }
+        log::debug!(
+            "session {session} said what is left of the account of {}",
+            usage.agent
+        );
         let changed = self.usages.report(session, usage, now_s());
         self.reply(request, ServerReply::Ok);
         if changed {

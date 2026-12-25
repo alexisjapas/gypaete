@@ -19,6 +19,7 @@ mod remotes;
 mod review;
 mod together;
 mod updates;
+mod usage;
 
 #[cfg(test)]
 pub(crate) use frame::NoFrame;
@@ -393,6 +394,8 @@ pub(crate) struct Workspace {
     pub(crate) usage: Vec<Usage>,
     listing_usage: bool,
     listing_usage_again: bool,
+    /// What draws the window again when a limit starts again.
+    next_reset: Option<Task<()>>,
     /// The agents are shown in the place of a terminal, for the user to
     /// choose those that are offered.
     pub(crate) in_settings: bool,
@@ -565,6 +568,7 @@ impl Workspace {
             usage: Vec::new(),
             listing_usage: false,
             listing_usage_again: false,
+            next_reset: None,
             in_settings: false,
             reviews: Reviews::new(left.reviewed.clone(), left.comments.clone()),
             questions: Questions::new(left.answers.clone(), cx),
@@ -1298,6 +1302,7 @@ impl Workspace {
                 // A daemon older than this window knows nothing of them:
                 // nothing is shown.
                 this.usage = listed.unwrap_or_default();
+                this.redraw_at_the_next_reset(cx);
                 if std::mem::take(&mut this.listing_usage_again) {
                     this.list_usage(window, cx);
                 }
