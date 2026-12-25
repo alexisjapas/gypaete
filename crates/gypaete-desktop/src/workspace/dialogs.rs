@@ -5,7 +5,7 @@ use gpui::{
     ClickEvent, Context, Div, MouseButton, MouseDownEvent, Pixels, SharedString, Stateful, Window,
     deferred, div, prelude::*, px,
 };
-use gypaete_client::{Comparison, SessionId};
+use gypaete_client::{Comparison, ReviewStep, SessionId};
 
 use super::look::{Look, TITLE_SIZE, asked, button, main_button, small, tabs_in_words, tick_box};
 use super::questions::left_open;
@@ -333,8 +333,18 @@ impl Workspace {
                 let asks = self.left_open_in(repository, worktree);
                 let in_the_way = self.in_the_way_before_merging(&place, end);
                 let first = (question.first.as_ref()).map(|first| format!("{first}{in_the_way}"));
+                // What a merge cuts short (ADR 0064).
+                let reads = self
+                    .review_of(&place)
+                    .is_some_and(|review| review.step == ReviewStep::Running);
+                let stops = if end == End::Ready && reads {
+                    "A second agent is still reading this change: merging now stops it, and \
+                     what it found so far is lost. "
+                } else {
+                    ""
+                };
                 Question {
-                    text: format!("{asks}{}", question.text),
+                    text: format!("{stops}{asks}{}", question.text),
                     first,
                     ..question
                 }

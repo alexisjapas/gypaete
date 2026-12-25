@@ -120,6 +120,15 @@ pub(crate) enum Action {
     /// Closes a page with all of its terminals, after a question if a
     /// program still runs there.
     ClosePage(SessionId),
+    /// Asks to merge a worktree while a second agent still reads it, which
+    /// stops that agent (ADR 0064).
+    MergeWithoutWaiting(Place),
+    /// Agrees to merge a worktree by itself once its review ends well, or
+    /// takes that back (ADR 0064).
+    MergeOnceReviewed {
+        place: Place,
+        on: bool,
+    },
     /// Removes a worktree, after a question.
     RemoveWorktree {
         repository: String,
@@ -201,6 +210,9 @@ impl Action {
             Self::OwnPage(_) => "Move to a page of its own".to_owned(),
             Self::CloseSession(_) => "Close tab".to_owned(),
             Self::ClosePage(_) => "Close page".to_owned(),
+            Self::MergeWithoutWaiting(_) => "Merge without waiting for the review".to_owned(),
+            Self::MergeOnceReviewed { on: true, .. } => "Merge once reviewed".to_owned(),
+            Self::MergeOnceReviewed { on: false, .. } => "Do not merge once reviewed".to_owned(),
             Self::RemoveWorktree { .. } => "Remove worktree".to_owned(),
             Self::FindRepository { .. } => "Find its new location".to_owned(),
             Self::ForgetRepository { .. } => "Forget repository".to_owned(),
@@ -267,6 +279,8 @@ impl Action {
             | Self::Pull { .. }
             | Self::Fetch(_)
             | Self::MarkReady { .. }
+            | Self::MergeWithoutWaiting(_)
+            | Self::MergeOnceReviewed { .. }
             | Self::AskToUpdate { .. }
             | Self::LeaveOut { .. }
             | Self::RenameBranch { .. }

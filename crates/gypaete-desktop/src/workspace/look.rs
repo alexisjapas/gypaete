@@ -42,6 +42,10 @@ pub(super) const TERMINALS: &str = "Terminals";
 pub(super) const REVIEW: &str = "Review";
 /// What merges it once they were seen.
 pub(super) const MERGE: &str = "Merge";
+/// What is said in its place while a second agent reads the change (ADR
+/// 0064), and once the user agreed to merge it when that ends well.
+pub(super) const BEING_REVIEWED: &str = "Being reviewed";
+pub(super) const MERGES_ONCE_REVIEWED: &str = "Will merge";
 
 /// The height of what is above the list and above the terminal: their lower
 /// edges are one line.

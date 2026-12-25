@@ -227,7 +227,7 @@ impl Merges {
     }
 
     /// A request that no client made, and whose answer nobody reads.
-    fn own_request(&mut self) -> Request {
+    pub(super) fn own_request(&mut self) -> Request {
         self.next_request += 1;
         Request {
             // The first client is 1.
@@ -266,6 +266,12 @@ impl Registry {
             TogetherRequest::Repair(start) => self.repair(request, &repository, start),
             TogetherRequest::Agree { head } => self.agree(request, &repository, &head),
             TogetherRequest::WriteCheck(start) => self.write_check(request, repository, start),
+            TogetherRequest::OnceReviewed { worktree, start } => {
+                self.agree_ahead(request, repository, worktree, start);
+            }
+            TogetherRequest::NotOnceReviewed(worktree) => {
+                self.take_back_agreement(request, &worktree);
+            }
         }
     }
 
@@ -319,7 +325,7 @@ impl Registry {
 
     // ----------------------------------------------------------- Requests
 
-    fn begin(&mut self, request: Request, repository: &str, mut asked: MergeTogether) {
+    pub(super) fn begin(&mut self, request: Request, repository: &str, mut asked: MergeTogether) {
         if self.merges.has(repository) {
             let why = format!("worktrees of {repository} are being merged already");
             self.fail(request, ErrorCode::Failed, why);

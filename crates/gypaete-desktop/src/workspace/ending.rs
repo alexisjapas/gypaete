@@ -2,12 +2,16 @@
 //! with git itself, and how it goes then, with its tabs.
 
 use gpui::{ClickEvent, Context, Div, ElementId, Stateful, Window, div, prelude::*, px};
-use gypaete_client::{SessionId, SessionInfo};
+use gypaete_client::{AgentInfo, Review, ReviewStep, SessionId, SessionInfo, WorktreeInfo};
 
-use super::look::{Look, MERGE, REVIEW, Tip, small, touched, under_the_pointer};
+use super::look::{
+    BEING_REVIEWED, Look, MERGE, MERGES_ONCE_REVIEWED, REVIEW, Tip, small, touched,
+    under_the_pointer,
+};
 use super::{Said, Workspace};
 use crate::drawn::Named as _;
 use crate::marks;
+use crate::menu::{self, Action};
 use crate::places::{self, Place};
 use crate::review;
 use crate::status::{self, Mark};
@@ -191,6 +195,122 @@ impl Workspace {
         (!branch.is_empty()).then_some(branch)
     }
 
+    /// The review of the commit that is ready in a worktree, if it has one.
+    pub(super) fn review_of(&self, place: &Place) -> Option<&Review> {
+        self.worktree(place)?.readiness.as_ref()?.review.as_ref()
+    }
+
+    /// Whether "Merge" waits for the review of a worktree, as something makes
+    /// it go on (ADR 0064).
+    pub(crate) fn review_at_work(&self, place: &Place) -> bool {
+        let Some(review) = self.review_of(place) else {
+            return false;
+        };
+        let tabs: Vec<&SessionInfo> = self.sessions_of(place).collect();
+        review::at_work(review, &tabs)
+    }
+
+    /// Whether the user agreed to merge a worktree once it is reviewed, at
+    /// the commit it has.
+    pub(crate) fn merges_once_reviewed(&self, place: &Place) -> bool {
+        let head = self.head_of(place);
+        self.review_of(place)
+            .is_some_and(|review| !head.is_empty() && review.once_reviewed == head)
+    }
+
+    /// What the menu of the line of a worktree offers: what
+    /// [`menu::of_worktree`] says and, while "Merge" waits for its review
+    /// (ADR 0064), to merge without waiting and to merge once reviewed.
+    pub(crate) fn actions_of_worktree(
+        &self,
+        worktree: &WorktreeInfo,
+        agents: &[AgentInfo],
+    ) -> Vec<Action> {
+        let mut actions = menu::of_worktree(worktree, agents);
+        let place = Place::of_worktree(worktree);
+        let waits = self.end_of(&place) == Some(End::Ready)
+            && self.review_at_work(&place)
+            && !self.is_being_merged(&place)
+            && !self.is_merging(&place.repository);
+        if !waits {
+            return actions;
+        }
+        let mut offered = vec![Action::MergeWithoutWaiting(place.clone())];
+        // Once its points are with its author, the commit is to change.
+        let reads = self
+            .review_of(&place)
+            .is_some_and(|review| review.step == ReviewStep::Running);
+        if reads {
+            offered.push(Action::MergeOnceReviewed {
+                on: !self.merges_once_reviewed(&place),
+                place,
+            });
+        }
+        let at = (actions.iter())
+            .position(|action| matches!(action, Action::MarkReady { .. }))
+            .unwrap_or(actions.len());
+        actions.splice(at..at, offered);
+        actions
+    }
+
+    /// What takes the place of "Merge" while the review goes on: a quiet
+    /// mark that says so, and leads to the tab of the reviewer.
+    fn being_reviewed(
+        &self,
+        mark: Stateful<Div>,
+        place: &Place,
+        selected: bool,
+        look: Look,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let colors = look.colors;
+        let color = if selected {
+            colors.dim_on_accent
+        } else {
+            colors.dim
+        };
+        let reviewer = self
+            .review_of(place)
+            .and_then(|review| review.session.clone());
+        let (words, tip) = if self.merges_once_reviewed(place) {
+            (
+                MERGES_ONCE_REVIEWED,
+                "A second agent reads it. It is merged by itself once that ends well, \
+                 through the check; you are told otherwise",
+            )
+        } else {
+            (
+                BEING_REVIEWED,
+                "A second agent reads it. You are told when it is done; the menu merges \
+                 without waiting",
+            )
+        };
+        let ground = if selected {
+            under_the_pointer(selected, &colors).0
+        } else {
+            touched(&colors)
+        };
+        mark.relative()
+            .flex_shrink_0()
+            .h(px(20.))
+            .flex()
+            .items_center()
+            .rounded(px(5.))
+            .cursor_pointer()
+            .px(px(7.))
+            .text_color(color)
+            .hover(move |style| style.bg(ground))
+            .tooltip(Tip::of(tip.to_owned(), look))
+            // The reviewer is shown rather than the question.
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                if let Some(reviewer) = reviewer.clone() {
+                    this.select(reviewer, window, cx);
+                }
+            }))
+            .child(small(words).ours())
+    }
+
     /// What a place that came to its end offers: to read what its agent
     /// said last and, once that was read, to do away with it. `selected` is
     /// whether it is on the line that is shown, `part` what the tests call it.
@@ -221,6 +341,11 @@ impl Workspace {
             Some((REVIEW, "Read what the agent said last, then close its tabs"))
         } else if end == End::Ready && waits {
             return None;
+        } else if end == End::Ready && self.review_at_work(place) {
+            let mark = div()
+                .id(id)
+                .named(&self.drawn, || format!("{part} being reviewed"));
+            return Some(self.being_reviewed(mark, place, selected, look, cx));
         } else if end == End::Ready {
             Some((MERGE, "Ready: merge it and remove this worktree"))
         } else {

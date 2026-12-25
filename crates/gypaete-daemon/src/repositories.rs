@@ -1108,7 +1108,14 @@ impl Repositories {
         });
         let (kept, plan) = match next {
             None => (None, None),
-            Some(Next::Keep(kept)) => (Some(*kept), None),
+            Some(Next::Keep(mut kept)) => {
+                // What the user agreed to ahead was that very commit.
+                if kept.review.once_reviewed != worktree.head {
+                    kept.review.once_reviewed.clear();
+                    kept.agreed = None;
+                }
+                (Some(*kept), None)
+            }
             Some(Next::Begin {
                 round,
                 since,
@@ -1122,10 +1129,12 @@ impl Repositories {
                         since_unix_ms: reviewing.now_unix_ms,
                         session: None,
                         verdict: None,
+                        once_reviewed: String::new(),
                     },
                     author: session.clone(),
                     since,
                     earlier,
+                    agreed: None,
                 };
                 let plan = self.plan(&known, main, worktree, &name);
                 (Some(kept), Some(plan))

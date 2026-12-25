@@ -23,8 +23,9 @@ use gypaete_agents::review::{self, QuestionAsked, ToReview};
 use gypaete_host::HostConfig;
 use gypaete_proto::local::REVIEWER_VARIABLE;
 use gypaete_proto::{
-    AgentEvent, AgentEventKind, Card, ErrorCode, ErrorReply, PointAnswer, Question, QuestionStep,
-    ReviewStep, ServerEvent, ServerReply, SessionId, SessionInfo, SessionReview, Verdict,
+    AgentEvent, AgentEventKind, Candidate, Card, ErrorCode, ErrorReply, MergeTogether, PointAnswer,
+    Question, QuestionStep, ReviewStep, ServerEvent, ServerReply, SessionId, SessionInfo,
+    SessionReview, StartSession, Verdict,
 };
 use gypaete_term::GridSize;
 use gypaete_term::pty::Command;
@@ -32,7 +33,7 @@ use gypaete_term::pty::Command;
 use crate::launcher::Launch;
 use crate::messages::Topic;
 use crate::repositories::{Plan, Readied, Repositories, Reviewing};
-use crate::reviews::{self, Kept};
+use crate::reviews::{self, Agreed, Kept};
 
 use super::starting::{Starting, emulator};
 use super::{Event, Registry, Request, now_ms};
@@ -50,6 +51,10 @@ struct Live {
     written: bool,
     /// What its reviewer found is being checked with git.
     taking: bool,
+    /// What the session of the tests is given, when the user agreed to merge
+    /// it once reviewed. Not kept: a daemon that starts has its own
+    /// environment only.
+    start: Option<StartSession>,
 }
 
 /// What a thread did for the reviews, for the thread that owns the state.
@@ -124,6 +129,7 @@ impl Reviews {
                         written: kept.review.step == ReviewStep::Returned,
                         kept,
                         taking: false,
+                        start: None,
                     },
                 ))
             })
@@ -322,6 +328,7 @@ impl Registry {
                     kept,
                     written,
                     taking: false,
+                    start: None,
                 },
             );
         }
@@ -559,7 +566,12 @@ impl Registry {
             return;
         };
         live.taking = false;
+        // What the user agreed to meanwhile holds.
+        let agreed = live.kept.agreed.take();
+        let once = std::mem::take(&mut live.kept.review.once_reviewed);
         live.kept = kept;
+        live.kept.agreed = agreed;
+        live.kept.review.once_reviewed = once;
         let kept = &live.kept;
         let note = match &kept.review.step {
             ReviewStep::Void(why) => format!(
@@ -584,6 +596,7 @@ impl Registry {
         }
         self.reply(request, ServerReply::Note(note));
         self.tell_reviews(told);
+        self.merge_once_reviewed(&path);
     }
 
     /// The review of the worktree at `path` counts for nothing, for this
@@ -605,6 +618,7 @@ impl Registry {
         };
         self.reviews.send(job);
         self.tell_reviews(told);
+        self.merge_once_reviewed(path);
     }
 
     /// Takes in what the agent of a session reports, for the reviews: what
@@ -714,6 +728,135 @@ impl Registry {
                 }
             }
         }
+    }
+
+    /// The user agrees ahead to merge a worktree once its review is over, if
+    /// it ends well (ADR 0064): for that very commit, while its reviewer
+    /// reads it.
+    pub(super) fn agree_ahead(
+        &mut self,
+        request: Request,
+        repository: String,
+        worktree: Candidate,
+        start: StartSession,
+    ) {
+        // It goes through the check, which the repository must have.
+        let known = self
+            .repositories
+            .load()
+            .ok()
+            .and_then(|known| (known.into_iter()).find(|known| known.name == repository));
+        let checked = match &known {
+            Some(known) => crate::combine::has_check(Path::new(&known.path)),
+            None => Err(ErrorReply {
+                code: ErrorCode::NotFound,
+                message: format!("there is no repository {repository}"),
+            }),
+        };
+        if let Err(error) = checked {
+            self.reply(request, ServerReply::Error(error));
+            return;
+        }
+        let found = (self.reviews.live.iter_mut())
+            .find(|(_, live)| !worktree.head.is_empty() && live.ready == worktree.head);
+        let Some((path, live)) = found else {
+            let why = format!(
+                "{} is not being reviewed at this commit: merge it, or ask again",
+                worktree.name
+            );
+            self.fail(request, ErrorCode::NotFound, why);
+            return;
+        };
+        if live.kept.review.step != ReviewStep::Running || live.taking {
+            let why = format!(
+                "the review of {} is not being read any more: merge it, or ask again",
+                worktree.name
+            );
+            self.fail(request, ErrorCode::Failed, why);
+            return;
+        }
+        live.kept.review.once_reviewed = worktree.head;
+        live.kept.agreed = Some(Agreed {
+            repository,
+            worktree: worktree.name,
+        });
+        live.start = Some(start);
+        let job = Job::Keep {
+            path: path.clone(),
+            ready: live.ready.clone(),
+            kept: live.kept.clone(),
+        };
+        self.reviews.send(job);
+        self.reply(request, ServerReply::Ok);
+    }
+
+    /// The user takes back what they agreed to ahead. Nothing to take back
+    /// is no error.
+    pub(super) fn take_back_agreement(&mut self, request: Request, worktree: &Candidate) {
+        let found = (self.reviews.live.iter_mut())
+            .find(|(_, live)| live.ready == worktree.head && live.kept.agreed.is_some());
+        if let Some((path, live)) = found {
+            live.kept.agreed = None;
+            live.kept.review.once_reviewed.clear();
+            live.start = None;
+            let job = Job::Keep {
+                path: path.clone(),
+                ready: live.ready.clone(),
+                kept: live.kept.clone(),
+            };
+            self.reviews.send(job);
+        }
+        self.reply(request, ServerReply::Ok);
+    }
+
+    /// What becomes of the agreement to merge a worktree once reviewed, when
+    /// its review is not read any more: it is merged if the review ended
+    /// well, as a merge together of one is, the check included; the
+    /// agreement is spent either way.
+    fn merge_once_reviewed(&mut self, path: &PathBuf) {
+        let Some(live) = self.reviews.live.get_mut(path) else {
+            return;
+        };
+        if live.kept.agreed.is_none() || live.kept.review.step == ReviewStep::Running {
+            return;
+        }
+        let goes = reviews::goes_once_reviewed(&live.kept.review, &live.ready);
+        let agreed = live.kept.agreed.take();
+        live.kept.review.once_reviewed.clear();
+        let start = live.start.take().unwrap_or_default();
+        let head = live.ready.clone();
+        let job = Job::Keep {
+            path: path.clone(),
+            ready: live.ready.clone(),
+            kept: live.kept.clone(),
+        };
+        self.reviews.send(job);
+        let Some(agreed) = agreed.filter(|_| goes) else {
+            return;
+        };
+        let close: Vec<SessionId> = (self.listed().into_iter())
+            .filter(|session| {
+                session.repository == agreed.repository && session.worktree == agreed.worktree
+            })
+            .map(|session| session.id)
+            .collect();
+        log::info!(
+            "{} of {} is merged, as agreed once it was reviewed",
+            agreed.worktree,
+            agreed.repository
+        );
+        let request = self.merges.own_request();
+        let merge = MergeTogether {
+            worktrees: vec![Candidate {
+                name: agreed.worktree,
+                head,
+            }],
+            close,
+            delete_branches: true,
+            start,
+            then: Vec::new(),
+        };
+        self.begin(request, &agreed.repository, merge);
     }
 
     /// Has a repository's worktrees reviewed when they are ready, or not.

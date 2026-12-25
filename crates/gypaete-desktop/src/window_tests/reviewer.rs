@@ -2,7 +2,9 @@
 //! (ADR 0058), as the window shows it: on the line of the worktree, and in
 //! the question that merges it.
 
-use gypaete_client::{Asked, Card, InWorktree, Outcome, Point, Review, SessionInfo, Verdict};
+use gypaete_client::{
+    Asked, Card, InWorktree, Outcome, Point, Review, ReviewStep, SessionInfo, Verdict,
+};
 use gypaete_term::GridSize;
 
 use crate::review::Page;
@@ -86,7 +88,7 @@ fn the_line_and_the_merge_say_what_its_reviewer_found() {
                     .is_some_and(|ready| ready.review.is_some())
             })
     });
-    // Its reviewer at work holds nothing back.
+    // Its reviewer at work keeps "Merge" from the line (ADR 0064).
     let reviewer = harness.act_for(|window| {
         let reviewer = window.sessions.iter().find(|tab| tab.is_reviewer());
         reviewer.expect("it is listed").id.clone()
@@ -104,12 +106,35 @@ fn the_line_and_the_merge_say_what_its_reviewer_found() {
     );
     let fix = Place::new("app", "fix");
     assert!(harness.act_for(|window| window.end_of(&fix) == Some(End::Ready)));
-    harness.click_on(&format!("end:{}", place("app", "fix")));
+    let merge = format!("end:{}", place("app", "fix"));
+    let mark = format!("{merge} being reviewed");
+    assert!(is_drawn(&mut harness, &mark));
+    assert!(!is_drawn(&mut harness, &merge));
+    harness.picture("reviewer_at_work_light");
+    // The mark shows the reviewer.
+    harness.click_on(&mark);
+    harness.wait_for_window("its reviewer is shown", |window| {
+        window.selected() == Some(&reviewer)
+    });
+    // The menu merges without waiting, after the question.
+    let actions = harness.act_for(|window| {
+        let mut worktrees = window.worktrees.iter();
+        let worktree = worktrees.find(|known| Place::of_worktree(known) == fix);
+        let worktree = worktree.expect("listed").clone();
+        window.actions_of_worktree(&worktree, &[])
+    });
+    assert!(actions.contains(&Action::MergeWithoutWaiting(fix.clone())));
+    assert!(actions.contains(&Action::MergeOnceReviewed {
+        place: fix.clone(),
+        on: true,
+    }));
+    let without_waiting = Action::MergeWithoutWaiting(fix.clone());
+    harness.act(|window, w, cx| window.choose(without_waiting, w, cx));
     harness.wait_for_window("it is asked", |window| {
         matches!(window.said, Some(Said::Ending { .. }))
     });
     harness.draw();
-    harness.picture("reviewer_at_work_light");
+    harness.picture("reviewer_at_work_asked_light");
     harness.press("escape");
 
     let verdict = Verdict {
@@ -506,4 +531,164 @@ fn the_review_in_words_shows_a_scene_that_changed_before_and_after() {
     }
     assert_eq!(read(&mut harness).1.as_deref(), Some("merge"));
     harness.picture("review_in_words_pictures_light");
+}
+
+/// The review of the worktree `fix` of the repository `app`, as the window
+/// knows it.
+fn review_of(harness: &mut Harness) -> Option<Review> {
+    harness.act_for(|window| {
+        let mut worktrees = window.worktrees.iter();
+        let fix = worktrees.find(|known| known.repository == "app" && known.name == "fix");
+        fix.and_then(|known| known.readiness.as_ref())
+            .and_then(|ready| ready.review.clone())
+    })
+}
+
+/// What keeps "Merge" from the line also keeps the worktree out of those
+/// merged together.
+fn held_back(harness: &mut Harness) -> Option<&'static str> {
+    let review = review_of(harness)?;
+    let fix = Place::new("app", "fix");
+    let at_work = harness.act_for(|window| window.review_at_work(&fix));
+    crate::review::holds_back(&review, at_work)
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn merge_waits_for_a_reviewer_at_work_and_comes_back_whatever_ends_it() {
+    let mut harness = Harness::start("printf one; cat");
+    harness.resize(1100., 640.);
+    harness.wait_until("the first session", |snapshot| {
+        snapshot.row_text(0) == "one"
+    });
+    add_a_repository(&mut harness, "app");
+    let claude = harness.connector.runtime_dir.path().join("claude");
+    write_program(&claude, FAKE_CLAUDE);
+    let socket = harness.connector.runtime_dir.daemon_socket();
+    let client = Client::connect(&socket, "test", |_| {}).expect("connect to the daemon");
+    let author = client
+        .create_session(CreateSession {
+            program: claude.to_string_lossy().into_owned(),
+            cwd: "/".to_owned(),
+            size: GridSize::new(80, 20),
+            env: vec![("PATH".to_owned(), std::env::var("PATH").expect("a PATH"))],
+            worktree: Some(InWorktree {
+                repository: "app".to_owned(),
+                branch: "fix".to_owned(),
+                base: String::new(),
+            }),
+            ..CreateSession::default()
+        })
+        .expect("the agent starts");
+    let path = std::path::PathBuf::from(&author.cwd);
+    harness.report(&author.id, AgentEvent::new(AgentEventKind::Started));
+    let fix = Place::new("app", "fix");
+    let merge = format!("end:{}", place("app", "fix"));
+    let mark = format!("{merge} being reviewed");
+    // Commits, says that it is ready, and returns its reviewer, at work.
+    let ready = |harness: &mut Harness, text: &str| {
+        std::fs::write(path.join("wheel"), text).expect("write a file");
+        git(&path, &["add", "wheel"]);
+        git(&path, &["commit", "--quiet", "--message", "Scroll"]);
+        let before: Vec<_> = harness.act_for(|window| {
+            let reviewers = window.sessions.iter().filter(|tab| tab.is_reviewer());
+            reviewers.map(|tab| tab.id.clone()).collect()
+        });
+        client
+            .mark_ready_with(
+                &author.cwd,
+                "the wheel scrolls",
+                Some(author.id.clone()),
+                Vec::new(),
+                Card::default(),
+            )
+            .expect("it is ready");
+        harness.wait_for_window("its reviewer reads it", |window| {
+            window
+                .sessions
+                .iter()
+                .any(|tab| tab.is_reviewer() && !before.contains(&tab.id))
+        });
+        let reviewer = harness.act_for(|window| {
+            let mut reviewers = window.sessions.iter();
+            let reviewer = reviewers.find(|tab| tab.is_reviewer() && !before.contains(&tab.id));
+            reviewer.expect("it is listed").id.clone()
+        });
+        harness.report(&reviewer, AgentEvent::new(AgentEventKind::TurnStarted));
+        harness.wait_for_window("it is at work", |window| window.review_at_work(&fix));
+        reviewer
+    };
+    let reviewer = ready(&mut harness, "scrolls\n");
+    assert!(is_drawn(&mut harness, &mark));
+    assert_eq!(held_back(&mut harness), Some("its review is not over"));
+
+    // Agreed to ahead, then taken back.
+    let once = |on| Action::MergeOnceReviewed {
+        place: Place::new("app", "fix"),
+        on,
+    };
+    harness.act(|window, w, cx| window.choose(once(true), w, cx));
+    harness.wait_for_window("it is agreed to", |window| {
+        window.merges_once_reviewed(&fix)
+    });
+    let actions = harness.act_for(|window| {
+        let mut worktrees = window.worktrees.iter();
+        let worktree = worktrees.find(|known| Place::of_worktree(known) == fix);
+        window.actions_of_worktree(worktree.expect("listed"), &[])
+    });
+    assert!(actions.contains(&once(false)), "{actions:?}");
+    assert!(is_drawn(&mut harness, &mark));
+    harness.picture("reviewer_merges_once_reviewed_light");
+    harness.act(|window, w, cx| window.choose(once(false), w, cx));
+    harness.wait_for_window("it is taken back", |window| {
+        !window.merges_once_reviewed(&fix)
+    });
+
+    // A reviewer that waits for the user holds nothing back.
+    harness.report(&reviewer, AgentEvent::new(AgentEventKind::Blocked));
+    harness.wait_for_window("it waits", |window| !window.review_at_work(&fix));
+    assert!(is_drawn(&mut harness, &merge));
+    assert!(!is_drawn(&mut harness, &mark));
+    assert_eq!(held_back(&mut harness), None);
+    harness.report(&reviewer, AgentEvent::new(AgentEventKind::Unblocked));
+    harness.wait_for_window("it is at work again", |window| window.review_at_work(&fix));
+    assert!(is_drawn(&mut harness, &mark));
+
+    // Void: it ended its turn without a verdict.
+    harness.report(&reviewer, AgentEvent::new(AgentEventKind::TurnEnded));
+    harness.wait_for_window("it counts for nothing", |window| {
+        !window.review_at_work(&fix)
+    });
+    let void = review_of(&mut harness).expect("it is reviewed");
+    assert!(matches!(void.step, ReviewStep::Void(_)), "{void:?}");
+    assert!(is_drawn(&mut harness, &merge));
+    assert_eq!(held_back(&mut harness), None);
+
+    // Over, with nothing that blocks.
+    let reviewer = ready(&mut harness, "scrolls both ways\n");
+    assert!(is_drawn(&mut harness, &mark));
+    let verdict = Verdict {
+        outcome: Outcome::Clear,
+        does: "The wheel scrolls the terminal.".to_owned(),
+        asked: Asked::Yes,
+        ..Verdict::default()
+    };
+    client.reviewed(&reviewer, verdict).expect("it is taken");
+    harness.report(&reviewer, AgentEvent::new(AgentEventKind::TurnEnded));
+    harness.wait_for_window("it is over", |window| {
+        window.worktrees.iter().any(|known| {
+            let review = known
+                .readiness
+                .as_ref()
+                .and_then(|ready| ready.review.as_ref());
+            review.is_some_and(|review| review.step == ReviewStep::Over)
+        })
+    });
+    assert_eq!(
+        line_of(&mut harness, "fix"),
+        "reviewed · nothing blocks · the wheel scrolls"
+    );
+    assert!(is_drawn(&mut harness, &merge));
+    assert!(!is_drawn(&mut harness, &mark));
+    assert_eq!(held_back(&mut harness), None);
 }

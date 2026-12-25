@@ -894,7 +894,7 @@ impl Workspace {
         });
         let agents = self.agents_of(&place.repository);
         let actions = match worktree {
-            Some(worktree) => menu::of_worktree(worktree, agents),
+            Some(worktree) => self.actions_of_worktree(worktree, agents),
             None => menu::to_start(place, agents),
         };
         let to_show = place.clone();

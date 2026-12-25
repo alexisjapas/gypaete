@@ -366,7 +366,7 @@ not the runtime directory: `$GYPAETE_DATA_DIR` if set, else
 | `window.json` | How the last window was left: its size and whether it filled the screen, the tab it showed, the tabs that were looked at, the pages of each working tree in their order, which turns of agents were read, of which commits the changes were opened, the comments on them that were not sent, the answers to questions that were not, which review in words was on the screen last, and the points of reviews the user said do not matter. Written by the window, not by the daemon, half a second after one of them changed and when it closes. Written beside itself and renamed. What cannot be read of it is as if it were not there. |
 | `repositories.lock` | Locked while that list is changed, so that two daemons sharing the directory do not lose each other's change. |
 | `agents.json` | Which agents the user wants offered where one is started, and which one is preferred ([ADR-0025](adr/0025-the-daemon-knows-which-agents-are-offered.md)). Not there until a choice is made. Written beside itself and renamed. A file that cannot be read is left as it is: the agents are not listed until it is dealt with. |
-| `ready.json` | The worktrees that were said to be ready to be merged ([ADR-0028](adr/0028-the-agent-of-a-worktree-says-it-is-ready-to-merge.md)): the path of each, the commit it was said of, what was done, the session it was said from, and the card of its author for the user ([ADR-0059](adr/0059-a-review-in-words-tells-what-was-checked-from-what-is-claimed.md)), cut at 1200 characters a heading; and where its review is ([ADR-0058](adr/0058-an-agent-that-did-not-write-a-change-reviews-it.md)): its step and round, the commit it read, its reviewer and its author, and the verdict, with each point and what the author answered. Written beside itself and renamed, under the lock `ready.lock`. A file that cannot be read is left as it is: nothing is shown as ready until it is dealt with. |
+| `ready.json` | The worktrees that were said to be ready to be merged ([ADR-0028](adr/0028-the-agent-of-a-worktree-says-it-is-ready-to-merge.md)): the path of each, the commit it was said of, what was done, the session it was said from, and the card of its author for the user ([ADR-0059](adr/0059-a-review-in-words-tells-what-was-checked-from-what-is-claimed.md)), cut at 1200 characters a heading; and where its review is ([ADR-0058](adr/0058-an-agent-that-did-not-write-a-change-reviews-it.md)): its step and round, the commit it read, its reviewer and its author, the verdict, with each point and what the author answered, and the commit the user agreed to merge once it is reviewed, with its repository and worktree ([ADR-0064](adr/0064-merge-waits-for-the-review-at-work-unless-asked-not-to.md)). Written beside itself and renamed, under the lock `ready.lock`. A file that cannot be read is left as it is: nothing is shown as ready until it is dealt with. |
 | `worktrees/<repository>/<worktree>/` | The worktrees Gypaete created. They hold work that may not be committed, which is why they are not in the runtime directory. |
 | `sessions/<runtime directory>/sessions.json` | What it takes to start each session of that runtime directory again ([ADR-0023](adr/0023-sessions-are-kept-and-started-again-on-request.md)): the command that was asked for, the directory, the agent and its conversation, the last title. The directory is named after the path of the runtime directory, with `%2F` for each `/`, so that two daemons that share a data directory keep their sessions apart. For the user alone, like its directory: the arguments of an agent hold what was asked of it. Written beside itself and renamed. A file that cannot be read is put aside as `sessions.json.unusable`, and the list starts empty. |
 | `sessions/<runtime directory>/asked.json` | What the user typed in each session of a worktree, the last 200 requests of each, and the request a handover carried, for the reviewer of that worktree ([ADR-0058](adr/0058-an-agent-that-did-not-write-a-change-reviews-it.md)). What Gypaete typed there itself is left out. For the user alone. Forgotten with its session. |
@@ -1256,6 +1256,18 @@ command line, and from the window for what is said at the end:
   is told no update nor repair, is handed nothing, and is closed with the
   merge without being named. `SetReview` turns the review off for a
   repository, from its menu or with `gypaete repo review <name> off`.
+  The window keeps "Merge" from the line of a worktree while its review goes
+  on ([ADR-0064](adr/0064-merge-waits-for-the-review-at-work-unless-asked-not-to.md)):
+  `review::at_work` says so from the step of the review and the state of
+  the tabs (the reviewer runs and is not waiting, or the author's program
+  runs while it has the points), and the question that merges several at
+  once leaves out the same ones. `TogetherRequest::OnceReviewed` is the
+  agreement given ahead to merge it once the review ends well: the daemon
+  keeps it with the review in `ready.json`, for the commit that is ready,
+  and when the review is no longer read, `reviews::goes_once_reviewed`
+  decides, and the daemon begins a merge together of that one worktree, as
+  a request of its own, which runs the check. Either way the agreement is
+  spent.
 - **Whose way a merge is in.** `in_the_way.rs` says, of each worktree that
   is ready, which other worktrees of its repository would conflict with the
   main working tree once it is merged, in a file where they do not now. It

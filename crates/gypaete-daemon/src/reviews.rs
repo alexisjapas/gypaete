@@ -31,6 +31,16 @@ pub(crate) struct Kept {
     /// Every point raised in the task before this review, with what the
     /// author answered.
     pub(crate) earlier: Vec<Point>,
+    /// Where it is merged by itself once its review ends well, when the user
+    /// agreed to it ahead (ADR 0064): the commit is `review.once_reviewed`.
+    pub(crate) agreed: Option<Agreed>,
+}
+
+/// The worktree that the user agreed to merge once it is reviewed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Agreed {
+    pub(crate) repository: String,
+    pub(crate) worktree: String,
 }
 
 /// What comes of a worktree said to be ready again, for its review.
@@ -126,6 +136,26 @@ pub(crate) fn next(before: Option<&Kept>, answers: &[PointAnswer], changed: bool
             earlier: before.all_points().into_iter().map(answered).collect(),
         },
     }
+}
+
+/// Whether a worktree that the user agreed to merge once reviewed goes now,
+/// by itself (ADR 0064): its review of the commit that is `ready` is over,
+/// nothing blocks, it does all that was asked, and no test was removed or
+/// turned off. The check is run on the merge, as on any other.
+pub(crate) fn goes_once_reviewed(review: &Review, ready: &str) -> bool {
+    let Some(verdict) = &review.verdict else {
+        return false;
+    };
+    let tests = &verdict.tests;
+    review.step == ReviewStep::Over
+        && !ready.is_empty()
+        && review.once_reviewed == ready
+        && verdict.outcome == Outcome::Clear
+        && verdict.blocking().next().is_none()
+        && verdict.asked == Asked::Yes
+        && tests.removed == 0
+        && tests.turned_off == 0
+        && tests.named.is_empty()
 }
 
 /// What becomes of a review once its reviewer said what it found: its
@@ -230,6 +260,11 @@ pub(crate) fn to_json(kept: &Kept) -> Value {
         "since": kept.since,
         "verdict": review.verdict.as_ref().map(verdict_to_json),
         "earlier": kept.earlier.iter().map(point_to_json).collect::<Vec<_>>(),
+        "once_reviewed": kept.agreed.as_ref().map(|agreed| json!({
+            "head": review.once_reviewed,
+            "repository": agreed.repository,
+            "worktree": agreed.worktree,
+        })),
     })
 }
 
@@ -249,6 +284,7 @@ pub(crate) fn from_json(value: &Value) -> Result<Kept, String> {
             .filter(|id| !id.is_empty())
             .map(SessionId::new)
     };
+    let once = value.get("once_reviewed").filter(|once| once.is_object());
     Ok(Kept {
         review: Review {
             step,
@@ -264,10 +300,15 @@ pub(crate) fn from_json(value: &Value) -> Result<Kept, String> {
                 .filter(|verdict| !verdict.is_null())
                 .map(verdict_from_json)
                 .transpose()?,
+            once_reviewed: once.map(|once| string(once, "head")).unwrap_or_default(),
         },
         author: session("author"),
         since: text("since"),
         earlier: array(value, "earlier").map(point_from_json).collect(),
+        agreed: once.map(|once| Agreed {
+            repository: string(once, "repository"),
+            worktree: string(once, "worktree"),
+        }),
     })
 }
 
@@ -432,10 +473,12 @@ mod tests {
                 since_unix_ms: 5,
                 session: Some(SessionId::new("9")),
                 verdict: Some(verdict(points)),
+                once_reviewed: String::new(),
             },
             author: Some(SessionId::new("7")),
             since: "0000".to_owned(),
             earlier: vec![point(1, true, "")],
+            agreed: None,
         }
     }
 
@@ -448,6 +491,11 @@ mod tests {
             ReviewStep::Void("it changed the worktree".to_owned()),
         ] {
             let mut kept = kept(step, 2, vec![point(2, true, "on purpose")]);
+            kept.review.once_reviewed = "aaaa".to_owned();
+            kept.agreed = Some(Agreed {
+                repository: "app".to_owned(),
+                worktree: "fix".to_owned(),
+            });
             if let Some(verdict) = &mut kept.review.verdict {
                 verdict.tests = ReviewedTests {
                     added: 1,
@@ -582,5 +630,40 @@ mod tests {
         review.review.step = ReviewStep::Over;
         assert_eq!(review.news().words, "reviewed · nothing blocks");
         assert!(review.news().over);
+    }
+    #[test]
+    fn what_was_agreed_ahead_goes_only_when_the_review_ends_well() {
+        let mut review = kept(ReviewStep::Over, 1, Vec::new()).review;
+        if let Some(verdict) = &mut review.verdict {
+            verdict.outcome = Outcome::Clear;
+            verdict.asked = Asked::Yes;
+        }
+        // Not agreed to.
+        assert!(!goes_once_reviewed(&review, "aaaa"));
+        review.once_reviewed = "aaaa".to_owned();
+        assert!(goes_once_reviewed(&review, "aaaa"));
+        // Another commit is ready now.
+        assert!(!goes_once_reviewed(&review, "bbbb"));
+        let mut not_yet = review.clone();
+        not_yet.step = ReviewStep::Running;
+        assert!(!goes_once_reviewed(&not_yet, "aaaa"));
+        let mut void = review.clone();
+        void.step = ReviewStep::Void("it ended".to_owned());
+        assert!(!goes_once_reviewed(&void, "aaaa"));
+        let spoilt: [fn(&mut Verdict); 4] = [
+            |verdict| verdict.points = vec![point(1, true, "")],
+            |verdict| verdict.asked = Asked::Partly,
+            |verdict| verdict.tests.turned_off = 1,
+            |verdict| verdict.outcome = Outcome::Unable,
+        ];
+        for spoil in spoilt {
+            let mut worse = review.clone();
+            spoil(worse.verdict.as_mut().expect("a verdict"));
+            assert!(!goes_once_reviewed(&worse, "aaaa"), "{worse:?}");
+        }
+        // A note is for the owner, and holds nothing back.
+        let mut noted = review.clone();
+        noted.verdict.as_mut().expect("a verdict").points = vec![point(1, false, "")];
+        assert!(goes_once_reviewed(&noted, "aaaa"));
     }
 }

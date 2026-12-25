@@ -19,6 +19,9 @@ pub struct Review {
     pub session: Option<SessionId>,
     /// What it found last, once it said it.
     pub verdict: Option<Verdict>,
+    /// The commit that the user agreed to merge once the review is over, if
+    /// it ends well (ADR 0064); empty when they did not.
+    pub once_reviewed: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -187,6 +190,7 @@ pub(crate) fn review_to_wire(review: &Review) -> wire::Review {
         since_unix_ms: review.since_unix_ms,
         session: name_of_session(review.session.as_ref()),
         verdict: review.verdict.as_ref().map(verdict_to_wire),
+        once_reviewed: review.once_reviewed.clone(),
     }
 }
 
@@ -206,6 +210,7 @@ pub(crate) fn review_from_wire(review: wire::Review) -> Review {
         since_unix_ms: review.since_unix_ms,
         session: session_named(review.session),
         verdict: review.verdict.map(verdict_from_wire),
+        once_reviewed: review.once_reviewed,
     }
 }
 
@@ -446,6 +451,7 @@ mod tests {
                 since_unix_ms: 1_798_000_000_000,
                 session: Some(SessionId::new("12")),
                 verdict: Some(verdict()),
+                once_reviewed: "16e6af1".to_owned(),
             };
             assert_eq!(review_from_wire(review_to_wire(&review)), review);
         }

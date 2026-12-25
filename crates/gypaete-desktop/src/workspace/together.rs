@@ -410,8 +410,8 @@ impl Workspace {
     /// Why a worktree is not ticked at first: its review says so. The user
     /// can tick it all the same.
     fn held_by_its_review(&self, place: &Place) -> Option<&'static str> {
-        let readiness = self.worktree(place)?.readiness.as_ref()?;
-        review::holds_back(readiness.review.as_ref()?)
+        let review = self.review_of(place)?;
+        review::holds_back(review, self.review_at_work(place))
     }
 
     /// The worktrees of a repository that were said to be ready and are not
@@ -970,6 +970,36 @@ impl Workspace {
         });
         self.groups.awaited = Some((repository.clone(), self.place.clone()));
         self.ask_of_the_merge(repository, "It was not merged", merge, window, cx);
+    }
+
+    /// Agrees to merge a worktree by itself once its review ends well, at
+    /// the commit it has, or takes that back (ADR 0064). The daemon keeps
+    /// it: it holds while no window is open.
+    pub(super) fn agree_ahead(
+        &mut self,
+        place: &Place,
+        on: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let worktree = Candidate {
+            name: place.worktree.clone(),
+            head: self.head_of(place),
+        };
+        let asked = if on {
+            TogetherRequest::OnceReviewed {
+                worktree,
+                start: start(),
+            }
+        } else {
+            TogetherRequest::NotOnceReviewed(worktree)
+        };
+        let failed = if on {
+            "It is not merged once reviewed"
+        } else {
+            "It is still merged once reviewed"
+        };
+        self.ask_of_the_merge(place.repository.clone(), failed, asked, window, cx);
     }
 
     /// Whether the user can agree: at least one goes, and the daemon has

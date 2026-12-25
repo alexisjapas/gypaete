@@ -340,7 +340,7 @@ impl Workspace {
             tip = format!("{tip} · {tabs}");
         }
         let actions = match worktree {
-            Some(worktree) => menu::of_worktree(worktree, self.agents_of(&place.repository)),
+            Some(worktree) => self.actions_of_worktree(worktree, self.agents_of(&place.repository)),
             None => menu::to_start(place, self.agents_of(&place.repository)),
         };
         // A worktree is smaller than the working tree it is attached to.

@@ -257,10 +257,21 @@ terminal can be started too.
   contests and the reviewer keeps comes to you at once. The line of the
   worktree says "ready · being reviewed", then "reviewed · nothing blocks"
   or "reviewed · 2 points open", and you are notified once it is over, not
-  before. You can merge at any time: the question of the merge says what the
-  reviewer found, or that it has not finished, as the review in words below
-  does, and the "Reviewer" tab closes
-  with the merge. "Stop reviewing the work that is ready", in the menu of a
+  before. While the reviewer reads, or its points are with the author, the
+  line and the bar above the tabs show "Being reviewed" instead of "Merge":
+  a click on it shows the "Reviewer" tab. "Merge" comes back once the review
+  is over, and also as soon as nothing makes it go on: a reviewer that waits
+  for you (a permission, the limits of the account), that ended without a
+  verdict or that is gone. You can still merge at any time, from the menu of
+  the line, "Merge without waiting for the review": its question says that
+  the reviewer is stopped and what it found so far is lost, and the
+  "Reviewer" tab closes with the merge. "Merge once reviewed", in the same
+  menu, merges it by itself when the review ends well: nothing blocks, it
+  does all that was asked, no test was removed or turned off, and
+  `.gypaete/check` passes, as for worktrees merged together below. The line
+  then says "Will merge". Anything else, or a new commit, spends that
+  agreement, and the worktree waits for you as any other; "Do not merge once
+  reviewed" takes it back. "Stop reviewing the work that is ready", in the menu of a
   repository, turns it off there, as does `gypaete repo review <name> off`.
   It uses the subscription of Claude Code. A reviewer can only run the usual
   test runners, such as `cargo test`, by their name: not a script of the

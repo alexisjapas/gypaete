@@ -358,8 +358,8 @@ pub(crate) fn page(facts: &Facts) -> Page {
             ReviewStep::Running if review.verdict.is_none() => Some(Said::new(
                 Who::Reviewer,
                 format!(
-                    "A second agent is reading it, for {}. You are told when it is done, and \
-                     can merge without waiting.",
+                    "A second agent is reading it, for {}. You are told when it is done. \
+                     Merging now stops it, and what it found so far is lost.",
                     minutes(review.since_unix_ms)
                 ),
             )),
@@ -367,7 +367,7 @@ pub(crate) fn page(facts: &Facts) -> Page {
                 Who::Reviewer,
                 format!(
                     "A second agent reads what changed since its last review, for {}. What it \
-                     found then is below.",
+                     found then is below. Merging now stops it.",
                     minutes(review.since_unix_ms)
                 ),
             )),
@@ -880,8 +880,8 @@ mod tests {
         assert_eq!(
             shown.state.map(|state| state.words),
             Some(
-                "A second agent is reading it, for 4 minutes. You are told when it is done, and \
-                 can merge without waiting."
+                "A second agent is reading it, for 4 minutes. You are told when it is done. \
+                 Merging now stops it, and what it found so far is lost."
                     .to_owned()
             )
         );

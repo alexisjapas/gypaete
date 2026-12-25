@@ -31,6 +31,14 @@ pub enum TogetherRequest {
     /// An agent is to write the script that runs the tests. Answered with
     /// [`crate::ServerReply::Session`].
     WriteCheck(StartSession),
+    /// Merges this worktree by itself once its review is over, if it ends
+    /// well (ADR 0064): the agreement is for that very commit.
+    OnceReviewed {
+        worktree: Candidate,
+        start: StartSession,
+    },
+    /// Takes back that agreement, for the worktree at that commit.
+    NotOnceReviewed(Candidate),
     /// From a newer client.
     Unknown,
 }
@@ -181,6 +189,17 @@ pub(crate) fn request_to_wire(
             Some(Body::Agree(wire::AgreeTogether { head: head.clone() }))
         }
         TogetherRequest::WriteCheck(start) => Some(Body::WriteCheck(start_to_wire(start))),
+        TogetherRequest::OnceReviewed { worktree, start } => {
+            Some(Body::OnceReviewed(wire::OnceReviewed {
+                worktree: candidates_to_wire(std::slice::from_ref(worktree)).pop(),
+                start: Some(start_to_wire(start)),
+            }))
+        }
+        TogetherRequest::NotOnceReviewed(worktree) => Some(Body::NotOnceReviewed(
+            candidates_to_wire(std::slice::from_ref(worktree))
+                .pop()
+                .unwrap_or_default(),
+        )),
         TogetherRequest::Unknown => None,
     };
     wire::TogetherRequest {
@@ -208,6 +227,17 @@ pub(crate) fn request_from_wire(
         Some(Body::Repair(start)) => TogetherRequest::Repair(start_from_wire(start)?),
         Some(Body::Agree(agree)) => TogetherRequest::Agree { head: agree.head },
         Some(Body::WriteCheck(start)) => TogetherRequest::WriteCheck(start_from_wire(start)?),
+        Some(Body::OnceReviewed(once)) => TogetherRequest::OnceReviewed {
+            worktree: candidates_from_wire(once.worktree.into_iter().collect())
+                .pop()
+                .unwrap_or_default(),
+            start: start_from_wire(once.start.unwrap_or_default())?,
+        },
+        Some(Body::NotOnceReviewed(worktree)) => TogetherRequest::NotOnceReviewed(
+            candidates_from_wire(vec![worktree])
+                .pop()
+                .unwrap_or_default(),
+        ),
         None => TogetherRequest::Unknown,
     };
     Ok((request.repository, body))

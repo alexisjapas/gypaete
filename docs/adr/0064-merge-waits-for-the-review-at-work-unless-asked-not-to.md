@@ -1,6 +1,6 @@
 # ADR-0064: "Merge" waits for a review at work, unless asked not to
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-25
 - Refines: [ADR-0058](0058-an-agent-that-did-not-write-a-change-reviews-it.md)
 
@@ -73,7 +73,7 @@ On the line of the worktree, while the reviewer reads:
 ```
 
 "Being reviewed" is a quiet mark, not a button that looks like one to
-press: no green, no border, the color of the text that tells a state. Its
+press: no border, the dim color of the text that tells a state. Its
 tip says "A second agent reads it. You are told when it is done; the menu
 merges without waiting". A click on it opens the "Reviewer" tab.
 
@@ -95,11 +95,48 @@ The bar above the tabs follows the line:
 The menu of the line of such a worktree has "Merge without waiting for the
 review". Its question is that of the merge, with this sentence first:
 
-> A second agent is still reading this change. Merging now stops it, and
+> A second agent is still reading this change: merging now stops it, and
 > what it found so far is lost.
 
 The merge itself is the one of today. The item is in the menu only while
 "Merge" waits; otherwise "Merge" is on the line.
+
+### Merge once reviewed
+
+The owner chose on 2026-12-25 to have it now, in this same work. While the
+reviewer reads, the menu of the line also has "Merge once reviewed": an
+agreement given ahead for the commit that is ready. The mark on the line
+then says "Will merge", and the menu "Do not merge once reviewed", which
+takes it back.
+
+```
+  ● starship-refresh   ready · being reviewed          ( Will merge )
+```
+
+When the review is no longer read, the agreement is spent, and the worktree
+is merged by itself only if all of this holds:
+
+- the review is over, for that very commit: a new commit spends the
+  agreement;
+- nothing blocks: a note does not hold it back, it is for the owner;
+- the reviewer says the change does all that was asked;
+- no test was removed or turned off;
+- the check passes. It is merged as one worktree merged together is
+  (ADR-0044): apart, with `.gypaete/check`, then main is brought forward to
+  what was tested. A repository without the script is refused the
+  agreement, with why.
+
+Anything else (points that block, a review that counts for nothing, a check
+that fails, a merge of the repository already under way) leaves the
+worktree waiting for the owner as any other, with the notification of the
+end of the review. A check that fails goes on as it does for worktrees
+merged together: an agent is offered to repair it, and the owner is asked.
+
+The daemon keeps the agreement with the review, in `ready.json`, so that it
+holds while no window is open and through a restart of the daemon. What the
+session of the tests is started with is kept only in memory: after a
+restart, that session has the environment of the daemon, as a merge
+together that was under way does.
 
 ### Merged together
 
@@ -111,9 +148,10 @@ two never say different things.
 
 ### What is not changed
 
-Every merge still needs the owner's agreement, and a review never forbids
-one. Nothing new is asked of the daemon: the window reads what it is told
-already.
+Every merge still needs the owner's agreement, given at the merge or ahead,
+for that commit; a review never forbids one. This is not the merge without
+the owner of ADR-0058 (rules C and D), which still waits for the numbers of
+the dry run.
 
 ## Consequences
 
@@ -130,6 +168,14 @@ already.
 - The rule depends on what the window knows of the sessions. A reviewer that
   hangs while it says it works (a network that does not answer) keeps
   "Merge" away until it ends; the menu is there for that too.
+- With "Merge once reviewed", a change reaches main that the owner did not
+  read the verdict of. What would catch a mistake is the reviewer and the
+  check, as in rule D of ADR-0058, but only on worktrees the owner chose one
+  by one, after they looked at what the agent said. The owner hears of it
+  afterwards, by the merge itself.
+- The daemon now begins a merge by itself on a review, which it did only for
+  the sets of ADR-0056 before. Such a merge is refused, and the agreement
+  spent, when another merge of the repository is under way.
 
 ## Alternatives considered
 
@@ -145,28 +191,19 @@ already.
   why.
 - **Forbid merging while a reviewer reads.** The owner chose that a review
   never holds them back.
-
-## Open question: "Merge once reviewed"
-
-The owner is asked whether to offer, in the same place, "Merge once
-reviewed": an agreement given ahead for that very commit, that merges by
-itself when the review ends with nothing blocking. ADR-0058 keeps the
-agreement of the owner to each merge, and they chose the dry run (B) rather
-than merges without them. This one would be with their agreement, but given
-before they read the verdict.
-
-What is recommended: **yes, but as a step of its own after this one, and
-narrow**: it merges by itself only if the verdict says nothing blocks, that
-the change does all that was asked, and that no test was removed or turned
-off, and if the check passes; the agreement is lost if the commit changes;
-anything else turns it into an ordinary ready line with its notification.
-It is a step of its own because the window does the merge today, and an
-agreement that must hold while the window is closed has to be kept by the
-daemon.
+- **"Merge once reviewed" kept by the window.** Nothing to add to the
+  daemon. The agreement would be lost when the window closes, without
+  anyone told.
+- **"Merge once reviewed" as a step of its own, later**, which this record
+  recommended at first. The owner chose to have it now.
 
 ## References
 
 - [ADR-0058](0058-an-agent-that-did-not-write-a-change-reviews-it.md), "What
-  it can do" and "When it runs".
-- `crates/gypaete-desktop/src/review.rs` (`holds_back`),
-  `crates/gypaete-desktop/src/workspace/ending.rs` (`end_button`).
+  it can do", "When it runs" and "Merging without the owner".
+- [ADR-0044](0044-worktrees-are-merged-together-once-tested-together.md),
+  the merge together that an agreement given ahead goes through.
+- `crates/gypaete-desktop/src/review.rs` (`at_work`, `holds_back`),
+  `crates/gypaete-desktop/src/workspace/ending.rs` (`end_button`),
+  `crates/gypaete-daemon/src/reviews.rs` (`goes_once_reviewed`),
+  `crates/gypaete-daemon/src/registry/reviews.rs` (`merge_once_reviewed`).

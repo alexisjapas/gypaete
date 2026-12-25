@@ -6927,3 +6927,164 @@ fn the_window_is_drawn_before_and_after_a_change_that_is_ready_and_compared() {
     assert_eq!(again.lines().count(), 2);
     drop(daemon);
 }
+
+#[test]
+fn what_the_user_agreed_to_ahead_is_merged_once_its_review_ends_well() {
+    let directory = TestDir::new();
+    let app = directory.repository("app");
+    git(&app, &["config", "user.name", "Someone"]);
+    git(&app, &["config", "user.email", "someone@example.invalid"]);
+    write_program(&app.join(".gypaete/check"), "#!/bin/sh\nexit 0\n");
+    git(&app, &["add", "."]);
+    git(&app, &["commit", "--quiet", "--message", "check"]);
+    let _daemon = directory.start();
+    let agent = directory.fake_agent();
+    let mut client = directory.client();
+    client.add_repository(&app, "").expect("added");
+    client.expect_ok(ClientRequest::Subscribe);
+    let together = |request| ClientRequest::Together {
+        repository: "app".to_owned(),
+        request,
+    };
+    let review = |client: &mut TestClient, name: &str| {
+        let worktrees = client.worktrees("app");
+        let worktree = worktrees.iter().find(|worktree| worktree.name == name);
+        let readiness = worktree.and_then(|worktree| worktree.readiness.clone());
+        readiness.and_then(|readiness| readiness.review)
+    };
+    // It is kept on a thread of its own, after the answer.
+    let agreed_to = |client: &mut TestClient, name: &str| {
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            let once = review(client, name).expect("it is reviewed").once_reviewed;
+            if !once.is_empty() || Instant::now() > deadline {
+                return once;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let not_agreed_to = |client: &mut TestClient, name: &str| {
+        let deadline = Instant::now() + PATIENCE;
+        while !review(client, name)
+            .expect("it is reviewed")
+            .once_reviewed
+            .is_empty()
+        {
+            assert!(Instant::now() < deadline, "{name} is still agreed to");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    // A worktree with a commit, said to be ready, and its reviewer.
+    let ready = |client: &mut TestClient, name: &str| {
+        let author = client
+            .try_create(CreateSession {
+                program: agent.clone(),
+                cwd: "/".to_owned(),
+                size: GridSize::new(80, 8),
+                worktree: Some(branch("app", name)),
+                ..CreateSession::default()
+            })
+            .expect("the author starts");
+        let path = directory.worktree("app", name);
+        std::fs::write(path.join(name), "done\n").expect("write a file");
+        git(&path, &["add", name]);
+        git(&path, &["commit", "--quiet", "--message", name]);
+        let reply = client.request(ClientRequest::MarkReady {
+            directory: text(&path),
+            summary: String::new(),
+            session: Some(author.id.clone()),
+            answers: Vec::new(),
+            card: Card::default(),
+        });
+        assert!(matches!(reply, ServerReply::Comparison(_)), "{reply:?}");
+        let added = client.event(
+            |event| matches!(event, ServerEvent::SessionAdded(session) if session.is_reviewer()),
+        );
+        let ServerEvent::SessionAdded(reviewer) = added else {
+            unreachable!()
+        };
+        let head = git(&path, &["rev-parse", "HEAD"]);
+        (
+            reviewer.id,
+            Candidate {
+                name: name.to_owned(),
+                head,
+            },
+        )
+    };
+
+    // Only for the commit that is being reviewed.
+    let (reviewer, late) = ready(&mut client, "late");
+    let refusal = client.expect_error(together(TogetherRequest::OnceReviewed {
+        worktree: Candidate {
+            name: "late".to_owned(),
+            head: "0000".to_owned(),
+        },
+        start: start(),
+    }));
+    assert_eq!(refusal.code, ErrorCode::NotFound, "{}", refusal.message);
+    // Nor where it could not go through the check.
+    let check = app.join(".gypaete/check");
+    let mode = |mode| {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&check, std::fs::Permissions::from_mode(mode)).expect("chmod");
+    };
+    mode(0o644);
+    let refusal = client.expect_error(together(TogetherRequest::OnceReviewed {
+        worktree: late.clone(),
+        start: start(),
+    }));
+    assert!(
+        refusal.message.contains("not executable"),
+        "{}",
+        refusal.message
+    );
+    mode(0o755);
+    client.expect_ok(together(TogetherRequest::OnceReviewed {
+        worktree: late.clone(),
+        start: start(),
+    }));
+    assert_eq!(agreed_to(&mut client, "late"), late.head);
+    // Taken back, and given again.
+    client.expect_ok(together(TogetherRequest::NotOnceReviewed(late.clone())));
+    not_agreed_to(&mut client, "late");
+    client.expect_ok(together(TogetherRequest::OnceReviewed {
+        worktree: late.clone(),
+        start: start(),
+    }));
+    assert_eq!(agreed_to(&mut client, "late"), late.head);
+
+    // What blocks spends the agreement, and nothing is merged.
+    let reply = client.request(ClientRequest::Reviewed {
+        session: reviewer,
+        verdict: verdict(true),
+    });
+    assert!(matches!(&reply, ServerReply::Note(_)), "{reply:?}");
+    not_agreed_to(&mut client, "late");
+    assert!(directory.worktree("app", "late").is_dir());
+    // Over, it is merged as any other.
+    let refusal = client.expect_error(together(TogetherRequest::OnceReviewed {
+        worktree: late,
+        start: start(),
+    }));
+    assert!(refusal.message.contains("merge it"), "{}", refusal.message);
+
+    // A review that ends well merges it, through the check.
+    let (reviewer, fix) = ready(&mut client, "fix");
+    client.expect_ok(together(TogetherRequest::OnceReviewed {
+        worktree: fix.clone(),
+        start: start(),
+    }));
+    let reply = client.request(ClientRequest::Reviewed {
+        session: reviewer,
+        verdict: verdict(false),
+    });
+    assert!(matches!(&reply, ServerReply::Note(_)), "{reply:?}");
+    let merged = client.event(|event| matches!(event, ServerEvent::MergedTogether(_)));
+    let ServerEvent::MergedTogether(merged) = merged else {
+        unreachable!()
+    };
+    assert_eq!(merged.names, vec!["fix".to_owned()]);
+    assert!(app.join("fix").is_file());
+    assert!(!app.join("late").exists());
+}

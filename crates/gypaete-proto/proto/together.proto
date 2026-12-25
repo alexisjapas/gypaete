@@ -33,7 +33,22 @@ message TogetherRequest {
     // Have an agent write the script, in a worktree of its own. Reply:
     // `Session`.
     StartSession write_check = 7;
+    // Merge this worktree by itself once its review is over, if nothing
+    // blocks, it does all that was asked, no test was removed or turned off,
+    // and the check passes (ADR 0064). The agreement holds for this very
+    // commit, while its review is not over. Reply: `Ok`.
+    OnceReviewed once_reviewed = 8;
+    // Take back that agreement, for the worktree at that commit. Reply: `Ok`,
+    // also when there was none.
+    Candidate not_once_reviewed = 9;
   }
+}
+
+message OnceReviewed {
+  // The worktree, at the commit that is ready.
+  Candidate worktree = 1;
+  // What the session that runs the tests is given.
+  StartSession start = 2;
 }
 
 message Candidate {

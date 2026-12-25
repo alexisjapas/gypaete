@@ -3034,6 +3034,17 @@ mod tests {
                 head: "16e6af1".to_owned(),
             }),
             together(TogetherRequest::WriteCheck(StartSession::default())),
+            together(TogetherRequest::OnceReviewed {
+                worktree: Candidate {
+                    name: "tarn".to_owned(),
+                    head: "16e6af1".to_owned(),
+                },
+                start: start(),
+            }),
+            together(TogetherRequest::NotOnceReviewed(Candidate {
+                name: "tarn".to_owned(),
+                head: "16e6af1".to_owned(),
+            })),
             together(TogetherRequest::Unknown),
             ClientRequest::RenameBranch {
                 repository: "gypaete".to_owned(),

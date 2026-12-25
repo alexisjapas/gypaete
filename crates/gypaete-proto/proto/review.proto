@@ -35,6 +35,9 @@ message Review {
   string session = 6;
   // What it found, once it said it. Absent while the first review runs.
   Verdict verdict = 7;
+  // The commit that the user agreed to merge once the review is over, if it
+  // ends well (ADR 0064); empty when they did not.
+  string once_reviewed = 8;
 }
 
 // What a reviewer says of a change, with `gypaete reviewed`.
