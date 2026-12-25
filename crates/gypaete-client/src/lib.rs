@@ -44,12 +44,12 @@ pub use gypaete_proto::{
     AgentChoice, AgentEvent, AgentEventKind, AgentInfo, AgentModel, Ask, Asked, Candidate, Card,
     ChangedFile, ChangedLine, ChangedLines, Combination, CombinedMember, CommitChanges, Comparison,
     Conflict, CreateSession, Document, ErrorCode, Exit, FileChange, FileExtent, FollowUp, Handover,
-    HandoverStep, InWorktree, LineChange, MergeTogether, MergedTogether, Outcome, Point,
+    HandoverStep, InWorktree, LineChange, MergeTogether, MergedTogether, NamedTest, Outcome, Point,
     PointAnswer, Proposal, Query, QueryAnswer, Question, QuestionChange, QuestionList,
     QuestionStep, ReadChange, Readiness, RemoteBranch, RepositoryInfo, Review, ReviewNews,
-    ReviewStep, SessionId, SessionInfo, SessionReview, Sheet, StartSession, Status, Tell, Together,
-    TogetherMember, TogetherRequest, TogetherStep, Update, UpdateStep, Usage, UsageLimit, Verdict,
-    WorktreeChanges, WorktreeInfo,
+    ReviewStep, ReviewedTests, SessionId, SessionInfo, SessionReview, Sheet, StartSession, Status,
+    Tell, Together, TogetherMember, TogetherRequest, TogetherStep, Update, UpdateStep, Usage,
+    UsageLimit, Verdict, WorktreeChanges, WorktreeInfo,
 };
 
 pub use crate::computers::{

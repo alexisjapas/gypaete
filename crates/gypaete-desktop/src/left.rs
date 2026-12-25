@@ -51,6 +51,10 @@ pub(crate) struct Left {
     pub(crate) reviewed: HashMap<Place, String>,
     /// The comments that no agent was handed yet.
     pub(crate) comments: HashMap<Place, Vec<Comment>>,
+    /// What the review in words of a worktree was when it was seen last.
+    pub(crate) in_words: HashMap<Place, String>,
+    /// The points of reviews that the user said do not matter.
+    pub(crate) waved: HashMap<Place, Vec<String>>,
     /// What was chosen and written for the questions of agents, and was not
     /// sent.
     pub(crate) answers: Drafts,
@@ -102,6 +106,16 @@ impl Left {
             .iter()
             .map(|(place, head)| json!({ "place": place_to_json(place), "head": head }))
             .collect();
+        let in_words: Vec<Value> = self
+            .in_words
+            .iter()
+            .map(|(place, seen)| json!({ "place": place_to_json(place), "seen": seen }))
+            .collect();
+        let waved: Vec<Value> = self
+            .waved
+            .iter()
+            .map(|(place, keys)| json!({ "place": place_to_json(place), "keys": keys }))
+            .collect();
         let comments: Vec<Value> = self
             .comments
             .iter()
@@ -124,6 +138,8 @@ impl Left {
             "layouts": layouts,
             "reviewed": reviewed,
             "comments": comments,
+            "in_words": in_words,
+            "waved": waved,
             "answers": drafts::to_json(&self.answers),
             "review_share": self.side_share,
         })
@@ -149,6 +165,17 @@ impl Left {
             let comments = list(&kept["comments"]).iter();
             let comments: Vec<Comment> = comments.filter_map(Comment::from_json).collect();
             (!comments.is_empty()).then(|| (place_from_json(&kept["place"]), comments))
+        };
+        let in_words = |kept: &Value| {
+            let seen = kept["seen"].as_str()?.to_owned();
+            Some((place_from_json(&kept["place"]), seen))
+        };
+        let waved = |kept: &Value| {
+            let keys = list(&kept["keys"]).iter();
+            let keys: Vec<String> = keys
+                .filter_map(|key| Some(key.as_str()?.to_owned()))
+                .collect();
+            (!keys.is_empty()).then(|| (place_from_json(&kept["place"]), keys))
         };
         Self {
             extent: match kept["extent"].as_str() {
@@ -177,6 +204,11 @@ impl Left {
                 .iter()
                 .filter_map(comments)
                 .collect(),
+            in_words: list(&kept["in_words"])
+                .iter()
+                .filter_map(in_words)
+                .collect(),
+            waved: list(&kept["waved"]).iter().filter_map(waved).collect(),
             answers: drafts::from_json(&kept["answers"]),
             side_share: kept["review_share"].as_f64().map(|share| share as f32),
         }
@@ -336,6 +368,11 @@ mod tests {
                     "Why?",
                 )],
             )]),
+            in_words: HashMap::from([(
+                Place::new("app", "fix"),
+                "16e6af1 1798000000000".to_owned(),
+            )]),
+            waved: HashMap::from([(Place::new("app", "fix"), vec!["point:2".to_owned()])]),
             answers: Drafts::from([(
                 12,
                 vec![QueryAnswer {

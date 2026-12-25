@@ -2,6 +2,10 @@
 //! agent that did not write it (ADR 0058): on the line of the worktree, and
 //! in the question that merges it.
 
+mod page;
+
+pub(crate) use page::{Facts, GOOD_TO_KNOW, Page, ToLookAt, Who, page};
+
 use gypaete_client::{Asked, Outcome, Review, ReviewStep, SessionInfo};
 
 use crate::status::Tone;

@@ -32,7 +32,7 @@ enum Answer {
 }
 
 /// Why comments cannot go to an agent now. `None` when they can.
-fn hindrance(tab: &SessionInfo, can_be_told: bool) -> Option<&'static str> {
+pub(super) fn hindrance(tab: &SessionInfo, can_be_told: bool) -> Option<&'static str> {
     if !can_be_told {
         return Some("cannot be sent comments yet");
     }

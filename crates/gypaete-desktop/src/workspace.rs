@@ -92,6 +92,8 @@ use self::others::Others;
 use self::panes::Dropping;
 use self::questions::Questions;
 use self::remotes::Remotes;
+#[cfg(test)]
+pub(crate) use self::review::Face;
 use self::review::Reviews;
 use self::sheets::Sheets;
 use self::together::Groups;
@@ -363,7 +365,7 @@ impl Workspace {
             listing_usage_again: false,
             next_reset: None,
             in_settings: false,
-            reviews: Reviews::new(left.reviewed.clone(), left.comments.clone()),
+            reviews: Reviews::new(&left),
             questions: Questions::new(left.answers.clone(), cx),
             sheets: Sheets::new(cx),
             beside: Beside::new(left.side_share),
@@ -653,6 +655,7 @@ impl Workspace {
                     self.views.remove(&info.id);
                 }
                 self.note_what_was_taken(&info, cx);
+                self.note_what_the_author_took(&info);
                 self.remember(info);
                 self.follow();
                 self.show_what_a_merge_started(window, cx);
@@ -1055,6 +1058,8 @@ impl Workspace {
         self.left.layouts = self.layouts.clone();
         self.left.reviewed = self.reviews.reviewed.clone();
         self.left.comments = self.reviews.comments.clone();
+        self.left.in_words = self.reviews.in_words.clone();
+        self.left.waved = self.reviews.waved.clone();
         self.left.answers = self.questions.drafts();
         self.left.side_share = self.beside.share;
         self.left.note_bounds(window.inner_window_bounds());

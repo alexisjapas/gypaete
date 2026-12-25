@@ -3203,6 +3203,7 @@ mod tests {
                 untouched: vec!["the daemon".to_owned()],
                 areas_named: true,
                 checked: true,
+                since_reviewed: 2,
             }),
             ServerReply::ChangedLines(ChangedLines::default()),
             ServerReply::ChangedLines(ChangedLines {

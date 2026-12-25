@@ -38,6 +38,9 @@ pub struct WorktreeChanges {
     /// The main working tree has `.gypaete/check`, which runs on the result
     /// before main moves (ADR 0044).
     pub checked: bool,
+    /// How many commits came after the one its reviewer read last (ADR
+    /// 0058), when it is ready and was reviewed.
+    pub since_reviewed: u64,
 }
 
 /// A file that changed.
@@ -176,6 +179,7 @@ pub(crate) fn changes_to_wire(changes: &WorktreeChanges) -> wire::WorktreeChange
         untouched: changes.untouched.clone(),
         areas_named: changes.areas_named,
         checked: changes.checked,
+        since_reviewed: changes.since_reviewed,
     }
 }
 
@@ -192,6 +196,7 @@ pub(crate) fn changes_from_wire(changes: wire::WorktreeChanges) -> WorktreeChang
         untouched: changes.untouched,
         areas_named: changes.areas_named,
         checked: changes.checked,
+        since_reviewed: changes.since_reviewed,
     }
 }
 

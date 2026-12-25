@@ -94,6 +94,7 @@ impl Repositories {
         let committed = files.iter().filter(|file| !file.uncommitted);
         let paths = committed.flat_map(|file| [file.path.as_str(), file.old_path.as_str()]);
         let touched = areas::touched(&main.path, paths.filter(|path| !path.is_empty()));
+        let since_reviewed = self.since_reviewed(&worktree.path, &head);
         Ok(WorktreeChanges {
             branch: worktree.branch.clone().unwrap_or_default(),
             base_branch: main.branch.clone().unwrap_or_default(),
@@ -106,7 +107,26 @@ impl Repositories {
             untouched: touched.untouched,
             areas_named: touched.named,
             checked: combine::has_check(&main.path).is_ok(),
+            since_reviewed,
         })
+    }
+
+    /// How many commits came after the one the reviewer of the worktree at
+    /// `path` read last, when it is ready at `head` and was reviewed. What
+    /// cannot be told is none.
+    fn since_reviewed(&self, path: &Path, head: &str) -> u64 {
+        let marks = self.marks().unwrap_or_default();
+        let mark = marks
+            .iter()
+            .find(|mark| mark.path == path && mark.head == head);
+        let Some(read) = mark.and_then(|mark| mark.review.as_ref()) else {
+            return 0;
+        };
+        let read = &read.review.head;
+        if read.is_empty() || read == head {
+            return 0;
+        }
+        self.git.commits_missing_from(path, read, head).unwrap_or(0)
     }
 
     /// The lines of a file [`Self::list_changes`] told of, from where the
