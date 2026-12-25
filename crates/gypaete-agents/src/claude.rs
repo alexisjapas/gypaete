@@ -338,7 +338,17 @@ pub(crate) fn event(payload: &[u8]) -> Option<AgentEvent> {
     // Claude Code itself does is taken to tell: a session is taken up
     // again where it was, not where one of its sub-agents was.
     let conversation = if own { text("session_id") } else { "" };
-    let event = |kind| AgentEvent::new(kind).key(agent).conversation(conversation);
+    // The model, by its full name: Claude Code tells it to most hooks,
+    // `UserPromptSubmit` and `SessionEnd` excepted. `/model` runs no hook,
+    // so what it chose is told by the first tool call or end of turn that
+    // follows. A sub-agent tells its own, which may be another one.
+    let model = if own { text("model") } else { "" };
+    let event = |kind| {
+        AgentEvent::new(kind)
+            .key(agent)
+            .conversation(conversation)
+            .model(model)
+    };
 
     Some(match text("hook_event_name") {
         // After a compaction the session is where it was.
@@ -849,6 +859,7 @@ mod tests {
             Some(
                 AgentEvent::new(AgentEventKind::Started)
                     .conversation("bd1928a8-ced5-4400-81de-0b47fdcbde8e")
+                    .model("claude-haiku-5-5")
             )
         );
         assert_eq!(
@@ -865,7 +876,7 @@ mod tests {
             said(
                 r#"{"permission_mode":"default","effort":{"level":"medium"},"model":"claude-haiku-5-5","context_window":{"context_window_size":1000000},"hook_event_name":"PreToolUse","tool_name":"Write","tool_input":{"file_path":"/work/a.txt","content":"hi"},"tool_use_id":"toolu_011K"}"#
             ),
-            plain(AgentEventKind::Active)
+            Some(AgentEvent::new(AgentEventKind::Active).model("claude-haiku-5-5"))
         );
         assert_eq!(
             said(
@@ -884,6 +895,32 @@ mod tests {
                 r#"{"prompt_id":"1fef3eea","hook_event_name":"SessionEnd","reason":"prompt_input_exit"}"#
             ),
             plain(AgentEventKind::Ended)
+        );
+    }
+
+    #[test]
+    fn the_model_is_the_one_claude_code_itself_says_it_runs() {
+        // As Claude Code 2.1.347 sent them, after `/model sonnet`: the end
+        // of the next turn is the first to tell the new one.
+        let model = |payload: &str| said(payload).map(|event| event.model);
+        assert_eq!(
+            model(
+                r#"{"session_id":"79704fa2-79d3-487c-ad9f-52c3d5ea4f45","prompt_id":"a22a7d80","permission_mode":"auto","hook_event_name":"UserPromptSubmit","prompt":"Reply with ok."}"#
+            ),
+            Some(String::new())
+        );
+        assert_eq!(
+            model(
+                r#"{"session_id":"79704fa2-79d3-487c-ad9f-52c3d5ea4f45","permission_mode":"auto","effort":{"level":"medium"},"model":"claude-sonnet-5-5","context_window":{"context_window_size":1000000},"hook_event_name":"Stop","stop_hook_active":false,"last_assistant_message":"ok","background_tasks":[],"session_crons":[]}"#
+            ),
+            Some("claude-sonnet-5-5".to_owned())
+        );
+        // A sub-agent runs a model of its own, which may be another one.
+        assert_eq!(
+            model(
+                r#"{"session_id":"79704fa2","agent_id":"a940ea3764300469f","agent_type":"Explore","model":"claude-haiku-5-5","hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"ls"}}"#
+            ),
+            Some(String::new())
         );
     }
 

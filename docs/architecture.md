@@ -631,6 +631,12 @@ sequenceDiagram
   command whose description starts with `Server:` is left out, and so is the
   watch that Claude Code starts by itself on a published artifact. Codex does
   not tell what it left running, and is *done* at the end of its turn.
+- **The model.** Most hooks of Claude Code give the model by its full name,
+  such as `claude-opus-5-5`: all of them but those of a request and of the
+  end. The host keeps the last one the agent itself gave, not one of its
+  sub-agents, and the session carries it. `/model` runs no hook, so the
+  model it chose is told by the next tool call or end of turn. Codex gives it
+  to every hook. The tab that is shown writes it after its name.
 - **Showing it.** `gypaete list` shows the status and a few words that came
   with it: what is waited for, or the first line of what the agent last
   said. In the desktop application the tab of a session has a mark in the

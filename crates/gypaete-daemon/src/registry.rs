@@ -498,13 +498,19 @@ impl Registry {
                         // session, which has changed.
                         Some(waiting) => {
                             for request in waiting {
-                                self.reply(request, ServerReply::Session(info.clone()));
+                                self.reply(request, ServerReply::Session(Box::new(info.clone())));
                             }
-                            self.announce(&ServerEvent::SessionChanged(info.clone()), Vec::new());
+                            self.announce(
+                                &ServerEvent::SessionChanged(Box::new(info.clone())),
+                                Vec::new(),
+                            );
                         }
                         None => {
-                            self.reply(creator, ServerReply::Session(info.clone()));
-                            self.announce(&ServerEvent::SessionAdded(info.clone()), Vec::new());
+                            self.reply(creator, ServerReply::Session(Box::new(info.clone())));
+                            self.announce(
+                                &ServerEvent::SessionAdded(Box::new(info.clone())),
+                                Vec::new(),
+                            );
                         }
                     }
                     if let Some(proposal) = accepted {
@@ -1166,7 +1172,7 @@ impl Registry {
             } else {
                 continue;
             };
-            self.announce(&ServerEvent::SessionChanged(info), attached);
+            self.announce(&ServerEvent::SessionChanged(Box::new(info)), attached);
         }
     }
 
@@ -1301,7 +1307,7 @@ impl Registry {
         };
         session.info.proposals = self.proposals.of(id);
         let (info, attached) = (session.info.clone(), session.attached());
-        self.announce(&ServerEvent::SessionChanged(info), attached);
+        self.announce(&ServerEvent::SessionChanged(Box::new(info)), attached);
     }
 
     /// Notes that a request is over that could be to start what was
@@ -1496,7 +1502,7 @@ impl Registry {
         // it is started, which is what was wanted.
         if let Some(session) = self.sessions.get(id) {
             let info = session.info.clone();
-            self.reply(request, ServerReply::Session(info));
+            self.reply(request, ServerReply::Session(Box::new(info)));
             return;
         }
         // Asked twice: one host is started, and both are answered.
@@ -1997,7 +2003,7 @@ impl Registry {
         if let Some(previous) = previous {
             self.unsubscribe(id, previous);
         }
-        self.reply(request, ServerReply::Session(info));
+        self.reply(request, ServerReply::Session(Box::new(info)));
     }
 
     fn detach(&mut self, client: u64, id: &SessionId) {
@@ -2189,7 +2195,7 @@ impl Registry {
                     return;
                 };
                 let attached = session.attached();
-                self.announce(&ServerEvent::SessionChanged(info), attached);
+                self.announce(&ServerEvent::SessionChanged(Box::new(info)), attached);
             }
             HostMessage::Frame {
                 subscription,
@@ -2341,7 +2347,7 @@ impl Registry {
             if !self.sessions.contains_key(&id)
                 && let Some(stopped) = self.records.get(&id).map(|record| self.stopped(record))
             {
-                self.announce(&ServerEvent::SessionChanged(stopped), Vec::new());
+                self.announce(&ServerEvent::SessionChanged(Box::new(stopped)), Vec::new());
             }
         }
     }
@@ -2451,7 +2457,7 @@ impl Registry {
             self.reply(request, ServerReply::Ok);
         }
         match stopped {
-            Some(info) => self.announce(&ServerEvent::SessionChanged(info), attached),
+            Some(info) => self.announce(&ServerEvent::SessionChanged(Box::new(info)), attached),
             None => self.announce(&ServerEvent::SessionRemoved(id.clone()), attached),
         }
         self.tell_handovers(changed);

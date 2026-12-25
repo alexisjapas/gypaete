@@ -1329,6 +1329,7 @@ mod tests {
             status_detail: String::new(),
             status_unix_ms: 0,
             background_tasks: 0,
+            model: String::new(),
             repository: String::new(),
             worktree: String::new(),
             host_is_another_build: false,
