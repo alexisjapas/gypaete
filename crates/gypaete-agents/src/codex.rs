@@ -127,8 +127,8 @@ const KEPT_OPTIONS: &[(&str, Takes)] = &[
     ("--strict-config", Takes::Nothing),
 ];
 
-/// The models Codex would list for its user. What it keeps is its own, and
-/// can change: what cannot be read lists none.
+/// The models Codex would list for its user, the latest of each kind. What
+/// it keeps is its own, and can change: what cannot be read lists none.
 pub(crate) fn models() -> Vec<AgentModel> {
     let directory = std::env::var_os("CODEX_HOME")
         .filter(|directory| !directory.is_empty())
@@ -140,7 +140,47 @@ pub(crate) fn models() -> Vec<AgentModel> {
         .unwrap_or_default()
 }
 
-/// The models of that file that are to be listed.
+/// A model of that file that is to be listed, with what tells how recent it
+/// is among those of its kind.
+struct Listed {
+    model: AgentModel,
+    /// The kind and the version its name gives: `gpt-6.2-sol` is the 6.2 of
+    /// Sol. Codex has no field for either, and no alias for the latest of a
+    /// kind. A name of another shape has none.
+    generation: Option<(String, Vec<u64>)>,
+    /// The place Codex gives it in its own list, first being the lowest.
+    priority: Option<i64>,
+}
+
+impl Listed {
+    /// Whether `other` replaces it: the same kind, newer by its name, and
+    /// ranked earlier by Codex. Where the two disagree, or one does not say,
+    /// both stay: nothing is left out on one hint alone.
+    fn replaced_by(&self, other: &Self) -> bool {
+        match (
+            &self.generation,
+            &other.generation,
+            self.priority,
+            other.priority,
+        ) {
+            (Some((kind, version)), Some((other_kind, newer)), Some(rank), Some(earlier)) => {
+                kind == other_kind && newer > version && earlier < rank
+            }
+            _ => false,
+        }
+    }
+}
+
+/// The kind and the version a name gives: `gpt-<version>-<kind>`, the version
+/// being numbers separated by dots.
+fn generation(slug: &str) -> Option<(String, Vec<u64>)> {
+    let (version, kind) = slug.strip_prefix("gpt-")?.split_once('-')?;
+    let version: Option<Vec<u64>> = version.split('.').map(|part| part.parse().ok()).collect();
+    (!kind.is_empty()).then_some((kind.to_owned(), version?))
+}
+
+/// The latest of each kind among the models of that file that are to be
+/// listed. A model that no other replaces is listed as it is.
 fn listed(kept: &[u8]) -> Vec<AgentModel> {
     let kept: Value = serde_json::from_slice(kept).unwrap_or_default();
     let text = |value: &Value, name: &str| {
@@ -148,7 +188,7 @@ fn listed(kept: &[u8]) -> Vec<AgentModel> {
         text.unwrap_or_default().to_owned()
     };
     let models = kept.get("models").and_then(Value::as_array);
-    models
+    let all: Vec<Listed> = models
         .into_iter()
         .flatten()
         .filter(|model| text(model, "visibility") == "list" && !text(model, "slug").is_empty())
@@ -156,24 +196,32 @@ fn listed(kept: &[u8]) -> Vec<AgentModel> {
             let name = text(model, "slug");
             let label = text(model, "display_name");
             let efforts = model.get("supported_reasoning_levels");
-            AgentModel {
-                label: if label.is_empty() {
-                    name.clone()
-                } else {
-                    label
+            Listed {
+                generation: generation(&name),
+                priority: model.get("priority").and_then(Value::as_i64),
+                model: AgentModel {
+                    label: if label.is_empty() {
+                        name.clone()
+                    } else {
+                        label
+                    },
+                    name,
+                    about: text(model, "description").trim_end_matches('.').to_owned(),
+                    efforts: efforts
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .map(|effort| text(effort, "effort"))
+                        .filter(|effort| !effort.is_empty())
+                        .collect(),
+                    usual_effort: text(model, "default_reasoning_level"),
                 },
-                name,
-                about: text(model, "description").trim_end_matches('.').to_owned(),
-                efforts: efforts
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .map(|effort| text(effort, "effort"))
-                    .filter(|effort| !effort.is_empty())
-                    .collect(),
-                usual_effort: text(model, "default_reasoning_level"),
             }
         })
+        .collect();
+    all.iter()
+        .filter(|model| !all.iter().any(|other| model.replaced_by(other)))
+        .map(|model| model.model.clone())
         .collect()
 }
 
@@ -384,6 +432,80 @@ mod tests {
         for odd in ["", "[]", r#"{"models":3}"#, r#"{"models":[1,{}]}"#] {
             assert_eq!(listed(odd.as_bytes()), [], "{odd:?}");
         }
+    }
+
+    /// The names, as Codex 0.177.4 lists them with `codex debug models`:
+    /// slug and priority of each.
+    fn catalog(models: &[(&str, i64)]) -> Vec<u8> {
+        let models: Vec<Value> = models
+            .iter()
+            .map(|(slug, priority)| {
+                json!({"slug": slug, "display_name": slug, "visibility": "list",
+                       "priority": priority})
+            })
+            .collect();
+        json!({"models": models}).to_string().into_bytes()
+    }
+
+    fn names(models: Vec<AgentModel>) -> Vec<String> {
+        models.into_iter().map(|model| model.name).collect()
+    }
+
+    #[test]
+    fn only_the_latest_model_of_each_kind_is_listed() {
+        let kept = catalog(&[
+            ("gpt-6.3-astra", 1),
+            ("gpt-6.2-sol", 2),
+            ("gpt-6.2-astra", 3),
+            ("gpt-6.1-terra", 4),
+            ("gpt-6.1-sol", 5),
+            ("gpt-6-astra", 6),
+            ("gpt-6-sol", 7),
+            ("gpt-6-luna", 8),
+            ("gpt-5.6-sol", 9),
+            ("gpt-5.6-terra", 10),
+            ("gpt-5.6-luna", 11),
+            ("gpt-5.5", 14),
+        ]);
+        // A version is compared by its numbers: 6.1 comes after 6 and before
+        // 6.10. `gpt-5.5` has no kind, and stays.
+        assert_eq!(
+            names(listed(&kept)),
+            [
+                "gpt-6.3-astra",
+                "gpt-6.2-sol",
+                "gpt-6.1-terra",
+                "gpt-6-luna",
+                "gpt-5.5"
+            ]
+        );
+        let kept = catalog(&[("gpt-6.9-sol", 2), ("gpt-6.10-sol", 1)]);
+        assert_eq!(names(listed(&kept)), ["gpt-6.10-sol"]);
+    }
+
+    #[test]
+    fn a_model_is_kept_unless_its_name_and_its_rank_both_say_it_is_replaced() {
+        // Newer by its name, but ranked after: the two disagree.
+        let kept = catalog(&[("gpt-6-sol", 1), ("gpt-7-sol", 2)]);
+        assert_eq!(names(listed(&kept)), ["gpt-6-sol", "gpt-7-sol"]);
+        // The same version, or no rank: nothing says which is the latest.
+        let kept = catalog(&[("gpt-6-sol", 1), ("gpt-6-sol-fast", 2), ("gpt-6-terra", 3)]);
+        assert_eq!(
+            names(listed(&kept)),
+            ["gpt-6-sol", "gpt-6-sol-fast", "gpt-6-terra"]
+        );
+        let kept = br#"{"models":[
+            {"slug":"gpt-6-sol","visibility":"list"},
+            {"slug":"gpt-7-sol","visibility":"list"}]}"#;
+        assert_eq!(names(listed(kept)), ["gpt-6-sol", "gpt-7-sol"]);
+        // A name that is not of the shape.
+        let kept = catalog(&[
+            ("gpt-x-sol", 1),
+            ("gpt-6.-sol", 2),
+            ("gpt-6-", 3),
+            ("gpt-", 4),
+        ]);
+        assert_eq!(listed(&kept).len(), 4);
     }
 
     fn words(words: &[&str]) -> Vec<String> {
