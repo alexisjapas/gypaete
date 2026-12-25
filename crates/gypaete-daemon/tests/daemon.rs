@@ -4522,6 +4522,26 @@ fn the_changes_of_a_worktree_are_read_file_by_file() {
         ]
     );
 
+    // What it touches is named by the top folders, of what was committed
+    // only, until the repository names its areas (ADR 0059).
+    assert_eq!(changes.touches, ["long"]);
+    assert!(!changes.areas_named && !changes.checked);
+    std::fs::create_dir_all(app.join(".gypaete")).expect("a directory");
+    std::fs::write(
+        app.join(".gypaete/areas"),
+        "long the long file\nnew the new one\n",
+    )
+    .expect("write a file");
+    let named = list(&mut client, "fix");
+    assert_eq!(
+        (named.touches, named.untouched, named.areas_named),
+        (
+            vec!["the long file".to_owned()],
+            vec!["the new one".to_owned()],
+            true
+        )
+    );
+    std::fs::remove_dir_all(app.join(".gypaete")).expect("removed");
     // A long file comes in several parts, and all of it comes.
     let read = |file: &ChangedFile, skip: usize| ReadChange {
         repository: "app".to_owned(),

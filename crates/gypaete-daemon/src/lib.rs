@@ -12,6 +12,7 @@
 //! timer.
 
 mod agents;
+mod areas;
 mod asked;
 mod changes;
 mod combine;

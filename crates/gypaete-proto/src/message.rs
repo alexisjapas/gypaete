@@ -3199,6 +3199,10 @@ mod tests {
                 commits: 3,
                 files: changed_files(),
                 left_out: 12,
+                touches: vec!["the window".to_owned()],
+                untouched: vec!["the daemon".to_owned()],
+                areas_named: true,
+                checked: true,
             }),
             ServerReply::ChangedLines(ChangedLines::default()),
             ServerReply::ChangedLines(ChangedLines {

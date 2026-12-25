@@ -14,6 +14,7 @@ use gypaete_proto::{
 };
 
 use crate::repositories::{Repositories, called, failed, git_error, invalid, usable};
+use crate::{areas, combine};
 
 /// The most files that are told of. Nobody reads more than that, and a
 /// message holds them whatever they are called: a path has 4096 bytes at
@@ -88,6 +89,11 @@ impl Repositories {
             add(false, &base, Against::Commit(&head))?;
         }
         add(true, &head, Against::WorkingTree)?;
+        // What is merged is what was committed: what is not is not said to
+        // be touched.
+        let committed = files.iter().filter(|file| !file.uncommitted);
+        let paths = committed.flat_map(|file| [file.path.as_str(), file.old_path.as_str()]);
+        let touched = areas::touched(&main.path, paths.filter(|path| !path.is_empty()));
         Ok(WorktreeChanges {
             branch: worktree.branch.clone().unwrap_or_default(),
             base_branch: main.branch.clone().unwrap_or_default(),
@@ -96,6 +102,10 @@ impl Repositories {
             commits,
             files,
             left_out,
+            touches: touched.touches,
+            untouched: touched.untouched,
+            areas_named: touched.named,
+            checked: combine::has_check(&main.path).is_ok(),
         })
     }
 
