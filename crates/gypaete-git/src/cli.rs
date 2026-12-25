@@ -368,6 +368,63 @@ impl Git for GitCli {
     fn commit(&self, path: &Path, paths: &[&Path], message: &str) -> Result<(), GitError> {
         self.commit_paths(path, paths, message)
     }
+
+    fn entries(
+        &self,
+        directory: &Path,
+        commit: &str,
+        paths: &[&str],
+    ) -> Result<Vec<(String, String)>, GitError> {
+        let mut args: Vec<&str> = vec![
+            "ls-tree",
+            "-z",
+            "--full-tree",
+            "--end-of-options",
+            commit,
+            "--",
+        ];
+        // With its slash, a folder would be listed by what is in it.
+        args.extend(paths.iter().map(|path| path.trim_end_matches('/')));
+        let output = self.git(Some(directory), &args)?;
+        refusal(&output)?;
+        let mut entries = Vec::new();
+        for entry in output.stdout.split(|byte| *byte == 0) {
+            if entry.is_empty() {
+                continue;
+            }
+            // "<mode> <type> <object>\t<path>"
+            let entry = String::from_utf8_lossy(entry);
+            let (about, path) = entry
+                .split_once('\t')
+                .ok_or_else(|| unexpected("ls-tree", &output))?;
+            let object = about
+                .split(' ')
+                .nth(2)
+                .ok_or_else(|| unexpected("ls-tree", &output))?;
+            entries.push((path.to_owned(), object.to_owned()));
+        }
+        Ok(entries)
+    }
+
+    fn blob(&self, directory: &Path, object: &str) -> Result<Vec<u8>, GitError> {
+        let output = self.git(Some(directory), ["cat-file", "blob", object])?;
+        refusal(&output)?;
+        Ok(output.stdout)
+    }
+
+    fn clone_shared(&self, from: &Path, to: &Path, git_dir: &Path) -> Result<(), GitError> {
+        let mut command = self.command(None);
+        command
+            .args(["clone", "--quiet", "--shared", "--no-checkout"])
+            .arg("--separate-git-dir")
+            .arg(git_dir)
+            .arg("--")
+            .arg(from)
+            .arg(to);
+        self.check_version()?;
+        let output = self.run(command)?;
+        refusal(&output)
+    }
 }
 
 pub(crate) fn refusal(output: &Output) -> Result<(), GitError> {

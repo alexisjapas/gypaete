@@ -1762,6 +1762,22 @@ fn an_agent_says_that_its_worktree_is_ready_to_be_merged() {
         listed.trim_end().ends_with("1 commit: the wheel scrolls"),
         "{listed}"
     );
+    // A card for the user on the standard input, which has to be one.
+    let at = fix.to_string_lossy().into_owned();
+    let refused = sandbox.hook(&["ready", "-C", &at, "the wheel"], None, "It scrolls.\n");
+    assert_eq!(refused.code, Some(1), "{refused:?}");
+    assert!(
+        refused.stderr.starts_with(
+            "gypaete: the card is not taken: it starts with words under no heading; its \
+             headings are \"## For you\""
+        ),
+        "{refused:?}"
+    );
+    let card = "## For you\nThe wheel scrolls the page.\n";
+    assert_eq!(
+        sandbox.hook(&["ready", "-C", &at, "the wheel scrolls"], None, card),
+        Run::ok(said, "")
+    );
     assert_eq!(
         sandbox.run_in(&fix, &["ready", "--undo"]),
         Run::ok("Not ready to be merged any more.\n", "")

@@ -8,6 +8,7 @@ import "agents.proto";
 import "changes.proto";
 import "handovers.proto";
 import "merging.proto";
+import "pictures.proto";
 import "proposals.proto";
 import "review.proto";
 import "questions.proto";
@@ -137,6 +138,8 @@ message ClientMessage {
     SetReview set_review = 55;
     // Reply: `Ok`, once it is committed.
     CommitChanges commit_changes = 56;
+    // Reply: `Picture`.
+    ReadPicture read_picture = 57;
     // Only when attached, and with a numbering that a frame of the session
     // gave: a host that gives none does not answer. Reply: `Lines`.
     ReadLines read_lines = 60;
@@ -182,6 +185,7 @@ message ServerMessage {
     Comparison comparison = 25;
     WorktreeChanges changes = 26;
     ChangedLines changed_lines = 27;
+    Picture picture = 28;
     Lines lines = 60;
     QuestionList questions = 70;
     uint64 number = 71;

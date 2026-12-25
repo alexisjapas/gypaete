@@ -6,6 +6,7 @@
 mod args;
 mod ask;
 mod attach;
+mod card;
 mod computer;
 mod elsewhere;
 mod environment;
@@ -24,7 +25,7 @@ use std::time::Duration;
 
 use gypaete_agents::{Agent, review};
 use gypaete_client::{
-    AgentEventKind, Client, ClientEvent, Comparison, CreateSession, Document, InWorktree,
+    AgentEventKind, Card, Client, ClientEvent, Comparison, CreateSession, Document, InWorktree,
     PointAnswer, Proposal, Readiness, SessionId, SessionInfo, StartSession, Status, Together,
     TogetherStep, Update, UpdateStep, WorktreeInfo, build_of, daemon_program, replace_daemon,
 };
@@ -230,6 +231,7 @@ fn run(command: Command) -> Result<ExitCode, String> {
                 "Its worktrees are not reviewed any more."
             });
         }
+        Command::ReadyHelp => print(card::HELP.trim_end()),
         Command::ReviewedHelp => print(review::VERDICT_HELP.trim_end()),
         Command::Reviewed => {
             let session = std::env::var(SESSION_VARIABLE).ok();
@@ -443,8 +445,9 @@ fn run(command: Command) -> Result<ExitCode, String> {
                     .into_iter()
                     .map(|(number, answer)| PointAnswer { number, answer })
                     .collect();
+                let card = read_card()?;
                 let ready = client
-                    .mark_ready_answering(&directory, &summary, session, answers)
+                    .mark_ready_with(&directory, &summary, session, answers, card)
                     .map_err(explain)?;
                 print(&ready_in_words(&ready));
             }
@@ -453,6 +456,32 @@ fn run(command: Command) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// How long the card of `gypaete ready` is waited for, on a standard input
+/// that is not a terminal and that nobody closes.
+const CARD_WAIT: Duration = Duration::from_secs(5);
+
+/// The card given with `gypaete ready` on the standard input, if one is.
+/// A terminal gives none; an input that stays open without a word gives
+/// none either, once a while has gone by.
+fn read_card() -> Result<Card, String> {
+    if io::stdin().is_terminal() {
+        return Ok(Card::default());
+    }
+    let (read, given) = mpsc::channel();
+    // It is left behind if nothing comes: the program ends anyway.
+    let _ = std::thread::Builder::new()
+        .name("gypaete-card".to_owned())
+        .spawn(move || {
+            let _ = read.send(read_message());
+        });
+    let text = match given.recv_timeout(CARD_WAIT) {
+        Ok(text) => text?,
+        Err(_) => return Ok(Card::default()),
+    };
+    card::parse(&text).map_err(|why| {
+        format!("the card is not taken: {why}. Nothing was said: say it again as ready --help says")
+    })
+}
 /// What is given on the standard input, for another agent or for the user.
 fn read_message() -> Result<String, String> {
     let mut message = String::new();
@@ -1808,6 +1837,8 @@ gone        -           -           -         ~/Code/gone (missing)
                 goes_with_main: name == "pika",
                 in_the_way_of: None,
                 review: None,
+                card: Card::default(),
+                pictures: None,
             }),
             ..WorktreeInfo::default()
         };

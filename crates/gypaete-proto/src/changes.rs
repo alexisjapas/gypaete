@@ -26,6 +26,21 @@ pub struct WorktreeChanges {
     pub files: Vec<ChangedFile>,
     /// How many files changed that are not in `files`: there were too many.
     pub left_out: u64,
+    /// What the committed files touch, in words, as `.gypaete/areas` of the
+    /// main working tree names them (ADR 0059), or else by their top
+    /// folders; each once, in the order of that file.
+    pub touches: Vec<String>,
+    /// The areas `.gypaete/areas` names that they do not touch. Empty
+    /// without that file.
+    pub untouched: Vec<String>,
+    /// The main working tree has `.gypaete/areas`.
+    pub areas_named: bool,
+    /// The main working tree has `.gypaete/check`, which runs on the result
+    /// before main moves (ADR 0044).
+    pub checked: bool,
+    /// How many commits came after the one its reviewer read last (ADR
+    /// 0058), when it is ready and was reviewed.
+    pub since_reviewed: u64,
 }
 
 /// A file that changed.
@@ -160,6 +175,11 @@ pub(crate) fn changes_to_wire(changes: &WorktreeChanges) -> wire::WorktreeChange
         commits: changes.commits,
         files: changes.files.iter().map(file_to_wire).collect(),
         left_out: changes.left_out,
+        touches: changes.touches.clone(),
+        untouched: changes.untouched.clone(),
+        areas_named: changes.areas_named,
+        checked: changes.checked,
+        since_reviewed: changes.since_reviewed,
     }
 }
 
@@ -172,6 +192,11 @@ pub(crate) fn changes_from_wire(changes: wire::WorktreeChanges) -> WorktreeChang
         commits: changes.commits,
         files: changes.files.into_iter().map(file_from_wire).collect(),
         left_out: changes.left_out,
+        touches: changes.touches,
+        untouched: changes.untouched,
+        areas_named: changes.areas_named,
+        checked: changes.checked,
+        since_reviewed: changes.since_reviewed,
     }
 }
 

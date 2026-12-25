@@ -428,7 +428,7 @@ pub(crate) fn model_name(session: &SessionInfo) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use gypaete_client::Exit;
+    use gypaete_client::{Card, Exit};
     use gypaete_term::GridSize;
 
     use super::*;
@@ -559,6 +559,8 @@ mod tests {
             goes_with_main: false,
             in_the_way_of: None,
             review: None,
+            card: Card::default(),
+            pictures: None,
         };
         let behind = Readiness {
             behind: 1,

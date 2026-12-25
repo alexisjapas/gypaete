@@ -389,16 +389,22 @@ impl Registry {
                     all.read_change(&read).map(ServerReply::ChangedLines)
                 });
             }
+            ClientRequest::ReadPicture(read) => {
+                self.work(request, Work::Reads, move |all| {
+                    all.read_picture(&read).map(ServerReply::Picture)
+                });
+            }
             ClientRequest::MarkReady {
                 directory,
                 summary,
                 session,
                 answers,
+                card,
             } => {
                 if self.said_repaired(request, &directory) {
                     return;
                 }
-                self.mark_ready(request, directory, summary, session, answers);
+                self.mark_ready(request, directory, summary, session, answers, card);
             }
             ClientRequest::Reviewed { session, verdict } => {
                 self.reviewed(request, &session, verdict);

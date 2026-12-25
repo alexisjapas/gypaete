@@ -253,16 +253,57 @@ terminal can be started too.
   worktree says "ready · being reviewed", then "reviewed · nothing blocks"
   or "reviewed · 2 points open", and you are notified once it is over, not
   before. You can merge at any time: the question of the merge says what the
-  reviewer found, or that it has not finished, and the "Reviewer" tab closes
+  reviewer found, or that it has not finished, as the review in words below
+  does, and the "Reviewer" tab closes
   with the merge. "Stop reviewing the work that is ready", in the menu of a
   repository, turns it off there, as does `gypaete repo review <name> off`.
   It uses the subscription of Claude Code. A reviewer can only run the usual
   test runners, such as `cargo test`, by their name: not a script of the
   repository.
+- **The review in words.** On a worktree that is ready, "Changes" above its
+  terminal is called "Review", with a gold dot until you saw it as it is
+  now. It opens on "In words", for someone who does not read code; "The
+  code" is the other face. The page has the line of `gypaete ready`, its
+  commits and which commit the second agent read; then marks for what git
+  says (whether it goes with main, what it touches); what changes for you;
+  what to look at before merging, in gold; what is good to know; and what
+  Gypaete checked. Each thing has the mark of who says it: a seal for what
+  Gypaete found out itself, an eye for the second agent, and quotation marks
+  for the author, whose words are in italics, between quotes. "Have it
+  fixed" on a point sends it, with what you wrote in the field at the bottom,
+  to the agent of the worktree, while it is at rest; "It does not matter"
+  folds it and keeps that you said so. The field sends what you write the
+  same way, and "Merge" there asks to merge, as on the line.
+- **The pictures of the window.** When a repository has an executable
+  `.gypaete/pictures`, Gypaete runs it as soon as a worktree is ready, in
+  the background and at the lowest priority, one drawing at a time on the
+  machine: once at the commit of main the worktree starts from, in a folder
+  of its data directory, and once in the worktree. The script writes one PNG
+  for each scene of the window it knows, named by the scene, in the
+  directory it is given. Gypaete compares the two sets to the pixel. The
+  page shows one scene that changed, "Before · main" and "After · this
+  commit", with what changed outlined, and the others behind "N more"; or
+  it says in one line that the window looks the same in all its scenes, that
+  it is being drawn, or why there are no pictures. The file
+  `.gypaete/pictures-from` lists, a path a line, the files and folders the
+  window is drawn from: a change that touches none of them is not drawn, as
+  its window looks as in main, and what was drawn once is not drawn again.
+  The pictures of the last five versions of main are kept. Here the script
+  runs the tour of the window tests, on an invented project: 249 scenes.
+- **Its card.** With `gypaete ready`, an agent gives a short card on its
+  standard input, under the headings "For you", "How to see it", "What
+  could go wrong" and "Not done", which `gypaete ready --help` explains to
+  it. A card that is left out keeps the one given before.
+- **What a change touches** is named by the file `.gypaete/areas` of the
+  repository: each line is the start of a path and its name in words, such
+  as `crates/gypaete-desktop/ the window`; the longest start wins. Without
+  it, the page names the folders at the top.
 - **Merge.** You merge, from the window, with "Merge" on the line. Its
-  question says what the agent said with `gypaete ready`, beside "Changes" and
-  "Last words", which lead to them, with a gold dot while you have not read
-  them; nothing has to be opened first. Comments you have not sent turn the
+  question gives, for each worktree, the first sentence of what changes for
+  you, how many points are left to look at, in gold, or "Nothing to watch",
+  and the pictures in one line, beside "Review" and "Last words", which lead
+  to them, with a gold dot while you have not seen them; nothing has to be
+  opened first. Comments you have not sent turn the
   button into "Review". One answer brings the branch of the main working tree
   forward, on your machine only, and removes the worktree with its tabs, and
   its branch unless you untick that. Then a bearded vulture comes for the

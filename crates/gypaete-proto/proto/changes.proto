@@ -49,6 +49,21 @@ message WorktreeChanges {
   repeated ChangedFile files = 6;
   // How many files changed that are not in `files`: there were too many.
   uint64 left_out = 7;
+  // What the committed files touch, in words, as `.gypaete/areas` of the main
+  // working tree names them (ADR 0059), or else by their top folders; each
+  // once, in the order of the file.
+  repeated string touches = 8;
+  // The areas `.gypaete/areas` names that they do not touch. Empty without
+  // that file.
+  repeated string untouched = 9;
+  // The main working tree has `.gypaete/areas`.
+  bool areas_named = 10;
+  // The main working tree has `.gypaete/check`, which runs on the result
+  // before main moves (ADR 0044).
+  bool checked = 11;
+  // How many commits came after the one its reviewer read last (ADR 0058),
+  // when it is ready and was reviewed.
+  uint64 since_reviewed = 12;
 }
 
 message ChangedFile {

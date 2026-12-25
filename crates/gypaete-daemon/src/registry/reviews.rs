@@ -23,7 +23,7 @@ use gypaete_agents::review::{self, QuestionAsked, ToReview};
 use gypaete_host::HostConfig;
 use gypaete_proto::local::REVIEWER_VARIABLE;
 use gypaete_proto::{
-    AgentEvent, AgentEventKind, ErrorCode, ErrorReply, PointAnswer, Question, QuestionStep,
+    AgentEvent, AgentEventKind, Card, ErrorCode, ErrorReply, PointAnswer, Question, QuestionStep,
     ReviewStep, ServerEvent, ServerReply, SessionId, SessionInfo, SessionReview, Verdict,
 };
 use gypaete_term::GridSize;
@@ -222,6 +222,7 @@ impl Registry {
         summary: String,
         session: Option<SessionId>,
         answers: Vec<PointAnswer>,
+        card: Card,
     ) {
         let info = session
             .as_ref()
@@ -245,7 +246,8 @@ impl Registry {
         let spawned = thread::Builder::new()
             .name("gypaete-git".to_owned())
             .spawn(move || {
-                let readied = repositories.mark_ready(&directory, &summary, session, &reviewing);
+                let readied =
+                    repositories.mark_ready(&directory, &summary, &card, session, &reviewing);
                 let done = readied.is_ok();
                 let readied = ReviewDone::Readied {
                     request,
@@ -255,6 +257,9 @@ impl Registry {
                 let _ = events.send(Event::Review(Box::new(readied)));
                 if done {
                     let _ = events.send(Event::WorktreesChanged);
+                    // Its pictures are drawn as soon as it is ready, whether a
+                    // window lists it or not (ADR 0059).
+                    repositories.draw_when_ready(&directory);
                 }
             });
         if let Err(error) = spawned {

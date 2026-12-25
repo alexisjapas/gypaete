@@ -345,6 +345,63 @@ pub(crate) fn page(color: Hsla) -> impl IntoElement {
     })
 }
 
+/// Who stands behind what the review in words says (ADR 0059).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Voucher {
+    /// A seal: Gypaete found it out itself.
+    Checked,
+    /// An eye: a second agent, which did not write the change, says it.
+    Reviewer,
+    /// Quotation marks: the agent that wrote the change claims it.
+    Author,
+}
+
+/// The mark of who stands behind what is said, of `side`.
+pub(crate) fn voucher(voucher: Voucher, side: Pixels, color: Hsla) -> impl IntoElement {
+    drawing(side, move |pen| match voucher {
+        Voucher::Checked => {
+            // A round seal with notches, and a tick in it.
+            pen.line(1.3, color, |pen, path| {
+                let notches = 12;
+                for at in 0..=notches * 2 {
+                    let angle = at as f32 * PI / notches as f32;
+                    let radius = if at % 2 == 0 { 6.9 } else { 6. };
+                    let to = pen.at(8. + radius * angle.cos(), 8. + radius * angle.sin());
+                    if at == 0 {
+                        path.move_to(to);
+                    } else {
+                        path.line_to(to);
+                    }
+                }
+                path.close();
+            });
+            pen.line(1.5, color, |pen, path| {
+                path.move_to(pen.at(5.2, 8.2));
+                path.line_to(pen.at(7.2, 10.2));
+                path.line_to(pen.at(10.9, 6.));
+            });
+        }
+        Voucher::Reviewer => {
+            pen.line(1.3, color, |pen, path| {
+                path.move_to(pen.at(1.5, 8.));
+                path.curve_to(pen.at(14.5, 8.), pen.at(8., 1.5));
+                path.curve_to(pen.at(1.5, 8.), pen.at(8., 14.5));
+                path.close();
+            });
+            pen.fill(color, |pen, path| pen.circle(path, (8., 8.), 2.4));
+        }
+        Voucher::Author => {
+            // Two marks that open a quotation, each a dot with its tail.
+            for x in [4.6, 10.6] {
+                pen.fill(color, |pen, path| pen.circle(path, (x, 9.4), 2.));
+                pen.line(1.5, color, |pen, path| {
+                    path.move_to(pen.at(x - 1.9, 9.));
+                    path.curve_to(pen.at(x + 0.9, 4.), pen.at(x - 1.8, 5.2));
+                });
+            }
+        }
+    })
+}
 /// What a button of the window does to it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WindowSign {

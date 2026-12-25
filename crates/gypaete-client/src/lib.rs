@@ -41,15 +41,16 @@ pub use gypaete_proto::local::{
     MERGING_FOLDER, RUNTIME_DIR_VARIABLE, RuntimeDir, build_of, data_dir_from_env,
 };
 pub use gypaete_proto::{
-    AgentChoice, AgentEvent, AgentEventKind, AgentInfo, AgentModel, Ask, Asked, Candidate,
-    ChangedFile, ChangedLine, ChangedLines, Combination, CombinedMember, CommitChanges, Comparison,
-    Conflict, CreateSession, Document, ErrorCode, Exit, FileChange, FileExtent, FollowUp, Handover,
-    HandoverStep, InWorktree, LineChange, MergeTogether, MergedTogether, Outcome, Point,
-    PointAnswer, Proposal, Query, QueryAnswer, Question, QuestionChange, QuestionList,
-    QuestionStep, ReadChange, Readiness, RemoteBranch, RepositoryInfo, Review, ReviewNews,
-    ReviewStep, SessionId, SessionInfo, SessionReview, Sheet, StartSession, Status, Tell, Together,
-    TogetherMember, TogetherRequest, TogetherStep, Update, UpdateStep, Usage, UsageLimit, Verdict,
-    WorktreeChanges, WorktreeInfo,
+    AgentChoice, AgentEvent, AgentEventKind, AgentInfo, AgentModel, Ask, Asked, Candidate, Card,
+    ChangedFile, ChangedLine, ChangedLines, ChangedScene, Combination, CombinedMember,
+    CommitChanges, Comparison, Conflict, CreateSession, Document, ErrorCode, Exit, FileChange,
+    FileExtent, FollowUp, Handover, HandoverStep, InWorktree, LineChange, MergeTogether,
+    MergedTogether, NamedTest, Outcome, Pictures, PicturesStep, Point, PointAnswer, Proposal,
+    Query, QueryAnswer, Question, QuestionChange, QuestionList, QuestionStep, ReadChange,
+    ReadPicture, Readiness, RemoteBranch, RepositoryInfo, Review, ReviewNews, ReviewStep,
+    ReviewedTests, SessionId, SessionInfo, SessionReview, Sheet, StartSession, Status, Tell,
+    Together, TogetherMember, TogetherRequest, TogetherStep, Update, UpdateStep, Usage, UsageLimit,
+    Verdict, WorktreeChanges, WorktreeInfo,
 };
 
 pub use crate::computers::{
@@ -646,6 +647,15 @@ impl Client {
         }
     }
 
+    /// A picture of the window the daemon drew for a review in words, as
+    /// it was written: a PNG.
+    pub fn read_picture(&self, read: ReadPicture) -> Result<Vec<u8>, ClientError> {
+        match self.inner.request(ClientRequest::ReadPicture(read))? {
+            ServerReply::Picture(png) => Ok(png),
+            other => Err(unexpected(other)),
+        }
+    }
+
     /// Hands a message of the user to the agent of a session, as if they had
     /// typed it there: `words`, which say what they ask for on one line, and
     /// what goes with them. Refused while the agent works or waits for an
@@ -676,23 +686,26 @@ impl Client {
         summary: &str,
         session: Option<SessionId>,
     ) -> Result<Comparison, ClientError> {
-        self.mark_ready_answering(directory, summary, session, Vec::new())
+        self.mark_ready_with(directory, summary, session, Vec::new(), Card::default())
     }
 
     /// [`Self::mark_ready`], with why blocking points of the review before
-    /// were not corrected (ADR 0058).
-    pub fn mark_ready_answering(
+    /// were not corrected (ADR 0058), and what its author says of it besides
+    /// its line (ADR 0059).
+    pub fn mark_ready_with(
         &self,
         directory: &str,
         summary: &str,
         session: Option<SessionId>,
         answers: Vec<PointAnswer>,
+        card: Card,
     ) -> Result<Comparison, ClientError> {
         let request = ClientRequest::MarkReady {
             directory: directory.to_owned(),
             summary: summary.to_owned(),
             session,
             answers,
+            card,
         };
         match self.inner.request(request)? {
             ServerReply::Comparison(comparison) => Ok(comparison),

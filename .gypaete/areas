@@ -1,0 +1,29 @@
+# What each part of this repository is called for the user, in the review in
+# words of a worktree (ADR 0059): a prefix of the paths, then its name. The
+# longest prefix that a path starts with names it.
+crates/gypaete-desktop/ the window
+crates/gypaete-tray/ the icon
+crates/gypaete-eye/ the eye
+crates/gypaete-marble/ the marble
+crates/gypaete-daemon/ the daemon
+crates/gypaete-host/ the sessions
+crates/gypaete-term/ the terminals
+crates/gypaete-cli/ the commands
+crates/gypaete-client/ what the window and the commands share
+crates/gypaete-proto/ the messages between the programs
+crates/gypaete-agents/ what the agents are told
+crates/gypaete-git/ the use of git
+crates/gypaete-link/ the link between computers
+docs/adr/ the decisions
+docs/ the documentation
+README.md the documentation
+AGENTS.md the rules of the agents
+CLAUDE.md the rules of the agents
+scripts/ the scripts
+.gypaete/ what Gypaete runs here
+flake.nix the build
+flake.lock the build
+Cargo.toml the build
+Cargo.lock the dependencies
+deny.toml the dependencies
+rust-toolchain.toml the build

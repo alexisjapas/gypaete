@@ -14,7 +14,6 @@ use super::{End, Workspace};
 use crate::computers::computer_of;
 use crate::drawn::Named as _;
 use crate::places::Place;
-use crate::review;
 use crate::status::{self, Mark};
 use crate::theme::TITLE_FONT;
 use crate::voices::Voices;
@@ -537,34 +536,13 @@ impl Workspace {
                 ..
             } => {
                 let place = Place::new(repository, worktree);
-                (self.end_of(&place) == Some(End::Ready)).then(|| {
-                    let readiness = self
-                        .worktree(&place)
-                        .and_then(|known| known.readiness.as_ref());
-                    let summary = readiness
-                        .map(|readiness| readiness.summary.clone())
-                        .filter(|summary| !summary.is_empty());
-                    // One more row: what its reviewer found (ADR 0058).
-                    let reviewed = readiness
-                        .and_then(|readiness| readiness.review.as_ref())
-                        .map(review::in_the_question);
+                // As its review in words says it (ADR 0059).
+                self.ready_row(&place, look).map(|row| {
                     div()
                         .flex()
                         .items_start()
                         .gap(px(10.))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .children(summary.map(|summary| {
-                                    small(format!("Its agent said: {summary}"))
-                                        .line_clamp(2)
-                                        .text_color(look.colors.dim)
-                                }))
-                                .children(reviewed.map(|reviewed| {
-                                    small(reviewed).line_clamp(6).text_color(look.colors.dim)
-                                })),
-                        )
+                        .child(div().flex_1().min_w_0().child(row))
                         .child(self.details(0, &place, look, cx))
                 })
             }
