@@ -1171,8 +1171,10 @@ impl Registry {
             return;
         };
         let Some(following) = self.merges.following.get(repository) else {
-            // Kept by a daemon that stopped: the next listing tells.
-            self.list_to_update(repository.to_owned(), super::Listing::Changed);
+            // Kept by a daemon that stopped: the next listing tells. Those
+            // that are still late are asked again, as the line that asked
+            // them went with that daemon.
+            self.list_to_update(repository.to_owned(), super::Listing::MergedTogether);
             self.merges.following.insert(
                 repository.to_owned(),
                 Following {

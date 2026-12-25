@@ -5911,6 +5911,13 @@ impl Conflicting {
         self.turn(&session, AgentEventKind::TurnEnded, Status::Done);
     }
 
+    /// Has another daemon take the place of the one that runs.
+    fn restart(&mut self) {
+        drop(self.daemon.take());
+        self.daemon = Some(self.directory.start());
+        self.client = self.directory.client();
+        self.client.expect_ok(ClientRequest::Subscribe);
+    }
     fn update(&mut self, name: &str) -> Option<UpdateStep> {
         let worktrees = self.client.worktrees("app");
         let worktree = worktrees.into_iter().find(|worktree| worktree.name == name);
@@ -5945,4 +5952,23 @@ fn a_set_waits_for_the_agent_that_resolved_to_end_its_turn() {
         git(&trial.app, &["log", "--format=%s", "-1"]),
         "Merge branch 'b'"
     );
+}
+
+#[test]
+fn a_daemon_that_starts_asks_the_agents_of_a_set_that_were_not_asked_yet() {
+    let mut trial = Conflicting::new(&["a", "b"], "#!/bin/sh\nexit 0\n");
+    // Its agent is at work on something else: it is to be asked once it is
+    // at rest.
+    let b = trial.session("b");
+    trial.turn(&b, AgentEventKind::TurnStarted, Status::Working);
+    trial.merge(&["a"], &["b"]);
+    assert_eq!(trial.merged().round, 0);
+
+    trial.restart();
+    trial.end_turn("b");
+    trial.wait_until_asked("b", "in one merge commit");
+    trial.resolve("b", "a\nb\n");
+    trial.end_turn("b");
+    let merged = trial.merged();
+    assert_eq!((merged.names, merged.round), (vec!["b".to_owned()], 1));
 }
