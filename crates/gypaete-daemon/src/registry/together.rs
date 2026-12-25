@@ -30,6 +30,7 @@ use super::{Event, Listing, Pending, Registry, Request};
 use crate::combine::{CHECK_SCRIPT, Checked, Outcome, Repaired};
 use crate::launcher::Launch;
 use crate::messages::Topic;
+use crate::others::Refresher;
 use crate::repositories::{Repositories, SETUP_SCRIPT};
 use crate::together::{Agreed, Carried, Carry, Kept, Merge, Step};
 
@@ -816,6 +817,8 @@ impl Registry {
             link: self.next_link(),
             launcher: Arc::clone(&self.launcher),
             repositories: Arc::clone(&self.repositories),
+            // It runs where something is already.
+            refresher: Refresher::default(),
             program: self.program.clone(),
         };
         let pending = Pending {

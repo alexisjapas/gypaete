@@ -384,6 +384,12 @@ impl Registry {
                     done.map(|()| ServerReply::Ok)
                 });
             }
+            ClientRequest::ListMains { follow } => self.list_mains(request, follow),
+            ClientRequest::JoinMain { .. } => self.fail(
+                request,
+                ErrorCode::Unsupported,
+                "this daemon cannot join main branches yet",
+            ),
             ClientRequest::ReadChange(read) => {
                 self.work(request, Work::Reads, move |all| {
                     all.read_change(&read).map(ServerReply::ChangedLines)

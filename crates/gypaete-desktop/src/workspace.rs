@@ -633,6 +633,8 @@ impl Workspace {
             // The limits of the accounts are those of this computer.
             ClientEvent::UsageChanged if here => self.list_usage(window, cx),
             ClientEvent::UsageChanged => {}
+            // Followed by the daemons, and never asked for here.
+            ClientEvent::MainsChanged(_) => {}
             ClientEvent::MergedTogether(merged) => {
                 if here {
                     self.were_merged(&merged, cx);

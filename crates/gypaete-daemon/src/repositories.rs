@@ -27,6 +27,7 @@ use crate::combine::{self, Answers};
 use crate::files;
 use crate::in_the_way::Trying;
 use crate::launcher::Report;
+use crate::mains::Mains;
 use crate::names;
 use crate::ready::{Mark, Marks};
 use crate::remotes::Remotes;
@@ -240,6 +241,8 @@ pub(crate) struct Repositories {
     ready: Marks,
     /// When the remotes were asked last, and what came of it.
     pub(crate) remotes: Remotes,
+    /// What is known of the main branches of the paired computers.
+    pub(crate) mains: Mains,
     /// Which commits go together, as far as git was asked.
     answers: Arc<Mutex<Answers>>,
     /// What git is being asked, to tell whose way a merge is in.
@@ -261,6 +264,7 @@ impl Repositories {
             git,
             ready: Marks::new(data_dir.clone()),
             remotes: Remotes::default(),
+            mains: Mains::default(),
             answers: Arc::default(),
             trying: Arc::default(),
             drawing: Arc::default(),
@@ -690,6 +694,11 @@ impl Repositories {
                                 .then(Together::default),
                             reviewed: known.review,
                             proposals: Vec::new(),
+                            mains: if index == 0 {
+                                self.other_mains(&known, worktree)
+                            } else {
+                                Vec::new()
+                            },
                         }
                     });
                     let mut described: Vec<WorktreeInfo> = described.collect();

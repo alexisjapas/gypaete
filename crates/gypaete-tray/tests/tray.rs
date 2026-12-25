@@ -462,6 +462,7 @@ impl Desktop {
                     .env("GIT_CONFIG_NOSYSTEM", "1"),
             ),
             data_dir: self.root.join("data"),
+            others: None,
         })
         .expect("the daemon starts")
     }

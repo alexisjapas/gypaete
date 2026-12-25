@@ -46,6 +46,7 @@ impl TestDir {
             program,
             git: Arc::new(GitCli::default()),
             data_dir: self.0.path().join("data"),
+            others: None,
         })
         .expect("the daemon starts")
     }
@@ -600,6 +601,7 @@ fn a_client_is_told_which_of_its_program_and_the_daemon_replaced_the_other() {
         program: program.to_owned(),
         git: Arc::new(GitCli::default()),
         data_dir: directory.0.path().join("data"),
+        others: None,
     };
 
     let daemon = Daemon::start(config(&old)).expect("the daemon starts");

@@ -153,6 +153,10 @@ message ClientMessage {
     Usage report_usage = 90;
     // Reply: `UsageList`.
     ListUsage list_usage = 91;
+    // Reply: `MainList`.
+    ListMains list_mains = 92;
+    // Reply: `Note`, with what was done or begun, in words for the user.
+    JoinMain join_main = 93;
     // Which paired computer the connection comes from: the first message
     // after the handshake, from the link that carries it (ADR 0050), and
     // read nowhere else. No reply.
@@ -202,5 +206,10 @@ message ServerMessage {
     MergedTogether merged_together = 81;
     UsageList usage = 90;
     UsageChanged usage_changed = 91;
+    // The answer to `ListMains`.
+    MainList mains = 92;
+    // The same without being asked, to a client that follows them: all of
+    // them again, when one is no longer where it was.
+    MainList mains_changed = 93;
   }
 }

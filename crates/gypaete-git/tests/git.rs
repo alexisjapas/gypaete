@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use gypaete_git::{
     Against, Change, Changes, Checkout, Combined, Extent, Git, GitCli, GitError, LineKind, Lines,
-    MergeCommit, Part, Published, Worktree,
+    MergeCommit, Part, Published, Source, Worktree, serve_branch,
 };
 
 /// A directory that goes away with the test, holding one repository with
@@ -1165,4 +1165,87 @@ fn what_a_commit_has_at_some_paths_is_read_and_cloned_without_a_copy() {
         .expect("check out the commit");
     let read = std::fs::read_to_string(clone.join("app/src/main.rs")).expect("it is there");
     assert_eq!(read, "fn main() {}\n");
+}
+
+/// The same repository twice, as on two computers. The other one has a
+/// branch, a tag and a commit that this one lacks.
+fn two_clones() -> (Fixture, PathBuf, String) {
+    let fixture = Fixture::new();
+    let other = fixture.root.join("other");
+    let at_other = |args: &[&str]| {
+        let path = other.to_string_lossy().into_owned();
+        fixture.run(&[&["-C", path.as_str()], args].concat())
+    };
+    let (from, to) = (fixture.repo(), other.to_string_lossy().into_owned());
+    fixture.run(&["clone", "--quiet", &from.to_string_lossy(), &to]);
+    at_other(&["checkout", "--quiet", "-b", "secret"]);
+    at_other(&["commit", "--quiet", "--allow-empty", "--message", "secret"]);
+    at_other(&["checkout", "--quiet", "main"]);
+    at_other(&["commit", "--quiet", "--allow-empty", "--message", "second"]);
+    at_other(&["tag", "mine"]);
+    let head = at_other(&["rev-parse", "HEAD"]);
+    (fixture, other, head)
+}
+
+#[test]
+fn a_branch_is_fetched_from_another_computer_and_nothing_else_changes() {
+    let (fixture, other, head) = two_clones();
+    let git = &fixture.git;
+    let from = Source {
+        url: other.to_string_lossy().into_owned(),
+        env: Vec::new(),
+    };
+    let into = "refs/gypaete/desk/main";
+    let before = fixture.run(&["rev-parse", "main"]);
+    let fetched = git.fetch_from(&fixture.repo(), &from, "main", into);
+    assert_eq!(fetched.expect("fetched"), head);
+    assert_eq!(
+        git.references(&fixture.repo(), "refs/gypaete/desk/")
+            .expect("listed"),
+        [(into.to_owned(), head.clone())]
+    );
+    assert_eq!(fixture.run(&["rev-parse", "main"]), before);
+    assert_eq!(fixture.run(&["tag", "--list"]), "");
+    assert!(!fixture.repo().join(".git/FETCH_HEAD").exists());
+
+    git.set_reference(&fixture.repo(), into, &before)
+        .expect("written");
+    assert_eq!(fixture.run(&["rev-parse", into]), before);
+    let missing = git.fetch_from(&fixture.repo(), &from, "nothing", into);
+    assert!(matches!(missing, Err(GitError::Refused(_))), "{missing:?}");
+}
+
+#[test]
+fn only_the_main_branch_is_served_to_another_computer() {
+    let (fixture, other, head) = two_clones();
+    // Asked for with options of the repository that would tell more.
+    let path = other.to_string_lossy().into_owned();
+    for (name, value) in [
+        ("uploadpack.hideRefs", "!refs/heads/secret"),
+        ("uploadpack.allowAnySHA1InWant", "true"),
+    ] {
+        fixture.run(&["-C", &path, "config", name, value]);
+    }
+    let served = serve_branch(&other, "main");
+    assert_eq!(served.get_program(), "git");
+    // Git starts it through a shell, with a path it is not to follow.
+    let words = served
+        .get_args()
+        .map(|arg| format!("'{}'", arg.to_string_lossy()))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let served = format!("--upload-pack=unset GIT_PROTOCOL; git {words} #");
+    let told = fixture.run(&["ls-remote", &served, &path]);
+    assert_eq!(told, format!("{head}\tHEAD\n{head}\trefs/heads/main"));
+
+    let secret = fixture.run(&["-C", &path, "rev-parse", "secret"]);
+    let guess = Command::new("git")
+        .arg("-C")
+        .arg(fixture.repo())
+        .args(["fetch", "--quiet", &served, &path, &secret])
+        .output()
+        .expect("run git");
+    assert!(!guess.status.success(), "a commit that is not told is given");
+    fixture.run(&["fetch", "--quiet", &served, &path, "main"]);
+    assert_eq!(fixture.run(&["rev-parse", "FETCH_HEAD"]), head);
 }
