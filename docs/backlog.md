@@ -44,13 +44,3 @@ Gypaete, which would get old, and to keep Claude Code up to date. What is left
 to do is to show in the window which version an agent really runs, for an old
 one to be seen. For Codex, the list has versions in its names: how to tell the
 latest of each kind was not looked at.
-
-## Quick fixes
-
-### A window test that depends on time
-
-`a_drag_past_the_top_scrolls_and_selects_until_it_is_released` failed once on
-2026-12-24, while other agents were compiling, and passed the 29 times that
-followed. It waits 50 ms for a scroll to be over, which was not enough:
-`crates/gypaete-desktop/src/window_tests.rs`. It should wait for the event
-instead.
