@@ -778,7 +778,7 @@ pub(super) fn tree_line(colors: &Colors, selected: bool) -> Hsla {
 
 /// The same line as [`tie`], over it, from the button of the main working
 /// tree down to each worktree that is merged with others.
-pub(super) fn thread(thread: Thread, colors: &Colors) -> impl IntoElement + use<> {
+fn thread(thread: Thread, colors: &Colors) -> impl IntoElement + use<> {
     let color = colors.done;
     let down = div().absolute().left(px(23.)).top_0().w(px(3.)).bg(color);
     let (down, across) = match thread {

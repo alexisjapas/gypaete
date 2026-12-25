@@ -18,7 +18,7 @@ use gypaete_client::{
 };
 
 use super::look::{
-    Look, Tip, asked, button, main_button, small, small_said, thread, tick_box, tie, tree_line,
+    Look, Tip, asked, button, main_button, small, small_said, tick_box, tie, tree_line,
     under_the_pointer,
 };
 use super::questions::{left_open, left_open_by_several};
@@ -246,18 +246,11 @@ fn news(repository: &str, together: &Together) -> Option<Notice> {
     })
 }
 
-/// Whether the worktrees of a merge are drawn at the level of the others,
-/// tied to its line by the green of the tree, rather than one step further.
-/// Only until the owner chooses one of the two drawings.
-fn gathered() -> bool {
-    std::env::var_os("GYPAETE_MERGE_LOOK").is_some_and(|look| look == "gathered")
-}
-
 /// How much further than the others the line of a worktree is, when it is
 /// drawn under that of a merge.
 pub(super) fn further(line: &Line) -> Pixels {
     match line.merge {
-        Some(merge) if !merge.folder && !gathered() => UNDER,
+        Some(merge) if !merge.folder => UNDER,
         _ => Pixels::ZERO,
     }
 }
@@ -277,17 +270,6 @@ pub(super) fn ties(line: &Line, colors: &Colors) -> Option<Vec<AnyElement>> {
     let merge = line.merge?;
     let green = || div().absolute().w(px(3.)).bg(colors.done);
     let thin = colors.title_on_stone;
-    if gathered() {
-        let tie = tie(line.last, thin).into_any_element();
-        if merge.folder {
-            let down = (!merge.last).then(|| green().left(px(23.)).top(px(13.)).bottom_0());
-            let across = green().left(px(23.)).top(px(13.)).w(px(13.)).h(px(3.));
-            let drawn = div().absolute().inset_0().children(down).child(across);
-            return Some(vec![tie, drawn.into_any_element()]);
-        }
-        let thread = thread(Thread::Goes { last: merge.last }, colors).into_any_element();
-        return Some(vec![tie, thread]);
-    }
     if merge.folder {
         let tie = tie(!merge.others_follow, thin).into_any_element();
         let down = (!merge.last).then(|| green().left(UNDER_THE_MARK).top(px(24.)).bottom_0());
@@ -325,16 +307,6 @@ pub(super) fn ties(line: &Line, colors: &Colors) -> Option<Vec<AnyElement>> {
 /// together: the green of the tree under each.
 pub(super) fn under_the_cell(line: &Line, colors: &Colors) -> Option<impl IntoElement + use<>> {
     line.merge?;
-    if gathered() {
-        return Some(
-            div()
-                .absolute()
-                .inset_0()
-                .rounded(px(5.))
-                .border_2()
-                .border_color(colors.done),
-        );
-    }
     Some(
         div()
             .absolute()
