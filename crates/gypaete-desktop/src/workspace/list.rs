@@ -200,6 +200,9 @@ impl Workspace {
         {
             return Some(update);
         }
+        if let Some(words) = self.in_the_way_on_the_line(place, tabs) {
+            return Some(words);
+        }
         let readiness = self
             .worktree(place)
             .and_then(|known| known.readiness.as_ref());
