@@ -50,7 +50,9 @@ The X11 backend is compiled in but has not been tried.
 - **By automated tests:** the daemon killed under running sessions, with real
   processes; and, driving a real window off screen: colors and text styles, wide
   and combining characters, box drawing, typing, control keys, scrollback with
-  the wheel and with Shift+PageUp and Shift+PageDown, paste, selection, copies
+  the wheel and with Shift+PageUp and Shift+PageDown, the zoom by its keys and
+  by the wheel with Ctrl, and the grid its program is told of then, paste,
+  selection, copies
   requested by the program (OSC 52), the mouse events a program asks for: wheel,
   clicks and drags, and the focus gained and lost, for a program that asks to be
   told.

@@ -227,6 +227,13 @@ the program.
   a surface of one pixel, opened and closed at once and never drawn, has it
   lay the windows out again (`workspace/frame.rs`). Another setting
   stops all that moves in it.
+  The zoom (`zoom.rs`) is one for the application, kept with the settings,
+  and reaches the terminals and what is read beside them, not the rest of the
+  window. A window carries it as its rem size, which nothing else follows:
+  the other sizes of the window are in pixels. The pages that are read give
+  their sizes in rems, and a terminal multiplies its font by it: the cells it
+  measures in the next frame give it another grid, which its program is told
+  as when the window is resized.
   The marble behind the list and the tabs, which is one stone, and behind a
   page that shows no terminal, is
   computed by `gypaete-marble`: a stone without edges, another one for each
@@ -353,7 +360,7 @@ not the runtime directory: `$GYPAETE_DATA_DIR` if set, else
 | `repositories.json` | The repositories the daemon was told about: a name and the path of the main working tree, for each, in the order of the list, and the names of its other worktrees in theirs. For each, the commits of its history that have no parent, asked of git once, which is how another computer finds the same repository (ADR-0052). Written beside itself and renamed, so that it is never read half written. |
 | `theme` | The theme the window was left in, `light` or `dark`. Written by the window, not by the daemon. |
 | `list` | The width the user gave the list of the window, in pixels, and `folded` when it was left folded. Written by the window, not by the daemon. |
-| `settings` | Who draws the title and the buttons of the window (`frame desktop`, `own` or `bare`), and whether anything moves in it (`animations on` or `off`). Written by the window, not by the daemon, once a choice is made. |
+| `settings` | Who draws the title and the buttons of the window (`frame desktop`, `own` or `bare`), whether anything moves in it (`animations on` or `off`), whether the remotes are fetched (`fetches on` or `off`), and the zoom in percent (`zoom 125`). Written by the window, not by the daemon, once a choice is made. |
 | `window.json` | How the last window was left: its size and whether it filled the screen, the tab it showed, the tabs that were looked at, how they shared the screen, which turns of agents were read, of which commits the changes were opened, the comments on them that were not sent, the answers to questions that were not, which review in words was on the screen last, and the points of reviews the user said do not matter. Written by the window, not by the daemon, half a second after one of them changed and when it closes. Written beside itself and renamed. What cannot be read of it is as if it were not there. |
 | `repositories.lock` | Locked while that list is changed, so that two daemons sharing the directory do not lose each other's change. |
 | `agents.json` | Which agents the user wants offered where one is started, and which one is preferred ([ADR-0025](adr/0025-the-daemon-knows-which-agents-are-offered.md)). Not there until a choice is made. Written beside itself and renamed. A file that cannot be read is left as it is: the agents are not listed until it is dealt with. |

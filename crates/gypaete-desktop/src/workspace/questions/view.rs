@@ -22,6 +22,7 @@ use crate::prose;
 use crate::status::{self, Mark};
 use crate::theme::{TITLE_FONT, Words as _};
 use crate::voices::Voices;
+use crate::zoom;
 
 pub(in crate::workspace) const HEADER_HEIGHT: Pixels = px(44.);
 
@@ -564,10 +565,15 @@ impl Workspace {
     pub(in crate::workspace) fn questions_page(
         &self,
         look: Look,
-        _: &Window,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let colors = look.colors;
+        if let Some(reading) = &self.questions.reading
+            && let Some(Ok((_, list))) = &reading.text
+        {
+            reading.zoom.again_if_zoomed(list, window);
+        }
         let page = div()
             .id("questions-page")
             .size_full()
@@ -645,7 +651,7 @@ impl Workspace {
                     .min_w_0()
                     .truncate()
                     .font_family(TITLE_FONT)
-                    .text_size(px(17.))
+                    .text_size(zoom::read(px(17.)))
                     .child(SharedString::from(words)),
             )
             .children(steps)
@@ -1032,7 +1038,7 @@ impl Workspace {
                     .pt(px(2.))
                     .pb(px(8.))
                     .font_family(TITLE_FONT)
-                    .text_size(px(21.))
+                    .text_size(zoom::read(px(21.)))
                     .line_height(relative(1.25))
                     .child(SharedString::from(question.title.clone())),
             )

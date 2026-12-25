@@ -14,4 +14,16 @@ taken out by the change that does it.
 
 ## Quick features
 
-Nothing is waiting here.
+### Zoom of the whole window
+
+Wanted since 2026-12-25, to be started once the review in words and the
+connections from the window are merged: it touches nearly every file of the
+desktop crate. Ctrl+plus, Ctrl+minus, Ctrl+0 and Ctrl+wheel already zoom the
+terminals and what is read beside them (`zoom.rs`, through the rem size of the
+window); the list, the tabs, the buttons and the dialogs keep their size.
+
+GPUI has no zoom of a whole window: `set_scale_factor` exists only for its
+tests. About 750 `px(...)` and 75 constants in pixels, in some 50 files, would
+go through a helper of ours that follows the zoom, as `zoom::read` does for the
+content. Whether the window has one zoom for both, or the content its own on
+top, is to be decided then.

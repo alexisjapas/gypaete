@@ -17,6 +17,7 @@ use gpui::{
 use gypaete_term::{Cell, CellFlags, CursorShape, GridSize, Pointed, Rgb, Snapshot};
 
 use crate::terminal_view::{PADDING, TerminalView};
+use crate::zoom;
 
 /// Height of a row relative to the font size, for a font that does not
 /// report its own metrics.
@@ -152,7 +153,11 @@ impl Element for TerminalElement {
 
         let (font, font_size, focused) = {
             let view = self.view.read(cx);
-            (view.font.clone(), view.font_size, view.focused)
+            (
+                view.font.clone(),
+                view.font_size * zoom::factor(window),
+                view.focused,
+            )
         };
         let cell = measure_cell(&font, font_size, window);
         let grid = GridSize::new(

@@ -65,6 +65,16 @@ you open there.
 | Ctrl+Shift+D | Shows the changes of the working tree |
 | Ctrl+Shift+Q | Shows or hides the question of the agent on the screen; else all that waits for you |
 | Ctrl+Shift+C, Ctrl+Shift+V | Copy, paste |
+| Ctrl+plus, Ctrl+minus, Ctrl+0 | Larger, smaller, back to the size of before: the terminals and what is read beside them |
+
+- **The zoom** makes the terminals larger or smaller, and the changes, the
+  sheets and the questions; the list, the tabs and the buttons keep their size.
+  It goes from 50% to 300%, by the steps of a browser, and is one for every
+  window. The next window opens with it. Ctrl+= and Ctrl+Shift+= are Ctrl+plus
+  too, for the layouts that have plus under Shift, and so are the plus and the
+  minus of the numeric pad. The wheel with Ctrl held zooms too, wherever the
+  pointer is. Ctrl+Shift+minus, which is Ctrl+_, is left to the program in the
+  terminal.
 
 - `exit` in a terminal closes its tab. Any other session whose program ended
   stays, with its last screen, until it is closed. Closing one whose program

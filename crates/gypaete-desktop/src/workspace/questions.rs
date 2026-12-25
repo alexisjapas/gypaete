@@ -30,7 +30,7 @@ use crate::places::{self, Place};
 use crate::prose::{self, Block, Words};
 use crate::status::Mark;
 use crate::text_box::{Inks, TextBox, TextBoxEvent};
-use crate::{describe, status};
+use crate::{describe, status, zoom};
 
 /// How far beyond the page the blocks of a document are laid out.
 const BEYOND: Pixels = px(800.);
@@ -69,6 +69,8 @@ struct Reading {
     name: String,
     /// `None` until the daemon gave it.
     text: Option<Result<(Vec<Block>, ListState), String>>,
+    /// The zoom the blocks of the text were measured with.
+    zoom: zoom::Measured,
 }
 
 pub(super) struct Questions {
@@ -1025,6 +1027,7 @@ impl Workspace {
             question: id,
             name: question.document.clone(),
             text: None,
+            zoom: zoom::Measured::default(),
         });
         let reading = cx.background_spawn(async move {
             let document = daemons.read_document(id);
