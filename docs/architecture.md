@@ -1612,8 +1612,23 @@ one that is shown is brought into sight. From the list and the tabs:
   `workspace/review/fix.rs` hands a point, or what the user wrote at the
   bottom, to the agent that said that the worktree is ready, with
   `TellAgent`, only while it is at rest, as comments are. "It does not
-  matter" sends nothing. There are no pictures yet: the page says why in
-  one line. In the question of a merge, of one worktree or of several,
+  matter" sends nothing. `pictures.rs` of the daemon draws the window: once
+  `gypaete ready` is accepted, and whenever the worktrees are listed, it
+  asks, for each worktree that is ready, for the fingerprint of what
+  `.gypaete/pictures-from` names at its commit and at the commit of main
+  it starts from (the objects git has at those paths, with the script), and
+  queues what was not drawn: main in a clone of the repository in the data
+  directory, which shares its objects and has its git beside it so that its
+  build directory is its own, then the worktree, which must be as it was
+  before and after, then the comparison of the two, with the `image` crate.
+  One job at a time, on a thread of its own, the script under `nice -n 19`
+  and `timeout`; a job that finds nothing to do tells no one, so that
+  listings and jobs do not chase each other. Pictures are kept by
+  fingerprint in `pictures/<repository>/` of the data directory, with
+  `compared.json`; `Readiness.pictures` says where they are, and
+  `ReadPicture` gives one PNG, from this computer or another.
+  `workspace/review/view/pictures.rs` reads the two of the scene shown and
+  outlines what changed. In the question of a merge, of one worktree or of several,
   `workspace/review/rows.rs` gives the row of each that is ready the same
   words: the first sentence of what changes for the user, with its mark,
   then how many points are to look at, in gold, or "Nothing to watch", and

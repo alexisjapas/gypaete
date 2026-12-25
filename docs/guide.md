@@ -238,6 +238,22 @@ terminal can be started too.
   to the agent of the worktree, while it is at rest; "It does not matter"
   folds it and keeps that you said so. The field sends what you write the
   same way, and "Merge" there asks to merge, as on the line.
+- **The pictures of the window.** When a repository has an executable
+  `.gypaete/pictures`, Gypaete runs it as soon as a worktree is ready, in
+  the background and at the lowest priority, one drawing at a time on the
+  machine: once at the commit of main the worktree starts from, in a folder
+  of its data directory, and once in the worktree. The script writes one PNG
+  for each scene of the window it knows, named by the scene, in the
+  directory it is given. Gypaete compares the two sets to the pixel. The
+  page shows one scene that changed, "Before · main" and "After · this
+  commit", with what changed outlined, and the others behind "N more"; or
+  it says in one line that the window looks the same in all its scenes, that
+  it is being drawn, or why there are no pictures. The file
+  `.gypaete/pictures-from` lists, a path a line, the files and folders the
+  window is drawn from: a change that touches none of them is not drawn, as
+  its window looks as in main, and what was drawn once is not drawn again.
+  The pictures of the last five versions of main are kept. Here the script
+  runs the tour of the window tests, on an invented project: 249 scenes.
 - **Its card.** With `gypaete ready`, an agent gives a short card on its
   standard input, under the headings "For you", "How to see it", "What
   could go wrong" and "Not done", which `gypaete ready --help` explains to
