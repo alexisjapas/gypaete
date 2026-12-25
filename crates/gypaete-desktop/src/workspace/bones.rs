@@ -20,7 +20,8 @@ use gpui::{
 use gypaete_term::Rgb;
 
 use super::Workspace;
-use super::look::{Look, SMALL_MARK, small_said};
+use super::folded::SMALL_MARK;
+use super::look::{Look, small_said};
 use crate::feast::{Dot, Fallen, Paint, Scene};
 use crate::marks::MARK;
 use crate::places::Place;

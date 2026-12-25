@@ -8,8 +8,9 @@
 use std::collections::HashMap;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
-use gypaete_git::{Against, Checkout, Combined, GitError, MergeCommit, Worktree};
+use gypaete_git::{Against, Checkout, Combined, Git, GitError, MergeCommit, Worktree};
 use gypaete_proto::local::MERGING_FOLDER;
 use gypaete_proto::{
     Candidate, Combination, CombinedMember, Comparison, Conflict, ErrorReply, SessionId,
@@ -58,6 +59,41 @@ pub(crate) struct Repaired {
     pub(crate) head: String,
     /// How many commits it made, since the worktrees were put together.
     pub(crate) commits: u64,
+}
+
+/// What two commits make together, as a commit nobody has, or the files that
+/// conflict: what `answers` keeps, or else what git says, which is kept.
+pub(crate) fn try_pair(
+    git: &dyn Git,
+    answers: &Mutex<Answers>,
+    directory: &Path,
+    onto: &str,
+    merged: &str,
+) -> Result<Result<String, Vec<String>>, GitError> {
+    let kept = || answers.lock().unwrap_or_else(PoisonError::into_inner);
+    let pair = (onto.to_owned(), merged.to_owned());
+    if let Some(answer) = kept().get(&pair) {
+        return Ok(answer.clone());
+    }
+    let answer = match git.combine(directory, onto, merged)? {
+        Combined::Conflict { files } => Err(files),
+        Combined::Clean { tree } => Ok(git.commit_merge(
+            directory,
+            MergeCommit {
+                tree: &tree,
+                onto,
+                merged,
+                message: "Trial",
+                trial: true,
+            },
+        )?),
+    };
+    let mut answers = kept();
+    if answers.len() >= KEPT_ANSWERS {
+        answers.clear();
+    }
+    answers.insert(pair, answer.clone());
+    Ok(answer)
 }
 
 impl Repositories {
@@ -171,29 +207,7 @@ impl Repositories {
         onto: &str,
         merged: &str,
     ) -> Result<Result<String, Vec<String>>, GitError> {
-        let pair = (onto.to_owned(), merged.to_owned());
-        if let Some(answer) = self.answers().get(&pair) {
-            return Ok(answer.clone());
-        }
-        let answer = match self.git.combine(directory, onto, merged)? {
-            Combined::Conflict { files } => Err(files),
-            Combined::Clean { tree } => Ok(self.git.commit_merge(
-                directory,
-                MergeCommit {
-                    tree: &tree,
-                    onto,
-                    merged,
-                    message: "Trial",
-                    trial: true,
-                },
-            )?),
-        };
-        let mut answers = self.answers();
-        if answers.len() >= KEPT_ANSWERS {
-            answers.clear();
-        }
-        answers.insert(pair, answer.clone());
-        Ok(answer)
+        try_pair(&*self.git, self.kept_answers(), directory, onto, merged)
     }
 
     /// Puts worktrees together in the folder apart, as the user agreed to

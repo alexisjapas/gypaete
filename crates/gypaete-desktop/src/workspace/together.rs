@@ -17,9 +17,9 @@ use gypaete_client::{
     WorktreeInfo,
 };
 
+use super::list::{tie, tree_line};
 use super::look::{
-    Look, Tip, asked, button, main_button, small, small_said, tick_box, tie, tree_line,
-    under_the_pointer,
+    Look, Tip, asked, button, main_button, small, small_said, tick_box, under_the_pointer,
 };
 use super::questions::{left_open, left_open_by_several};
 use super::{Said, Selection, Workspace};
@@ -1389,6 +1389,9 @@ impl Workspace {
                 _ => about.map_or_else(String::new, |about| about.summary.clone()),
             };
             let is_out = matches!(fate, Fate::Out(_));
+            let in_the_way = (!is_out)
+                .then(|| self.in_the_way_in_the_question(&place))
+                .flatten();
             div()
                 .id(("pick", at))
                 .named(&self.drawn, || format!("pick:{}", pick.name))
@@ -1425,7 +1428,13 @@ impl Workspace {
                         .child(div().truncate().child(SharedString::from(name)))
                         .when(!more.is_empty(), |row| {
                             row.child(small(more).line_clamp(2).text_color(colors.dim))
-                        }),
+                        })
+                        .children(in_the_way.map(|words| {
+                            small(words)
+                                .named(&self.drawn, || format!("in the way:{}", pick.name))
+                                .line_clamp(2)
+                                .text_color(colors.dim)
+                        })),
                 )
                 .child(self.details(at, &place, look, cx))
         });

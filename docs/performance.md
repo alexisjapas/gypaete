@@ -548,6 +548,8 @@ asks, would have shown the screen about 3 s after it, as after the cut of
   the hooks add up to over a long session.
 - Creating a worktree of a repository of a real size, and what its setup
   script adds.
+- How long it takes, with many worktrees, before a line says whose way its
+  merge is in: the trials run away from the listing, one after the other.
 - Listing worktrees with many repositories: git is run once for each, one
   after the other.
 - What the list of worktrees adds to the start of the window: it is asked

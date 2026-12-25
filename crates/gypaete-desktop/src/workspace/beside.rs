@@ -11,7 +11,8 @@ use gpui::{
 };
 
 use super::Workspace;
-use super::look::{DIVIDER_WIDTH, Ground, Look, Tip, gold_count, tab_face, tab_label, touched};
+use super::look::{DIVIDER_WIDTH, Ground, Look, Tip, gold_count, touched};
+use super::tabs::{tab_face, tab_label};
 use crate::drawn::{Drawn, Named as _};
 use crate::marks::{self, PanelSign};
 use crate::voices::Voices;

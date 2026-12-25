@@ -114,6 +114,10 @@ all of them under the pointer. The bar is not there while nothing is known.
 The window draws again when the time of a limit comes, once, and at no other
 time.
 
+*Amended 2026-12-25: the owner asked for the gauge to show the share used, not
+what is left, which read the wrong way round. It fills as it is used, and the
+number beside it says "used".*
+
 **Codex is not covered yet.** Its limits are only in the files of its
 sessions, whose format it does not document. See the known gaps.
 

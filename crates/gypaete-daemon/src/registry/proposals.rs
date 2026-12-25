@@ -1,0 +1,246 @@
+//! What agents propose to start, until the user starts it or dismisses it.
+
+use std::sync::Arc;
+use std::thread;
+
+use gypaete_proto::{
+    AgentChoice, AgentInfo, CreateSession, ErrorCode, ErrorReply, InWorktree, Proposal,
+    ServerEvent, ServerReply, SessionId, WorktreeInfo,
+};
+
+use crate::handovers::can_be_handed_one;
+use crate::proposals::{Waiting, checked_choice, choose};
+
+use super::{Event, Registry, Request};
+
+/// What an agent proposes, with what it takes to say whether it can be: the
+/// agents, and the worktrees of the repository when it is in one of them.
+pub(crate) struct Proposed {
+    request: Request,
+    session: SessionId,
+    proposal: Proposal,
+    agents: Result<Vec<AgentInfo>, ErrorReply>,
+    worktrees: Result<Vec<WorktreeInfo>, ErrorReply>,
+}
+
+impl Registry {
+    /// Looks up on a thread what a proposal is to be checked with: which
+    /// agents the user keeps is on the disk, and git knows the worktrees.
+    pub(super) fn look_up_proposal(
+        &mut self,
+        request: Request,
+        session: SessionId,
+        proposal: Proposal,
+    ) {
+        let known = self.sessions.get(&session);
+        let repository = known.map(|known| known.info.repository.clone());
+        let Some(repository) = repository.filter(|repository| !repository.is_empty()) else {
+            let why = "this is not typed in a session of a repository Gypaete knows";
+            self.fail(request, ErrorCode::NotFound, why);
+            return;
+        };
+        let events = self.events.clone();
+        let agents = Arc::clone(&self.agents);
+        let repositories = Arc::clone(&self.repositories);
+        let spawned = thread::Builder::new()
+            .name("gypaete-git".to_owned())
+            .spawn(move || {
+                let worktrees = if proposal.worktree.is_empty() {
+                    Ok(Vec::new())
+                } else {
+                    repositories.worktrees(&repository)
+                };
+                let _ = events.send(Event::Proposed(Box::new(Proposed {
+                    request,
+                    session,
+                    proposal,
+                    agents: agents.to_propose(),
+                    worktrees,
+                })));
+            });
+        if let Err(error) = spawned {
+            let why = format!("failed to start a thread for the request: {error}");
+            self.fail(request, ErrorCode::Failed, why);
+        }
+    }
+
+    /// Takes in what an agent proposes, or says why it cannot be.
+    pub(super) fn take_proposal(&mut self, proposed: Proposed) {
+        let Proposed {
+            request,
+            session,
+            mut proposal,
+            agents,
+            worktrees,
+        } = proposed;
+        let taken = agents.and_then(|agents| {
+            let worktrees = worktrees?;
+            // It may have ended meanwhile.
+            let by = self.sessions.get(&session).map(|by| by.info.agent.as_str());
+            let Some(by) = by else {
+                return Err(ErrorReply::new(
+                    ErrorCode::NotFound,
+                    "this is not typed in a session",
+                ));
+            };
+            choose(&mut proposal, by, &agents)?;
+            if proposal.worktree.is_empty() {
+                self.propose(&session, proposal, "")
+            } else {
+                self.propose_there(&session, proposal, &worktrees)
+            }
+        });
+        let reply = taken.map_or_else(ServerReply::Error, |()| ServerReply::Ok);
+        self.reply(request, reply);
+    }
+
+    /// Takes in that the agent of a session proposes to start another in a
+    /// worktree that is there, given those of its repository.
+    fn propose_there(
+        &mut self,
+        session: &SessionId,
+        proposal: Proposal,
+        worktrees: &[WorktreeInfo],
+    ) -> Result<(), ErrorReply> {
+        let name = &proposal.worktree;
+        let worktree = worktrees
+            .iter()
+            .find(|worktree| worktree.name == *name && !worktree.missing);
+        let Some(worktree) = worktree else {
+            return Err(ErrorReply::new(
+                ErrorCode::NotFound,
+                format!("there is no worktree {name}"),
+            ));
+        };
+        // Two agents in one worktree change the same files.
+        let there = self.listed().into_iter().find(|known| {
+            known.repository == worktree.repository
+                && known.worktree == *name
+                && known.exit.is_none()
+                && !known.agent.is_empty()
+        });
+        if let Some(there) = there {
+            let what_to_do = if can_be_handed_one(&there) {
+                format!("hand it over with --to {}", there.id)
+            } else {
+                "it cannot be handed a request yet: tell the user to ask it there".to_owned()
+            };
+            return Err(ErrorReply::new(
+                ErrorCode::Failed,
+                format!("an agent is in {name} already: {what_to_do}"),
+            ));
+        }
+        self.propose(session, proposal, &worktree.path)
+    }
+
+    /// Takes in what the agent of a session proposes to start, in the
+    /// `directory` of a worktree that is there or in a new one.
+    fn propose(
+        &mut self,
+        session: &SessionId,
+        proposal: Proposal,
+        directory: &str,
+    ) -> Result<(), ErrorReply> {
+        self.proposals.add(session, proposal, directory)?;
+        self.tell_proposals(session);
+        Ok(())
+    }
+
+    /// Forgets what the user dismissed, and has its agent told so.
+    pub(super) fn dismiss_proposal(&mut self, id: u64, reason: &str) -> Result<(), ErrorReply> {
+        let by = self.proposals.get(id).map(|known| known.by.clone());
+        let info = by
+            .and_then(|by| self.sessions.get(&by))
+            .map(|session| &session.info);
+        if let Some(session) = self
+            .proposals
+            .dismiss(id, reason, info, &mut self.messages)?
+        {
+            self.tell_proposals(&session);
+        }
+        Ok(())
+    }
+
+    /// Forgets what was proposed: it was started.
+    pub(super) fn forget_proposal(&mut self, id: u64) {
+        if let Some(session) = self.proposals.take(id) {
+            self.tell_proposals(&session);
+        }
+    }
+
+    /// Tells what is proposed from a session now.
+    fn tell_proposals(&mut self, id: &SessionId) {
+        let Some(session) = self.sessions.get_mut(id) else {
+            return;
+        };
+        session.info.proposals = self.proposals.of(id);
+        let (info, attached) = (session.info.clone(), session.attached());
+        self.announce(&ServerEvent::SessionChanged(Box::new(info)), attached);
+    }
+
+    /// Notes that a request is over that could be to start what was
+    /// proposed. Returns which proposal, if it was.
+    pub(super) fn answered(&mut self, request: Request) -> Option<u64> {
+        let index = self.accepted.iter().position(|(by, _)| *by == request)?;
+        Some(self.accepted.remove(index).1)
+    }
+
+    /// Starts what an agent proposed: the user said so. It is started once,
+    /// whatever the number of windows that show it.
+    pub(super) fn create_proposed(&mut self, request: Request, mut create: CreateSession) {
+        let id = std::mem::take(&mut create.proposal);
+        let choice = create.choice.take();
+        if self.accepted.iter().any(|(_, known)| *known == id) {
+            self.fail(request, ErrorCode::Failed, "it is being started already");
+            return;
+        }
+        let proposed = self.proposals.get(id).and_then(|known| {
+            let Waiting {
+                by,
+                proposal,
+                directory,
+            } = known;
+            let repository = &self.sessions.get(by)?.info.repository;
+            Some((repository.clone(), proposal.clone(), directory.clone()))
+        });
+        let Some((repository, proposal, directory)) = proposed else {
+            self.fail(
+                request,
+                ErrorCode::NotFound,
+                "it is not proposed any more: it was started, dismissed, or said again otherwise",
+            );
+            return;
+        };
+        // What the user chose instead, or what was proposed.
+        let choice = choice.unwrap_or_else(|| AgentChoice {
+            agent: proposal.agent.clone(),
+            model: proposal.model.clone(),
+            effort: proposal.effort.clone(),
+        });
+        let agent = match checked_choice(&choice) {
+            Ok(agent) => agent,
+            Err(error) => {
+                self.reply(request, ServerReply::Error(error));
+                return;
+            }
+        };
+        let is_new = directory.is_empty();
+        let create = CreateSession {
+            args: agent.first_request(&choice.model, &choice.effort, &proposal.message),
+            cwd: directory,
+            agent: agent.name().to_owned(),
+            worktree: is_new.then(|| InWorktree {
+                repository,
+                branch: proposal.name,
+                // What the main working tree has checked out: work that has
+                // nothing to do with that of a worktree does not go with it.
+                base: String::new(),
+            }),
+            ..create
+        };
+        self.accepted.push((request, id));
+        if !self.create(request, create, is_new) {
+            self.answered(request);
+        }
+    }
+}

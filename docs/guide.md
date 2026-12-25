@@ -79,6 +79,17 @@ you open there.
   edge to fit the list to its words, or to give it back its standard width. A
   click on the eye folds the list to the names of the repositories, written
   upwards, and unfolds it.
+- **Folded repositories.** A repository where nothing is active is folded to
+  its name: no session runs there, no question waits, no worktree is ready to
+  be merged. Beside its name are how many working trees it hides and, if you
+  folded it while an agent works or waits there, that agent's mark. Its `+`
+  stays. A click on its name folds or unfolds it. What you choose lasts until
+  something starts or stops being active there. Then the repository unfolds
+  if it became active, and folds if it did not. Anything that takes you to one
+  of its places unfolds it, a key or a notification for example. The
+  repository you are in does not fold by itself. One you leave folds only once
+  the pointer is off the list, so that no line moves from under it. Nothing is ended or forgotten, and the
+  next window starts again from what is active.
 - A right click on a line or a tab opens a menu. What closes, removes or
   forgets something is there.
 - The window has a light theme and a dark one: the sun or the moon under the
@@ -158,12 +169,13 @@ terminal can be started too.
   works and what it gets wrong.
 - **Two agents in one folder.** The window says so when a second one is opened
   where one runs.
-- **What is left of your subscription.** Once Claude Code has answered once,
-  a bar under the terminal shows, for each agent, the share left of its
-  tightest limit: the five hours or the week, whichever has less left. The
-  pointer on it gives both, when each comes back in full, and how long ago an
+- **What is used of your subscription.** Once Claude Code has answered once,
+  a bar under the terminal shows, for each agent, the share used of its
+  tightest limit: the five hours or the week, whichever is closer to its end.
+  The gauge fills as it is used, and says so ("18% used"). The pointer on it
+  gives both, when each starts again, and how long ago an
   agent said it. Nothing is asked of Anthropic: what is shown is what the last
-  answer of an agent said, and a limit whose time has come is shown full
+  answer of an agent said, and a limit whose time has come is shown empty
   again. Your own status line of Claude Code is still shown; without one,
   Claude Code keeps an empty line at its bottom. Codex is not shown yet.
 
@@ -198,6 +210,16 @@ terminal can be started too.
   together and runs `.gypaete/check` first, as for several at once. Only one
   that conflicts, or a repository without that script, has its agent asked
   to take the main branch in.
+- **Whose way a merge is in.** The line of a worktree that is ready says
+  whether merging it now would make the agents at work elsewhere adapt: "in
+  nobody's way", or "in the way of" the worktrees that would conflict with the
+  main branch once it is merged, and not before. Its question says it too.
+  Gypaete tries the merges with `git merge-tree`, as for several at once, and
+  only knows what the others committed so far: what they have not committed,
+  and two changes that merge without a conflict but break one another, it
+  cannot tell. It is told and prevents nothing: merging early is the better
+  way most of the time, as the agent at work has to take the main branch in
+  anyway.
 - **Merge several at once.** When worktrees that are ready go together without a
   conflict, the line of the main working tree offers to merge them together. You
   agree once: they are put together apart, `.gypaete/check` runs on the result,

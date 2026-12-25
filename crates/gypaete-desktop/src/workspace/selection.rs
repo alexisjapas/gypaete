@@ -1,0 +1,352 @@
+//! Which place is shown, and which of its tabs: choosing them, going from
+//! one to the next, and opening and closing tabs.
+
+use gpui::{App, Context, Window, prelude::*};
+use gypaete_client::{CreateSession, SessionId};
+
+use super::{Said, Selection, Shown, WINDOW_TITLE, Workspace, session_to_create};
+use crate::menu::Runs;
+use crate::places::{self, Place};
+use crate::terminal_view::{Open, TerminalView};
+use crate::{describe, status};
+
+/// The index `step` further than `current` among `count`, around the ends.
+/// From nowhere, the first going forward and the last going back.
+fn neighbour(count: usize, current: Option<usize>, step: isize) -> Option<usize> {
+    let count = isize::try_from(count).ok().filter(|count| *count > 0)?;
+    let next = match current {
+        Some(current) => (current as isize + step).rem_euclid(count),
+        None if step < 0 => count - 1,
+        None => 0,
+    };
+    usize::try_from(next).ok()
+}
+
+impl Workspace {
+    /// Opens a tab in a place: an agent or a shell, started in the
+    /// worktree. Outside of the repositories that is the home directory of
+    /// the user, since where the window was started from can be in one.
+    /// Nothing can run in a directory that is gone: the place is shown, and
+    /// says so.
+    pub(crate) fn open_tab(
+        &mut self,
+        place: &Place,
+        runs: &Runs,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_missing(place) {
+            self.select_place(place.clone(), window, cx);
+            return;
+        }
+        let cwd = if place.is_loose() {
+            String::new()
+        } else {
+            // A place the daemon did not list is where its sessions say
+            // they are.
+            let listed = self.worktree(place).map(|worktree| worktree.path.clone());
+            let told = || {
+                places::tabs(&self.sessions, place)
+                    .next()
+                    .map(|tab| tab.cwd.clone())
+            };
+            let Some(cwd) = listed.or_else(told) else {
+                return;
+            };
+            cwd
+        };
+        // The tab that is being opened is shown among those of its place.
+        self.place = place.clone();
+        let create = CreateSession {
+            cwd,
+            ..session_to_create(&runs.program())
+        };
+        self.start(create, None, window, cx);
+    }
+
+    /// Shows a session. One that is stopped is not started for that: what
+    /// is shown says that it is stopped, and how to start it.
+    pub(crate) fn select(
+        &mut self,
+        session: SessionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.sessions.iter().any(|known| known.id == session) {
+            return;
+        }
+        self.in_settings = false;
+        self.make_way();
+        self.selection = Selection::Session(session);
+        self.show_selection(window, cx);
+    }
+
+    /// Shows a tab alone, where several shared the screen.
+    pub(crate) fn show_alone(
+        &mut self,
+        session: SessionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(place) = self.session(&session).map(Place::of) {
+            self.layouts.remove(&place);
+        }
+        self.select(session, window, cx);
+    }
+
+    /// Shows a place whose line was clicked: where it came to its end, what
+    /// is to be read of it first. This is when it matters that its
+    /// directory is still where it was, which nothing else tells: the
+    /// daemon is asked again.
+    pub(crate) fn visit(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
+        match self.to_read(&place) {
+            Some(session) => self.select(session, window, cx),
+            None => self.select_place(place, window, cx),
+        }
+        self.list_worktrees(window, cx);
+    }
+
+    /// Shows a place: the tab that was last looked at there, or else the
+    /// one started last. Nothing is started for that: a tab that is
+    /// stopped says so.
+    pub(crate) fn select_place(
+        &mut self,
+        place: Place,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.in_settings = false;
+        self.selection = self.tab_to_show(&place);
+        self.place = place;
+        self.show_selection(window, cx);
+    }
+
+    /// What to show of a place: the tab that was last looked at there, or
+    /// else the one started last, or nothing where there is no tab.
+    pub(super) fn tab_to_show(&self, place: &Place) -> Selection {
+        let tab = self
+            .last_look_at(place)
+            .cloned()
+            .or_else(|| places::latest_in(&self.sessions, place).map(|tab| tab.id.clone()));
+        match tab {
+            Some(tab) => Selection::Session(tab),
+            None => Selection::Nothing,
+        }
+    }
+
+    /// What a click on a tab does: its session is shown, and started again
+    /// if it is stopped. Going through the tabs with the keyboard starts
+    /// nothing: those passed over stay as they are.
+    pub(crate) fn open_session(
+        &mut self,
+        session: SessionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.select(session, window, cx);
+        self.start_shown(window, cx);
+    }
+
+    /// The stopped session that is looked at and is not being started:
+    /// the one Enter, or a click, starts again.
+    pub(crate) fn stopped_shown(&self, cx: &App) -> Option<SessionId> {
+        let selected = self.selected()?;
+        // Nor can it start where its directory is no more.
+        if !self.session(selected)?.stopped || self.is_missing(&self.place) {
+            return None;
+        }
+        // A view that is starting it is left to: only one that says why it
+        // could not is tried again.
+        match self.views.get(selected) {
+            Some(shown) if shown.view.read(cx).failure().is_none() => None,
+            _ => Some(selected.clone()),
+        }
+    }
+
+    /// Starts the stopped session that is looked at, if there is one, and
+    /// shows its terminal: as it was when the session was stopped, as soon
+    /// as the daemon has started it.
+    pub(crate) fn start_shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(session), Some(client)) = (self.stopped_shown(cx), self.client.clone()) else {
+            return;
+        };
+        let metrics = self.metrics.clone();
+        let open = Open::Start(session.clone());
+        let view = cx.new(|cx| TerminalView::new(client, open, None, metrics, window, cx));
+        let subscription = cx.subscribe_in(&view, window, Self::on_view_event);
+        self.views.insert(
+            session,
+            Shown {
+                view,
+                _subscription: subscription,
+            },
+        );
+        self.show_selection(window, cx);
+    }
+
+    /// What to show when what was shown is gone: the most recent session.
+    pub(super) fn latest(&self) -> Selection {
+        match places::latest(&self.sessions) {
+            Some(latest) => Selection::Session(latest.id.clone()),
+            None => Selection::Nothing,
+        }
+    }
+
+    /// What to show in the place that is shown when what was shown there
+    /// is gone: its most recent tab.
+    pub(super) fn latest_here(&self) -> Selection {
+        match places::latest_in(&self.sessions, &self.place) {
+            Some(latest) => Selection::Session(latest.id.clone()),
+            None => Selection::Nothing,
+        }
+    }
+
+    /// Moves the selection by `step` tabs in the place that is shown,
+    /// around its ends. Where several share the screen, among those: the
+    /// keys go from one to the next, and what is on the screen stays.
+    pub(super) fn select_neighbour(
+        &mut self,
+        step: isize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let panes = self.panes();
+        let tabs: Vec<&SessionId> = if panes.is_empty() {
+            self.tabs().map(|tab| &tab.id).collect()
+        } else {
+            panes.iter().map(|pane| &pane.id).collect()
+        };
+        let Some(next) = neighbour(
+            tabs.len(),
+            tabs.iter().position(|tab| self.selected() == Some(tab)),
+            step,
+        ) else {
+            return;
+        };
+        let session = tabs[next].clone();
+        self.select(session, window, cx);
+    }
+
+    /// Moves to the place `step` lines further in the list, around its
+    /// ends.
+    pub(super) fn select_neighbour_place(
+        &mut self,
+        step: isize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let places = places::places(&places::rows(&self.sessions, &self.worktrees));
+        let current = places.iter().position(|place| *place == self.place);
+        if let Some(next) = neighbour(places.len(), current, step) {
+            self.select_place(places[next].clone(), window, cx);
+        }
+    }
+
+    /// Closes a session whose program has ended, and asks first for one
+    /// whose program still runs: closing ends it.
+    pub(super) fn ask_to_close(
+        &mut self,
+        session: SessionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.session(&session).map(|known| known.exit.is_some()) {
+            Some(true) => self.close(&session, cx),
+            Some(false) => self.say(Said::Closing(session), window, cx),
+            None => {}
+        }
+    }
+
+    /// Ends a session. It leaves the list when the daemon says it is gone.
+    pub(super) fn close(&mut self, session: &SessionId, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let session = session.clone();
+        cx.background_spawn(async move {
+            if let Err(error) = client.close_session(&session) {
+                log::warn!("cannot close session {session}: {}", describe(&error));
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn close_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match &self.selection {
+            Selection::Nothing => {}
+            // A session that is still being created, or was not: only the
+            // view goes. If the session comes to exist, it is a tab of its
+            // place.
+            Selection::Starting(..) => {
+                self.selection = self.latest_here();
+                self.show_selection(window, cx);
+            }
+            Selection::Session(session) => {
+                let session = session.clone();
+                self.ask_to_close(session, window, cx);
+            }
+        }
+    }
+
+    /// Makes the window show what is selected: its view, created if this is
+    /// the first look at the session, with the focus and the title.
+    pub(super) fn show_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.follow();
+        // What is on the screen: the tab that is selected, and those that
+        // share it.
+        let mut on_screen: Vec<SessionId> = self.selected().into_iter().cloned().collect();
+        on_screen.extend(self.panes().into_iter().map(|pane| pane.id.clone()));
+        for session in on_screen {
+            let Some(client) = self.client.clone() else {
+                break;
+            };
+            if self.views.contains_key(&session)
+                // A stopped session has no terminal to attach to: it is
+                // shown as stopped until it is started again.
+                || self.session(&session).is_some_and(|known| known.stopped)
+            {
+                continue;
+            }
+            let metrics = self.metrics.clone();
+            let open = Open::Attach(session.clone());
+            let view = cx.new(|cx| TerminalView::new(client, open, None, metrics, window, cx));
+            let subscription = cx.subscribe_in(&view, window, Self::on_view_event);
+            self.views.insert(
+                session,
+                Shown {
+                    view,
+                    _subscription: subscription,
+                },
+            );
+        }
+        self.attend(window, cx);
+        // What is typed goes to what is shown, unless the window is asking
+        // something: the answer has the keys until it is given.
+        let asking = self.prompt.is_some()
+            || self.naming.is_some()
+            || self.renaming.is_some()
+            || self.said.is_some()
+            || self.menu.is_some()
+            || self.in_settings;
+        let terminal = || Some(self.shown_view()?.read(cx).focus_handle.clone());
+        let focus = (!asking)
+            .then(|| self.focus_of_side(cx).or_else(terminal))
+            .flatten()
+            .unwrap_or_else(|| self.focus_handle.clone());
+        window.focus(&focus, cx);
+        self.show_title(window);
+        cx.notify();
+    }
+
+    pub(super) fn show_title(&self, window: &mut Window) {
+        let label = self
+            .selected()
+            .and_then(|selected| self.sessions.iter().find(|known| known.id == *selected))
+            .map(status::label)
+            .filter(|label| !label.is_empty());
+        match label {
+            Some(label) => window.set_window_title(&format!("{label} — {WINDOW_TITLE}")),
+            None => window.set_window_title(WINDOW_TITLE),
+        }
+    }
+}
