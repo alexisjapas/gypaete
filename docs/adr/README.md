@@ -87,3 +87,6 @@ changed in an afternoon does not need one.
 | [0046](0046-a-question-is-shown-beside-the-agent-that-asks-it.md) | A question is shown beside the agent that asks it, and all that waits behind the pill (refines 0043 and 0045) | Accepted |
 | [0047](0047-an-agent-is-told-that-its-proposal-was-dismissed.md) | An agent is told that its proposal was dismissed, at once with a reason, at its next turn without (refines 0017, 0031 and 0033) | Accepted |
 | [0048](0048-the-limits-of-an-account-come-from-the-status-line-of-its-agent.md) | The limits of an account come from the status line of its agent, and the daemon keeps the last word (refines 0017) | Accepted |
+| [0054](0054-a-ready-worktree-stays-ready-when-main-moves-on-without-a-conflict.md) | A ready worktree stays ready when main moves on without a conflict (refines 0028, 0029, 0033 and 0044) | Proposed |
+| [0055](0055-a-merge-asks-no-hidden-review-and-says-what-each-agent-said.md) | A merge asks for no hidden review, and says what each agent said (refines 0029, 0032 and 0044) | Proposed |
+| [0056](0056-one-agreement-carries-a-set-of-worktrees-through-their-conflicts.md) | One agreement carries a set of worktrees through their conflicts (refines 0033 and 0044) | Proposed |
