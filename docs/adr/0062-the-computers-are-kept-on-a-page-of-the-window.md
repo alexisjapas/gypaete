@@ -1,6 +1,6 @@
 # ADR-0062: The computers are kept on a page of the window, where one is disconnected without being forgotten and this one goes offline
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-25
 - Refines: [ADR-0050](0050-other-computers-are-reached-through-a-link-program-over-iroh.md),
   [ADR-0051](0051-two-computers-are-paired-by-a-code-shown-on-both.md)
@@ -178,12 +178,9 @@ that line: the pairing of ADR-0051 is unchanged after that.
   made again as after a loss. The page says when the link is another build
   than the window, with "Restart the link".
 
-**Built while this is decided**, since ADR-0051 decided it already: the
-indicator and the page, Open and Closed, pairing in both directions with the
-list of the local network, forgetting after the question, and the two
-faults. *Offline*, and disconnecting and connecting a computer, wait for this
-decision: until then the page has neither the third chip nor those two
-choices in the menu.
+The owner accepted it on 2026-12-25: one state for disconnecting and
+blocking, *Forget* staying for good; *Offline* as the third of three choices;
+the page as it is drawn here.
 
 ## Consequences
 
