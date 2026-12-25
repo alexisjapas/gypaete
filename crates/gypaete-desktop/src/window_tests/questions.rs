@@ -87,6 +87,7 @@ fn merge_together() -> Ask {
             ),
         ],
         document: None,
+        replaces: None,
     }
 }
 
@@ -102,7 +103,9 @@ fn one_panel() -> Ask {
         document: Some(Document {
             name: "0043-one-panel.md".to_owned(),
             text: DOCUMENT.to_owned(),
+            ..Document::default()
         }),
+        replaces: None,
     }
 }
 

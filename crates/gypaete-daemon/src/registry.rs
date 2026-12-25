@@ -1147,6 +1147,11 @@ impl Registry {
                 self.questions.seen(request, &ids, now);
                 Ok(())
             }
+            QuestionRequest::Withdraw {
+                session,
+                id,
+                reason,
+            } => self.questions.withdraw(request, &session, id, &reason, now),
         }
     }
 
@@ -1788,9 +1793,21 @@ impl Registry {
         if event.kind == AgentEventKind::TurnStarted && self.questions.begun(session, now_ms()) {
             self.announce(&ServerEvent::QuestionsChanged, Vec::new());
         }
-        let note = (event.kind == AgentEventKind::TurnStarted && takes_note)
-            .then(|| self.proposals.at_turn(session, &mut self.messages))
-            .flatten();
+        let note = match event.kind {
+            AgentEventKind::TurnStarted if takes_note => {
+                self.proposals.at_turn(session, &mut self.messages)
+            }
+            // What it asked about may have changed in its turn: it is told
+            // before the user reads what is no longer so.
+            AgentEventKind::TurnEnded if takes_note => {
+                let note = self.questions.at_turn_end(session);
+                if note.is_some() {
+                    self.announce(&ServerEvent::QuestionsChanged, Vec::new());
+                }
+                note
+            }
+            _ => None,
+        };
         self.send_to_host(session, HostRequest::AgentEvent(event));
         self.reply(request, note.map_or(ServerReply::Ok, ServerReply::Note));
         // Nothing watches the repositories, and what an agent did there in

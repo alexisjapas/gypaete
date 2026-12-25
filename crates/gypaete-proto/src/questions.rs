@@ -62,6 +62,15 @@ pub enum QuestionRequest {
     /// The user had these sheets on the screen. Answered with
     /// [`crate::ServerReply::Ok`].
     Seen(Vec<u64>),
+    /// The agent of a session takes back a question it asked, which is still
+    /// open: it is not the user's decision. Answered with
+    /// [`crate::ServerReply::Ok`] once it is on disk.
+    Withdraw {
+        session: SessionId,
+        id: u64,
+        /// Why, in one line.
+        reason: String,
+    },
 }
 
 /// What the user does with a question besides answering it.
@@ -86,6 +95,9 @@ pub struct Ask {
     pub queries: Vec<Query>,
     /// What there is to read before answering.
     pub document: Option<Document>,
+    /// A question the same session asked, still open, that this one takes
+    /// the place of.
+    pub replaces: Option<u64>,
 }
 
 /// One question of an [`Ask`].
@@ -105,6 +117,10 @@ pub struct Document {
     /// The name of its file.
     pub name: String,
     pub text: String,
+    /// Where it was read, as an absolute path, when an agent asks: the
+    /// daemon tells it when the file is no longer what was asked. Empty
+    /// otherwise.
+    pub path: String,
 }
 
 /// What the user answers to a [`Query`]: a choice, words of their own, or
@@ -145,6 +161,11 @@ pub struct Question {
     pub asked_unix_ms: u64,
     /// When it came to this step.
     pub step_unix_ms: u64,
+    /// The question this one took the place of.
+    pub replaces: Option<u64>,
+    /// The file of its document was no longer what was asked, the last time
+    /// the turn of its agent ended: what is kept is the text that was asked.
+    pub document_changed: bool,
 }
 
 /// How far a [`Question`] is.
@@ -167,13 +188,22 @@ pub enum QuestionStep {
     ByHand,
     /// The user put it away without an answer.
     PutAway,
+    /// The agent that asked took it back, for this reason.
+    Withdrawn(String),
+    /// The agent that asked put this question in its place.
+    Replaced(u64),
 }
 
 impl QuestionStep {
     /// Whether there is nothing left to do about it.
     pub fn is_over(&self) -> bool {
         match self {
-            Self::Taken | Self::InTerminal(_) | Self::ByHand | Self::PutAway => true,
+            Self::Taken
+            | Self::InTerminal(_)
+            | Self::ByHand
+            | Self::PutAway
+            | Self::Withdrawn(_)
+            | Self::Replaced(_) => true,
             Self::Unknown | Self::Open | Self::Held(_) | Self::Written => false,
         }
     }
@@ -338,6 +368,17 @@ pub(crate) fn request_to_wire(
             }),
         ),
         QuestionRequest::Seen(ids) => (None, Request::Seen(wire::SeenSheets { ids: ids.clone() })),
+        QuestionRequest::Withdraw {
+            session,
+            id,
+            reason,
+        } => (
+            Some(session),
+            Request::Withdraw(wire::Withdraw {
+                id: *id,
+                reason: reason.clone(),
+            }),
+        ),
     };
     let request = wire::QuestionRequest {
         request: Some(request),
@@ -399,6 +440,11 @@ pub(crate) fn request_from_wire(
             },
         },
         Request::Seen(seen) => QuestionRequest::Seen(seen.ids),
+        Request::Withdraw(withdraw) => QuestionRequest::Withdraw {
+            session: session()?,
+            id: withdraw.id,
+            reason: withdraw.reason,
+        },
     }))
 }
 
@@ -419,6 +465,7 @@ fn ask_to_wire(ask: &Ask) -> wire::Ask {
         context: ask.context.clone(),
         queries: ask.queries.iter().map(query_to_wire).collect(),
         document: ask.document.as_ref().map(document_to_wire),
+        replaces: ask.replaces.unwrap_or(0),
     }
 }
 
@@ -428,6 +475,7 @@ fn ask_from_wire(ask: wire::Ask) -> Ask {
         context: ask.context,
         queries: ask.queries.into_iter().map(query_from_wire).collect(),
         document: ask.document.map(document_from_wire),
+        replaces: (ask.replaces != 0).then_some(ask.replaces),
     }
 }
 
@@ -455,6 +503,7 @@ pub(crate) fn document_to_wire(document: &Document) -> wire::Document {
     wire::Document {
         name: document.name.clone(),
         text: document.text.clone(),
+        path: document.path.clone(),
     }
 }
 
@@ -462,6 +511,7 @@ pub(crate) fn document_from_wire(document: wire::Document) -> Document {
     Document {
         name: document.name,
         text: document.text,
+        path: document.path,
     }
 }
 
@@ -562,6 +612,8 @@ fn question_to_wire(question: &Question) -> wire::Question {
         QuestionStep::InTerminal(answer) => (Step::InTerminal, answer.as_str()),
         QuestionStep::ByHand => (Step::ByHand, ""),
         QuestionStep::PutAway => (Step::PutAway, ""),
+        QuestionStep::Withdrawn(why) => (Step::Withdrawn, why.as_str()),
+        QuestionStep::Replaced(_) => (Step::Replaced, ""),
     };
     wire::Question {
         id: question.id,
@@ -578,6 +630,12 @@ fn question_to_wire(question: &Question) -> wire::Question {
         step: step as i32,
         words: words.to_owned(),
         asked_unix_ms: question.asked_unix_ms,
+        replaced_by: match question.step {
+            QuestionStep::Replaced(by) => by,
+            _ => 0,
+        },
+        replaces: question.replaces.unwrap_or(0),
+        document_changed: question.document_changed,
         step_unix_ms: question.step_unix_ms,
     }
 }
@@ -593,6 +651,8 @@ fn question_from_wire(question: wire::Question) -> Result<Question, ProtocolErro
         Step::InTerminal => QuestionStep::InTerminal(question.words),
         Step::ByHand => QuestionStep::ByHand,
         Step::PutAway => QuestionStep::PutAway,
+        Step::Withdrawn => QuestionStep::Withdrawn(question.words),
+        Step::Replaced => QuestionStep::Replaced(question.replaced_by),
     };
     Ok(Question {
         id: question.id,
@@ -609,6 +669,8 @@ fn question_from_wire(question: wire::Question) -> Result<Question, ProtocolErro
         step,
         asked_unix_ms: question.asked_unix_ms,
         step_unix_ms: question.step_unix_ms,
+        replaces: (question.replaces != 0).then_some(question.replaces),
+        document_changed: question.document_changed,
     })
 }
 
@@ -634,7 +696,9 @@ pub(crate) mod tests {
             document: Some(Document {
                 name: "0043.md".to_owned(),
                 text: "# ADR\n".to_owned(),
+                path: "/src/docs/adr/0043.md".to_owned(),
             }),
+            replaces: Some(5),
         };
         vec![
             QuestionRequest::List,
@@ -698,6 +762,11 @@ pub(crate) mod tests {
                 },
             },
             QuestionRequest::Seen(vec![4, 7]),
+            QuestionRequest::Withdraw {
+                session: SessionId::new("3"),
+                id: 7,
+                reason: "The user said more since.".to_owned(),
+            },
         ]
     }
 
@@ -711,6 +780,8 @@ pub(crate) mod tests {
             QuestionStep::InTerminal("Yes.".to_owned()),
             QuestionStep::ByHand,
             QuestionStep::PutAway,
+            QuestionStep::Withdrawn("The user said more since.".to_owned()),
+            QuestionStep::Replaced(11),
         ];
         let question = |(step, id): (QuestionStep, u64)| Question {
             id,
@@ -730,6 +801,8 @@ pub(crate) mod tests {
             step,
             asked_unix_ms: 1_798_000_000_000,
             step_unix_ms: 1_798_000_000_001,
+            replaces: (id % 3 == 0).then_some(id - 1),
+            document_changed: id % 4 == 0,
         };
         QuestionList {
             questions: steps.into_iter().zip(1..).map(question).collect(),

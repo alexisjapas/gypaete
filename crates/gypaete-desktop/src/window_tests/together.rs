@@ -445,6 +445,7 @@ fn a_question_is_shown_before_what_a_worktree_conflicts_with() {
             ..Query::default()
         }],
         document: None,
+        replaces: None,
     };
     bench.client.ask(&session.id, ask).expect("it is asked");
     says(&mut bench, "asks · Which name?");

@@ -1201,6 +1201,9 @@ message QuestionRequest {
     Tell tell = 9;
     // Reply: `Ok`.
     SeenSheets seen = 10;
+    // The agent of a session takes back a question it asked, which is still
+    // open. Reply: `Ok`.
+    Withdraw withdraw = 11;
   }
 }
 
@@ -1217,6 +1220,9 @@ message Ask {
   repeated Query queries = 3;
   // What there is to read before answering; absent for nothing.
   Document document = 4;
+  // `Question.id` of a question the same session asked, which is still open
+  // and which this one takes the place of; 0 for none.
+  uint64 replaces = 5;
 }
 
 // One question, among those that are answered together.
@@ -1234,6 +1240,9 @@ message Document {
   // The name of its file.
   string name = 1;
   string text = 2;
+  // Where it was read, as an absolute path, when an agent asks: the daemon
+  // tells it when the file is no longer what was asked. Empty otherwise.
+  string path = 3;
 }
 
 // What the user answers to one `Query`: a choice, words of their own, or
@@ -1258,6 +1267,13 @@ message AnsweredInTerminal {
   uint64 id = 1;
   // What was decided, in the words of the agent.
   string answer = 2;
+}
+
+message Withdraw {
+  // `Question.id`.
+  uint64 id = 1;
+  // Why, in one line: it is kept with it.
+  string reason = 2;
 }
 
 message ChangeQuestion {
@@ -1309,6 +1325,11 @@ message Question {
     STEP_BY_HAND = 6;
     // The user put it away without an answer: over.
     STEP_PUT_AWAY = 7;
+    // The agent that asked took it back, and `words` says why: over.
+    STEP_WITHDRAWN = 8;
+    // The agent that asked put the question `replaced_by` in its place:
+    // over.
+    STEP_REPLACED = 9;
   }
   // Given by the daemon: no two have the same.
   uint64 id = 1;
@@ -1332,6 +1353,13 @@ message Question {
   uint64 asked_unix_ms = 14;
   // When it came to this step.
   uint64 step_unix_ms = 15;
+  // At `STEP_REPLACED`, the question that took its place.
+  uint64 replaced_by = 16;
+  // The question this one took the place of; 0 for none.
+  uint64 replaces = 17;
+  // The file of its document was no longer what was asked, the last time
+  // the turn of its agent ended: the text that is kept is the one asked.
+  bool document_changed = 18;
 }
 
 message FollowUp {

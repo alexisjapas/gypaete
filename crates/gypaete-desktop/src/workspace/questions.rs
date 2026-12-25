@@ -1083,6 +1083,10 @@ fn step_in_words(step: &QuestionStep) -> String {
         QuestionStep::InTerminal(_) => "Answered in the terminal.".to_owned(),
         QuestionStep::ByHand => "You passed the answer on.".to_owned(),
         QuestionStep::PutAway => "Put away without an answer.".to_owned(),
+        QuestionStep::Withdrawn(why) => format!("Taken back by its agent: {why}"),
+        QuestionStep::Replaced(by) => {
+            format!("Replaced by question {by}, which its agent asked instead.")
+        }
     }
 }
 
