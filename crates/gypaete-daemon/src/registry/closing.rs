@@ -21,7 +21,7 @@ impl Registry {
             && !self.resuming.iter().any(|(resumed, _)| resumed == id)
         {
             self.records.forget(id);
-            self.proposals.forget(id, &mut self.messages);
+            self.proposals_left(id);
             self.messages.forget(id);
             self.review_session_gone(id, true);
             let changed = self.handovers.closed(id);
@@ -165,7 +165,7 @@ impl Registry {
         // What a session that is only stopped proposed still waits for the
         // user, and what its agent is to be told for it to run again.
         if closed {
-            self.proposals.forget(id, &mut self.messages);
+            self.proposals_left(id);
             self.messages.forget(id);
             changed = self.handovers.closed(id);
         } else {

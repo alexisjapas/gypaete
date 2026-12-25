@@ -5,6 +5,7 @@ syntax = "proto3";
 package gypaete;
 
 import "merging.proto";
+import "proposals.proto";
 import "together.proto";
 
 // A git repository the daemon was told about: it can create worktrees of
@@ -53,6 +54,10 @@ message Worktree {
   // The work of the worktrees of its repository is not reviewed when it is
   // ready (ADR 0058), as its user chose.
   bool review_off = 11;
+  // For the main working tree: what was proposed from sessions of the
+  // repository that were closed since, and waits for the user there (ADR
+  // 0061). Empty for the others.
+  repeated Proposal proposals = 12;
   // Set for the folder where several worktrees are put together, and tested,
   // before they are merged: it is not the work of anyone. At most one in a
   // repository.

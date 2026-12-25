@@ -28,6 +28,9 @@ message Proposal {
   string worktree = 7;
   // The effort it is started with, as the agent calls it. Empty: its default.
   string effort = 8;
+  // The worktree of the session it was proposed from, once that session is
+  // closed and it waits in the main working tree (ADR 0061). Empty otherwise.
+  string from_worktree = 9;
 }
 
 // Forgets what an agent proposed, and tells it so. A daemon before the

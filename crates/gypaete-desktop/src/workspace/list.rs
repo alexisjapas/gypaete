@@ -190,7 +190,8 @@ impl Workspace {
         }
         // Where it is shown, the proposal or the request itself is.
         if self.place != *place
-            && let Some(proposed) = status::proposed(tabs).or_else(|| status::lost(tabs))
+            && let Some(proposed) =
+                status::proposed(tabs, self.left_proposals(place)).or_else(|| status::lost(tabs))
         {
             return Some(proposed);
         }

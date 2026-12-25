@@ -70,8 +70,13 @@ pub(crate) struct Waiting {
     pub(crate) proposal: Proposal,
     /// Where the worktree is that it is to start in. Empty for a new one.
     pub(crate) directory: String,
-    /// The repository of the session that proposed it.
+    /// The repository of the session that proposed it, and its worktree:
+    /// empty for the main working tree.
     pub(crate) repository: String,
+    pub(crate) from_worktree: String,
+    /// That session was closed: it waits in the main working tree of the
+    /// repository (ADR 0061), and nobody is told when it is dismissed.
+    pub(crate) closed: bool,
 }
 
 /// What is read from the file.
@@ -109,16 +114,24 @@ impl Proposals {
         }
     }
 
-    /// Takes up again what a daemon before this one held: forgets what was
-    /// proposed from sessions that are not `known` any more, and has
-    /// `messages` hold what agents are to be told at once of what was
-    /// dismissed with a reason. The rest waits for their next turn.
+    /// Takes up again what a daemon before this one held: what was proposed
+    /// from sessions that are not `known` any more is as when they are
+    /// closed, and `messages` holds what agents are to be told at once of
+    /// what was dismissed with a reason. The rest waits for their next turn.
     pub(crate) fn resume(&mut self, known: impl Fn(&SessionId) -> bool, messages: &mut Messages) {
-        let before = (self.waiting.len(), self.dismissed.len());
-        self.waiting.retain(|waiting| known(&waiting.by));
-        self.dismissed.retain(|(by, ..)| known(by));
-        if before != (self.waiting.len(), self.dismissed.len()) {
-            self.write();
+        let mut gone: Vec<SessionId> = self
+            .waiting
+            .iter()
+            .filter(|waiting| !waiting.closed)
+            .map(|waiting| &waiting.by)
+            .chain(self.dismissed.iter().map(|(by, ..)| by))
+            .filter(|by| !known(by))
+            .cloned()
+            .collect();
+        gone.sort_unstable();
+        gone.dedup();
+        for session in &gone {
+            self.closed(session, messages);
         }
         let mut with_a_reason: Vec<SessionId> = self
             .dismissed
@@ -146,7 +159,7 @@ impl Proposals {
     pub(crate) fn add(
         &mut self,
         session: &SessionId,
-        repository: &str,
+        (repository, from_worktree): (&str, &str),
         proposal: Proposal,
         directory: &str,
     ) -> Result<(), ErrorReply> {
@@ -154,6 +167,7 @@ impl Proposals {
         proposal.id = self.next;
         let same = self.waiting.iter_mut().find(|known| {
             known.by == *session
+                && !known.closed
                 && (&known.proposal.name, &known.proposal.worktree)
                     == (&proposal.name, &proposal.worktree)
         });
@@ -161,6 +175,7 @@ impl Proposals {
             known.proposal = proposal;
             directory.clone_into(&mut known.directory);
             repository.clone_into(&mut known.repository);
+            from_worktree.clone_into(&mut known.from_worktree);
         } else if self.of(session).len() >= AT_MOST {
             return Err(ErrorReply::new(
                 ErrorCode::Failed,
@@ -175,6 +190,8 @@ impl Proposals {
                 proposal,
                 directory: directory.to_owned(),
                 repository: repository.to_owned(),
+                from_worktree: from_worktree.to_owned(),
+                closed: false,
             });
         }
         self.next += 1;
@@ -186,9 +203,29 @@ impl Proposals {
     pub(crate) fn of(&self, session: &SessionId) -> Vec<Proposal> {
         self.waiting
             .iter()
-            .filter(|known| known.by == *session)
+            .filter(|known| known.by == *session && !known.closed)
             .map(|known| known.proposal.clone())
             .collect()
+    }
+
+    /// What waits in the main working tree of a repository: what was
+    /// proposed from its sessions that were closed since, each with the
+    /// worktree it came from.
+    pub(crate) fn of_repository(&self, repository: &str) -> Vec<Proposal> {
+        self.waiting
+            .iter()
+            .filter(|known| known.closed && known.repository == repository)
+            .map(|known| Proposal {
+                from_worktree: known.from_worktree.clone(),
+                ..known.proposal.clone()
+            })
+            .collect()
+    }
+
+    /// Whether the session a proposal came from was closed: it is shown in
+    /// the main working tree.
+    pub(crate) fn is_left(&self, id: u64) -> bool {
+        self.get(id).is_some_and(|known| known.closed)
     }
 
     /// What has this identifier.
@@ -232,7 +269,10 @@ impl Proposals {
             return Ok(None);
         };
         let known = self.waiting.remove(index);
-        let is_there = by.is_some_and(|by| by.id == known.by && can_be_handed_one(by));
+        // A session that was closed is not there any more, even when another
+        // one has its number since.
+        let is_there =
+            !known.closed && by.is_some_and(|by| by.id == known.by && can_be_handed_one(by));
         if !is_there {
             self.write();
             return Ok(Some(known.by));
@@ -282,17 +322,24 @@ impl Proposals {
         }
     }
 
-    /// Forgets what was proposed from a session that was closed, and what
-    /// its agent was to be told of it: it no longer waits for any. One that
-    /// is only stopped keeps them.
-    pub(crate) fn forget(&mut self, session: &SessionId, messages: &mut Messages) {
-        let before = self.waiting.len();
-        self.waiting.retain(|known| known.by != *session);
-        if self.waiting.len() != before {
+    /// A session was closed: what it proposed waits in the main working tree
+    /// of its repository, and what its agent was to be told is forgotten. One
+    /// that is only stopped keeps both. Returns whether anything of it waits
+    /// there now.
+    pub(crate) fn closed(&mut self, session: &SessionId, messages: &mut Messages) -> bool {
+        let mut left = false;
+        for known in &mut self.waiting {
+            if known.by == *session && !known.closed {
+                known.closed = true;
+                left = true;
+            }
+        }
+        if left {
             self.write();
         }
         self.told(session);
         messages.withdraw(session, Topic::Dismissed);
+        left
     }
 }
 
@@ -305,6 +352,8 @@ fn render(next: u64, waiting: &[Waiting], dismissed: &[Dismissed]) -> String {
                 "id": proposal.id,
                 "by": known.by.as_str(),
                 "repository": known.repository,
+                "from_worktree": known.from_worktree,
+                "closed": known.closed,
                 "directory": known.directory,
                 "name": proposal.name,
                 "summary": proposal.summary,
@@ -358,6 +407,11 @@ fn parse(text: &str) -> Result<Kept, String> {
             Ok(Waiting {
                 by: session(entry).ok_or("a proposal in it was made by nobody")?,
                 repository: string(entry, "repository"),
+                from_worktree: string(entry, "from_worktree"),
+                closed: entry
+                    .get("closed")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
                 directory: string(entry, "directory"),
                 proposal: Proposal {
                     id: entry
@@ -371,6 +425,7 @@ fn parse(text: &str) -> Result<Kept, String> {
                     model: string(entry, "model"),
                     effort: string(entry, "effort"),
                     worktree: string(entry, "worktree"),
+                    from_worktree: String::new(),
                 },
             })
         })
@@ -531,6 +586,7 @@ fn checked(proposal: Proposal) -> Result<Proposal, ErrorReply> {
         model,
         effort,
         worktree,
+        from_worktree: String::new(),
     })
 }
 
@@ -614,7 +670,7 @@ mod tests {
         let mut proposals = Proposals::new(100);
         let mut add = |session: &SessionId, name: &str, message: &str| {
             proposals
-                .add(session, "app", proposal(name, message), "")
+                .add(session, ("app", "scroll"), proposal(name, message), "")
                 .expect("it is taken in");
         };
         add(&one, "bones", "Draw it.");
@@ -640,7 +696,7 @@ mod tests {
 
         assert_eq!(proposals.take(103), Some(one.clone()));
         assert_eq!(proposals.take(103), None);
-        proposals.forget(&one, &mut Messages::default());
+        proposals.closed(&one, &mut Messages::default());
         assert!(proposals.of(&one).is_empty());
         assert_eq!(proposals.of(&two).len(), 1);
     }
@@ -680,7 +736,7 @@ mod tests {
         let mut proposals = Proposals::new(100);
         for name in ["bones", "docs", "tray", "logo"] {
             proposals
-                .add(&one.id, "app", proposal(name, "Do."), "")
+                .add(&one.id, ("app", "scroll"), proposal(name, "Do."), "")
                 .expect("it is taken in");
         }
         // Without a reason it waits for the next turn.
@@ -713,7 +769,7 @@ mod tests {
         assert_eq!(again, Ok(None));
         // A turn that starts takes what a message was to tell.
         proposals
-            .add(&one.id, "app", proposal("bones", "Do."), "")
+            .add(&one.id, ("app", "scroll"), proposal("bones", "Do."), "")
             .expect("it is taken in");
         proposals
             .dismiss(104, "No.", Some(&one), &mut messages)
@@ -722,12 +778,12 @@ mod tests {
         assert!(!messages.holds(&one.id, Topic::Dismissed));
         // A session that is closed is told nothing, nor is it later.
         proposals
-            .add(&one.id, "app", proposal("bones", "Do."), "")
+            .add(&one.id, ("app", "scroll"), proposal("bones", "Do."), "")
             .expect("it is taken in");
         proposals
             .dismiss(105, "No.", Some(&one), &mut messages)
             .expect("it is dismissed");
-        proposals.forget(&one.id, &mut messages);
+        proposals.closed(&one.id, &mut messages);
         assert!(!messages.holds(&one.id, Topic::Dismissed));
         assert_eq!(proposals.at_turn(&one.id, &mut messages), None);
     }
@@ -747,14 +803,14 @@ mod tests {
             let mut proposals = Proposals::open(&directory, 100);
             for (session, name) in [(&one.id, "bones"), (&one.id, "docs"), (&gone, "tray")] {
                 proposals
-                    .add(session, "app", proposal(name, "Do."), "/w/x")
+                    .add(session, ("app", "scroll"), proposal(name, "Do."), "/w/x")
                     .expect("it is taken in");
             }
             proposals
-                .add(&two.id, "app", proposal("logo", "Do."), "")
+                .add(&two.id, ("app", "scroll"), proposal("logo", "Do."), "")
                 .expect("it is taken in");
             proposals
-                .add(&two.id, "app", proposal("icon", "Do."), "")
+                .add(&two.id, ("app", "scroll"), proposal("icon", "Do."), "")
                 .expect("it is taken in");
             // One that waits for the next turn, one that is written at once.
             proposals
@@ -774,6 +830,15 @@ mod tests {
         assert_eq!(names(&one.id), ["bones"]);
         assert_eq!(names(&two.id), ["logo"]);
         assert_eq!(names(&gone), Vec::<String>::new());
+        // What a session that is gone proposed waits in the main working tree.
+        let left = proposals.of_repository("app");
+        let left: Vec<_> = left
+            .iter()
+            .map(|one| (&*one.name, &*one.from_worktree))
+            .collect();
+        assert_eq!(left, [("tray", "scroll")]);
+        assert!(proposals.is_left(102));
+        assert!(proposals.of_repository("site").is_empty());
         let kept = proposals.get(100).expect("it is kept");
         assert_eq!((&*kept.repository, &*kept.directory), ("app", "/w/x"));
         // The reason is written as it was to be, the rest waits for a turn.
@@ -782,7 +847,7 @@ mod tests {
         assert!(proposals.at_turn(&one.id, &mut messages).is_some());
         // No number is given twice.
         proposals
-            .add(&one.id, "app", proposal("more", "Do."), "")
+            .add(&one.id, ("app", "scroll"), proposal("more", "Do."), "")
             .expect("it is taken in");
         assert_eq!(proposals.of(&one.id)[1].id, 105);
         drop(proposals);
@@ -795,7 +860,7 @@ mod tests {
         let mut messages = Messages::default();
         let mut proposals = Proposals::new(100);
         proposals
-            .add(&codex.id, "app", proposal("bones", "Do."), "")
+            .add(&codex.id, ("app", "scroll"), proposal("bones", "Do."), "")
             .expect("it is taken in");
         let dismissed = proposals.dismiss(100, "No.", Some(&codex), &mut messages);
         assert_eq!(dismissed, Ok(Some(codex.id.clone())));
@@ -857,7 +922,8 @@ mod tests {
     fn an_agent_does_not_propose_without_end() {
         let session = SessionId::new("1");
         let mut proposals = Proposals::new(1);
-        let mut add = |name: String| proposals.add(&session, "app", proposal(&name, "Do."), "");
+        let mut add =
+            |name: String| proposals.add(&session, ("app", "scroll"), proposal(&name, "Do."), "");
         for number in 0..AT_MOST {
             add(format!("task-{number}")).expect("it is taken in");
         }

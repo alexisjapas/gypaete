@@ -1,6 +1,6 @@
 # ADR-0061: What agents propose and hand over is kept on disk until it is answered
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-25
 - Refines: [ADR-0031](0031-an-agent-proposes-a-session-for-what-is-off-topic.md),
   [ADR-0038](0038-a-request-goes-to-the-agent-on-its-subject.md),
@@ -67,8 +67,9 @@ it is started, as before.
   longer apply: the user reads it before starting it, and an agent started
   from main reads the code as it is.
 - A proposal of a closed session is shown in a place it was not made in.
-  Its line says which worktree it came from. This needs the window to show
-  proposals that belong to no session, and the protocol to carry them.
+  Its line says which worktree it came from. The list of worktrees carries
+  them, on the main working tree: a daemon of before sends none, and a
+  window of before shows none.
 - A request held through a restart is written after it, which ADR-0038 did
   not do: it is still the user's, and was not taken back.
 

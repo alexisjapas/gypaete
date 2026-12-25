@@ -498,6 +498,12 @@ impl Registry {
                     if let ServerReply::Worktrees(worktrees) = &mut reply {
                         for worktree in worktrees.iter_mut() {
                             worktree.update = self.updates.of(&worktree.repository, &worktree.name);
+                            // What closed sessions proposed waits in the
+                            // main working tree.
+                            if worktree.name.is_empty() && worktree.together.is_none() {
+                                worktree.proposals =
+                                    self.proposals.of_repository(&worktree.repository);
+                            }
                         }
                         self.merges.describe(worktrees);
                         // What a client is shown can be the first sign that

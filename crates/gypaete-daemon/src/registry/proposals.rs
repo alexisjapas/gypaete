@@ -141,12 +141,23 @@ impl Registry {
         proposal: Proposal,
         directory: &str,
     ) -> Result<(), ErrorReply> {
-        let repository = self.sessions.get(session).map(|by| &*by.info.repository);
-        let repository = repository.unwrap_or_default().to_owned();
+        let place = self.sessions.get(session).map(|by| {
+            let info = &by.info;
+            (info.repository.clone(), info.worktree.clone())
+        });
+        let (repository, worktree) = place.unwrap_or_default();
         self.proposals
-            .add(session, &repository, proposal, directory)?;
+            .add(session, (&repository, &worktree), proposal, directory)?;
         self.tell_proposals(session);
         Ok(())
+    }
+
+    /// Takes note that a session was closed: what it proposed waits in the
+    /// main working tree of its repository.
+    pub(super) fn proposals_left(&mut self, id: &SessionId) {
+        if self.proposals.closed(id, &mut self.messages) {
+            self.announce(&ServerEvent::WorktreesChanged, Vec::new());
+        }
     }
 
     /// Forgets what the user dismissed, and has its agent told so: at once
@@ -157,19 +168,31 @@ impl Registry {
             Some(session) => Some(session.info.clone()),
             None => self.records.get(&by).map(|record| self.stopped(record)),
         });
+        let is_left = self.proposals.is_left(id);
         if let Some(session) =
             self.proposals
                 .dismiss(id, reason, info.as_ref(), &mut self.messages)?
         {
-            self.tell_proposals(&session);
+            self.tell_where(&session, is_left);
         }
         Ok(())
     }
 
     /// Forgets what was proposed: it was started.
     pub(super) fn forget_proposal(&mut self, id: u64) {
+        let is_left = self.proposals.is_left(id);
         if let Some(session) = self.proposals.take(id) {
-            self.tell_proposals(&session);
+            self.tell_where(&session, is_left);
+        }
+    }
+
+    /// Tells what is proposed now where one was: from a session, or in the
+    /// main working tree when that session was closed.
+    fn tell_where(&mut self, session: &SessionId, is_left: bool) {
+        if is_left {
+            self.announce(&ServerEvent::WorktreesChanged, Vec::new());
+        } else {
+            self.tell_proposals(session);
         }
     }
 

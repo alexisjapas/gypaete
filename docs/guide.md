@@ -350,7 +350,8 @@ dismisses with your words, which the agent is given as soon as it is at rest.
 Without a reason it is not interrupted: it is told as its next turn starts.
 A proposal waits until you start or dismiss it, also when Gypaete is
 restarted or the computer is, or the session it came from is stopped: it is
-then shown on the tab of that session. It goes when that session is closed. A
+then shown on the tab of that session. When that session is closed, it waits in the main working tree of the
+repository, which says which worktree it came from. A
 request handed over waits for its agent the same way.
 Claude
 Code and Codex are told of it when they start in a repository Gypaete knows;

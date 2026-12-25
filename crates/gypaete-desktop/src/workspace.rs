@@ -497,6 +497,16 @@ impl Workspace {
             .find(|worktree| Place::of_worktree(worktree) == *place)
     }
 
+    /// What waits in a place since the sessions that proposed it were
+    /// closed: in the main working tree of a repository (ADR 0061).
+    pub(crate) fn left_proposals(&self, place: &Place) -> &[gypaete_client::Proposal] {
+        if !place.worktree.is_empty() {
+            return &[];
+        }
+        self.worktree(place)
+            .map_or(&[], |known| known.proposals.as_slice())
+    }
+
     /// What a place is called in a sentence and above its tabs: its
     /// repository, then what the list calls it, and the computer it is on
     /// when it is another one. Nothing for what is in no repository here.

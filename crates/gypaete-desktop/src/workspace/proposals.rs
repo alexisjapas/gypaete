@@ -10,6 +10,7 @@ use gpui::{
     prelude::*, px,
 };
 use gypaete_client::{AgentChoice, CreateSession, Proposal, SessionInfo};
+use gypaete_term::GridSize;
 
 use super::look::{Look, button, small};
 use super::menus::menu_box;
@@ -59,9 +60,28 @@ fn beginning(message: &str) -> Option<String> {
     Some(format!("{}…", line[..end].trim_end()))
 }
 
+/// Where a proposal is answered from: the name of the window that tells its
+/// computer, a session or a repository, and the size of the terminal it
+/// came from, if it is still there.
+#[derive(Clone)]
+pub(super) struct By {
+    name: String,
+    size: Option<GridSize>,
+}
+
+impl By {
+    fn tab(tab: &SessionInfo) -> Self {
+        Self {
+            name: tab.id.as_str().to_owned(),
+            size: Some(tab.size),
+        }
+    }
+}
+
 impl Workspace {
     /// What is proposed in the place that is shown, if anything is, in a
-    /// window that is so high.
+    /// window that is so high: what its agents proposed, and in the main
+    /// working tree what was proposed from sessions closed since (ADR 0061).
     pub(super) fn proposed(
         &self,
         look: Look,
@@ -71,10 +91,22 @@ impl Workspace {
         if self.in_settings || !self.answers(&self.place.repository) {
             return None;
         }
-        let proposals: Vec<AnyElement> = self
-            .tabs()
-            .flat_map(|tab| tab.proposals.iter().map(move |proposal| (tab, proposal)))
-            .map(|(tab, proposal)| self.proposal(tab, proposal, look, height, cx))
+        let of_tabs = self.tabs().flat_map(|tab| {
+            let by = By::tab(tab);
+            tab.proposals
+                .iter()
+                .map(move |proposal| (by.clone(), proposal))
+        });
+        let left = self.left_proposals(&self.place).iter().map(|proposal| {
+            let by = By {
+                name: self.place.repository.clone(),
+                size: self.tabs().next().map(|tab| tab.size),
+            };
+            (by, proposal)
+        });
+        let proposals: Vec<AnyElement> = of_tabs
+            .chain(left)
+            .map(|(by, proposal)| self.proposal(&by, proposal, look, height, cx))
             .collect();
         (!proposals.is_empty()).then(|| {
             div()
@@ -89,7 +121,7 @@ impl Workspace {
 
     fn proposal(
         &self,
-        tab: &SessionInfo,
+        by: &By,
         proposal: &Proposal,
         look: Look,
         height: Pixels,
@@ -105,6 +137,10 @@ impl Workspace {
         } else {
             let name = &proposal.worktree;
             format!("Proposed: {agent} in the worktree {name}, which has no agent")
+        };
+        let what = match &*proposal.from_worktree {
+            "" => what,
+            from => format!("{what}, from {from} (closed)"),
         };
         let what = if choice == proposed {
             what
@@ -127,7 +163,7 @@ impl Workspace {
                             this.dismiss_proposal(id, window, cx);
                         })),
                 )
-                .child(self.start_button(tab, proposal, &choice, look, height, cx))
+                .child(self.start_button(by, proposal, &choice, look, height, cx))
         };
         let key = ("message-of-proposal", id);
         div()
@@ -245,7 +281,7 @@ impl Workspace {
     /// chosen there too (milestone 4).
     fn start_button(
         &self,
-        tab: &SessionInfo,
+        by: &By,
         proposal: &Proposal,
         choice: &AgentChoice,
         look: Look,
@@ -259,7 +295,7 @@ impl Workspace {
         };
         let words = choice::model_and_effort(&self.agents, choice);
         let words = format!("Start {words}").trim_end().to_owned();
-        let (tab, wanted) = (tab.clone(), proposal.clone());
+        let (by, wanted) = (by.clone(), proposal.clone());
         let can_be_changed = choice::can_be_changed(&self.agents);
         let is_open = self
             .menu
@@ -285,7 +321,7 @@ impl Workspace {
                     .cursor_pointer()
                     .hover(move |style| style.bg(ink.opacity(0.12)))
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.start_proposal(&tab, &wanted, window, cx);
+                        this.start_proposal(&by, &wanted, window, cx);
                     }))
                     .child(SharedString::from(words)),
             )
@@ -425,7 +461,11 @@ impl Workspace {
     /// menu of one: the next key is for the terminal again.
     pub(super) fn forget_choices(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let of_tabs = self.sessions.iter().flat_map(|tab| &tab.proposals);
-        let there: Vec<u64> = of_tabs.map(|proposal| proposal.id).collect();
+        let left = self
+            .worktrees
+            .iter()
+            .flat_map(|worktree| &worktree.proposals);
+        let there: Vec<u64> = of_tabs.chain(left).map(|proposal| proposal.id).collect();
         self.chosen.retain(|id, _| there.contains(id));
         // Its box goes with it, and the keys it had go back to the terminal.
         let gone = self.reasons.keys().filter(|id| !there.contains(id));
@@ -500,14 +540,14 @@ impl Workspace {
     /// and the new worktree appears in the list.
     fn start_proposal(
         &mut self,
-        by: &SessionInfo,
+        by: &By,
         proposal: &Proposal,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         // On the computer of the agent that proposed it, with what that
         // computer offers.
-        let computer = self.computer_of(by.id.as_str());
+        let computer = self.computer_of(&by.name);
         let daemons = self.daemons();
         if daemons.client(&computer).is_err() {
             return;
@@ -518,14 +558,14 @@ impl Workspace {
         }
         cx.notify();
         let choice = self.choice_for(proposal);
-        let agents = self.agents_of(by.id.as_str());
+        let agents = self.agents_of(&by.name);
         let agent = agents.iter().find(|agent| agent.name == choice.agent);
         let mut create = CreateSession {
             proposal: id,
             choice: Some(choice.clone()),
             program: agent.map(|agent| agent.program.clone()).unwrap_or_default(),
             // As that of the agent that proposed it, until it is shown.
-            size: by.size,
+            size: by.size.unwrap_or_default(),
             ..session_to_create(&[])
         };
         if !computer.is_here() {
