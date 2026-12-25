@@ -633,7 +633,10 @@ fn wait_for_its_changes(film: &mut Film, maps: &Agent) {
     // A worktree that is ready shows its review in words first: these films
     // show its code.
     film.harness.draw();
-    if film.harness.act_for(|window| window.drawn.at("the-code").is_some()) {
+    if film
+        .harness
+        .act_for(|window| window.drawn.at("the-code").is_some())
+    {
         film.harness.click_on("the-code");
     }
     // Their lines are read once they are listed.
