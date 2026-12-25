@@ -1,6 +1,6 @@
 # ADR-0060: What is not committed is committed from the changes, all at once, by the user
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-25
 - Refines: [ADR-0009](0009-git-and-github-through-clis-behind-traits.md),
   [ADR-0032](0032-the-changes-of-a-worktree-are-read-in-its-place.md) and
