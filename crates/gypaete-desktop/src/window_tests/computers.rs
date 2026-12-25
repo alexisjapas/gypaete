@@ -14,7 +14,7 @@ use gypaete_daemon::{Daemon, DaemonConfig};
 use super::{Harness, git, repository};
 use crate::menu::{Action, Runs};
 use crate::places::{Place, Row};
-use crate::workspace::session_to_create;
+use crate::workspace::{Workspace, session_to_create};
 
 /// What the computer the tests pair with this one is called.
 const DESKTOP: &str = "desktop";
@@ -354,6 +354,18 @@ fn the_other_computer_is_in_the_window() {
         "nothing came here"
     );
 
+    // Closing one of its tabs ends it there, after a question that says
+    // where.
+    harness.act(|window, w, cx| window.choose(Action::CloseSession(started_here.clone()), w, cx));
+    let title = harness.act_for(Workspace::said_title);
+    assert_eq!(title.as_deref(), Some("Close sh on desktop?"));
+    harness.press("enter");
+    harness.wait_for_window("it is gone", |window| {
+        !window.sessions.iter().any(|session| session.id == started_here)
+    });
+    let there = desktop.client.list_sessions().expect("its sessions");
+    assert!(!there.iter().any(|session| session.id == started.id), "it ended there");
+
     // Once it does not answer, what it has stays, as it was last known.
     desktop.stop();
     harness.wait_for_window("it does not answer", |window| {
@@ -376,8 +388,7 @@ fn the_other_computer_is_in_the_window() {
             .is_some_and(|indicator| indicator.in_words() == "Closed · 0 of 1 connected")
     });
 
-    // It is tried again when the link hears it on the network, and what
-    // ended there in the meantime is gone.
+    // It is tried again when the link hears it on the network.
     desktop.start_again();
     desktop.say(false, 0, true);
     harness.wait_for_window("it answers again", |window| {
