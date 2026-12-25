@@ -10,6 +10,7 @@ mod beside;
 mod bones;
 mod company;
 mod dialogs;
+mod ending;
 mod frame;
 mod handovers;
 mod look;
@@ -70,6 +71,7 @@ use self::beside::Beside;
 pub(crate) use self::beside::Side;
 use self::bones::Bones;
 pub(crate) use self::dialogs::{Compared, Said};
+pub(crate) use self::ending::End;
 use self::order::Landing;
 use self::panes::Dropping;
 use self::questions::Questions;
@@ -164,28 +166,6 @@ pub(crate) enum DaemonBuild {
     /// way to replace the daemon, which would bring back what was
     /// replaced.
     Successor,
-}
-
-/// How a worktree came to its end.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum End {
-    /// Its work is ready to be merged.
-    Ready,
-    /// Its work was said to be ready, and the main working tree has it.
-    Merged,
-    /// It was removed with git itself: only its tabs are left.
-    Removed,
-}
-
-impl End {
-    /// What is said of the worktree, in a word.
-    pub(crate) fn word(self) -> &'static str {
-        match self {
-            Self::Ready => "ready to merge",
-            Self::Merged => "merged",
-            Self::Removed => "removed",
-        }
-    }
 }
 
 /// The edge of the list, while it is dragged.
@@ -1319,32 +1299,6 @@ impl Workspace {
         places::inside(&self.sessions, place, directory)
     }
 
-    /// How a worktree came to its end, if it did and no agent works there
-    /// or waits for the user.
-    pub(crate) fn end_of(&self, place: &Place) -> Option<End> {
-        if !place.is_attached() {
-            return None;
-        }
-        let end = match self.worktree(place) {
-            Some(worktree) => {
-                let readiness = worktree.readiness.as_ref()?;
-                if readiness.is_merged() {
-                    Some(End::Merged)
-                } else {
-                    readiness.is_ready().then_some(End::Ready)
-                }
-            }
-            None => self
-                .removed_with_git
-                .contains(place)
-                .then_some(End::Removed),
-        }?;
-        let goes_on = self
-            .sessions_of(place)
-            .any(|session| matches!(status::mark(session), Mark::Working | Mark::Waiting));
-        (!goes_on).then_some(end)
-    }
-
     /// The tab to read before a worktree that came to its end goes: the one
     /// whose agent said that it is ready, then any other whose agent ended
     /// its turn while nobody looked. None once all were read.
@@ -1396,132 +1350,6 @@ impl Workspace {
             .map(|session| (session.id.clone(), session.status_unix_ms))
             .collect();
         self.read.extend(on_screen);
-    }
-
-    /// Asks whether to do away with a worktree that came to its end. Its
-    /// changes are opened first when it is to be merged, and then what its
-    /// agents said is read: each is shown instead when it was not. One that
-    /// is merged already is asked about at once.
-    pub(crate) fn ask_to_end(
-        &mut self,
-        place: &Place,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.to_review(place) {
-            self.open_review(place, window, cx);
-            return;
-        }
-        if let Some(session) = self.to_read_first(place) {
-            self.select(session, window, cx);
-            return;
-        }
-        if self.end_of(place).is_none() {
-            return;
-        }
-        let ending = Said::Ending {
-            repository: place.repository.clone(),
-            worktree: place.worktree.clone(),
-            head: self.head_of(place),
-            delete_branch: true,
-        };
-        self.say(ending, window, cx);
-        // What was committed there since the last listing is noticed, and
-        // takes the question back.
-        self.list_worktrees(window, cx);
-    }
-
-    /// The commit a worktree has checked out, as far as the daemon said.
-    fn head_of(&self, place: &Place) -> String {
-        self.worktree(place)
-            .map(|worktree| worktree.head.clone())
-            .unwrap_or_default()
-    }
-
-    /// Takes back the question about a worktree that came to its end when
-    /// it goes on after all: an agent was given something to do, or it has
-    /// changed since.
-    fn withdraw_what_goes_on(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.withdraw_what_is_merged(window, cx);
-        let Some(Said::Ending {
-            repository,
-            worktree,
-            head,
-            ..
-        }) = &self.said
-        else {
-            return;
-        };
-        let place = Place::new(repository, worktree);
-        if self.end_of(&place).is_none() || self.head_of(&place) != *head {
-            self.said = None;
-            self.show_selection(window, cx);
-        }
-    }
-
-    /// Does away with a worktree that came to its end: it is merged if it
-    /// was not, and removed with its tabs and, with `delete_branch`, its
-    /// branch. Only the tabs are closed when git
-    /// does not have it any more.
-    fn end(
-        &mut self,
-        repository: String,
-        worktree: String,
-        head: String,
-        delete_branch: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match self.end_of(&Place::new(&repository, &worktree)) {
-            Some(End::Ready) if !self.is_up_to_date(&Place::new(&repository, &worktree)) => {
-                self.merge_with_main(repository, worktree, head, delete_branch, window, cx);
-            }
-            Some(End::Ready) => {
-                let merge = Some(head);
-                self.remove_worktree(repository, worktree, merge, delete_branch, window, cx);
-            }
-            Some(End::Merged) => {
-                self.remove_worktree(repository, worktree, None, delete_branch, window, cx);
-            }
-            Some(End::Removed) => {
-                let (active, inactive) = self.inside(&repository, &worktree);
-                for session in active.iter().chain(&inactive) {
-                    self.close(session, cx);
-                }
-                let place = Place::new(&repository, &worktree);
-                self.bones.left(place, true);
-            }
-            None => {}
-        }
-    }
-
-    /// What goes with a worktree when it is removed: the sessions there
-    /// whose program runs, then the others.
-    pub(crate) fn inside(
-        &self,
-        repository: &str,
-        worktree: &str,
-    ) -> (Vec<SessionId>, Vec<SessionId>) {
-        let place = Place::new(repository, worktree);
-        let directory = self.worktree(&place).map(|known| known.path.as_str());
-        let (active, inactive): (Vec<&SessionInfo>, Vec<&SessionInfo>) =
-            places::inside(&self.sessions, &place, directory)
-                .partition(|session| !session.stopped && session.exit.is_none());
-        let ids = |sessions: Vec<&SessionInfo>| {
-            let sessions = sessions.into_iter();
-            sessions.map(|session| session.id.clone()).collect()
-        };
-        (ids(active), ids(inactive))
-    }
-
-    /// The branch that can go with a worktree that came to its end: none
-    /// when git does not have the worktree any more, or on no branch.
-    pub(crate) fn branch_to_delete(&self, place: &Place) -> Option<&str> {
-        if self.end_of(place)? == End::Removed {
-            return None;
-        }
-        let branch = self.worktree(place)?.branch.as_str();
-        (!branch.is_empty()).then_some(branch)
     }
 
     /// Opens a menu where a line of the list, or a tab, was clicked.

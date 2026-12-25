@@ -56,9 +56,9 @@ const ADD_A_REPOSITORY: &str = "+ Add a repository";
 const SETTINGS: &str = "Settings";
 /// What leads to the changes of a worktree that is ready, and to the last
 /// words of its agent.
-const REVIEW: &str = "Review";
+pub(super) const REVIEW: &str = "Review";
 /// What merges it once they were seen.
-const MERGE: &str = "Merge";
+pub(super) const MERGE: &str = "Merge";
 
 /// The height of what is above the list and above the terminal: their lower
 /// edges are one line.
@@ -671,93 +671,6 @@ impl Workspace {
             self.turns.set(look.moves);
         }
         marks::mark(side, mark, color, look.colors.on_gold, look.turn)
-    }
-
-    /// What a place that came to its end offers: to read what its agent
-    /// said last and, once that was read, to do away with it. `selected` is
-    /// whether it is on the line that is shown, `part` what the tests call it.
-    pub(super) fn end_button(
-        &self,
-        id: impl Into<ElementId>,
-        part: String,
-        place: &Place,
-        selected: bool,
-        look: Look,
-        cx: &mut Context<Self>,
-    ) -> Option<Stateful<Div>> {
-        let end = self.end_of(place)?;
-        // What is being merged goes by itself, and nothing else is merged
-        // meanwhile.
-        if self.is_being_merged(place) {
-            return None;
-        }
-        let waits = self.is_merging(&place.repository);
-        // In words while there is something to go through first, and a bin
-        // where nothing is left but to throw away.
-        let words = if self.to_review(place) {
-            Some((
-                REVIEW,
-                "Send or drop the comments on its changes, then merge",
-            ))
-        } else if self.to_read_first(place).is_some() {
-            Some((REVIEW, "Read what the agent said last, then close its tabs"))
-        } else if end == End::Ready && waits {
-            return None;
-        } else if end == End::Ready {
-            Some((MERGE, "Ready: merge it and remove this worktree"))
-        } else {
-            None
-        };
-        let colors = look.colors;
-        let color = if selected {
-            colors.on_accent
-        } else {
-            colors.text
-        };
-        let ended = place.clone();
-        let button = div()
-            .id(id)
-            .named(&self.drawn, || part)
-            .relative()
-            .flex_shrink_0()
-            .h(px(20.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(5.))
-            .cursor_pointer()
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                // The line under the button is not what was clicked.
-                cx.stop_propagation();
-                this.ask_to_end(&ended, window, cx);
-            }));
-        Some(if let Some((words, tip)) = words {
-            let (ground, written) = under_the_pointer(selected, &colors);
-            button
-                .px(px(7.))
-                .border_1()
-                // That of the words: it is seen on the line that is shown too.
-                .border_color(color)
-                .text_color(color)
-                .hover(move |style| style.bg(ground).text_color(written))
-                .tooltip(Tip::of(tip.to_owned(), look))
-                .child(small(words).ours())
-        } else {
-            let tip = match end {
-                End::Ready | End::Merged => "Merged: remove this worktree",
-                End::Removed => "Removed: close its tabs",
-            };
-            let ground = if selected {
-                under_the_pointer(selected, &colors).0
-            } else {
-                touched(&colors)
-            };
-            button
-                .w(px(20.))
-                .hover(move |style| style.bg(ground))
-                .tooltip(Tip::of(tip.to_owned(), look))
-                .child(marks::bin(color))
-        })
     }
 
     /// What the line of a place says under its name.
