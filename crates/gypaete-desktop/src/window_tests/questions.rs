@@ -766,7 +766,10 @@ fn the_list_tells_who_asks_from_who_is_ready_and_from_a_turn_that_is_over() {
         ),
         (Mark::Waiting, "working, asks · Merge together, and 1 more"),
         // It wrote the same file as asks-ready, in other words.
-        (Mark::Done, "in the way of asks-ready · the tabs have a color"),
+        (
+            Mark::Done,
+            "in the way of asks-ready · the tabs have a color",
+        ),
         (
             Mark::Over,
             "turn over · The wheel scrolls, the speed is to be seen.",
