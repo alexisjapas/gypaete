@@ -137,8 +137,9 @@ terminal can be started too.
   agent is doing: idle, working, waiting, asking you something, or "turn over",
   with what it waits for or the first line of its last answer. In the list, a
   gold eye marks all that waits for you, and a check only what was said to be
-  ready to merge. OpenCode and Mistral Vibe are started as plain
-  programs, without a status.
+  ready to merge. Lids that do not move are an agent at rest: half closed once
+  its turn is over, wide open while nothing was asked of it yet. OpenCode and
+  Mistral Vibe are started as plain programs, without a status.
 - **Model.** The tab that is shown says which model its agent runs, as the
   agent names it: "Opus 5.5" for Claude Code, `gpt-5.6-luna` for Codex. A name
   such as `opus` stands for the version your Claude Code knows of, so an old

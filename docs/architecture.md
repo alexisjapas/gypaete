@@ -1222,7 +1222,8 @@ one that is shown is brought into sight. From the list and the tabs:
   folded list and on its tab: an agent that cannot go on, "waiting" with what
   for, and a question that is open, "asks" with its title. "Review" and
   "Merge" stay beside it. The check is only for what was said to be ready. A
-  turn that ended without that has a dot, and "turn over". The count at the
+  turn that ended without that has still lids, half closed, and "turn over";
+  an agent that was asked nothing yet has them wide open. The count at the
   top of the list has them all, once for each session, as the icon has; a
   click goes from one to the next, and opens what is asked.
 - **A worktree that is ready to be merged** says so on its line, with what
