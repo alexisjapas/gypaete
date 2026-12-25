@@ -66,6 +66,11 @@ The X11 backend is compiled in but has not been tried.
   interrupted or closed, the daemon restarted or stopped in the middle, and
   main moved by hand in the middle. What the window shows of it was looked at
   in the pictures of its tests only.
+- **Messages written to an agent** are held while its line is not seen empty. The
+  pet of Claude Code (`/buddy`), drawn beside the line, kept every message held
+  for ever; the line is now read between its two rules only, as far as they go.
+  This is tested on screens made by hand with the pet and its bubble, on a dark
+  and a light palette, not yet seen with the real Claude Code showing the pet.
 - **In daily work:** the owner said on 2026-12-25 that Gypaete is the tool they
   use every day, with Claude Code on NixOS. That covers the daemon, the
   sessions, the worktrees and the status of agents, not each thing listed above.
