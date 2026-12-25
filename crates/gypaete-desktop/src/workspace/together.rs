@@ -8,23 +8,26 @@
 use std::collections::HashMap;
 
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, FontWeight, SharedString, Window, div, prelude::*, px,
+    AnyElement, ClickEvent, Context, Div, FontWeight, Pixels, SharedString, Window, div,
+    prelude::*, px,
 };
 use gypaete_client::{
     Candidate, Client, ClientError, Combination, Conflict, MergeTogether, MergedTogether,
-    SessionInfo, StartSession, Together, TogetherRequest, TogetherStep, WorktreeInfo,
+    SessionInfo, StartSession, Together, TogetherMember, TogetherRequest, TogetherStep,
+    WorktreeInfo,
 };
 
 use super::look::{
-    Look, Tip, asked, button, main_button, small, small_said, tick_box, tree_line,
+    Look, Tip, asked, button, main_button, small, small_said, thread, tick_box, tie, tree_line,
     under_the_pointer,
 };
 use super::questions::{left_open, left_open_by_several};
 use super::{Said, Selection, Workspace};
 use crate::describe;
 use crate::drawn::Named as _;
-use crate::places::{self, Place};
+use crate::places::{self, Line, Place};
 use crate::status::{self, About, Mark, Notice};
+use crate::theme::Colors;
 use crate::theme::Words as _;
 use crate::voices::Voices;
 
@@ -243,6 +246,107 @@ fn news(repository: &str, together: &Together) -> Option<Notice> {
     })
 }
 
+/// Whether the worktrees of a merge are drawn at the level of the others,
+/// tied to its line by the green of the tree, rather than one step further.
+/// Only until the owner chooses one of the two drawings.
+fn gathered() -> bool {
+    std::env::var_os("GYPAETE_MERGE_LOOK").is_some_and(|look| look == "gathered")
+}
+
+/// How much further than the others the line of a worktree is, when it is
+/// drawn under that of a merge.
+pub(super) fn further(line: &Line) -> Pixels {
+    match line.merge {
+        Some(merge) if !merge.folder && !gathered() => UNDER,
+        _ => Pixels::ZERO,
+    }
+}
+
+/// How much further the worktrees of a merge are than its line: under its
+/// mark.
+const UNDER: Pixels = px(28.);
+
+/// Where the green of a merge goes down, from under its mark: the room
+/// around the list, the tie, and the room in the line before the mark.
+const UNDER_THE_MARK: Pixels = px(8. + 28. + 1. + 9. + 8. - 1.5);
+
+/// What ties the line of a merge, or of one of its worktrees, to the tree:
+/// the thin line of the repository as for every worktree, and the thick
+/// green one from the merge to each of them.
+pub(super) fn ties(line: &Line, colors: &Colors) -> Option<Vec<AnyElement>> {
+    let merge = line.merge?;
+    let green = || div().absolute().w(px(3.)).bg(colors.done);
+    let thin = colors.title_on_stone;
+    if gathered() {
+        let tie = tie(line.last, thin).into_any_element();
+        if merge.folder {
+            let down = (!merge.last).then(|| green().left(px(23.)).top(px(13.)).bottom_0());
+            let across = green().left(px(23.)).top(px(13.)).w(px(13.)).h(px(3.));
+            let drawn = div().absolute().inset_0().children(down).child(across);
+            return Some(vec![tie, drawn.into_any_element()]);
+        }
+        let thread = thread(Thread::Goes { last: merge.last }, colors).into_any_element();
+        return Some(vec![tie, thread]);
+    }
+    if merge.folder {
+        let tie = tie(!merge.others_follow, thin).into_any_element();
+        let down = (!merge.last).then(|| green().left(UNDER_THE_MARK).top(px(24.)).bottom_0());
+        return Some(vec![
+            tie,
+            div().absolute().inset_0().children(down).into_any_element(),
+        ]);
+    }
+    // The line of the repository goes on past them to the others.
+    let passes = div()
+        .flex_shrink_0()
+        .ml(px(16.))
+        .w(px(12.))
+        .when(merge.others_follow, |passes| {
+            passes.border_l_1().border_color(thin)
+        });
+    let from = UNDER_THE_MARK - px(8. + 28.);
+    let down = green().left(from).top_0();
+    let down = if merge.last {
+        down.h(px(16.))
+    } else {
+        down.bottom_0()
+    };
+    let across = green().left(from).top(px(13.)).w(UNDER - from).h(px(3.));
+    let branch = div()
+        .relative()
+        .flex_shrink_0()
+        .w(UNDER)
+        .child(down)
+        .child(across);
+    Some(vec![passes.into_any_element(), branch.into_any_element()])
+}
+
+/// What marks, in a folded list, the merge and the worktrees it puts
+/// together: the green of the tree under each.
+pub(super) fn under_the_cell(line: &Line, colors: &Colors) -> Option<impl IntoElement + use<>> {
+    line.merge?;
+    if gathered() {
+        return Some(
+            div()
+                .absolute()
+                .inset_0()
+                .rounded(px(5.))
+                .border_2()
+                .border_color(colors.done),
+        );
+    }
+    Some(
+        div()
+            .absolute()
+            .left(px(3.))
+            .right(px(3.))
+            .bottom(px(-1.))
+            .h(px(3.))
+            .rounded(px(1.))
+            .bg(colors.done),
+    )
+}
+
 /// What a session that is started for a merge is given.
 fn start() -> StartSession {
     StartSession {
@@ -269,9 +373,32 @@ impl Workspace {
 
     /// Whether a worktree is one of those that are being merged.
     pub(super) fn is_being_merged(&self, place: &Place) -> bool {
-        self.merging(&place.repository).is_some_and(|(_, merge)| {
-            let mut members = merge.members.iter();
-            members.any(|member| member.name == place.worktree)
+        self.member_of_merge(place).is_some()
+    }
+
+    /// What the merge under way knows of a worktree that it puts together
+    /// with others.
+    fn member_of_merge(&self, place: &Place) -> Option<&TogetherMember> {
+        let (_, merge) = self.merging(&place.repository)?;
+        let mut members = merge.members.iter();
+        members.find(|member| place.is_attached() && member.name == place.worktree)
+    }
+
+    /// The worktrees of a repository in their order, without those that a
+    /// merge puts together: they are under its line while it lasts.
+    pub(super) fn in_their_place<'a>(&'a self, repository: &str) -> Vec<&'a str> {
+        let mut order = places::attached(&self.worktrees, repository);
+        order.retain(|name| !self.is_being_merged(&Place::new(repository, name)));
+        order
+    }
+
+    /// Whether the worktrees of a merge are all in the list, where they are
+    /// drawn under its line.
+    fn are_listed(&self, repository: &str, merge: &Together) -> bool {
+        let mut members = merge.members.iter();
+        members.all(|member| {
+            self.worktree(&Place::new(repository, &member.name))
+                .is_some()
         })
     }
 
@@ -415,23 +542,30 @@ impl Workspace {
             return None;
         }
         if let Some(merge) = self.merge_at(place) {
-            let names = names_in_voices(&names_of(merge));
+            // The names are not told again when their lines are right under.
+            let names = (!self.are_listed(&place.repository, merge))
+                .then(|| names_in_voices(&names_of(merge)));
             let state = match merge.step {
                 TogetherStep::Failed(_) => "the tests failed",
                 TogetherStep::Repairing => "being repaired",
                 TogetherStep::Passed(_) => "waits for you",
                 TogetherStep::Stopped(_) => "stopped",
                 TogetherStep::Unknown | TogetherStep::Testing | TogetherStep::Merging => {
-                    return Some(names);
+                    return names;
                 }
             };
-            return Some(Voices::ours(format!("{state} · ")).and(names));
+            return Some(match names {
+                Some(names) => Voices::ours(format!("{state} · ")).and(names),
+                None => Voices::ours(state),
+            });
         }
         let goes_on = self
             .sessions_of(place)
             .any(|session| matches!(status::mark(session), Mark::Working | Mark::Waiting));
-        if self.is_being_merged(place) {
-            return (!goes_on).then(|| Voices::ours("being merged"));
+        if let Some(member) = self.member_of_merge(place) {
+            // Under the line of the merge, it says what it brings.
+            let brings = (!member.summary.is_empty()).then(|| Voices::theirs(&member.summary));
+            return (!goes_on).then(|| brings.unwrap_or_else(|| Voices::ours("being merged")));
         }
         let mut ready = self.said_ready(&place.repository);
         let is_ready = ready.any(|worktree| worktree.name == place.worktree);
