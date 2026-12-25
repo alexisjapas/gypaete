@@ -421,7 +421,10 @@ have the command line alone first.
    directions, with the computers of the local network that wait to be
    paired ([ADR-0062](adr/0062-the-computers-are-kept-on-a-page-of-the-window.md)).
    The icon of every computer is not built.
-4. **Another network**: the choice of a relay.
+4. **Another network**: the choice of a relay, and the QR code of a phone, which
+   names it. Proposed in
+   [ADR-0066](adr/0066-another-network-is-reached-through-a-relay-the-user-chooses.md),
+   not decided; nothing is built.
 
 - Android supervision client: session status, the agent's terminal, sending a
   prompt, answering a permission request.
