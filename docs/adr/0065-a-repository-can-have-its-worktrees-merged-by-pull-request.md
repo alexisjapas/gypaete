@@ -79,8 +79,8 @@ most for a pull request; then it is for the user.
 
 **A comment is only sent by the user**, one by one or all those that are not
 resolved. The agent is told who wrote it, and that it is the text of somebody
-else. One from someone who has no rights on the repository says so before it
-is sent.
+else. One from someone whom GitHub does not say to have rights on the
+repository is marked before it is sent.
 
 **The user agrees to each merge.** "Merge" comes back on the line once GitHub
 says that nothing is in the way. It names the commit, and GitHub makes a merge
@@ -103,6 +103,11 @@ them, not `.gypaete/check`.
 - A merge commit keeps the commits of the agent: git can tell that the branch
   is merged, and deletes it safely. Repositories that only allow squashing or
   rebasing cannot be merged from Gypaete at first.
+- What the main working tree has and GitHub does not goes with the pull
+  request: its question says how many commits that is.
+- Someone whose rights GitHub keeps private, as those of a member of an
+  organization can be, is marked as a stranger.
+- A branch that is pushed to a fork cannot be opened from Gypaete at first.
 - It works on GitHub only, through what `gh` exposes.
 
 ## Alternatives considered

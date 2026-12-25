@@ -484,7 +484,7 @@ removes it. `Together` is what is asked about several of them: which can be
 merged at once, to do it, to give it up, to have an agent repair, to agree to
 what was repaired, and to have the script that runs the tests written; a
 `MergedTogether` event tells that they are. `PushBranch`, `PullBranch` and `FetchRemotes` are what goes on
-with the remotes. `UpdateWorktree` has the agent of a worktree that was ready, and
+with the remotes, and `PullRequestRequest` what goes on with the pull request of a worktree. `UpdateWorktree` has the agent of a worktree that was ready, and
 that a merge made late, asked to take in what was merged, when it is its
 turn, and `LeaveWorktree` takes it out of that line, or all those of the
 repository; what a listing says of each worktree says where it is there. `Propose` puts a session to start to the user, which is then
@@ -1904,7 +1904,34 @@ after a move. Git 2.38 or later is required, and
 checked the first time git is needed: a machine without git still gets
 sessions, and whoever asks for a repository is told what is missing. Git is
 run without a terminal to ask anything on, and what it says when it refuses
-is passed on to the user. Everything GitHub is planned.
+is passed on to the user.
+
+**Exists today, without the window:** the second trait, `Forge`, and its
+implementation with `gh`. The clients can ask the daemon
+(`PullRequestRequest`) for the pull request of a worktree with its checks, for
+the end of the log of a check that failed, and for what people say of it; to
+push the branch and open a pull request; and to have the agent of the worktree
+told of a failure or of a comment. No client does yet: how it shows, how a
+repository chooses it, when GitHub is asked and how it merges are
+[proposed](adr/0065-a-repository-can-have-its-worktrees-merged-by-pull-request.md).
+
+- GitHub is only asked when a client asks. The last answer is kept in memory
+  and goes with the listing of the worktrees, which asks nobody.
+- A pull request is that of a worktree when it is open in the same repository
+  for a branch of that name, or when it has the commit of the worktree or the
+  one that was pushed. So neither a fork with a branch of the same name nor a
+  name that was used before is taken for it.
+- `gh` is run in the main working tree, without a terminal to ask anything on,
+  and ended after a minute. When it is missing, not signed in, or finds no
+  repository of GitHub among the remotes, the message says so and what to do.
+  Gypaete reads no token.
+- What the agent is told waits until it is at rest, in memory only: a daemon
+  that is replaced meanwhile forgets it. The log and the comments are pasted
+  apart from what is asked of it, which is typed: they are the text of a
+  program or of somebody else, who is said to have rights on the repository or
+  not to be known to.
+- A branch that is pushed to a fork cannot be opened: `gh` is told the name of
+  the branch alone.
 
 Using the user's own `git` is the most reliable way to get worktrees right and
 to respect the user's configuration, hooks, credential helpers and commit
@@ -2002,7 +2029,7 @@ power, leaves what the stop before wrote, or nothing.
 | `gypaete-tray` | Binary `gypaete-tray`: the icon of the notification area, with its drawings. | Exists today, on Linux |
 | `gypaete-link` | Binary `gypaete-link`: the link to the other computers of the user, over iroh, and their pairing. The only crate with iroh and tokio. | Exists today, on Linux, without the icon |
 | `gypaete-agents` | Agent adapters: how to start an agent so that it reports its status, and what its reports mean. | Exists today, for Claude Code |
-| `gypaete-git` | Git and GitHub layer: the `git` program behind a trait. | Exists today, for worktrees; the rest in milestones 3 and 6 |
+| `gypaete-git` | Git and GitHub layer: the `git` program behind a trait, and `gh` behind another. | Exists today; pull requests without a client that asks for them |
 
 Dependency direction: UI crates depend on `gypaete-client`; `gypaete-client`
 and `gypaete-daemon` depend on `gypaete-proto`; nothing below the UI depends on
