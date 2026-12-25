@@ -10,6 +10,8 @@ mod card;
 mod computer;
 mod elsewhere;
 mod environment;
+mod git_remote;
+mod others;
 mod reload;
 mod render;
 mod tell;
@@ -62,6 +64,9 @@ const MESSAGE_INPUT_BYTES: u64 = 1024 * 1024;
 
 fn main() -> ExitCode {
     logger::init();
+    if git_remote::is_asked(std::env::args_os().next().as_ref()) {
+        return git_remote::run(&std::env::args_os().skip(1).collect::<Vec<_>>());
+    }
     let args = match computer::take(std::env::args_os().skip(1).collect()) {
         Ok(computer::Arguments::Gypaete(args)) => args,
         Ok(computer::Arguments::Link(args)) => return computer::link(args),
@@ -694,6 +699,7 @@ fn daemon(replace: bool) -> Result<ExitCode, String> {
     let program = std::env::current_exe()
         .map_err(|error| format!("cannot tell where this program is: {error}"))?;
     let directory = RuntimeDir::from_env();
+    let own = program.clone();
     let config = DaemonConfig {
         runtime_dir: directory.clone(),
         launcher: Arc::new(ProcessLauncher {
@@ -702,7 +708,10 @@ fn daemon(replace: bool) -> Result<ExitCode, String> {
         program,
         git: Arc::new(GitCli::default()),
         data_dir: gypaete_daemon::data_dir_from_env(),
-        others: None,
+        others: Some(Arc::new(others::ThroughTheLink {
+            directory: directory.clone(),
+            program: own,
+        })),
     };
     let started = if replace {
         Daemon::replace(config)

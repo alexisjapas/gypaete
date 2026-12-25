@@ -14,6 +14,7 @@ mod book;
 mod bridge;
 mod code;
 mod control;
+mod git;
 mod lines;
 mod link;
 mod nearby;

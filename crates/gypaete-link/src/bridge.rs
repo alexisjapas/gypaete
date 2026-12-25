@@ -67,7 +67,7 @@ pub(crate) struct Daemon {
 }
 
 impl Daemon {
-    async fn connect(&self) -> Result<UnixStream, String> {
+    pub(crate) async fn connect(&self) -> Result<UnixStream, String> {
         let socket = self.directory.daemon_socket();
         match UnixStream::connect(&socket).await {
             Ok(stream) => return Ok(stream),

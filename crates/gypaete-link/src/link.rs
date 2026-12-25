@@ -21,9 +21,10 @@ use serde_json::{Value, json};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::watch;
 
-use crate::book::{Book, Files, now};
+use crate::book::{Book, Computer, Files, now};
 use crate::bridge::{self, Daemon};
 use crate::code::Line;
+use crate::git::GIT_ALPN;
 use crate::pairing::Window;
 
 /// The protocol of two links: the client protocol, carried.
@@ -67,6 +68,8 @@ enum Way {
     In,
     /// This computer dialed the other one.
     Out,
+    /// For one fetch, whoever dialed: not one that clients go through.
+    Git,
 }
 
 struct Tracked {
@@ -406,7 +409,8 @@ impl Link {
                 .map_err(|error| format!("cannot bind {address}: {error}"))?;
         }
         if bound.accepting {
-            builder = builder.alpns(vec![LINK_ALPN.to_vec(), PAIR_ALPN.to_vec()]);
+            let protocols = [LINK_ALPN, GIT_ALPN, PAIR_ALPN];
+            builder = builder.alpns(protocols.map(<[u8]>::to_vec).to_vec());
         }
         builder.bind().await.map_err(|error| {
             let port = bound.addresses.first().map_or(0, SocketAddr::port);
@@ -480,6 +484,7 @@ impl Link {
                 };
                 match connection.alpn() {
                     LINK_ALPN => link.serve(connection).await,
+                    GIT_ALPN => link.serve_git(connection).await,
                     PAIR_ALPN => crate::pairing::asked(link, connection).await,
                     _ => connection.close(code(close::NOT_PAIRED), b"unknown protocol"),
                 }
@@ -491,17 +496,9 @@ impl Link {
     /// client of the daemon.
     async fn serve(self: Arc<Self>, connection: Connection) {
         let key = connection.remote_id();
-        // Read again for each connection, whatever the gate let through.
-        let Some(computer) = self.book.borrow().computer(&key).cloned() else {
-            log::info!("refused a computer that is not paired");
-            connection.close(code(close::NOT_PAIRED), b"not paired");
+        let Some(computer) = self.let_in(&connection) else {
             return;
         };
-        if computer.disconnected {
-            log::info!("refused {}, which is disconnected", computer.name);
-            connection.close(code(close::DISCONNECTED), b"disconnected");
-            return;
-        }
         log::info!("{} connected", computer.name);
         self.track(&key, Way::In, &connection);
         loop {
@@ -521,6 +518,34 @@ impl Link {
         }
     }
 
+    /// The computer a connection comes from, if it is let in; else it is
+    /// closed. The book is read again for each connection, whatever the
+    /// gate let through.
+    fn let_in(&self, connection: &Connection) -> Option<Computer> {
+        let key = connection.remote_id();
+        let Some(computer) = self.book.borrow().computer(&key).cloned() else {
+            log::info!("refused a computer that is not paired");
+            connection.close(code(close::NOT_PAIRED), b"not paired");
+            return None;
+        };
+        if computer.disconnected {
+            log::info!("refused {}, which is disconnected", computer.name);
+            connection.close(code(close::DISCONNECTED), b"disconnected");
+            return None;
+        }
+        Some(computer)
+    }
+
+    /// A paired computer that fetches from a repository of this one (ADR
+    /// 0053).
+    async fn serve_git(self: Arc<Self>, connection: Connection) {
+        if let Some(computer) = self.let_in(&connection) {
+            // Among those that are hung up on with their computer.
+            self.track(&connection.remote_id(), Way::Git, &connection);
+            crate::git::serve(self, connection, computer.name).await;
+        }
+    }
+
     /// Keeps a connection among those the link has, until it ends, and
     /// writes down when the computer was last connected.
     fn track(self: &Arc<Self>, key: &PublicKey, way: Way, connection: &Connection) {
@@ -529,9 +554,18 @@ impl Link {
             way,
             connection: connection.clone(),
         });
-        self.bump();
         let link = Arc::clone(self);
         let (key, connection) = (*key, connection.clone());
+        if way == Way::Git {
+            // It is over soon, and nothing is told of it.
+            tokio::spawn(async move {
+                connection.closed().await;
+                let id = connection.stable_id();
+                lock(&link.connections).retain(|tracked| tracked.connection.stable_id() != id);
+            });
+            return;
+        }
+        self.bump();
         // The address that worked is kept, first, when this computer dialed:
         // one the other dialed from says nothing of where it accepts.
         let worked = (way == Way::Out)
@@ -716,6 +750,30 @@ impl Link {
         if let Some(connection) = held.as_ref().filter(|c| c.close_reason().is_none()) {
             return Ok(connection.clone());
         }
+        let connection = self.dial(key, LINK_ALPN).await?;
+        self.track(key, Way::Out, &connection);
+        *held = Some(connection.clone());
+        Ok(connection)
+    }
+
+    /// A connection of its own to the computer called `name`, to fetch from
+    /// one of its repositories.
+    pub(crate) async fn connect_for_git(self: &Arc<Self>, name: &str) -> Result<Connection, String> {
+        let key = self
+            .book
+            .borrow()
+            .computers
+            .iter()
+            .find(|computer| computer.name == name)
+            .map(|computer| computer.key)
+            .ok_or_else(|| format!("no computer called {name} is paired with this one"))?;
+        let connection = self.dial(&key, GIT_ALPN).await?;
+        self.track(&key, Way::Git, &connection);
+        Ok(connection)
+    }
+
+    /// Dials the computer of `key`, unless it is not to be reached.
+    async fn dial(&self, key: &PublicKey, protocol: &[u8]) -> Result<Connection, String> {
         let computer = self
             .book
             .borrow()
@@ -746,7 +804,7 @@ impl Link {
                 .map(TransportAddr::Ip),
         );
         let connection =
-            match tokio::time::timeout(DIAL_PATIENCE, endpoint.connect(target, LINK_ALPN)).await {
+            match tokio::time::timeout(DIAL_PATIENCE, endpoint.connect(target, protocol)).await {
                 Ok(Ok(connection)) => connection,
                 Ok(Err(error)) => {
                     log::info!("cannot reach {}: {error}", computer.name);
@@ -765,8 +823,6 @@ impl Link {
             };
         log::info!("connected to {}", computer.name);
         lock(&self.refusals).remove(key);
-        self.track(key, Way::Out, &connection);
-        *held = Some(connection.clone());
         Ok(connection)
     }
 
@@ -892,14 +948,14 @@ impl EndpointHooks for Gate {
             // Dialed by this computer, to a key it chose.
             return AfterHandshakeOutcome::accept();
         }
-        let disconnected = connection.alpn() == LINK_ALPN
+        let disconnected = matches!(connection.alpn(), LINK_ALPN | GIT_ALPN)
             && self
                 .book
                 .borrow()
                 .computer(&connection.remote_id())
                 .is_some_and(|computer| computer.disconnected);
         let allowed = match connection.alpn() {
-            LINK_ALPN => {
+            LINK_ALPN | GIT_ALPN => {
                 !disconnected
                     && self
                         .book

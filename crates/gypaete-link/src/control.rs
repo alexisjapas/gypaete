@@ -7,7 +7,8 @@
 //! answers with lines of JSON. `watch` is answered with what the link says
 //! of itself, again each time it changes, for as long as the connection is
 //! open: a window learns from it whether this computer is open, and to how
-//! many it is connected (ADR 0051).
+//! many it is connected (ADR 0051). `git` is answered with a line, then with
+//! the bytes of a `git fetch` (ADR 0053).
 
 use std::sync::Arc;
 
@@ -75,6 +76,15 @@ async fn handle(link: Arc<Link>, stream: UnixStream) {
                 }
             }
         }
+        Some("git") => match (name, text(&request, "repository")) {
+            (Some(name), Some(repository)) => {
+                crate::git::ask(link, read, write, &name, repository).await;
+            }
+            _ => {
+                let why = "say what to fetch, with name and repository";
+                let _ = lines::write(&mut write, &json!({ "error": why })).await;
+            }
+        },
         Some("reload") => {
             link.reload();
             let _ = lines::write(&mut write, &json!({"ok": true})).await;
