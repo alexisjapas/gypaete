@@ -470,6 +470,9 @@ fn a_tour_of_the_list_and_of_what_is_asked() {
     harness.wait_for_window("it is proposed", |window| {
         window.sessions.iter().any(|tab| !tab.proposals.is_empty())
     });
+    // Its tab says it, until its terminal is shown, where it is.
+    show(&mut harness, "proposal-on-its-tab", WIDE);
+    harness.click_on(&format!("tab:{beside}"));
     show(&mut harness, "proposal", ALL);
     harness.click_on("message-of-proposal");
     show(&mut harness, "proposal-whole", WIDE);
@@ -479,6 +482,7 @@ fn a_tour_of_the_list_and_of_what_is_asked() {
     harness.click_on("choose-Agent:Codex");
     show(&mut harness, "proposal-codex", WIDE);
     escape(&mut harness);
+    harness.click_on(&format!("tab:{tabs}"));
     harness.click_on(TERMINALS);
     show(&mut harness, "proposal-elsewhere", WIDE);
     show_under_the_pointer(&mut harness, "hover-plus-selected", "new-terminal");

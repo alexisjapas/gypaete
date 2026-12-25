@@ -1459,9 +1459,15 @@ one that is shown is brought into sight. From the list and the tabs:
 - **A branch is given another name** from the menu of the line of its
   worktree: the name is typed in a line that starts as the one it has. The
   worktree stays where it is.
-- **A session that an agent proposes** is shown between the tabs and the
-  terminal of the place that agent is in: what it is about, the agent, the
-  name of the worktree and the whole message. The button that starts it says
+- **A session that an agent proposes** is shown at the top of the terminal
+  of that agent, as wide as it
+  ([ADR-0063](adr/0063-a-proposal-is-shown-in-the-terminal-of-its-agent.md)):
+  in its own tile when several terminals share the screen, where only its
+  rows change, and above all of them for what a closed session proposed in
+  the main working tree. It has half of that height at most, and scrolls
+  beyond; in a narrow tile its buttons go under what it is about. It shows
+  what it is about, the agent, the name of the worktree and the whole
+  message. The button that starts it says
   the model and the effort, as in "Start Opus, high", in the color of the
   agent; it leaves on the screen what is there. The arrow beside it opens a
   menu to change the agent, the model and the effort, for this proposal only,
@@ -1470,9 +1476,11 @@ one that is shown is brought into sight. From the list and the tabs:
   takes the keys once it is clicked, Enter dismisses with what is written
   there and Escape gives the keys back to the terminal. No other key does any
   of it.
-  From another place, the line of the worktree says that something is
-  proposed, unless an agent waits there.
-- **A request that is handed over** is shown in the same place, in both
+  While its terminal is not on the screen, its tab says "proposes", or
+  "proposes 2". From another place, the line of the worktree says that
+  something is proposed, unless an agent waits there.
+- **A request that is handed over** is shown between the tabs and the
+  terminals, across all of them, in both
   worktrees. Where it comes from: where it goes, why it is not given yet,
   then that it was, until "Dismiss". Where it goes: the same until it is
   written. "Withdraw" takes it back until then, "Show" leads to the agent it

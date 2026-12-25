@@ -198,12 +198,18 @@ impl Workspace {
     /// do: the one that has the keys is marked. While a tab is being
     /// started, it is shown where the one it takes the place of was. `None`
     /// when one tab is shown at a time.
-    pub(super) fn shared(&self, look: Look, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn shared(
+        &self,
+        look: Look,
+        height: Pixels,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let layout = self.layouts.get(&self.place)?;
         let panes = match &self.selection {
             Selection::Session(session) => Panes {
                 starting: None,
                 focused: Some(session),
+                height,
             },
             // In the place that is shown: where the tab that was looked at
             // last is.
@@ -213,12 +219,14 @@ impl Workspace {
                     self.last_look_at(&self.place)
                         .filter(|last| layout.holds(last))?,
                 ),
+                height,
             },
             // A worktree that is being made is not this place.
             Selection::Starting(_, Some(_)) => return None,
             Selection::Nothing => Panes {
                 starting: None,
                 focused: None,
+                height,
             },
         };
         Some(self.layout(layout, &[], panes, look, cx))
@@ -368,12 +376,21 @@ impl Workspace {
                 .into_any_element(),
             (_, None) => div().size_full().into_any_element(),
         };
+        // What its agent proposes is at its top, as wide as it: the
+        // terminal has the rest, and only its rows change.
+        let proposed = self
+            .session(tab)
+            .and_then(|tab| self.proposed_by(tab, look, panes.height, cx));
         div()
             .id(SharedString::from(format!("pane-{tab}")))
             .named(&self.drawn, || format!("pane:{tab}"))
             .relative()
             .size_full()
             .overflow_hidden()
+            .flex()
+            .flex_col()
+            .children(proposed)
+            .child(div().relative().flex_1().min_h_0().child(content))
             // A click there gives it the keys, before its terminal hears of
             // the click.
             .capture_any_mouse_down(cx.listener(move |this, _: &MouseDownEvent, window, cx| {
@@ -381,7 +398,6 @@ impl Workspace {
                     this.select(to_select.clone(), window, cx);
                 }
             }))
-            .child(content)
             .when(has_keys, |pane| pane.child(focus_mark(colors.accent)))
             .children(self.drop_target(tab, look, cx))
             .into_any_element()
@@ -465,6 +481,9 @@ struct Panes<'a> {
     starting: Option<&'a Entity<TerminalView>>,
     /// The tab that has the keys.
     focused: Option<&'a SessionId>,
+    /// How high the window is: what a proposal is started with is chosen in
+    /// a menu that fits in it.
+    height: Pixels,
 }
 
 /// Lays something over the part of a terminal a tab that is dropped there
