@@ -465,6 +465,7 @@ mod tests {
             exit: None,
             pid: 1,
             agent: agent.to_owned(),
+            model: String::new(),
             status: gypaete_proto::Status::Idle,
             status_detail: String::new(),
             status_unix_ms: 0,

@@ -23,7 +23,7 @@ use gypaete_proto::{
     MergedTogether, Proposal, Query, QueryAnswer, Question, QuestionRequest, QuestionStep,
     ReadChange, ReadLines, Readiness, Receiver, RemoteBranch, RepositoryInfo, Resize, Sender,
     ServerEvent, ServerMessage, ServerReply, SessionId, SessionInfo, StartSession, Status,
-    Together, TogetherRequest, TogetherStep, UpdateStep, WorktreeInfo,
+    Together, TogetherRequest, TogetherStep, UpdateStep, Usage, UsageLimit, WorktreeInfo,
 };
 use gypaete_term::{GridSize, Modes, Snapshot};
 
@@ -541,14 +541,14 @@ impl TestClient {
             )
         });
         match event {
-            ServerEvent::SessionChanged(info) => info,
+            ServerEvent::SessionChanged(info) => *info,
             other => unreachable!("{other:?}"),
         }
     }
 
     fn try_create(&mut self, create: CreateSession) -> Result<SessionInfo, ErrorReply> {
         match self.request(ClientRequest::CreateSession(create)) {
-            ServerReply::Session(session) => Ok(session),
+            ServerReply::Session(session) => Ok(*session),
             ServerReply::Error(error) => Err(error),
             other => panic!("expected the session, got {other:?}"),
         }
@@ -576,7 +576,7 @@ impl TestClient {
             start,
         };
         match self.request(request) {
-            ServerReply::Session(session) => Ok(session),
+            ServerReply::Session(session) => Ok(*session),
             ServerReply::Error(error) => Err(error),
             other => panic!("expected the session, got {other:?}"),
         }
@@ -584,7 +584,7 @@ impl TestClient {
 
     fn attach(&mut self, session: &SessionId) -> SessionInfo {
         match self.request(ClientRequest::Attach(session.clone())) {
-            ServerReply::Session(session) => session,
+            ServerReply::Session(session) => *session,
             other => panic!("expected the session, got {other:?}"),
         }
     }
@@ -1276,7 +1276,10 @@ fn a_stopped_session_is_started_again_from_what_its_terminal_showed() {
             ServerEvent::SessionChanged(_) | ServerEvent::SessionAdded(_)
         )
     });
-    assert_eq!(event, ServerEvent::SessionChanged(started.clone()));
+    assert_eq!(
+        event,
+        ServerEvent::SessionChanged(Box::new(started.clone()))
+    );
 
     // What the terminal showed is there, and below it a program that is
     // neither a shell nor an agent is only run again when the user says
@@ -1682,7 +1685,7 @@ fn subscribers_hear_about_sessions() {
 
     let session = actor.create(r"read -r _; printf '\033]2;working\007'; read -r _; exit 4");
     let added = watcher.event(|event| matches!(event, ServerEvent::SessionAdded(_)));
-    assert_eq!(added, ServerEvent::SessionAdded(session.clone()));
+    assert_eq!(added, ServerEvent::SessionAdded(Box::new(session.clone())));
 
     actor.type_text(&session.id, "\r");
     watcher.event(
@@ -2155,6 +2158,46 @@ fn what_an_agent_reports_reaches_the_clients_and_survives_the_daemon() {
     assert_eq!(
         client.status(&session, Status::Done).status_detail,
         "All tests pass."
+    );
+}
+
+#[test]
+fn the_model_an_agent_says_it_runs_is_told_as_soon_as_it_changes() {
+    let directory = TestDir::new();
+    let _daemon = directory.start();
+    let agent = text(&write_program(
+        &directory.0.path().join("bin").join("claude"),
+        "#!/bin/sh\nexec cat\n",
+    ));
+    let mut client = directory.client();
+    client.expect_ok(ClientRequest::Subscribe);
+    let session = client
+        .create_agent(&agent, &[], "")
+        .expect("the agent starts")
+        .id;
+    let model_is = |client: &mut TestClient, model: &str| {
+        client.event(|event| {
+            matches!(
+                event,
+                ServerEvent::SessionChanged(info) if info.id == session && info.model == model
+            )
+        });
+    };
+
+    let started = AgentEvent::new(AgentEventKind::Started).model("claude-haiku-5-5");
+    client.report(&session, started);
+    model_is(&mut client, "claude-haiku-5-5");
+    // After `/model`, the status stays what it was and the model is news.
+    let active = AgentEvent::new(AgentEventKind::Active);
+    client.report(&session, active.clone());
+    client.status(&session, Status::Working);
+    client.report(&session, active.model("claude-sonnet-5-5"));
+    model_is(&mut client, "claude-sonnet-5-5");
+    let listed = client.list();
+    let listed = listed.iter().find(|listed| listed.id == session);
+    assert_eq!(
+        listed.map(|listed| listed.model.as_str()),
+        Some("claude-sonnet-5-5")
     );
 }
 
@@ -5301,4 +5344,65 @@ fn a_question_is_answered_after_the_daemon_was_started_again() {
     assert_eq!(questions(&mut client).len(), 1);
     let unknown = about(QuestionRequest::ReadDocument(id + 9));
     assert_eq!(client.expect_error(unknown).code, ErrorCode::NotFound);
+}
+
+#[test]
+fn what_agents_say_of_their_limits_is_kept_for_their_account() {
+    let directory = TestDir::new();
+    let _daemon = directory.start();
+    let agent = directory.fake_agent();
+    let mut client = directory.client();
+    let mut watcher = directory.client();
+    watcher.expect_ok(ClientRequest::Subscribe);
+    let listed = |client: &mut TestClient| match client.request(ClientRequest::ListUsage) {
+        ServerReply::Usage(usage) => usage,
+        other => panic!("expected the usage, got {other:?}"),
+    };
+    assert_eq!(listed(&mut client), []);
+
+    let said = |mark: &str, used_percent: f64| Usage {
+        agent: "claude".to_owned(),
+        limits: vec![UsageLimit {
+            minutes: UsageLimit::FIVE_HOURS,
+            used_percent,
+            resets_at: 1_798_161_000,
+        }],
+        mark: mark.to_owned(),
+        told_at: 0,
+    };
+    let report = |client: &mut TestClient, session: &SessionId, usage: Usage| {
+        client.request(ClientRequest::ReportUsage {
+            session: session.clone(),
+            usage,
+        })
+    };
+    let first = client.create_agent(&agent, &[], "").expect("starts").id;
+    let second = client.create_agent(&agent, &[], "").expect("starts").id;
+    assert_eq!(report(&mut client, &first, said("a", 20.)), ServerReply::Ok);
+    watcher.event(|event| *event == ServerEvent::UsageChanged);
+    assert_eq!(
+        report(&mut client, &second, said("b", 30.)),
+        ServerReply::Ok
+    );
+    watcher.event(|event| *event == ServerEvent::UsageChanged);
+    // The first one says again what it said: it is older than what the
+    // second one said, and is not news.
+    assert_eq!(report(&mut client, &first, said("a", 20.)), ServerReply::Ok);
+    let usage = listed(&mut watcher);
+    assert_eq!(usage.len(), 1);
+    assert_eq!(usage[0].limits, said("", 30.).limits);
+    assert!(usage[0].told_at > 0 && usage[0].mark.is_empty());
+
+    // A session speaks only for the agent it runs.
+    let shell = client.create("cat").id;
+    let refused = report(&mut client, &shell, said("c", 1.));
+    assert!(matches!(refused, ServerReply::Error(_)), "{refused:?}");
+    let mut codex = said("c", 1.);
+    codex.agent = "codex".to_owned();
+    let refused = report(&mut client, &first, codex);
+    assert!(matches!(refused, ServerReply::Error(_)), "{refused:?}");
+    assert_eq!(listed(&mut client), usage);
+    for session in [first, second, shell] {
+        client.expect_ok(ClientRequest::CloseSession(session));
+    }
 }

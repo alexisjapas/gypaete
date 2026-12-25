@@ -241,6 +241,26 @@ again and again. The use of the processor can only be read at intervals. The
 project has no periodic timer and does not want one: such a monitor could
 only read while it is on the screen, and that needs a decision.
 
+## An agent that organizes the others
+
+Put off by the owner on 2026-12-25. Their aim is many agents on many different
+things, with less and less need to talk to them. One session already does part
+of it by hand: they talk with it, and it writes what the others are started
+with.
+
+What it would add: a list of tasks, each with what tells that it is done and
+which others it has to wait for; two tasks on the same part of the code sent one
+after the other; decisions prepared, to be answered together.
+
+What it would not do is approve everything. Checking and merging are rules, and
+a program follows them better. In a study of agents left to organize
+themselves, one that had made itself the coordinator
+[became the bottleneck](https://metr.org/blog/2026-11-20-q4-2026-capability-update/).
+
+It comes after what makes a task need the user less: fewer conflicts between
+branches, worktrees merged together as the usual way, and a review by an agent
+that did not write the change. Nothing of it was built.
+
 ## Several users
 
 Thought of by the owner on 2026-12-24, for much later and to be discussed

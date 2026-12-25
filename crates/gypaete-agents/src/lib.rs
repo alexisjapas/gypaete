@@ -20,7 +20,7 @@ use std::io;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
-use gypaete_proto::{AgentEvent, AgentModel, Question};
+use gypaete_proto::{AgentEvent, AgentModel, Question, Usage};
 use gypaete_term::Snapshot;
 use serde_json::{Value, json};
 
@@ -561,6 +561,16 @@ impl Agent {
         match self {
             Agent::Claude => claude::event(payload),
             Agent::Codex => codex::event(payload),
+        }
+    }
+
+    /// What the agent says of the limits of its account in what it gives its
+    /// status line: `payload` (ADR 0048). `None` when it says nothing of
+    /// them, and for an agent that has no status line Gypaete is given.
+    pub fn usage(self, payload: &[u8]) -> Option<Usage> {
+        match self {
+            Agent::Claude => claude::usage(payload),
+            Agent::Codex => None,
         }
     }
 }

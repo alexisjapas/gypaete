@@ -20,7 +20,7 @@ use gypaete_proto::{
     AgentChoice, AgentEvent, AgentEventKind, AgentInfo, ClientMessage, ClientRequest,
     CreateSession, ErrorCode, ErrorReply, HostMessage, HostRequest, InWorktree, Input, Proposal,
     QuestionRequest, ReadLines, ServerEvent, ServerMessage, ServerReply, SessionId, SessionInfo,
-    StartSession, Status, WorktreeInfo,
+    StartSession, Status, Usage, WorktreeInfo,
 };
 use gypaete_term::pty::Command;
 use gypaete_term::{EmulatorConfig, Palette};
@@ -36,6 +36,7 @@ use crate::questions::Questions;
 use crate::records::{Record, Records};
 use crate::repositories::{Closing, Pending, Relocated, Removal, Repositories, Running, moved};
 use crate::updates::{Merged, Updates};
+use crate::usage::Usages;
 
 pub(crate) use self::together::Done;
 use self::together::Merges;
@@ -330,6 +331,8 @@ pub(crate) struct Registry {
     handovers: Handovers,
     /// What agents ask the user, and what the user follows.
     questions: Questions,
+    /// What the agents said of the limits of their accounts.
+    usages: Usages,
     /// Those that are being started, each with the request for it.
     accepted: Vec<(Request, u64)>,
     /// What is to be written to the agents that run.
@@ -406,6 +409,7 @@ impl Registry {
             proposals: Proposals::new(now_ms()),
             handovers: Handovers::new(now_ms()),
             questions,
+            usages: Usages::default(),
             accepted: Vec::new(),
             messages: Messages::default(),
             updates: Updates::default(),
@@ -498,13 +502,19 @@ impl Registry {
                         // session, which has changed.
                         Some(waiting) => {
                             for request in waiting {
-                                self.reply(request, ServerReply::Session(info.clone()));
+                                self.reply(request, ServerReply::Session(Box::new(info.clone())));
                             }
-                            self.announce(&ServerEvent::SessionChanged(info.clone()), Vec::new());
+                            self.announce(
+                                &ServerEvent::SessionChanged(Box::new(info.clone())),
+                                Vec::new(),
+                            );
                         }
                         None => {
-                            self.reply(creator, ServerReply::Session(info.clone()));
-                            self.announce(&ServerEvent::SessionAdded(info.clone()), Vec::new());
+                            self.reply(creator, ServerReply::Session(Box::new(info.clone())));
+                            self.announce(
+                                &ServerEvent::SessionAdded(Box::new(info.clone())),
+                                Vec::new(),
+                            );
                         }
                     }
                     if let Some(proposal) = accepted {
@@ -788,6 +798,13 @@ impl Registry {
                 words,
                 besides,
             } => self.tell_agent(request, &session, &words, &besides),
+            ClientRequest::ReportUsage { session, usage } => {
+                self.usage_said(request, &session, usage);
+            }
+            ClientRequest::ListUsage => {
+                let usage = self.usages.list();
+                self.reply(request, ServerReply::Usage(usage));
+            }
             ClientRequest::AddRepository { path, name } => {
                 self.work(request, Work::Changes, move |all| {
                     all.add(&path, &name).map(ServerReply::Repository)
@@ -1173,7 +1190,7 @@ impl Registry {
             } else {
                 continue;
             };
-            self.announce(&ServerEvent::SessionChanged(info), attached);
+            self.announce(&ServerEvent::SessionChanged(Box::new(info)), attached);
         }
     }
 
@@ -1323,7 +1340,7 @@ impl Registry {
         };
         session.info.proposals = self.proposals.of(id);
         let (info, attached) = (session.info.clone(), session.attached());
-        self.announce(&ServerEvent::SessionChanged(info), attached);
+        self.announce(&ServerEvent::SessionChanged(Box::new(info)), attached);
     }
 
     /// Notes that a request is over that could be to start what was
@@ -1518,7 +1535,7 @@ impl Registry {
         // it is started, which is what was wanted.
         if let Some(session) = self.sessions.get(id) {
             let info = session.info.clone();
-            self.reply(request, ServerReply::Session(info));
+            self.reply(request, ServerReply::Session(Box::new(info)));
             return;
         }
         // Asked twice: one host is started, and both are answered.
@@ -1708,6 +1725,33 @@ impl Registry {
             .into_iter()
             .map(|(_, request, event)| (request, event))
             .collect()
+    }
+
+    /// Takes in what the agent of a session that runs said of the limits of
+    /// its account. Only the agent the session was started as speaks for
+    /// one: a program run in a terminal cannot speak for another.
+    fn usage_said(&mut self, request: Request, session: &SessionId, usage: Usage) {
+        let Some(running) = self.sessions.get(session) else {
+            self.not_running(request, session);
+            return;
+        };
+        if running.info.agent != usage.agent || Agent::from_name(&usage.agent).is_none() {
+            self.fail(
+                request,
+                ErrorCode::Invalid,
+                format!("session {session} does not run {}", usage.agent),
+            );
+            return;
+        }
+        log::debug!(
+            "session {session} said what is left of the account of {}",
+            usage.agent
+        );
+        let changed = self.usages.report(session, usage, now_s());
+        self.reply(request, ServerReply::Ok);
+        if changed {
+            self.announce(&ServerEvent::UsageChanged, Vec::new());
+        }
     }
 
     /// Takes in what the agent of a session that runs reports. A hook that
@@ -2031,7 +2075,7 @@ impl Registry {
         if let Some(previous) = previous {
             self.unsubscribe(id, previous);
         }
-        self.reply(request, ServerReply::Session(info));
+        self.reply(request, ServerReply::Session(Box::new(info)));
     }
 
     fn detach(&mut self, client: u64, id: &SessionId) {
@@ -2223,7 +2267,7 @@ impl Registry {
                     return;
                 };
                 let attached = session.attached();
-                self.announce(&ServerEvent::SessionChanged(info), attached);
+                self.announce(&ServerEvent::SessionChanged(Box::new(info)), attached);
             }
             HostMessage::Frame {
                 subscription,
@@ -2375,7 +2419,7 @@ impl Registry {
             if !self.sessions.contains_key(&id)
                 && let Some(stopped) = self.records.get(&id).map(|record| self.stopped(record))
             {
-                self.announce(&ServerEvent::SessionChanged(stopped), Vec::new());
+                self.announce(&ServerEvent::SessionChanged(Box::new(stopped)), Vec::new());
             }
         }
     }
@@ -2432,6 +2476,7 @@ impl Registry {
         };
         session.host.close();
         self.proposals.forget(id, &mut self.messages);
+        self.usages.forget(id);
         let attached = session.attached();
         let closed = session.closing;
         let mut changed = Vec::new();
@@ -2485,7 +2530,7 @@ impl Registry {
             self.reply(request, ServerReply::Ok);
         }
         match stopped {
-            Some(info) => self.announce(&ServerEvent::SessionChanged(info), attached),
+            Some(info) => self.announce(&ServerEvent::SessionChanged(Box::new(info)), attached),
             None => self.announce(&ServerEvent::SessionRemoved(id.clone()), attached),
         }
         self.tell_handovers(changed);
@@ -2733,6 +2778,11 @@ impl Starting {
         };
         Ok((host, reader, record))
     }
+}
+
+/// The time, in seconds since the Unix epoch.
+fn now_s() -> i64 {
+    i64::try_from(now_ms() / 1000).unwrap_or(i64::MAX)
 }
 
 /// The time, in milliseconds since the Unix epoch.
