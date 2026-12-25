@@ -11,9 +11,9 @@ use gpui::{
 use gypaete_client::SessionInfo;
 
 use super::bones::GROUND;
+use super::list::{can_be_dragged, name_of_line, name_of_part};
 use super::look::{
-    Ground, HEADER_HEIGHT, Look, PLUS, SMALL_TEXT_SIZE, TERMINALS, TEXT_SIZE, Tip, can_be_dragged,
-    name_of_line, name_of_part, small, touched,
+    Ground, HEADER_HEIGHT, Look, PLUS, SMALL_TEXT_SIZE, TERMINALS, TEXT_SIZE, Tip, small, touched,
 };
 use super::{DaemonBuild, Workspace, order, remotes, together};
 use crate::drawn::Named as _;

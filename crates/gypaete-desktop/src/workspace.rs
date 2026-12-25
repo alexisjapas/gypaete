@@ -16,6 +16,7 @@ mod folded;
 mod frame;
 mod handovers;
 mod keys;
+mod list;
 mod look;
 mod menus;
 mod notifications;
