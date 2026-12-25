@@ -10,8 +10,8 @@ use gpui::{
     App, Bounds, ClipboardItem, Context, Element, ElementId, ElementInputHandler, Entity,
     EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, Hsla,
     InspectorElementId, KeyDownEvent, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
-    Pixels, Point, SharedString, Style, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window,
-    WrappedLine, div, fill, point, prelude::*, px, relative, size,
+    Pixels, Point, SharedString, Style, TextAlign, TextRun, TextStyle, UTF16Selection,
+    UnderlineStyle, Window, WrappedLine, div, fill, point, prelude::*, px, relative, size,
 };
 
 /// What is written, and where typing goes in it. Places in it are in bytes,
@@ -565,9 +565,16 @@ fn rows_of(line: &WrappedLine) -> usize {
 struct Written(Entity<TextBox>);
 
 impl Written {
-    fn shape(&self, width: Option<Pixels>, window: &Window, cx: &App) -> Vec<WrappedLine> {
+    /// `style` is that of the box: what the window has while the layout is
+    /// measured is not.
+    fn shape(
+        &self,
+        width: Option<Pixels>,
+        style: &TextStyle,
+        window: &Window,
+        cx: &App,
+    ) -> Vec<WrappedLine> {
         let shown = self.0.read(cx);
-        let style = window.text_style();
         let is_empty = shown.text.text.is_empty();
         let (text, color) = if is_empty {
             (shown.hint.clone(), shown.inks.hint)
@@ -626,13 +633,14 @@ impl Element for Written {
         let mut style = Style::default();
         style.size.width = relative(1.).into();
         let line_height = window.line_height();
+        let text_style = window.text_style();
         let shaped = Written(self.0.clone());
         let layout = window.request_measured_layout(style, move |known, available, window, cx| {
             let width = known.width.or(match available.width {
                 gpui::AvailableSpace::Definite(width) => Some(width),
                 _ => None,
             });
-            let lines = shaped.shape(width, window, cx);
+            let lines = shaped.shape(width, &text_style, window, cx);
             let rows = lines.iter().map(rows_of).sum::<usize>().max(1);
             size(width.unwrap_or_default(), line_height * rows as f32)
         });
@@ -649,7 +657,7 @@ impl Element for Written {
         cx: &mut App,
     ) -> Option<DrawnText> {
         Some(DrawnText {
-            lines: self.shape(Some(bounds.size.width), window, cx),
+            lines: self.shape(Some(bounds.size.width), &window.text_style(), window, cx),
             line_height: window.line_height(),
             origin: bounds.origin,
         })

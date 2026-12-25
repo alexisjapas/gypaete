@@ -606,11 +606,15 @@ sequenceDiagram
   Claude Code says into one of seven events (started, turn started, active,
   blocked, unblocked, turn ended, ended) and sends it to the daemon. It
   always succeeds, and prints nothing, so that it does not change what the
-  agent does; without a daemon it gives up at once. There is one exception:
-  the hook that starts a conversation answers with a few sentences for the
+  agent does; without a daemon it gives up at once. There are two exceptions.
+  The hook that starts a conversation answers with a few sentences for the
   agent: in a worktree, on how to say that its work there is ready to be
   merged (see [Worktrees](#worktrees)), and for Claude Code, on how to mark a
-  command that does not end by itself.
+  command that does not end by itself. The hook that starts a turn of Claude
+  Code says that it takes a note, and the daemon may answer it with one: what
+  the agent is to be told without a turn of its own, as that a proposal of it
+  was dismissed (see "What is off topic" in [Worktrees](#worktrees)). It is printed
+  as context of what the agent is asked.
 - **Taking a conversation up again.** What Claude Code reports carries the
   identifier of its conversation, which the daemon keeps with the session.
   A session that is started again is given the options it was first started
@@ -1062,6 +1066,21 @@ command line, and from the window for what is said at the end:
   three, and did a follow-up where it was. Codex is answered the same, which
   was not tried.
 
+  When the user dismisses a proposal
+  ([ADR-0047](adr/0047-an-agent-is-told-that-its-proposal-was-dismissed.md),
+  proposed), the agent that proposed it is told, if it is Claude Code and its
+  session still runs; one that is replaced by another of the same name tells
+  nothing. With the reason the user gives,
+  `messages.rs` writes it a message as soon as it is at rest, which takes
+  along those dismissed without a reason that it was not told of yet.
+  Without one, nothing is worth waking it: the hook that reports the start of
+  its next turn says it can hand the agent a note, and the daemon answers it
+  with one, which Claude Code takes as context of what it is asked. A hook of
+  before does not say so and is answered as before, and the note waits for
+  the next one. Either way the agent is told that there is nothing to do
+  again for it, and `gypaete propose` tells it beforehand that it would be.
+  Nothing of it is kept on disk.
+
 - **What waits for the user**
   ([ADR-0043](adr/0043-what-waits-for-the-user-is-kept-in-one-panel.md)).
   `gypaete ask`, typed by an agent in its session, reads a context and one to
@@ -1150,8 +1169,11 @@ one that is shown is brought into sight. From the list and the tabs:
   the model and the effort, as in "Start Opus, high", in the color of the
   agent; it leaves on the screen what is there. The arrow beside it opens a
   menu to change the agent, the model and the effort, for this proposal only,
-  which stays open while they are chosen. "Dismiss" forgets the proposal. No
-  key does any of it.
+  which stays open while they are chosen. "Dismiss" forgets the proposal, and
+  the box beside it, "Reason", says why to the agent that proposed it: it
+  takes the keys once it is clicked, Enter dismisses with what is written
+  there and Escape gives the keys back to the terminal. No other key does any
+  of it.
   From another place, the line of the worktree says that something is
   proposed, unless an agent waits there.
 - **A request that is handed over** is shown in the same place, in both

@@ -233,7 +233,12 @@ passes it on with `gypaete propose` instead of mixing the two.
   working tree has checked out.
 
 You see the message the new agent would get, with the agent, the model and the
-effort, which you can change. Nothing starts until you click "Start". Claude
+effort, which you can change. Nothing starts until you click "Start".
+"Dismiss" tells the agent that proposed it that it will not be started, if it
+is Claude Code. To say why, click "Reason" beside it and write it: Enter
+dismisses with your words, which the agent is given as soon as it is at rest.
+Without a reason it is not interrupted: it is told as its next turn starts.
+Claude
 Code and Codex are told of it when they start in a repository Gypaete knows;
 only Claude Code can be handed a request.
 

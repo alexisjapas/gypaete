@@ -1,20 +1,24 @@
 //! The sessions the agents of the place that is shown propose to start
 //! (ADR 0031 and 0038): between the tabs and the terminal, where they cover nothing
 //! and take no key. Only a click starts one: a key could be meant for the
-//! terminal.
+//! terminal. The box of why one is dismissed takes the keys once it is
+//! clicked, as any box.
 
 use gpui::{
-    Anchor, AnyElement, ClickEvent, Context, FontWeight, MouseButton, MouseDownEvent, Pixels,
-    SharedString, Window, anchored, deferred, div, point, prelude::*, px,
+    Anchor, AnyElement, ClickEvent, Context, Entity, Focusable as _, FontWeight, MouseButton,
+    MouseDownEvent, Pixels, SharedString, Subscription, Window, anchored, deferred, div, point,
+    prelude::*, px,
 };
 use gypaete_client::{AgentChoice, CreateSession, Proposal, SessionInfo};
 
 use super::look::{Look, button, menu_box, small};
+use super::questions::box_inks;
 use super::{Menu, Said, Workspace, session_to_create};
 use crate::choice::{self, Part};
 use crate::describe;
 use crate::drawn::Named as _;
 use crate::marks;
+use crate::text_box::{TextBox, TextBoxEvent};
 use crate::theme::Words as _;
 
 /// How much of what the new agent is asked is shown at first, in
@@ -29,6 +33,22 @@ const SUMMARY_WIDTH: Pixels = px(200.);
 /// What is around the menu of what it is started with, from the edges of the
 /// window.
 const AROUND_THE_MENU: Pixels = px(4.);
+/// How wide the box is that says why one is dismissed.
+const REASON_WIDTH: Pixels = px(170.);
+
+/// Why the user dismisses a proposal, as they write it, and what keeps the
+/// window listening to it.
+pub(crate) struct Reason {
+    text: Entity<TextBox>,
+    _subscription: Subscription,
+}
+
+#[cfg(test)]
+impl Reason {
+    pub(crate) fn written<'a>(&self, cx: &'a gpui::App) -> &'a str {
+        self.text.read(cx).text()
+    }
+}
 
 /// The beginning of a message, on one line. `None` when that would be all
 /// of it.
@@ -95,7 +115,9 @@ impl Workspace {
         } else {
             div()
                 .flex()
+                .items_center()
                 .gap(px(8.))
+                .child(self.reason_box(id, look, cx))
                 .child(
                     button(("dismiss-proposal", id), "Dismiss", false, look)
                         .named(&self.drawn, || "dismiss-proposal".to_owned())
@@ -140,6 +162,65 @@ impl Workspace {
             )
             .children(self.message_to_an_agent(key, &proposal.message, look, cx))
             .into_any_element()
+    }
+
+    /// Where the user says why they dismiss a proposal, if they want to:
+    /// until it is clicked, it is only its hint. Then it takes the keys,
+    /// Enter dismisses with what is written there, and Escape gives the keys
+    /// back to the terminal.
+    fn reason_box(&self, id: u64, look: Look, cx: &mut Context<Self>) -> AnyElement {
+        let colors = look.colors;
+        let place = div()
+            .id(("reason-of-proposal", id))
+            .named(&self.drawn, || "reason-of-proposal".to_owned())
+            .relative()
+            .w(REASON_WIDTH)
+            .px(px(10.))
+            .py(px(5.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(colors.line)
+            .bg(colors.background)
+            // What the user writes there is in their words.
+            .theirs();
+        match self.reasons.get(&id) {
+            Some(reason) => {
+                reason.text.update(cx, |text, _| text.fit(box_inks(look)));
+                place.child(reason.text.clone()).into_any_element()
+            }
+            None => place
+                .cursor_text()
+                .hover(move |style| style.border_color(colors.accent))
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.write_reason(id, look, window, cx);
+                }))
+                .text_color(colors.dim)
+                .ours()
+                .child(SharedString::from("Reason"))
+                .into_any_element(),
+        }
+    }
+
+    /// Opens the box of why a proposal is dismissed, and gives it the keys.
+    fn write_reason(&mut self, id: u64, look: Look, window: &mut Window, cx: &mut Context<Self>) {
+        let text = cx.new(|cx| TextBox::new("", "", box_inks(look), cx));
+        let subscription =
+            cx.subscribe_in(
+                &text,
+                window,
+                move |this, _, event, window, cx| match event {
+                    TextBoxEvent::Changed => cx.notify(),
+                    TextBoxEvent::Done => this.dismiss_proposal(id, window, cx),
+                    TextBoxEvent::Cancelled => this.show_selection(window, cx),
+                },
+            );
+        window.focus(&text.focus_handle(cx), cx);
+        let reason = Reason {
+            text,
+            _subscription: subscription,
+        };
+        self.reasons.insert(id, reason);
+        cx.notify();
     }
 
     /// What a proposal is started with: what the user chose, or else what was
@@ -345,6 +426,18 @@ impl Workspace {
         let of_tabs = self.sessions.iter().flat_map(|tab| &tab.proposals);
         let there: Vec<u64> = of_tabs.map(|proposal| proposal.id).collect();
         self.chosen.retain(|id, _| there.contains(id));
+        // Its box goes with it, and the keys it had go back to the terminal.
+        let gone = self.reasons.keys().filter(|id| !there.contains(id));
+        let gone: Vec<u64> = gone.copied().collect();
+        let mut had_the_keys = false;
+        for id in gone {
+            if let Some(reason) = self.reasons.remove(&id) {
+                had_the_keys |= reason.text.focus_handle(cx).is_focused(window);
+            }
+        }
+        if had_the_keys {
+            self.show_selection(window, cx);
+        }
         let choosing = self.menu.as_ref().and_then(|menu| menu.choice);
         if choosing.is_some_and(|id| !there.contains(&id)) {
             self.menu = None;
@@ -449,11 +542,16 @@ impl Workspace {
         .detach();
     }
 
+    /// Dismisses a proposal, with what is written in its box, which tells
+    /// its agent why.
     fn dismiss_proposal(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         let Some(client) = self.client.clone() else {
             return;
         };
-        let dismissing = cx.background_spawn(async move { client.dismiss_proposal(id, "") });
+        let reason = self.reasons.get(&id);
+        let reason = reason.map(|reason| reason.text.read(cx).text().trim().to_owned());
+        let reason = reason.unwrap_or_default();
+        let dismissing = cx.background_spawn(async move { client.dismiss_proposal(id, &reason) });
         cx.spawn_in(window, async move |this, cx| {
             if let Err(error) = dismissing.await {
                 let _ = this.update_in(cx, |this, window, cx| {

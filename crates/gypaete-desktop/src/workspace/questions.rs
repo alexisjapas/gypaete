@@ -1037,7 +1037,7 @@ impl Workspace {
     }
 }
 
-fn box_inks(look: Look) -> Inks {
+pub(super) fn box_inks(look: Look) -> Inks {
     let colors = look.colors;
     Inks {
         text: colors.text,
