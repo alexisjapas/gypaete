@@ -156,6 +156,14 @@ terminal can be started too.
   works and what it gets wrong.
 - **Two agents in one folder.** The window says so when a second one is opened
   where one runs.
+- **What is left of your subscription.** Once Claude Code has answered once,
+  a bar under the terminal shows, for each agent, the share left of its
+  tightest limit: the five hours or the week, whichever has less left. The
+  pointer on it gives both, when each comes back in full, and how long ago an
+  agent said it. Nothing is asked of Anthropic: what is shown is what the last
+  answer of an agent said, and a limit whose time has come is shown full
+  again. Your own status line of Claude Code is still shown; without one,
+  Claude Code keeps an empty line at its bottom. Codex is not shown yet.
 
 ## Review and merge
 

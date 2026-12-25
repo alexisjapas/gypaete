@@ -364,6 +364,39 @@ message AgentChoice {
   string effort = 3;
 }
 
+// How much of what its account may use an agent has left, as the agent
+// itself last said it: the limits of a subscription, which come back after
+// a while. Nothing is asked of the provider: what is known is what the
+// agents say as they work.
+message Usage {
+  // `Agent.name`.
+  string agent = 1;
+  // Those the agent spoke of. One it did not speak of in a report is left
+  // as it was.
+  repeated UsageLimit limits = 2;
+  // In a report: what changes each time the agent heard of its limits
+  // again. A report with the same mark as the one before from the same
+  // session only says that again, and is not taken as news. Not sent to
+  // the clients.
+  string mark = 3;
+  // When the daemon was last told, in seconds since the Unix epoch. Not
+  // read in a report.
+  int64 told_at = 4;
+}
+
+message UsageLimit {
+  // How long its window lasts, in minutes: 300 for five hours, 10080 for a
+  // week.
+  uint32 minutes = 1;
+  // How much of it is used, in percent: from 0, and above 100 when more
+  // was used than it allows.
+  double used_percent = 2;
+  // When it starts again from nothing, in seconds since the Unix epoch. 0
+  // when it was not said. Once it is past, nothing is known of what was
+  // used since.
+  int64 resets_at = 3;
+}
+
 enum ErrorCode {
   ERROR_CODE_UNSPECIFIED = 0;
   // The receiver does not know this request.
@@ -719,6 +752,11 @@ message ClientMessage {
     QuestionRequest questions = 70;
     // Merging several worktrees of a repository at once.
     TogetherRequest together = 80;
+    // What an agent said of the limits of the account it runs with, from
+    // the session this is about. Reply: `Ok`.
+    Usage report_usage = 90;
+    // Reply: `UsageList`.
+    ListUsage list_usage = 91;
   }
 }
 
@@ -1348,6 +1386,8 @@ message ServerMessage {
     AgentsChanged agents_changed = 24;
     QuestionsChanged questions_changed = 73;
     MergedTogether merged_together = 81;
+    UsageList usage = 90;
+    UsageChanged usage_changed = 91;
   }
 }
 
@@ -1586,6 +1626,18 @@ message AgentsChanged {}
 // written down or ticked, or an answer went further. Whoever shows them asks
 // again (`QuestionRequest.list`).
 message QuestionsChanged {}
+
+message ListUsage {}
+
+// What the agents last said of the limits of their accounts, one for each
+// agent that said any, in the order of `AgentList`.
+message UsageList {
+  repeated Usage usage = 1;
+}
+
+// Sent to the clients that subscribed: an agent said something new of its
+// limits. Whoever shows them asks again (`list_usage`).
+message UsageChanged {}
 
 // Sent to the clients that subscribed when the daemon was asked to end
 // every session and to stop (`quit`), before it does. A client that starts

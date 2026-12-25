@@ -1,4 +1,5 @@
-//! Reporting what an agent does, from one of its hooks.
+//! Reporting what an agent does, from one of its hooks, and what it says of
+//! the limits of its account, from its status line.
 
 use std::io::BufReader;
 use std::os::unix::net::UnixStream;
@@ -8,7 +9,7 @@ use std::time::Duration;
 use gypaete_proto::handshake::{self, Protocol};
 use gypaete_proto::{
     AgentEvent, ClientMessage, ClientRequest, Receiver, Sender, ServerMessage, ServerReply,
-    SessionId,
+    SessionId, Usage,
 };
 
 use crate::ClientError;
@@ -28,6 +29,37 @@ pub fn report(
     event: AgentEvent,
     patience: Duration,
 ) -> Result<(), ClientError> {
+    let request = ClientRequest::AgentEvent {
+        session: session.clone(),
+        event,
+    };
+    exchange(socket, software, request, patience)
+}
+
+/// Tells the daemon on `socket` what the agent of `session` said of the
+/// limits of its account, in the same way as [`report`]. A daemon that does
+/// not know of limits refuses it.
+pub fn report_usage(
+    socket: &Path,
+    software: &str,
+    session: &SessionId,
+    usage: Usage,
+    patience: Duration,
+) -> Result<(), ClientError> {
+    let request = ClientRequest::ReportUsage {
+        session: session.clone(),
+        usage,
+    };
+    exchange(socket, software, request, patience)
+}
+
+/// Makes one request on a connection of its own, and waits for its answer.
+fn exchange(
+    socket: &Path,
+    software: &str,
+    request: ClientRequest,
+    patience: Duration,
+) -> Result<(), ClientError> {
     let connect = |source| ClientError::Connect {
         path: socket.to_owned(),
         source,
@@ -41,10 +73,7 @@ pub fn report(
     let reading = stream.try_clone().map_err(connect)?;
     Sender::new(stream).send(&ClientMessage {
         id: REQUEST,
-        request: ClientRequest::AgentEvent {
-            session: session.clone(),
-            event,
-        },
+        request,
     })?;
     let mut messages = Receiver::<_, ServerMessage>::new(BufReader::new(reading));
     loop {

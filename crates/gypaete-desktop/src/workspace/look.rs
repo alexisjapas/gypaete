@@ -4066,6 +4066,8 @@ impl Render for Workspace {
                     )
                     .children(self.side_beside(look, window, cx)),
             );
+        // Under the terminal, as wide as it.
+        let main = main.children(self.usage_bar(look));
 
         // One stone behind the list and the tabs.
         let room = to_the_last_pixel(window.viewport_size(), window.scale_factor());

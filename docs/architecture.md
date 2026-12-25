@@ -709,6 +709,29 @@ comments and 34 KB, with accents, blank lines and blocks of code, was found
 whole in its conversation, and it started on it. Tabs become four spaces
 there. `ListAgents` tells which agents can be told something.
 
+### What is left of the subscription
+
+**Exists today, for Claude Code**
+([ADR-0048](adr/0048-the-limits-of-an-account-come-from-the-status-line-of-its-agent.md)).
+Claude Code gives the limits of the account to its status line only
+(`rate_limits.five_hour` and `seven_day`: the share used and when it starts
+again), once the session had an answer. The settings it is given at launch
+hold a status line, `gypaete status-line claude`, which reports them to the
+daemon (`ReportUsage`, one exchange, as a hook) and then runs, by `sh`, the
+status line the user had: from their `--settings`, from the project
+(`.claude/settings.local.json`, `.claude/settings.json`) or from their own
+settings, looked for at launch.
+
+The daemon keeps, for each agent, the last thing said of each window, in
+memory, and tells the clients that subscribed (`UsageChanged`); `ListUsage`
+answers what is known. A report carries a mark, for Claude Code the time it
+waited for its model: a session that says again what it said, as one at rest
+does, is not news. The window shows one gauge for each agent under the
+terminal, for the window of which the least is left; nothing is asked on a
+timer, and the window draws again only when the time of a limit comes. With
+Claude Code 2.1.347, a real session reported its limits to a daemon of its
+own on 2026-12-25.
+
 ### The agents that are offered
 
 **Exists today**
@@ -1896,6 +1919,18 @@ What repositories and worktrees leave out so far:
 - Two daemons can share a data directory and its list of repositories, but
   each only knows its own sessions: one does not see that a session of the
   other runs in a worktree it is asked to remove.
+- What is left of the subscription is only known for Claude Code. Codex
+  writes its limits in the files of its sessions
+  (`~/.codex/sessions/.../rollout-*.jsonl`, events `token_count`), in a
+  format it does not document, and gives them to no hook nor to a command of
+  its own: Gypaete does not read them yet
+  ([ADR-0048](adr/0048-the-limits-of-an-account-come-from-the-status-line-of-its-agent.md)).
+- What the daemon knows of those limits is lost when it is replaced, until
+  the next answer of an agent. A status line of the user set up while Claude
+  Code runs is shown from its next start on; one that relies on a shell other
+  than `sh` has to say so. Without one, Claude Code keeps an empty line at the
+  bottom of its screen for the status line of Gypaete. A limit is shown as
+  full once its time has come, even if the account was used elsewhere since.
 
 ## Platforms
 
