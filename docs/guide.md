@@ -381,6 +381,34 @@ gypaete --help       # the other commands
 Two clients can show the same session at once, and each scrolls back through its
 history without moving the other.
 
+## Two computers
+
+Two computers of yours, a laptop and a desktop say, can drive each other: each
+lists, starts and types in the sessions of the other. For now it is done from a
+terminal; the window does not show the other computer yet.
+
+Pair them once. On one, type `gypaete pair`: for two minutes it shows a line to
+type on the other, `gypaete pair with gypaete-pair:…`. Both then show six digits.
+If they are the same on both screens, answer `yes` on both; anything else, or
+two minutes that pass, ends it and nothing is kept. `--name desktop` chooses what
+this computer calls the other; by default, its host name.
+
+```sh
+gypaete --computer desktop list        # the sessions of the desktop
+gypaete --computer desktop new -C /home/me/project -- claude
+gypaete --computer desktop attach 3    # Ctrl+\ detaches
+gypaete computer list                  # the paired computers, and whether this one accepts
+gypaete computer accept off            # let nobody in, as in a café; this one still reaches the others
+gypaete computer forget desktop        # refused at once, its connections closed
+```
+
+A paired computer can do everything you can do here, its terminals included:
+pair only computers that are yours. A path given to another computer is the
+whole path there. Nothing goes through the Internet: the two computers must
+reach each other directly, on the same network, on UDP port 7393, which the
+firewall of each has to let through. On NixOS:
+`networking.firewall.allowedUDPPorts = [ 7393 ];`.
+
 ## Settings and environment
 
 - "Settings" under the list chooses the agents, and the title and the buttons of
@@ -401,4 +429,6 @@ history without moving the other.
   protocol.
 - Scrolling back in `gypaete attach`.
 - Commit from the window.
+- The other computer in the window, and pairing it by a click on the local
+  network.
 - The rest of [the known gaps](architecture.md#known-gaps).

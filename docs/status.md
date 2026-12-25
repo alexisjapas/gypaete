@@ -30,7 +30,8 @@ the [user guide](guide.md).
 | Comments on the lines of these changes, sent to an agent of the worktree at once | 3 | Implemented for Claude Code, tried in tests; the real one took such a message whole |
 | Push, pull and fetch from the window, and how far a branch is from its remote | 3 | Implemented, tried in tests only |
 | Commit from the window | 3 | Planned |
-| Remote access over iroh, QR pairing, Android client | 4 | Planned |
+| Two computers of one user: `gypaete-link`, pairing in a terminal by six digits shown on both, forgetting a computer, accepting turned off, and `gypaete --computer <name>` | 4 | Implemented without the window; tried in tests and by hand with two computers on one, on the loopback interface. Finding them by mDNS is not tried |
+| The window and the icon for the other computer, main branches that follow each other, relays, QR pairing, Android client | 4 | Planned |
 | GitHub pull requests and CI status | 6 | Planned |
 | macOS, push notifications, Windows, structured (ACP) mode, minimal editor, plugins | 7 | Planned |
 
@@ -55,6 +56,15 @@ The X11 backend is compiled in but has not been tried.
   stand-in for Claude Code, not with the real one.
 - **The icon of the notification area** is tested on a session bus of its own, and
   was seen in one panel only, that of COSMIC, before its last changes.
+- **The link to the other computers** was tried with two or three
+  "computers" on one, each with directories of its own and a link on a port
+  of 127.0.0.1: pairing, refusing the code on either side, a line with
+  another secret, the two minutes that pass, an unknown key, a computer
+  forgotten while it is connected, accepting turned off, a key that others
+  can read and a list that others can change, in tests; and by hand,
+  `gypaete --computer` listing, starting, attaching to, typing in and closing
+  a session of the other, and stopping and replacing its daemon. Never
+  between two real computers, nor on a local network: mDNS is untried.
 - **In daily work:** the owner said on 2026-12-25 that Gypaete is the tool they
   use every day, with Claude Code on NixOS. That covers the daemon, the
   sessions, the worktrees and the status of agents, not each thing listed above.
