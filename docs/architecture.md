@@ -1425,8 +1425,10 @@ already leaves its room to the tabs and to the buttons of the window.
 
 A place of the list holds tabs: its sessions, each an agent or a shell,
 above the terminal of the one that is shown. The line of a place says how
-many tabs it has when there are several, and the most pressing of what they
-say. A click on the line shows the place, with the tab that was looked at
+far its branch is from its remote, after its name, how many tabs it has
+when there are several, in a small square at its end, and the most pressing
+of what they say. The tabs counted are its pages, stopped ones included
+(ADR-0063). A click on the line shows the place, with the tab that was looked at
 last there. A tab is drawn as a place of the list is: purple where the user
 is, gold where an agent waits, and with a purple edge when it shares the
 screen with the one that has the keys. Its mark is the only one on it: the

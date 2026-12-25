@@ -945,3 +945,60 @@ fn the_changes_follow_the_zoom() {
     harness.draw();
     assert_eq!(harness.part("change-line:3:4"), line);
 }
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn the_commits_follow_the_branch_and_the_tabs_are_counted_apart() {
+    let mut harness = Harness::start("printf one; cat");
+    harness.resize(1100., 520.);
+    harness.wait_until("the first session", |snapshot| {
+        snapshot.row_text(0) == "one"
+    });
+    let (app, _, _) = a_worktree_with_a_tab(&mut harness);
+    let shared = app.join("../shared.git");
+    let shared_path = shared.to_string_lossy().into_owned();
+    git(&app, &["init", "--quiet", "--bare", &shared_path]);
+    git(&app, &["remote", "add", "origin", &shared_path]);
+    git(
+        &app,
+        &["push", "--quiet", "--set-upstream", "origin", "main"],
+    );
+    for name in ["one", "two", "three"] {
+        write(&app, name, "more\n");
+        git(&app, &["add", "."]);
+        git(&app, &["commit", "--quiet", "--message", name]);
+    }
+    let main = Place::new("app", "");
+    harness.click_on(&place("app", ""));
+    for _ in 0..2 {
+        harness.act(|window, w, cx| window.open_tab(&main, &Runs::Terminal, w, cx));
+    }
+    harness.wait_for_window("three commits and two tabs", |window| {
+        let ahead = window.worktrees[0].remote.as_ref().map(|there| there.ahead);
+        let tabs = places::tabs(&window.sessions, &main).count();
+        ahead == Some(3) && tabs == 2
+    });
+    let counted = harness.act_for(|window| {
+        let tabs: Vec<&gypaete_client::SessionInfo> =
+            places::tabs(&window.sessions, &main).collect();
+        window.tabs_of_line(&main, &tabs)
+    });
+    assert_eq!(counted, Some((2, "2 tabs".to_owned())));
+
+    // Shown and not, wide and narrow.
+    let fix = place("app", "fix");
+    let shown = place("app", "");
+    for (width, click, name) in [
+        (1100., &fix, "wide_other"),
+        (1100., &shown, "wide_shown"),
+        (640., &fix, "narrow_other"),
+    ] {
+        harness.resize(width, 520.);
+        harness.click_on(click);
+        for theme in ["light", "dark"] {
+            harness.draw();
+            harness.picture(&format!("distance_and_tabs_{name}_{theme}"));
+            harness.act(|window, _, cx| window.switch_theme(cx));
+        }
+    }
+}

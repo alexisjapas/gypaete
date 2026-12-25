@@ -331,8 +331,13 @@ impl Workspace {
             Some(words) => format!("{name}: {words}"),
             None => name,
         };
-        if let Some(distance) = remotes::on_the_line(worktree) {
-            tip = format!("{tip} {distance}");
+        // Read out in words, as nothing beside it says what a number is.
+        let there = worktree.and_then(|worktree| worktree.remote.as_ref());
+        if let Some(there) = there.filter(|_| remotes::on_the_line(worktree).is_some()) {
+            tip = format!("{tip} · {}", remotes::in_a_sentence(there));
+        }
+        if let Some((_, tabs)) = self.tabs_of_line(place, &tabs) {
+            tip = format!("{tip} · {tabs}");
         }
         let actions = match worktree {
             Some(worktree) => menu::of_worktree(worktree, self.agents_of(&place.repository)),

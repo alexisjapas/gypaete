@@ -115,6 +115,11 @@ by side.
   edge to fit the list to its words, or to give it back its standard width. A
   click on the eye folds the list to the names of the repositories, written
   upwards, and unfolds it.
+- **The line of a place.** After the name of a branch is how far it is from
+  its remote: "main ↑3" has three commits to push, "↓2" two to pull. A place
+  with several tabs has their number at the end of its line, in a small
+  square: the tabs above its terminal, a page of several terminals being one,
+  and those that are stopped too. Their tips say both in words.
 - **Folded repositories.** A repository where nothing is active is folded to
   its name: no session runs there, no question waits, no worktree is ready to
   be merged. Beside its name are how many working trees it hides and, if you

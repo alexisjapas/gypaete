@@ -44,6 +44,34 @@ const EYE_LEFT: Pixels = px(22.);
 const AROUND_WORDS: Pixels = px(3.);
 
 /// How wide words are on one line, in the voices they are said in.
+/// Between the name of a branch and how far it is from its remote.
+const DISTANCE_GAP: Pixels = px(6.);
+
+/// The least side of the square that holds the number of tabs, and the room
+/// inside it around the number.
+const TAB_COUNT_SIDE: Pixels = px(9.);
+const TAB_COUNT_PADDING: Pixels = px(3.);
+
+/// The number of tabs of a line, in a small square with an edge, as phone
+/// browsers show theirs: a thing of its own, not one more number beside
+/// the commits.
+fn tab_count(count: usize, color: Hsla) -> gpui::Div {
+    div()
+        .min_w(TAB_COUNT_SIDE + TAB_COUNT_PADDING * 2.)
+        .px(TAB_COUNT_PADDING)
+        .mt(px(2.))
+        .rounded(px(3.))
+        .border_1()
+        .border_color(color)
+        .flex()
+        .justify_center()
+        .child(
+            small(count.to_string())
+                .line_height(px(15.))
+                .text_color(color),
+        )
+}
+
 fn width_of(
     words: &Voices,
     family: &'static str,
@@ -520,6 +548,36 @@ impl Workspace {
         self.sized_mark(side, mark, color, look).into_any_element()
     }
 
+    /// How many tabs a line has, when there are several, and its tip: the
+    /// pages seen above the terminal, a page of several terminals being one,
+    /// and those whose terminals are stopped too, which the tip says.
+    pub(crate) fn tabs_of_line(
+        &self,
+        place: &Place,
+        tabs: &[&SessionInfo],
+    ) -> Option<(usize, String)> {
+        let pages = self.pages.of(place);
+        let stopped_of = |ids: &[&gypaete_client::SessionId]| {
+            ids.iter()
+                .all(|id| tabs.iter().any(|tab| tab.id == **id && tab.stopped))
+        };
+        let (count, stopped) = if pages.is_empty() {
+            (tabs.len(), tabs.iter().filter(|tab| tab.stopped).count())
+        } else {
+            let stopped = pages.iter().filter(|page| stopped_of(&page.tabs())).count();
+            (pages.len(), stopped)
+        };
+        if count < 2 {
+            return None;
+        }
+        let tip = match stopped {
+            0 => format!("{count} tabs"),
+            stopped if stopped == count => format!("{count} tabs, all stopped"),
+            stopped => format!("{count} tabs, {stopped} stopped"),
+        };
+        Some((count, tip))
+    }
+
     /// How wide the list has to be for all that is written in it to be
     /// read. What an agent says takes two lines when it is long.
     fn width_of_words(&self, window: &Window) -> Pixels {
@@ -559,12 +617,15 @@ impl Workspace {
                 .map(|words| small(&words));
             // Lines are cut between words: half of it is not enough.
             let badge = badge.map_or(Pixels::ZERO, |wide| wide.min(wide / 2. + px(36.)));
-            let count = match tabs.len() {
-                0 | 1 => Pixels::ZERO,
-                count => small(&Voices::theirs(count.to_string())) + px(9.),
-            };
+            let count = self
+                .tabs_of_line(&place, &tabs)
+                .map_or(Pixels::ZERO, |(count, _)| {
+                    small(&Voices::theirs(count.to_string())).max(TAB_COUNT_SIDE)
+                        + TAB_COUNT_PADDING * 2.
+                        + px(2. + 9.)
+                });
             let distance = remotes::on_the_line(worktree).map_or(Pixels::ZERO, |distance| {
-                small(&Voices::theirs(distance)) + px(9.)
+                small(&Voices::theirs(distance)) + DISTANCE_GAP
             });
             let tie = if place.is_attached() {
                 px(28.) + further
@@ -587,8 +648,7 @@ impl Workspace {
                     SMALL_TEXT_SIZE,
                 ) + px(18. + 9.)
             });
-            name.max(badge)
-                + distance
+            (name + distance).max(badge)
                 + count
                 + tie
                 + plus
@@ -785,11 +845,33 @@ impl Workspace {
         let thread_of_place = self.thread_of(place);
         let lit = self.is_lit(place);
         let bold = selected || waiting;
+        // How far it is from where it is pushed: it is of the branch, so it
+        // follows its name.
+        let distance = remotes::on_the_line(worktree).map(|distance| {
+            let there = worktree.and_then(|worktree| worktree.remote.as_ref());
+            let tip = there.map_or_else(String::new, |there| {
+                format!("{}: {}", there.remote, remotes::in_a_sentence(there))
+            });
+            div()
+                .id(("distance", index))
+                .flex_shrink_0()
+                .tooltip(Tip::of(tip, look))
+                .child(small(distance).text_color(dim))
+        });
         let mut words = div().flex_1().min_w_0().flex().flex_col().child(
             div()
-                .truncate()
-                .when(bold, |name| name.font_weight(FontWeight::BOLD))
-                .child(line_in_voices(place, name)),
+                .min_w_0()
+                .flex()
+                .items_baseline()
+                .gap(DISTANCE_GAP)
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .when(bold, |name| name.font_weight(FontWeight::BOLD))
+                        .child(line_in_voices(place, name)),
+                )
+                .children(distance),
         );
         if let Some(badge) = badge {
             words = words.child(
@@ -801,17 +883,14 @@ impl Workspace {
             );
         }
 
-        // How far it is from where it is pushed.
-        let distance = remotes::on_the_line(worktree).map(|distance| {
-            let there = worktree.and_then(|worktree| worktree.remote.as_ref());
-            let tip = there.map_or_else(String::new, |there| {
-                format!("{}: {}", there.remote, remotes::in_a_sentence(there))
-            });
+        // Its tabs: a number in a square, drawn as a tab, which is not
+        // read as a number of commits.
+        let count = self.tabs_of_line(place, &tabs).map(|(count, tip)| {
             div()
-                .id(("distance", index))
+                .id(("tabs", index))
                 .flex_shrink_0()
-                .tooltip(Tip::of(tip, look))
-                .child(small(distance).text_color(dim))
+                .tooltip(Tip::ours(tip, look))
+                .child(tab_count(count, dim))
         });
         let agents = self.agents_of(&place.repository);
         let actions = match worktree {
@@ -869,14 +948,7 @@ impl Workspace {
             )
             .child(mark)
             .child(words)
-            .children(distance)
-            .when(tabs.len() > 1, |row| {
-                row.child(
-                    small(tabs.len().to_string())
-                        .flex_shrink_0()
-                        .text_color(dim),
-                )
-            })
+            .children(count)
             .children(on)
             .children(end)
             .children(together)
