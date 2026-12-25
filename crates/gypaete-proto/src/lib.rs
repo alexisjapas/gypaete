@@ -2,7 +2,7 @@
 //!
 //! Two protocols share this crate (see `docs/architecture.md`): the one
 //! between a client and the daemon, and the one between the daemon and the
-//! host process of a session. Their schema is `proto/gypaete.proto`, which is
+//! host process of a session. Their schema is the files of `proto/`, which are
 //! the reference; why it is written that way is in ADR 0014.
 //!
 //! Nothing generated from the schema leaves this crate. The rest of the code
@@ -27,7 +27,7 @@ mod questions;
 mod together;
 mod usage;
 
-/// The types `prost` generates from `proto/gypaete.proto`.
+/// The types `prost` generates from the files of `proto/`.
 #[allow(
     unreachable_pub,
     missing_debug_implementations,

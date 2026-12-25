@@ -13,7 +13,12 @@
 // carries `ClientMessage` one way and `ServerMessage` the other, and a host
 // connection carries `ToHost` and `FromHost`.
 //
-// Rules for changing this file:
+// This file holds the handshake. The other files of this directory hold the
+// rest, one by subject, all of this package: `client.proto` and `host.proto`
+// have what each protocol carries, and each message they name is in the file
+// of its subject.
+//
+// Rules for changing these files:
 //
 // - a field number is never reused and never changes meaning; a removed field
 //   is marked `reserved`;

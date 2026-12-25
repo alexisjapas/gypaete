@@ -13,7 +13,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut schema: Vec<PathBuf> = std::fs::read_dir("proto")?
         .map(|entry| entry.map(|entry| entry.path()))
         .collect::<Result<_, _>>()?;
-    schema.retain(|path| path.extension().is_some_and(|extension| extension == "proto"));
+    schema.retain(|path| {
+        path.extension()
+            .is_some_and(|extension| extension == "proto")
+    });
     schema.sort();
     prost_build::Config::new().compile_protos(&schema, &["proto"])?;
     Ok(())
