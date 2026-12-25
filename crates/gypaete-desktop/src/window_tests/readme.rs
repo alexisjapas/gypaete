@@ -197,6 +197,12 @@ impl Film {
         }
         git(&app, &["add", "."]);
         git(&app, &["commit", "--quiet", "--message", "Show the map"]);
+        // Its merges are not held back by a second agent at work: these films
+        // show a merge from the line.
+        self.harness
+            .act(|window, w, cx| window.set_review(PROJECT.to_owned(), false, w, cx));
+        self.harness
+            .wait_for_window("its review is off", |window| !window.is_reviewed(PROJECT));
         let screens = self.screens();
         std::fs::create_dir_all(&screens).expect("create a directory");
         for name in ["claude", "codex"] {

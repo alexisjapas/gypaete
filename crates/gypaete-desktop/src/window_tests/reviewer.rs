@@ -561,7 +561,9 @@ fn merge_waits_for_a_reviewer_at_work_and_comes_back_whatever_ends_it() {
     harness.wait_until("the first session", |snapshot| {
         snapshot.row_text(0) == "one"
     });
-    add_a_repository(&mut harness, "app");
+    let app = add_a_repository(&mut harness, "app");
+    // What is agreed to ahead goes through the check.
+    write_program(&app.join(".gypaete/check"), "#!/bin/sh\nexit 0\n");
     let claude = harness.connector.runtime_dir.path().join("claude");
     write_program(&claude, FAKE_CLAUDE);
     let socket = harness.connector.runtime_dir.daemon_socket();
