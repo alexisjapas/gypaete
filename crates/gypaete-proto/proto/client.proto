@@ -155,7 +155,8 @@ message ClientMessage {
     ListUsage list_usage = 91;
     // Reply: `MainList`.
     ListMains list_mains = 92;
-    // Reply: `Note`, with what was done or begun, in words for the user.
+    // Reply: `Note`, with what was done or begun, in words for the user, or
+    // the `Session` of the agent that was started.
     JoinMain join_main = 93;
     // Which paired computer the connection comes from: the first message
     // after the handshake, from the link that carries it (ADR 0050), and

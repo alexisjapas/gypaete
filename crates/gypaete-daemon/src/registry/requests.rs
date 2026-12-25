@@ -385,11 +385,11 @@ impl Registry {
                 });
             }
             ClientRequest::ListMains { follow } => self.list_mains(request, follow),
-            ClientRequest::JoinMain { .. } => self.fail(
-                request,
-                ErrorCode::Unsupported,
-                "this daemon cannot join main branches yet",
-            ),
+            ClientRequest::JoinMain {
+                repository,
+                computer,
+                start,
+            } => self.join_main(request, repository, computer, start),
             ClientRequest::ReadChange(read) => {
                 self.work(request, Work::Reads, move |all| {
                     all.read_change(&read).map(ServerReply::ChangedLines)

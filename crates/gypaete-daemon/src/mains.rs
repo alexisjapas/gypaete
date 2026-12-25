@@ -105,6 +105,12 @@ impl Mains {
         .unwrap_or_default()
     }
 
+    /// The main branch here has all of the one of that computer: nothing is
+    /// in its way any more.
+    pub(crate) fn settled(&self, computer: &str, path: &Path) {
+        self.note(computer, path, None);
+    }
+
     /// The computer is gone: that it could not be fetched from is no news.
     /// Answers whether anything is said otherwise.
     pub(crate) fn gone(&self, computer: &str) -> bool {

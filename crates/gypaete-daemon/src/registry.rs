@@ -24,11 +24,12 @@ use std::time::{Duration, Instant};
 use gypaete_proto::local::RuntimeDir;
 use gypaete_proto::{
     AgentEvent, ClientMessage, ErrorCode, ErrorReply, HostMessage, HostRequest, MainBranch, ServerEvent,
-    ServerMessage, ServerReply, SessionId, SessionInfo, WorktreeInfo,
+    ServerMessage, ServerReply, SessionId, SessionInfo, StartSession, WorktreeInfo,
 };
 
 use crate::agents::Agents;
 use crate::asked::Asked;
+use crate::combine::Joining;
 use crate::connection::{ClientLink, HostLink};
 use crate::handovers::Handovers;
 use crate::launcher::HostLauncher;
@@ -97,6 +98,15 @@ pub(crate) enum Event {
     /// paired computer.
     BroughtForward {
         repository: String,
+    },
+    /// A thread joined the main branch of a paired computer to the one of a
+    /// repository, as far as it goes by itself.
+    Joined {
+        request: Request,
+        repository: String,
+        computer: String,
+        start: StartSession,
+        joining: Result<Joining, ErrorReply>,
     },
     /// A thread listed the worktrees of a repository, for the line of those
     /// to update there.
@@ -549,6 +559,13 @@ impl Registry {
                 Event::Mains(mains) => self.take_mains(mains),
                 Event::OtherMains => self.announce(&ServerEvent::WorktreesChanged, Vec::new()),
                 Event::BroughtForward { repository } => self.brought_forward(repository),
+                Event::Joined {
+                    request,
+                    repository,
+                    computer,
+                    start,
+                    joining,
+                } => self.take_joined(request, &repository, &computer, start, joining),
                 Event::Listed {
                     repository,
                     ticket,

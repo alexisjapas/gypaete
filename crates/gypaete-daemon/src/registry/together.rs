@@ -27,7 +27,7 @@ use gypaete_term::{LineText, Snapshot};
 use super::requests::{Work, close_and_wait, what_runs};
 use super::starting::{Starting, emulator, environ};
 use super::{Event, Listing, Pending, Registry, Request};
-use crate::combine::{CHECK_SCRIPT, Checked, Outcome, Repaired};
+use crate::combine::{CHECK_SCRIPT, Checked, Joining, Outcome, Repaired, join_branch};
 use crate::launcher::Launch;
 use crate::messages::Topic;
 use crate::others::Refresher;
@@ -495,6 +495,116 @@ impl Registry {
             ..with(start)
         };
         self.create(request, create, true);
+    }
+
+    /// Joins the main branch of a paired computer to the one of a repository,
+    /// as the user asked (ADR 0053).
+    pub(super) fn join_main(
+        &mut self,
+        request: Request,
+        repository: String,
+        computer: String,
+        start: StartSession,
+    ) {
+        let why = if self.quitting.is_some() {
+            Some("the daemon was asked to stop every session and to stop".to_owned())
+        } else if self.merges.has(&repository) {
+            Some(format!("something is being merged in {repository} already"))
+        } else {
+            None
+        };
+        if let Some(why) = why {
+            self.fail(request, ErrorCode::Failed, why);
+            return;
+        }
+        let events = self.events.clone();
+        let repositories = Arc::clone(&self.repositories);
+        let refresher = self.mains.refresher();
+        let of = repository.clone();
+        let spawned = thread::Builder::new()
+            .name("gypaete-git".to_owned())
+            .spawn(move || {
+                // What it has now, if it answers.
+                refresher.wait();
+                let joining = repositories.join(&of, &computer);
+                let _ = events.send(Event::Joined {
+                    request,
+                    repository: of,
+                    computer,
+                    start,
+                    joining,
+                });
+            });
+        match spawned {
+            // Nothing else is merged there meanwhile.
+            Ok(_) => self.merges.begun.push(repository),
+            Err(error) => {
+                let why = format!("failed to start a thread to join main branches: {error}");
+                self.fail(request, ErrorCode::Failed, why);
+            }
+        }
+    }
+
+    pub(super) fn take_joined(
+        &mut self,
+        request: Request,
+        repository: &str,
+        computer: &str,
+        start: StartSession,
+        joining: Result<Joining, ErrorReply>,
+    ) {
+        self.merges.begun.retain(|begun| begun != repository);
+        let done = match joining {
+            Err(error) => {
+                self.reply(request, ServerReply::Error(error));
+                return;
+            }
+            Ok(Joining::Conflict {
+                repository,
+                branch,
+                reference,
+                files,
+            }) => {
+                let agent = Agent::Claude;
+                let message =
+                    Agent::asked_to_join(&branch, computer, &reference, &files, &self.program);
+                let create = CreateSession {
+                    args: agent.first_request("", "", &message),
+                    agent: agent.name().to_owned(),
+                    worktree: Some(InWorktree {
+                        repository,
+                        branch: join_branch(computer),
+                        base: String::new(),
+                    }),
+                    ..with(start)
+                };
+                self.create(request, create, true);
+                return;
+            }
+            Ok(Joining::Apart(merge)) => {
+                let repository = merge.repository.clone();
+                self.merges.under_way.push(UnderWay {
+                    merge: *merge,
+                    busy: false,
+                    start,
+                    reading: None,
+                });
+                self.run_the_tests(&repository, true);
+                "Both are put together apart, and main goes forward by itself once the tests \
+                 passed."
+            }
+            Ok(Joining::Nothing) => "There is nothing to join: everything it has is here already.",
+            Ok(Joining::Forward) => {
+                self.brought_forward(repository.to_owned());
+                "It was brought forward: nothing had to be merged."
+            }
+            Ok(Joining::Untested) => {
+                self.brought_forward(repository.to_owned());
+                "Both are joined by a merge commit. No test ran: the repository has no \
+                 .gypaete/check, which says how it is tested."
+            }
+        };
+        self.reply(request, ServerReply::Note(done.to_owned()));
     }
 
     /// Takes in that the agent in the folder of a merge is done, if

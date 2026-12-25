@@ -915,8 +915,9 @@ pub enum ClientRequest {
     /// Brings the main branch of a paired computer into the one here (ADR
     /// 0053): forward when that loses nothing, else with a merge commit,
     /// tested first when the repository has tests. An agent is started on
-    /// it when the two conflict. Answered with [`ServerReply::Note`]: what
-    /// was done or begun, in words for the user.
+    /// it when the two conflict. Answered with [`ServerReply::Note`], what
+    /// was done or begun in words for the user, or with the
+    /// [`ServerReply::Session`] of that agent.
     JoinMain {
         repository: String,
         computer: String,

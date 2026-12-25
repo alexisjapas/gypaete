@@ -131,6 +131,15 @@ impl ClientError {
     }
 }
 
+/// What came of [`Client::join_main`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum JoinedMain {
+    /// What was done or begun, in words for the user.
+    Said(String),
+    /// The two conflict, and the agent of this session is to resolve it.
+    ToAgent(Box<SessionInfo>),
+}
+
 /// Something the daemon reported without being asked.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ClientEvent {
@@ -652,21 +661,22 @@ impl Client {
     }
 
     /// Brings the main branch that the paired computer called `computer` has
-    /// of a repository into the one of the daemon (ADR 0053). Returns what
-    /// was done or begun, in words for the user.
+    /// of a repository into the one of the daemon (ADR 0053). An agent is
+    /// started when the two conflict.
     pub fn join_main(
         &self,
         repository: &str,
         computer: &str,
         start: StartSession,
-    ) -> Result<String, ClientError> {
+    ) -> Result<JoinedMain, ClientError> {
         let request = ClientRequest::JoinMain {
             repository: repository.to_owned(),
             computer: computer.to_owned(),
             start,
         };
         match self.inner.request(request)? {
-            ServerReply::Note(done) => Ok(done),
+            ServerReply::Note(done) => Ok(JoinedMain::Said(done)),
+            ServerReply::Session(session) => Ok(JoinedMain::ToAgent(session)),
             other => Err(unexpected(other)),
         }
     }

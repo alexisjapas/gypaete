@@ -98,6 +98,20 @@ pub(crate) struct Member {
     pub(crate) about: TogetherMember,
     /// The commit that was agreed to.
     pub(crate) head: String,
+    /// The paired computer whose main branch it is (ADR 0053); empty for a
+    /// worktree.
+    pub(crate) computer: String,
+}
+
+impl Member {
+    /// What the merge commit of it says.
+    pub(crate) fn message(&self) -> String {
+        if self.computer.is_empty() {
+            format!("Merge branch '{}'", self.about.branch)
+        } else {
+            format!("Merge branch '{}' of {}", self.about.branch, self.computer)
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -229,6 +243,7 @@ fn render<'a>(
                         "summary": member.about.summary,
                         "commits": member.about.commits,
                         "head": member.head,
+                        "computer": member.computer,
                     })
                 })
                 .collect();
@@ -380,6 +395,8 @@ fn merge(entry: &Value) -> Result<Merge, String> {
                 commits: count_of(entry, "commits"),
             },
             head: text_of(entry, "head")?,
+            // A file of an older Gypaete does not say.
+            computer: text_of(entry, "computer").unwrap_or_default(),
         })
     };
     let step = text("step")?;
@@ -432,6 +449,7 @@ mod tests {
                 commits: 3,
             },
             head: "16e6af1".to_owned(),
+            computer: if name == "main" { "desk" } else { "" }.to_owned(),
         };
         let merge = |step| Merge {
             repository: "app".to_owned(),
