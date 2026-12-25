@@ -5,14 +5,19 @@
 //! A client that finds the link missing starts it, as it starts a daemon.
 //! It never starts the daemon of another computer: the link there does.
 
-use std::io::{BufRead, BufReader};
+use std::ffi::OsStr;
+use std::io::{self, BufRead, BufReader, Write as _};
+use std::mem::MaybeUninit;
+use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
+use std::time::Duration;
 
 use gypaete_proto::local::{READY_LINE, RUNTIME_DIR_VARIABLE, RuntimeDir, is_computer_name};
+use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
 
 use crate::start::{open_log, sibling};
 use crate::{Client, ClientError, ClientEvent};
@@ -103,5 +108,240 @@ impl Client {
             }
             other => other,
         }
+    }
+}
+
+/// What the link of this computer says of itself, as it answers `watch` on
+/// `link.sock`: whether this computer is open to the others, and where each
+/// paired computer stands (ADR 0051).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LinkStatus {
+    /// Paired computers can connect to this one.
+    pub accepting: bool,
+    /// The paired computers, in the order of their list.
+    pub computers: Vec<ComputerStatus>,
+}
+
+/// One paired computer, as the link tells of it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ComputerStatus {
+    /// What this computer calls it.
+    pub name: String,
+    /// How many connections it has to this computer, and this one to it.
+    pub connections_in: u64,
+    pub connections_out: u64,
+    /// The link heard it on the local network.
+    pub nearby: bool,
+    /// Why it refused this computer the last time, if it did.
+    pub refused: Option<String>,
+}
+
+impl ComputerStatus {
+    /// Whether it is connected now, in either direction.
+    pub fn is_connected(&self) -> bool {
+        self.connections_in + self.connections_out > 0
+    }
+}
+
+impl LinkStatus {
+    /// How many paired computers are connected now, in either direction.
+    pub fn connected(&self) -> usize {
+        self.computers
+            .iter()
+            .filter(|computer| computer.is_connected())
+            .count()
+    }
+
+    /// What is understood of a line of the link. `None` for one that is not
+    /// a status, such as the refusal of a link of another version.
+    pub fn from_json(line: &serde_json::Value) -> Option<Self> {
+        let computers = line.get("computers")?.as_array()?;
+        let number = |computer: &serde_json::Value, key: &str| {
+            computer.get(key).and_then(serde_json::Value::as_u64)
+        };
+        let computers = computers
+            .iter()
+            .filter_map(|computer| {
+                Some(ComputerStatus {
+                    name: computer.get("name")?.as_str()?.to_owned(),
+                    connections_in: number(computer, "in").unwrap_or_default(),
+                    connections_out: number(computer, "out").unwrap_or_default(),
+                    nearby: computer.get("nearby").and_then(serde_json::Value::as_bool)
+                        == Some(true),
+                    refused: computer
+                        .get("refused")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_owned),
+                })
+            })
+            .collect();
+        Some(Self {
+            accepting: line.get("accepting").and_then(serde_json::Value::as_bool) == Some(true),
+            computers,
+        })
+    }
+}
+
+/// How long a link whose socket just appeared is given to listen on it:
+/// the socket is there an instant before.
+const LISTENING: Duration = Duration::from_millis(5);
+const LISTENING_TRIES: u32 = 40;
+
+/// Follows what the link of `directory` says of itself, from a thread of
+/// its own, for as long as the process runs. `told` is called with each
+/// status, and with `None` when no link runs: it starts none. A link that
+/// starts later is waited for, as the kernel tells that its socket is
+/// there; nothing is asked meanwhile.
+pub fn watch_link(
+    directory: &RuntimeDir,
+    told: impl Fn(Option<LinkStatus>) + Send + 'static,
+) -> io::Result<()> {
+    directory.create()?;
+    // Watched before the first try: a link that starts in between is told.
+    let watch = inotify::init(CreateFlags::CLOEXEC)?;
+    inotify::add_watch(
+        &watch,
+        directory.path(),
+        WatchFlags::CREATE | WatchFlags::MOVED_TO,
+    )?;
+    let socket = directory.link_socket();
+    let name = socket.file_name().map(OsStr::to_owned).unwrap_or_default();
+    thread::Builder::new()
+        .name("gypaete-link-watch".to_owned())
+        .spawn(move || {
+            let mut buffer = [MaybeUninit::uninit(); 1024];
+            let mut events = inotify::Reader::new(watch, &mut buffer);
+            let mut appeared = false;
+            loop {
+                follow(&socket, appeared, &told);
+                told(None);
+                appeared = loop {
+                    match events.next() {
+                        Ok(event) => {
+                            let file = event.file_name().map(|file| file.to_bytes());
+                            if file == Some(name.as_bytes()) {
+                                break true;
+                            }
+                        }
+                        Err(rustix::io::Errno::INTR) => {}
+                        Err(error) => {
+                            log::warn!("no longer told when the link starts: {error}");
+                            return;
+                        }
+                    }
+                };
+            }
+        })?;
+    Ok(())
+}
+
+/// Tells what the link at `socket` says of itself, until it hangs up or
+/// says something else. `appeared`: its socket was just made.
+fn follow(socket: &Path, appeared: bool, told: &impl Fn(Option<LinkStatus>)) {
+    let mut tries = if appeared { LISTENING_TRIES } else { 1 };
+    let stream = loop {
+        match UnixStream::connect(socket) {
+            Ok(stream) => break stream,
+            Err(error) if error.kind() == io::ErrorKind::ConnectionRefused && tries > 1 => {
+                tries -= 1;
+                thread::sleep(LISTENING);
+            }
+            Err(_) => return,
+        }
+    };
+    let mut writer = &stream;
+    let asked = serde_json::json!({ "link": 1, "ask": "watch" });
+    if writeln!(writer, "{asked}").is_err() {
+        return;
+    }
+    for line in BufReader::new(&stream).lines() {
+        let Ok(line) = line else {
+            return;
+        };
+        let status = serde_json::from_str(&line)
+            .ok()
+            .and_then(|line| LinkStatus::from_json(&line));
+        match status {
+            Some(status) => told(Some(status)),
+            None => {
+                log::warn!("the link says what is not a status: {line}");
+                return;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::net::UnixListener;
+    use std::sync::mpsc;
+
+    use super::*;
+
+    #[test]
+    fn what_the_link_says_is_read_as_it_writes_it() {
+        let line = serde_json::json!({
+            "accepting": true,
+            "wants_to_accept": true,
+            "port": 7393,
+            "addresses": ["192.168.1.2:7393"],
+            "computers": [
+                {"name": "desktop", "in": 0, "out": 2, "paired": 1, "connected": 2,
+                 "refused": null, "nearby": true},
+                {"name": "old", "in": 0, "out": 0, "paired": 1, "connected": null,
+                 "refused": "old forgot this computer", "nearby": false},
+            ],
+        });
+        let status = LinkStatus::from_json(&line).expect("a status");
+        assert!(status.accepting);
+        assert_eq!(status.connected(), 1);
+        assert_eq!(
+            status.computers[1],
+            ComputerStatus {
+                name: "old".to_owned(),
+                refused: Some("old forgot this computer".to_owned()),
+                ..ComputerStatus::default()
+            }
+        );
+        assert!(status.computers[0].nearby);
+        let refusal = serde_json::json!({"error": "this link speaks another version"});
+        assert_eq!(LinkStatus::from_json(&refusal), None);
+    }
+
+    /// A link that starts after the watch is told by the kernel, and one
+    /// that stops is told as none.
+    #[test]
+    fn a_link_is_followed_from_when_it_starts_until_it_stops() {
+        let path = std::env::temp_dir().join(format!("gyp-lw-{}", std::process::id()));
+        let directory = RuntimeDir::new(&path);
+        let (sender, told) = mpsc::channel();
+        watch_link(&directory, move |status| {
+            let _ = sender.send(status);
+        })
+        .expect("watched");
+        let patience = Duration::from_secs(20);
+        assert_eq!(told.recv_timeout(patience), Ok(None));
+
+        let listener = UnixListener::bind(directory.link_socket()).expect("listen");
+        let (stream, _) = listener.accept().expect("the watch connects");
+        let mut asked = String::new();
+        BufReader::new(&stream)
+            .read_line(&mut asked)
+            .expect("asked");
+        let asked: serde_json::Value = serde_json::from_str(&asked).expect("JSON");
+        assert_eq!(asked, serde_json::json!({"link": 1, "ask": "watch"}));
+        let mut writer = &stream;
+        for accepting in [false, true] {
+            let status = serde_json::json!({"accepting": accepting, "computers": []});
+            writeln!(writer, "{status}").expect("told");
+            let expected = LinkStatus {
+                accepting,
+                computers: Vec::new(),
+            };
+            assert_eq!(told.recv_timeout(patience), Ok(Some(expected)));
+        }
+        drop(stream);
+        assert_eq!(told.recv_timeout(patience), Ok(None));
+        let _ = std::fs::remove_dir_all(&path);
     }
 }
