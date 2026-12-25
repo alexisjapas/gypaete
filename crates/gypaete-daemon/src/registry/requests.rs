@@ -393,14 +393,18 @@ impl Registry {
                 directory,
                 summary,
                 session,
+                answers,
             } => {
                 if self.said_repaired(request, &directory) {
                     return;
                 }
-                self.work(request, Work::Changes, move |all| {
-                    all.mark_ready(&directory, &summary, session)
-                        .map(ServerReply::Comparison)
-                });
+                self.mark_ready(request, directory, summary, session, answers);
+            }
+            ClientRequest::Reviewed { session, verdict } => {
+                self.reviewed(request, &session, verdict);
+            }
+            ClientRequest::SetReview { repository, on } => {
+                self.set_review(request, repository, on);
             }
             ClientRequest::Together {
                 repository,

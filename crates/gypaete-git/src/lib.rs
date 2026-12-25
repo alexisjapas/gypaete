@@ -265,6 +265,16 @@ pub trait Git: Send + Sync + fmt::Debug + 'static {
         not: &[&str],
     ) -> Result<Vec<Made>, GitError>;
 
+    /// The messages of the commits that lead to `commit` and to none of
+    /// `not`, the newest first, in the repository `directory` is in. Merge
+    /// commits are left out: what they say is git's.
+    fn commit_messages(
+        &self,
+        directory: &Path,
+        commit: &str,
+        not: &[&str],
+    ) -> Result<Vec<String>, GitError>;
+
     /// The files of a merge commit that are not as git merges its parents by
     /// itself: what was resolved by hand, and what was changed besides.
     fn resolved_in(&self, directory: &Path, merge: &str) -> Result<Vec<String>, GitError>;
@@ -282,6 +292,11 @@ pub trait Git: Send + Sync + fmt::Debug + 'static {
         one: &str,
         other: &str,
     ) -> Result<Option<String>, GitError>;
+
+    /// The commits without a parent that the branch checked out at
+    /// `directory` goes back to: one, unless its history merged others.
+    /// None while it has no commit at all.
+    fn first_commits(&self, directory: &Path) -> Result<Vec<String>, GitError>;
 
     /// The files that changed since the commit `from` in the working tree at
     /// `path`, and how much of each: no more than `most` of them.

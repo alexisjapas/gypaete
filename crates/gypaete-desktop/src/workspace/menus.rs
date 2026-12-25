@@ -65,8 +65,13 @@ impl Workspace {
             Action::Pull { place, .. } => self.exchange(place, Exchange::Pull, window, cx),
             Action::Fetch(place) => self.exchange(place, Exchange::Fetch, window, cx),
             Action::NewTask { repository } => self.ask_for_task(Some(repository), window, cx),
-            Action::MarkReady { name, path, ready } => {
-                self.mark_ready(name, path, ready, window, cx);
+            Action::MarkReady {
+                name,
+                repository,
+                path,
+                ready,
+            } => {
+                self.mark_ready(name, repository, path, ready, window, cx);
             }
             Action::AskToUpdate {
                 repository,
@@ -103,6 +108,7 @@ impl Workspace {
             Action::ForgetRepository { repository } => {
                 self.say(Said::Forgetting { repository }, window, cx);
             }
+            Action::SetReview { repository, on } => self.set_review(repository, on, window, cx),
         }
     }
 

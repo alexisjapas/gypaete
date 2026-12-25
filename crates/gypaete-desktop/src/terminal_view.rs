@@ -19,13 +19,13 @@ use gpui::{
     font, prelude::*, px,
 };
 use gypaete_client::{
-    Client, ClientError, CreateSession, RemoteEvent, RemoteTerminal, SessionId, SessionInfo,
-    StartSession,
+    ClientError, CreateSession, RemoteEvent, RemoteTerminal, SessionId, SessionInfo, StartSession,
 };
 use gypaete_term::input::{self, Key, Modifiers, MouseAction, Wheel};
 use gypaete_term::{GridSize, Modes, Snapshot};
 
 use self::selecting::{Selecting, Target};
+use crate::computers::{Computer, Daemons};
 use crate::metrics::Metrics;
 use crate::terminal_element::{GridLayout, TerminalElement, to_hsla};
 use crate::theme;
@@ -63,8 +63,8 @@ pub(crate) type SharedMetrics = Rc<RefCell<Metrics>>;
 /// What a view is asked to show.
 #[derive(Clone, Debug)]
 pub(crate) enum Open {
-    /// A session that does not exist yet.
-    Create(Box<CreateSession>),
+    /// A session that does not exist yet, on a computer.
+    Create(Box<CreateSession>, Computer),
     /// A session that runs already.
     Attach(SessionId),
     /// A session that is stopped: it is started again, in a terminal of
@@ -97,8 +97,11 @@ enum State {
 }
 
 pub(crate) struct TerminalView {
-    client: Client,
+    /// What the session is asked of: the daemon of its computer.
+    daemons: Daemons,
     state: State,
+    /// The session, as the window names it, once the view opened it.
+    session: Option<SessionId>,
     /// Asks the daemon for the session, then hands over what the session
     /// reports for as long as the view exists.
     session_task: Option<Task<()>>,
@@ -140,7 +143,7 @@ impl TerminalView {
     /// A view on the session `open` describes. `bench_typing` makes it type
     /// that many characters into the session once it is attached.
     pub(crate) fn new(
-        client: Client,
+        daemons: Daemons,
         open: Open,
         bench_typing: Option<u32>,
         metrics: SharedMetrics,
@@ -154,8 +157,9 @@ impl TerminalView {
             cx.observe_window_activation(window, Self::focus_moved),
         ];
         let mut view = Self {
-            client,
+            daemons,
             state: State::Opening,
+            session: None,
             session_task: None,
             bench_typing,
             bench_task: None,
@@ -181,14 +185,15 @@ impl TerminalView {
         };
         match open {
             Open::Attach(session) => view.open(Open::Attach(session), window, cx),
-            open @ (Open::Create(_) | Open::Start(_)) => view.state = State::Unstarted(open),
+            open @ (Open::Create(..) | Open::Start(_)) => view.state = State::Unstarted(open),
         }
         view
     }
 
-    /// The session shown, once the view is attached to it.
+    /// The session shown, as the window names it, once the view is
+    /// attached to it.
     pub(crate) fn session(&self) -> Option<&SessionId> {
-        self.terminal().map(RemoteTerminal::session)
+        self.terminal().and(self.session.as_ref())
     }
 
     /// Why the view shows no session, if it cannot.
@@ -203,11 +208,11 @@ impl TerminalView {
     /// one was lost: the session went on without us.
     pub(crate) fn reconnect(
         &mut self,
-        client: Client,
+        daemons: Daemons,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.client = client;
+        self.daemons = daemons;
         if let Some(session) = self.session().cloned() {
             self.open(Open::Attach(session), window, cx);
         }
@@ -225,13 +230,14 @@ impl TerminalView {
         self.grid = Some((grid, cell_pixels));
         match &self.state {
             State::Attached(terminal) => terminal.resize(grid, cell_pixels),
-            State::Unstarted(Open::Create(create)) => {
+            State::Unstarted(Open::Create(create, computer)) => {
                 let create = CreateSession {
                     size: grid,
                     cell_pixels,
                     ..CreateSession::clone(create)
                 };
-                self.open(Open::Create(Box::new(create)), window, cx);
+                let computer = computer.clone();
+                self.open(Open::Create(Box::new(create), computer), window, cx);
             }
             // The size it is started with is the one just noted.
             State::Unstarted(open) => {
@@ -281,9 +287,10 @@ impl TerminalView {
         // The session reports on a thread of the client library; the view
         // listens on the UI thread.
         let (sender, events) = async_channel::unbounded();
-        let client = self.client.clone();
+        let daemons = self.daemons.clone();
         // What a session that is started again is started with: the size
-        // of this view, and the environment a new session would have.
+        // of this view, and the environment a new session would have, which
+        // another computer is not given.
         let start = matches!(open, Open::Start(_)).then(|| {
             let (size, cell_pixels) = self.grid.unwrap_or_default();
             StartSession {
@@ -295,29 +302,30 @@ impl TerminalView {
         });
         let opening = cx.background_spawn(async move {
             let (began, session) = match open {
-                Open::Create(create) => {
-                    let info = client.create_session(*create)?;
+                Open::Create(create, computer) => {
+                    let info = daemons.create_session(&computer, *create)?;
                     let session = info.id.clone();
                     (Some(ViewEvent::Created(Box::new(info))), session)
                 }
                 Open::Start(session) => {
-                    let info = client.start_session(&session, start.unwrap_or_default())?;
+                    let info = daemons.start_session(&session, start.unwrap_or_default())?;
                     (Some(ViewEvent::Started(Box::new(info))), session)
                 }
                 Open::Attach(session) => (None, session),
             };
-            let terminal = client.attach(&session, move |event| {
+            let terminal = daemons.attach(&session, move |event| {
                 // Fails only when the view is gone.
                 let _ = sender.try_send(event);
             })?;
-            Ok::<_, ClientError>((began, terminal))
+            Ok::<_, ClientError>((began, session, terminal))
         });
 
         self.state = State::Opening;
         self.session_task = Some(cx.spawn_in(window, async move |this, cx| {
             match opening.await {
-                Ok((began, terminal)) => {
+                Ok((began, session, terminal)) => {
                     let opened = this.update_in(cx, |this, window, cx| {
+                        this.session = Some(session);
                         this.opened(began, terminal, window, cx);
                     });
                     if opened.is_err() {

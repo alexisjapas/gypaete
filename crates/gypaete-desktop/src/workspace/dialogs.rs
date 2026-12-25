@@ -11,8 +11,10 @@ use super::look::{Look, TITLE_SIZE, asked, button, main_button, small, tabs_in_w
 use super::questions::left_open;
 use super::together::Picks;
 use super::{End, Workspace};
+use crate::computers::computer_of;
 use crate::drawn::Named as _;
 use crate::places::Place;
+use crate::review;
 use crate::status::{self, Mark};
 use crate::theme::TITLE_FONT;
 use crate::voices::Voices;
@@ -191,6 +193,12 @@ impl Workspace {
         self.answer(false, window, cx);
     }
 
+    /// The title of what the window says or asks now, as the tests read it.
+    #[cfg(test)]
+    pub(crate) fn said_title(&self) -> Option<String> {
+        self.said.as_ref().map(|said| self.question(said).title)
+    }
+
     /// What the window says or asks, in words.
     fn question(&self, said: &Said) -> Question {
         match said {
@@ -357,8 +365,14 @@ impl Workspace {
                 let asks = left_open(self.open_questions_where(asks));
                 let session = self.session(session);
                 let label = session.map_or("", status::label);
+                // One of another computer ends there, as here: the question
+                // says where.
+                let title = match session.and_then(|known| computer_of(known.id.as_str())) {
+                    Some(computer) => format!("Close {label} on {computer}?"),
+                    None => format!("Close {label}?"),
+                };
                 Question {
-                    title: format!("Close {label}?"),
+                    title,
                     first: None,
                     text: format!("{asks}{}", session.map_or("", status::before_closing)),
                     agree: Some("Close tab"),
@@ -475,20 +489,33 @@ impl Workspace {
             } => {
                 let place = Place::new(repository, worktree);
                 (self.end_of(&place) == Some(End::Ready)).then(|| {
-                    let summary = self
+                    let readiness = self
                         .worktree(&place)
-                        .and_then(|known| known.readiness.as_ref())
+                        .and_then(|known| known.readiness.as_ref());
+                    let summary = readiness
                         .map(|readiness| readiness.summary.clone())
                         .filter(|summary| !summary.is_empty());
+                    // One more row: what its reviewer found (ADR 0058).
+                    let reviewed = readiness
+                        .and_then(|readiness| readiness.review.as_ref())
+                        .map(review::in_the_question);
                     div()
                         .flex()
                         .items_start()
                         .gap(px(10.))
-                        .child(div().flex_1().min_w_0().children(summary.map(|summary| {
-                            small(format!("Its agent said: {summary}"))
-                                .line_clamp(2)
-                                .text_color(look.colors.dim)
-                        })))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .children(summary.map(|summary| {
+                                    small(format!("Its agent said: {summary}"))
+                                        .line_clamp(2)
+                                        .text_color(look.colors.dim)
+                                }))
+                                .children(reviewed.map(|reviewed| {
+                                    small(reviewed).line_clamp(6).text_color(look.colors.dim)
+                                })),
+                        )
                         .child(self.details(0, &place, look, cx))
                 })
             }
@@ -613,6 +640,7 @@ fn compared_in_words(comparison: &Comparison) -> String {
         branch,
         base,
         ahead,
+        ..
     } = comparison;
     let base = if base.is_empty() {
         "the main working tree"
@@ -803,6 +831,7 @@ mod tests {
                 branch: branch.to_owned(),
                 base: base.to_owned(),
                 ahead,
+                review: 0,
             })
         };
         assert_eq!(

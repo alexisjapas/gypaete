@@ -490,6 +490,35 @@ fn what_a_branch_has_that_another_lacks_is_counted() {
 }
 
 #[test]
+fn the_messages_of_the_commits_of_a_branch_are_read_without_its_merges() {
+    let fixture = Fixture::new();
+    let head = |name: &str| fixture.run(&["rev-parse", name]);
+    let messages = |commit: &str, not: &[&str]| {
+        fixture
+            .git
+            .commit_messages(&fixture.repo(), commit, not)
+            .expect("the messages")
+    };
+    fixture.run(&["checkout", "--quiet", "-b", "work"]);
+    fixture.commit("Scroll with the wheel\n\nAnd the touchpad.");
+    fixture.run(&["checkout", "--quiet", "main"]);
+    fixture.commit("elsewhere");
+    fixture.run(&["checkout", "--quiet", "work"]);
+    fixture.run(&["merge", "--quiet", "--no-edit", "main"]);
+    fixture.commit("Both ways");
+    // The newest first; what came from main is not the branch's.
+    assert_eq!(
+        messages(&head("work"), &[&head("main")]),
+        ["Both ways", "Scroll with the wheel\n\nAnd the touchpad."]
+    );
+    assert!(messages(&head("main"), &[&head("work")]).is_empty());
+    assert!(matches!(
+        fixture.git.commit_messages(&fixture.repo(), "--all", &[]),
+        Err(GitError::Refused(_))
+    ));
+}
+
+#[test]
 fn worktrees_are_found_again_after_their_repository_moved() {
     let fixture = Fixture::new();
     let add = |path: &Path, name: &str| {

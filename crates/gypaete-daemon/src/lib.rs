@@ -12,6 +12,7 @@
 //! timer.
 
 mod agents;
+mod asked;
 mod changes;
 mod combine;
 mod connection;
@@ -29,6 +30,7 @@ mod records;
 mod registry;
 mod remotes;
 mod repositories;
+mod reviews;
 mod together;
 mod updates;
 mod usage;

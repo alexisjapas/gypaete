@@ -44,6 +44,9 @@ Repositories and worktrees:
                             and the name is printed
   repo list                 List the repositories
   repo remove <name>...     Forget repositories; nothing is deleted
+  repo review <name> on|off Have the work of its worktrees reviewed by an
+                            agent that did not write it when it is ready,
+                            as by default, or not
   worktree list [<repository>]
                             List the worktrees of one repository, or of all
   worktree remove [options] <worktree>...
@@ -61,6 +64,13 @@ Repositories and worktrees:
                             Refused when it could not be merged as it is
       -C, --cwd <directory>     The worktree this directory is in instead
       --undo                    It is not ready any more
+      --answer <number> <why>   Why a blocking point of its reviewer was not
+                                corrected; once for each such point
+  reviewed                  Say what the work of the worktree was found to
+                            be: for the reviewer that Gypaete starts when it
+                            is ready to type. What it found is on the
+                            standard input; reviewed --help says how it is
+                            written
   propose                   List the other agents and worktrees of the
                             repository, and how to pass a request on to them
   propose [options] <summary>
@@ -169,6 +179,10 @@ pub(crate) enum Command {
     },
     RepoList,
     RepoRemove(Vec<String>),
+    RepoReview {
+        repository: String,
+        on: bool,
+    },
     WorktreeList {
         /// Empty for every repository.
         repository: String,
@@ -186,7 +200,13 @@ pub(crate) enum Command {
         undo: bool,
         /// Empty for none.
         summary: String,
+        /// The number of each blocking point of its reviewer that was not
+        /// corrected, and why.
+        answers: Vec<(u32, String)>,
     },
+    /// Say what a review found, from the standard input.
+    Reviewed,
+    ReviewedHelp,
     /// Say where a request that is off topic can go.
     Elsewhere,
     Propose {
@@ -349,6 +369,13 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command,
         "repo" => parse_repo(rest),
         "worktree" => parse_worktree(rest),
         "ready" => parse_ready(rest),
+        "reviewed" => match rest.as_slice() {
+            [] => Ok(Command::Reviewed),
+            [help] if matches!(help.as_str(), "-h" | "--help") => Ok(Command::ReviewedHelp),
+            _ => Err(
+                "reviewed takes what was found on the standard input, and no argument".to_owned(),
+            ),
+        },
         "propose" => parse_propose(rest),
         "ask" => parse_ask(rest),
         "follow" => parse_follow(rest),
@@ -497,10 +524,21 @@ fn parse_repo(args: Vec<String>) -> Result<Command, String> {
             }
             Ok(Command::RepoRemove(rest))
         }
+        Some("review") => match rest.as_slice() {
+            [repository, on]
+                if !repository.starts_with('-') && matches!(on.as_str(), "on" | "off") =>
+            {
+                Ok(Command::RepoReview {
+                    repository: repository.clone(),
+                    on: on == "on",
+                })
+            }
+            _ => Err("repo review expects a repository, then on or off".to_owned()),
+        },
         Some(other) => Err(format!(
-            "repo has no command {other:?}: it has add, list and remove"
+            "repo has no command {other:?}: it has add, list, remove and review"
         )),
-        None => Err("repo expects a command: add, list or remove".to_owned()),
+        None => Err("repo expects a command: add, list, remove or review".to_owned()),
     }
 }
 
@@ -716,6 +754,7 @@ fn parse_ready(args: Vec<String>) -> Result<Command, String> {
     let mut directory = None;
     let mut undo = false;
     let mut words = Vec::new();
+    let mut answers = Vec::new();
     let mut args = Arguments::new("ready", args);
     while let Some(argument) = args.next() {
         match argument {
@@ -725,6 +764,25 @@ fn parse_ready(args: Vec<String>) -> Result<Command, String> {
                     flag(&option, inline)?;
                     undo = true;
                 }
+                "--answer" => {
+                    let number = args.value(&option, inline)?;
+                    let number = number.trim().trim_start_matches('#');
+                    let number = number.parse::<u32>().ok().filter(|number| *number > 0);
+                    let Some(number) = number else {
+                        return Err(
+                            "--answer expects the number of a point, then why it was not \
+                                    corrected"
+                                .to_owned(),
+                        );
+                    };
+                    let why = args.value(&option, None)?;
+                    if why.trim().is_empty() {
+                        return Err(format!(
+                            "--answer {number} expects why it was not corrected"
+                        ));
+                    }
+                    answers.push((number, why));
+                }
                 _ => return Err(args.unknown(&option)),
             },
             // A summary that was not quoted is one all the same.
@@ -732,13 +790,14 @@ fn parse_ready(args: Vec<String>) -> Result<Command, String> {
             Argument::End => words.extend(args.rest.by_ref()),
         }
     }
-    if undo && !words.is_empty() {
-        return Err("ready takes no summary with --undo".to_owned());
+    if undo && !(words.is_empty() && answers.is_empty()) {
+        return Err("ready takes no summary and no answer with --undo".to_owned());
     }
     Ok(Command::Ready {
         directory,
         undo,
         summary: words.join(" "),
+        answers,
     })
 }
 
@@ -1069,6 +1128,7 @@ mod tests {
                 directory: directory.map(PathBuf::from),
                 undo,
                 summary: summary.to_owned(),
+                answers: Vec::new(),
             })
         };
         assert_eq!(parse_words(&["ready"]), ready(None, false, ""));
@@ -1081,6 +1141,54 @@ mod tests {
             ready(Some("/srv/fix"), false, "the wheel --undo")
         );
         assert_eq!(parse_words(&["ready", "--undo"]), ready(None, true, ""));
+        assert_eq!(
+            parse_words(&[
+                "ready",
+                "the wheel scrolls",
+                "--answer",
+                "2",
+                "It is what terminals do.",
+                "--answer=#4",
+                "Asked so.",
+            ]),
+            Ok(Command::Ready {
+                directory: None,
+                undo: false,
+                summary: "the wheel scrolls".to_owned(),
+                answers: vec![
+                    (2, "It is what terminals do.".to_owned()),
+                    (4, "Asked so.".to_owned()),
+                ],
+            })
+        );
+        for (words, message) in [
+            (
+                &["ready", "--answer", "two", "why"][..],
+                "--answer expects the number",
+            ),
+            (&["ready", "--answer", "2"], "--answer expects a value"),
+            (&["ready", "--answer", "2", " "], "--answer 2 expects why"),
+            (
+                &["ready", "--undo", "--answer", "2", "why"],
+                "no answer with --undo",
+            ),
+        ] {
+            let error = parse_words(words).expect_err("refused");
+            assert!(error.contains(message), "{error}");
+        }
+        assert_eq!(parse_words(&["reviewed"]), Ok(Command::Reviewed));
+        assert_eq!(
+            parse_words(&["reviewed", "--help"]),
+            Ok(Command::ReviewedHelp)
+        );
+        assert_eq!(
+            parse_words(&["repo", "review", "gypaete", "off"]),
+            Ok(Command::RepoReview {
+                repository: "gypaete".to_owned(),
+                on: false,
+            })
+        );
+        assert!(parse_words(&["repo", "review", "gypaete"]).is_err());
     }
 
     #[test]
@@ -1109,10 +1217,13 @@ mod tests {
                 "--base only goes with --worktree",
             ),
             (&["new", "-w"], "-w expects a value"),
-            (&["repo"], "repo expects a command: add, list or remove"),
+            (
+                &["repo"],
+                "repo expects a command: add, list, remove or review",
+            ),
             (
                 &["repo", "forget"],
-                "repo has no command \"forget\": it has add, list and remove",
+                "repo has no command \"forget\": it has add, list, remove and review",
             ),
             (
                 &["repo", "add", "a", "b"],
@@ -1151,7 +1262,7 @@ mod tests {
             (&["ready", "--cwd"], "--cwd expects a value"),
             (
                 &["ready", "--undo", "the wheel"],
-                "ready takes no summary with --undo",
+                "ready takes no summary and no answer with --undo",
             ),
             (
                 &["worktree", "remove", "--force=1", "x"],

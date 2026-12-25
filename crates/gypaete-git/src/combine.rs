@@ -125,6 +125,34 @@ impl GitCli {
             .collect())
     }
 
+    pub(crate) fn list_commit_messages(
+        &self,
+        directory: &Path,
+        commit: &str,
+        not: &[&str],
+    ) -> Result<Vec<String>, GitError> {
+        let not: Vec<String> = not.iter().map(|other| format!("^{other}")).collect();
+        // Each message ends with a byte that no message has.
+        let mut args = vec![
+            "log",
+            "--no-merges",
+            "--format=%B%x00",
+            "--end-of-options",
+            commit,
+        ];
+        args.extend(not.iter().map(String::as_str));
+        args.push("--");
+        let output = self.git(Some(directory), args)?;
+        refusal(&output)?;
+        let answer = String::from_utf8_lossy(&output.stdout);
+        Ok(answer
+            .split('\0')
+            .map(str::trim)
+            .filter(|message| !message.is_empty())
+            .map(str::to_owned)
+            .collect())
+    }
+
     pub(crate) fn list_resolved(
         &self,
         directory: &Path,

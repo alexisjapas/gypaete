@@ -9,10 +9,13 @@
 //! the place of what is in no repository is always there: it is where a
 //! terminal is started.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use gpui::{Pixels, px};
 use gypaete_client::{SessionId, SessionInfo, WorktreeInfo, worktree_label};
+
+use crate::computers;
 
 /// Where sessions are: one working tree of a repository, or outside of
 /// every repository.
@@ -43,7 +46,7 @@ impl Place {
 
     /// Outside of every repository.
     pub(crate) fn is_loose(&self) -> bool {
-        self.repository.is_empty()
+        computers::bare(&self.repository).is_empty()
     }
 
     /// A worktree attached to a repository, rather than its main working
@@ -289,41 +292,70 @@ pub(crate) fn to_share_with(
 /// The lines of the list. A place the daemon did not list, which only a
 /// session tells of, comes after the worktrees of its repository, and a
 /// repository the daemon did not list after the others.
+#[cfg(test)]
 pub(crate) fn rows(sessions: &[SessionInfo], worktrees: &[WorktreeInfo]) -> Vec<Row> {
+    rows_with(sessions, worktrees, &HashMap::new())
+}
+
+/// The same, where a repository of another computer that is one of this
+/// computer is shown under it (ADR 0052): `same` names those, from the name
+/// the window gives them to the one this computer gives. Its worktrees come
+/// under those of this computer, as `worktrees` has them; its main working
+/// tree is that of this computer, and its own is shown only for what runs
+/// there. What is in no repository on another computer has its line under
+/// that of this one.
+pub(crate) fn rows_with(
+    sessions: &[SessionInfo],
+    worktrees: &[WorktreeInfo],
+    same: &HashMap<String, String>,
+) -> Vec<Row> {
     /// A repository with its places, and where the daemon listed each.
     struct Repository<'a> {
         name: &'a str,
         listed: bool,
         places: Vec<(Place, Option<usize>)>,
     }
+    fn shown_as<'a>(same: &'a HashMap<String, String>, name: &'a str) -> &'a str {
+        same.get(name).map_or(name, String::as_str)
+    }
 
     // In the order they are shown.
     let mut repositories: Vec<Repository<'_>> = Vec::new();
     for (index, worktree) in worktrees.iter().enumerate() {
-        let place = (Place::of_worktree(worktree), Some(index));
-        match repositories
-            .iter_mut()
-            .find(|known| known.name == worktree.repository)
+        let place = Place::of_worktree(worktree);
+        let name = shown_as(same, &worktree.repository);
+        let elsewhere = name != worktree.repository;
+        if elsewhere && !place.is_attached() && !sessions.iter().any(|session| place.holds(session))
         {
+            continue;
+        }
+        let place = (place, Some(index));
+        match repositories.iter_mut().find(|known| known.name == name) {
             Some(known) => known.places.push(place),
             None => repositories.push(Repository {
-                name: &worktree.repository,
+                name,
                 listed: true,
                 places: vec![place],
             }),
         }
     }
+    let mut loose: Vec<Place> = Vec::new();
     for session in sessions {
         if session.repository.is_empty() {
             continue;
         }
         let place = Place::of(session);
-        let known = repositories
-            .iter()
-            .position(|known| known.name == session.repository);
+        if place.is_loose() {
+            if !loose.contains(&place) {
+                loose.push(place);
+            }
+            continue;
+        }
+        let name = shown_as(same, &session.repository);
+        let known = repositories.iter().position(|known| known.name == name);
         let index = known.unwrap_or_else(|| {
             repositories.push(Repository {
-                name: &session.repository,
+                name,
                 listed: false,
                 places: Vec::new(),
             });
@@ -336,6 +368,15 @@ pub(crate) fn rows(sessions: &[SessionInfo], worktrees: &[WorktreeInfo]) -> Vec<
     }
 
     let mut rows = vec![Row::Terminals];
+    let count = loose.len();
+    rows.extend(loose.into_iter().enumerate().map(|(at, place)| {
+        Row::Worktree(Line {
+            place,
+            listed: None,
+            last: at + 1 == count,
+            merge: None,
+        })
+    }));
     if !repositories.is_empty() {
         rows.push(Row::Separator);
     }
@@ -743,6 +784,7 @@ mod tests {
             stopped: false,
             proposals: Vec::new(),
             handovers: Vec::new(),
+            review: None,
         }
     }
 

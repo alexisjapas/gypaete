@@ -106,7 +106,7 @@ impl Workspace {
             }
             _ => {
                 let look = self.look(window, cx);
-                let (client, font) = (self.client.clone(), self.font_family.clone());
+                let (client, font) = (Some(self.daemons()), self.font_family.clone());
                 let (place, drawn) = (place.clone(), self.drawn.clone());
                 let of = place.clone();
                 let comments = self.reviews.comments.get(&place).cloned();
@@ -155,9 +155,9 @@ impl Workspace {
 
     /// Goes on with another connection to the daemon.
     pub(super) fn reconnect_review(&mut self, cx: &mut Context<Self>) {
-        if let (Some((view, ..)), Some(client)) = (&self.reviews.last, &self.client) {
-            let client = client.clone();
-            view.update(cx, |view, cx| view.reconnect(client, cx));
+        if let Some((view, ..)) = &self.reviews.last {
+            let daemons = self.daemons();
+            view.update(cx, |view, cx| view.reconnect(daemons, cx));
         }
     }
 
@@ -233,7 +233,7 @@ impl Workspace {
         if merge.is_some_and(|merge| merge.agent.is_none() && merge.repairs == 0) {
             return false;
         }
-        self.can_be_reviewed(&self.place) && self.client.is_some()
+        self.can_be_reviewed(&self.place) && self.answers(&self.place.repository)
     }
 
     /// The changes with what goes with them, where they are open.

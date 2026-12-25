@@ -12,13 +12,13 @@ use super::dialogs::removed_in_words;
 use super::folded::FOLDED_FOOTER_GAP;
 use super::look::{
     DIVIDER_WIDTH, Ground, HEADER_HEIGHT, HEADING_SIZE, Look, MERGE, REVIEW, SMALL_TEXT_SIZE,
-    TERMINALS, TEXT_SIZE, Tip, gold_count, mark_color, plus, small, small_said, touched,
+    TERMINALS, TEXT_SIZE, Tip, arrow, gold_count, mark_color, plus, small, small_said, touched,
 };
 use super::together::{self, Thread};
 use super::{DaemonBuild, End, ListEdge, Workspace, order, remotes};
 use crate::drawn::Named as _;
 use crate::marks::{self, Eye, MARK, SMALL_EYE, WORDMARK};
-use crate::menu::{self, Runs};
+use crate::menu::{self, Action, Runs};
 use crate::places::{self, Line, Place, Row};
 use crate::status::{self, Mark};
 use crate::theme::{Colors, TEXT_FONT, TITLE_FONT, Theme, Words};
@@ -348,7 +348,7 @@ impl Workspace {
             .pt(above)
             .pb(under);
         list = self.notes_the_pointer(Self::takes_places(list, cx), cx);
-        let rows = places::rows(&self.sessions, &self.worktrees);
+        let rows = self.rows();
         if look.folded {
             return list
                 .children(self.folded_list(rows, look, window, cx))
@@ -525,7 +525,7 @@ impl Workspace {
         // above and below.
         let brand = Self::brand_width(self.has_pill());
         let footer = footer_in_words(window);
-        let rows = places::rows(&self.sessions, &self.worktrees);
+        let rows = self.rows();
         let lines = rows.iter().map(|row| {
             let (place, listed) = match row {
                 Row::Separator => return Pixels::ZERO,
@@ -652,14 +652,36 @@ impl Workspace {
             .text_color(look.colors.title_on_stone)
             // Its button ends where what is at the end of a line does.
             .px(px(18.))
-            .child(self.name_that_folds(&name, cx));
+            .child(self.name_that_folds(&name, cx))
+            .children(self.computer_label(&name).map(|computer| {
+                small(computer)
+                    .flex_shrink_0()
+                    .mr(px(6.))
+                    .font_family(TEXT_FONT)
+                    .text_color(look.colors.dim_on_stone)
+                    .when(self.others.is_away(&name), |label| label.italic())
+            }));
         let line = self.foldable(line, &name, look, cx);
         if !listed {
             return line;
         }
         let missing = self.is_missing(&Place::new(&name, ""));
-        let actions = menu::of_repository(&name, missing, &self.agents);
-        let new = menu::new_worktree(&name, &self.agents);
+        let agents = self.agents_of(&name);
+        let actions = menu::of_repository(&name, missing, self.is_reviewed(&name), agents);
+        let new = menu::new_worktree(&name, agents);
+        // On the other computers that have it, from the arrow beside.
+        let elsewhere: Vec<Action> = self
+            .computers_with(&name)
+            .into_iter()
+            .filter(|there| *there != name && !self.others.is_away(there))
+            .flat_map(|there| {
+                let agents = self.agents_of(&there);
+                menu::of_repository(&there, false, true, agents)
+                    .into_iter()
+                    .filter(|action| matches!(action, Action::NewWorktree { .. }))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
         let tip = new.label();
         // Its name is what it is dragged by, to give it another place.
         let dragged = Place::new(&name, "");
@@ -688,6 +710,14 @@ impl Workspace {
         if missing {
             return line;
         }
+        let arrow = (!elsewhere.is_empty()).then(|| {
+            let named = format!("elsewhere:{name}");
+            arrow(("elsewhere", index), "On another computer".to_owned(), look)
+                .named(&self.drawn, move || named.clone())
+                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    this.open_menu(event.position(), elsewhere.clone(), window, cx);
+                }))
+        });
         line.child(
             plus(("new-worktree", index), false, tip, look)
                 .named(&self.drawn, || format!("new-worktree:{name}"))
@@ -695,6 +725,7 @@ impl Workspace {
                     this.choose(new.clone(), window, cx);
                 })),
         )
+        .children(arrow)
     }
 
     /// The line of a place: what ties a worktree to the main working tree
@@ -771,13 +802,23 @@ impl Workspace {
                 .tooltip(Tip::of(tip, look))
                 .child(small(distance).text_color(dim))
         });
+        let agents = self.agents_of(&place.repository);
         let actions = match worktree {
-            Some(worktree) => menu::of_worktree(worktree, &self.agents),
-            None => menu::to_start(place, &self.agents),
+            Some(worktree) => menu::of_worktree(worktree, agents),
+            None => menu::to_start(place, agents),
         };
         let to_show = place.clone();
+        // What is on another computer says which, and stands back while
+        // that one does not answer: it is as it was last known.
+        let away = self.others.is_away(&place.repository);
+        let on = self.computer_label(&place.repository).map(|computer| {
+            small(computer)
+                .flex_shrink_0()
+                .text_color(dim)
+                .when(away, |label| label.italic())
+        });
         // Nothing runs there: it stands back from where something does.
-        let runs = tabs.iter().any(|tab| !tab.stopped);
+        let runs = tabs.iter().any(|tab| !tab.stopped) && !away;
         let row = div()
             .id(("place", index))
             .named(&self.drawn, || name_of_part(place))
@@ -803,6 +844,7 @@ impl Workspace {
                 row.hover(move |style| style.border_color(colors.accent.opacity(0.45)))
             })
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.reach_again(&to_show.repository, window, cx);
                 this.visit(to_show.clone(), window, cx);
             }))
             .when(can_be_dragged(line), |row| {
@@ -824,21 +866,35 @@ impl Workspace {
                         .text_color(dim),
                 )
             })
+            .children(on)
             .children(end)
             .children(together)
             .children(noted)
             // A terminal outside of the repositories is opened from its
-            // line.
-            .when(place.is_loose(), |row| {
+            // line, on its computer.
+            .when(place.is_loose() && !away, |row| {
+                let id = if place.repository.is_empty() {
+                    "new-terminal".to_owned()
+                } else {
+                    format!("new-terminal:{}", place.repository)
+                };
+                let there = place.clone();
                 row.child(
-                    plus("new-terminal", selected, "New terminal".to_owned(), look)
-                        .named(&self.drawn, || "new-terminal".to_owned())
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    plus(
+                        gpui::SharedString::from(id.clone()),
+                        selected,
+                        "New terminal".to_owned(),
+                        look,
+                    )
+                    .named(&self.drawn, move || id.clone())
+                    .on_click(cx.listener(
+                        move |this, _: &ClickEvent, window, cx| {
                             // The line under the button is not what was
                             // clicked.
                             cx.stop_propagation();
-                            this.open_tab(&Place::default(), &Runs::Terminal, window, cx);
-                        })),
+                            this.open_tab(&there, &Runs::Terminal, window, cx);
+                        },
+                    )),
                 )
             });
         div()
@@ -912,6 +968,25 @@ impl Workspace {
                 .tooltip(Tip::ours("Settings".to_owned(), look))
                 .child(marks::sliders(colors.dim_on_stone))
         };
+        let indicator = self.others.indicator().map(|indicator| {
+            let dot = div()
+                .flex_shrink_0()
+                .size(px(7.))
+                .rounded_full()
+                .when(indicator.open, |dot| dot.bg(colors.done))
+                .when(!indicator.open, |dot| {
+                    dot.border_1().border_color(colors.dim_on_stone)
+                });
+            div()
+                .id("indicator")
+                .named(&self.drawn, || "indicator".to_owned())
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .tooltip(Tip::ours(indicator.in_a_sentence(), look))
+                .child(dot)
+                .when(!look.folded, |line| line.child(small(indicator.in_words())))
+        });
         if look.folded {
             // What there is to say takes room: it is said once the list is
             // unfolded, which a click here does.
@@ -938,6 +1013,7 @@ impl Workspace {
                 .py(look.around_the_footer())
                 .text_color(colors.dim_on_stone)
                 .children(said)
+                .children(indicator)
                 .child(
                     plus("add-repository", false, "Add a repository".to_owned(), look)
                         .named(&self.drawn, || "add-repository".to_owned())
@@ -986,6 +1062,7 @@ impl Workspace {
             .py(look.around_the_footer())
             .text_color(colors.dim_on_stone)
             .children(build)
+            .children(indicator)
             .child(
                 div()
                     .flex()

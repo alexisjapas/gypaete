@@ -68,7 +68,7 @@ impl Workspace {
         height: Pixels,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if self.in_settings || self.client.is_none() {
+        if self.in_settings || !self.answers(&self.place.repository) {
             return None;
         }
         let proposals: Vec<AnyElement> = self
@@ -505,17 +505,22 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(client) = self.client.clone() else {
+        // On the computer of the agent that proposed it, with what that
+        // computer offers.
+        let computer = self.computer_of(by.id.as_str());
+        let daemons = self.daemons();
+        if daemons.client(&computer).is_err() {
             return;
-        };
+        }
         let (id, name) = (proposal.id, proposal.name.clone());
         if !self.accepted.insert(id) {
             return;
         }
         cx.notify();
         let choice = self.choice_for(proposal);
-        let agent = self.agents.iter().find(|agent| agent.name == choice.agent);
-        let create = CreateSession {
+        let agents = self.agents_of(by.id.as_str());
+        let agent = agents.iter().find(|agent| agent.name == choice.agent);
+        let mut create = CreateSession {
             proposal: id,
             choice: Some(choice.clone()),
             program: agent.map(|agent| agent.program.clone()).unwrap_or_default(),
@@ -523,7 +528,12 @@ impl Workspace {
             size: by.size,
             ..session_to_create(&[])
         };
-        let starting = cx.background_spawn(async move { client.create_session(create) });
+        if !computer.is_here() {
+            // The directory is that of the proposal, there.
+            create.cwd.clear();
+        }
+        let starting =
+            cx.background_spawn(async move { daemons.create_session(&computer, create) });
         cx.spawn_in(window, async move |this, cx| {
             let started = starting.await;
             let _ = this.update_in(cx, |this, window, cx| {
@@ -546,13 +556,11 @@ impl Workspace {
     /// Dismisses a proposal, with what is written in its box, which tells
     /// its agent why.
     fn dismiss_proposal(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(client) = self.client.clone() else {
-            return;
-        };
+        let daemons = self.daemons();
         let reason = self.reasons.get(&id);
         let reason = reason.map(|reason| reason.text.read(cx).text().trim().to_owned());
         let reason = reason.unwrap_or_default();
-        let dismissing = cx.background_spawn(async move { client.dismiss_proposal(id, &reason) });
+        let dismissing = cx.background_spawn(async move { daemons.dismiss_proposal(id, &reason) });
         cx.spawn_in(window, async move |this, cx| {
             if let Err(error) = dismissing.await {
                 let _ = this.update_in(cx, |this, window, cx| {

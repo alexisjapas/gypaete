@@ -197,7 +197,8 @@ impl Workspace {
             .flex_1()
             .min_w_0()
             .truncate()
-            .child(SharedString::from(name.to_owned()));
+            // The computer it is on, if it is another one, is said beside.
+            .child(SharedString::from(crate::computers::bare(name).to_owned()));
         self.folds_on_click(folds, name, cx)
     }
 

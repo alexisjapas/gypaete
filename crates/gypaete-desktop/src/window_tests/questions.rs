@@ -732,6 +732,8 @@ fn the_list_tells_who_asks_from_who_is_ready_and_from_a_turn_that_is_over() {
         );
     }
     harness.report(&agents[4], AgentEvent::new(AgentEventKind::TurnStarted));
+    // What is ready is said here without a review (ADR 0058).
+    client.set_review("app", false).expect("turned off");
     for at in [3, 5] {
         let cwd = harness.act_for(|window| {
             window

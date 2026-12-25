@@ -8,6 +8,7 @@
 
 use gypaete_client::{AgentInfo, SessionId, UpdateStep, WorktreeInfo};
 
+use crate::computers;
 use crate::places::Place;
 use crate::status::commits_in_words;
 use crate::voices::Voices;
@@ -85,6 +86,8 @@ pub(crate) enum Action {
     MarkReady {
         /// What the line of the worktree is called.
         name: String,
+        /// Its repository, whose computer it is on.
+        repository: String,
         /// The worktree itself.
         path: String,
         ready: bool,
@@ -136,6 +139,12 @@ pub(crate) enum Action {
     ForgetRepository {
         repository: String,
     },
+    /// Has the work of the worktrees of a repository reviewed when it is
+    /// ready, by an agent that did not write it (ADR 0058), or not.
+    SetReview {
+        repository: String,
+        on: bool,
+    },
 }
 
 impl Action {
@@ -146,10 +155,16 @@ impl Action {
                 Runs::Terminal => "Terminal".to_owned(),
                 Runs::Agent { label, .. } => label.clone(),
             },
-            Self::NewWorktree { runs, .. } => match runs {
-                Runs::Terminal => "New worktree with a terminal".to_owned(),
-                Runs::Agent { label, .. } => format!("New worktree with {label}"),
-            },
+            Self::NewWorktree { repository, runs } => {
+                let with = match runs {
+                    Runs::Terminal => "New worktree with a terminal".to_owned(),
+                    Runs::Agent { label, .. } => format!("New worktree with {label}"),
+                };
+                match computers::computer_of(repository) {
+                    Some(computer) => format!("{with} on {computer}"),
+                    None => with,
+                }
+            }
             Self::GiveAnswer { label, .. } => label.clone(),
             Self::PutAway(_) => "Put away without an answer".to_owned(),
             Self::BringBack(_) => "Bring it back".to_owned(),
@@ -176,6 +191,8 @@ impl Action {
             Self::RemoveWorktree { .. } => "Remove worktree".to_owned(),
             Self::FindRepository { .. } => "Find its new location".to_owned(),
             Self::ForgetRepository { .. } => "Forget repository".to_owned(),
+            Self::SetReview { on: true, .. } => "Review the work that is ready".to_owned(),
+            Self::SetReview { on: false, .. } => "Stop reviewing the work that is ready".to_owned(),
         }
     }
 
@@ -236,7 +253,8 @@ impl Action {
             | Self::GiveAnswer { .. }
             | Self::PutAway(_)
             | Self::BringBack(_)
-            | Self::FindRepository { .. } => false,
+            | Self::FindRepository { .. }
+            | Self::SetReview { .. } => false,
             Self::CloseSession(_) | Self::RemoveWorktree { .. } | Self::ForgetRepository { .. } => {
                 true
             }
@@ -299,7 +317,12 @@ pub(crate) fn new_worktree(repository: &str, agents: &[AgentInfo]) -> Action {
 /// a branch that is asked for, and forgetting the repository. Nothing is
 /// started in one that is `missing` from where it was: it is found again,
 /// or forgotten.
-pub(crate) fn of_repository(repository: &str, missing: bool, agents: &[AgentInfo]) -> Vec<Action> {
+pub(crate) fn of_repository(
+    repository: &str,
+    missing: bool,
+    reviewed: bool,
+    agents: &[AgentInfo],
+) -> Vec<Action> {
     let repository = repository.to_owned();
     if missing {
         return vec![
@@ -317,8 +340,16 @@ pub(crate) fn of_repository(repository: &str, missing: bool, agents: &[AgentInfo
             runs,
         })
         .collect();
-    actions.push(Action::NewTask {
+    // The task that is asked for is one of this computer: the arrow
+    // beside the "+" starts one on another.
+    if computers::computer_of(&repository).is_none() {
+        actions.push(Action::NewTask {
+            repository: repository.clone(),
+        });
+    }
+    actions.push(Action::SetReview {
         repository: repository.clone(),
+        on: !reviewed,
     });
     actions.push(Action::ForgetRepository { repository });
     actions
@@ -420,6 +451,7 @@ pub(crate) fn of_worktree(worktree: &WorktreeInfo, agents: &[AgentInfo]) -> Vec<
         if !worktree.branch.is_empty() && !worktree.missing {
             actions.push(Action::MarkReady {
                 name: worktree.branch.clone(),
+                repository: worktree.repository.clone(),
                 path: worktree.path.clone(),
                 ready: worktree.readiness.is_none(),
             });
@@ -573,8 +605,8 @@ mod tests {
         );
         assert_eq!(lines(&of_worktree(&fix, &[])), ["Rename branch"]);
         assert_eq!(
-            lines(&of_repository("app", false, &agents())),
-            ["New task in a worktree"]
+            lines(&of_repository("app", false, true, &agents())),
+            ["Stop reviewing the work that is ready"]
         );
     }
 
@@ -620,20 +652,22 @@ mod tests {
         };
         let agents = agents();
         assert_eq!(
-            labels(&of_repository("app", false, &agents)),
+            labels(&of_repository("app", false, true, &agents)),
             [
                 "New worktree with Claude Code",
                 "New worktree with Mistral Vibe",
                 "New worktree with a terminal",
                 "New task in a worktree",
+                "Stop reviewing the work that is ready",
                 "Forget repository"
             ]
         );
         assert_eq!(
-            labels(&of_repository("app", false, &[])),
+            labels(&of_repository("app", false, false, &[])),
             [
                 "New worktree with a terminal",
                 "New task in a worktree",
+                "Review the work that is ready",
                 "Forget repository"
             ]
         );
@@ -764,7 +798,7 @@ mod tests {
             ..main.clone()
         };
         assert_eq!(
-            labels(&of_repository("app", true, &agents())),
+            labels(&of_repository("app", true, true, &agents())),
             ["Find its new location", "Forget repository"]
         );
         assert_eq!(

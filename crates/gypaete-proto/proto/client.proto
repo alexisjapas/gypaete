@@ -9,6 +9,7 @@ import "changes.proto";
 import "handovers.proto";
 import "merging.proto";
 import "proposals.proto";
+import "review.proto";
 import "questions.proto";
 import "repositories.proto";
 import "sessions.proto";
@@ -129,6 +130,11 @@ message ClientMessage {
     EndHandover end_handover = 52;
     // Reply: `Ok`.
     MoveWorktree move_worktree = 53;
+    // The verdict of the reviewer of the session this is about (ADR 0058).
+    // Reply: `Ok`.
+    Reviewed reviewed = 54;
+    // Reply: `Ok`.
+    SetReview set_review = 55;
     // Reply: `Ok`, once it is committed.
     CommitChanges commit_changes = 56;
     // Only when attached, and with a numbering that a frame of the session

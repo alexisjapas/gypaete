@@ -26,6 +26,7 @@ use super::{Said, Selection, Workspace};
 use crate::describe;
 use crate::drawn::Named as _;
 use crate::places::{self, Line, Place};
+use crate::review;
 use crate::status::{self, About, Mark, Notice};
 use crate::theme::Colors;
 use crate::theme::Words as _;
@@ -388,9 +389,10 @@ impl Workspace {
     /// Why a worktree that was said to be ready is not to be merged with
     /// others as things are. Nothing when it can be.
     fn kept_aside(&self, place: &Place) -> Option<&'static str> {
-        let goes_on = self
-            .sessions_of(place)
-            .any(|session| matches!(status::mark(session), Mark::Working | Mark::Waiting));
+        let goes_on = self.sessions_of(place).any(|session| {
+            !review::is_reviewer(session)
+                && matches!(status::mark(session), Mark::Working | Mark::Waiting)
+        });
         if goes_on {
             Some("an agent is at work there")
         } else if self.has_comments(place) {
@@ -399,6 +401,13 @@ impl Workspace {
         } else {
             None
         }
+    }
+
+    /// Why a worktree is not ticked at first: its review says so. The user
+    /// can tick it all the same.
+    fn held_by_its_review(&self, place: &Place) -> Option<&'static str> {
+        let readiness = self.worktree(place)?.readiness.as_ref()?;
+        review::holds_back(readiness.review.as_ref()?)
     }
 
     /// The worktrees of a repository that were said to be ready and are not
@@ -441,8 +450,10 @@ impl Workspace {
         let Some(client) = self.client.clone() else {
             return;
         };
+        // Those of this computer: another one puts its own together.
         let to_try: Vec<_> = places::repositories(&self.worktrees)
             .into_iter()
+            .filter(|repository| crate::computers::computer_of(repository).is_none())
             .map(|repository| (repository.to_owned(), self.to_try(repository)))
             .collect();
         let is_known = |known: &String| to_try.iter().any(|(repository, _)| repository == known);
@@ -769,7 +780,10 @@ impl Workspace {
         let rows = self.said_ready(repository).map(|worktree| Pick {
             name: worktree.name.clone(),
             head: worktree.head.clone(),
-            wanted: self.kept_aside(&Place::of_worktree(worktree)).is_none(),
+            wanted: self.kept_aside(&Place::of_worktree(worktree)).is_none()
+                && self
+                    .held_by_its_review(&Place::of_worktree(worktree))
+                    .is_none(),
         });
         let mut picks = Picks {
             repository: repository.to_owned(),
@@ -1384,9 +1398,13 @@ impl Workspace {
                 Some(about) => format!("{name} · {}", status::commits_in_words(about.ahead)),
                 None => name,
             };
+            let summary = || about.map_or_else(String::new, |about| about.summary.clone());
             let more = match &fate {
                 Fate::Out(why) => why.clone(),
-                _ => about.map_or_else(String::new, |about| about.summary.clone()),
+                Fate::Stays => self
+                    .held_by_its_review(&place)
+                    .map_or_else(summary, str::to_owned),
+                Fate::Goes => summary(),
             };
             let is_out = matches!(fate, Fate::Out(_));
             let in_the_way = (!is_out)
@@ -1534,7 +1552,8 @@ impl Workspace {
     /// Where a merge is and what each worktree brings, above the terminal
     /// that shows its tests, with what the user can do.
     pub(super) fn together_shown(&self, look: Look, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.in_settings || self.client.is_none() {
+        let elsewhere = crate::computers::computer_of(&self.place.repository).is_some();
+        if self.in_settings || self.client.is_none() || elsewhere {
             return None;
         }
         let merge = self.merge_at(&self.place)?;

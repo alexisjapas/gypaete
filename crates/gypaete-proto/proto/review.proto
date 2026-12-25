@@ -1,0 +1,136 @@
+// The review of a worktree that is ready, by an agent that did not write it
+// (ADR 0058).
+
+syntax = "proto3";
+
+package gypaete;
+
+// Where the review of the work of a worktree is, with what its reviewer
+// found last.
+message Review {
+  enum Step {
+    STEP_UNSPECIFIED = 0;
+    // A reviewer reads it.
+    STEP_RUNNING = 1;
+    // Its blocking points went back to its author, who corrects them or
+    // says why not, then says that it is ready again.
+    STEP_RETURNED = 2;
+    // Nothing more is done: the verdict is what the user is to read.
+    STEP_OVER = 3;
+    // It counts for nothing, and `words` says why: the reviewer changed the
+    // worktree, or ended without a verdict.
+    STEP_VOID = 4;
+  }
+  Step step = 1;
+  // When `STEP_VOID`: why, in words that follow "because".
+  string words = 2;
+  // Which review of the task it is: 1 for the first, 3 at most.
+  uint32 round = 3;
+  // The commit the reviewer read. It can be older than the one that is
+  // ready when only what came from the main working tree came since.
+  string head = 4;
+  // When this step began, in milliseconds since the Unix epoch.
+  uint64 since_unix_ms = 5;
+  // The session of the reviewer; empty when it has none any more.
+  string session = 6;
+  // What it found, once it said it. Absent while the first review runs.
+  Verdict verdict = 7;
+}
+
+// What a reviewer says of a change, with `gypaete reviewed`.
+message Verdict {
+  enum Outcome {
+    OUTCOME_UNSPECIFIED = 0;
+    // Nothing blocks.
+    OUTCOME_CLEAR = 1;
+    // Points block.
+    OUTCOME_BLOCKING = 2;
+    // It could not review, and `unable` says why.
+    OUTCOME_UNABLE = 3;
+  }
+  enum Asked {
+    ASKED_UNSPECIFIED = 0;
+    ASKED_YES = 1;
+    ASKED_PARTLY = 2;
+    ASKED_NO = 3;
+  }
+  Outcome outcome = 1;
+  string unable = 2;
+  // What the change does, in two or three sentences for someone who does
+  // not read code, in the reviewer's words.
+  string does = 3;
+  // Whether it does what was asked, and what is missing.
+  Asked asked = 4;
+  string missing = 5;
+  repeated Point points = 6;
+  ReviewedTests tests = 7;
+  // What it touches, each in a few words: documentation, tests, the inside
+  // of the program, what the user sees, the build, its dependencies, data or
+  // files of the user.
+  repeated string touches = 8;
+}
+
+// One thing a reviewer found.
+message Point {
+  // Its number in the task, which a later review keeps for it.
+  uint32 number = 1;
+  // Whether the user would refuse the merge for it; otherwise it is a note.
+  bool blocking = 2;
+  // What would go wrong, and for whom, in one sentence.
+  string what = 3;
+  // For the author: where, and why.
+  string details = 4;
+  // What its author answered, in its words: why it did not correct it.
+  // Empty when it did not answer.
+  string answer = 5;
+}
+
+// What a change does to the tests, as the reviewer counted.
+message ReviewedTests {
+  uint32 added = 1;
+  uint32 changed = 2;
+  uint32 removed = 3;
+  uint32 turned_off = 4;
+  // Each that was removed or turned off.
+  repeated NamedTest named = 5;
+}
+
+message NamedTest {
+  // Removed, or else turned off.
+  bool removed = 1;
+  string name = 2;
+  // Why, as the reviewer sees it.
+  string why = 3;
+}
+
+// What the user is to hear of the review of the work of the agent of a
+// session, on that session.
+message ReviewNews {
+  // The review and what follows it are over: false while a reviewer reads,
+  // and while its points are with this agent.
+  bool over = 1;
+  // When it was over, or when it began, in milliseconds since the Unix
+  // epoch: a review that is over at another moment is another one.
+  uint64 since_unix_ms = 2;
+  // What there is to tell, such as "nothing blocks".
+  string words = 3;
+}
+
+// The verdict of the reviewer of the session the request is from.
+message Reviewed {
+  Verdict verdict = 1;
+}
+
+// Has the work of the worktrees of a repository reviewed when it is ready,
+// or not.
+message SetReview {
+  // The repository: its name, or an absolute path anywhere inside it.
+  string repository = 1;
+  bool off = 2;
+}
+
+// What the author answers to a point it does not correct.
+message PointAnswer {
+  uint32 number = 1;
+  string answer = 2;
+}

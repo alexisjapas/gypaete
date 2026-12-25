@@ -24,6 +24,7 @@ mod lines;
 pub mod local;
 mod message;
 mod questions;
+mod review;
 mod together;
 mod usage;
 
@@ -49,12 +50,16 @@ pub use message::{
     AgentChoice, AgentEvent, AgentEventKind, AgentInfo, AgentModel, ClientMessage, ClientRequest,
     Comparison, CreateSession, ErrorCode, ErrorReply, Exit, Handover, HandoverStep, HostMessage,
     HostRequest, InWorktree, Input, Proposal, Readiness, RemoteBranch, RepositoryInfo, Resize,
-    ServerEvent, ServerMessage, ServerReply, SessionId, SessionInfo, StartSession, Status, Update,
-    UpdateStep, WorktreeInfo,
+    ServerEvent, ServerMessage, ServerReply, SessionId, SessionInfo, SessionReview, StartSession,
+    Status, Update, UpdateStep, WorktreeInfo,
 };
 pub use questions::{
     Ask, Document, FollowUp, Query, QueryAnswer, Question, QuestionChange, QuestionList,
     QuestionRequest, QuestionStep, Sheet, Tell,
+};
+pub use review::{
+    Asked, NamedTest, Outcome, Point, PointAnswer, Review, ReviewNews, ReviewStep, ReviewedTests,
+    Verdict,
 };
 pub use together::{
     Candidate, Combination, CombinedMember, Conflict, MergeTogether, MergedTogether, Together,

@@ -31,6 +31,7 @@ impl Registry {
                 );
                 info.proposals = self.proposals.of(id);
                 info.handovers = self.handovers.of(id);
+                info.review = self.reviews.of(id);
                 session.info = info.clone();
                 // A shell or an agent that was left takes its session along:
                 // that it is gone is all there is to tell.

@@ -15,6 +15,7 @@ use gypaete_proto::{ErrorCode, ErrorReply, SessionId};
 use serde_json::{Value, json};
 
 use crate::files;
+use crate::reviews::{self, Kept};
 
 const FILE_NAME: &str = "ready.json";
 
@@ -37,6 +38,8 @@ pub(crate) struct Mark {
     /// The session it was said from, if it was from one. It only leads the
     /// user to what the agent there said.
     pub(crate) session: Option<SessionId>,
+    /// Its review, when it is reviewed (ADR 0058).
+    pub(crate) review: Option<Kept>,
 }
 
 #[derive(Debug)]
@@ -76,6 +79,28 @@ impl Marks {
                 ..mark
             });
         })
+    }
+
+    /// Keeps where the review of what was said of the worktree at `path`, at
+    /// the commit `head`, is. Nothing is written when something else was
+    /// said of it since. Returns whether it was written.
+    pub(crate) fn set_review(
+        &self,
+        path: &Path,
+        head: &str,
+        kept: &Kept,
+    ) -> Result<bool, ErrorReply> {
+        let mut written = false;
+        self.change(|marks| {
+            let found = marks
+                .iter_mut()
+                .find(|mark| mark.path == path && mark.head == head);
+            if let Some(mark) = found {
+                mark.review = Some(kept.clone());
+                written = true;
+            }
+        })?;
+        Ok(written)
     }
 
     /// Forgets what was said of the worktree at `path`, if anything was.
@@ -146,6 +171,11 @@ fn parse(text: &str) -> Result<Vec<Mark>, String> {
                     .get("session")
                     .and_then(Value::as_str)
                     .map(SessionId::new),
+                review: entry
+                    .get("review")
+                    .filter(|review| !review.is_null())
+                    .map(reviews::from_json)
+                    .transpose()?,
             })
         })
         .collect()
@@ -160,6 +190,7 @@ fn render(marks: &[Mark]) -> String {
                 "head": mark.head,
                 "summary": mark.summary,
                 "session": mark.session.as_ref().map(SessionId::as_str),
+                "review": mark.review.as_ref().map(reviews::to_json),
             })
         })
         .collect();
@@ -180,12 +211,14 @@ mod tests {
                 head: "16e6af1".to_owned(),
                 summary: "the \"wheel\" scrolls".to_owned(),
                 session: Some(SessionId::new("7")),
+                review: Some(Kept::default()),
             },
             Mark {
                 path: PathBuf::from("/data/worktrees/app/tarn"),
                 head: "1090fda".to_owned(),
                 summary: String::new(),
                 session: None,
+                review: None,
             },
         ];
         assert_eq!(parse(&render(&marks)), Ok(marks));

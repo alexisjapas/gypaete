@@ -653,6 +653,7 @@ fn agent_of(
     let can_be_asked = |session: &&SessionInfo| {
         is_in(session, &worktree.repository, &worktree.name)
             && session.exit.is_none()
+            && !session.is_reviewer()
             && Agent::from_name(&session.agent).is_some_and(Agent::takes_messages)
     };
     let said_ready = worktree
@@ -715,6 +716,7 @@ mod tests {
             stopped: false,
             proposals: Vec::new(),
             handovers: Vec::new(),
+            review: None,
         }
     }
 

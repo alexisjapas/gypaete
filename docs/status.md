@@ -22,6 +22,7 @@ the [user guide](guide.md).
 | Several worktrees that go together, tested as one with `.gypaete/check` and merged at once; an agent repairs when the tests fail | 3 | Implemented for Claude Code. Tried on 2026-12-25 through the client protocol, on a throwaway repository: sets of two and three, a repair by Claude Code 2.1.347, main moved by hand and the daemon restarted or stopped while the check ran, work left uncommitted in a worktree or in the main working tree |
 | Those that conflict in such a set merged next by themselves, once their agents resolved it within the bounds of ADR-0056 and the check passes | 3 | Implemented for Claude Code. Tried on 2026-12-25 with Claude Code 2.1.347 through the client protocol, on a throwaway repository: two rounds, main moved by hand, an agent interrupted, one closed, the daemon restarted while an agent resolved or before it was asked, and a check that failed for a set of one |
 | Whose way the merge of a worktree that is ready is in: nobody's, or the worktrees at work that would conflict, from what they committed | 3 | Implemented, tried in tests only |
+| The work of a worktree that is ready reviewed by a second Claude Code that did not write it, its blocking points sent back to the author for three reviews at most, said on the line and in the question of the merge, notified once it is over, turned off per repository (the first step of ADR-0058) | 3 | Implemented for Claude Code as author. Tried in tests, and once on 2026-12-25 with Claude Code 2.1.347 on a throwaway repository of two files: the reviewer found a test missing, the author added it, and the second review found nothing blocking, in 14 seconds. The window and the notification are tried in tests only. Not yet tried on this repository |
 | A request that is off topic handed over to the agent that is on its subject, or proposed as a session in its worktree or in a new one | 3 | Implemented; Claude Code did its part in a few tries, on a throwaway repository. That it is told of a proposal the user dismissed, with or without a reason, is tried in tests only, with stand-ins |
 | What agents ask, the documents to accept and the points to follow, in one panel by project, kept on disk; the answers given to the agent as a message | 3 | Implemented for Claude Code, tried in tests; the real one asked, and went on with the answer, in a few tries on a throwaway repository |
 | An explanation an agent writes with `gypaete tell`, read on a sheet beside its terminal, selected and copied | 3 | Implemented for Claude Code, tried in tests; the command was run by hand in a session, not yet by the real agent |
@@ -33,7 +34,8 @@ the [user guide](guide.md).
 | Push, pull and fetch from the window, and how far a branch is from its remote | 3 | Implemented, tried in tests only |
 | Commit from the window of what is not committed in a working tree, all of it, with a message of the user, refused while an agent there is not at rest | 3 | Implemented, tried in tests only |
 | Two computers of one user: `gypaete-link`, pairing in a terminal by six digits shown on both, forgetting a computer, accepting turned off, and `gypaete --computer <name>` | 4 | Implemented without the window; tried in tests and by hand with two computers on one, on the loopback interface. Finding them by mDNS is not tried |
-| The window and the icon for the other computer, main branches that follow each other, relays, QR pairing, Android client | 4 | Planned |
+| The other computer in the window: one connection to each, a repository of both shown once, its worktrees labelled with its name and grayed while it does not answer, the arrow beside the "+", what waits there in the panel, and whether this computer is open and to how many it is connected | 4 | Implemented, tried in tests only, with a second daemon and a stand-in for the link |
+| The icon for the other computer, pairing from the window, main branches that follow each other, relays, QR pairing, Android client | 4 | Planned |
 | GitHub pull requests and CI status | 6 | Planned |
 | macOS, push notifications, Windows, structured (ACP) mode, minimal editor, plugins | 7 | Planned |
 
@@ -71,6 +73,17 @@ The X11 backend is compiled in but has not been tried.
   attaching to and typing in a session of the other, accepting turned off,
   and a computer forgotten while attached to one of its sessions. Whether
   mDNS alone finds the other was not looked at apart.
+- **The other computer in the window** was tried in a window test only: a
+  second daemon in the test process, behind the socket the link gives each
+  computer, and a stand-in for `link.sock` that says what a link says. Its
+  repository with the same first commit was shown once, its worktree below,
+  its question in the panel, a worktree started there from the arrow and
+  merged into the main branch there, by what the window sends rather than
+  by clicks, one of its tabs closed after a question that named it, what it
+  had kept, as it was, once it stopped, and the computer
+  reached again once the link said it heard it. The other ways of trying
+  again, when it connects to this one or on a click, are not tried, nor the
+  window with the real link, nor between two computers.
 - **Merging** was tried on 2026-12-25 on a throwaway repository with a
   `.gypaete/check`, with Claude Code 2.1.347 on Haiku 5.5 in the worktrees,
   driven through the client protocol as the window drives it, not by clicks

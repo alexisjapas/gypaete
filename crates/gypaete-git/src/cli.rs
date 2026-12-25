@@ -299,6 +299,15 @@ impl Git for GitCli {
         self.list_commits_after(directory, commit, not)
     }
 
+    fn commit_messages(
+        &self,
+        directory: &Path,
+        commit: &str,
+        not: &[&str],
+    ) -> Result<Vec<String>, GitError> {
+        self.list_commit_messages(directory, commit, not)
+    }
+
     fn resolved_in(&self, directory: &Path, merge: &str) -> Result<Vec<String>, GitError> {
         self.list_resolved(directory, merge)
     }
@@ -317,6 +326,10 @@ impl Git for GitCli {
         other: &str,
     ) -> Result<Option<String>, GitError> {
         self.find_common_ancestor(directory, one, other)
+    }
+
+    fn first_commits(&self, directory: &Path) -> Result<Vec<String>, GitError> {
+        self.find_first_commits(directory)
     }
 
     fn changes(

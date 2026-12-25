@@ -92,6 +92,9 @@ pub(crate) const PREAMBLE_VARIABLE: &str = "CLAUDE_ENV_FILE";
 /// server and a build the same way.
 const SERVER_MARK: &str = "Server:";
 
+/// What a turn starts with when a task in the background wakes Claude Code.
+const TASK_NOTIFICATION: &str = "<task-notification>";
+
 /// What Claude Code calls the watch it starts by itself on an artifact that
 /// the agent published, followed by the address and by why it was started.
 const ARTIFACT_WATCH: &str = "live updates for artifact ";
@@ -483,7 +486,9 @@ pub(crate) fn event(payload: &[u8]) -> Option<AgentEvent> {
     Some(match text("hook_event_name") {
         // After a compaction the session is where it was.
         "SessionStart" if own && text("source") != "compact" => event(AgentEventKind::Started),
-        "UserPromptSubmit" if own => event(AgentEventKind::TurnStarted),
+        "UserPromptSubmit" if own => {
+            event(AgentEventKind::TurnStarted).prompt(typed(text("prompt")))
+        }
         "PreToolUse" if own => event(AgentEventKind::Active),
         // A permission to give, a question to answer, a plan to approve:
         // sent as soon as the dialog is shown.
@@ -516,6 +521,17 @@ pub(crate) fn event(payload: &[u8]) -> Option<AgentEvent> {
         "SessionEnd" if own => event(AgentEventKind::Ended),
         _ => return None,
     })
+}
+
+/// What the user typed, of what starts a turn. A turn that a task in the
+/// background wakes starts with what Claude Code writes of that task, which
+/// nobody typed.
+fn typed(prompt: &str) -> &str {
+    if prompt.trim_start().starts_with(TASK_NOTIFICATION) {
+        ""
+    } else {
+        prompt
+    }
 }
 
 /// The tasks a turn that ends leaves in the background and that wake Claude
@@ -1146,7 +1162,7 @@ mod tests {
             said(
                 r#"{"prompt_id":"280dde08","permission_mode":"auto","hook_event_name":"UserPromptSubmit","prompt":"Run the tests."}"#
             ),
-            plain(AgentEventKind::TurnStarted)
+            Some(AgentEvent::new(AgentEventKind::TurnStarted).prompt("Run the tests."))
         );
         assert_eq!(
             said(

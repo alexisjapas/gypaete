@@ -18,11 +18,14 @@ pub enum Subject {
     Proposal(u64),
     /// Its agent asks the user something: the number of the question.
     Question(u64),
+    /// The review of its work is over, since this time (ADR 0058).
+    Review(u64),
 }
 
 const STATUS: &str = "status";
 const PROPOSAL: &str = "proposal";
 const QUESTION: &str = "question";
+const REVIEW: &str = "review";
 
 impl Subject {
     /// Whether what was told is still so, by what is known of its session.
@@ -35,6 +38,7 @@ impl Subject {
             Self::Status(_) => !is_over && asks_for_the_user(session.status),
             Self::Proposal(id) => !is_over && session.proposals.iter().any(|known| known.id == *id),
             Self::Question(_) => true,
+            Self::Review(since) => review_over(session) == Some(*since) && !session.stopped,
         }
     }
 
@@ -44,6 +48,7 @@ impl Subject {
             Self::Status(since) => format!("{STATUS} {since}"),
             Self::Proposal(id) => format!("{PROPOSAL} {id}"),
             Self::Question(id) => format!("{QUESTION} {id}"),
+            Self::Review(since) => format!("{REVIEW} {since}"),
         }
     }
 
@@ -55,6 +60,7 @@ impl Subject {
             STATUS => Some(Self::Status(number)),
             PROPOSAL => Some(Self::Proposal(number)),
             QUESTION => Some(Self::Question(number)),
+            REVIEW => Some(Self::Review(number)),
             _ => None,
         }
     }
@@ -62,6 +68,14 @@ impl Subject {
 
 fn asks_for_the_user(status: Status) -> bool {
     matches!(status, Status::Waiting | Status::Done)
+}
+
+/// Since when the review of the work of a session is over, if it is.
+fn review_over(session: &SessionInfo) -> Option<u64> {
+    session
+        .review_news()
+        .filter(|news| news.over)
+        .map(|news| news.since_unix_ms)
 }
 
 /// What was known of a session, to tell what is news of it.
@@ -72,6 +86,8 @@ pub struct Known {
     pub since: u64,
     /// The numbers of its proposals.
     pub proposals: Vec<u64>,
+    /// Since when the review of its work is over, if it is.
+    pub review: Option<u64>,
 }
 
 impl From<&SessionInfo> for Known {
@@ -80,6 +96,7 @@ impl From<&SessionInfo> for Known {
             status: session.status,
             since: session.status_unix_ms,
             proposals: session.proposals.iter().map(|known| known.id).collect(),
+            review: review_over(session),
         }
     }
 }
@@ -157,7 +174,21 @@ fn news(
             )
         })
         .collect();
-    if status_is_news(before) {
+    // The user hears of work that is reviewed once its review is over, and
+    // that is when they are told of it. What a reviewer does is its review.
+    let review = after.review_news();
+    let reviewed = review_over(after).filter(|since| before.review != Some(*since));
+    if let (Some(since), Some(review)) = (reviewed, review) {
+        news.push(notice(
+            Subject::Review(since),
+            "was reviewed",
+            &review.words,
+        ));
+    }
+    let held = after.is_reviewer()
+        || reviewed.is_some()
+        || after.status == Status::Done && review.is_some_and(|review| !review.over);
+    if !held && status_is_news(before) {
         let what = match after.status {
             Status::Waiting => "is waiting for you",
             _ => "is done",
@@ -274,6 +305,7 @@ mod tests {
             stopped: false,
             proposals: Vec::new(),
             handovers: Vec::new(),
+            review: None,
         }
     }
 
@@ -364,6 +396,61 @@ mod tests {
             0
         );
         assert_eq!(missed(&at(Status::Done, 10), &at(Status::Done, 10)), 0);
+    }
+
+    #[test]
+    fn work_that_is_reviewed_is_told_once_its_review_is_over() {
+        use gypaete_proto::{ReviewNews, SessionReview};
+        let author = |status, over, since| SessionInfo {
+            review: Some(SessionReview::Author(ReviewNews {
+                over,
+                since_unix_ms: since,
+                words: if over {
+                    "reviewed · nothing blocks"
+                } else {
+                    ""
+                }
+                .to_owned(),
+            })),
+            ..session(status, "Ready.")
+        };
+        let one = |title: &str, body: &str| vec![(title.to_owned(), body.to_owned())];
+        // Its author is done, and its reviewer reads: not yet.
+        let reading = author(Status::Done, false, 10);
+        assert!(told(&session(Status::Working, ""), &reading).is_empty());
+        // But an author that waits for the user does.
+        assert_eq!(
+            told(
+                &session(Status::Working, ""),
+                &author(Status::Waiting, false, 10)
+            )
+            .len(),
+            1
+        );
+        // Once it is over, once.
+        let over = author(Status::Done, true, 20);
+        assert_eq!(
+            told(&reading, &over),
+            one("claude was reviewed", "reviewed · nothing blocks")
+        );
+        assert!(told(&over, &over).is_empty());
+        // When the author ends the turn that ends it, it is said once too.
+        assert_eq!(
+            told(&author(Status::Working, false, 10), &over),
+            one("claude was reviewed", "reviewed · nothing blocks")
+        );
+        assert!(Subject::Review(20).is_current(&over));
+        assert!(!Subject::Review(10).is_current(&over));
+        assert_eq!(
+            Subject::from_words(&mut Subject::Review(20).to_words().split(' ')),
+            Some(Subject::Review(20))
+        );
+        // What a reviewer does is not news.
+        let reviewer = SessionInfo {
+            review: Some(SessionReview::Reviewer),
+            ..session(Status::Done, "")
+        };
+        assert!(told(&session(Status::Working, ""), &reviewer).is_empty());
     }
 
     #[test]

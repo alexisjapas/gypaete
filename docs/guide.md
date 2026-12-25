@@ -206,6 +206,23 @@ terminal can be started too.
   the two branches moves; the menu of the line does the same by hand. Claude
   Code and Codex are told of it when they start in a worktree; what your
   `AGENTS.md` or `CLAUDE.md` says about committing and merging comes first.
+- **Reviewed by another agent.** When Claude Code says that its worktree is
+  ready, a second Claude Code reads the change in a "Reviewer" tab of that
+  worktree, on Opus. It was not shown the conversation of the first: it is
+  given what you asked there, what its author says it did, the change, and
+  the rules of `.gypaete/review` in the main working tree, if you wrote some.
+  It writes nothing. What it finds blocking goes back to the author, which
+  corrects it or says why not, three reviews at most; a point the author
+  contests and the reviewer keeps comes to you at once. The line of the
+  worktree says "ready · being reviewed", then "reviewed · nothing blocks"
+  or "reviewed · 2 points open", and you are notified once it is over, not
+  before. You can merge at any time: the question of the merge says what the
+  reviewer found, or that it has not finished, and the "Reviewer" tab closes
+  with the merge. "Stop reviewing the work that is ready", in the menu of a
+  repository, turns it off there, as does `gypaete repo review <name> off`.
+  It uses the subscription of Claude Code. A reviewer can only run the usual
+  test runners, such as `cargo test`, by their name: not a script of the
+  repository.
 - **Merge.** You merge, from the window, with "Merge" on the line. Its
   question says what the agent said with `gypaete ready`, beside "Changes" and
   "Last words", which lead to them, with a gold dot while you have not read
@@ -414,8 +431,8 @@ history without moving the other.
 ## Two computers
 
 Two computers of yours, a laptop and a desktop say, can drive each other: each
-lists, starts and types in the sessions of the other. For now it is done from a
-terminal; the window does not show the other computer yet.
+lists, starts and types in the sessions of the other, in the window or from a
+terminal. They are paired from a terminal for now.
 
 Pair them once. On one, type `gypaete pair`: for two minutes it shows a line to
 type on the other, `gypaete pair with gypaete-pair:…`. Both then show six digits.
@@ -439,6 +456,26 @@ reach each other directly, on the same network, on UDP port 7393, which the
 firewall of each has to let through. On NixOS:
 `networking.firewall.allowedUDPPorts = [ 7393 ];`.
 
+Once they are paired, the window of each shows the other too:
+
+- A repository that both have, one with the same first commit, is shown once,
+  under the name this computer gives it. The worktrees of the other computer
+  come below those of this one, with its name at the end of their line. A
+  repository only the other has is shown with its name beside.
+- The "+" of a repository starts a worktree on this computer; the small arrow
+  beside it, on another that has the repository too. A worktree is merged on
+  its own computer, into the main branch there.
+- What the agents of every computer ask waits in the same panel.
+- Closing the tab of a session of another computer ends it there, as here,
+  after a question that names the computer.
+- While a computer does not answer, what it has stays, as it was last known,
+  in italics. It is asked again when the link hears of it, when it connects
+  to this one, or when you click on something of it.
+- Under the list, a dot says whether this computer lets the others in, and
+  how many of those paired with it are connected now.
+- The task asked for with Ctrl+Shift+N, and putting worktrees together, are
+  of this computer only.
+
 ## Settings and environment
 
 - "Settings" under the list chooses the agents, and the title and the buttons of
@@ -458,6 +495,6 @@ firewall of each has to let through. On NixOS:
 - Showing text while an input method composes it, and the kitty keyboard
   protocol.
 - Scrolling back in `gypaete attach`.
-- The other computer in the window, and pairing it by a click on the local
-  network.
+- Pairing a computer from the window, by a click on the local network, and the
+  icon of the other computer.
 - The rest of [the known gaps](architecture.md#known-gaps).

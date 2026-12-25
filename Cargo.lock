@@ -2792,6 +2792,8 @@ dependencies = [
  "gypaete-term",
  "log",
  "parking_lot",
+ "rustix",
+ "serde_json",
  "thiserror 2.0.21",
 ]
 

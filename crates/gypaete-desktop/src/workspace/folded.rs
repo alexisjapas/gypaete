@@ -200,7 +200,9 @@ impl Workspace {
             });
             let spine = if listed {
                 let missing = self.is_missing(&Place::new(&name, ""));
-                let actions = menu::of_repository(&name, missing, &self.agents);
+                let reviewed = self.is_reviewed(&name);
+                let agents = self.agents_of(&name);
+                let actions = menu::of_repository(&name, missing, reviewed, agents);
                 order::dragged_by(spine, Place::new(&name, ""), &name, look).on_mouse_down(
                     MouseButton::Right,
                     cx.listener(move |this, event: &MouseDownEvent, window, cx| {
@@ -329,8 +331,8 @@ impl Workspace {
             tip = format!("{tip} {distance}");
         }
         let actions = match worktree {
-            Some(worktree) => menu::of_worktree(worktree, &self.agents),
-            None => menu::to_start(place, &self.agents),
+            Some(worktree) => menu::of_worktree(worktree, self.agents_of(&place.repository)),
+            None => menu::to_start(place, self.agents_of(&place.repository)),
         };
         // A worktree is smaller than the working tree it is attached to.
         let (cell, side, corner) = if place.is_attached() {

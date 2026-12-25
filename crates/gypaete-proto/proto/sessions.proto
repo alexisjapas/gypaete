@@ -7,6 +7,7 @@ package gypaete;
 import "agents.proto";
 import "handovers.proto";
 import "proposals.proto";
+import "review.proto";
 import "terminal.proto";
 
 // What the agent in a session is doing, as the agent itself reported it
@@ -91,6 +92,12 @@ message Session {
   // the agent. Empty while it said none, and for a plain program. Older
   // hosts never set it.
   string model = 23;
+  // The session is the reviewer of its worktree (ADR 0058), not its agent.
+  // Set by the daemon; a host leaves it unset.
+  bool reviewer = 24;
+  // What the user is to hear of the review of the work of its agent. Set by
+  // the daemon; absent while its work was not reviewed.
+  ReviewNews review = 25;
 }
 
 enum ErrorCode {

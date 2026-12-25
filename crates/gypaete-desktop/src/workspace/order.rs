@@ -11,6 +11,7 @@ use gpui::{
 use super::folded::CELL_GAP;
 use super::look::{Dragged, Look};
 use super::{Said, Workspace};
+use crate::computers::computer_of;
 use crate::describe;
 use crate::places::{self, Place};
 
@@ -188,11 +189,18 @@ impl Workspace {
     /// Those that `place` is ordered among, by what names each: the
     /// repositories for a repository, and the worktrees of its own for a
     /// worktree.
+    /// Each computer keeps the order of what it has: a repository goes among
+    /// those of its computer that have a line of their own.
     fn order_around(&self, place: &Place) -> Vec<&str> {
         if place.is_attached() {
             places::attached(&self.worktrees, &place.repository)
         } else {
-            places::repositories(&self.worktrees)
+            let computer = computer_of(&place.repository);
+            let mut names = places::repositories(&self.worktrees);
+            names.retain(|name| {
+                computer_of(name) == computer && !self.others.same.contains_key(*name)
+            });
+            names
         }
     }
 
@@ -209,8 +217,16 @@ impl Workspace {
         }
         let order = self.order_around(dragged);
         let place = |place: &Place| order.iter().position(|known| *known == own_name(place));
+        // A worktree among those of its repository, there; a repository
+        // among those of its computer.
+        let alike = if dragged.is_attached() {
+            dragged.repository == onto.repository
+        } else {
+            computer_of(&dragged.repository) == computer_of(&onto.repository)
+        };
         let landing = place(dragged)
             .zip(place(onto))
+            .filter(|_| alike)
             .filter(|(from, to)| from != to)
             .map(|(from, to)| Landing {
                 onto: onto.clone(),
@@ -261,9 +277,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(client) = self.client.clone() else {
-            return;
-        };
+        let daemons = self.daemons();
         let name = if moved.is_attached() {
             let name = places::name(&moved, self.worktree(&moved));
             places::reorder_attached(&mut self.worktrees, &moved, &before);
@@ -276,9 +290,9 @@ impl Workspace {
         cx.notify();
         let moving = cx.background_spawn(async move {
             if moved.is_attached() {
-                client.move_worktree(&moved.repository, &moved.worktree, &before)
+                daemons.move_worktree(&moved.repository, &moved.worktree, &before)
             } else {
-                client.move_repository(&moved.repository, &before)
+                daemons.move_repository(&moved.repository, &before)
             }
         });
         cx.spawn_in(window, async move |this, cx| {
