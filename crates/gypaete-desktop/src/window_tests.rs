@@ -3757,6 +3757,143 @@ fn what_an_agent_proposes_is_started_by_a_click() {
 
 #[test]
 #[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn what_an_agent_proposes_is_in_its_own_terminal() {
+    let mut harness = Harness::start("printf one; cat");
+    harness.resize(1100., 700.);
+    harness.wait_until("the first session", |snapshot| {
+        snapshot.row_text(0) == "one"
+    });
+    add_a_repository(&mut harness, "app");
+    harness.click_on("new-worktree:app");
+    harness.agree_to_the_name();
+    harness.wait_for_window("the worktree is there", |window| {
+        window.selected().is_some() && window.place.is_attached()
+    });
+    let agent = harness.act_for(|window| window.selected().cloned().expect("it is shown"));
+    harness.click_on("new-tab");
+    harness.wait_for_window("a terminal beside it", |window| {
+        window.tabs().count() == 2 && window.selected().is_some_and(|shown| *shown != agent)
+    });
+    let terminal = harness.act_for(|window| window.selected().cloned().expect("it is shown"));
+    harness.drag_tab(&agent, "shown", (0.05, 0.5));
+    harness.wait_for_window("they share the screen", |window| {
+        let panes: Vec<&SessionId> = window.panes().iter().map(|pane| &pane.id).collect();
+        panes == [&agent, &terminal]
+    });
+    let rows = |harness: &mut Harness, id: &SessionId| {
+        harness.act_for(|window| {
+            window
+                .sessions
+                .iter()
+                .find(|tab| tab.id == *id)
+                .map(|tab| tab.size.rows)
+        })
+    };
+    let pane = |id: &SessionId| format!("pane:{id}");
+    let box_of = |id: &SessionId| format!("proposals-of:{id}");
+    let is_drawn = |harness: &mut Harness, name: &str| {
+        harness.draw();
+        harness.act_for(|window| window.drawn.at(name).is_some())
+    };
+    // As the daemon has them, once the terminals have told it.
+    let (agent_rows, terminal_rows) = (rows(&mut harness, &agent), rows(&mut harness, &terminal));
+
+    let socket = harness.connector.runtime_dir.daemon_socket();
+    let client = Client::connect(&socket, "test", |_| {}).expect("connect to the daemon");
+    let propose = |name: &str| {
+        let proposal = Proposal {
+            name: name.to_owned(),
+            summary: "Animate the bones of what is merged".to_owned(),
+            message: "The user wants an animation when a worktree is merged.".to_owned(),
+            agent: "claude".to_owned(),
+            model: "opus".to_owned(),
+            effort: "high".to_owned(),
+            ..Proposal::default()
+        };
+        client.propose(&agent, proposal).expect("it is proposed");
+    };
+    let proposed = |window: &Workspace, count: usize| {
+        let tab = window.sessions.iter().find(|tab| tab.id == agent);
+        tab.map(|tab| tab.proposals.len()) == Some(count)
+    };
+    propose("falling-bones");
+    harness.wait_for_window("it is proposed", |window| proposed(window, 1));
+
+    // It is at the top of the terminal of its agent, as wide as it, and
+    // nowhere else.
+    let (tile, there) = (harness.part(&pane(&agent)), harness.part(&box_of(&agent)));
+    assert!(
+        (tile.left() - there.left()).abs() <= px(1.)
+            && (tile.size.width - there.size.width).abs() <= px(1.)
+            && (tile.top() - there.top()).abs() <= px(1.),
+        "{there:?} in {tile:?}"
+    );
+    let start = harness.part("start-proposal");
+    assert!(tile.contains(&start.center()), "{start:?} in {tile:?}");
+    assert!(!is_drawn(&mut harness, &box_of(&terminal)));
+    assert!(!is_drawn(&mut harness, "proposals"));
+    harness.picture("proposal_in_its_tile");
+    // Its terminal has fewer rows, the other one all it had.
+    harness.wait_for_window("only its terminal is lower", |window| {
+        let rows = |id: &SessionId| {
+            let tab = window.sessions.iter().find(|tab| tab.id == *id);
+            tab.map(|tab| tab.size.rows)
+        };
+        rows(&agent) < agent_rows && rows(&terminal) == terminal_rows
+    });
+
+    // Narrow, what answers it goes under what it is about, and stays in
+    // its terminal.
+    let divider = harness.middle_of_part("divider:[]:1");
+    let to = point(tile.left() + px(300.), divider.y);
+    harness.hold(divider, to);
+    harness.release_button_at(to);
+    let tile = harness.part(&pane(&agent));
+    assert!(tile.size.width < px(320.), "{tile:?}");
+    for name in [
+        "start-proposal",
+        "change-proposal",
+        "reason-of-proposal",
+        "dismiss-proposal",
+    ] {
+        let part = harness.part(name);
+        assert!(
+            part.left() >= tile.left() - px(1.) && part.right() <= tile.right() + px(1.),
+            "{name} {part:?} out of {tile:?}"
+        );
+    }
+    harness.picture("proposal_in_a_narrow_tile");
+
+    // Several are one under the other there, with half of it at most.
+    propose("rising-bones");
+    harness.wait_for_window("both are proposed", |window| proposed(window, 2));
+    harness.resize(1100., 420.);
+    let (tile, there) = (harness.part(&pane(&agent)), harness.part(&box_of(&agent)));
+    assert!(
+        there.size.height <= tile.size.height / 2. + px(1.),
+        "{there:?} in {tile:?}"
+    );
+
+    // Where its terminal is not on the screen, its tab says it, and it is
+    // not shown over another one. A new tab takes the place of the one that
+    // has the keys.
+    harness.click_on("new-tab");
+    harness.wait_for_window("a third one in the place of the agent", |window| {
+        window.tabs().count() == 3
+            && window.panes().len() == 2
+            && !window.panes().iter().any(|pane| pane.id == agent)
+    });
+    assert!(is_drawn(&mut harness, &format!("proposes:{agent}")));
+    assert!(!is_drawn(&mut harness, &box_of(&agent)));
+    assert!(!is_drawn(&mut harness, "start-proposal"));
+    harness.picture("proposal_off_the_screen");
+    harness.click_on(&format!("tab:{agent}"));
+    harness.wait_for_window("the two again", |window| window.selected() == Some(&agent));
+    assert!(is_drawn(&mut harness, &box_of(&agent)));
+    assert!(!is_drawn(&mut harness, &format!("proposes:{agent}")));
+}
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
 fn what_a_closed_session_proposed_waits_in_the_main_working_tree() {
     let mut harness = Harness::start("printf one; cat");
     harness.resize(1100., 700.);

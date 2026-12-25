@@ -609,7 +609,9 @@ impl Render for Workspace {
             .children(self.update_shown(look, cx))
             .children(self.question_gone(look, cx))
             .children(self.handed_over(look, cx))
-            .children(self.proposed(look, window.viewport_size().height, cx))
+            // What sessions closed since proposed: the others are in the
+            // terminal of their agent.
+            .children(self.proposed_here(look, window.viewport_size().height, cx))
             .child(
                 div()
                     .flex_1()
