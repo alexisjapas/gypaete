@@ -4,31 +4,94 @@
 //! Nothing is written from here: [`Messages`] holds each until the agent it
 //! is for can take it. This keeps what is to be told of each, on both sides:
 //! where it comes from until the user is done with it, and where it goes
-//! until it is written. It is all in memory: a daemon that starts knows of
-//! none.
+//! until it is written. It is kept on disk beside the records of the
+//! sessions, written by a [`Keeper`] (ADR 0061): a daemon that starts holds
+//! again what was not written.
+
+use std::path::Path;
 
 use gypaete_agents::Agent;
 use gypaete_proto::{ErrorCode, ErrorReply, Handover, HandoverStep, SessionId, SessionInfo};
+use serde_json::{Value, json};
 
+use crate::files::Keeper;
 use crate::messages::{Messages, Topic};
 use crate::proposals::{checked_message, checked_summary};
+use crate::records::{check_version, read_or_put_aside};
+
+const FILE_NAME: &str = "handovers.json";
+const FILE_VERSION: u64 = 1;
 
 /// How many requests of one session can wait to be written, and how many
 /// that are over are still told of.
 const AT_MOST: usize = 5;
 
-#[derive(Debug)]
 pub(crate) struct Handovers {
     next: u64,
     all: Vec<Handover>,
+    /// `None` for what is kept nowhere, in tests.
+    file: Option<Keeper>,
+}
+
+impl std::fmt::Debug for Handovers {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Handovers")
+            .field("next", &self.next)
+            .field("all", &self.all)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Handovers {
     /// `first` is the first identifier that is given, as for proposals.
+    /// Nothing is kept.
+    #[cfg(test)]
     pub(crate) fn new(first: u64) -> Self {
         Self {
             next: first.max(1),
             all: Vec::new(),
+            file: None,
+        }
+    }
+
+    /// Reads what is kept in `directory`, the one of the records of the
+    /// sessions, and keeps there what changes. Identifiers go on from
+    /// `first`, or from after the highest that is kept.
+    pub(crate) fn open(directory: &Path, first: u64) -> Self {
+        let (next, all) = read_or_put_aside(directory, FILE_NAME, parse).unwrap_or_default();
+        Self {
+            next: first.max(next).max(1),
+            all,
+            file: Some(Keeper::new(directory, FILE_NAME)),
+        }
+    }
+
+    /// Takes up again what a daemon before this one held: what was for or
+    /// from sessions that are not `known` any more is as when they are
+    /// closed, and `messages` holds again what is still to be written.
+    pub(crate) fn resume(&mut self, known: impl Fn(&SessionId) -> bool, messages: &mut Messages) {
+        let mut gone: Vec<SessionId> = self
+            .all
+            .iter()
+            .flat_map(|one| [&one.from, &one.to])
+            .filter(|session| !known(session))
+            .cloned()
+            .collect();
+        gone.sort_unstable();
+        gone.dedup();
+        for session in &gone {
+            self.closed(session);
+        }
+        for one in self.all.iter().filter(|one| is_held(one)) {
+            let (words, besides) =
+                Agent::handed_over(&one.from_worktree, &one.summary, &one.message);
+            messages.post_with(&one.to, Topic::Handover(one.id), &words, &besides);
+        }
+    }
+
+    fn write(&self) {
+        if let Some(file) = &self.file {
+            file.write(render(self.next, &self.all));
         }
     }
 
@@ -111,6 +174,7 @@ impl Handovers {
             step: HandoverStep::Held(String::new()),
         });
         self.next += 1;
+        self.write();
         Ok(())
     }
 
@@ -131,7 +195,9 @@ impl Handovers {
             return Vec::new();
         };
         one.step = HandoverStep::Given;
-        vec![one.from.clone(), one.to.clone()]
+        let changed = vec![one.from.clone(), one.to.clone()];
+        self.write();
+        changed
     }
 
     /// Takes note of why each one that is not written is not. Returns the
@@ -177,6 +243,7 @@ impl Handovers {
         }
         let one = self.all.remove(index);
         messages.withdraw(&one.to, Topic::Handover(one.id));
+        self.write();
         Ok(vec![one.from, one.to])
     }
 
@@ -184,6 +251,7 @@ impl Handovers {
     /// What was passed on from there still is. Returns the sessions of which
     /// something else is to be told.
     pub(crate) fn closed(&mut self, session: &SessionId) -> Vec<SessionId> {
+        let before = self.all.len();
         self.all
             .retain(|one| one.from != *session || (is_held(one) && one.to != *session));
         let mut changed = Vec::new();
@@ -193,6 +261,9 @@ impl Handovers {
                 changed.push(one.from.clone());
             }
         }
+        if self.all.len() != before || !changed.is_empty() {
+            self.write();
+        }
         // Of one whose two sessions are gone there is nobody to tell.
         changed
     }
@@ -200,6 +271,81 @@ impl Handovers {
 
 fn is_held(handover: &Handover) -> bool {
     matches!(handover.step, HandoverStep::Held(_))
+}
+
+/// Why one is held is of the moment, and is not kept: it is said again.
+fn render(next: u64, all: &[Handover]) -> String {
+    let all: Vec<Value> = all
+        .iter()
+        .map(|one| {
+            let (step, words) = match &one.step {
+                HandoverStep::Unknown | HandoverStep::Held(_) => ("held", ""),
+                HandoverStep::Given => ("given", ""),
+                HandoverStep::Lost(why) => ("lost", why.as_str()),
+            };
+            json!({
+                "id": one.id,
+                "from": one.from.as_str(),
+                "to": one.to.as_str(),
+                "from_worktree": one.from_worktree,
+                "to_worktree": one.to_worktree,
+                "summary": one.summary,
+                "message": one.message,
+                "step": step,
+                "words": words,
+            })
+        })
+        .collect();
+    let mut text = format!(
+        "{:#}",
+        json!({ "version": FILE_VERSION, "next": next, "handovers": all })
+    );
+    text.push('\n');
+    text
+}
+
+fn parse(text: &str) -> Result<(u64, Vec<Handover>), String> {
+    let value: Value = serde_json::from_str(text).map_err(|error| error.to_string())?;
+    check_version(&value, FILE_VERSION)?;
+    let string = |entry: &Value, key: &str| {
+        let text = entry.get(key).and_then(Value::as_str);
+        text.unwrap_or_default().to_owned()
+    };
+    let session = |entry: &Value, key: &str| {
+        let name = string(entry, key);
+        (!name.is_empty()).then(|| SessionId::new(name))
+    };
+    let all = value
+        .get("handovers")
+        .and_then(Value::as_array)
+        .ok_or("it holds no handovers")?
+        .iter()
+        .map(|entry| {
+            let words = string(entry, "words");
+            Ok(Handover {
+                id: entry
+                    .get("id")
+                    .and_then(Value::as_u64)
+                    .ok_or("a request in it has no number")?,
+                from: session(entry, "from").ok_or("a request in it is from nobody")?,
+                to: session(entry, "to").ok_or("a request in it is for nobody")?,
+                from_worktree: string(entry, "from_worktree"),
+                to_worktree: string(entry, "to_worktree"),
+                summary: string(entry, "summary"),
+                message: string(entry, "message"),
+                step: match &*string(entry, "step") {
+                    "held" => HandoverStep::Held(String::new()),
+                    "given" => HandoverStep::Given,
+                    "lost" => HandoverStep::Lost(words),
+                    step => return Err(format!("a request in it is at an unknown step, {step:?}")),
+                },
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    // Whatever the file says, no number is given twice.
+    let after = all.iter().map(|one| one.id + 1).max().unwrap_or(1);
+    let next = value.get("next").and_then(Value::as_u64).unwrap_or(1);
+    Ok((next.max(after), all))
 }
 
 /// Whether the agent of a session can be handed a request, at once or once
@@ -336,6 +482,46 @@ mod tests {
         assert!(matches!(bench.steps("1")[..], [HandoverStep::Lost(_)]));
         assert_eq!(bench.handovers.closed(&bench.from.id), []);
         assert_eq!(bench.steps("1"), []);
+    }
+
+    #[test]
+    fn what_is_not_written_is_held_again_by_the_next_daemon() {
+        let directory =
+            std::env::temp_dir().join(format!("gypaete-handovers-kept-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        let mut bench = Bench::new();
+        let gone = session("3", "tray");
+        bench.handovers = Handovers::open(&directory, 100);
+        bench.add("Turn the bones").expect("it is taken in");
+        bench.add("Paint the bones").expect("it is taken in");
+        bench.handovers.written(101);
+        let (from, to) = (bench.from.clone(), gone.clone());
+        let Bench {
+            handovers,
+            messages,
+            ..
+        } = &mut bench;
+        handovers
+            .add(&from, &to, "Fold the tray", "Slowly.", messages)
+            .expect("it is taken in");
+        drop(bench);
+
+        let mut messages = Messages::default();
+        let mut handovers = Handovers::open(&directory, 1);
+        handovers.resume(|session| session.as_str() != "3", &mut messages);
+        let steps: Vec<(u64, HandoverStep)> = handovers
+            .of(&SessionId::new("1"))
+            .into_iter()
+            .map(|one| (one.id, one.step))
+            .collect();
+        assert_eq!(steps[0], (100, HandoverStep::Held(String::new())));
+        assert_eq!(steps[1], (101, HandoverStep::Given));
+        assert!(matches!(steps[2], (102, HandoverStep::Lost(_))));
+        assert!(messages.holds(&SessionId::new("2"), Topic::Handover(100)));
+        assert!(!messages.holds(&SessionId::new("2"), Topic::Handover(101)));
+        assert!(!messages.holds(&SessionId::new("3"), Topic::Handover(102)));
+        drop(handovers);
+        let _ = std::fs::remove_dir_all(&directory);
     }
 
     #[test]

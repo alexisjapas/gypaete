@@ -121,6 +121,9 @@ impl Computer {
             return;
         }
         worktree.repository = self.named(&worktree.repository);
+        for proposal in &mut worktree.proposals {
+            proposal.id = self.number(proposal.id);
+        }
         let session = |session: &mut Option<SessionId>| {
             if let Some(id) = session {
                 *id = self.session(id);

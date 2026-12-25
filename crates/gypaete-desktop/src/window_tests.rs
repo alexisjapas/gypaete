@@ -3757,6 +3757,60 @@ fn what_an_agent_proposes_is_started_by_a_click() {
 
 #[test]
 #[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn what_a_closed_session_proposed_waits_in_the_main_working_tree() {
+    let mut harness = Harness::start("printf one; cat");
+    harness.resize(1100., 700.);
+    harness.wait_until("the first session", |snapshot| {
+        snapshot.row_text(0) == "one"
+    });
+    harness.install_agent("claude");
+    add_a_repository(&mut harness, "app");
+    harness.click_on("new-worktree:app");
+    harness.agree_to_the_name();
+    harness.wait_for_window("the worktree is there", |window| {
+        window.selected().is_some() && window.place.is_attached()
+    });
+    let (here, session) =
+        harness.act_for(|window| (window.place.clone(), window.selected().cloned()));
+    let session = session.expect("a session is shown");
+
+    let socket = harness.connector.runtime_dir.daemon_socket();
+    let client = Client::connect(&socket, "test", |_| {}).expect("connect to the daemon");
+    let proposal = Proposal {
+        name: "round-tray".to_owned(),
+        summary: "Make the tray icon round".to_owned(),
+        message: "The user wants the icon of the tray round.".to_owned(),
+        agent: "claude".to_owned(),
+        model: "opus".to_owned(),
+        effort: "high".to_owned(),
+        ..Proposal::default()
+    };
+    client.propose(&session, proposal).expect("it is proposed");
+    harness.wait_for_window("it is proposed", |window| {
+        window.sessions.iter().any(|tab| !tab.proposals.is_empty())
+    });
+    client.close_session(&session).expect("it is closed");
+    let main = Place::new("app", "");
+    harness.wait_for_window("it waits in the main working tree", |window| {
+        let left = window.left_proposals(&main);
+        left.len() == 1 && left[0].from_worktree == here.worktree
+    });
+    // Its line says so, and it is shown there.
+    harness.click_on(&place("app", ""));
+    harness.draw();
+    harness.picture("proposal_left");
+    harness.click_on("start-proposal");
+    harness.wait_for_window("it is started", |window| {
+        window.left_proposals(&main).is_empty()
+            && window
+                .sessions
+                .iter()
+                .any(|session| session.worktree == "round-tray")
+    });
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
 fn a_second_agent_in_a_folder_is_said_and_nothing_is_prevented() {
     let mut harness = Harness::start("printf one; cat");
     harness.resize(1100., 700.);

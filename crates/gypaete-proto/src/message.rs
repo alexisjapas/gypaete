@@ -352,6 +352,9 @@ pub struct Proposal {
     /// The worktree to start it in, by its name, when it is there already:
     /// [`Self::name`] is then the same. Empty for a new one.
     pub worktree: String,
+    /// The worktree of the session it was proposed from, once that session
+    /// is closed and it waits in the main working tree. Empty otherwise.
+    pub from_worktree: String,
 }
 
 /// A coding agent that can be started by its name: one of the programs
@@ -462,6 +465,10 @@ pub struct WorktreeInfo {
     /// The work of the worktrees of its repository is reviewed when it is
     /// ready (ADR 0058), as it is unless its user chose otherwise.
     pub reviewed: bool,
+    /// For the main working tree: what was proposed from sessions of the
+    /// repository that were closed since, and waits for the user there (ADR
+    /// 0061). Empty for the others, and from a daemon of before.
+    pub proposals: Vec<Proposal>,
 }
 
 /// The branch of a remote that has the name of a local one, as of the last
@@ -1836,6 +1843,11 @@ impl WireMessage for ServerMessage {
                                 }),
                                 together: worktree.together.as_ref().map(together_to_wire),
                                 review_off: !worktree.reviewed,
+                                proposals: worktree
+                                    .proposals
+                                    .iter()
+                                    .map(proposal_to_wire)
+                                    .collect(),
                             })
                             .collect(),
                     }),
@@ -2002,6 +2014,11 @@ impl WireMessage for ServerMessage {
                         }),
                         together: worktree.together.map(together_from_wire),
                         reviewed: !worktree.review_off,
+                        proposals: worktree
+                            .proposals
+                            .into_iter()
+                            .map(proposal_from_wire)
+                            .collect(),
                     })
                     .collect(),
             )),
@@ -2278,6 +2295,7 @@ fn proposal_to_wire(proposal: &Proposal) -> wire::Proposal {
         model: proposal.model.clone(),
         effort: proposal.effort.clone(),
         worktree: proposal.worktree.clone(),
+        from_worktree: proposal.from_worktree.clone(),
     }
 }
 
@@ -2291,6 +2309,7 @@ fn proposal_from_wire(proposal: wire::Proposal) -> Proposal {
         model: proposal.model,
         effort: proposal.effort,
         worktree: proposal.worktree,
+        from_worktree: proposal.from_worktree,
     }
 }
 
@@ -2613,6 +2632,7 @@ mod tests {
                 model: "opus".to_owned(),
                 effort: "high".to_owned(),
                 worktree: "falling-bones".to_owned(),
+                from_worktree: "scroll".to_owned(),
             }],
             handovers: [
                 HandoverStep::Held("its agent is at work".to_owned()),
@@ -3225,6 +3245,15 @@ mod tests {
                     }),
                     together: None,
                     reviewed: true,
+                    proposals: vec![Proposal {
+                        id: 7,
+                        name: "round-tray".to_owned(),
+                        summary: "Make the tray round".to_owned(),
+                        message: "Round it.".to_owned(),
+                        agent: "claude".to_owned(),
+                        from_worktree: "scroll".to_owned(),
+                        ..Proposal::default()
+                    }],
                 },
                 WorktreeInfo {
                     repository: "gypaete".to_owned(),
@@ -3260,6 +3289,7 @@ mod tests {
                     remote: None,
                     together: None,
                     reviewed: true,
+                    proposals: Vec::new(),
                 },
             ]),
             ServerReply::Worktrees(Vec::new()),

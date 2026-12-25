@@ -317,6 +317,13 @@ impl Registry {
         } = parts;
         let merges = Merges::open(records.directory());
         let asked = Asked::open(records.directory());
+        // What waited for the user, or for an agent, before this daemon.
+        let mut messages = Messages::default();
+        let is_known = |id: &SessionId| records.get(id).is_some();
+        let mut proposals = Proposals::open(records.directory(), now_ms());
+        proposals.resume(is_known, &mut messages);
+        let mut handovers = Handovers::open(records.directory(), now_ms());
+        handovers.resume(is_known, &mut messages);
         let repositories = Arc::new(repositories);
         let reviews = Reviews::open(&repositories, &events);
         Self {
@@ -334,12 +341,12 @@ impl Registry {
             starting: Vec::new(),
             early: Vec::new(),
             resuming: Vec::new(),
-            proposals: Proposals::new(now_ms()),
-            handovers: Handovers::new(now_ms()),
+            proposals,
+            handovers,
             questions,
             usages: Usages::default(),
             accepted: Vec::new(),
-            messages: Messages::default(),
+            messages,
             updates: Updates::default(),
             merges,
             reviews,
@@ -380,7 +387,9 @@ impl Registry {
             &self.build,
             self.records.get(&host.info.id),
         );
-        // One that was stopped may still wait to be given something.
+        // One that was stopped may still wait to be given something, and
+        // one of a daemon before this one has what it proposed.
+        info.proposals = self.proposals.of(&info.id);
         info.handovers = self.handovers.of(&info.id);
         info.review = self.reviews.of(&info.id);
         let session = Session {
@@ -489,6 +498,12 @@ impl Registry {
                     if let ServerReply::Worktrees(worktrees) = &mut reply {
                         for worktree in worktrees.iter_mut() {
                             worktree.update = self.updates.of(&worktree.repository, &worktree.name);
+                            // What closed sessions proposed waits in the
+                            // main working tree.
+                            if worktree.name.is_empty() && worktree.together.is_none() {
+                                worktree.proposals =
+                                    self.proposals.of_repository(&worktree.repository);
+                            }
                         }
                         self.merges.describe(worktrees);
                         // What a client is shown can be the first sign that
@@ -618,6 +633,7 @@ impl Registry {
     /// A session that is stopped, with what only the daemon can say of it.
     fn stopped(&self, record: &Record) -> SessionInfo {
         SessionInfo {
+            proposals: self.proposals.of(&record.id),
             handovers: self.handovers.of(&record.id),
             review: self.reviews.of(&record.id),
             ..record.stopped()
