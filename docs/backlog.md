@@ -14,17 +14,6 @@ taken out by the change that does it.
 
 ## Quick features
 
-### Other bones for each worktree that falls
-
-Asked for on 2026-12-24. When a second worktree falls while the bones of the
-first are still there, it breaks into other bones, and what is left of it is
-added to what is there already. No two that fall leave the same ones.
-
-Today every line after the first leaves a single bone, whose place in a folded
-list is always the same: `bones_of` in `crates/gypaete-desktop/src/feast.rs`.
-The bird has to come for all of them, and the owner approves drawings before
-anything changes in the window.
-
 ### The latest model of each kind in a proposal
 
 Asked for on 2026-12-25, for every vendor, Claude first. The agent that
