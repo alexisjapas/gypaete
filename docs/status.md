@@ -33,7 +33,8 @@ the [user guide](guide.md).
 | Push, pull and fetch from the window, and how far a branch is from its remote | 3 | Implemented, tried in tests only |
 | Commit from the window | 3 | Planned |
 | Two computers of one user: `gypaete-link`, pairing in a terminal by six digits shown on both, forgetting a computer, accepting turned off, and `gypaete --computer <name>` | 4 | Implemented without the window; tried in tests and by hand with two computers on one, on the loopback interface. Finding them by mDNS is not tried |
-| The window and the icon for the other computer, main branches that follow each other, relays, QR pairing, Android client | 4 | Planned |
+| The other computer in the window: one connection to each, a repository of both shown once, its worktrees labelled with its name and grayed while it does not answer, the arrow beside the "+", what waits there in the panel, and whether this computer is open and to how many it is connected | 4 | Implemented, tried in tests only, with a second daemon and a stand-in for the link |
+| The icon for the other computer, pairing from the window, main branches that follow each other, relays, QR pairing, Android client | 4 | Planned |
 | GitHub pull requests and CI status | 6 | Planned |
 | macOS, push notifications, Windows, structured (ACP) mode, minimal editor, plugins | 7 | Planned |
 
@@ -71,6 +72,16 @@ The X11 backend is compiled in but has not been tried.
   attaching to and typing in a session of the other, accepting turned off,
   and a computer forgotten while attached to one of its sessions. Whether
   mDNS alone finds the other was not looked at apart.
+- **The other computer in the window** was tried in a window test only: a
+  second daemon in the test process, behind the socket the link gives each
+  computer, and a stand-in for `link.sock` that says what a link says. Its
+  repository with the same first commit was shown once, its worktree below,
+  its question in the panel, a worktree started there from the arrow and
+  merged into the main branch there, by what the window sends rather than
+  by clicks, what it had kept, as it was, once it stopped, and the computer
+  reached again once the link said it heard it. The other ways of trying
+  again, when it connects to this one or on a click, are not tried, nor the
+  window with the real link, nor between two computers.
 - **Merging** was tried on 2026-12-25 on a throwaway repository with a
   `.gypaete/check`, with Claude Code 2.1.347 on Haiku 5.5 in the worktrees,
   driven through the client protocol as the window drives it, not by clicks

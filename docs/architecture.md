@@ -322,7 +322,7 @@ creates it readable by its owner only.
 | `tray.memory` | What an icon that starts again leaves to the program it becomes, for a moment: what it had told, and the notifications it shows. |
 | `windows/<process>-<n>.sock` | The socket of a window that is open, on which the icon asks it to hide or to show a session, and the window says which one is looked at. The window removes it when it closes, and the icon removes that of a window that crashed. |
 | `icons/` | The drawings of the icon, which the notification area is told to look for there. Written by the icon when it starts. |
-| `link.sock` | The socket on which `gypaete pair`, `gypaete computer` and, later, the window ask the link to pair, to say what it is connected to, and to stop. One line of JSON a request. |
+| `link.sock` | The socket on which `gypaete pair`, `gypaete computer` and the window ask the link to pair, to say what it is connected to, and to stop. One line of JSON a request. |
 | `link.lock` | Locked by the link for as long as it runs, which is what makes it one per directory. Holds its process identifier. |
 | `link.starting` | Locked by a link while it starts, so that a client waiting for one knows when it is ready. |
 | `link.log` | What a link started by a client logs. Put aside as `link.log.old` like the log of the daemon. It names computers, never their keys. |
@@ -347,7 +347,7 @@ not the runtime directory: `$GYPAETE_DATA_DIR` if set, else
 
 | File | What it is |
 |---|---|
-| `repositories.json` | The repositories the daemon was told about: a name and the path of the main working tree, for each, in the order of the list, and the names of its other worktrees in theirs. Written beside itself and renamed, so that it is never read half written. |
+| `repositories.json` | The repositories the daemon was told about: a name and the path of the main working tree, for each, in the order of the list, and the names of its other worktrees in theirs. For each, the commits of its history that have no parent, asked of git once, which is how another computer finds the same repository (ADR-0052). Written beside itself and renamed, so that it is never read half written. |
 | `theme` | The theme the window was left in, `light` or `dark`. Written by the window, not by the daemon. |
 | `list` | The width the user gave the list of the window, in pixels, and `folded` when it was left folded. Written by the window, not by the daemon. |
 | `settings` | Who draws the title and the buttons of the window (`frame desktop`, `own` or `bare`), and whether anything moves in it (`animations on` or `off`). Written by the window, not by the daemon, once a choice is made. |
@@ -393,19 +393,18 @@ There is one protocol, defined in `gypaete-proto`, and two transports:
   planned.
 - **Remote:** an iroh connection
   ([ADR-0007](adr/0007-iroh-for-remote-transport-and-pairing.md)). For two
-  computers of one user, **exists today without the window**: a program of
-  its own, `gypaete-link`, on each computer, carries the socket of the daemon
-  over iroh (see [Other computers](#other-computers)), and clients will hold
-  one connection per computer
+  computers of one user, **exists today**: a program of its own,
+  `gypaete-link`, on each computer, carries the socket of the daemon over iroh
+  (see [Other computers](#other-computers)), and the window holds one
+  connection per computer
   ([ADR-0050](adr/0050-other-computers-are-reached-through-a-link-program-over-iroh.md)),
-  and name what they keep by its computer
+  and names what it keeps by its computer
   ([ADR-0052](adr/0052-what-a-client-keeps-of-a-daemon-is-named-by-its-computer.md));
   the computers are paired by a code shown on both
   ([ADR-0051](adr/0051-two-computers-are-paired-by-a-code-shown-on-both.md));
-  and each merges into its own main branch, the two following each other over
-  the link
+  and each merges into its own main branch
   ([ADR-0053](adr/0053-each-computer-merges-into-its-own-main-branch.md)),
-  which is planned. The phone is planned too.
+  the two following each other over the link, which is planned. The phone is planned too.
 
 The messages are the same on both. A feature that works locally works remotely
 without extra code, and remote access cannot become a second-class path that
@@ -507,7 +506,7 @@ handshake, and its own version number.
 
 ### Other computers
 
-**Exists today, without the window and without the icon**, on Linux
+**Exists today, without the icon**, on Linux
 ([ADR-0050](adr/0050-other-computers-are-reached-through-a-link-program-over-iroh.md),
 [ADR-0051](adr/0051-two-computers-are-paired-by-a-code-shown-on-both.md)).
 `gypaete-link` runs once per runtime directory. A client that needs it and
@@ -565,14 +564,36 @@ client.
   `pair`, `join` and `stop`. `watch` answers with the status, again each
   time it changes: whether this computer accepts, on which addresses, and
   for each computer whether it is connected each way, heard on the local
-  network, or refused, which is what the window will show.
+  network, or refused, which is what the window shows.
 - **The autostart entry** of the desktop, `gypaete-link.desktop`, is written
   at the first pairing, so that the other computer reaches this one when no
   window was opened. Not when `GYPAETE_RUNTIME_DIR` or `GYPAETE_DATA_DIR` is
   set: such a link is a trial, and the entry would start the link of the
   user.
+- **In the window**
+  ([ADR-0052](adr/0052-what-a-client-keeps-of-a-daemon-is-named-by-its-computer.md)).
+  The window follows `watch` on `link.sock`, and waits by inotify for the
+  socket when no link runs; it starts the link itself only once a computer
+  was paired, when `computers.json` exists. It holds one connection per
+  paired computer, through `computers/<name>/daemon.sock`, and names what another computer tells by
+  it: sessions `desktop/4`, repositories `desktop/gypaete`, what is in no
+  repository there `desktop/`. Daemon names never hold a `/`, so this
+  computer is what has none. The numbers of questions, proposals, handovers,
+  sheets and follow-ups of another computer carry a mark of 16 bits from its
+  name, above bit 48. Each request goes to the daemon of the names it
+  carries, bare, and no environment, `PATH` or local directory goes to
+  another computer. `window.json` keeps these names: what it has without a
+  computer is of this one, as before.
+  A repository of another computer with a first commit in common with one of
+  this computer is shown under it, the one of the same name first; its main
+  working tree is that of this computer. A computer whose connection is lost
+  keeps its lines as they were, and is tried again only when the link hears
+  it on the local network, when it connects to this one, or when the user
+  clicks on something of it. What waits on every computer is in one panel;
+  notifications and the icon are still of this computer only.
 - **Not built yet**: trying again when the network of this computer changes,
-  the window and the icon, which ADR-0050 and ADR-0051 describe.
+  the icon, and pairing from the window, which ADR-0050 and ADR-0051
+  describe.
 
 ## Sessions and survival
 
