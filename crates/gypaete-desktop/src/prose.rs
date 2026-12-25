@@ -694,12 +694,19 @@ fn table_of(index: usize, aligns: &[Align], rows: &[Vec<Words>], inks: Inks<'_>)
                 .flex_shrink_0()
                 .pr(px(12.))
                 .py(px(4.))
+                // The box of the words is placed, and not the words in it:
+                // what is selected is drawn where they are then.
+                .flex()
                 .map(|cell| match align {
                     Align::Left => cell,
-                    Align::Center => cell.text_center(),
-                    Align::Right => cell.text_right(),
+                    Align::Center => cell.justify_center(),
+                    Align::Right => cell.justify_end(),
                 })
-                .child(words_then(("prose", index), cell, inks, after))
+                .child(
+                    div()
+                        .min_w_0()
+                        .child(words_then(("prose", index), cell, inks, after)),
+                )
         });
         div()
             .flex()

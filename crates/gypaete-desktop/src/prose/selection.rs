@@ -161,10 +161,7 @@ impl State {
             let piece = bounds[*index];
             piece.left() <= at.x && at.x <= piece.right()
         });
-        let left = level
-            .clone()
-            .filter(|index| bounds[*index].left() <= at.x)
-            .last();
+        let left = level.clone().rfind(|index| bounds[*index].left() <= at.x);
         if let Some(piece) = under.or(left).or_else(|| level.clone().next()) {
             let at = match self.pieces[piece].layout.index_for_position(at) {
                 Ok(at) | Err(at) => at,

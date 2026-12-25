@@ -5,6 +5,8 @@
 
 mod view;
 
+pub(super) use view::{HEADER_HEIGHT, TEXT_WIDTH};
+
 use std::cell::Cell;
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -331,9 +333,11 @@ impl Workspace {
         let Some(session) = &question.session else {
             return;
         };
-        // Something new opens it again, though it was closed.
+        // Something new opens it again, though it was closed, and over
+        // a sheet the user opened.
         if self.selected() == Some(session) {
             self.questions.dismissed = None;
+            self.sheets.give_way();
         }
         if self.shows_questions_of(window).contains(session) {
             return;
@@ -467,6 +471,11 @@ impl Workspace {
         {
             return Some(picked);
         }
+        // The user opened a sheet: what its agent asks waits behind its
+        // button.
+        if self.sheets.is_picked() {
+            return None;
+        }
         let session = self.selected()?;
         let is_away = questions.dismissed.as_ref() == Some(session)
             || self.in_settings
@@ -496,8 +505,15 @@ impl Workspace {
     }
 
     /// Brings what is shown in line with what is looked at and with the
-    /// list: the question of the panel, laid out.
+    /// list: the question of the panel, laid out, or else the sheet.
     pub(super) fn attend(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let sheet = self.sheet_shown();
+        self.follow_sheets();
+        self.attend_questions(window, cx);
+        self.attend_sheet(sheet, window, cx);
+    }
+
+    fn attend_questions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Another session is looked at: what was closed or asked for there
         // is not for this one.
         let looked_at = self.selected().cloned();
@@ -589,6 +605,7 @@ impl Workspace {
         self.in_settings = false;
         self.questions.overview = false;
         self.questions.picked = Some(id);
+        self.sheets.give_way();
         self.questions.dismissed = None;
         self.show_selection(window, cx);
     }
@@ -995,7 +1012,12 @@ impl Workspace {
 
     /// What the place a question or a point comes from is called: with its
     /// project, in the list of all that waits.
-    fn name_of_origin(&self, repository: &str, worktree: &str, with_project: bool) -> String {
+    pub(super) fn name_of_origin(
+        &self,
+        repository: &str,
+        worktree: &str,
+        with_project: bool,
+    ) -> String {
         let place = Place::new(repository, worktree);
         let name = places::name(&place, self.worktree(&place));
         if with_project && !repository.is_empty() {
