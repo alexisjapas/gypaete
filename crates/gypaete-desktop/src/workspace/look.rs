@@ -77,15 +77,24 @@ const COMPACT_TABS_HEIGHT: Pixels = px(32.);
 /// Tabs that have less room than this next to the list keep it for
 /// themselves: what the list says already is not said again above them.
 const NARROW_TABS: Pixels = px(480.);
-/// The cell of the main working tree of a repository in a folded list, and
-/// those of its worktrees, in rows under it: both are squares.
-const CELL: Pixels = px(34.);
-const SMALL_CELL: Pixels = px(22.);
-/// The mark of a worktree there.
-pub(super) const SMALL_MARK: Pixels = px(14.);
+/// The cells of a folded list are squares: the one of the main working tree
+/// of a repository, and under it those of its worktrees, in rows of
+/// [`places::ACROSS`]. What is between two of them is the gap.
+const SMALL_SIDE: f32 = 22.;
+const GAP: f32 = 2.;
+/// The main working tree is as wide as a row of worktrees with the gaps
+/// between them, so that their edges are its own.
+const SIDE: f32 = SMALL_SIDE * places::ACROSS as f32 + GAP * (places::ACROSS - 1) as f32;
+const CELL: Pixels = px(SIDE);
+const SMALL_CELL: Pixels = px(SMALL_SIDE);
 /// What is between two cells, and what is around those of a repository
 /// and around its name.
-pub(super) const CELL_GAP: Pixels = px(2.);
+pub(super) const CELL_GAP: Pixels = px(GAP);
+/// The mark of a worktree there, and the one of the main working tree, which
+/// is as much larger as its cell is.
+const SMALL_MARK_SIDE: f32 = 14.;
+pub(super) const SMALL_MARK: Pixels = px(SMALL_MARK_SIDE);
+const MAIN_MARK: Pixels = px(SMALL_MARK_SIDE * SIDE / SMALL_SIDE);
 const AROUND_CELLS: Pixels = px(7.);
 const AROUND_SPINE: Pixels = px(4.);
 /// How high a `+` is.
@@ -1486,9 +1495,8 @@ impl Workspace {
                         .into_any_element(),
                 );
             }
-            let across = places::ACROSS as f32;
             let marks = div()
-                .w(SMALL_CELL * across + CELL_GAP * (across - 1.))
+                .w(CELL)
                 .flex()
                 .flex_col()
                 .items_center()
@@ -1643,7 +1651,7 @@ impl Workspace {
         let (cell, side, corner) = if place.is_attached() {
             (SMALL_CELL, SMALL_MARK, px(5.))
         } else {
-            (CELL, px(20.), px(6.))
+            (CELL, MAIN_MARK.round(), px(8.))
         };
         let to_show = place.clone();
         div()
