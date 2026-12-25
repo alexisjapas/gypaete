@@ -135,6 +135,8 @@ message ClientMessage {
     Reviewed reviewed = 54;
     // Reply: `Ok`.
     SetReview set_review = 55;
+    // Reply: `Ok`, once it is committed.
+    CommitChanges commit_changes = 56;
     // Only when attached, and with a numbering that a frame of the session
     // gave: a host that gives none does not answer. Reply: `Lines`.
     ReadLines read_lines = 60;

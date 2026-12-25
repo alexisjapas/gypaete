@@ -32,7 +32,7 @@ the [user guide](guide.md).
 | The changes of a worktree, file by file, opened before it is merged | 3 | Implemented, tried in tests only |
 | Comments on the lines of these changes, sent to an agent of the worktree at once | 3 | Implemented for Claude Code, tried in tests; the real one took such a message whole |
 | Push, pull and fetch from the window, and how far a branch is from its remote | 3 | Implemented, tried in tests only |
-| Commit from the window | 3 | Planned |
+| Commit from the window of what is not committed in a working tree, all of it, with a message of the user, refused while an agent there is not at rest | 3 | Implemented, tried in tests only |
 | Two computers of one user: `gypaete-link`, pairing in a terminal by six digits shown on both, forgetting a computer, accepting turned off, and `gypaete --computer <name>` | 4 | Implemented without the window; tried in tests and by hand with two computers on one, on the loopback interface. Finding them by mDNS is not tried |
 | The other computer in the window: one connection to each, a repository of both shown once, its worktrees labelled with its name and grayed while it does not answer, the arrow beside the "+", what waits there in the panel, and whether this computer is open and to how many it is connected | 4 | Implemented, tried in tests only, with a second daemon and a stand-in for the link |
 | The icon for the other computer, pairing from the window, main branches that follow each other, relays, QR pairing, Android client | 4 | Planned |

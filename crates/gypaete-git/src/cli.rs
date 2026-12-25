@@ -364,6 +364,10 @@ impl Git for GitCli {
     fn fetch(&self, directory: &Path, attended: bool) -> Result<bool, GitError> {
         self.fetch_remotes(directory, attended)
     }
+
+    fn commit(&self, path: &Path, paths: &[&Path], message: &str) -> Result<(), GitError> {
+        self.commit_paths(path, paths, message)
+    }
 }
 
 pub(crate) fn refusal(output: &Output) -> Result<(), GitError> {

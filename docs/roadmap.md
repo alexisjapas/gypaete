@@ -5,10 +5,10 @@ and so that the riskiest technical assumptions are tested first. A milestone is
 finished when its exit criterion is met, not when its list is ticked.
 
 **Current status: milestones 0, 1 and 2 done; milestone 3 in progress.** Of
-milestone 3, the commit from the tool, the review by an agent that did not
-write the change and the review in words are left. Of milestone 4, the link
-between two computers exists, from the command line only; the other computer
-in the window comes next.
+milestone 3, the review by an agent that did not write the change and the
+review in words are left. Of milestone 4, the link between two computers
+exists, from the command line only; the other computer in the window comes
+next.
 
 | # | Milestone | Exit criterion |
 |---|---|---|
@@ -356,7 +356,12 @@ What came out of it:
   remotes fetched every five minutes while a window is open
   ([ADR-0035](adr/0035-the-daemon-talks-to-remotes.md)). **Exists**
   since 2026-12-24, tried in tests only.
-- Commit from the tool.
+- Commit from the tool: what is not committed in a working tree, the main one
+  included, all of it in one commit, with a message the user writes under its
+  heading in the changes, refused while an agent there is at work
+  ([ADR-0060](adr/0060-what-is-not-committed-is-committed-from-the-changes.md)).
+  The owner accepted it on 2026-12-25. **Exists** since that day, tried in
+  tests only.
 
 **Exit criterion:** you review an agent's work and send it corrections without
 leaving the tool.

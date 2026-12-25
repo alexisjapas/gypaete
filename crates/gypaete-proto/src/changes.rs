@@ -98,6 +98,23 @@ pub struct ReadChange {
     pub skip: u64,
 }
 
+/// Commits files that were told of as not committed, as they are on the
+/// disk (ADR 0060).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CommitChanges {
+    /// As in [`ReadChange`].
+    pub repository: String,
+    pub name: String,
+    /// The commit the [`WorktreeChanges`] the files are from was told from:
+    /// another one checked out since is refused.
+    pub head: String,
+    /// From the top of the working tree, and both names of a file that was
+    /// renamed. None of them is a pattern.
+    pub paths: Vec<String>,
+    /// Given to git as it is.
+    pub message: String,
+}
+
 /// Lines of a file that changed, with a few of those around them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ChangedLines {
@@ -232,6 +249,26 @@ pub(crate) fn read_from_wire(read: wire::ReadChange) -> ReadChange {
         head: read.head,
         file: read.file.map(file_from_wire).unwrap_or_default(),
         skip: read.skip,
+    }
+}
+
+pub(crate) fn commit_to_wire(commit: &CommitChanges) -> wire::CommitChanges {
+    wire::CommitChanges {
+        repository: commit.repository.clone(),
+        name: commit.name.clone(),
+        head: commit.head.clone(),
+        paths: commit.paths.clone(),
+        message: commit.message.clone(),
+    }
+}
+
+pub(crate) fn commit_from_wire(commit: wire::CommitChanges) -> CommitChanges {
+    CommitChanges {
+        repository: commit.repository,
+        name: commit.name,
+        head: commit.head,
+        paths: commit.paths,
+        message: commit.message,
     }
 }
 

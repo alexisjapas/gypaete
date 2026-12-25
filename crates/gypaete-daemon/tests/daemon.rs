@@ -18,13 +18,13 @@ use gypaete_proto::handshake::{self, Peer, Protocol};
 use gypaete_proto::local::{REPOSITORY_VARIABLE, RuntimeDir, WORKTREE_VARIABLE, build_of};
 use gypaete_proto::{
     AgentEvent, AgentEventKind, Ask, Asked, Candidate, ChangedFile, ClientMessage, ClientRequest,
-    Combination, CombinedMember, Comparison, Conflict, CreateSession, Document, ErrorCode,
-    ErrorReply, Exit, FileExtent, HandoverStep, InWorktree, Input, LineChange, MergeTogether,
-    MergedTogether, Outcome, Point, Proposal, Query, QueryAnswer, Question, QuestionRequest,
-    QuestionStep, ReadChange, ReadLines, Readiness, Receiver, RemoteBranch, RepositoryInfo, Resize,
-    ReviewStep, Sender, ServerEvent, ServerMessage, ServerReply, SessionId, SessionInfo,
-    SessionReview, StartSession, Status, Together, TogetherRequest, TogetherStep, UpdateStep,
-    Usage, UsageLimit, Verdict, WorktreeInfo,
+    Combination, CombinedMember, CommitChanges, Comparison, Conflict, CreateSession, Document,
+    ErrorCode, ErrorReply, Exit, FileExtent, HandoverStep, InWorktree, Input, LineChange,
+    MergeTogether, MergedTogether, Outcome, Point, Proposal, Query, QueryAnswer, Question,
+    QuestionRequest, QuestionStep, ReadChange, ReadLines, Readiness, Receiver, RemoteBranch,
+    RepositoryInfo, Resize, ReviewStep, Sender, ServerEvent, ServerMessage, ServerReply, SessionId,
+    SessionInfo, SessionReview, StartSession, Status, Together, TogetherRequest, TogetherStep,
+    UpdateStep, Usage, UsageLimit, Verdict, WorktreeInfo,
 };
 use gypaete_term::{GridSize, Modes, Snapshot};
 
@@ -4517,6 +4517,100 @@ fn the_changes_of_a_worktree_are_read_file_by_file() {
     option.base = "--output=here".to_owned();
     let error = client.expect_error(ClientRequest::ReadChange(option));
     assert_eq!(error.code, ErrorCode::Invalid);
+}
+
+#[test]
+fn what_is_not_committed_is_committed_once_its_agent_is_at_rest() {
+    let directory = TestDir::new();
+    let _daemon = directory.start();
+    let mut client = directory.client();
+    let app = directory.repository("app");
+    git(&app, &["config", "user.name", "Test"]);
+    git(&app, &["config", "user.email", "test@example.invalid"]);
+    client.add_repository(&app, "").expect("added");
+    let agent = text(&write_program(
+        &directory.0.path().join("bin").join("claude"),
+        "#!/bin/sh\nexec cat\n",
+    ));
+    let session = client
+        .try_create(CreateSession {
+            program: agent,
+            env: vec![("PATH".to_owned(), std::env::var("PATH").expect("a PATH"))],
+            cwd: "/".to_owned(),
+            size: GridSize::new(200, 6),
+            worktree: Some(branch("app", "fix")),
+            ..CreateSession::default()
+        })
+        .expect("the agent starts")
+        .id;
+    client.expect_ok(ClientRequest::Subscribe);
+    let fix = directory.worktree("app", "fix");
+    std::fs::write(fix.join("README"), "two\n").expect("write a file");
+    std::fs::write(fix.join("new"), "new\n").expect("write a file");
+    std::fs::write(fix.join("unseen"), "unseen\n").expect("write a file");
+    let head = git(&fix, &["rev-parse", "HEAD"]);
+    let commit = |message: &str, head: &str| {
+        ClientRequest::CommitChanges(CommitChanges {
+            repository: "app".to_owned(),
+            name: "fix".to_owned(),
+            head: head.to_owned(),
+            paths: vec!["README".to_owned(), "new".to_owned()],
+            message: message.to_owned(),
+        })
+    };
+    let refused = |client: &mut TestClient, why: &str| {
+        let error = client.expect_error(commit("what was left", &head));
+        assert_eq!(error.code, ErrorCode::Failed);
+        assert!(error.message.contains(why), "{}", error.message);
+    };
+
+    // Not while its agent is at work, waits, or has said nothing yet.
+    refused(&mut client, "has said nothing yet");
+    client.report(&session, AgentEvent::new(AgentEventKind::TurnStarted));
+    client.status(&session, Status::Working);
+    refused(&mut client, "while an agent is at work there");
+    client.report(&session, AgentEvent::new(AgentEventKind::Blocked));
+    client.status(&session, Status::Waiting);
+    refused(&mut client, "waits for an answer");
+    client.report(&session, AgentEvent::new(AgentEventKind::TurnEnded));
+    client.status(&session, Status::Done);
+
+    // Not without words, nor out of the worktree, nor from another commit.
+    let error = client.expect_error(commit("  \n", &head));
+    assert_eq!(error.code, ErrorCode::Invalid);
+    let mut outside = commit("x", &head);
+    if let ClientRequest::CommitChanges(outside) = &mut outside {
+        outside.paths.push("../secret".to_owned());
+    }
+    assert_eq!(client.expect_error(outside).code, ErrorCode::Invalid);
+    let error = client.expect_error(commit("x", "0123abcd"));
+    assert!(
+        error.message.contains("list them again"),
+        "{}",
+        error.message
+    );
+
+    // What was listed is committed, and nothing else.
+    client.expect_ok(commit("what was left", &head));
+    client.event(|event| *event == ServerEvent::WorktreesChanged);
+    assert_eq!(git(&fix, &["log", "-1", "--format=%s"]), "what was left");
+    assert_eq!(
+        git(&fix, &["show", "--name-only", "--format=", "HEAD"]),
+        "README\nnew"
+    );
+    assert_eq!(git(&fix, &["status", "--porcelain"]), "?? unseen");
+
+    // The main working tree too, where no agent is.
+    std::fs::write(app.join("mine"), "mine\n").expect("write a file");
+    let main_head = git(&app, &["rev-parse", "HEAD"]);
+    client.expect_ok(ClientRequest::CommitChanges(CommitChanges {
+        repository: "app".to_owned(),
+        name: String::new(),
+        head: main_head,
+        paths: vec!["mine".to_owned()],
+        message: "mine".to_owned(),
+    }));
+    assert_eq!(git(&app, &["status", "--porcelain"]), "");
 }
 
 #[test]

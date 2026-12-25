@@ -460,7 +460,8 @@ listed and removed, by requests with replies; a worktree is created by the
 request that starts a session in it, and that request can leave the branch
 for the daemon to name. `ProposeWorktree` asks for a name nothing has, to
 put to the user first. `ListChanges` tells which files changed in a worktree,
-and `ReadChange` the lines of one of them, part by part. `TellAgent` hands
+and `ReadChange` the lines of one of them, part by part; `CommitChanges`
+commits those that are not committed. `TellAgent` hands
 the agent of a session a message of its user, if it is at rest. The branch of a
 worktree is given another name by
 `RenameBranch`, and `RelocateRepository` tells where a repository is now
@@ -1115,6 +1116,17 @@ command line, and from the window for what is said at the end:
   more there are; a line is cut after 2000 bytes; an untracked file of more
   than 32 MiB is told as large, without its lines. Only the window asks for
   it.
+- **What is left is committed**
+  ([ADR-0060](adr/0060-what-is-not-committed-is-committed-from-the-changes.md)).
+  `CommitChanges` names the paths `ListChanges` told of as not committed,
+  the commit they were told from, and a message. The daemon refuses while a
+  session of that working tree has an agent that is not at rest, by the
+  sessions it knows when the request comes, and when another commit is
+  checked out. It then runs `git add` on those of the paths that are on the
+  disk and `git commit --only` on all of them, with the paths on the input
+  and taken literally, and the message as it is: what else the index holds
+  stays out. Hooks and signing are those of the user, with no terminal.
+  Clients are told that worktrees changed. Only the window asks for it.
 - **What the remotes have**
   ([ADR-0035](adr/0035-the-daemon-talks-to-remotes.md)).
   Each worktree is listed with how many commits its branch and the one of the
@@ -1499,6 +1511,13 @@ one that is shown is brought into sight. From the list and the tabs:
   the button is off and the reason is said. A comment leaves the page once
   the agent it was sent to works; until it is sent it is kept, also when the
   window closes, and follows its lines when the changes are compared again.
+- **What is not committed is committed** from a box under its heading, in
+  `workspace/review/view/commit.rs`: Enter or "Commit" sends all the paths
+  listed there with what is written, Shift+Enter starts a line. While an agent
+  of the place is not at rest, as the window knows it, the button is off and
+  the reason is said; the daemon checks again. What git refuses is said under
+  the box, which empties once the commit is made, and the changes are
+  compared again.
 - **One that a merge made late** says so on its line: after which other it
   is to be updated, what its agent is waited for, that it takes in the main
   branch, or that it was not updated and why. Where it is shown, a band
@@ -1719,11 +1738,12 @@ listing them, telling whether a name can be a branch and whether a branch
 exists, adding and removing a worktree, telling whether one holds work that
 is not committed, counting the commits one has and another lacks, finding
 their common ancestor, telling which files changed and the lines of one of
-them, and repairing worktrees after a move. Git 2.38 or later is required, and
+them, committing named files as they are on the disk, and repairing worktrees
+after a move. Git 2.38 or later is required, and
 checked the first time git is needed: a machine without git still gets
 sessions, and whoever asks for a repository is told what is missing. Git is
 run without a terminal to ask anything on, and what it says when it refuses
-is passed on to the user. Commits and everything GitHub are planned.
+is passed on to the user. Everything GitHub is planned.
 
 Using the user's own `git` is the most reliable way to get worktrees right and
 to respect the user's configuration, hooks, credential helpers and commit

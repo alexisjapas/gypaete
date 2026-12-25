@@ -2112,6 +2112,10 @@ mod tests {
         fn fetch(&self, _: &Path, _: bool) -> Result<bool, GitError> {
             Ok(false)
         }
+
+        fn commit(&self, _: &Path, _: &[&Path], _: &str) -> Result<(), GitError> {
+            Ok(())
+        }
     }
 
     /// The worktree `name` of `app`, with the sessions to close for it.

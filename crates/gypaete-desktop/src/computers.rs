@@ -19,9 +19,10 @@
 use std::sync::Arc;
 
 use gypaete_client::{
-    AgentInfo, ChangedLines, Client, ClientError, Comparison, CreateSession, Document, QueryAnswer,
-    QuestionChange, QuestionList, QuestionStep, ReadChange, RemoteEvent, RemoteTerminal,
-    RepositoryInfo, SessionId, SessionInfo, StartSession, WorktreeChanges, WorktreeInfo,
+    AgentInfo, ChangedLines, Client, ClientError, CommitChanges, Comparison, CreateSession,
+    Document, QueryAnswer, QuestionChange, QuestionList, QuestionStep, ReadChange, RemoteEvent,
+    RemoteTerminal, RepositoryInfo, SessionId, SessionInfo, StartSession, WorktreeChanges,
+    WorktreeInfo,
 };
 
 /// What parts the name of a computer from a name its daemon gives.
@@ -474,6 +475,13 @@ impl Daemons {
         let (client, repository) = self.of_name(&name)?;
         read.repository = repository.to_owned();
         client.read_change(read)
+    }
+
+    pub(crate) fn commit_changes(&self, mut commit: CommitChanges) -> Result<(), ClientError> {
+        let name = commit.repository.clone();
+        let (client, repository) = self.of_name(&name)?;
+        commit.repository = repository.to_owned();
+        client.commit_changes(commit)
     }
 
     pub(crate) fn push_branch(&self, repository: &str, name: &str) -> Result<(), ClientError> {

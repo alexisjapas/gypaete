@@ -191,6 +191,14 @@ terminal can be started too.
 - **Comments.** Click a line, or drag over several, and write. The comments are
   sent to an agent of the worktree at once, while it is at rest. This is for
   Claude Code only.
+- **Commit.** What is left under "Not committed", in a worktree or in the
+  main working tree, is committed from there: write the message under the
+  heading and press Enter, or "Commit"; Shift+Enter starts another line. All
+  the files listed there go in one commit, as they are on the disk, untracked
+  ones included; a file that appeared since is left out. It is refused while
+  an agent of that working tree is at work or waits for an answer. Your hooks
+  and signing run, but nothing can ask you anything on a terminal. Nothing is
+  pushed.
 - **Ready.** An agent says that its worktree is ready to be merged with
   `gypaete ready "what was done"`. It is refused while something is not
   committed or while the branch of the main working tree has commits the
@@ -487,7 +495,6 @@ Once they are paired, the window of each shows the other too:
 - Showing text while an input method composes it, and the kitty keyboard
   protocol.
 - Scrolling back in `gypaete attach`.
-- Commit from the window.
 - Pairing a computer from the window, by a click on the local network, and the
   icon of the other computer.
 - The rest of [the known gaps](architecture.md#known-gaps).
