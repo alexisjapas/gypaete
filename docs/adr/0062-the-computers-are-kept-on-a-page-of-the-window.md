@@ -57,12 +57,9 @@ thing.
 │   main             ││                                                     │
 │   review-in-words  ││  This computer, dcool                               │
 │ desktop/gypaete    ││  ┌───────────────────────────────────────────────┐  │
-│   heavy-build      ││  │ Open     The paired computers come in, and (•)│  │
-│                    ││  │          this one reaches them.               │  │
-│                    ││  │ Closed   None comes in. This one still     ( )│  │
-│                    ││  │          reaches them.                        │  │
-│                    ││  │ Offline  No connection either way, and     ( )│  │
-│                    ││  │          nothing is sent on the network.      │  │
+│   heavy-build      ││  │ Others come in       (Open) (Closed) (Offline)│  │
+│                    ││  │ The paired computers come in, and this one    │  │
+│                    ││  │ reaches them.                                 │  │
 │                    ││  └───────────────────────────────────────────────┘  │
 │                    ││                                                     │
 │                    ││  Paired with it                                     │
@@ -76,6 +73,10 @@ thing.
 │ + Settings     ◐   ││  [Done]  Esc closes this too                        │
 └────────────────────┘└─────────────────────────────────────────────────────┘
 ```
+
+The line under the chips says what the chosen one does, in the words of the
+list below. The three chips are one choice, as the frame of the window is in
+the settings: one of them is always the chosen one.
 
 **This computer is one of three**, chosen on the page, or by `gypaete
 computer accept on|off` and `gypaete computer offline on|off`:
@@ -108,8 +109,9 @@ asks first, as everything that removes something does:
   │ Forget desktop?                                           │
   │ It is refused from now on, and its connections end. Only  │
   │ a new pairing, in front of both computers, brings it back.│
+  │ desktop still lists this computer until it forgets it too.│
   │ To refuse it for a while, disconnect it instead.          │
-  │                                       [Cancel]  [Forget]  │
+  │                          [Keep it]  [Forget computer]     │
   └───────────────────────────────────────────────────────────┘
 ```
 
@@ -132,17 +134,18 @@ buttons until it ends, on each computer:
 
 ```text
 On the computer that is asked                 On the other one
-┌─────────────────────────────────── 1:47 ┐   ┌─────────────────────────────────────┐
+┌─────────────────────────────────────────┐   ┌─────────────────────────────────────┐
 │ On the other computer, click "Pair with │   │ Waiting to be paired on this        │
-│ a computer" and choose dcool.           │   │ network:                            │
-│ Not on the same network? Type there:    │   │   dcool                    [Pair]   │
-│ gypaete pair with gypaete-pair:…[Copy]  │   │ Or paste the line it shows:         │
-│                               [Cancel]  │   │ [____________________________][Pair]│
-└─────────────────────────────────────────┘   │                           [Cancel]  │
-                                              └─────────────────────────────────────┘
+│ a computer" and choose dcool. This      │   │ network:                            │
+│ lasts two minutes.                      │   │   dcool                    [Pair]   │
+│ Not on the same network? Type there:    │   │ Or paste the line it shows:         │
+│ gypaete pair with gypaete-pair:…[Copy]  │   │ [____________________________][Pair]│
+│                               [Cancel]  │   │                           [Cancel]  │
+└─────────────────────────────────────────┘   └─────────────────────────────────────┘
 then, on both
 ┌─────────────────────────────────────────────────────┐
-│ laptop asks to pair. Both screens show a code:      │
+│ The other computer is laptop. Both screens show a   │
+│ code:                                               │
 │                     482 913                         │
 │ Is it the same on both?   [Not the same] [Same code]│
 └─────────────────────────────────────────────────────┘
@@ -158,11 +161,13 @@ that line: the pairing of ADR-0051 is unchanged after that.
 
 - The autostart entry of ADR-0050 was never written: a client that starts the
   link always gives it `GYPAETE_RUNTIME_DIR`, which the link took for a trial.
-  It now writes the entry when its directories are the user's, whatever says
-  so, and also when it runs paired and finds no entry, so that the computers
-  paired before have one. The entry runs the `gypaete-link` of the `PATH`
-  when there is one, not the build that wrote it, which may be in a worktree
-  that will be removed.
+  It now tells a trial by its directories, not by the variable: when they are
+  the user's, it writes the entry at each pairing and each time it starts
+  paired, so that the computers paired before have one. The entry runs the
+  `gypaete-link` of the `PATH`, as the `PATH` names it, so that it survives an
+  update; without one, the program that writes it. An entry that runs
+  another program is written again, unless the user turned it off, so that
+  it follows the build that runs.
 - Restarting Gypaete did not replace the link: it ran the build it started
   with, in one case a build of a worktree removed since, and nothing said
   so. The link now says its build, as the daemon does
@@ -172,6 +177,13 @@ that line: the pairing of ADR-0051 is unchanged after that.
   restarts. The connections to the other computers end for a moment and are
   made again as after a loss. The page says when the link is another build
   than the window, with "Restart the link".
+
+**Built while this is decided**, since ADR-0051 decided it already: the
+indicator and the page, Open and Closed, pairing in both directions with the
+list of the local network, forgetting after the question, and the two
+faults. *Offline*, and disconnecting and connecting a computer, wait for this
+decision: until then the page has neither the third chip nor those two
+choices in the menu.
 
 ## Consequences
 
@@ -190,8 +202,12 @@ that line: the pairing of ADR-0051 is unchanged after that.
   says.
 - The indicator is there for a user with one computer too, as "No computer
   paired", which is one more line under the list.
-- What the mDNS announcement does was not tried between two computers when
-  this was written: the tests keep the local network off.
+- The announcement was tried between two links of one computer, on its
+  network: the one that waits is listed within five seconds, and stays
+  listed about fifteen seconds after it stopped waiting, until the lookup of
+  the local network lets it expire; choosing it then says that it does not
+  answer. It was not tried between two computers: the tests keep the local
+  network off.
 
 ## Alternatives considered
 
