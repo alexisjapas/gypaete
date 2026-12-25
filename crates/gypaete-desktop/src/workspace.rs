@@ -80,10 +80,10 @@ use self::beside::Beside;
 #[cfg(test)]
 pub(crate) use self::beside::Side;
 use self::bones::Bones;
-use self::folds::Folds;
 pub(crate) use self::connection::{Connection, Connector, DaemonBuild, Reopen};
 pub(crate) use self::dialogs::{Compared, Said};
 pub(crate) use self::ending::End;
+use self::folds::Folds;
 use self::order::Landing;
 use self::panes::Dropping;
 use self::questions::Questions;

@@ -458,7 +458,10 @@ impl Workspace {
             let _ = this.update_in(cx, |this, window, cx| match added {
                 // As for a removal: a daemon older than this window does
                 // not say that its repositories changed.
-                Ok(_) => this.list_worktrees(window, cx),
+                Ok(added) => {
+                    this.folds.unfold(&added.name);
+                    this.list_worktrees(window, cx);
+                }
                 Err(why) => {
                     let refusal = Said::Refusal {
                         what: "The repository was not added".to_owned(),
