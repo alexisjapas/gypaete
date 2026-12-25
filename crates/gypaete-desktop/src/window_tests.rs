@@ -701,6 +701,34 @@ impl Harness {
         }
     }
 
+    /// Draws frames until the screen shown is the one the host holds, with
+    /// everything sent to the host so far dealt with: a scroll that is on
+    /// its way is not still to come. The host handles requests in the order
+    /// it got them, and a frame it owes goes before the answer to a question
+    /// asked after the change. So a question, then a frame drawn, brings the
+    /// screen up to date; the screen is settled when a second round adds
+    /// nothing.
+    fn settle(&mut self) {
+        let deadline = Instant::now() + TIMEOUT;
+        let mut before = self.screen();
+        loop {
+            let view = self.view();
+            let (reader, numbering) = self
+                .cx
+                .update(|cx| view.read(cx).host_barrier())
+                .expect("the session shown numbers its lines");
+            // Nothing is asked for in particular: the answer is the point.
+            reader.read(numbering, 0..0).expect("the host answers");
+            self.draw();
+            let now = self.screen();
+            if now == before {
+                return;
+            }
+            assert!(Instant::now() < deadline, "the screen never settled");
+            before = now;
+        }
+    }
+
     /// Draws frames until the primary selection holds something else than
     /// `before`: what is out of sight is read from the host first.
     fn primary_after(&mut self, before: Option<&str>) -> String {
@@ -1372,13 +1400,11 @@ fn a_drag_past_the_top_scrolls_and_selects_until_it_is_released() {
     // Back inside, it stops: time goes on, and nothing moves.
     harness.drag_on_to((0.2, 0.5), Modifiers::default());
     assert!(!harness.scrolls_to_select());
-    harness.draw();
-    std::thread::sleep(Duration::from_millis(50));
-    harness.draw();
+    // What was asked of the host before is over once it has answered.
+    harness.settle();
     let stopped = harness.screen();
     harness.cx.advance_clock(Duration::from_secs(2));
-    std::thread::sleep(Duration::from_millis(50));
-    harness.draw();
+    harness.settle();
     assert_eq!(harness.screen().display_offset, stopped.display_offset);
 
     // What is on the screen is highlighted to its last row.
