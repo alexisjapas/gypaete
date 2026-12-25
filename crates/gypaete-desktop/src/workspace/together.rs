@@ -511,7 +511,7 @@ impl Workspace {
     /// those that go together, when at least two do, or else all of them,
     /// one after the other (ADR 0063).
     pub(crate) fn group_of(&self, repository: &str) -> Option<Vec<&str>> {
-        let answer = self.groups.tried.get(repository)?.answer.as_ref()?;
+        let answer = self.answer_of(repository)?;
         if answer.base.is_empty() {
             return None;
         }
@@ -529,14 +529,21 @@ impl Workspace {
         }
     }
 
+    /// What the daemon said of a repository, while it is still about what
+    /// would be asked now: until it is asked again, a worktree whose agent
+    /// began to work since is not among them any more.
+    fn answer_of(&self, repository: &str) -> Option<&Combination> {
+        let tried = self.groups.tried.get(repository)?;
+        let (main, candidates) = self.to_try(repository)?;
+        (tried.main == main && tried.candidates == candidates)
+            .then_some(tried.answer.as_ref())
+            .flatten()
+    }
+
     /// Whether none of them go together: the button merges one, and the
     /// others after it once their agents resolved their conflicts (ADR 0063).
     pub(crate) fn is_in_turn(&self, repository: &str) -> bool {
-        let answer = self
-            .groups
-            .tried
-            .get(repository)
-            .and_then(|tried| tried.answer.as_ref());
+        let answer = self.answer_of(repository);
         answer.is_some_and(|answer| {
             let going = answer.members.iter();
             going.filter(|member| member.conflict.is_none()).count() == 1
@@ -592,7 +599,7 @@ impl Workspace {
             return Some(Voices::ours("to update after this merge"));
         }
         // Said whether others go or not: that is why there is no button.
-        let answer = self.groups.tried.get(&place.repository)?.answer.as_ref()?;
+        let answer = self.answer_of(&place.repository)?;
         if answer.base.is_empty() {
             return None;
         }
