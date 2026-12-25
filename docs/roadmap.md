@@ -5,9 +5,10 @@ and so that the riskiest technical assumptions are tested first. A milestone is
 finished when its exit criterion is met, not when its list is ticked.
 
 **Current status: milestones 0, 1 and 2 done; milestone 3 in progress.** Of
-milestone 3, the commit from the tool and the conflicts of worktrees merged
-together are left. Of milestone 4, the two computers come next, with a study
-first; none of it exists.
+milestone 3, the commit from the tool, the review by an agent that did not
+write the change and the review in words are left. Of milestone 4, the link
+between two computers exists, from the command line only; the other computer
+in the window comes next.
 
 | # | Milestone | Exit criterion |
 |---|---|---|
@@ -315,18 +316,22 @@ What came out of it:
     **Exists** since 2026-12-24, for Claude Code.
   - Several that go together, merged at once after one test of the result
     ([ADR-0044](adr/0044-worktrees-are-merged-together-once-tested-together.md)).
-    **Exists** since 2026-12-24, tried in tests and not in daily work. The
-    agent that repairs is Claude Code. Resolving conflicts there is **planned**.
-  - The work reviewed by an agent that did not write it, before the owner
-    merges it
-    ([ADR-0058](adr/0058-an-agent-that-did-not-write-a-change-reviews-it.md)).
-    Its first step **exists** since 2026-12-25, for Claude Code as author,
-    tried in tests and once with the real one on a throwaway repository; it
-    is to be tried on the next ten worktrees that are ready here. The review
-    of resolutions and repairs, the dry run, the model in the settings,
-    other authors, the "Review" page and the review in words
-    ([ADR-0059](adr/0059-a-review-in-words-tells-what-was-checked-from-what-is-claimed.md))
-    are **planned**.
+    **Exists** since 2026-12-24. The agent that repairs is Claude Code.
+  - Those of such a set that conflict, merged next by themselves once their
+    agents resolved it
+    ([ADR-0056](adr/0056-one-agreement-carries-a-set-of-worktrees-through-their-conflicts.md)).
+    **Exists** since 2026-12-25, for Claude Code. This and the merge of a set
+    were tried that day on a throwaway repository, not in daily work.
+- A review by an agent that did not write the change, before it is merged
+  ([ADR-0058](adr/0058-an-agent-that-did-not-write-a-change-reviews-it.md)),
+  accepted on 2026-12-25. Its first step **exists** since that day, for
+  Claude Code as author, tried in tests and once with the real one on a
+  throwaway repository; it is to be tried on the next ten worktrees that are
+  ready here. The review of resolutions and repairs, the dry run, the model
+  in the settings, other authors and the "Review" page are **planned**.
+- The review in words, for someone who does not read code
+  ([ADR-0059](adr/0059-a-review-in-words-tells-what-was-checked-from-what-is-claimed.md)).
+  **Planned**: accepted on 2026-12-25.
 - The changes of a worktree, file by file, against the branch of the main
   working tree, opened before it is merged
   ([ADR-0032](adr/0032-the-changes-of-a-worktree-are-read-in-its-place.md)).
@@ -363,7 +368,8 @@ See [ADR-0007](adr/0007-iroh-for-remote-transport-and-pairing.md) and
 
 Two computers come first, before the phone: the owner decided it on 2026-12-24.
 Both need the same connection, and heavy work is then run on the computer that
-is made for it. All of this is planned, none of it exists.
+is made for it. The link between them, their pairing in a terminal and
+`gypaete --computer` exist since 2026-12-25; the rest is planned.
 
 - One window on the daemons of several computers. A repository that is on two
   of them is shown once, and its worktrees say which computer they are on.

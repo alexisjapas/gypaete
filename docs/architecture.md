@@ -1915,12 +1915,15 @@ What milestone 1 leaves out, short of what a terminal user would expect:
   The window asks again when the daemon changed something and when an agent
   ends its turn: a commit or a merge made in a terminal shows at the next of
   those. The merge checks it again.
-- Worktrees that conflict are not merged together: one is left out, and its
-  agent takes the main branch in afterwards. Only Claude Code repairs what
-  fails in the folder apart, and writes the script that runs the tests.
+- Worktrees that conflict are not merged in one go: those left out of a set go
+  next, once their agents took the main branch in, for two rounds at most
+  ([ADR-0056](adr/0056-one-agreement-carries-a-set-of-worktrees-through-their-conflicts.md)).
+  Only Claude Code resolves there, repairs what fails in the folder apart, and
+  writes the script that runs the tests.
 - The button "Merge 2 together" is not in the folded list.
-- Worktrees merged together were tried in tests only, with stand-ins for the
-  agents. The folder apart is built from nothing each time.
+- Worktrees merged together were tried with the real Claude Code on a
+  throwaway repository only, not by clicks in a window. The folder apart is
+  built from nothing each time.
 - Tests that a daemon has to run again as it starts have its environment, and
   not that of the window that asked for the merge.
 - Only Claude Code can be asked to take in what was merged. Codex and the
