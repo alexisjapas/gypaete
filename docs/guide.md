@@ -223,6 +223,28 @@ terminal can be started too.
   It uses the subscription of Claude Code. A reviewer can only run the usual
   test runners, such as `cargo test`, by their name: not a script of the
   repository.
+- **The review in words.** On a worktree that is ready, "Changes" above its
+  terminal is called "Review", with a gold dot until you saw it as it is
+  now. It opens on "In words", for someone who does not read code; "The
+  code" is the other face. The page has the line of `gypaete ready`, its
+  commits and which commit the second agent read; then marks for what git
+  says (whether it goes with main, what it touches); what changes for you;
+  what to look at before merging, in gold; what is good to know; and what
+  Gypaete checked. Each thing has the mark of who says it: a seal for what
+  Gypaete found out itself, an eye for the second agent, and quotation marks
+  for the author, whose words are in italics, between quotes. "Have it
+  fixed" on a point sends it, with what you wrote in the field at the bottom,
+  to the agent of the worktree, while it is at rest; "It does not matter"
+  folds it and keeps that you said so. The field sends what you write the
+  same way, and "Merge" there asks to merge, as on the line.
+- **Its card.** With `gypaete ready`, an agent gives a short card on its
+  standard input, under the headings "For you", "How to see it", "What
+  could go wrong" and "Not done", which `gypaete ready --help` explains to
+  it. A card that is left out keeps the one given before.
+- **What a change touches** is named by the file `.gypaete/areas` of the
+  repository: each line is the start of a path and its name in words, such
+  as `crates/gypaete-desktop/ the window`; the longest start wins. Without
+  it, the page names the folders at the top.
 - **Merge.** You merge, from the window, with "Merge" on the line. Its
   question says what the agent said with `gypaete ready`, beside "Changes" and
   "Last words", which lead to them, with a gold dot while you have not read

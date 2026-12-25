@@ -354,10 +354,10 @@ not the runtime directory: `$GYPAETE_DATA_DIR` if set, else
 | `theme` | The theme the window was left in, `light` or `dark`. Written by the window, not by the daemon. |
 | `list` | The width the user gave the list of the window, in pixels, and `folded` when it was left folded. Written by the window, not by the daemon. |
 | `settings` | Who draws the title and the buttons of the window (`frame desktop`, `own` or `bare`), and whether anything moves in it (`animations on` or `off`). Written by the window, not by the daemon, once a choice is made. |
-| `window.json` | How the last window was left: its size and whether it filled the screen, the tab it showed, the tabs that were looked at, how they shared the screen, which turns of agents were read, of which commits the changes were opened, the comments on them that were not sent, and the answers to questions that were not. Written by the window, not by the daemon, half a second after one of them changed and when it closes. Written beside itself and renamed. What cannot be read of it is as if it were not there. |
+| `window.json` | How the last window was left: its size and whether it filled the screen, the tab it showed, the tabs that were looked at, how they shared the screen, which turns of agents were read, of which commits the changes were opened, the comments on them that were not sent, the answers to questions that were not, which review in words was on the screen last, and the points of reviews the user said do not matter. Written by the window, not by the daemon, half a second after one of them changed and when it closes. Written beside itself and renamed. What cannot be read of it is as if it were not there. |
 | `repositories.lock` | Locked while that list is changed, so that two daemons sharing the directory do not lose each other's change. |
 | `agents.json` | Which agents the user wants offered where one is started, and which one is preferred ([ADR-0025](adr/0025-the-daemon-knows-which-agents-are-offered.md)). Not there until a choice is made. Written beside itself and renamed. A file that cannot be read is left as it is: the agents are not listed until it is dealt with. |
-| `ready.json` | The worktrees that were said to be ready to be merged ([ADR-0028](adr/0028-the-agent-of-a-worktree-says-it-is-ready-to-merge.md)): the path of each, the commit it was said of, what was done, and the session it was said from; and where its review is ([ADR-0058](adr/0058-an-agent-that-did-not-write-a-change-reviews-it.md)): its step and round, the commit it read, its reviewer and its author, and the verdict, with each point and what the author answered. Written beside itself and renamed, under the lock `ready.lock`. A file that cannot be read is left as it is: nothing is shown as ready until it is dealt with. |
+| `ready.json` | The worktrees that were said to be ready to be merged ([ADR-0028](adr/0028-the-agent-of-a-worktree-says-it-is-ready-to-merge.md)): the path of each, the commit it was said of, what was done, the session it was said from, and the card of its author for the user ([ADR-0059](adr/0059-a-review-in-words-tells-what-was-checked-from-what-is-claimed.md)), cut at 1200 characters a heading; and where its review is ([ADR-0058](adr/0058-an-agent-that-did-not-write-a-change-reviews-it.md)): its step and round, the commit it read, its reviewer and its author, and the verdict, with each point and what the author answered. Written beside itself and renamed, under the lock `ready.lock`. A file that cannot be read is left as it is: nothing is shown as ready until it is dealt with. |
 | `worktrees/<repository>/<worktree>/` | The worktrees Gypaete created. They hold work that may not be committed, which is why they are not in the runtime directory. |
 | `sessions/<runtime directory>/sessions.json` | What it takes to start each session of that runtime directory again ([ADR-0023](adr/0023-sessions-are-kept-and-started-again-on-request.md)): the command that was asked for, the directory, the agent and its conversation, the last title. The directory is named after the path of the runtime directory, with `%2F` for each `/`, so that two daemons that share a data directory keep their sessions apart. For the user alone, like its directory: the arguments of an agent hold what was asked of it. Written beside itself and renamed. A file that cannot be read is put aside as `sessions.json.unusable`, and the list starts empty. |
 | `sessions/<runtime directory>/asked.json` | What the user typed in each session of a worktree, the last 200 requests of each, and the request a handover carried, for the reviewer of that worktree ([ADR-0058](adr/0058-an-agent-that-did-not-write-a-change-reviews-it.md)). What Gypaete typed there itself is left out. For the user alone. Forgotten with its session. |
@@ -1596,6 +1596,26 @@ one that is shown is brought into sight. From the list and the tabs:
   there nor in a merge together, where a worktree whose review is not over,
   or left points open, is not ticked at first, with that reason. Its last
   words are not among those to read.
+- **The review in words**
+  ([ADR-0059](adr/0059-a-review-in-words-tells-what-was-checked-from-what-is-claimed.md)),
+  its first step. On a worktree that is ready, the tab "Changes" is called
+  "Review", with a gold dot while the page, as it is now (its commit, and
+  when its review came to where it is), was not on the screen of the active
+  window. The side then has two faces, "In words" first and "The code",
+  which is the page above unchanged. `review/page.rs` of the window makes
+  the page from what the daemon says, and draws nothing: the line and the
+  card of `gypaete ready`, the verdict of the reviewer when it counts, and
+  what `ListChanges` tells of git (`touches` and `untouched`, named by the
+  file `.gypaete/areas` of the main working tree, read by `areas.rs` of the
+  daemon; whether there is a `.gypaete/check`; how many commits came after
+  the one the reviewer read). Each thing it says has who says it: Gypaete,
+  the reviewer, or the author, whose words are in the italic face of the
+  font of the window. `workspace/review/view/words.rs` draws it;
+  `workspace/review/fix.rs` hands a point, or what the user wrote at the
+  bottom, to the agent that said that the worktree is ready, with
+  `TellAgent`, only while it is at rest, as comments are. "It does not
+  matter" sends nothing. There are no pictures yet: the page says why in
+  one line.
 - **A worktree that was merged or removed with git**, by an agent or by hand,
   says "merged", when it had been said to be ready, or "removed", when it
   still has tabs. A bin is there in the place of "Merge", to remove it or to

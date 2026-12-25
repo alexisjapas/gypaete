@@ -5,10 +5,12 @@ and so that the riskiest technical assumptions are tested first. A milestone is
 finished when its exit criterion is met, not when its list is ticked.
 
 **Current status: milestones 0, 1 and 2 done; milestone 3 in progress.** Of
-milestone 3, the review by an agent that did not write the change and the
-review in words are left. Of milestone 4, the link between two computers
-exists, from the command line only; the other computer in the window comes
-next.
+milestone 3, the first step of the review by an agent that did not write the
+change exists, tried once with the real Claude Code, and so does the first
+step of the review in words, tried in tests; their other steps are left. Of
+milestone 4, the other computer is in the window since 2026-12-25, tried in
+tests: it is to be used between two real computers before the main branches
+that follow each other are started.
 
 | # | Milestone | Exit criterion |
 |---|---|---|
@@ -373,8 +375,9 @@ See [ADR-0007](adr/0007-iroh-for-remote-transport-and-pairing.md) and
 
 Two computers come first, before the phone: the owner decided it on 2026-12-24.
 Both need the same connection, and heavy work is then run on the computer that
-is made for it. The link between them, their pairing in a terminal and
-`gypaete --computer` exist since 2026-12-25; the rest is planned.
+is made for it. The link between them, their pairing in a terminal,
+`gypaete --computer` and the other computer in the window exist since
+2026-12-25; the rest is planned.
 
 - One window on the daemons of several computers. A repository that is on two
   of them is shown once, and its worktrees say which computer they are on.
