@@ -8,10 +8,10 @@
 #   scripts/adr-index | grep Proposed  # those that wait for the owner
 #   scripts/adr-index --check          # says what is wrong, fails if anything
 #
-# --check fails when two records have the same number, which happens when two
-# branches each took the next free one, when a heading does not match its file
-# name, when a record has no status, or when a link between records leads to
-# no file. `nix flake check` runs it.
+# --check fails when a heading does not match its file name, when a record has
+# no status, or when a link between records leads to no file. `nix flake check`
+# runs it. Two records may have the same number: two branches that each took
+# the next free one. Their file names tell them apart.
 #
 # A directory given after the options is read instead of docs/adr.
 set -euo pipefail
@@ -86,13 +86,8 @@ fail() {
   failed=1
 }
 
-previous=""
 for file in "${records[@]}"; do
   number=${file:0:4}
-  if [ "$number" = "$previous" ]; then
-    fail "two records have the number $number: rename the one of the branch that came last to the next free number"
-  fi
-  previous=$number
   heading=$(head -n 1 "$file")
   case $heading in
   "# ADR-$number: "?*) ;;
@@ -105,6 +100,6 @@ for file in "${records[@]}"; do
   done
 done
 if [ ${#records[@]} -gt 0 ] && [ $failed -eq 0 ]; then
-  echo "adr-index: ${#records[@]} records, no number taken twice"
+  echo "adr-index: ${#records[@]} records, nothing wrong"
 fi
 exit $failed

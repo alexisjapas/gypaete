@@ -48,8 +48,10 @@ scripts/adr-index                  # all of them
 scripts/adr-index | grep Proposed  # those that wait for the owner
 ```
 
-Two branches can still take the same number, each in a file of its own, and
-git merges them without a word. `nix flake check` runs `scripts/adr-index
---check`, which fails on that, on a heading that does not match its file name,
-on a record without a status and on a link between records that leads to no
-file. The branch that is merged last gives its record the next free number.
+Two branches that are worked on at the same time may each take the same
+number, in files of their own: git merges them without a conflict, and both
+keep it. Their file names tell them apart, so a record that cites one of them
+links to its file rather than writing only `ADR-NNNN`. `nix flake check` runs
+`scripts/adr-index --check`, which fails on a heading that does not match its
+file name, on a record without a status and on a link between records that
+leads to no file.
