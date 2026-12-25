@@ -14,18 +14,6 @@ taken out by the change that does it.
 
 ## Fewer conflicts between branches
 
-### Files that many branches change at once
-
-Agreed with the owner on 2026-12-25, to have fewer conflicts between branches.
-Of the 37 times a branch took `main` in, on 2026-12-24 and in the first minutes
-of the next day, 24 were in conflict. After `docs/adr/README.md`, the files that
-conflicted most were `gypaete.proto` and `workspace.rs` (8 times each), then
-`look.rs` and `registry.rs` (6 each).
-
-Each is to be split by subject, with no change of behavior, so that two features
-do not meet in one file. It is to be done when few branches are open: it puts in
-conflict all those that change these files.
-
 ### What a merge would make the agents at work do
 
 Agreed with the owner on 2026-12-25. On a worktree that is ready, a word says

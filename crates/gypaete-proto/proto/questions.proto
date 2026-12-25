@@ -1,0 +1,254 @@
+// What agents ask and tell the user, and what the user follows.
+
+syntax = "proto3";
+
+package gypaete;
+
+// What agents ask the user, and what the user follows. What is changed is
+// answered once it is on disk; the clients that subscribed are then told
+// (`QuestionsChanged`).
+message QuestionRequest {
+  oneof request {
+    // Reply: `Questions`.
+    ListQuestions list = 1;
+    // Reply: `Number`, that of the question.
+    Ask ask = 2;
+    // Reply: `Ok`.
+    AnswerQuestion answer = 3;
+    // The user answered a question in the terminal: its agent says so.
+    // Reply: `Ok`.
+    AnsweredInTerminal answered = 4;
+    // Reply: `Ok`.
+    ChangeQuestion change = 5;
+    // Reply: `Document`, the text of the one that goes with a question, or
+    // that of a sheet.
+    uint64 read_document = 6;
+    // Reply: `Ok`.
+    Follow follow = 7;
+    // Reply: `Ok`.
+    TickFollowUp tick = 8;
+    // Reply: `Number`, that of the sheet.
+    Tell tell = 9;
+    // Reply: `Ok`.
+    SeenSheets seen = 10;
+    // The agent of a session takes back a question it asked, which is still
+    // open. Reply: `Ok`.
+    Withdraw withdraw = 11;
+  }
+}
+
+message ListQuestions {}
+
+// What the agent of a session asks its user. It replaces what the same
+// session asked under the same title and that is not answered.
+message Ask {
+  // In one line.
+  string title = 1;
+  // What the user has to know to answer, as paragraphs, titles and lists of
+  // Markdown.
+  string context = 2;
+  repeated Query queries = 3;
+  // What there is to read before answering; absent for nothing.
+  Document document = 4;
+  // `Question.id` of a question the same session asked, which is still open
+  // and which this one takes the place of; 0 for none.
+  uint64 replaces = 5;
+}
+
+// One question, among those that are answered together.
+message Query {
+  // What is asked. May be empty when it is the only one: the title says it.
+  string text = 1;
+  // Why it is asked; may be empty.
+  string why = 2;
+  repeated string choices = 3;
+  // Which choice is recommended, the first being 1; 0 for none.
+  uint32 recommended = 4;
+}
+
+message Document {
+  // The name of its file.
+  string name = 1;
+  string text = 2;
+  // Where it was read, as an absolute path, when an agent asks: the daemon
+  // tells it when the file is no longer what was asked. Empty otherwise.
+  string path = 3;
+}
+
+// What the user answers to one `Query`: a choice, words of their own, or
+// both.
+message QueryAnswer {
+  // The first is 1; 0 for none of them.
+  uint32 choice = 1;
+  string note = 2;
+}
+
+message AnswerQuestion {
+  // `Question.id`.
+  uint64 id = 1;
+  // One for each query, in their order.
+  repeated QueryAnswer answers = 2;
+  // The session whose agent is given it. Empty: nobody is, the user passes
+  // it on by themselves.
+  string to = 3;
+}
+
+message AnsweredInTerminal {
+  uint64 id = 1;
+  // What was decided, in the words of the agent.
+  string answer = 2;
+}
+
+message Withdraw {
+  // `Question.id`.
+  uint64 id = 1;
+  // Why, in one line: it is kept with it.
+  string reason = 2;
+}
+
+message ChangeQuestion {
+  enum Change {
+    // Never sent.
+    CHANGE_UNSPECIFIED = 0;
+    // The answer is not to be written after all. Refused once it is.
+    CHANGE_TAKE_BACK = 1;
+    // The user does not answer it.
+    CHANGE_PUT_AWAY = 2;
+    // They do after all.
+    CHANGE_BRING_BACK = 3;
+  }
+  uint64 id = 1;
+  Change change = 2;
+}
+
+// Something the user wants to come back to.
+message Follow {
+  // The repository it is about, by its name. Not read when a session says
+  // it: it is about its own.
+  string repository = 1;
+  string text = 2;
+}
+
+message TickFollowUp {
+  // `FollowUp.id`.
+  uint64 id = 1;
+  // It is done, or it is not after all.
+  bool done = 2;
+}
+
+// What was asked of the user, until long after they answered.
+message Question {
+  enum Step {
+    // Never sent. From a newer daemon: a step this version does not know.
+    STEP_UNSPECIFIED = 0;
+    // The user has not answered.
+    STEP_OPEN = 1;
+    // They did, and their answer is not written yet: `words` says why.
+    STEP_HELD = 2;
+    // It was written to the agent, which has not started on it.
+    STEP_WRITTEN = 3;
+    // The agent started on it: it is over.
+    STEP_TAKEN = 4;
+    // The user answered in the terminal, and `words` says what: over.
+    STEP_IN_TERMINAL = 5;
+    // The user passed the answer on by themselves: over.
+    STEP_BY_HAND = 6;
+    // The user put it away without an answer: over.
+    STEP_PUT_AWAY = 7;
+    // The agent that asked took it back, and `words` says why: over.
+    STEP_WITHDRAWN = 8;
+    // The agent that asked put the question `replaced_by` in its place:
+    // over.
+    STEP_REPLACED = 9;
+  }
+  // Given by the daemon: no two have the same.
+  uint64 id = 1;
+  // `Session.id` of the one that asks. It may be closed since.
+  string session = 2;
+  // `Session.id` of the one that is given the answer; empty before there is
+  // one.
+  string to = 3;
+  // Where the session that asks was, and its agent, as they were then.
+  string repository = 4;
+  string worktree = 5;
+  string agent = 6;
+  string title = 7;
+  string context = 8;
+  repeated Query queries = 9;
+  // The name of the document that goes with it; empty for none.
+  string document = 10;
+  repeated QueryAnswer answers = 11;
+  Step step = 12;
+  string words = 13;
+  uint64 asked_unix_ms = 14;
+  // When it came to this step.
+  uint64 step_unix_ms = 15;
+  // At `STEP_REPLACED`, the question that took its place.
+  uint64 replaced_by = 16;
+  // The question this one took the place of; 0 for none.
+  uint64 replaces = 17;
+  // The file of its document was no longer what was asked, the last time
+  // the turn of its agent ended: the text that is kept is the one asked.
+  bool document_changed = 18;
+}
+
+message FollowUp {
+  // Given by the daemon: no two have the same.
+  uint64 id = 1;
+  string repository = 2;
+  // The worktree it was said in; empty for the main one, and when the user
+  // wrote it down themselves.
+  string worktree = 3;
+  // `Session.id` of the one it was said in; empty when the user wrote it.
+  string session = 4;
+  string text = 5;
+  uint64 created_unix_ms = 6;
+  // 0 when it is not done.
+  uint64 done_unix_ms = 7;
+}
+
+// What the agent of a session explains to its user, to be read beside its
+// terminal (ADR-0049). It replaces what the same session told under the
+// same title.
+message Tell {
+  // In one line.
+  string title = 1;
+  // Markdown.
+  string text = 2;
+}
+
+// The user had these sheets on the screen.
+message SeenSheets {
+  // `Sheet.id`.
+  repeated uint64 ids = 1;
+}
+
+// What an agent told, without its text, which is read with
+// `QuestionRequest.read_document`. Nothing waits for it.
+message Sheet {
+  // Given by the daemon, among the numbers of the questions.
+  uint64 id = 1;
+  // `Session.id` of the one that told it. It may be closed since.
+  string session = 2;
+  // Where the session was, and its agent, as they were then.
+  string repository = 3;
+  string worktree = 4;
+  string agent = 5;
+  string title = 6;
+  uint64 told_unix_ms = 7;
+  // When it was first on the screen; 0 before.
+  uint64 seen_unix_ms = 8;
+}
+
+message QuestionList {
+  // In the order they were asked and written down.
+  repeated Question questions = 1;
+  repeated FollowUp follow_ups = 2;
+  // In the order they were told.
+  repeated Sheet sheets = 3;
+}
+
+// Sent to the clients that subscribed: something was asked, answered,
+// written down or ticked, or an answer went further. Whoever shows them asks
+// again (`QuestionRequest.list`).
+message QuestionsChanged {}
