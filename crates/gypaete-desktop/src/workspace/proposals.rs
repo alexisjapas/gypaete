@@ -11,7 +11,8 @@ use gpui::{
 };
 use gypaete_client::{AgentChoice, CreateSession, Proposal, SessionInfo};
 
-use super::look::{Look, button, menu_box, small};
+use super::look::{Look, button, small};
+use super::menus::menu_box;
 use super::questions::box_inks;
 use super::{Menu, Said, Workspace, session_to_create};
 use crate::choice::{self, Part};
