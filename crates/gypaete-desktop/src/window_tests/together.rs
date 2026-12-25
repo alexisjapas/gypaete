@@ -719,3 +719,100 @@ fn a_worktree_is_dragged_past_a_merge_and_those_it_puts_together_are_not() {
             order == [COLORS, NOTES, ROUTE, BLINKS]
         });
 }
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_worktree_that_is_ready_says_whose_way_its_merge_is_in() {
+    let mut bench = Bench::new(Some("exit 0"));
+    let blinks = Place::new("app", BLINKS);
+    let says = |bench: &mut Bench, place: &Place, words: &str| {
+        let words = words.to_owned();
+        bench.harness.wait_for_window("the line says it", |window| {
+            let (_, told) = window.told_of(place);
+            told.is_some_and(|told| told == words)
+        });
+    };
+    // An agent at work, on another file: in nobody's way.
+    let session = bench
+        .client
+        .create_session(CreateSession {
+            program: "cat".to_owned(),
+            cwd: "/".to_owned(),
+            env: vec![("PATH".to_owned(), std::env::var("PATH").expect("a PATH"))],
+            worktree: Some(InWorktree {
+                repository: "app".to_owned(),
+                branch: "icon-menu".to_owned(),
+                base: String::new(),
+            }),
+            ..CreateSession::default()
+        })
+        .expect("the session starts");
+    let at_work = PathBuf::from(&session.cwd);
+    let commit = |bench: &mut Bench, file: &str| {
+        std::fs::write(at_work.join(file), "other words\n").expect("write a file");
+        git(&at_work, &["add", file]);
+        git(&at_work, &["commit", "--quiet", "--message", file]);
+        bench
+            .harness
+            .act(|window, w, cx| window.list_worktrees(w, cx));
+    };
+    commit(&mut bench, "menu");
+    let ready = "in nobody's way · the window is hidden from the menu of the icon";
+    says(&mut bench, &blinks, ready);
+    // The one that is ready with another conflicts with it, which the line
+    // already says; the other is in its way.
+    let colors = Place::new("app", COLORS);
+    says(
+        &mut bench,
+        &colors,
+        "in the way of route-requests · the eye and the color of its agent on each tab",
+    );
+    bench
+        .harness
+        .click_on(&format!("end:{}", place("app", BLINKS)));
+    bench
+        .harness
+        .wait_for_window("it is asked", |window| window.can_agree());
+    let before = bench
+        .harness
+        .act_for(|window| window.in_the_way_before_merging(&blinks, End::Ready));
+    assert_eq!(
+        before,
+        " Its merge is in nobody's way, from what the others committed so far."
+    );
+    bench.in_both_themes("in_nobodys_way_asked");
+    bench.harness.press("escape");
+
+    // It commits on the file of the one that is ready.
+    commit(&mut bench, "tray");
+    let ready = "in the way of icon-menu · the window is hidden from the menu of the icon";
+    says(&mut bench, &blinks, ready);
+    bench.in_both_themes("in_the_way_listed");
+    // The question of those that go together says it of each.
+    bench.harness.click_on("together:app");
+    bench
+        .harness
+        .wait_for_window("it can be agreed to", |window| window.can_agree());
+    bench.in_both_themes("in_the_way_together");
+    bench.harness.press("escape");
+    bench
+        .harness
+        .click_on(&format!("end:{}", place("app", BLINKS)));
+    bench
+        .harness
+        .wait_for_window("it is asked", |window| window.can_agree());
+    let before = bench
+        .harness
+        .act_for(|window| window.in_the_way_before_merging(&blinks, End::Ready));
+    assert_eq!(
+        before,
+        " Its merge is in the way of icon-menu, from what it committed so far."
+    );
+    bench.in_both_themes("in_the_way_asked");
+    // It is told, and prevents nothing.
+    bench.harness.press("enter");
+    bench.harness.wait_for_window("it is merged", |window| {
+        !window.worktrees.iter().any(|known| known.name == BLINKS)
+    });
+    assert!(bench.app.join("tray").exists());
+}

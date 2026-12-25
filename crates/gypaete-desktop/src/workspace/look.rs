@@ -1102,6 +1102,9 @@ impl Workspace {
         {
             return Some(update);
         }
+        if let Some(words) = self.in_the_way_on_the_line(place, tabs) {
+            return Some(words);
+        }
         let readiness = self
             .worktree(place)
             .and_then(|known| known.readiness.as_ref());
@@ -3504,8 +3507,11 @@ impl Workspace {
                     None => question,
                 };
                 let asks = self.left_open_in(repository, worktree);
+                let in_the_way = self.in_the_way_before_merging(&place, end);
+                let first = (question.first.as_ref()).map(|first| format!("{first}{in_the_way}"));
                 Question {
                     text: format!("{asks}{}", question.text),
+                    first,
                     ..question
                 }
             }
