@@ -1,6 +1,6 @@
 # ADR-0058: An agent that did not write a change reviews it before it is merged
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-25
 - Refines: [ADR-0028](0028-the-agent-of-a-worktree-says-it-is-ready-to-merge.md),
   [ADR-0029](0029-the-window-merges-a-worktree-that-was-read.md),
@@ -73,6 +73,13 @@ nothing, and says what it found with a command. What blocks goes back to the
 author, three reviews at most. The owner is told once it is over, in plain
 words. Every merge still needs the owner's agreement; whether some may go
 without it is a separate choice, below.**
+
+The owner chose on 2026-12-25, among the ways this record put to them: a
+dry run before any merge without them; a reviewer that reads and runs the
+tests the change touches, by their name, and never corrects; Opus at the
+effort `high`, on by default in every repository; and, after the first step,
+a review of the resolutions of conflicts and of the repairs. Each was the
+way recommended.
 
 ### What it is given, and what not
 
@@ -235,8 +242,11 @@ cargo-deny, `scripts/`. A merge without the owner always goes through the
 check, apart, with a merge commit of its own, so that `git revert -m 1`
 takes it back, and a notification says afterwards what went in.
 
-The recommendation is B, then C on its numbers: nothing of the kind was
-measured here, and the companies that do it ran it in the shadow first.
+**The owner chose B on 2026-12-25**: nothing of the kind was measured here,
+and the companies that do it ran it in the shadow first. The dry run comes
+right after the first step, with rule C as the rule it tries. Whether C, or
+anything else, then goes without the owner is decided on its numbers, in a
+record of its own.
 
 ### Model, effort, and turning it off
 
@@ -259,9 +269,10 @@ Small enough to be tried for real on this repository:
 - the line and the question of the merge show it, as above; the owner is
   notified when it is over; the menu of the repository turns it off.
 
-Not in the first step: resolutions and repairs, any merge without the owner,
-the model in the settings, other agents than Claude Code as author, the new
-"Review".
+Not in the first step: resolutions and repairs, the dry run, any merge
+without the owner, the model in the settings, other agents than Claude Code
+as author, the new "Review". The review of resolutions and of repairs and
+the dry run come next.
 
 Then it is tried on the next ten worktrees that are ready here. For each
 review are noted: its time, the share of the five-hour limit it took
