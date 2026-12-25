@@ -202,11 +202,13 @@ pub(crate) fn largest_set<E>(
                 (None, Some(together)) => tried(together, &candidate.head)?.err(),
                 _ => None,
             };
-            Some(with_one.unwrap_or_else(|| Conflict {
-                with: (chosen.iter())
-                    .map(|&other| candidates[other].name.clone())
-                    .collect(),
-                files: files.unwrap_or_default(),
+            Some(with_one.unwrap_or_else(|| {
+                Conflict {
+                    with: (chosen.iter())
+                        .map(|&other| candidates[other].name.clone())
+                        .collect(),
+                    files: files.unwrap_or_default(),
+                }
             }))
         };
         members.push(CombinedMember {
@@ -248,7 +250,9 @@ fn combinations(count: usize, size: usize) -> impl Iterator<Item = Vec<usize>> {
         let current = next.take()?;
         let mut moved = current.clone();
         // The last place that can still go further.
-        let last = (0..size).rev().find(|&place| moved[place] < count - size + place);
+        let last = (0..size)
+            .rev()
+            .find(|&place| moved[place] < count - size + place);
         if let Some(place) = last {
             moved[place] += 1;
             for after in place + 1..size {
@@ -900,9 +904,10 @@ mod tests {
             }
             let mut there: Vec<&str> = onto.split('+').skip(1).collect();
             there.push(merged);
-            let conflicts = self.conflicts.iter().any(|set| {
-                set.contains(&merged) && set.iter().all(|name| there.contains(name))
-            });
+            let conflicts = self
+                .conflicts
+                .iter()
+                .any(|set| set.contains(&merged) && set.iter().all(|name| there.contains(name)));
             let answer = if conflicts {
                 Err(vec![format!("{merged}.rs")])
             } else {

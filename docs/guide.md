@@ -250,6 +250,14 @@ terminal can be started too.
   agree once: they are put together apart, `.gypaete/check` runs on the result,
   and the main branch only moves if it succeeds. When it fails, a Claude Code is
   asked to repair. Without that script, nothing is merged together.
+- **Which ones go.** The most of them that go together, whatever their order
+  in the list: one that conflicts with two others that go together leaves them
+  the place, even when it comes first. Of sets as large, the one of those that
+  come first goes. They are merged in the order of the list. The line of one
+  left out says what it conflicts with ("ready to merge · conflicts with
+  zoom"), the main branch or all of them together, and says so also when no
+  two go and there is no button. Unticking a box in the question chooses
+  again among the others.
 - **Those that conflict, next.** The same question has a box, ticked: "Then
   merge those that conflict, once their agents resolved it and the check
   passes". Their agents are asked at once to take the main branch in, and those
