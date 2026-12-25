@@ -49,7 +49,9 @@ committed as it is now. What the user had put in the index of git by other
 means and is not in the list stays there, out of the commit.
 
 **The user writes the message.** It can have several lines; it is given to
-git as it is, which then removes what it removes of comments and spaces. An
+git as it is, which tidies it as `commit.cleanup` says: by default it only
+takes out blanks at the ends of lines and empty lines around it, and a line
+that starts with `#` stays. An
 empty one is not sent. No editor is opened, and nothing proposes words.
 
 **From any working tree.** The main working tree has only this part, a
