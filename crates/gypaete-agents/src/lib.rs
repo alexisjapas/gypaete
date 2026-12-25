@@ -318,6 +318,17 @@ impl Agent {
         }
     }
 
+    /// What its hook answers, as a turn ends with what it `said`, for the
+    /// agent to be given `note` and go on before it is at rest. `None` for a
+    /// hook that cannot: only the `Stop` hook of Claude Code can, and not
+    /// when the turn ended on an error or was interrupted.
+    pub fn told_at_end(self, said: &[u8], note: &str) -> Option<String> {
+        match self {
+            Agent::Claude => claude::told_at_end(said, note),
+            Agent::Codex => None,
+        }
+    }
+
     /// What to send to the terminal of the agent, while it is at rest, for
     /// it to be handed a message of its user: `words`, which are what they
     /// ask for, on one line, and what goes with them. `None` for an agent

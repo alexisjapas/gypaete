@@ -284,7 +284,11 @@ fn run(command: Command) -> Result<ExitCode, String> {
             print(proposed(is_told));
         }
         Command::AskHelp => print(ask::HELP.trim_end()),
-        Command::Ask { title, document } => {
+        Command::Ask {
+            title,
+            document,
+            replaces,
+        } => {
             let session = proposing_session()?;
             if io::stdin().is_terminal() {
                 return Err(
@@ -294,6 +298,7 @@ fn run(command: Command) -> Result<ExitCode, String> {
             }
             let mut ask = ask::parse(&title, &read_message()?)?;
             ask.document = document.as_deref().map(read_document).transpose()?;
+            ask.replaces = replaces;
             let client = connect()?;
             let number = client.ask(&session, ask).map_err(explain)?;
             let sessions = client.list_sessions().map_err(explain)?;
@@ -302,9 +307,33 @@ fn run(command: Command) -> Result<ExitCode, String> {
                 .find(|known| known.id == session)
                 .and_then(|known| Agent::from_name(&known.agent))
                 .is_some_and(Agent::takes_messages);
+            // What else it asked, for it to see what this one makes out of
+            // date. Without the list it is told the rest all the same.
+            let others: Vec<(u64, String)> = client
+                .list_questions()
+                .map(|list| list.questions)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|question| {
+                    question.is_open()
+                        && question.id != number
+                        && question.session.as_ref() == Some(&session)
+                })
+                .map(|question| (question.id, question.title))
+                .collect();
             let program = std::env::args().next().unwrap_or_default();
             let again = format!("{} ask", gypaete_agents::shell_word(&program));
-            print(&ask::taken(number, is_told, &again));
+            print(&ask::taken(number, is_told, &again, &others));
+        }
+        Command::Withdraw { id, reason } => {
+            let session = proposing_session()?;
+            connect()?
+                .withdraw_question(&session, id, &reason)
+                .map_err(explain)?;
+            print(
+                "Taken back. The user no longer has it to answer, and reads why where it was. \
+                 Do not tell them again in your text.",
+            );
         }
         Command::Answered { id, answer } => {
             let session = proposing_session()?;
@@ -382,9 +411,12 @@ fn read_document(path: &std::path::Path) -> Result<Document, String> {
         .read_to_string(&mut text)
         .map_err(cannot)?;
     let name = path.file_name().unwrap_or(path.as_os_str());
+    // Where it is, for the daemon to tell when it changes.
+    let path = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
     Ok(Document {
         name: name.to_string_lossy().into_owned(),
         text,
+        path: path.to_string_lossy().into_owned(),
     })
 }
 
@@ -687,8 +719,14 @@ fn report(args: &[OsString]) -> Result<(), Unreported> {
     let Some(event) = agent.event(&said) else {
         return Ok(());
     };
-    // What the daemon kept for the next turn is given with it.
-    let takes_note = event.kind == AgentEventKind::TurnStarted && agent.told_at_turn("").is_some();
+    // What the daemon kept for the next turn is given with it, and what it
+    // finds out as a turn ends with that end.
+    let takes_note = match event.kind {
+        AgentEventKind::TurnStarted => agent.told_at_turn("").is_some(),
+        AgentEventKind::TurnEnded => agent.told_at_end(&said, "").is_some(),
+        _ => false,
+    };
+    let kind = event.kind;
     let note = gypaete_client::report_with_note(
         &RuntimeDir::from_env().daemon_socket(),
         SOFTWARE,
@@ -698,7 +736,11 @@ fn report(args: &[OsString]) -> Result<(), Unreported> {
         HOOK_PATIENCE,
     )
     .map_err(|error| Unreported::Failed(explain(error)))?;
-    if let Some(told) = note.and_then(|note| agent.told_at_turn(&note)) {
+    let told = note.and_then(|note| match kind {
+        AgentEventKind::TurnEnded => agent.told_at_end(&said, &note),
+        _ => agent.told_at_turn(&note),
+    });
+    if let Some(told) = told {
         print(&told);
     }
     Ok(())
