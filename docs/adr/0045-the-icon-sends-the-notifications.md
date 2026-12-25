@@ -2,7 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-12-24
-- Refines: [ADR-0017](0017-agent-status-from-hooks-on-the-command-line.md),
+- Refines: [ADR-0017](0017-agent-status-from-hooks-given-at-launch.md),
   [ADR-0022](0022-an-icon-in-the-notification-area-as-a-client-of-its-own.md),
   [ADR-0040](0040-each-window-says-that-it-is-open.md) and
   [ADR-0043](0043-what-waits-for-the-user-is-kept-in-one-panel.md)

@@ -280,6 +280,13 @@
             inherit (project) src;
             inherit (commonArgs) pname version;
           };
+
+          # Two branches that each took the next free number for a decision
+          # merge without a conflict: this says so. It reads only docs/adr.
+          adr = pkgs.runCommand "adr-index-check" { } ''
+            ${pkgs.bash}/bin/bash ${./scripts/adr-index} --check ${./docs/adr}
+            touch $out
+          '';
         }
       );
 

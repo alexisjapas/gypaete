@@ -1,0 +1,110 @@
+#!/usr/bin/env bash
+# Lists the architecture decision records, from the files themselves: number,
+# status, title, and what each one refines or supersedes. There is no index in
+# the repository, so that two branches that each add a record do not change
+# the same lines.
+#
+#   scripts/adr-index                  # all of them
+#   scripts/adr-index | grep Proposed  # those that wait for the owner
+#   scripts/adr-index --check          # says what is wrong, fails if anything
+#
+# --check fails when two records have the same number, which happens when two
+# branches each took the next free one, when a heading does not match its file
+# name, when a record has no status, or when a link between records leads to
+# no file. `nix flake check` runs it.
+#
+# A directory given after the options is read instead of docs/adr.
+set -euo pipefail
+
+check=false
+if [ "${1:-}" = --check ]; then
+  check=true
+  shift
+fi
+dir=${1:-$(dirname "$0")/../docs/adr}
+cd "$dir"
+
+records=()
+for file in [0-9][0-9][0-9][0-9]-*.md; do
+  [ -e "$file" ] && records+=("$file")
+done
+if [ ${#records[@]} -eq 0 ]; then
+  echo "adr-index: no record in $dir" >&2
+  exit 1
+fi
+
+if ! $check; then
+  awk '
+    function plain(text) {
+      # A link is shown as its text.
+      while (match(text, /\[[^]]*\]\([^)]*\)/)) {
+        link = substr(text, RSTART, RLENGTH)
+        sub(/\]\(.*/, "", link)
+        text = substr(text, 1, RSTART - 1) substr(link, 2) substr(text, RSTART + RLENGTH)
+      }
+      return text
+    }
+    function numbers(text,    list, n, out, i) {
+      n = 0
+      while (match(text, /ADR-[0-9][0-9][0-9][0-9]/)) {
+        list[++n] = substr(text, RSTART + 4, 4)
+        text = substr(text, RSTART + RLENGTH)
+      }
+      for (i = 1; i <= n; i++)
+        out = out (i == 1 ? "" : i == n ? " and " : ", ") list[i]
+      return out
+    }
+    function item() {
+      if (current ~ /^Status: /) status = plain(substr(current, 9))
+      else if (current ~ /^Supersedes: /) extra = extra " (supersedes " numbers(current) ")"
+      else if (current ~ /^Refines: /) extra = extra " (refines " numbers(current) ")"
+      else if (current ~ /^Note: /) extra = extra " - " plain(substr(current, 7))
+      current = ""
+    }
+    function flush() {
+      if (number != "") printf "%s  %-22s  %s%s\n", number, status, title, extra
+    }
+    FNR == 1 {
+      flush()
+      number = substr(FILENAME, 1, 4)
+      title = plain($0)
+      sub(/^# ADR-[0-9]+: /, "", title)
+      status = "?"; extra = ""; current = ""; head = 1
+      next
+    }
+    head && /^$/ && FNR > 2 { item(); head = 0; next }
+    head && /^- / { item(); current = substr($0, 3); next }
+    head && /^  / { sub(/^ +/, " "); current = current $0; next }
+    END { flush() }
+  ' "${records[@]}"
+  exit 0
+fi
+
+failed=0
+fail() {
+  echo "adr-index: $*" >&2
+  failed=1
+}
+
+previous=""
+for file in "${records[@]}"; do
+  number=${file:0:4}
+  if [ "$number" = "$previous" ]; then
+    fail "two records have the number $number: rename the one of the branch that came last to the next free number"
+  fi
+  previous=$number
+  heading=$(head -n 1 "$file")
+  case $heading in
+  "# ADR-$number: "?*) ;;
+  *) fail "$file: the first line is not \"# ADR-$number: <title>\"" ;;
+  esac
+  grep -q '^- Status: ' "$file" || fail "$file: there is no \"- Status:\" line"
+  # Links to other records, written as (NNNN-name.md).
+  for target in $(grep -o '([0-9][0-9][0-9][0-9]-[^)]*\.md)' "$file" | tr -d '()' | sort -u); do
+    [ -e "$target" ] || fail "$file: the link to $target leads to no file"
+  done
+done
+if [ ${#records[@]} -gt 0 ] && [ $failed -eq 0 ]; then
+  echo "adr-index: ${#records[@]} records, no number taken twice"
+fi
+exit $failed

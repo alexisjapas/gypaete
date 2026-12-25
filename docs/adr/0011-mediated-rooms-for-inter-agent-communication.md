@@ -2,6 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-12-22
+- Note: off the roadmap since 2026-12-23, see [ideas](../ideas.md)
 
 ## Context
 
