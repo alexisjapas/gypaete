@@ -2,18 +2,27 @@
 //! besides what an agent works on, that a new one could do in a worktree of
 //! its own, or in one that is there and has no agent (ADR 0038).
 //!
-//! They are held for as long as the session that proposed them runs, and
-//! no longer than the daemon: what was proposed is also said in the
-//! conversation of the agent. Nothing starts from here: a client does, when
-//! its user says so.
+//! They are held until the user starts or dismisses them, through a restart
+//! of the daemon and while the session that proposed them is stopped (ADR
+//! 0061): they are kept on disk beside the records of the sessions, written
+//! by a [`Keeper`], with what agents are to be told of those dismissed.
+//! Nothing starts from here: a client does, when its user says so.
+
+use std::path::Path;
 
 use gypaete_agents::Agent;
 use gypaete_proto::{
     AgentChoice, AgentInfo, ErrorCode, ErrorReply, Proposal, SessionId, SessionInfo,
 };
+use serde_json::{Value, json};
 
+use crate::files::Keeper;
 use crate::handovers::can_be_handed_one;
 use crate::messages::{Messages, Topic};
+use crate::records::{check_version, read_or_put_aside};
+
+const FILE_NAME: &str = "proposals.json";
+const FILE_VERSION: u64 = 1;
 
 /// How many sessions one agent can have proposed at a time. More than that
 /// is no longer something to choose from.
@@ -31,33 +40,116 @@ const MESSAGE_BYTES: usize = 32 * 1024;
 /// characters.
 const REASON_CHARACTERS: usize = 2000;
 
+/// What the user dismissed and its agent is not told yet: the session that
+/// proposed it, what it was about and why, which can be empty.
+type Dismissed = (SessionId, String, String);
+
 /// What was proposed and not answered.
-#[derive(Debug)]
 pub(crate) struct Proposals {
     next: u64,
     waiting: Vec<Waiting>,
-    /// What the user dismissed and its agent is not told yet: the session
-    /// that proposed it, what it was about and why, which can be empty.
-    dismissed: Vec<(SessionId, String, String)>,
+    dismissed: Vec<Dismissed>,
+    /// `None` for what is kept nowhere, in tests.
+    file: Option<Keeper>,
 }
 
-#[derive(Debug)]
+impl std::fmt::Debug for Proposals {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Proposals")
+            .field("next", &self.next)
+            .field("waiting", &self.waiting)
+            .field("dismissed", &self.dismissed)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Waiting {
     /// The session that proposed it.
     pub(crate) by: SessionId,
     pub(crate) proposal: Proposal,
     /// Where the worktree is that it is to start in. Empty for a new one.
     pub(crate) directory: String,
+    /// The repository of the session that proposed it, and its worktree:
+    /// empty for the main working tree.
+    pub(crate) repository: String,
+    pub(crate) from_worktree: String,
+    /// That session was closed: it waits in the main working tree of the
+    /// repository (ADR 0061), and nobody is told when it is dismissed.
+    pub(crate) closed: bool,
+}
+
+/// What is read from the file.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Kept {
+    next: u64,
+    waiting: Vec<Waiting>,
+    dismissed: Vec<Dismissed>,
 }
 
 impl Proposals {
     /// `first` is the first identifier that is given: one that no daemon
     /// before this one gave, for a client that remembers an older one.
+    /// Nothing is kept.
+    #[cfg(test)]
     pub(crate) fn new(first: u64) -> Self {
         Self {
             next: first.max(1),
             waiting: Vec::new(),
             dismissed: Vec::new(),
+            file: None,
+        }
+    }
+
+    /// Reads what is kept in `directory`, the one of the records of the
+    /// sessions, and keeps there what changes. Identifiers go on from
+    /// `first`, or from after the highest that is kept.
+    pub(crate) fn open(directory: &Path, first: u64) -> Self {
+        let kept = read_or_put_aside(directory, FILE_NAME, parse).unwrap_or_default();
+        Self {
+            next: first.max(kept.next).max(1),
+            waiting: kept.waiting,
+            dismissed: kept.dismissed,
+            file: Some(Keeper::new(directory, FILE_NAME)),
+        }
+    }
+
+    /// Takes up again what a daemon before this one held: what was proposed
+    /// from sessions that are not `known` any more is as when they are
+    /// closed, and `messages` holds what agents are to be told at once of
+    /// what was dismissed with a reason. The rest waits for their next turn.
+    pub(crate) fn resume(&mut self, known: impl Fn(&SessionId) -> bool, messages: &mut Messages) {
+        let mut gone: Vec<SessionId> = self
+            .waiting
+            .iter()
+            .filter(|waiting| !waiting.closed)
+            .map(|waiting| &waiting.by)
+            .chain(self.dismissed.iter().map(|(by, ..)| by))
+            .filter(|by| !known(by))
+            .cloned()
+            .collect();
+        gone.sort_unstable();
+        gone.dedup();
+        for session in &gone {
+            self.closed(session, messages);
+        }
+        let mut with_a_reason: Vec<SessionId> = self
+            .dismissed
+            .iter()
+            .filter(|(.., reason)| !reason.is_empty())
+            .map(|(by, ..)| by.clone())
+            .collect();
+        with_a_reason.sort_unstable();
+        with_a_reason.dedup();
+        for session in with_a_reason {
+            let (words, besides) = self.told_of(&session, false);
+            messages.post_with(&session, Topic::Dismissed, &words, &besides);
+        }
+    }
+
+    fn write(&self) {
+        if let Some(file) = &self.file {
+            file.write(render(self.next, &self.waiting, &self.dismissed));
         }
     }
 
@@ -67,6 +159,7 @@ impl Proposals {
     pub(crate) fn add(
         &mut self,
         session: &SessionId,
+        (repository, from_worktree): (&str, &str),
         proposal: Proposal,
         directory: &str,
     ) -> Result<(), ErrorReply> {
@@ -74,12 +167,15 @@ impl Proposals {
         proposal.id = self.next;
         let same = self.waiting.iter_mut().find(|known| {
             known.by == *session
+                && !known.closed
                 && (&known.proposal.name, &known.proposal.worktree)
                     == (&proposal.name, &proposal.worktree)
         });
         if let Some(known) = same {
             known.proposal = proposal;
             directory.clone_into(&mut known.directory);
+            repository.clone_into(&mut known.repository);
+            from_worktree.clone_into(&mut known.from_worktree);
         } else if self.of(session).len() >= AT_MOST {
             return Err(ErrorReply::new(
                 ErrorCode::Failed,
@@ -93,9 +189,13 @@ impl Proposals {
                 by: session.clone(),
                 proposal,
                 directory: directory.to_owned(),
+                repository: repository.to_owned(),
+                from_worktree: from_worktree.to_owned(),
+                closed: false,
             });
         }
         self.next += 1;
+        self.write();
         Ok(())
     }
 
@@ -103,9 +203,29 @@ impl Proposals {
     pub(crate) fn of(&self, session: &SessionId) -> Vec<Proposal> {
         self.waiting
             .iter()
-            .filter(|known| known.by == *session)
+            .filter(|known| known.by == *session && !known.closed)
             .map(|known| known.proposal.clone())
             .collect()
+    }
+
+    /// What waits in the main working tree of a repository: what was
+    /// proposed from its sessions that were closed since, each with the
+    /// worktree it came from.
+    pub(crate) fn of_repository(&self, repository: &str) -> Vec<Proposal> {
+        self.waiting
+            .iter()
+            .filter(|known| known.closed && known.repository == repository)
+            .map(|known| Proposal {
+                from_worktree: known.from_worktree.clone(),
+                ..known.proposal.clone()
+            })
+            .collect()
+    }
+
+    /// Whether the session a proposal came from was closed: it is shown in
+    /// the main working tree.
+    pub(crate) fn is_left(&self, id: u64) -> bool {
+        self.get(id).is_some_and(|known| known.closed)
     }
 
     /// What has this identifier.
@@ -119,12 +239,15 @@ impl Proposals {
             .waiting
             .iter()
             .position(|known| known.proposal.id == id)?;
-        Some(self.waiting.remove(index).by)
+        let by = self.waiting.remove(index).by;
+        self.write();
+        Some(by)
     }
 
     /// Forgets a proposal the user dismissed, and has its agent told so,
     /// with the `reason` they give, which can be empty: `by` is the session
-    /// that proposed it, while it runs. With a reason, `messages` writes it
+    /// that proposed it, running or stopped, as it is told once it runs
+    /// again. With a reason, `messages` writes it
     /// to the agent as soon as it is at rest. Without, nothing is worth a
     /// turn of its own: the agent is told as its next turn starts, see
     /// [`Self::at_turn`], unless a message about others is held, which takes
@@ -146,8 +269,12 @@ impl Proposals {
             return Ok(None);
         };
         let known = self.waiting.remove(index);
-        let runs = by.is_some_and(|by| by.id == known.by && !by.stopped && can_be_handed_one(by));
-        if !runs {
+        // A session that was closed is not there any more, even when another
+        // one has its number since.
+        let is_there =
+            !known.closed && by.is_some_and(|by| by.id == known.by && can_be_handed_one(by));
+        if !is_there {
+            self.write();
             return Ok(Some(known.by));
         }
         let now = !reason.is_empty() || messages.holds(&known.by, Topic::Dismissed);
@@ -157,6 +284,7 @@ impl Proposals {
             let (words, besides) = self.told_of(&known.by, false);
             messages.post_with(&known.by, Topic::Dismissed, &words, &besides);
         }
+        self.write();
         Ok(Some(known.by))
     }
 
@@ -187,16 +315,136 @@ impl Proposals {
 
     /// The agent of a session was told what was dismissed.
     pub(crate) fn told(&mut self, session: &SessionId) {
+        let before = self.dismissed.len();
         self.dismissed.retain(|(by, ..)| by != session);
+        if self.dismissed.len() != before {
+            self.write();
+        }
     }
 
-    /// Forgets what was proposed from a session that is gone, and what its
-    /// agent was to be told of it: it no longer waits for any.
-    pub(crate) fn forget(&mut self, session: &SessionId, messages: &mut Messages) {
-        self.waiting.retain(|known| known.by != *session);
+    /// A session was closed: what it proposed waits in the main working tree
+    /// of its repository, and what its agent was to be told is forgotten. One
+    /// that is only stopped keeps both. Returns whether anything of it waits
+    /// there now.
+    pub(crate) fn closed(&mut self, session: &SessionId, messages: &mut Messages) -> bool {
+        let mut left = false;
+        for known in &mut self.waiting {
+            if known.by == *session && !known.closed {
+                known.closed = true;
+                left = true;
+            }
+        }
+        if left {
+            self.write();
+        }
         self.told(session);
         messages.withdraw(session, Topic::Dismissed);
+        left
     }
+}
+
+fn render(next: u64, waiting: &[Waiting], dismissed: &[Dismissed]) -> String {
+    let waiting: Vec<Value> = waiting
+        .iter()
+        .map(|known| {
+            let proposal = &known.proposal;
+            json!({
+                "id": proposal.id,
+                "by": known.by.as_str(),
+                "repository": known.repository,
+                "from_worktree": known.from_worktree,
+                "closed": known.closed,
+                "directory": known.directory,
+                "name": proposal.name,
+                "summary": proposal.summary,
+                "message": proposal.message,
+                "agent": proposal.agent,
+                "model": proposal.model,
+                "effort": proposal.effort,
+                "worktree": proposal.worktree,
+            })
+        })
+        .collect();
+    let dismissed: Vec<Value> = dismissed
+        .iter()
+        .map(|(by, summary, reason)| {
+            json!({ "by": by.as_str(), "summary": summary, "reason": reason })
+        })
+        .collect();
+    let mut text = format!(
+        "{:#}",
+        json!({
+            "version": FILE_VERSION,
+            "next": next,
+            "waiting": waiting,
+            "dismissed": dismissed,
+        })
+    );
+    text.push('\n');
+    text
+}
+
+fn parse(text: &str) -> Result<Kept, String> {
+    let value: Value = serde_json::from_str(text).map_err(|error| error.to_string())?;
+    check_version(&value, FILE_VERSION)?;
+    let list = |key: &str| {
+        value
+            .get(key)
+            .and_then(Value::as_array)
+            .ok_or_else(|| format!("it holds no {key}"))
+    };
+    let string = |entry: &Value, key: &str| {
+        let text = entry.get(key).and_then(Value::as_str);
+        text.unwrap_or_default().to_owned()
+    };
+    let session = |entry: &Value| {
+        let name = string(entry, "by");
+        (!name.is_empty()).then(|| SessionId::new(name))
+    };
+    let waiting = list("waiting")?
+        .iter()
+        .map(|entry| {
+            Ok(Waiting {
+                by: session(entry).ok_or("a proposal in it was made by nobody")?,
+                repository: string(entry, "repository"),
+                from_worktree: string(entry, "from_worktree"),
+                closed: entry
+                    .get("closed")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                directory: string(entry, "directory"),
+                proposal: Proposal {
+                    id: entry
+                        .get("id")
+                        .and_then(Value::as_u64)
+                        .ok_or("a proposal in it has no number")?,
+                    name: string(entry, "name"),
+                    summary: string(entry, "summary"),
+                    message: string(entry, "message"),
+                    agent: string(entry, "agent"),
+                    model: string(entry, "model"),
+                    effort: string(entry, "effort"),
+                    worktree: string(entry, "worktree"),
+                    from_worktree: String::new(),
+                },
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let dismissed = list("dismissed")?
+        .iter()
+        .map(|entry| {
+            let by = session(entry).ok_or("a dismissal in it is of nobody")?;
+            Ok((by, string(entry, "summary"), string(entry, "reason")))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    // Whatever the file says, no number is given twice.
+    let after = waiting.iter().map(|known| known.proposal.id + 1).max();
+    let next = value.get("next").and_then(Value::as_u64).unwrap_or(1);
+    Ok(Kept {
+        next: next.max(after.unwrap_or(1)),
+        waiting,
+        dismissed,
+    })
 }
 
 /// Settles what a proposal of the agent `by` runs with, given the agents and
@@ -338,6 +586,7 @@ fn checked(proposal: Proposal) -> Result<Proposal, ErrorReply> {
         model,
         effort,
         worktree,
+        from_worktree: String::new(),
     })
 }
 
@@ -421,7 +670,7 @@ mod tests {
         let mut proposals = Proposals::new(100);
         let mut add = |session: &SessionId, name: &str, message: &str| {
             proposals
-                .add(session, proposal(name, message), "")
+                .add(session, ("app", "scroll"), proposal(name, message), "")
                 .expect("it is taken in");
         };
         add(&one, "bones", "Draw it.");
@@ -447,7 +696,7 @@ mod tests {
 
         assert_eq!(proposals.take(103), Some(one.clone()));
         assert_eq!(proposals.take(103), None);
-        proposals.forget(&one, &mut Messages::default());
+        proposals.closed(&one, &mut Messages::default());
         assert!(proposals.of(&one).is_empty());
         assert_eq!(proposals.of(&two).len(), 1);
     }
@@ -487,7 +736,7 @@ mod tests {
         let mut proposals = Proposals::new(100);
         for name in ["bones", "docs", "tray", "logo"] {
             proposals
-                .add(&one.id, proposal(name, "Do."), "")
+                .add(&one.id, ("app", "scroll"), proposal(name, "Do."), "")
                 .expect("it is taken in");
         }
         // Without a reason it waits for the next turn.
@@ -520,23 +769,89 @@ mod tests {
         assert_eq!(again, Ok(None));
         // A turn that starts takes what a message was to tell.
         proposals
-            .add(&one.id, proposal("bones", "Do."), "")
+            .add(&one.id, ("app", "scroll"), proposal("bones", "Do."), "")
             .expect("it is taken in");
         proposals
             .dismiss(104, "No.", Some(&one), &mut messages)
             .expect("it is dismissed");
         assert!(proposals.at_turn(&one.id, &mut messages).is_some());
         assert!(!messages.holds(&one.id, Topic::Dismissed));
-        // A session that stopped is told nothing, nor is it later.
+        // A session that is closed is told nothing, nor is it later.
         proposals
-            .add(&one.id, proposal("bones", "Do."), "")
+            .add(&one.id, ("app", "scroll"), proposal("bones", "Do."), "")
             .expect("it is taken in");
         proposals
             .dismiss(105, "No.", Some(&one), &mut messages)
             .expect("it is dismissed");
-        proposals.forget(&one.id, &mut messages);
+        proposals.closed(&one.id, &mut messages);
         assert!(!messages.holds(&one.id, Topic::Dismissed));
         assert_eq!(proposals.at_turn(&one.id, &mut messages), None);
+    }
+
+    #[test]
+    fn what_waits_is_there_again_for_the_next_daemon() {
+        let directory =
+            std::env::temp_dir().join(format!("gypaete-proposals-kept-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        let (one, two, gone) = (
+            running("1", "claude"),
+            running("2", "claude"),
+            SessionId::new("3"),
+        );
+        let mut messages = Messages::default();
+        {
+            let mut proposals = Proposals::open(&directory, 100);
+            for (session, name) in [(&one.id, "bones"), (&one.id, "docs"), (&gone, "tray")] {
+                proposals
+                    .add(session, ("app", "scroll"), proposal(name, "Do."), "/w/x")
+                    .expect("it is taken in");
+            }
+            proposals
+                .add(&two.id, ("app", "scroll"), proposal("logo", "Do."), "")
+                .expect("it is taken in");
+            proposals
+                .add(&two.id, ("app", "scroll"), proposal("icon", "Do."), "")
+                .expect("it is taken in");
+            // One that waits for the next turn, one that is written at once.
+            proposals
+                .dismiss(101, "", Some(&one), &mut messages)
+                .expect("it is dismissed");
+            proposals
+                .dismiss(104, "Not now.", Some(&two), &mut messages)
+                .expect("it is dismissed");
+        }
+        let mut messages = Messages::default();
+        let mut proposals = Proposals::open(&directory, 1);
+        proposals.resume(|session| *session != gone, &mut messages);
+        let names = |session: &SessionId| -> Vec<String> {
+            let of = proposals.of(session);
+            of.into_iter().map(|proposal| proposal.name).collect()
+        };
+        assert_eq!(names(&one.id), ["bones"]);
+        assert_eq!(names(&two.id), ["logo"]);
+        assert_eq!(names(&gone), Vec::<String>::new());
+        // What a session that is gone proposed waits in the main working tree.
+        let left = proposals.of_repository("app");
+        let left: Vec<_> = left
+            .iter()
+            .map(|one| (&*one.name, &*one.from_worktree))
+            .collect();
+        assert_eq!(left, [("tray", "scroll")]);
+        assert!(proposals.is_left(102));
+        assert!(proposals.of_repository("site").is_empty());
+        let kept = proposals.get(100).expect("it is kept");
+        assert_eq!((&*kept.repository, &*kept.directory), ("app", "/w/x"));
+        // The reason is written as it was to be, the rest waits for a turn.
+        assert!(messages.holds(&two.id, Topic::Dismissed));
+        assert!(!messages.holds(&one.id, Topic::Dismissed));
+        assert!(proposals.at_turn(&one.id, &mut messages).is_some());
+        // No number is given twice.
+        proposals
+            .add(&one.id, ("app", "scroll"), proposal("more", "Do."), "")
+            .expect("it is taken in");
+        assert_eq!(proposals.of(&one.id)[1].id, 105);
+        drop(proposals);
+        let _ = std::fs::remove_dir_all(&directory);
     }
 
     #[test]
@@ -545,7 +860,7 @@ mod tests {
         let mut messages = Messages::default();
         let mut proposals = Proposals::new(100);
         proposals
-            .add(&codex.id, proposal("bones", "Do."), "")
+            .add(&codex.id, ("app", "scroll"), proposal("bones", "Do."), "")
             .expect("it is taken in");
         let dismissed = proposals.dismiss(100, "No.", Some(&codex), &mut messages);
         assert_eq!(dismissed, Ok(Some(codex.id.clone())));
@@ -607,7 +922,8 @@ mod tests {
     fn an_agent_does_not_propose_without_end() {
         let session = SessionId::new("1");
         let mut proposals = Proposals::new(1);
-        let mut add = |name: String| proposals.add(&session, proposal(&name, "Do."), "");
+        let mut add =
+            |name: String| proposals.add(&session, ("app", "scroll"), proposal(&name, "Do."), "");
         for number in 0..AT_MOST {
             add(format!("task-{number}")).expect("it is taken in");
         }

@@ -294,7 +294,7 @@ the program.
   agent of a session of this computer types. `gypaete pair` and `gypaete
   computer` are the commands of `gypaete-link`.
 - **Link to the other computers** (`gypaete-link`, **exists today**, on
-  Linux, without the window and without the icon): see
+  Linux, without the icon): see
   [Other computers](#other-computers).
 
 All of them use `gypaete-client`, a Rust library that implements the
@@ -325,7 +325,7 @@ creates it readable by its owner only.
 | `tray.memory` | What an icon that starts again leaves to the program it becomes, for a moment: what it had told, and the notifications it shows. |
 | `windows/<process>-<n>.sock` | The socket of a window that is open, on which the icon asks it to hide or to show a session, and the window says which one is looked at. The window removes it when it closes, and the icon removes that of a window that crashed. |
 | `icons/` | The drawings of the icon, which the notification area is told to look for there. Written by the icon when it starts. |
-| `link.sock` | The socket on which `gypaete pair`, `gypaete computer` and the window ask the link to pair, to say what it is connected to, and to stop. One line of JSON a request. |
+| `link.sock` | The socket on which `gypaete pair`, `gypaete computer` and the window ask the link to pair, to accept or not, to forget a computer, to say what it is connected to, and to stop. One line of JSON a request. |
 | `link.lock` | Locked by the link for as long as it runs, which is what makes it one per directory. Holds its process identifier. |
 | `link.starting` | Locked by a link while it starts, so that a client waiting for one knows when it is ready. |
 | `link.log` | What a link started by a client logs. Put aside as `link.log.old` like the log of the daemon. It names computers, never their keys. |
@@ -362,6 +362,8 @@ not the runtime directory: `$GYPAETE_DATA_DIR` if set, else
 | `sessions/<runtime directory>/sessions.json` | What it takes to start each session of that runtime directory again ([ADR-0023](adr/0023-sessions-are-kept-and-started-again-on-request.md)): the command that was asked for, the directory, the agent and its conversation, the last title. The directory is named after the path of the runtime directory, with `%2F` for each `/`, so that two daemons that share a data directory keep their sessions apart. For the user alone, like its directory: the arguments of an agent hold what was asked of it. Written beside itself and renamed. A file that cannot be read is put aside as `sessions.json.unusable`, and the list starts empty. |
 | `sessions/<runtime directory>/asked.json` | What the user typed in each session of a worktree, the last 200 requests of each, and the request a handover carried, for the reviewer of that worktree ([ADR-0058](adr/0058-an-agent-that-did-not-write-a-change-reviews-it.md)). What Gypaete typed there itself is left out. For the user alone. Forgotten with its session. |
 | `sessions/<runtime directory>/questions.json` | What agents ask, the answers, the points to follow ([ADR-0043](adr/0043-what-waits-for-the-user-is-kept-in-one-panel.md)), and the sheets they tell ([ADR-0049](adr/0049-an-explanation-is-told-on-a-sheet-beside-the-terminal.md)). For the user alone. Written beside itself and renamed, before the daemon says that it has what it was given. |
+| `sessions/<runtime directory>/proposals.json` | The sessions agents proposed and the user did not start or dismiss yet ([ADR-0061](adr/0061-what-waits-for-the-user-is-kept-on-disk.md)), with the repository and the worktree of each, and the dismissals their agents are not told of yet. For the user alone: it holds what agents are to be asked. When that session is closed they wait in the main working tree of its repository, and are no longer told to anyone. |
+| `sessions/<runtime directory>/handovers.json` | The requests handed over from one agent to another ([ADR-0038](adr/0038-a-request-goes-to-the-agent-on-its-subject.md)), and the step of each: held, given, or lost. A daemon that starts holds again those not written. For the user alone. |
 | `sessions/<runtime directory>/<session>.terminal` | What the terminal of a session held when its host ended on request: its history and its screen, as the bytes that print them again. For the user alone. Removed when the session is closed, and before a new session is given the same number. |
 | `sessions/<runtime directory>/together.json` | The worktrees that are being merged together ([ADR-0044](adr/0044-worktrees-are-merged-together-once-tested-together.md)): the commit of each, where the main branch was, what was put together, which step it is at, and the sessions of the tests and of the agent that repairs. The next daemon goes on from there. |
 | `together/<repository>/merging..together/` | The folder where they are put together: a worktree on no branch, which is there for as long as the merge lasts. No branch can have that name. |
@@ -524,13 +526,25 @@ client.
   a computer is paired and accepting is on, or while a pairing waits.
   Otherwise it binds a port the system chooses, on which nothing can be
   asked of it, only to dial. A change of the list binds it again, except
-  while a pairing runs.
+  while a pairing runs. Each connection holds the socket of the endpoint:
+  once an endpoint is closed, the link drops the connections it kept and
+  waits, for 2 seconds at most, until those it follows are gone, so that the
+  port is free when it binds again.
+- **Offline** (`offline` in `computers.json`,
+  [ADR-0062](adr/0062-the-computers-are-kept-on-a-page-of-the-window.md)).
+  The link closes every connection with a code that says so, binds no
+  endpoint, and so sends and listens to nothing on the network; it reaches
+  nobody, and refuses to pair. The choice of accepting is kept for when it
+  is left, which binds the endpoint again.
 - **The gate.** After the handshake of QUIC, and before any byte reaches the
-  link, a connection for `gypaete/link/1` whose key is not in the list is
-  closed with a code that says so, and one for `gypaete/pair/1` when no
-  pairing waits. The list is read again for each connection, and when it
+  link, a connection for `gypaete/link/1` whose key is not in the list, or
+  is marked `disconnected` there, is closed with a code that says which, and
+  one for `gypaete/pair/1` when no pairing waits. The list is read again for each connection, and when it
   changes the connections of a computer that left it are closed at once,
-  with a code that tells the other computer that it was forgotten.
+  with a code that tells the other computer that it was forgotten, and so
+  are those of a computer that is disconnected, with its own code. A
+  disconnected computer is not dialed either, until it is connected again;
+  pairing it again connects it again.
 - **Accepting.** Each stream of a computer that is let in is a client of the
   daemon of this computer, which the link starts when none runs. The link
   reads the `Hello` of the client, gives it to the daemon, then the message
@@ -550,9 +564,16 @@ client.
   link listens there by mDNS under the service `gypaete`, and announces
   itself under its key while it accepts. It asks the network every 5
   seconds at least, not every 0.7 as swarm-discovery would. What it hears of
-  a paired computer is used when it dials and said in its status; the rest
-  is ignored. **Not tried**: the tests turn it off, so that nothing is sent
-  beyond the computer they run on.
+  a paired computer is used when it dials and said in its status. While a
+  pairing waits, the announcement carries as user data
+  `gypaete-pairing:<secret>:<host name>`, and the status lists as `pairable`
+  the computers that are not paired and announce so, each with the line made
+  of its key, its addresses and that secret: choosing one joins it with that
+  line. An announcement that ends is not heard: the computer stays listed
+  until the lookup lets it expire, about fifteen seconds later. The rest is
+  ignored. Tried by hand between two links on one computer; the tests turn
+  the local network off, so that nothing is sent beyond the computer they
+  run on.
 - **Pairing**, with the line of ADR-0051 only for now: `gypaete pair` opens
   the endpoint for two minutes and shows `gypaete-pair:<key>@<addresses>#<secret>`,
   the secret being 16 random bytes. `gypaete pair with <line>` dials the key
@@ -563,18 +584,32 @@ client.
   numbers. A line with another secret ends the pairing, so that nobody gets
   a second try; one attempt is taken at a time. Each end keeps the other
   only once both said yes, under the name the user gave or the host name of
-  the other. Finding the computers that wait to be paired on the local
-  network, without the line, is not built.
+  the other.
 - **Its control socket**, `link.sock`, takes `status`, `watch`, `reload`,
-  `pair`, `join` and `stop`. `watch` answers with the status, again each
-  time it changes: whether this computer accepts, on which addresses, and
-  for each computer whether it is connected each way, heard on the local
-  network, or refused, which is what the window shows.
+  `pair`, `join`, `accept`, `offline`, `disconnect`, `connect`, `forget` and
+  `stop`. `accept`, `offline`, `disconnect`, `connect` and `forget` change
+  `computers.json` as `gypaete computer` does, and are answered once the
+  link read it again. `watch` answers with the status, again each time it
+  changes: the name of this computer, the build and the version of the
+  link, whether it is offline, whether it wants to accept and whether it
+  does, on which addresses, why it cannot, the computers that wait to be paired, and for
+  each paired computer whether it is connected each way, heard on the local
+  network, disconnected, or refused, which is what the window shows.
+- **Replaced with the daemon.** The link says its build as the daemon does
+  ([ADR-0019](adr/0019-the-daemon-is-replaced-on-request.md)). Restarting
+  the daemon also replaces a link of another build by the `gypaete-link`
+  beside the program that restarts: it is stopped, its lock waited for, and
+  the new one started. The connections to the other computers end for a
+  moment.
 - **The autostart entry** of the desktop, `gypaete-link.desktop`, is written
-  at the first pairing, so that the other computer reaches this one when no
-  window was opened. Not when `GYPAETE_RUNTIME_DIR` or `GYPAETE_DATA_DIR` is
-  set: such a link is a trial, and the entry would start the link of the
-  user.
+  at each pairing and each time the link starts with a computer paired, so
+  that the other computer reaches this one when no window was opened. It
+  runs the `gypaete-link` of the `PATH`, as the `PATH` names it, or else the
+  program that writes it; one that runs another program is written again,
+  unless it was turned off (`Hidden=true` or
+  `X-GNOME-Autostart-enabled=false`). Not when the runtime or the data
+  directory is not the user's, whatever variable says where they are: such a
+  link is a trial, and the entry would start the link of the user.
 - **In the window**
   ([ADR-0052](adr/0052-what-a-client-keeps-of-a-daemon-is-named-by-its-computer.md)).
   The window follows `watch` on `link.sock`, and waits by inotify for the
@@ -596,9 +631,22 @@ client.
   it on the local network, when it connects to this one, or when the user
   clicks on something of it. What waits on every computer is in one panel;
   notifications and the icon are still of this computer only.
+- **The page "Computers"**
+  ([ADR-0062](adr/0062-the-computers-are-kept-on-a-page-of-the-window.md),
+  proposed). The indicator under the list is always there, and a click on it
+  shows the page in the place of the terminal, as the settings are. What it
+  changes it asks of the link on `link.sock`, starting the link when none
+  runs: `accept` and `offline` for the three choices Open, Closed and
+  Offline, `disconnect` and `connect` from the menu of a computer, `forget`
+  after a question, and a pairing, `pair` or `join`,
+  whose request stays open while it runs and is answered by each step, the
+  line, the code, the end. The window answers the code on the same
+  connection. A link whose build is not the one beside the window is said
+  there, with a button that replaces it. A computer that is disconnected,
+  or all of them while this one is offline, are not tried, and say so; one
+  connected again, or all of them once offline is left, are tried at once.
 - **Not built yet**: trying again when the network of this computer changes,
-  the icon, and pairing from the window, which ADR-0050 and ADR-0051
-  describe.
+  and the icon, which ADR-0050 and ADR-0051 describe.
 
 ## Sessions and survival
 
@@ -1260,8 +1308,9 @@ command line, and from the window for what is said at the end:
   request on. Typed again with what it is about and a message
   on the standard input, it does one of three things. `--to <session>` hands
   the request over to the agent of that session, without the user having to
-  do anything: `handovers.rs` keeps what is told of it, and `messages.rs`
-  holds the message until that agent is at rest and its line is empty. Tasks
+  do anything: `handovers.rs` keeps what is told of it, in `handovers.json`,
+  and `messages.rs` holds the message until that agent is at rest and its
+  line is empty, again after a restart of the daemon. Tasks
   it left in the background do not hold it, as they do not hold the comments
   of the user. Only Claude Code can be handed one. `--in <worktree>` proposes
   to the user to start an agent in a worktree that has none, and `--name
@@ -1273,8 +1322,13 @@ command line, and from the window for what is said at the end:
   well, with the agent's own program unless the user named another. The daemon
   refuses an agent the user does not keep, and an effort the model does not
   have. `gypaete-agents` has the models of Claude Code in its code, and reads
-  those of Codex in the file it keeps them in. The daemon holds what is
-  proposed in memory, while the session runs. Claude Code and Codex are told
+  those of Codex in the file it keeps them in. The daemon keeps what is
+  proposed in `proposals.json`, until the user starts or dismisses it
+  ([ADR-0061](adr/0061-what-waits-for-the-user-is-kept-on-disk.md)): through a
+  restart of the daemon, and while the session it came from is stopped, where
+  it is shown and can be started. When that session is closed it waits in the main working tree of the
+  repository: the listing of the worktrees carries it there, with the
+  worktree it came from, and its agent is told nothing of it any more. Claude Code and Codex are told
   when to do it as their conversation starts, in any working tree of a
   repository Gypaete knows: for a request that has nothing to do with the
   conversation and that can be started on without having read it, or that
@@ -1286,7 +1340,7 @@ command line, and from the window for what is said at the end:
   When the user dismisses a proposal
   ([ADR-0047](adr/0047-an-agent-is-told-that-its-proposal-was-dismissed.md)),
   the agent that proposed it is told, if it is Claude Code and its session
-  still runs; one that is replaced by another of the same name tells nothing. With the reason the user gives,
+  is not closed: once it runs again, when it is stopped; one that is replaced by another of the same name tells nothing. With the reason the user gives,
   `messages.rs` writes it a message as soon as it is at rest, which takes
   along those dismissed without a reason that it was not told of yet.
   Without one, nothing is worth waking it: the hook that reports the start of
@@ -1295,7 +1349,8 @@ command line, and from the window for what is said at the end:
   before does not say so and is answered as before, and the note waits for
   the next one. Either way the agent is told that there is nothing to do
   again for it, and `gypaete propose` tells it beforehand that it would be.
-  Nothing of it is kept on disk.
+  What it is still to be told is kept in `proposals.json` too, and a daemon
+  that starts holds again the messages of a reason.
 
 - **What waits for the user**
   ([ADR-0043](adr/0043-what-waits-for-the-user-is-kept-in-one-panel.md)).
@@ -1876,7 +1931,7 @@ power, leaves what the stop before wrote, or nothing.
 | `gypaete-marble` | The marble of the desktop application, as pixels. No UI dependency. | Exists today |
 | `gypaete-eye` | The eye that the window and the icon show: its shape, and how it blinks. No dependency. | Exists today |
 | `gypaete-tray` | Binary `gypaete-tray`: the icon of the notification area, with its drawings. | Exists today, on Linux |
-| `gypaete-link` | Binary `gypaete-link`: the link to the other computers of the user, over iroh, and their pairing. The only crate with iroh and tokio. | Exists today, on Linux, without the window |
+| `gypaete-link` | Binary `gypaete-link`: the link to the other computers of the user, over iroh, and their pairing. The only crate with iroh and tokio. | Exists today, on Linux, without the icon |
 | `gypaete-agents` | Agent adapters: how to start an agent so that it reports its status, and what its reports mean. | Exists today, for Claude Code |
 | `gypaete-git` | Git and GitHub layer: the `git` program behind a trait. | Exists today, for worktrees; the rest in milestones 3 and 6 |
 
@@ -2014,10 +2069,10 @@ What milestone 1 leaves out, short of what a terminal user would expect:
 - An empty line of Claude Code is known by how version 2.1.347 draws it. If a
   later one draws it in another way, nothing is written to it, and the window
   says that something is typed or open in its terminal.
-- A session that was proposed and not started is forgotten when the daemon
-  restarts, and when the session it was proposed from stops.
-- A request that is handed over and not written yet is forgotten when the
-  daemon restarts. Only Claude Code can be handed one: for a worktree where
+- A proposal of a session that was closed waits in the main working tree of
+  its repository, where a window of before does not show it. One of a
+  repository that is removed from Gypaete stays in `proposals.json`, unseen.
+- Only Claude Code can be handed one: for a worktree where
   another agent works, `gypaete propose` says to tell the user.
 - Only Claude Code is told of `gypaete ask`, and can be given an answer. That
   of another agent is copied by hand.

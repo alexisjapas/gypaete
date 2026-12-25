@@ -1,0 +1,917 @@
+//! The page of the other computers (ADR 0062), in the place of the
+//! terminal as the settings are: whether this computer lets the paired ones
+//! in, the computers it is paired with, and pairing one more, in either
+//! direction (ADR 0051). The indicator under the list opens it.
+//!
+//! What is changed is asked of the link, which writes the list of the
+//! computers and then says, as it does for any change, what it is now.
+
+use gpui::{
+    AnyElement, ClickEvent, ClipboardItem, Context, Div, Entity, MouseButton, MouseDownEvent,
+    SharedString, Subscription, Task, Window, div, prelude::*, px,
+};
+use gypaete_client::{
+    Pairing, PairingNews, ask_link, link_is_running, link_program, replace_link, start_link,
+};
+
+use super::Said;
+use super::Workspace;
+use super::look::{Look, SECTION_TITLE_SIZE, button, chip, small};
+use super::others::Other;
+use super::questions::box_inks;
+use crate::describe;
+use crate::drawn::Named as _;
+use crate::menu::Action;
+use crate::text_box::{TextBox, TextBoxEvent};
+use crate::theme::{PAGE_TITLE_SIZE, TITLE_FONT, Words};
+
+/// What the line the other computer shows starts with, when it is copied
+/// with the command that types it in a terminal.
+const COMMAND: &str = "gypaete pair with ";
+
+/// A pairing asked for in this window, while it lasts, and what came of
+/// it until the user closes it.
+pub(crate) struct PairingShown {
+    /// What the link was asked; dropping it ends the pairing.
+    handle: Option<Pairing>,
+    pub(crate) step: Step,
+    /// The box in which the line of the other computer is pasted.
+    line: Option<(Entity<TextBox>, Subscription)>,
+    /// What takes in what the pairing says.
+    _news: Option<Task<()>>,
+}
+
+/// Where a pairing is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Step {
+    /// This computer was asked to be paired: the link is told.
+    Starting,
+    /// It waits for the other computer, which shows this computer in its
+    /// list, or is given this line.
+    Waiting { line: String },
+    /// The computer to pair with is chosen, or its line pasted.
+    Choosing,
+    /// The other computer is being reached.
+    Joining { with: String },
+    /// Both computers show this code. `answered`: the user said it.
+    Code {
+        code: String,
+        from: String,
+        answered: bool,
+    },
+    /// It ended: paired, under this name here, or why not.
+    Over(Result<String, String>),
+}
+
+impl Workspace {
+    /// Shows the other computers in the place of the terminal.
+    pub(crate) fn open_computers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.prompt = None;
+        self.naming = None;
+        self.renaming = None;
+        self.said = None;
+        self.menu = None;
+        self.in_settings = true;
+        self.others.shown = true;
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    /// Whether the page of the computers is the one shown.
+    pub(crate) fn computers_are_shown(&self) -> bool {
+        self.in_settings && self.others.shown
+    }
+
+    /// Asks the link for this computer to be paired with another one.
+    pub(crate) fn ask_to_pair(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.start_pairing(None, window, cx);
+    }
+
+    /// Lists the computers that wait to be paired on the local network, with
+    /// a box for the line of one that is not on it.
+    pub(crate) fn choose_computer_to_pair(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let look_inks = box_inks(self.look(window, cx));
+        let text = cx.new(|cx| TextBox::new("", "gypaete-pair:…", look_inks, cx));
+        let subscription =
+            cx.subscribe_in(&text, window, |this, text, event, window, cx| match event {
+                TextBoxEvent::Changed => cx.notify(),
+                TextBoxEvent::Done => {
+                    let line = text.read(cx).text().to_owned();
+                    this.join_line(line, window, cx);
+                }
+                TextBoxEvent::Cancelled => window.focus(&this.focus_handle, cx),
+            });
+        self.others.pairing = Some(PairingShown {
+            handle: None,
+            step: Step::Choosing,
+            line: Some((text, subscription)),
+            _news: None,
+        });
+        cx.notify();
+    }
+
+    /// Pairs this computer with the one that shows `line`, pasted or heard.
+    pub(crate) fn join_line(&mut self, line: String, window: &mut Window, cx: &mut Context<Self>) {
+        let line = line.trim();
+        let line = line.strip_prefix(COMMAND).unwrap_or(line).trim().to_owned();
+        if line.is_empty() {
+            return;
+        }
+        let with = self
+            .others
+            .link
+            .iter()
+            .flat_map(|link| &link.pairable)
+            .find(|pairable| pairable.line == line)
+            .map_or_else(
+                || "the other computer".to_owned(),
+                |pairable| pairable.name.clone(),
+            );
+        self.start_pairing(Some((line, with)), window, cx);
+    }
+
+    fn start_pairing(
+        &mut self,
+        joining: Option<(String, String)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (sender, news) = async_channel::unbounded();
+        let directory = self.connector.runtime_dir.clone();
+        let step = match &joining {
+            None => Step::Starting,
+            Some((_, with)) => Step::Joining { with: with.clone() },
+        };
+        let starting = cx.background_spawn(async move {
+            let told = move |news| {
+                let _ = sender.try_send(news);
+            };
+            match joining {
+                None => Pairing::ask(&directory, &link_program(), told),
+                Some((line, _)) => Pairing::join(&directory, &link_program(), &line, told),
+            }
+        });
+        // Dropped with the pairing: nothing of an earlier one is taken in.
+        let news = cx.spawn_in(window, async move |this, cx| {
+            let started = starting.await;
+            let alive = this.update_in(cx, |this, window, cx| match started {
+                Ok(handle) => {
+                    if let Some(pairing) = this.others.pairing.as_mut() {
+                        pairing.handle = Some(handle);
+                    }
+                }
+                Err(error) => this.pairing_said(PairingNews::Ended(describe(&error)), window, cx),
+            });
+            if alive.is_err() {
+                return;
+            }
+            while let Ok(news) = news.recv().await {
+                let alive = this.update_in(cx, |this, window, cx| {
+                    this.pairing_said(news, window, cx);
+                });
+                if alive.is_err() {
+                    return;
+                }
+            }
+        });
+        self.others.pairing = Some(PairingShown {
+            handle: None,
+            step,
+            line: None,
+            _news: Some(news),
+        });
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    /// Takes in what the pairing says.
+    fn pairing_said(&mut self, news: PairingNews, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pairing) = self.others.pairing.as_mut() else {
+            return;
+        };
+        let code_comes = matches!(news, PairingNews::Code { .. });
+        pairing.step = match news {
+            PairingNews::Waiting { line, .. } => Step::Waiting { line },
+            PairingNews::Code { code, from } => Step::Code {
+                code,
+                from,
+                answered: false,
+            },
+            PairingNews::Paired { name, .. } => Step::Over(Ok(name)),
+            PairingNews::Ended(why) => Step::Over(Err(why)),
+        };
+        if matches!(pairing.step, Step::Over(_)) {
+            pairing.handle = None;
+        }
+        // The user compares the codes on both screens: this one shows it,
+        // whatever was looked at meanwhile.
+        if code_comes && !self.computers_are_shown() {
+            self.open_computers(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Says whether the code is the same on both computers.
+    pub(crate) fn answer_pairing(
+        &mut self,
+        same: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(pairing) = self.others.pairing.as_mut() else {
+            return;
+        };
+        let Step::Code { answered, .. } = &mut pairing.step else {
+            return;
+        };
+        let told = pairing.handle.as_ref().map(|handle| handle.answer(same));
+        match told {
+            Some(Ok(())) => *answered = true,
+            Some(Err(error)) => {
+                pairing.step = Step::Over(Err(format!("the link was not told: {error}")));
+                pairing.handle = None;
+            }
+            None => {}
+        }
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    /// Ends the pairing, or takes away what came of it.
+    pub(crate) fn close_pairing(&mut self, cx: &mut Context<Self>) {
+        self.others.pairing = None;
+        cx.notify();
+    }
+
+    /// Makes this computer open, closed or offline (ADR 0062).
+    pub(crate) fn set_presence(
+        &mut self,
+        presence: Presence,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Accepting first: leaving offline then opens as it was chosen.
+        let requests = match presence {
+            Presence::Offline => vec![serde_json::json!({"ask": "offline", "on": true})],
+            Presence::Open | Presence::Closed => vec![
+                serde_json::json!({"ask": "accept", "on": presence == Presence::Open}),
+                serde_json::json!({"ask": "offline", "on": false}),
+            ],
+        };
+        self.ask_the_link(requests, "Nothing was changed", window, cx);
+    }
+
+    /// Refuses a paired computer until it is connected again, or connects
+    /// it again (ADR 0062).
+    pub(crate) fn disconnect_other_computer(
+        &mut self,
+        name: String,
+        disconnected: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let what = if disconnected {
+            format!("{name} was not disconnected")
+        } else {
+            format!("{name} was not connected")
+        };
+        let ask = if disconnected {
+            "disconnect"
+        } else {
+            "connect"
+        };
+        let request = serde_json::json!({"ask": ask, "name": name});
+        self.ask_the_link(vec![request], &what, window, cx);
+    }
+
+    /// Forgets a paired computer, once the user agreed to it.
+    pub(crate) fn forget_other_computer(
+        &mut self,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let what = format!("{name} was not forgotten");
+        let request = serde_json::json!({"ask": "forget", "name": name});
+        self.ask_the_link(vec![request], &what, window, cx);
+    }
+
+    /// Asks the link to change the list of the computers, starting it if it
+    /// does not run, one request after the other. What changed comes as the
+    /// link says it.
+    fn ask_the_link(
+        &mut self,
+        requests: Vec<serde_json::Value>,
+        what: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let directory = self.connector.runtime_dir.clone();
+        let asking = cx.background_spawn(async move {
+            if !link_is_running(&directory) {
+                start_link(&link_program(), &directory).map_err(|error| describe(&error))?;
+            }
+            for request in requests {
+                match ask_link(&directory, request) {
+                    Ok(Some(_)) => {}
+                    Ok(None) => return Err("the link does not run".to_owned()),
+                    Err(error) => return Err(error.to_string()),
+                }
+            }
+            Ok(())
+        });
+        let what = what.to_owned();
+        cx.spawn_in(window, async move |this, cx| {
+            if let Err(why) = asking.await {
+                let _ = this.update_in(cx, |this, window, cx| {
+                    this.say(Said::Refusal { what, why }, window, cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Starts the link, or puts the one of this window in the place of a
+    /// link of another build (ADR 0062).
+    pub(crate) fn restart_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let directory = self.connector.runtime_dir.clone();
+        let starting = cx.background_spawn(async move {
+            let program = link_program();
+            if link_is_running(&directory) {
+                replace_link(&program, &directory).map(|_| ())
+            } else {
+                start_link(&program, &directory)
+            }
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Err(error) = starting.await {
+                let _ = this.update_in(cx, |this, window, cx| {
+                    let refusal = Said::Refusal {
+                        what: "The link was not started".to_owned(),
+                        why: describe(&error),
+                    };
+                    this.say(refusal, window, cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// The page, in the place of the terminal.
+    pub(super) fn computers_page(&self, look: Look, cx: &mut Context<Self>) -> AnyElement {
+        let colors = look.colors;
+        let link = self.others.link.as_ref();
+        let mut here = Vec::new();
+        match link {
+            None => here.push(
+                line(
+                    "The link does not run",
+                    "It carries the connections between this computer and the others.",
+                    look,
+                )
+                .child(
+                    chooses().child(
+                        button("start-link", "Start it", false, look)
+                            .named(&self.drawn, || "start-link".to_owned())
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.restart_link(window, cx);
+                            })),
+                    ),
+                )
+                .into_any_element(),
+            ),
+            Some(link) => {
+                let now = Presence::of(link);
+                let choices = Presence::ALL.map(|presence| {
+                    chip(("presence", presence as usize), presence == now, look)
+                        .named(&self.drawn, || format!("presence:{}", presence.name()))
+                        .py(px(1.))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            if presence != now {
+                                this.set_presence(presence, window, cx);
+                            }
+                        }))
+                        .child(small(presence.name()).ours())
+                });
+                let does = now.does();
+                here.push(
+                    line("Others come in", does, look)
+                        .child(chooses().children(choices))
+                        .into_any_element(),
+                );
+                if let Some(trouble) = link.trouble.as_ref().filter(|_| !link.offline) {
+                    here.push(
+                        line(format!("Nobody comes in: {trouble}"), "", look)
+                            .text_color(colors.failed)
+                            .into_any_element(),
+                    );
+                }
+                // Unless the build of this window cannot be told.
+                if self.others.link_build.is_some() && link.build != self.others.link_build {
+                    here.push(
+                        line(
+                            "Another build of the link runs",
+                            "The connections to the other computers end for a moment while it \
+                             is replaced.",
+                            look,
+                        )
+                        .child(
+                            chooses().child(
+                                button("restart-link", "Restart the link", false, look)
+                                    .named(&self.drawn, || "restart-link".to_owned())
+                                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                        this.restart_link(window, cx);
+                                    })),
+                            ),
+                        )
+                        .into_any_element(),
+                    );
+                }
+            }
+        }
+        let title = match link.and_then(|link| link.name.as_deref()) {
+            Some(name) => format!("This computer, {name}"),
+            None => "This computer".to_owned(),
+        };
+        let mut paired: Vec<AnyElement> = self
+            .others
+            .computers
+            .iter()
+            .enumerate()
+            .map(|(index, other)| self.computer_line(index, other, look, cx))
+            .collect();
+        if paired.is_empty() {
+            paired.push(
+                line("None yet", "", look)
+                    .text_color(colors.dim)
+                    .into_any_element(),
+            );
+        }
+        let done = button("computers-done", "Done", true, look).on_click(
+            cx.listener(|this, _: &ClickEvent, window, cx| this.close_settings(window, cx)),
+        );
+        let page = div()
+            .w_full()
+            .max_w(px(760.))
+            .flex()
+            .flex_col()
+            .gap(if look.compact { px(12.) } else { px(22.) })
+            .child(
+                div()
+                    .font_family(TITLE_FONT)
+                    .text_size(PAGE_TITLE_SIZE)
+                    .child("Computers"),
+            )
+            .child(group(title, here, look))
+            .child(
+                group("Paired with it".to_owned(), paired, look).child(self.pairing_part(look, cx)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .child(done)
+                    .child(small("Esc closes this too").text_color(colors.dim)),
+            );
+        div()
+            .id("computers-page")
+            .size_full()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .items_center()
+            .p(if look.compact { px(14.) } else { px(32.) })
+            .child(page)
+            .into_any_element()
+    }
+
+    /// A paired computer: whether it is connected, and its menu.
+    fn computer_line(
+        &self,
+        index: usize,
+        other: &Other,
+        look: Look,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let colors = look.colors;
+        let name = other.computer.name().unwrap_or_default().to_owned();
+        let connected = other.status.is_connected();
+        let disconnected = other.status.disconnected;
+        let offline = self.others.link.as_ref().is_some_and(|link| link.offline);
+        let connect = disconnected.then(|| {
+            let name = name.clone();
+            button(("connect-computer", index), "Connect", false, look)
+                .named(&self.drawn, || format!("connect-computer:{name}"))
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.disconnect_other_computer(name.clone(), false, window, cx);
+                }))
+        });
+        let dot = div()
+            .flex_shrink_0()
+            .size(px(7.))
+            .rounded_full()
+            .when(connected, |dot| dot.bg(colors.done))
+            .when(!connected, |dot| {
+                dot.border_1().border_color(colors.dim_on_stone)
+            });
+        let menu = div()
+            .id(("computer-menu", index))
+            .named(&self.drawn, || format!("computer-menu:{name}"))
+            .flex_shrink_0()
+            .px(px(8.))
+            .rounded(px(5.))
+            .cursor_pointer()
+            .text_color(colors.dim)
+            .hover(move |style| style.text_color(colors.text))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener({
+                    let name = name.clone();
+                    move |this, event: &MouseDownEvent, window, cx| {
+                        let actions = vec![
+                            Action::DisconnectComputer {
+                                name: name.clone(),
+                                disconnected: !disconnected,
+                            },
+                            Action::ForgetComputer(name.clone()),
+                        ];
+                        this.open_menu(event.position, actions, window, cx);
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    }
+                }),
+            )
+            .child("⋯");
+        div()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .px(px(14.))
+            .py(px(9.))
+            .child(dot)
+            .child(div().flex_shrink_0().child(SharedString::from(name)))
+            .child(
+                small(computer_in_words(other, offline))
+                    .flex_grow(1.)
+                    .min_w_0()
+                    .text_color(colors.dim)
+                    .ours(),
+            )
+            .children(connect)
+            .child(menu)
+            .into_any_element()
+    }
+
+    /// The two buttons that pair, or the pairing under way in their place.
+    fn pairing_part(&self, look: Look, cx: &mut Context<Self>) -> AnyElement {
+        let colors = look.colors;
+        let offline = self.others.link.as_ref().is_some_and(|link| link.offline);
+        if offline && self.others.pairing.is_none() {
+            return small(
+                "Offline, this computer pairs with none: it does once it is open or closed.",
+            )
+            .mt(px(6.))
+            .text_color(colors.dim)
+            .ours()
+            .into_any_element();
+        }
+        let Some(pairing) = &self.others.pairing else {
+            return div()
+                .mt(px(6.))
+                .flex()
+                .flex_wrap()
+                .gap(px(8.))
+                .child(
+                    button("pair-computer", "Pair a computer", false, look)
+                        .named(&self.drawn, || "pair-computer".to_owned())
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.ask_to_pair(window, cx);
+                        })),
+                )
+                .child(
+                    button("pair-with-computer", "Pair with a computer", false, look)
+                        .named(&self.drawn, || "pair-with-computer".to_owned())
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.choose_computer_to_pair(window, cx);
+                        })),
+                )
+                .into_any_element();
+        };
+        let here = self
+            .others
+            .link
+            .as_ref()
+            .and_then(|link| link.name.clone())
+            .unwrap_or_else(|| "this computer".to_owned());
+        let cancel = |words: &'static str| {
+            button("pairing-cancel", words, false, look)
+                .named(&self.drawn, || "pairing-cancel".to_owned())
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.close_pairing(cx)))
+        };
+        let said = |words: String| div().child(SharedString::from(words)).ours();
+        let mut content = div().flex().flex_col().gap(px(8.));
+        let mut buttons = div().flex().flex_wrap().justify_end().gap(px(8.));
+        match &pairing.step {
+            Step::Starting => {
+                content = content.child(said("Asking the link…".to_owned()));
+                buttons = buttons.child(cancel("Cancel"));
+            }
+            Step::Waiting { line } => {
+                let copied = line.clone();
+                content = content
+                    .child(said(format!(
+                        "On the other computer, open Computers, click \u{201c}Pair with a \
+                         computer\u{201d} and choose {here}. This lasts two minutes."
+                    )))
+                    .child(
+                        small(
+                            "Not on the same network? Paste this there, or type it in a \
+                               terminal after gypaete pair with:",
+                        )
+                        .text_color(colors.dim)
+                        .ours(),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                small(line.clone())
+                                    .flex_grow(1.)
+                                    .min_w_0()
+                                    .overflow_hidden(),
+                            )
+                            .child(
+                                button("copy-line", "Copy", false, look)
+                                    .named(&self.drawn, || "copy-line".to_owned())
+                                    .on_click(move |_: &ClickEvent, _, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            copied.clone(),
+                                        ));
+                                    }),
+                            ),
+                    );
+                buttons = buttons.child(cancel("Cancel"));
+            }
+            Step::Choosing => {
+                let pairable = self.others.link.iter().flat_map(|link| &link.pairable);
+                let mut listed = div().flex().flex_col().gap(px(4.));
+                let mut any = false;
+                for (index, computer) in pairable.enumerate() {
+                    any = true;
+                    let line = computer.line.clone();
+                    listed = listed.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .flex_grow(1.)
+                                    .child(SharedString::from(computer.name.clone())),
+                            )
+                            .child(
+                                button(("pair-with", index), "Pair", true, look)
+                                    .named(&self.drawn, || format!("pair-with:{}", computer.name))
+                                    .on_click(cx.listener(
+                                        move |this, _: &ClickEvent, window, cx| {
+                                            this.join_line(line.clone(), window, cx);
+                                        },
+                                    )),
+                            ),
+                    );
+                }
+                if !any {
+                    listed = listed.child(
+                        small("None yet: click \u{201c}Pair a computer\u{201d} on the other one.")
+                            .text_color(colors.dim)
+                            .ours(),
+                    );
+                }
+                content = content
+                    .child(said("Waiting to be paired on this network:".to_owned()))
+                    .child(listed)
+                    .child(
+                        small("Or paste the line it shows, then Enter:")
+                            .text_color(colors.dim)
+                            .ours(),
+                    );
+                if let Some((text, _)) = &pairing.line {
+                    content = content.child(
+                        div()
+                            .px(px(8.))
+                            .py(px(5.))
+                            .rounded(px(5.))
+                            .border_1()
+                            .border_color(colors.line)
+                            .bg(colors.background)
+                            .child(text.clone()),
+                    );
+                }
+                buttons = buttons.child(cancel("Cancel"));
+            }
+            Step::Joining { with } => {
+                content = content.child(said(format!("Reaching {with}…")));
+                buttons = buttons.child(cancel("Cancel"));
+            }
+            Step::Code {
+                code,
+                from,
+                answered,
+            } => {
+                content = content
+                    .child(said(format!(
+                        "The other computer is {from}. Both screens show a code:"
+                    )))
+                    .child(
+                        div()
+                            .py(px(6.))
+                            .text_center()
+                            .font_family(TITLE_FONT)
+                            .text_size(PAGE_TITLE_SIZE)
+                            .child(SharedString::from(code.clone())),
+                    );
+                if *answered {
+                    content = content.child(
+                        small("Waiting for the other computer…")
+                            .text_color(colors.dim)
+                            .ours(),
+                    );
+                    buttons = buttons.child(cancel("Cancel"));
+                } else {
+                    content = content.child(said("Is it the same on both?".to_owned()));
+                    buttons = buttons
+                        .child(
+                            button("code-differs", "Not the same", false, look)
+                                .named(&self.drawn, || "code-differs".to_owned())
+                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                    this.answer_pairing(false, window, cx);
+                                })),
+                        )
+                        .child(
+                            button("code-same", "Same code", true, look)
+                                .named(&self.drawn, || "code-same".to_owned())
+                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                    this.answer_pairing(true, window, cx);
+                                })),
+                        );
+                }
+            }
+            Step::Over(Ok(name)) => {
+                content = content.child(said(format!("Paired with {name}.")));
+                buttons = buttons.child(cancel("Close"));
+            }
+            Step::Over(Err(why)) => {
+                content =
+                    content.child(said(format!("Not paired: {why}.")).text_color(colors.failed));
+                buttons = buttons.child(cancel("Close"));
+            }
+        }
+        div()
+            .id("pairing")
+            .named(&self.drawn, || "pairing".to_owned())
+            .mt(px(6.))
+            .p(px(14.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(colors.line)
+            .bg(colors.raised)
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(content)
+            .child(buttons)
+            .into_any_element()
+    }
+}
+
+/// How a paired computer is, in a few words.
+fn computer_in_words(other: &Other, offline: bool) -> String {
+    if other.status.disconnected {
+        return "Disconnected here".to_owned();
+    }
+    if offline {
+        return "Offline".to_owned();
+    }
+    if other.status.is_connected() {
+        return "Connected".to_owned();
+    }
+    let why = other.status.refused.as_deref().or(other.trouble.as_deref());
+    match why {
+        Some(why) => {
+            let mut words = why.to_owned();
+            if let Some(first) = words.get(..1) {
+                let upper = first.to_uppercase();
+                words.replace_range(..1, &upper);
+            }
+            words
+        }
+        None => "Not connected".to_owned(),
+    }
+}
+
+/// A group of the page: a title, and a box where each thing is a line, as
+/// in the settings.
+fn group(title: String, lines: Vec<AnyElement>, look: Look) -> Div {
+    let colors = look.colors;
+    let lines = lines.into_iter().enumerate().map(|(index, line)| {
+        div()
+            .when(index > 0, |line| {
+                line.border_t_1().border_color(colors.line)
+            })
+            .child(line)
+    });
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .child(
+            div()
+                .font_family(TITLE_FONT)
+                .text_size(SECTION_TITLE_SIZE)
+                .child(SharedString::from(title)),
+        )
+        .child(
+            div()
+                .mt(px(2.))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(colors.line)
+                .bg(colors.raised)
+                .children(lines),
+        )
+}
+
+/// A line of the page: what it is and, under it, what it does. What
+/// chooses comes after.
+fn line(name: impl Into<SharedString>, does: &str, look: Look) -> Div {
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_x(px(16.))
+        .gap_y(px(6.))
+        .px(px(14.))
+        .py(px(9.))
+        .child(
+            div()
+                .flex_grow(1.)
+                .flex_basis(px(150.))
+                .min_w_0()
+                .child(div().ours().child(name.into()))
+                .when(!does.is_empty(), |words| {
+                    words.child(small(does.to_owned()).text_color(look.colors.dim).ours())
+                }),
+        )
+}
+
+/// What chooses, at the end of a line.
+fn chooses() -> Div {
+    div()
+        .flex_shrink_0()
+        .ml_auto()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+}
+
+/// What this computer is to the others (ADR 0062): one of three.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Presence {
+    Open,
+    Closed,
+    Offline,
+}
+
+impl Presence {
+    const ALL: [Self; 3] = [Self::Open, Self::Closed, Self::Offline];
+
+    fn of(link: &gypaete_client::LinkStatus) -> Self {
+        if link.offline {
+            Self::Offline
+        } else if link.wants_to_accept {
+            Self::Open
+        } else {
+            Self::Closed
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Open => "Open",
+            Self::Closed => "Closed",
+            Self::Offline => "Offline",
+        }
+    }
+
+    /// What it does, in the words of the page.
+    fn does(self) -> &'static str {
+        match self {
+            Self::Open => "The paired computers come in, and this one reaches them.",
+            Self::Closed => "None comes in. This one still reaches them.",
+            Self::Offline => "No connection either way, and nothing is sent on the network.",
+        }
+    }
+}

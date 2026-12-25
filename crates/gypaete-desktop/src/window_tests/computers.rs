@@ -405,3 +405,318 @@ fn the_other_computer_is_in_the_window() {
                 .any(|session| session.id == started_here)
     });
 }
+
+/// A real link, with directories of its own and a port of the loopback
+/// interface: it uses nothing of the user, and sends nothing beyond this
+/// computer.
+struct RealLink {
+    root: std::path::PathBuf,
+    runtime: std::path::PathBuf,
+    program: std::path::PathBuf,
+}
+
+impl RealLink {
+    fn start(root: &Path, runtime: &Path, port: u16) -> Self {
+        use std::os::unix::fs::PermissionsExt as _;
+        let data = root.join("data");
+        for directory in [&data, &root.join("config"), &runtime.to_path_buf()] {
+            std::fs::create_dir_all(directory).expect("create its directories");
+            std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o700))
+                .expect("for the user alone");
+        }
+        let book = data.join("computers.json");
+        std::fs::write(
+            &book,
+            format!(
+                r#"{{"accepting": true, "port": {port}, "bind": ["127.0.0.1"], "local_network": false, "computers": []}}"#
+            ),
+        )
+        .expect("write its list");
+        std::fs::set_permissions(&book, std::fs::Permissions::from_mode(0o600))
+            .expect("for the user alone");
+        // Beside the programs of the build, which are above the tests.
+        let program = std::env::current_exe()
+            .ok()
+            .and_then(|test| {
+                test.ancestors()
+                    .map(|directory| directory.join("gypaete-link"))
+                    .find(|program| program.is_file())
+            })
+            .expect("gypaete-link is built: `cargo test --workspace` builds it");
+        let link = Self {
+            root: root.to_path_buf(),
+            runtime: runtime.to_path_buf(),
+            program,
+        };
+        let mut running = link
+            .command(&["run"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::fs::File::create(root.join("link.err")).expect("a log"))
+            .spawn()
+            .expect("start the link");
+        let mut ready = String::new();
+        BufReader::new(running.stdout.take().expect("its output"))
+            .read_line(&mut ready)
+            .expect("ready");
+        std::thread::spawn(move || running.wait());
+        assert_eq!(ready.trim(), "ready", "{}", link.log());
+        link
+    }
+
+    /// A command of the link, with the variables of this one only.
+    fn command(&self, args: &[&str]) -> std::process::Command {
+        let mut command = std::process::Command::new(&self.program);
+        command
+            .args(args)
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("HOME", &self.root)
+            .env("XDG_CONFIG_HOME", self.root.join("config"))
+            .env("GYPAETE_RUNTIME_DIR", &self.runtime)
+            .env("GYPAETE_DATA_DIR", self.root.join("data"))
+            .env("GYPAETE_LOG", "debug");
+        command
+    }
+
+    fn book(&self) -> String {
+        std::fs::read_to_string(self.root.join("data/computers.json")).unwrap_or_default()
+    }
+
+    fn log(&self) -> String {
+        std::fs::read_to_string(self.root.join("link.err")).unwrap_or_default()
+    }
+}
+
+impl Drop for RealLink {
+    fn drop(&mut self) {
+        let _ = self
+            .command(&["stop"])
+            .stdin(std::process::Stdio::null())
+            .output();
+    }
+}
+
+/// Two ports of the loopback interface for the links of a test.
+fn ports() -> (u16, u16) {
+    let base = 46_000 + (std::process::id() % 1000) as u16 * 2;
+    (base, base + 1)
+}
+
+/// The page of the computers pairs this computer with another one, lets
+/// it in or not, and forgets it, with no terminal (ADR 0062). The other
+/// computer pairs from its command line, as one that has no window would.
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_computer_is_paired_closed_and_forgotten_from_the_page_of_the_computers() {
+    use crate::workspace::{PairingStep, Said};
+
+    let mut harness = Harness::start("cat");
+    // High enough for the whole page.
+    harness.resize(1160., 720.);
+    let here = harness.connector.runtime_dir.path().to_path_buf();
+    let (laptop_port, desktop_port) = ports();
+    let laptop = RealLink::start(&here.join("laptop"), &here, laptop_port);
+    let desktop = RealLink::start(
+        &here.join("desktop"),
+        &here.join("desktop/run"),
+        desktop_port,
+    );
+    harness.wait_for_window("the link is followed", |window| {
+        window.others.link.is_some()
+    });
+    harness.wait_for_window("the indicator says that none is paired", |window| {
+        window
+            .others
+            .indicator()
+            .is_some_and(|indicator| indicator.in_words() == "No computer paired")
+    });
+    harness.click_on("indicator");
+    harness.wait_for_window("the page is shown", Workspace::computers_are_shown);
+    harness.picture("computers-none");
+
+    harness.click_on("pair-computer");
+    harness.wait_for_window("the line is shown", |window| {
+        matches!(
+            window.others.pairing.as_ref().map(|pairing| &pairing.step),
+            Some(PairingStep::Waiting { .. })
+        )
+    });
+    harness.picture("computers-waiting");
+    let line =
+        harness.act_for(
+            |window| match &window.others.pairing.as_ref().expect("a pairing").step {
+                PairingStep::Waiting { line } => line.clone(),
+                _ => unreachable!(),
+            },
+        );
+    let mut joining = desktop
+        .command(&["pair", "with", &line, "--name", "laptop"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("the desktop joins");
+    let mut said = BufReader::new(joining.stdout.take().expect("what it says")).lines();
+    let mut code_there = None;
+    while let Some(Ok(line)) = said.next() {
+        if line.contains("Both screens show a code") {
+            code_there = said
+                .by_ref()
+                .map_while(Result::ok)
+                .find(|line| !line.trim().is_empty());
+            break;
+        }
+    }
+    let code_there = code_there.expect("the desktop shows a code");
+    harness.wait_for_window("the code is shown", |window| {
+        matches!(
+            window.others.pairing.as_ref().map(|pairing| &pairing.step),
+            Some(PairingStep::Code { .. })
+        )
+    });
+    let code_here =
+        harness.act_for(
+            |window| match &window.others.pairing.as_ref().expect("a pairing").step {
+                PairingStep::Code { code, .. } => code.clone(),
+                _ => unreachable!(),
+            },
+        );
+    harness.picture("computers-code");
+    assert_eq!(code_here, code_there.trim(), "both show the same code");
+    harness.click_on("code-same");
+    writeln!(joining.stdin.as_mut().expect("its terminal"), "yes").expect("yes there");
+    harness.wait_for_window("it is paired", |window| {
+        matches!(
+            window.others.pairing.as_ref().map(|pairing| &pairing.step),
+            Some(PairingStep::Over(Ok(_)))
+        )
+    });
+    assert!(joining.wait().expect("the desktop ends").success());
+    harness.wait_for_window("the computer is listed", |window| {
+        window.others.computers.len() == 1
+    });
+    harness.picture("computers-paired");
+    harness.click_on("pairing-cancel");
+    let name = harness.act_for(|window| {
+        window.others.computers[0]
+            .computer
+            .name()
+            .unwrap_or_default()
+            .to_owned()
+    });
+
+    // Closed, then open again.
+    harness.click_on("presence:Closed");
+    harness.wait_for_window("this computer is closed", |window| {
+        window
+            .others
+            .link
+            .as_ref()
+            .is_some_and(|link| !link.wants_to_accept)
+    });
+    assert!(
+        laptop.book().contains("\"accepting\": false"),
+        "{}",
+        laptop.book()
+    );
+    harness.click_on("presence:Open");
+    // On its port again, though it was given up a moment before.
+    harness.wait_for_window("this computer is open", |window| {
+        window
+            .others
+            .link
+            .as_ref()
+            .is_some_and(|link| link.accepting)
+    });
+    let trouble = harness.act_for(|window| {
+        window
+            .others
+            .link
+            .as_ref()
+            .and_then(|link| link.trouble.clone())
+    });
+    assert_eq!(trouble, None, "{}", laptop.log());
+
+    // Disconnected from its menu, then connected again from its line.
+    harness.click_on(&format!("computer-menu:{name}"));
+    let disconnect = Action::DisconnectComputer {
+        name: name.clone(),
+        disconnected: true,
+    };
+    let forget = Action::ForgetComputer(name.clone());
+    harness.wait_for_window("its menu is open", |window| {
+        window
+            .menu
+            .as_ref()
+            .is_some_and(|menu| menu.actions == [disconnect.clone(), forget.clone()])
+    });
+    harness.act(|window, w, cx| window.choose(disconnect.clone(), w, cx));
+    harness.wait_for_window("it is disconnected", |window| {
+        window.others.computers[0].status.disconnected
+    });
+    assert!(
+        laptop.book().contains("\"disconnected\": true"),
+        "{}",
+        laptop.book()
+    );
+    harness.picture("computers-disconnected");
+    harness.click_on(&format!("connect-computer:{name}"));
+    harness.wait_for_window("it is connected again", |window| {
+        !window.others.computers[0].status.disconnected
+    });
+
+    // Offline, then open again.
+    harness.click_on("presence:Offline");
+    harness.wait_for_window("this computer is offline", |window| {
+        window.others.link.as_ref().is_some_and(|link| link.offline)
+            && window
+                .others
+                .indicator()
+                .is_some_and(|indicator| indicator.in_words() == "Offline")
+    });
+    harness.wait_for_window("and has no connection", |window| {
+        window
+            .others
+            .link
+            .as_ref()
+            .is_some_and(|link| link.connected() == 0)
+    });
+    harness.picture("computers-offline");
+    let pairs = harness.act_for(|window| window.drawn.at("pair-computer").is_some());
+    assert!(!pairs, "offline, it does not pair");
+    harness.click_on("presence:Open");
+    harness.wait_for_window("this computer is open again", |window| {
+        window
+            .others
+            .link
+            .as_ref()
+            .is_some_and(|link| !link.offline && link.accepting)
+    });
+
+    // Forgotten from its menu, after a question.
+    harness.click_on(&format!("computer-menu:{name}"));
+    let connected_menu = [
+        Action::DisconnectComputer {
+            name: name.clone(),
+            disconnected: true,
+        },
+        forget.clone(),
+    ];
+    harness.wait_for_window("its menu is open", |window| {
+        window
+            .menu
+            .as_ref()
+            .is_some_and(|menu| menu.actions == connected_menu)
+    });
+    harness.act(|window, w, cx| window.choose(forget.clone(), w, cx));
+    harness.wait_for_window("it is asked first", |window| {
+        window.said == Some(Said::ForgettingComputer(name.clone()))
+    });
+    harness.picture("computers-forgetting");
+    harness.press("enter");
+    harness.wait_for_window("it is forgotten", |window| {
+        window.others.computers.is_empty()
+    });
+    assert!(!laptop.book().contains("\"key\""), "{}", laptop.book());
+}

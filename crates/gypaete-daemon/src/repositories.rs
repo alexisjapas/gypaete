@@ -689,6 +689,7 @@ impl Repositories {
                                 .starts_with(self.together_dir())
                                 .then(Together::default),
                             reviewed: known.review,
+                            proposals: Vec::new(),
                         }
                     });
                     let mut described: Vec<WorktreeInfo> = described.collect();

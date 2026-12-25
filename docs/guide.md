@@ -389,6 +389,11 @@ effort, which you can change. Nothing starts until you click "Start".
 is Claude Code. To say why, click "Reason" beside it and write it: Enter
 dismisses with your words, which the agent is given as soon as it is at rest.
 Without a reason it is not interrupted: it is told as its next turn starts.
+A proposal waits until you start or dismiss it, also when Gypaete is
+restarted or the computer is, or the session it came from is stopped: it is
+then shown on the tab of that session. When that session is closed, it waits in the main working tree of the
+repository, which says which worktree it came from. A
+request handed over waits for its agent the same way.
 Claude
 Code and Codex are told of it when they start in a repository Gypaete knows;
 only Claude Code can be handed a request.
@@ -473,13 +478,18 @@ history without moving the other.
 
 Two computers of yours, a laptop and a desktop say, can drive each other: each
 lists, starts and types in the sessions of the other, in the window or from a
-terminal. They are paired from a terminal for now.
+terminal.
 
-Pair them once. On one, type `gypaete pair`: for two minutes it shows a line to
-type on the other, `gypaete pair with gypaete-pair:…`. Both then show six digits.
-If they are the same on both screens, answer `yes` on both; anything else, or
-two minutes that pass, ends it and nothing is kept. `--name desktop` chooses what
-this computer calls the other; by default, its host name.
+Pair them once, in the window or in a terminal. In the window, a click on the
+line under the list, "No computer paired" at first, opens the page
+"Computers". On one computer, "Pair a computer" shows for two minutes a line
+to copy; on the other, "Pair with a computer" lists the computers of the same
+network that wait to be paired: choose it, or paste the line. Both then show
+six digits. If they are the same on both screens, say so on both; anything
+else, or two minutes that pass, ends it and nothing is kept. In a terminal,
+`gypaete pair` shows the line, `gypaete pair with gypaete-pair:…` on the other
+joins it, and `yes` on both says that the digits are the same. `--name desktop`
+chooses what this computer calls the other; by default, its host name.
 
 ```sh
 gypaete --computer desktop list        # the sessions of the desktop
@@ -487,6 +497,8 @@ gypaete --computer desktop new -C /home/me/project -- claude
 gypaete --computer desktop attach 3    # Ctrl+\ detaches
 gypaete computer list                  # the paired computers, and whether this one accepts
 gypaete computer accept off            # let nobody in, as in a café; this one still reaches the others
+gypaete computer offline on            # no connection either way, nothing on the network
+gypaete computer disconnect desktop    # refused both ways until `gypaete computer connect desktop`
 gypaete computer forget desktop        # refused at once, its connections closed
 ```
 
@@ -514,6 +526,19 @@ Once they are paired, the window of each shows the other too:
   to this one, or when you click on something of it.
 - Under the list, a dot says whether this computer lets the others in, and
   how many of those paired with it are connected now.
+- A click on that line opens the page "Computers". This computer is one of
+  three there: *Open*, the paired computers come in and this one reaches
+  them; *Closed*, none comes in and this one still reaches them; *Offline*,
+  no connection either way and nothing sent on the network, until you choose
+  another, also when the computer starts again. Below are the computers
+  paired with it. The menu of each has "Disconnect", which refuses it both
+  ways until "Connect", without pairing again, and "Forget computer", which
+  asks first and is for good: only a new pairing, in front of both, brings
+  it back. The other computer says which it was: disconnected, forgotten or
+  offline. When the link
+  that runs is another build than the window, the page says so, and "Restart
+  the link" starts the one of the window. Restarting the daemon replaces it
+  too.
 - The task asked for with Ctrl+Shift+N, and putting worktrees together, are
   of this computer only.
 
@@ -536,6 +561,5 @@ Once they are paired, the window of each shows the other too:
 - Showing text while an input method composes it, and the kitty keyboard
   protocol.
 - Scrolling back in `gypaete attach`.
-- Pairing a computer from the window, by a click on the local network, and the
-  icon of the other computer.
+- The icon of the other computer.
 - The rest of [the known gaps](architecture.md#known-gaps).

@@ -68,6 +68,7 @@ impl Workspace {
         self.said = None;
         self.menu = None;
         self.in_settings = true;
+        self.others.shown = false;
         self.list_agents(window, cx);
         // What is typed is not for the terminal that is hidden.
         window.focus(&self.focus_handle, cx);

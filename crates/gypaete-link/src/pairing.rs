@@ -217,14 +217,15 @@ async fn keep(
 ) -> Result<Paired, String> {
     let key = peer.connection.remote_id();
     let files = link.files.clone();
-    let (name, first) = tokio::task::spawn_blocking(move || {
+    let name = tokio::task::spawn_blocking(move || {
         files.change(|book| {
-            let first = book.computers.is_empty();
             if let Some(known) = book.computers.iter_mut().find(|c| c.key == key) {
                 // Paired again: it keeps the name it had.
                 known.addresses = addresses;
                 known.paired = now();
-                return Ok((known.name.clone(), first));
+                // Paired again on purpose: it is let in again.
+                known.disconnected = false;
+                return Ok(known.name.clone());
             }
             let name = book.free_name(wanted.as_deref().unwrap_or(&offered));
             book.computers.push(Computer {
@@ -233,17 +234,16 @@ async fn keep(
                 paired: now(),
                 connected: now(),
                 addresses,
+                disconnected: false,
             });
-            Ok((name, first))
+            Ok(name)
         })
     })
     .await
     .map_err(|error| error.to_string())??;
     link.reload();
     log::info!("paired with {name}");
-    if first {
-        crate::autostart::add();
-    }
+    let _ = tokio::task::spawn_blocking(crate::autostart::add).await;
     peer.say(&json!({"kept": true})).await?;
     let confirmed = matches!(
         tokio::time::timeout(KEPT_PATIENCE, peer.hear()).await,
@@ -258,6 +258,7 @@ struct Closing<'a>(&'a Link);
 
 impl Drop for Closing<'_> {
     fn drop(&mut self) {
+        self.0.announce(None);
         *crate::link::lock(&self.0.window) = None;
         self.0.pairing_open.send_replace(false);
         self.0.pairing_busy.send_replace(false);
@@ -322,6 +323,11 @@ pub(crate) async fn ask<R, W>(
         addresses: link.accepting_addresses(&endpoint),
         secret,
     };
+    // Those on the local network see it in their list (ADR 0062).
+    link.announce(Some(crate::nearby::waiting_to_be_paired(
+        &secret,
+        &link.host_name,
+    )));
     tell(
         &mut to_user,
         json!({"line": line.to_string(), "name": link.host_name, "seconds": patience().as_secs()}),

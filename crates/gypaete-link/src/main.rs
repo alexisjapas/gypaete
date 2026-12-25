@@ -53,6 +53,13 @@ Usage: gypaete-link <command>
                             and they are refused from then on
   computer accept on|off    Let the paired computers in, or not; this one
                             still reaches them
+  computer offline on|off   Go offline, or leave it: no connection either
+                            way, and nothing on the network
+  computer disconnect <name>...
+                            Refuse computers, both ways, until they are
+                            connected again; they are not forgotten
+  computer connect <name>...
+                            Let disconnected computers in again
 
 Each computer drives the other once they are paired: it can type in its
 terminals. `gypaete --computer <name> <command>` runs a command of gypaete
@@ -70,6 +77,10 @@ fn main() -> ExitCode {
         ["computer", "forget", names @ ..] if !names.is_empty() => forget(names),
         ["computer", "accept", "on"] => accept(true),
         ["computer", "accept", "off"] => accept(false),
+        ["computer", "offline", "on"] => offline(true),
+        ["computer", "offline", "off"] => offline(false),
+        ["computer", "disconnect", names @ ..] if !names.is_empty() => disconnect(names, true),
+        ["computer", "connect", names @ ..] if !names.is_empty() => disconnect(names, false),
         ["-h" | "--help" | "help"] => {
             println!("{USAGE}");
             Ok(ExitCode::SUCCESS)
@@ -116,6 +127,11 @@ fn run() -> Result<ExitCode, String> {
     let _ = (&held).write_all(format!("{}\n", std::process::id()).as_bytes());
     let files = files();
     let secret = files.secret()?;
+    // Also for a computer paired before the link wrote the entry, or with
+    // a build that wrote another program in it.
+    if files.read().is_ok_and(|book| !book.computers.is_empty()) {
+        autostart::add();
+    }
     let host_name = host_name();
     let daemon = bridge::Daemon {
         directory: runtime.clone(),
@@ -333,6 +349,9 @@ fn list() -> Result<ExitCode, String> {
         Some((count("in"), count("out")))
     };
     match &status {
+        _ if book.offline => println!(
+            "This computer is offline: no connection either way, and nothing on the network."
+        ),
         None => println!("The link is not running: nothing is connected."),
         Some(status) if status.get("accepting").and_then(Value::as_bool) == Some(true) => {
             let addresses: Vec<&str> = status
@@ -365,6 +384,7 @@ fn list() -> Result<ExitCode, String> {
     let mut rows = vec![["NAME", "NOW", "LAST CONNECTED", "PAIRED"].map(str::to_owned)];
     for computer in &book.computers {
         let now = match connected(&computer.name) {
+            _ if computer.disconnected => "disconnected here".to_owned(),
             Some((0, 0)) | None => "-".to_owned(),
             Some((inward, 0)) => format!("it reaches this one ({inward})"),
             Some((0, _)) => "reached".to_owned(),
@@ -457,6 +477,49 @@ fn accept(on: bool) -> Result<ExitCode, String> {
             "The paired computers are no longer let in, and nothing listens on the network; \
              this computer still reaches them."
         );
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn offline(on: bool) -> Result<ExitCode, String> {
+    let book = files().change(|book| {
+        book.offline = on;
+        Ok(book.clone())
+    })?;
+    let _ = ask(json!({"ask": "reload"}), false);
+    if on {
+        println!(
+            "This computer is offline: its connections were closed, and nothing goes on the \
+             network until `gypaete computer offline off`."
+        );
+    } else if book.accepting {
+        println!("This computer is no longer offline: the paired computers are let in.");
+    } else {
+        println!(
+            "This computer is no longer offline. It reaches the paired computers, and lets \
+             none in: accepting is off."
+        );
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn disconnect(names: &[&str], disconnected: bool) -> Result<ExitCode, String> {
+    files().change(|book| {
+        for name in names {
+            book.disconnect(name, disconnected)?;
+        }
+        Ok(())
+    })?;
+    let _ = ask(json!({"ask": "reload"}), false);
+    for name in names {
+        if disconnected {
+            println!(
+                "Disconnected: {name} is refused, both ways, until `gypaete computer connect \
+                 {name}`. It is not forgotten."
+            );
+        } else {
+            println!("Connected again: {name} is let in.");
+        }
     }
     Ok(ExitCode::SUCCESS)
 }

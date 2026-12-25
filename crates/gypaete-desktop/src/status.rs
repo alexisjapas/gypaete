@@ -106,9 +106,11 @@ pub(crate) fn of_line(tabs: &[&SessionInfo], readiness: Option<&Readiness>) -> O
 
 /// What the line of a place says of the sessions its agents propose, for
 /// who does not look at it: nothing while one of them waits, which asks for
-/// more.
-pub(crate) fn proposed(tabs: &[&SessionInfo]) -> Option<Voices> {
-    let proposals: Vec<_> = tabs.iter().flat_map(|tab| &tab.proposals).collect();
+/// more. `left` is what waits there since the sessions that proposed it
+/// were closed.
+pub(crate) fn proposed(tabs: &[&SessionInfo], left: &[gypaete_client::Proposal]) -> Option<Voices> {
+    let of_tabs = tabs.iter().flat_map(|tab| &tab.proposals);
+    let proposals: Vec<_> = of_tabs.chain(left).collect();
     if tabs.iter().any(|tab| mark(tab) == Mark::Waiting) {
         return None;
     }
@@ -523,14 +525,14 @@ mod tests {
             ..session(status, "")
         };
         let [none, one, two] = [&[][..], &[7], &[7, 8]].map(|ids| proposing(Status::Working, ids));
-        assert_eq!(proposed(&[&none]), None);
-        let words = proposed(&[&none, &one]).expect("it is said");
+        assert_eq!(proposed(&[&none], &[]), None);
+        let words = proposed(&[&none, &one], &[]).expect("it is said");
         assert_eq!(words, "proposes a session · Task 7");
-        let words = proposed(&[&two]).expect("it is said");
+        let words = proposed(&[&two], &[]).expect("it is said");
         assert_eq!(words, "proposes 2 sessions");
         // An agent that waits for an answer comes first.
         let waiting = session(Status::Waiting, "");
-        assert_eq!(proposed(&[&one, &waiting]), None);
+        assert_eq!(proposed(&[&one, &waiting], &[]), None);
     }
 
     #[test]

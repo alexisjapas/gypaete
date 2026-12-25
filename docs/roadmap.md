@@ -8,9 +8,8 @@ finished when its exit criterion is met, not when its list is ticked.
 milestone 3, the first step of the review by an agent that did not write the
 change exists, tried once with the real Claude Code, and so does the first
 step of the review in words, tried in tests; their other steps are left. Of
-milestone 4, the other computer is in the window since 2026-12-25, tried in
-tests: it is to be used between two real computers before the main branches
-that follow each other are started.
+milestone 4, the link between two computers, the other computer in the window
+and pairing from the window exist, tried on one computer; not yet between two.
 
 | # | Milestone | Exit criterion |
 |---|---|---|
@@ -416,6 +415,12 @@ have the command line alone first.
 2. **Main branches that follow each other by git over the link**, and are
    joined on request, by "Join", when both moved while apart.
 3. **The icon of every computer, and pairing from the window.**
+   Built: the page "Computers", opened by the indicator, where this computer
+   is open, closed or offline, a computer is disconnected and connected
+   again or forgotten after a question, and pairing is done in both
+   directions, with the computers of the local network that wait to be
+   paired ([ADR-0062](adr/0062-the-computers-are-kept-on-a-page-of-the-window.md)).
+   The icon of every computer is not built.
 4. **Another network**: the choice of a relay.
 
 - Android supervision client: session status, the agent's terminal, sending a

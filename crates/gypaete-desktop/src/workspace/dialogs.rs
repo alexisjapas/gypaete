@@ -52,6 +52,9 @@ pub(crate) enum Said {
     /// A repository is about to be forgotten: Enter does it, any other key
     /// does not.
     Forgetting { repository: String },
+    /// A paired computer is about to be forgotten (ADR 0051): Enter does
+    /// it, any other key does not.
+    ForgettingComputer(String),
     /// Worktrees are about to be merged at once: Enter does it, any other
     /// key does not.
     Together(Box<Picks>),
@@ -111,6 +114,9 @@ impl Workspace {
             }) if agreed => self.end(repository, worktree, head, delete_branch, window, cx),
             Some(Said::Forgetting { repository }) if agreed => {
                 self.forget_repository(repository, window, cx);
+            }
+            Some(Said::ForgettingComputer(name)) if agreed => {
+                self.forget_other_computer(name, window, cx);
             }
             Some(Said::Closing(session)) if agreed => self.close(&session, cx),
             Some(Said::Together(picks)) if agreed => self.merge_together(&picks, window, cx),
@@ -332,6 +338,20 @@ impl Workspace {
                        what runs there goes on."
                     .to_owned(),
                 agree: Some("Forget repository"),
+                takes_away: true,
+                refuse: "Keep it",
+                tick: None,
+            },
+            Said::ForgettingComputer(name) => Question {
+                title: format!("Forget {name}?"),
+                first: None,
+                text: format!(
+                    "It is refused from now on, and its connections end. Only a new pairing, \
+                     in front of both computers, brings it back. {name} still lists this \
+                     computer until it forgets it too. To refuse it for a while, disconnect it \
+                     instead."
+                ),
+                agree: Some("Forget computer"),
                 takes_away: true,
                 refuse: "Keep it",
                 tick: None,

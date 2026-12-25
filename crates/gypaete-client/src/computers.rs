@@ -16,7 +16,9 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::Duration;
 
-use gypaete_proto::local::{READY_LINE, RUNTIME_DIR_VARIABLE, RuntimeDir, is_computer_name};
+use gypaete_proto::local::{
+    READY_LINE, RUNTIME_DIR_VARIABLE, RuntimeDir, build_of, is_computer_name,
+};
 use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
 
 use crate::start::{open_log, sibling};
@@ -84,6 +86,63 @@ pub fn start_link(program: &Path, directory: &RuntimeDir) -> Result<(), ClientEr
     }
 }
 
+/// What a request to the link says it speaks (see `control.rs` there).
+const LINK_VERSION: u64 = 1;
+
+/// Asks the link of `directory` one thing, as a line of JSON, and returns
+/// its first answer; `None` when no link runs. An answer that says `error`
+/// is returned as an error, in the words of the link.
+pub fn ask_link(
+    directory: &RuntimeDir,
+    mut request: serde_json::Value,
+) -> io::Result<Option<serde_json::Value>> {
+    let Ok(stream) = UnixStream::connect(directory.link_socket()) else {
+        return Ok(None);
+    };
+    request["link"] = serde_json::json!(LINK_VERSION);
+    let mut writer = &stream;
+    writeln!(writer, "{request}")?;
+    let mut line = String::new();
+    BufReader::new(&stream).read_line(&mut line)?;
+    if line.is_empty() {
+        return Err(io::Error::other("the link hung up"));
+    }
+    let answer: serde_json::Value = serde_json::from_str(&line).map_err(io::Error::other)?;
+    match answer.get("error").and_then(serde_json::Value::as_str) {
+        Some(why) => Err(io::Error::other(why.to_owned())),
+        None => Ok(Some(answer)),
+    }
+}
+
+/// Puts `program` in the place of the link that runs for `directory`, when
+/// it is another build (ADR 0062), as the daemon is replaced on request
+/// (ADR 0019). Whether it did: nothing is done when no link runs, or when
+/// it is this build. The connections to the other computers end, and their
+/// clients connect again as after any loss.
+pub fn replace_link(program: &Path, directory: &RuntimeDir) -> Result<bool, ClientError> {
+    let failed = |reason: String| ClientError::StartLink {
+        program: program.to_owned(),
+        reason,
+    };
+    let Some(status) = ask_link(directory, serde_json::json!({"ask": "status"}))
+        .map_err(|error| failed(error.to_string()))?
+    else {
+        return Ok(false);
+    };
+    let running = status.get("build").and_then(serde_json::Value::as_str);
+    if running.is_some() && running == build_of(program).as_deref() {
+        return Ok(false);
+    }
+    ask_link(directory, serde_json::json!({"ask": "stop"}))
+        .map_err(|error| failed(format!("the link that runs did not stop: {error}")))?;
+    // Gone once its lock is free, which it holds until it ends.
+    if let Ok(lock) = std::fs::File::open(directory.link_lock()) {
+        let _ = lock.lock();
+    }
+    start_link(program, directory)?;
+    Ok(true)
+}
+
 impl Client {
     /// Connects to the daemon of the paired computer called `computer`,
     /// through the link, which is started if it does not run. `software`
@@ -120,6 +179,29 @@ pub struct LinkStatus {
     pub accepting: bool,
     /// The paired computers, in the order of their list.
     pub computers: Vec<ComputerStatus>,
+    /// Which build of `gypaete-link` runs (ADR 0019 and 0062): `None` for a
+    /// link too old to say it.
+    pub build: Option<String>,
+    /// Whether the user wants this computer to let the others in: it does
+    /// not while no computer is paired, or when its port cannot be bound.
+    pub wants_to_accept: bool,
+    /// What this computer offers the others to call it: its host name.
+    pub name: Option<String>,
+    /// Why this computer lets nobody in though it should: its port cannot
+    /// be bound, or its list of computers cannot be read.
+    pub trouble: Option<String>,
+    /// The computers heard on the local network that wait to be paired.
+    pub pairable: Vec<Pairable>,
+    /// This computer is offline (ADR 0062): no connection either way.
+    pub offline: bool,
+}
+
+/// A computer heard on the local network that waits to be paired (ADR
+/// 0062): the name it offers, and the line it shows, which joins it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Pairable {
+    pub name: String,
+    pub line: String,
 }
 
 /// One paired computer, as the link tells of it.
@@ -134,6 +216,9 @@ pub struct ComputerStatus {
     pub nearby: bool,
     /// Why it refused this computer the last time, if it did.
     pub refused: Option<String>,
+    /// The user disconnected it here (ADR 0062): it is refused, both ways,
+    /// until it is connected again.
+    pub disconnected: bool,
 }
 
 impl ComputerStatus {
@@ -172,14 +257,176 @@ impl LinkStatus {
                         .get("refused")
                         .and_then(serde_json::Value::as_str)
                         .map(str::to_owned),
+                    disconnected: computer
+                        .get("disconnected")
+                        .and_then(serde_json::Value::as_bool)
+                        == Some(true),
                 })
             })
             .collect();
         Some(Self {
             accepting: line.get("accepting").and_then(serde_json::Value::as_bool) == Some(true),
             computers,
+            build: line
+                .get("build")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned),
+            wants_to_accept: line
+                .get("wants_to_accept")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(true),
+            name: text(line, "name"),
+            trouble: text(line, "book_error").or_else(|| text(line, "bind_error")),
+            pairable: line
+                .get("pairable")
+                .and_then(serde_json::Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|pairable| {
+                    Some(Pairable {
+                        name: text(pairable, "name")?,
+                        line: text(pairable, "line")?,
+                    })
+                })
+                .collect(),
+            offline: line.get("offline").and_then(serde_json::Value::as_bool) == Some(true),
         })
     }
+}
+
+/// What a pairing tells, as the link says it (ADR 0051 and 0062).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PairingNews {
+    /// This computer waits for the other one, for `seconds`. `line` is what
+    /// to type there when the two share no local network.
+    Waiting { line: String, seconds: u64 },
+    /// Both computers show this code, the other being `from`: the user says
+    /// whether it is the same on both.
+    Code { code: String, from: String },
+    /// Both said yes: the other computer is called `name` here. Whether it
+    /// said that it kept this one too.
+    Paired { name: String, confirmed: bool },
+    /// It ended without a pairing, for this reason; nothing was kept.
+    Ended(String),
+}
+
+/// A pairing under way, asked of the link of this computer. Dropping it
+/// ends the pairing: the user left, which is a no.
+#[derive(Debug)]
+pub struct Pairing {
+    stream: UnixStream,
+}
+
+impl Pairing {
+    /// Asks for this computer to be paired, for two minutes. `told` hears
+    /// what the pairing says, from a thread of its own, until it ends.
+    pub fn ask(
+        directory: &RuntimeDir,
+        program: &Path,
+        told: impl FnMut(PairingNews) + Send + 'static,
+    ) -> Result<Self, ClientError> {
+        Self::start(directory, program, serde_json::json!({"ask": "pair"}), told)
+    }
+
+    /// Pairs this computer with the one that shows `line`.
+    pub fn join(
+        directory: &RuntimeDir,
+        program: &Path,
+        line: &str,
+        told: impl FnMut(PairingNews) + Send + 'static,
+    ) -> Result<Self, ClientError> {
+        let request = serde_json::json!({"ask": "join", "line": line.trim()});
+        Self::start(directory, program, request, told)
+    }
+
+    fn start(
+        directory: &RuntimeDir,
+        program: &Path,
+        mut request: serde_json::Value,
+        mut told: impl FnMut(PairingNews) + Send + 'static,
+    ) -> Result<Self, ClientError> {
+        let failed = |reason: String| ClientError::StartLink {
+            program: program.to_owned(),
+            reason,
+        };
+        if !link_is_running(directory) {
+            start_link(program, directory)?;
+        }
+        let stream = UnixStream::connect(directory.link_socket())
+            .map_err(|error| failed(format!("the link does not answer: {error}")))?;
+        request["link"] = serde_json::json!(LINK_VERSION);
+        let mut writer = &stream;
+        writeln!(writer, "{request}").map_err(|error| failed(error.to_string()))?;
+        let reading = stream
+            .try_clone()
+            .map_err(|error| failed(error.to_string()))?;
+        thread::Builder::new()
+            .name("gypaete-pairing".to_owned())
+            .spawn(move || {
+                for line in BufReader::new(reading).lines() {
+                    let Ok(line) = line else { break };
+                    let Ok(said) = serde_json::from_str::<serde_json::Value>(&line) else {
+                        break;
+                    };
+                    let Some(news) = PairingNews::from_json(&said) else {
+                        continue;
+                    };
+                    let over = matches!(news, PairingNews::Paired { .. } | PairingNews::Ended(_));
+                    told(news);
+                    if over {
+                        return;
+                    }
+                }
+                told(PairingNews::Ended("the link hung up".to_owned()));
+            })
+            .map_err(|error| failed(error.to_string()))?;
+        Ok(Self { stream })
+    }
+
+    /// Says whether the code is the same on both computers.
+    pub fn answer(&self, same: bool) -> io::Result<()> {
+        let mut writer = &self.stream;
+        writeln!(writer, "{}", serde_json::json!({ "answer": same }))
+    }
+}
+
+impl Drop for Pairing {
+    fn drop(&mut self) {
+        let _ = self.stream.shutdown(std::net::Shutdown::Both);
+    }
+}
+
+impl PairingNews {
+    fn from_json(said: &serde_json::Value) -> Option<Self> {
+        if let Some(why) = text(said, "error").or_else(|| text(said, "ended")) {
+            return Some(Self::Ended(why));
+        }
+        if let Some(line) = text(said, "line") {
+            let seconds = said.get("seconds").and_then(serde_json::Value::as_u64);
+            return Some(Self::Waiting {
+                line,
+                seconds: seconds.unwrap_or(120),
+            });
+        }
+        if let Some(code) = text(said, "code") {
+            return Some(Self::Code {
+                code,
+                from: text(said, "from").unwrap_or_else(|| "computer".to_owned()),
+            });
+        }
+        let name = text(said, "paired")?;
+        Some(Self::Paired {
+            name,
+            confirmed: said.get("confirmed").and_then(serde_json::Value::as_bool) != Some(false),
+        })
+    }
+}
+
+/// A text of a line of the link.
+fn text(line: &serde_json::Value, key: &str) -> Option<String> {
+    line.get(key)
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned)
 }
 
 /// How long a link whose socket just appeared is given to listen on it:
@@ -337,6 +584,9 @@ mod tests {
             let expected = LinkStatus {
                 accepting,
                 computers: Vec::new(),
+                build: None,
+                wants_to_accept: true,
+                ..LinkStatus::default()
             };
             assert_eq!(told.recv_timeout(patience), Ok(Some(expected)));
         }

@@ -33,21 +33,42 @@ static NEXT_PORT: AtomicU16 = AtomicU16::new(0);
 struct Computer {
     root: PathBuf,
     port: u16,
+    /// Its directories are where the user has theirs when no variable says
+    /// otherwise, under `root`, and the link is given only the runtime
+    /// directory, as a client gives it.
+    users: bool,
+    /// The program of its link.
+    program: PathBuf,
 }
 
 impl Computer {
     fn new(test: &str, name: &str) -> Computer {
+        Self::with(test, name, false)
+    }
+
+    /// A computer whose directories are those a user has, under a home of
+    /// its own.
+    fn like_the_users(test: &str, name: &str) -> Computer {
+        Self::with(test, name, true)
+    }
+
+    fn with(test: &str, name: &str, users: bool) -> Computer {
         let root =
             std::env::temp_dir().join(format!("gypaete-link-{}-{test}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
-        for directory in ["run", "data", "config"] {
+        for directory in ["run", "data", "config", "xdg", ".local/share/gypaete"] {
             fs::create_dir_all(root.join(directory)).expect("create the directories");
             fs::set_permissions(root.join(directory), fs::Permissions::from_mode(0o700))
                 .expect("keep them to the user");
         }
         let base = 40_000 + (std::process::id() % 2000) as u16 * 10;
         let port = base + NEXT_PORT.fetch_add(1, Ordering::Relaxed);
-        let computer = Computer { root, port };
+        let computer = Computer {
+            root,
+            port,
+            users,
+            program: PathBuf::from(LINK),
+        };
         computer.write_book(&format!(
             r#"{{"accepting": true, "port": {port}, "bind": ["127.0.0.1"], "local_network": false, "computers": []}}"#
         ));
@@ -55,11 +76,19 @@ impl Computer {
     }
 
     fn data(&self) -> PathBuf {
-        self.root.join("data")
+        if self.users {
+            self.root.join(".local/share/gypaete")
+        } else {
+            self.root.join("data")
+        }
     }
 
     fn runtime(&self) -> RuntimeDir {
-        RuntimeDir::new(self.root.join("run"))
+        if self.users {
+            RuntimeDir::new(self.root.join("xdg/gypaete"))
+        } else {
+            RuntimeDir::new(self.root.join("run"))
+        }
     }
 
     fn write_book(&self, text: &str) {
@@ -74,17 +103,26 @@ impl Computer {
 
     /// A command of the link, run on this computer.
     fn command(&self, args: &[&str]) -> Command {
-        let mut command = Command::new(LINK);
+        self.command_of(&self.program, args)
+    }
+
+    /// A command of `program`, run on this computer: with its variables
+    /// only, and none of the user.
+    fn command_of(&self, program: &Path, args: &[&str]) -> Command {
+        let mut command = Command::new(program);
         command
             .args(args)
             .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("HOME", &self.root)
             .env("XDG_CONFIG_HOME", self.root.join("config"))
-            .env("GYPAETE_RUNTIME_DIR", self.root.join("run"))
-            .env("GYPAETE_DATA_DIR", self.data())
+            .env("XDG_RUNTIME_DIR", self.root.join("xdg"))
+            .env("GYPAETE_RUNTIME_DIR", self.runtime().path())
             .env("GYPAETE_BIN", gypaete())
             .env("GYPAETE_LOG", "debug");
+        if !self.users {
+            command.env("GYPAETE_DATA_DIR", self.data());
+        }
         command
     }
 
@@ -172,9 +210,12 @@ impl Computer {
     }
 
     fn log(&self) -> String {
-        let mut log = fs::read_to_string(self.root.join("run/link.log")).unwrap_or_default();
+        let mut log =
+            fs::read_to_string(self.runtime().path().join("link.log")).unwrap_or_default();
         log.push_str(&fs::read_to_string(self.root.join("link.err")).unwrap_or_default());
-        log.push_str(&fs::read_to_string(self.root.join("run/daemon.log")).unwrap_or_default());
+        log.push_str(
+            &fs::read_to_string(self.runtime().path().join("daemon.log")).unwrap_or_default(),
+        );
         log
     }
 }
@@ -184,7 +225,7 @@ impl Drop for Computer {
         let _ = self.run(&["stop"]);
         let _ = Command::new(gypaete())
             .args(["daemon", "stop"])
-            .env("GYPAETE_RUNTIME_DIR", self.root.join("run"))
+            .env("GYPAETE_RUNTIME_DIR", self.runtime().path())
             .env("GYPAETE_DATA_DIR", self.data())
             .stdin(Stdio::null())
             .output();
@@ -648,4 +689,320 @@ fn a_key_or_a_list_others_could_read_or_change_is_not_used() {
     assert!(!listed.status.success());
     let said = String::from_utf8_lossy(&listed.stderr).into_owned();
     assert!(said.contains("can be changed by other users"), "{said}");
+}
+
+/// A link that a client starts is given the runtime directory. With the
+/// directories of the user, it is no trial for all that: once paired, it
+/// writes the entry that starts it with the session, and writes it again
+/// when it starts and finds none (ADR 0062). A trial writes none.
+#[test]
+fn a_link_with_the_directories_of_the_user_writes_its_autostart_entry() {
+    let laptop = Computer::like_the_users("autostart", "laptop");
+    let desktop = Computer::new("autostart", "desktop");
+    pair(&laptop, "laptop", &desktop, "desktop");
+    let entry = laptop.root.join("config/autostart/gypaete-link.desktop");
+    let written = fs::read_to_string(&entry).expect("the entry is written at the pairing");
+    assert!(written.contains("gypaete-link run\n"), "{written}");
+    assert!(
+        !desktop.root.join("config/autostart").exists(),
+        "a trial writes no entry"
+    );
+
+    fs::remove_file(&entry).expect("remove the entry");
+    laptop.run(&["stop"]);
+    laptop.start(None);
+    assert_eq!(
+        fs::read_to_string(&entry).expect("written again as the link starts"),
+        written
+    );
+}
+
+/// Restarting the daemon replaces a link of another build by the one
+/// beside the program that restarts it, and leaves one of the same build
+/// as it is (ADR 0062).
+#[test]
+fn restarting_the_daemon_replaces_a_link_of_another_build() {
+    let mut laptop = Computer::new("replaced", "laptop");
+    // Another path is another build. A link rather than a copy: a file
+    // being written cannot be run, and other tests start programs
+    // meanwhile, which can hold it open for an instant.
+    let directory = Path::new(LINK).with_file_name(format!("other-build-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&directory);
+    fs::create_dir_all(&directory).expect("create it");
+    let other = directory.join("gypaete-link");
+    fs::hard_link(LINK, &other).expect("another build of the link");
+    laptop.program = other.clone();
+    laptop.start(None);
+    let build = |computer: &Computer| {
+        gypaete_client::ask_link(&computer.runtime(), serde_json::json!({"ask": "status"}))
+            .expect("asked")
+            .expect("a link runs")["build"]
+            .as_str()
+            .map(str::to_owned)
+    };
+    assert_eq!(build(&laptop), gypaete_proto::local::build_of(&other));
+
+    let restart = |computer: &Computer| {
+        let restarted = computer
+            .command_of(&gypaete(), &["daemon", "restart"])
+            .stdin(Stdio::null())
+            .output()
+            .expect("restart");
+        assert!(restarted.status.success(), "{restarted:?}");
+    };
+    restart(&laptop);
+    laptop.program = PathBuf::from(LINK);
+    let this_build = gypaete_proto::local::build_of(Path::new(LINK));
+    assert_eq!(build(&laptop), this_build, "{}", laptop.log());
+
+    let process = fs::read_to_string(laptop.runtime().link_lock()).expect("its lock");
+    restart(&laptop);
+    assert_eq!(build(&laptop), this_build);
+    assert_eq!(
+        fs::read_to_string(laptop.runtime().link_lock()).expect("its lock"),
+        process,
+        "the link of this build is kept"
+    );
+    let _ = fs::remove_dir_all(&directory);
+}
+
+/// The window pairs, lets in or not, and forgets through the socket of the
+/// link, as the command line does in a terminal (ADR 0062).
+#[test]
+fn the_window_pairs_closes_and_forgets_through_the_socket_of_the_link() {
+    use gypaete_client::{Pairing, PairingNews, ask_link};
+
+    let laptop = Computer::new("window", "laptop");
+    let desktop = Computer::new("window", "desktop");
+    laptop.start(None);
+    desktop.start(None);
+    let told = || {
+        let (sender, told) = mpsc::channel();
+        (move |news| drop(sender.send(news)), told)
+    };
+    let next = |told: &mpsc::Receiver<PairingNews>| {
+        told.recv_timeout(PATIENCE)
+            .expect("the pairing says something")
+    };
+
+    let (hear, asked_told) = told();
+    let asked = Pairing::ask(&laptop.runtime(), Path::new(LINK), hear).expect("asked");
+    let PairingNews::Waiting { line, seconds } = next(&asked_told) else {
+        panic!("the line is shown first");
+    };
+    assert_eq!(seconds, 120);
+    let (hear, joining_told) = told();
+    let joining = Pairing::join(&desktop.runtime(), Path::new(LINK), &line, hear).expect("joining");
+    let (PairingNews::Code { code, .. }, PairingNews::Code { code: same, .. }) =
+        (next(&asked_told), next(&joining_told))
+    else {
+        panic!("both show a code");
+    };
+    assert_eq!(code, same);
+    asked.answer(true).expect("yes on the laptop");
+    joining.answer(true).expect("yes on the desktop");
+    let PairingNews::Paired {
+        name: desktop_name, ..
+    } = next(&asked_told)
+    else {
+        panic!("paired on the laptop");
+    };
+    let PairingNews::Paired {
+        name: laptop_name, ..
+    } = next(&joining_told)
+    else {
+        panic!("paired on the desktop");
+    };
+    laptop
+        .connect_to(&desktop_name)
+        .expect("the laptop reaches the desktop");
+
+    let answer = ask_link(
+        &desktop.runtime(),
+        serde_json::json!({"ask": "accept", "on": false}),
+    )
+    .expect("asked")
+    .expect("a link runs");
+    assert_eq!(answer, serde_json::json!({"ok": true}));
+    assert!(
+        desktop.book().contains("\"accepting\": false"),
+        "{}",
+        desktop.book()
+    );
+    // The window waits for the link to say that it is closed, as here.
+    let status = || {
+        ask_link(&desktop.runtime(), serde_json::json!({"ask": "status"}))
+            .expect("asked")
+            .expect("a link runs")
+    };
+    let accepting = |wanted: bool| {
+        let until = Instant::now() + PATIENCE;
+        while status()["accepting"] != wanted && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        status()
+    };
+    accepting(false);
+    let refused = laptop
+        .connect_to(&desktop_name)
+        .expect_err("the desktop lets nobody in");
+    assert!(refused.contains("does not answer"), "{refused}");
+    ask_link(
+        &desktop.runtime(),
+        serde_json::json!({"ask": "accept", "on": true}),
+    )
+    .expect("open again");
+    // On the port it had, though it was given up a moment before.
+    let open = accepting(true);
+    assert_eq!(open["accepting"], true, "{open}");
+    assert!(open.get("bind_error").is_none(), "{open}");
+    laptop
+        .connect_to(&desktop_name)
+        .expect("the laptop comes in again");
+
+    let forget = serde_json::json!({"ask": "forget", "name": laptop_name});
+    ask_link(&desktop.runtime(), forget.clone()).expect("forgotten");
+    assert!(!desktop.book().contains("\"key\""), "{}", desktop.book());
+    let again = ask_link(&desktop.runtime(), forget).expect_err("forgotten already");
+    assert!(again.to_string().contains("no computer called"), "{again}");
+}
+
+/// A no on either computer ends the pairing on both, and keeps nothing.
+#[test]
+fn a_pairing_refused_in_the_window_keeps_nothing() {
+    use gypaete_client::{Pairing, PairingNews};
+
+    let laptop = Computer::new("window-no", "laptop");
+    let desktop = Computer::new("window-no", "desktop");
+    laptop.start(None);
+    desktop.start(None);
+    let (sender, asked_told) = mpsc::channel();
+    let asked = Pairing::ask(&laptop.runtime(), Path::new(LINK), move |news| {
+        let _ = sender.send(news);
+    })
+    .expect("asked");
+    let next = |told: &mpsc::Receiver<PairingNews>| told.recv_timeout(PATIENCE).expect("told");
+    let PairingNews::Waiting { line, .. } = next(&asked_told) else {
+        panic!("the line first");
+    };
+    let (sender, joining_told) = mpsc::channel();
+    let joining = Pairing::join(&desktop.runtime(), Path::new(LINK), &line, move |news| {
+        let _ = sender.send(news);
+    })
+    .expect("joining");
+    assert!(matches!(next(&asked_told), PairingNews::Code { .. }));
+    assert!(matches!(next(&joining_told), PairingNews::Code { .. }));
+    joining.answer(false).expect("not the same on the desktop");
+    asked.answer(true).expect("yes on the laptop");
+    for told in [&asked_told, &joining_told] {
+        let ended = next(told);
+        assert!(matches!(ended, PairingNews::Ended(_)), "{ended:?}");
+    }
+    assert!(!laptop.book().contains("\"key\""), "{}", laptop.book());
+    assert!(!desktop.book().contains("\"key\""), "{}", desktop.book());
+}
+
+/// Disconnecting refuses a computer both ways until it is connected again,
+/// without forgetting it (ADR 0062).
+#[test]
+fn a_computer_disconnected_while_connected_is_refused_both_ways_until_connected_again() {
+    let laptop = Computer::new("disconnected", "laptop");
+    let desktop = Computer::new("disconnected", "desktop");
+    pair(&laptop, "laptop", &desktop, "desktop");
+    let (hung_up, gone) = mpsc::channel();
+    laptop.start(None);
+    let connected = Client::connect_to_computer(
+        &laptop.runtime(),
+        "desktop",
+        Path::new(LINK),
+        "gypaete-link tests",
+        move |event| {
+            if event == ClientEvent::Disconnected {
+                let _ = hung_up.send(());
+            }
+        },
+    )
+    .expect("the laptop reaches the desktop");
+
+    let off = desktop.run(&["computer", "disconnect", "laptop"]);
+    assert!(off.status.success(), "{off:?}");
+    gone.recv_timeout(PATIENCE)
+        .expect("the connection of the laptop ends at once");
+    assert!(is_closed(&connected));
+    let listed = String::from_utf8_lossy(&desktop.run(&["computer", "list"]).stdout).into_owned();
+    assert!(listed.contains("disconnected here"), "{listed}");
+
+    let refused = laptop.connect_to("desktop").expect_err("refused since");
+    assert!(refused.contains("disconnected this computer"), "{refused}");
+    let refused = desktop.connect_to("laptop").expect_err("not dialed either");
+    assert!(refused.contains("laptop is disconnected here"), "{refused}");
+    assert!(
+        desktop.book().contains("\"name\": \"laptop\""),
+        "not forgotten"
+    );
+
+    let on = desktop.run(&["computer", "connect", "laptop"]);
+    assert!(on.status.success(), "{on:?}");
+    laptop.connect_to("desktop").expect("let in again");
+    desktop.connect_to("laptop").expect("dialed again");
+}
+
+/// Offline, a computer has no connection either way and binds nothing; it
+/// pairs once it is left (ADR 0062).
+#[test]
+fn an_offline_computer_has_no_connection_and_binds_nothing() {
+    let laptop = Computer::new("offline", "laptop");
+    let desktop = Computer::new("offline", "desktop");
+    pair(&laptop, "laptop", &desktop, "desktop");
+    let (hung_up, gone) = mpsc::channel();
+    laptop.start(None);
+    let connected = Client::connect_to_computer(
+        &laptop.runtime(),
+        "desktop",
+        Path::new(LINK),
+        "gypaete-link tests",
+        move |event| {
+            if event == ClientEvent::Disconnected {
+                let _ = hung_up.send(());
+            }
+        },
+    )
+    .expect("the laptop reaches the desktop");
+
+    let off = desktop.run(&["computer", "offline", "on"]);
+    assert!(off.status.success(), "{off:?}");
+    gone.recv_timeout(PATIENCE)
+        .expect("the connection of the laptop ends at once");
+    assert!(is_closed(&connected));
+    let status = || {
+        gypaete_client::ask_link(&desktop.runtime(), serde_json::json!({"ask": "status"}))
+            .expect("asked")
+            .expect("a link runs")
+    };
+    let until = Instant::now() + PATIENCE;
+    while status()["addresses"] != serde_json::json!([]) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let offline = status();
+    assert_eq!(offline["offline"], true, "{offline}");
+    assert_eq!(offline["accepting"], false, "{offline}");
+    let listed = String::from_utf8_lossy(&desktop.run(&["computer", "list"]).stdout).into_owned();
+    assert!(listed.contains("This computer is offline"), "{listed}");
+
+    let refused = laptop.connect_to("desktop").expect_err("nobody answers");
+    assert!(refused.contains("is offline"), "{refused}");
+    let refused = desktop.connect_to("laptop").expect_err("reaches nobody");
+    assert!(refused.contains("this computer is offline"), "{refused}");
+    let mut pairing = desktop.pair(&[]);
+    let said = pairing.expect("offline");
+    assert!(said.contains("offline"), "{said}");
+
+    let on = desktop.run(&["computer", "offline", "off"]);
+    assert!(on.status.success(), "{on:?}");
+    let until = Instant::now() + PATIENCE;
+    while status()["accepting"] != true && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    laptop.connect_to("desktop").expect("let in again");
+    desktop.connect_to("laptop").expect("reaches it again");
 }

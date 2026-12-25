@@ -31,6 +31,9 @@ const WAITING_WIDTH: Pixels = px(96.);
 /// What is under the list.
 const ADD_A_REPOSITORY: &str = "+ Add a repository";
 const SETTINGS: &str = "Settings";
+/// How wide the dot that says whether the other computers come in is, and
+/// how high.
+pub(super) const INDICATOR_DOT: Pixels = px(7.);
 
 /// How far the eye is from the side of the window: in the middle of a folded
 /// list.
@@ -190,7 +193,8 @@ impl Workspace {
         }
         // Where it is shown, the proposal or the request itself is.
         if self.place != *place
-            && let Some(proposed) = status::proposed(tabs).or_else(|| status::lost(tabs))
+            && let Some(proposed) =
+                status::proposed(tabs, self.left_proposals(place)).or_else(|| status::lost(tabs))
         {
             return Some(proposed);
         }
@@ -971,7 +975,7 @@ impl Workspace {
         let indicator = self.others.indicator().map(|indicator| {
             let dot = div()
                 .flex_shrink_0()
-                .size(px(7.))
+                .size(INDICATOR_DOT)
                 .rounded_full()
                 .when(indicator.open, |dot| dot.bg(colors.done))
                 .when(!indicator.open, |dot| {
@@ -983,7 +987,13 @@ impl Workspace {
                 .flex()
                 .items_center()
                 .gap(px(6.))
+                .cursor_pointer()
+                .hover(move |style| style.text_color(colors.title_on_stone))
                 .tooltip(Tip::ours(indicator.in_a_sentence(), look))
+                // The page where all of it is changed (ADR 0062).
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.open_computers(window, cx);
+                }))
                 .child(dot)
                 .when(!look.folded, |line| line.child(small(indicator.in_words())))
         });

@@ -25,7 +25,7 @@ the [user guide](guide.md).
 | The work of a worktree that is ready reviewed by a second Claude Code that did not write it, its blocking points sent back to the author for three reviews at most, said on the line and in the question of the merge, notified once it is over, turned off per repository (the first step of ADR-0058) | 3 | Implemented for Claude Code as author. Tried in tests, and once on 2026-12-25 with Claude Code 2.1.347 on a throwaway repository of two files: the reviewer found a test missing, the author added it, and the second review found nothing blocking, in 14 seconds. The window and the notification are tried in tests only. Not yet tried on this repository |
 | The review in words of a worktree that is ready, beside its terminal, named "Review" with a dot until seen: what it does for the user, what to look at in gold, what is good to know, each with who says it (Gypaete, the second agent, or its author in italics); a point or a request sent to its author, and a merge from there; the card of `gypaete ready` and the areas of `.gypaete/areas` (the first step of ADR-0059) | 3 | Implemented, tried in tests only. Not yet tried with a real agent writing its card |
 | The pictures of the window on that page: drawn by Gypaete with `.gypaete/pictures` as soon as a worktree is ready, before on main and after in the worktree, at the lowest priority, and compared to the pixel; not drawn again when nothing `.gypaete/pictures-from` names changed | 3 | Implemented, tried in tests, and once on 2026-12-25 on a copy of this repository with a daemon of its own: 3 min 41 s for main and 3 min 43 s for the worktree, each built from nothing with the cache of sccache, 214 MB for each set of 249 pictures, a build directory of 3.9 GB for the folder of main; 4 scenes of 249 changed, where the heading that was renamed is. The compilations that go through the shared sccache server run at its priority, not at the lowest. Not yet tried on worktrees that are merged here |
-| A request that is off topic handed over to the agent that is on its subject, or proposed as a session in its worktree or in a new one | 3 | Implemented; Claude Code did its part in a few tries, on a throwaway repository. That it is told of a proposal the user dismissed, with or without a reason, is tried in tests only, with stand-ins |
+| A request that is off topic handed over to the agent that is on its subject, or proposed as a session in its worktree or in a new one | 3 | Implemented; Claude Code did its part in a few tries, on a throwaway repository. That it is told of a proposal the user dismissed, with or without a reason, is tried in tests only, with stand-ins. That a proposal stays through a restart of the daemon and while its session is stopped, was tried with a stand-in for the agent, from the command line. That one of a closed session is shown in the main working tree and started from there is tried in a window test. That the window shows one on the tab of a stopped session, and starts it from there, was not tried |
 | What agents ask, the documents to accept and the points to follow, in one panel by project, kept on disk; the answers given to the agent as a message | 3 | Implemented for Claude Code, tried in tests; the real one asked, and went on with the answer, in a few tries on a throwaway repository |
 | An explanation an agent writes with `gypaete tell`, read on a sheet beside its terminal, selected and copied | 3 | Implemented for Claude Code, tried in tests; the command was run by hand in a session, not yet by the real agent |
 | A word in the window when a second agent is opened in a folder where one runs | 3 | Implemented, tried in tests only |
@@ -37,7 +37,8 @@ the [user guide](guide.md).
 | Commit from the window of what is not committed in a working tree, all of it, with a message of the user, refused while an agent there is not at rest | 3 | Implemented, tried in tests only |
 | Two computers of one user: `gypaete-link`, pairing in a terminal by six digits shown on both, forgetting a computer, accepting turned off, and `gypaete --computer <name>` | 4 | Implemented without the window; tried in tests and by hand with two computers on one, on the loopback interface. Finding them by mDNS is not tried |
 | The other computer in the window: one connection to each, a repository of both shown once, its worktrees labelled with its name and grayed while it does not answer, the arrow beside the "+", what waits there in the panel, and whether this computer is open and to how many it is connected | 4 | Implemented, tried in tests only, with a second daemon and a stand-in for the link |
-| The icon for the other computer, pairing from the window, main branches that follow each other, relays, QR pairing, Android client | 4 | Planned |
+| The page "Computers", opened by the indicator: this computer open, closed or offline, a computer disconnected and connected again, pairing in both directions with the computers of the local network that wait to be paired, forgetting a computer after a question, a link of another build said and restarted | 4 | Implemented; tried with two links on one computer, in a window test and by hand, not between two computers. What was not tried is said below |
+| The icon for the other computer, main branches that follow each other, relays, QR pairing, Android client | 4 | Planned |
 | GitHub pull requests and CI status | 6 | Planned |
 | macOS, push notifications, Windows, structured (ACP) mode, minimal editor, plugins | 7 | Planned |
 
@@ -86,6 +87,27 @@ The X11 backend is compiled in but has not been tried.
   reached again once the link said it heard it. The other ways of trying
   again, when it connects to this one or on a click, are not tried, nor the
   window with the real link, nor between two computers.
+- **The page "Computers"** was tried in a window test with two real links,
+  each with directories of its own and a port of 127.0.0.1: the page opened
+  from the indicator, a pairing asked there and joined by the other link from
+  its command line, the same code on both, this computer closed and opened
+  again at once, the other computer disconnected from its menu and
+  connected again from its line, this computer offline and open again, and
+  the other computer forgotten after the question. In the tests of the link,
+  a computer disconnected while connected is hung up on and refused both
+  ways, with words that say so on each, until it is connected again; offline,
+  a computer hangs up on the others, binds nothing, reaches nobody and pairs
+  with none, and is reached again once it is left. Opening this computer
+  again at once after closing it found the port still held by the
+  connections of the endpoint closed a moment before, which is fixed. Through the socket of the
+  link, as the window asks it, a pairing refused on either side keeps
+  nothing. The list of the local network was tried by hand between two links
+  on one computer: one that waits is listed within five seconds, and stays
+  listed about fifteen seconds after it stopped waiting. Not tried: choosing
+  in that list by a click, joining from the page, and "Restart the link".
+  Replacing a link of another build was tried through `gypaete daemon
+  restart`. The autostart entry was tried in a test whose
+  directories are laid out as the user's, not in a real session.
 - **Merging** was tried on 2026-12-25 on a throwaway repository with a
   `.gypaete/check`, with Claude Code 2.1.347 on Haiku 5.5 in the worktrees,
   driven through the client protocol as the window drives it, not by clicks
