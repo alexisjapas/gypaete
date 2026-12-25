@@ -1,0 +1,184 @@
+// The terminal of a session: its frames, its lines, and what a client sends it (ADR 0015).
+
+syntax = "proto3";
+
+package gypaete;
+
+message GridSize {
+  uint32 cols = 1;
+  uint32 rows = 2;
+}
+
+// What a client needs to draw a terminal, or what changed since the previous
+// frame the same client received (ADR 0015).
+message Frame {
+  // `rows` holds every row: forget the previous content. Always set in the
+  // first frame of a subscription and when `size` changes.
+  bool full = 1;
+  GridSize size = 2;
+  // The rows that changed, in any order.
+  repeated Row rows = 3;
+  // Absent when the cursor is hidden or scrolled out of view.
+  Cursor cursor = 4;
+  // Number of lines the view is scrolled back into the history.
+  uint32 display_offset = 5;
+  // Default colors, as 0x00RRGGBB.
+  fixed32 foreground = 6;
+  fixed32 background = 7;
+  // Input modes the program asked for, as a set of bits:
+  //   1    cursor keys send application sequences
+  //   2    pasted text is wrapped in bracketed-paste markers
+  //   4    the alternate screen is active
+  //   8    on the alternate screen, the wheel sends cursor keys
+  //   16   mouse: presses and releases are reported
+  //   32   mouse: movement with a button held is reported
+  //   64   mouse: every movement is reported
+  //   128  mouse: SGR encoding
+  //   256  mouse: UTF-8 encoding of large coordinates
+  //   512  gaining and losing the focus is reported
+  // A receiver ignores the bits it does not know.
+  uint32 modes = 8;
+  // Which lines the rows are (ADR 0034). Absent from a sender that does not
+  // number lines: `ReadLines` is then not to be asked either.
+  LineNumbers lines = 9;
+}
+
+// A line keeps its number for as long as the terminal holds it, on the
+// screen and then in the history. Numbers go up by one from a line to the
+// next. A frame is not sent for a change of `first` or `oldest` alone:
+// they are those of the moment the frame was made.
+message LineNumbers {
+  // Changes when lines cannot be followed any more: the size changed, the
+  // history was cleared, a program took or left the alternate screen. The
+  // numbers of another numbering name nothing. Never 0.
+  uint32 numbering = 1;
+  // The line in the first row of the frame.
+  uint64 first = 2;
+  // The oldest line the terminal holds.
+  uint64 oldest = 3;
+}
+
+// Asks for the text of lines, wherever they are: on the screen of the
+// client, elsewhere in the history or on the screen of the program.
+message ReadLines {
+  // As in `LineNumbers`.
+  uint32 numbering = 1;
+  // The first line asked for.
+  uint64 first = 2;
+  // How many. The answer can hold fewer.
+  uint32 count = 3;
+}
+
+// Answer to `ReadLines`: the lines from `ReadLines.first` on. None when the
+// terminal does not hold that line, or when the numbering is over.
+message Lines {
+  repeated Line lines = 1;
+}
+
+// The text of one row.
+message Line {
+  // One character for each cell from the left, without the blanks at the
+  // end. U+0000 is the second half of a wide character, and U+0001 the cell
+  // left empty at the end of a row where a wide character did not fit.
+  string cells = 1;
+  // Combining characters, in the order they apply.
+  repeated Combining combining = 2;
+  // The line goes on in the next row.
+  bool goes_on = 3;
+}
+
+message Row {
+  // Counted from the top of the view, from zero.
+  uint32 index = 1;
+  // The cells of the row from the left, 12 bytes each:
+  //   bytes 0-3   the character, a Unicode scalar value, little endian
+  //   bytes 4-6   foreground: red, green, blue
+  //   bytes 7-9   background: red, green, blue
+  //   bytes 10-11 flags, little endian:
+  //                 1 bold, 2 italic, 4 underline, 8 strikeout,
+  //                 16 wide character (the next cell is its second half),
+  //                 32 second half of a wide character (nothing to draw),
+  //                 64 on the last cell of a row: the line goes on in the
+  //                    next row (nothing to draw)
+  // There is at least one cell. When there are fewer cells than columns,
+  // the last one is repeated to the end of the row.
+  bytes cells = 2;
+  // Combining characters, in the order they apply.
+  repeated Combining combining = 3;
+}
+
+message Combining {
+  uint32 col = 1;
+  // A Unicode scalar value.
+  uint32 character = 2;
+}
+
+enum CursorShape {
+  CURSOR_SHAPE_UNSPECIFIED = 0;
+  CURSOR_SHAPE_BLOCK = 1;
+  CURSOR_SHAPE_HOLLOW_BLOCK = 2;
+  CURSOR_SHAPE_BEAM = 3;
+  CURSOR_SHAPE_UNDERLINE = 4;
+}
+
+message Cursor {
+  uint32 col = 1;
+  uint32 row = 2;
+  CursorShape shape = 3;
+  // As 0x00RRGGBB.
+  fixed32 color = 4;
+}
+
+// Asks for the next frame. The answer comes when the screen differs from the
+// previous frame sent for the same subscription, which can be much later.
+// At most one such request is pending per subscription.
+message NextFrame {}
+
+// Bytes for the program: typed text, encoded keys, pasted text.
+message Input {
+  bytes data = 1;
+  // The bytes are a report the program asked for, such as a mouse event:
+  // unlike typing, it does not bring the view back to the bottom of the
+  // history.
+  bool report = 2;
+}
+
+message Resize {
+  GridSize size = 1;
+  // Size of one cell in pixels, for programs that ask; 0 when unknown.
+  uint32 cell_width = 2;
+  uint32 cell_height = 3;
+}
+
+// Scrolls the view of the client that asks through the history. Each
+// client attached to a session has a position of its own (ADR 0021), and
+// what one scrolls to is not seen by another. What a client types brings
+// its own view back to the bottom.
+message Scroll {
+  // Positive goes back in time.
+  sint32 lines = 1;
+}
+
+// The colors a client draws a terminal with, each as 0x00RRGGBB (ADR 0026).
+// A color that a program gave as red, green and blue is not one of these,
+// and is drawn as it was given.
+message Palette {
+  // The 16 ANSI colors: 8 normal, then 8 bright. The rest of the 256 are the
+  // same for everyone.
+  repeated fixed32 ansi = 1;
+  fixed32 foreground = 2;
+  fixed32 background = 3;
+  fixed32 cursor = 4;
+}
+
+message Bell {}
+
+// Sent to the clients attached to the session.
+message TerminalEvent {
+  string session = 1;
+  oneof event {
+    Bell bell = 2;
+    // The program asked to copy this text to the clipboard.
+    string clipboard_store = 3;
+  }
+}

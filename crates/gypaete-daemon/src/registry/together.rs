@@ -24,10 +24,9 @@ use gypaete_proto::{
 use gypaete_term::pty::Command;
 use gypaete_term::{LineText, Snapshot};
 
-use super::{
-    Event, Listing, Pending, Registry, Request, Starting, Work, close_and_wait, emulator, environ,
-    what_runs,
-};
+use super::requests::{Work, close_and_wait, what_runs};
+use super::starting::{Starting, emulator, environ};
+use super::{Event, Listing, Pending, Registry, Request};
 use crate::combine::{CHECK_SCRIPT, Checked, Outcome, Repaired};
 use crate::launcher::Launch;
 use crate::messages::Topic;
@@ -80,6 +79,10 @@ struct Following {
     checking: bool,
     /// The worktrees of that set, at the commits they have now.
     going: Vec<Agreed>,
+    /// The listing that a daemon which started asked for, for those that are
+    /// still late to be asked again: nothing is decided before it is in. A
+    /// listing begun after it can be in first, and says nothing of them.
+    restoring: Option<u64>,
 }
 
 struct UnderWay {
@@ -1142,6 +1145,12 @@ impl Registry {
             .following
             .entry(repository.to_owned())
             .or_default();
+        if let Some(restoring) = following.restoring {
+            if ticket != restoring {
+                return;
+            }
+            following.restoring = None;
+        }
         if ticket >= following.ticket {
             following.ticket = ticket;
             listed.clone_into(&mut following.listed);
@@ -1171,12 +1180,16 @@ impl Registry {
             return;
         };
         let Some(following) = self.merges.following.get(repository) else {
-            // Kept by a daemon that stopped: the next listing tells.
-            self.list_to_update(repository.to_owned(), super::Listing::Changed);
+            // Kept by a daemon that stopped: the next listing tells. Those
+            // that are still late are asked again, as the line that asked
+            // them went with that daemon.
+            let ticket = self.next_ticket.load(Ordering::Relaxed);
+            self.list_to_update(repository.to_owned(), super::Listing::MergedTogether);
             self.merges.following.insert(
                 repository.to_owned(),
                 Following {
-                    ticket: self.next_ticket.load(Ordering::Relaxed),
+                    ticket,
+                    restoring: Some(ticket),
                     ..Following::default()
                 },
             );
@@ -1194,6 +1207,9 @@ impl Registry {
             let readiness = worktree.and_then(|worktree| worktree.readiness.as_ref());
             match (worktree, readiness) {
                 (Some(_), _) if self.updates.waits_for(repository, &agreed.name) => return,
+                // An agent says that it is ready before its turn ends: what
+                // it does until then would not be merged.
+                (Some(_), _) if self.is_at_work(repository, &agreed.name) => return,
                 (Some(worktree), Some(readiness)) if readiness.is_ready() => {
                     ready.push((agreed.clone(), worktree.head.clone()));
                 }
@@ -1223,6 +1239,16 @@ impl Registry {
         if begun.is_err() {
             self.end_the_set(repository);
         }
+    }
+
+    /// Whether an agent works in a worktree, or waits for the user there.
+    fn is_at_work(&self, repository: &str, name: &str) -> bool {
+        self.listed().iter().any(|session| {
+            session.repository == repository
+                && session.worktree == name
+                && session.exit.is_none()
+                && matches!(session.status, Status::Working | Status::Waiting)
+        })
     }
 
     /// Takes what git told of the agents of a set: those that keep to the

@@ -16,11 +16,11 @@ the [user guide](guide.md).
 | Replacing the daemon without ending a session; a client says when the daemon is another build, when its own build was replaced, and which sessions run in a host of another build | 2 | Implemented, tried from the command line |
 | Sessions that come back after everything was stopped, or after a restart of the machine: listed as stopped, and started again by a click, with what their terminals showed | 2 | Implemented, tried without a real restart of the machine and with a stand-in for the agent |
 | Codex as a second agent: its status, and its conversation taken up again | 2 | Implemented, tried with the real Codex against a stand-in for its model |
-| An agent says that its worktree is ready to be merged, checked against git and shown in the window and in the list of worktrees | 3 | Implemented; Claude Code did its part in one try, on a throwaway repository |
-| Merging a worktree that is ready from the window, on the word of its agent, and removing it with its tabs | 3 | Implemented, tried in tests; a first worktree was merged with it on 2026-12-23 |
-| Several worktrees that are ready, merged one after the other | 3 | Implemented for Claude Code: the agents of those that fell behind and conflict are asked, one at a time, to take the merge in; one without a conflict stays ready and is tested with the main branch when merged, which was tried in tests only |
-| Several worktrees that go together, tested as one with `.gypaete/check` and merged at once; an agent repairs when the tests fail | 3 | Implemented for Claude Code, tried in tests only |
-| Those that conflict in such a set merged next by themselves, once their agents resolved it within the bounds of ADR-0056 and the check passes | 3 | Implemented for Claude Code, tried in tests only |
+| An agent says that its worktree is ready to be merged, checked against git and shown in the window and in the list of worktrees | 3 | Implemented; Claude Code 2.1.347 did its part some twenty times on 2026-12-25, on a throwaway repository |
+| Merging a worktree that is ready from the window, on the word of its agent, and removing it with its tabs | 3 | Implemented, tried in tests; a first worktree was merged with it on 2026-12-23, and others on 2026-12-25 through the client protocol, as the window asks, on a throwaway repository |
+| Several worktrees that are ready, merged one after the other | 3 | Implemented for Claude Code: the agents of those that fell behind and conflict are asked, one at a time, to take the merge in; one without a conflict stays ready and is tested with the main branch when merged. Tried on 2026-12-25 with Claude Code 2.1.347, on a throwaway repository, with main moved by hand |
+| Several worktrees that go together, tested as one with `.gypaete/check` and merged at once; an agent repairs when the tests fail | 3 | Implemented for Claude Code. Tried on 2026-12-25 through the client protocol, on a throwaway repository: sets of two and three, a repair by Claude Code 2.1.347, main moved by hand and the daemon restarted or stopped while the check ran, work left uncommitted in a worktree or in the main working tree |
+| Those that conflict in such a set merged next by themselves, once their agents resolved it within the bounds of ADR-0056 and the check passes | 3 | Implemented for Claude Code. Tried on 2026-12-25 with Claude Code 2.1.347 through the client protocol, on a throwaway repository: two rounds, main moved by hand, an agent interrupted, one closed, the daemon restarted while an agent resolved or before it was asked, and a check that failed for a set of one |
 | A request that is off topic handed over to the agent that is on its subject, or proposed as a session in its worktree or in a new one | 3 | Implemented; Claude Code did its part in a few tries, on a throwaway repository. That it is told of a proposal the user dismissed, with or without a reason, is tried in tests only, with stand-ins |
 | What agents ask, the documents to accept and the points to follow, in one panel by project, kept on disk; the answers given to the agent as a message | 3 | Implemented for Claude Code, tried in tests; the real one asked, and went on with the answer, in a few tries on a throwaway repository |
 | An explanation an agent writes with `gypaete tell`, read on a sheet beside its terminal, selected and copied | 3 | Implemented for Claude Code, tried in tests; the command was run by hand in a session, not yet by the real agent |
@@ -56,6 +56,15 @@ The X11 backend is compiled in but has not been tried.
   stand-in for Claude Code, not with the real one.
 - **The icon of the notification area** is tested on a session bus of its own, and
   was seen in one panel only, that of COSMIC, before its last changes.
+- **Merging** was tried on 2026-12-25 on a throwaway repository with a
+  `.gypaete/check`, with Claude Code 2.1.347 on Haiku 5.5 in the worktrees,
+  driven through the client protocol as the window drives it, not by clicks
+  in a window: one worktree alone, sets merged at once, worktrees made late by
+  a commit on main with and without a conflict, sets that went on through
+  their conflicts for two rounds, a check that failed and was repaired, agents
+  interrupted or closed, the daemon restarted or stopped in the middle, and
+  main moved by hand in the middle. What the window shows of it was looked at
+  in the pictures of its tests only.
 - **In daily work:** the owner said on 2026-12-25 that Gypaete is the tool they
   use every day, with Claude Code on NixOS. That covers the daemon, the
   sessions, the worktrees and the status of agents, not each thing listed above.

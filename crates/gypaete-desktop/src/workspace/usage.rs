@@ -9,7 +9,7 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use gpui::{AnyElement, Context, Hsla, SharedString, div, prelude::*, px};
+use gpui::{AnyElement, Context, Hsla, SharedString, Window, div, prelude::*, px};
 use gypaete_client::{AgentInfo, Usage, UsageLimit};
 
 use super::Workspace;
@@ -193,6 +193,37 @@ impl Workspace {
                 });
             })
         });
+    }
+
+    /// Asks the daemon again for the agents that can be started by their
+    /// name, away from the UI thread: which are installed, and which the
+    /// user wants offered. One question at a time, as for the worktrees.
+    /// Asks the daemon what the agents last said of their limits.
+    pub(super) fn list_usage(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        if self.listing_usage {
+            self.listing_usage_again = true;
+            return;
+        }
+        self.listing_usage = true;
+        let listing = cx.background_spawn(async move { client.list_usage() });
+        cx.spawn_in(window, async move |this, cx| {
+            let listed = listing.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.listing_usage = false;
+                // A daemon older than this window knows nothing of them:
+                // nothing is shown.
+                this.usage = listed.unwrap_or_default();
+                this.redraw_at_the_next_reset(cx);
+                if std::mem::take(&mut this.listing_usage_again) {
+                    this.list_usage(window, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 }
 
