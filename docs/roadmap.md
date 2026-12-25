@@ -358,6 +358,26 @@ is made for it. All of this is planned, none of it exists.
   small arrow beside the button.
 - iroh transport for the client protocol.
 - Pairing by QR code; listing and revoking paired devices.
+
+For the two computers, the steps proposed on 2026-12-25 with
+[ADR-0050](adr/0050-other-computers-are-reached-through-a-link-program-over-iroh.md)
+to [ADR-0053](adr/0053-a-branch-reaches-the-main-of-another-computer-by-git-over-the-link.md),
+which are not accepted yet. Each one is used before the next is started.
+
+1. **The desktop from the command line of the laptop.** The program
+   `gypaete-link`, the pairing with a code on both screens, in a terminal, and
+   forgetting a computer; `gypaete --computer <name>` for every command. Agents
+   run on the desktop and are started, listed, attached to and answered from
+   the laptop. A worktree of the desktop is merged on the desktop and reaches
+   the laptop through the remote, as today.
+2. **The desktop in the window of the laptop.** One connection per computer;
+   a repository shown once, its worktrees saying their computer, those of a
+   computer that does not answer grayed; the arrow beside the button that
+   starts a task; what waits on every computer in the panel.
+3. **Branches by git over the link.** A worktree of the desktop merged into the
+   main branch of the laptop, and the desktop made to follow.
+4. **The icon of every computer, and pairing from the window.**
+5. **Another network**: the choice of a relay.
 - Android supervision client: session status, the agent's terminal, sending a
   prompt, answering a permission request.
 - The daemon running on a VPS.

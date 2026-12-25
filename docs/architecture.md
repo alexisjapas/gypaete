@@ -374,7 +374,13 @@ There is one protocol, defined in `gypaete-proto`, and two transports:
   directory, which only its owner can enter. A named pipe on Windows is
   planned.
 - **Remote, planned:** an iroh connection
-  ([ADR-0007](adr/0007-iroh-for-remote-transport-and-pairing.md)).
+  ([ADR-0007](adr/0007-iroh-for-remote-transport-and-pairing.md)). For two
+  computers of one user, proposed and not accepted: a program of its own,
+  `gypaete-link`, carries the socket of the daemon over iroh, and clients
+  hold one connection per computer
+  ([ADR-0050](adr/0050-other-computers-are-reached-through-a-link-program-over-iroh.md)
+  to [ADR-0053](adr/0053-a-branch-reaches-the-main-of-another-computer-by-git-over-the-link.md)).
+  Only a trial exists, on branch `iroh-trial`.
 
 The messages are the same on both. A feature that works locally works remotely
 without extra code, and remote access cannot become a second-class path that

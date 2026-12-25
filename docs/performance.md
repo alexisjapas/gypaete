@@ -443,6 +443,60 @@ Its heap did not grow: it is the part of its program file that is in memory.
 What a selection costs while there is one, and copying a long one, were not
 measured.
 
+## Through iroh, on one computer
+
+A trial for two computers in one window
+([ADR-0050](adr/0050-other-computers-are-reached-through-a-link-program-over-iroh.md)),
+kept out of `main` on branch `iroh-trial`: two bridges of iroh 1.7.0 carry
+the bytes of the socket of a daemon unchanged, without relay and without
+address lookup, and a client of `gypaete-client` times a key echoed by `cat`
+until its screen shows it, with no window. Measured on 2026-12-25 on the
+same machine, release builds, **while other programs were compiling** (load
+average between 3 and 25): these figures compare the paths with each other,
+and are not to be read against the budgets. Each run is 300 keys 40 ms apart,
+except where said.
+
+| A key echoed by `cat` | p50 | p99 |
+|---|---|---|
+| Straight to the daemon (the two runs of three that nothing disturbed) | 0.36 and 0.38 ms | 0.62 and 0.86 ms |
+| Through both bridges, on loopback (three runs) | 0.64 to 0.68 ms | 0.98 to 3.6 ms |
+| Through both bridges, 2 ms of round trip added by the kernel (two runs of 200) | 2.7 and 2.8 ms | 3.3 and 3.5 ms |
+| The same, 30 ms of round trip (two runs of 200) | 30.9 ms | 31.6 and 31.9 ms |
+| The same, 30 ms ± 10 ms (one run of 200) | 30.1 ms | 45.8 ms |
+
+The round trips were added with `netem`, in a network namespace of the user
+that holds both bridges. A key costs one round trip and about 0.3 ms of the
+bridges.
+
+**Cuts.** The kernel dropped every packet of that namespace for a while,
+with a client attached that typed a key every 100 ms.
+
+| Cut | What the client saw |
+|---|---|
+| 5 s | Its screen again 1.0 s after the end of the cut |
+| 10 s | 0.9 s after |
+| 20 s | 3.5 s after |
+| 40 s and 45 s | The connection given up 30 s after the cut began; a new one, tried during the cut, succeeded 5 s after it ended |
+| The client side frozen for 10 s (`SIGSTOP`) | Its screen again at once |
+| Frozen for 60 s | The connection lost as it woke, and its screen again 5 ms later |
+
+A frozen process lets time run, which a computer that sleeps does not: what a
+real sleep does was not measured.
+
+**Weight.** The trial program with the bridges against the same program
+without them.
+
+| | With iroh | Without |
+|---|---|---|
+| Program, stripped | 13.0 MB | 0.9 MB |
+| Crates in its build | 336 | 60 |
+| Clean release build (twice) | 209 and 166 s | 14 and 14 s |
+| Starting and ending at once (500 starts, twice) | 2.04 and 2.05 ms | 1.43 and 1.45 ms |
+
+Each bridge, connected and idle for 60 s: 4.3 and 4.6 ms of processor time,
+about 160 wakeups (three a second), 14.5 to 14.7 MB of resident memory, three
+threads. Connecting took 17 ms the first time, 3 to 4 ms afterwards.
+
 ## Not measured yet
 
 - End-to-end latency, from the key press to the photons.
