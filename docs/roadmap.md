@@ -362,7 +362,7 @@ is made for it. All of this is planned, none of it exists.
 For the two computers, the steps proposed on 2026-12-25 with
 [ADR-0050](adr/0050-other-computers-are-reached-through-a-link-program-over-iroh.md)
 to [ADR-0053](adr/0053-each-computer-merges-into-its-own-main-branch.md),
-ADR-0050 accepted on 2026-12-25, the others not yet. Each one is used before the next is started.
+ADR-0050 and ADR-0052 accepted on 2026-12-25, the others not yet. Each one is used before the next is started.
 
 1. **Each computer from the command line of the other.** The program
    `gypaete-link` on both, the pairing with a code on both screens, in a
@@ -371,7 +371,8 @@ ADR-0050 accepted on 2026-12-25, the others not yet. Each one is used before the
    computer from the other. A worktree is merged on its own computer, and the
    main branches meet through the remote, as today.
 2. **The other computer in the window of each.** One connection per computer;
-   a repository shown once, its worktrees saying their computer, those of a
+   a repository shown once, a worktree of the other computer labelled with its
+   name and listed below those of this one, those of a
    computer that does not answer grayed; the arrow beside the button that
    starts a task; what waits on every computer in the panel.
 3. **Main branches that follow each other by git over the link**, and are

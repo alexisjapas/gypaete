@@ -1,18 +1,19 @@
 # ADR-0052: What a client keeps of a daemon is named by its computer, and a repository is the same on two computers when it has the same first commit
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-25
 - Refines: [ADR-0018](0018-git-is-the-record-of-worktrees.md),
   [ADR-0024](0024-the-window-shows-worktrees-with-tabs.md),
+  [ADR-0041](0041-the-daemon-keeps-the-order-of-the-worktrees.md),
   [ADR-0043](0043-what-waits-for-the-user-is-kept-in-one-panel.md),
   [ADR-0050](0050-other-computers-are-reached-through-a-link-program-over-iroh.md)
 
 **In short.** Each daemon keeps numbering its sessions, questions and
 proposals as it does. The window, the icon and the command line name each of
 them by the computer it comes from as well. A repository that two computers
-know is shown once when both have the same first commit, and each of its
-worktrees says its computer. What runs inside a session still talks to the
-daemon of its own computer only.
+know is shown once when both have the same first commit; its worktrees of
+another computer end with the name of that computer, below those of this one. What runs inside a
+session still talks to the daemon of its own computer only.
 
 ## Context
 
@@ -59,13 +60,23 @@ go back to. A history that merged others has several such commits, and one in
 common is enough. The daemon tells them with each repository it lists, and keeps it in
 `repositories.json` when the repository is added: it does not change unless
 the history is written again. The window shows such repositories once, under
-the name this computer gives it, with its worktrees of every computer, each
-saying which computer it is on. A repository that only another computer
-knows is shown as one of its own, with its computer. Its main working tree is
-the one of each computer; how both are shown is chosen on drawings. Worktrees
-keep the order each daemon keeps for its own
+the name this computer gives it, with its worktrees of every computer. A
+repository that only another computer knows is shown as one of its own, with
+its computer.
+
+**The window shows where a worktree is as the owner chose on drawings on
+2026-12-25.** A worktree of another computer ends its line with a small label,
+the name of that computer; one of this computer has none. Under a repository
+the worktrees are sorted by computer: those of this computer first, those of
+the others below, each computer together. Within one computer they keep the
+order its daemon keeps
 ([ADR-0041](0041-the-daemon-keeps-the-order-of-the-worktrees.md)); a worktree
-is not dragged from one computer to another.
+is not dragged from one computer to another. The main working tree shown is
+the one of this computer; the one of another computer is shown only when the
+two main branches parted
+([ADR-0053](0053-each-computer-merges-into-its-own-main-branch.md)). The
+computer of a new task is chosen from an arrow beside the "+" of the
+repository, the "+" alone starting it here.
 
 **A task starts on the computer of the window**, unless another one is
 chosen from the arrow beside the button. It is asked of the daemon of that
