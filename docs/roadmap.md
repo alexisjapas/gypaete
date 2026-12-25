@@ -332,6 +332,11 @@ What came out of it:
   ([ADR-0043](adr/0043-what-waits-for-the-user-is-kept-in-one-panel.md)).
   The owner asked for it on 2026-12-24. **Exists** since that day, for Claude
   Code.
+- What agents explain, on a sheet beside their terminal, written with
+  `gypaete tell`
+  ([ADR-0047](adr/0047-an-explanation-is-told-on-a-sheet-beside-the-terminal.md)).
+  The owner asked for it on 2026-12-25. **Exists** since that day, for Claude
+  Code, tried in tests only.
 - Push from the tool, with where each branch stands against its remote, and the
   remotes fetched every five minutes while a window is open
   ([ADR-0035](adr/0035-the-daemon-talks-to-remotes.md)). **Exists**
