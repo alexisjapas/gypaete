@@ -1139,6 +1139,14 @@ impl Registry {
             QuestionRequest::TickFollowUp { id, done } => {
                 self.questions.tick(request, id, done, now)
             }
+            QuestionRequest::Tell { session, tell } => {
+                let from = named(&session, not_a_session)?;
+                self.questions.tell(request, &from, tell, now)
+            }
+            QuestionRequest::Seen(ids) => {
+                self.questions.seen(request, &ids, now);
+                Ok(())
+            }
         }
     }
 

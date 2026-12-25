@@ -274,7 +274,7 @@ fn worktrees_that_go_together_are_shown_asked_about_and_merged_at_once() {
             _ => None,
         })
         .collect();
-    assert_eq!(listed, ["", FOLDER, COLORS, ROUTE, BLINKS]);
+    assert_eq!(listed, ["", FOLDER, COLORS, BLINKS, ROUTE]);
     // Nothing else is merged meanwhile.
     for name in [COLORS, ROUTE, BLINKS] {
         let button = format!("end:{}", place("app", name));
@@ -452,4 +452,237 @@ fn a_question_is_shown_before_what_a_worktree_conflicts_with() {
     assert_eq!(mark, Some(Mark::Waiting));
     // It still goes with nobody, and the others with each other.
     bench.wait_for_the_button();
+}
+
+/// A worktree that is not ready, and is not merged with the others.
+const NOTES: &str = "release-notes";
+
+impl Bench {
+    /// The worktrees of the list, from the top, with whether each is drawn
+    /// under the line of a merge.
+    fn listed(&mut self) -> Vec<(String, bool)> {
+        let rows = self.harness.rows();
+        let lines = rows.into_iter().filter_map(|row| match row {
+            Row::Worktree(line) if line.place.is_attached() => Some(line),
+            _ => None,
+        });
+        let under = |line: &Line| line.merge.is_some_and(|merge| !merge.folder);
+        lines
+            .map(|line| (line.place.worktree.clone(), under(&line)))
+            .collect()
+    }
+
+    /// Merges the three, of which the first two go, and waits for the
+    /// tests to run.
+    fn merge_and_wait(&mut self) {
+        self.review_all();
+        self.merge();
+        self.wait_for("the tests run", |step| *step == TogetherStep::Testing);
+        let folder = Place::new("app", FOLDER);
+        self.harness
+            .wait_for_window("the merge is shown", |window| window.place == folder);
+    }
+
+    /// What the line of a worktree says.
+    fn says(&mut self, name: &str) -> Option<String> {
+        let place = Place::new("app", name);
+        self.harness.act_for(|window| window.told_of(&place).1)
+    }
+
+    /// Where a worktree is.
+    fn path_of(&mut self, name: &str) -> PathBuf {
+        let path = self.harness.act_for(|window| {
+            let mut known = window.worktrees.iter();
+            known
+                .find(|known| known.name == name)
+                .map(|known| known.path.clone())
+        });
+        PathBuf::from(path.expect("it is listed"))
+    }
+}
+
+/// The names, each under the merge or not.
+fn listed(names: &[(&str, bool)]) -> Vec<(String, bool)> {
+    let names = names.iter();
+    names
+        .map(|(name, under)| ((*name).to_owned(), *under))
+        .collect()
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn the_worktrees_of_a_merge_are_drawn_under_it_and_go_with_it() {
+    let check = "echo building app-tests...\nwhile [ ! -e $OUT/go ]; do sleep 0.01; done";
+    let mut bench = Bench::new(Some(check));
+    bench.merge_and_wait();
+    assert_eq!(
+        bench.listed(),
+        listed(&[
+            (FOLDER, false),
+            (COLORS, true),
+            (BLINKS, true),
+            (ROUTE, false)
+        ])
+    );
+    // The line of the merge does not name them again, and each says what it
+    // brings.
+    assert_eq!(bench.says(FOLDER), None);
+    assert_eq!(
+        bench.says(BLINKS).as_deref(),
+        Some("the window is hidden from the menu of the icon")
+    );
+    bench.in_both_themes("together_under_the_merge");
+    // They are still there to be looked at.
+    bench.harness.click_on(&place("app", BLINKS));
+    let blinks = Place::new("app", BLINKS);
+    bench
+        .harness
+        .wait_for_window("it is shown", |window| window.place == blinks);
+    bench.in_both_themes("together_under_the_merge_shown");
+
+    // One that gets a commit meanwhile is merged as it was, and stays.
+    let path = bench.path_of(BLINKS);
+    std::fs::write(path.join("later"), "later\n").expect("write a file");
+    git(&path, &["add", "later"]);
+    git(&path, &["commit", "--quiet", "--message", "later"]);
+    bench
+        .harness
+        .act(|window, w, cx| window.list_worktrees(w, cx));
+    bench.let_go();
+    bench.harness.wait_for_window("they are merged", |window| {
+        window
+            .worktrees
+            .iter()
+            .all(|known| known.together.is_none())
+            && !window.worktrees.iter().any(|known| known.name == COLORS)
+    });
+    // It is back at its place, after the one that stayed out.
+    assert_eq!(bench.listed(), listed(&[(ROUTE, false), (BLINKS, false)]));
+    bench.in_both_themes("together_merged_one_stays");
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn the_worktrees_of_a_merge_that_fails_are_back_at_their_place_when_it_is_given_up() {
+    let check = "while [ ! -e $OUT/go ]; do sleep 0.01; done\necho 'test it ... FAILED'\nexit 1";
+    let mut bench = Bench::new(Some(check));
+    bench.merge_and_wait();
+    bench.let_go();
+    bench.wait_for("the tests fail", |step| {
+        matches!(step, TogetherStep::Failed(_))
+    });
+    // They stay under it while it can still be repaired.
+    assert_eq!(
+        bench.listed(),
+        listed(&[
+            (FOLDER, false),
+            (COLORS, true),
+            (BLINKS, true),
+            (ROUTE, false)
+        ])
+    );
+    assert_eq!(bench.says(FOLDER).as_deref(), Some("the tests failed"));
+    bench.in_both_themes("together_under_the_merge_failed");
+    bench.harness.click_on("give-up");
+    bench.harness.wait_for_window("it is given up", |window| {
+        window
+            .worktrees
+            .iter()
+            .all(|known| known.together.is_none())
+    });
+    assert_eq!(
+        bench.listed(),
+        listed(&[(COLORS, false), (ROUTE, false), (BLINKS, false)])
+    );
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_folded_list_shows_the_worktrees_of_a_merge_after_it() {
+    let check = "while [ ! -e $OUT/go ]; do sleep 0.01; done";
+    let mut bench = Bench::new(Some(check));
+    bench.merge_and_wait();
+    bench.harness.act(|window, _, cx| window.toggle_list(cx));
+    bench
+        .harness
+        .wait_for_window("the list is folded", |window| window.panel.folded);
+    // In the same order as when it is wide.
+    let drawn = |bench: &mut Bench, name: &str| {
+        let part = place("app", name);
+        bench.harness.middle_of_part(&part)
+    };
+    let cells: Vec<_> = [FOLDER, COLORS, BLINKS, ROUTE]
+        .into_iter()
+        .map(|name| drawn(&mut bench, name))
+        .collect();
+    let at = |point: &Point<Pixels>| (point.y, point.x);
+    assert!(cells.windows(2).all(|two| at(&two[0]) < at(&two[1])));
+    bench.in_both_themes("together_under_the_merge_folded");
+    bench.let_go();
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_worktree_is_dragged_past_a_merge_and_those_it_puts_together_are_not() {
+    let check = "while [ ! -e $OUT/go ]; do sleep 0.01; done";
+    let mut bench = Bench::new(Some(check));
+    // It is not reviewed: it stays out of the merge.
+    bench.make(NOTES, "notes", "what changed");
+    bench.merge_and_wait();
+    assert_eq!(
+        bench.listed(),
+        listed(&[
+            (FOLDER, false),
+            (COLORS, true),
+            (BLINKS, true),
+            (ROUTE, false),
+            (NOTES, false)
+        ])
+    );
+    // One of the merge has no place to be dragged to meanwhile.
+    let from = bench.harness.middle_of_part(&place("app", COLORS));
+    let to = bench.harness.middle_of_part(&place("app", NOTES));
+    bench.harness.hold(from, to);
+    assert!(
+        !bench
+            .harness
+            .act_for(|window| window.would_land_somewhere())
+    );
+    bench.harness.release_button_at(to);
+    // Another one dropped on the merge goes first of those that are not in
+    // it.
+    let from = bench.harness.middle_of_part(&place("app", NOTES));
+    let to = bench.harness.middle_of_part(&place("app", FOLDER));
+    bench.harness.hold(from, to);
+    assert!(
+        bench
+            .harness
+            .act_for(|window| window.would_land_somewhere())
+    );
+    bench.harness.release_button_at(to);
+    bench.harness.draw();
+    assert_eq!(
+        bench.listed(),
+        listed(&[
+            (FOLDER, false),
+            (COLORS, true),
+            (BLINKS, true),
+            (NOTES, false),
+            (ROUTE, false)
+        ])
+    );
+    // And it is there once the merge is given up.
+    bench.harness.click_on("give-up");
+    bench.harness.wait_for_window("it is given up", |window| {
+        window
+            .worktrees
+            .iter()
+            .all(|known| known.together.is_none())
+    });
+    bench
+        .harness
+        .wait_for_window("it is listed again", |window| {
+            let order = places::attached(&window.worktrees, "app");
+            order == [COLORS, NOTES, ROUTE, BLINKS]
+        });
 }

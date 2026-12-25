@@ -341,7 +341,7 @@ not the runtime directory: `$GYPAETE_DATA_DIR` if set, else
 | `ready.json` | The worktrees that were said to be ready to be merged ([ADR-0028](adr/0028-the-agent-of-a-worktree-says-it-is-ready-to-merge.md)): the path of each, the commit it was said of, what was done, and the session it was said from. Written beside itself and renamed, under the lock `ready.lock`. A file that cannot be read is left as it is: nothing is shown as ready until it is dealt with. |
 | `worktrees/<repository>/<worktree>/` | The worktrees Gypaete created. They hold work that may not be committed, which is why they are not in the runtime directory. |
 | `sessions/<runtime directory>/sessions.json` | What it takes to start each session of that runtime directory again ([ADR-0023](adr/0023-sessions-are-kept-and-started-again-on-request.md)): the command that was asked for, the directory, the agent and its conversation, the last title. The directory is named after the path of the runtime directory, with `%2F` for each `/`, so that two daemons that share a data directory keep their sessions apart. For the user alone, like its directory: the arguments of an agent hold what was asked of it. Written beside itself and renamed. A file that cannot be read is put aside as `sessions.json.unusable`, and the list starts empty. |
-| `sessions/<runtime directory>/questions.json` | What agents ask, the answers, and the points to follow ([ADR-0043](adr/0043-what-waits-for-the-user-is-kept-in-one-panel.md)). For the user alone. Written beside itself and renamed, before the daemon says that it has what it was given. |
+| `sessions/<runtime directory>/questions.json` | What agents ask, the answers, the points to follow ([ADR-0043](adr/0043-what-waits-for-the-user-is-kept-in-one-panel.md)), and the sheets they tell ([ADR-0049](adr/0049-an-explanation-is-told-on-a-sheet-beside-the-terminal.md)). For the user alone. Written beside itself and renamed, before the daemon says that it has what it was given. |
 | `sessions/<runtime directory>/<session>.terminal` | What the terminal of a session held when its host ended on request: its history and its screen, as the bytes that print them again. For the user alone. Removed when the session is closed, and before a new session is given the same number. |
 | `sessions/<runtime directory>/together.json` | The worktrees that are being merged together ([ADR-0044](adr/0044-worktrees-are-merged-together-once-tested-together.md)): the commit of each, where the main branch was, what was put together, which step it is at, and the sessions of the tests and of the agent that repairs. The next daemon goes on from there. |
 | `together/<repository>/merging..together/` | The folder where they are put together: a worktree on no branch, which is there for as long as the merge lasts. No branch can have that name. |
@@ -1126,6 +1126,16 @@ command line, and from the window for what is said at the end:
   repository, Claude Code asked nothing for a plain task. For one that needed
   a decision it asked once by itself, and once only after the user said that
   the decision was theirs. It was then given the answer, and went on with it.
+- **What agents explain**
+  ([ADR-0049](adr/0049-an-explanation-is-told-on-a-sheet-beside-the-terminal.md)).
+  `gypaete tell "<title>"`, typed by an agent in its session, reads an
+  explanation in Markdown on the standard input, 64 KiB at most, and returns
+  its number once it is on disk. `questions.rs` keeps the sheets with the
+  questions, the last hundred of a project, and when each was first seen; one
+  told again by the same session under the same title takes the place of the
+  one before. The window reads its text as that of a document, and says when
+  it was on the screen of the active window. Only Claude Code is told of the
+  command as its conversation starts, in two sentences.
 
 ### In the window
 
@@ -1278,6 +1288,17 @@ one that is shown is brought into sight. From the list and the tabs:
   outside or Escape folds it. The
   questions asked before a tab is closed, or a worktree merged or removed,
   say how many are left open.
+- **A sheet is read beside the agent that told it**
+  ([ADR-0049](adr/0049-an-explanation-is-told-on-a-sheet-beside-the-terminal.md)).
+  `workspace/sheets.rs` keeps which one is open until it is closed or another
+  session is looked at, and opens by itself the last one of the session that
+  is looked at when it was never seen, unless the changes are open or there is
+  no room for both. A question comes before it, unless the user opened the
+  sheet. "Sheet" among the tabs opens it again, with a dot while the last one
+  is new. `prose.rs` lays out its Markdown, tables included, and
+  `prose/selection.rs` lets what it draws be selected: each run of words that
+  is drawn keeps its layout, which the pointer is hit-tested against, and
+  draws the part of it that is selected.
 - **A branch is told from its remote.** The line of a place has how many
   commits it is to push (`↑`) and to pull (`↓`). Under its changes, a bar
   says it in words, with "Push" or "Pull" when it would not be refused, and
@@ -1308,7 +1329,16 @@ one that is shown is brought into sight. From the list and the tabs:
   box each, and those that cannot go with the reason; to untick one can free
   another. Where `.gypaete/check` is missing, it offers to have an agent write
   it instead. Then "Merging into main" is in the list, with a page that says
-  what each brings, which step it is at, and what the user can do next. A
+  what each brings, which step it is at, and what the user can do next. For
+  as long as it lasts, the worktrees it puts together are drawn right under
+  that line, one step further and tied to its mark by the same green line,
+  and each says what it brings. This makes ADR-0044 more precise: the line of
+  the merge does not name them, since they are under it. Their order, chosen
+  by dragging them (ADR-0041), is not changed: they go with the line when the
+  merge succeeds, and are back at their place when it is given up, or when
+  one that got a commit meanwhile stays. They are not dragged meanwhile, and
+  one dropped on the merge goes first of the others. In the folded list they
+  follow its square, with a green line under each. A
   notification tells when they are merged, or when something waits for the
   user. The window does the asking (`together.rs`), because it knows what was
   reviewed.

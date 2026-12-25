@@ -1190,12 +1190,17 @@ message QuestionRequest {
     AnsweredInTerminal answered = 4;
     // Reply: `Ok`.
     ChangeQuestion change = 5;
-    // Reply: `Document`, the text of the one that goes with a question.
+    // Reply: `Document`, the text of the one that goes with a question, or
+    // that of a sheet.
     uint64 read_document = 6;
     // Reply: `Ok`.
     Follow follow = 7;
     // Reply: `Ok`.
     TickFollowUp tick = 8;
+    // Reply: `Number`, that of the sheet.
+    Tell tell = 9;
+    // Reply: `Ok`.
+    SeenSheets seen = 10;
   }
 }
 
@@ -1344,10 +1349,45 @@ message FollowUp {
   uint64 done_unix_ms = 7;
 }
 
+// What the agent of a session explains to its user, to be read beside its
+// terminal (ADR-0049). It replaces what the same session told under the
+// same title.
+message Tell {
+  // In one line.
+  string title = 1;
+  // Markdown.
+  string text = 2;
+}
+
+// The user had these sheets on the screen.
+message SeenSheets {
+  // `Sheet.id`.
+  repeated uint64 ids = 1;
+}
+
+// What an agent told, without its text, which is read with
+// `QuestionRequest.read_document`. Nothing waits for it.
+message Sheet {
+  // Given by the daemon, among the numbers of the questions.
+  uint64 id = 1;
+  // `Session.id` of the one that told it. It may be closed since.
+  string session = 2;
+  // Where the session was, and its agent, as they were then.
+  string repository = 3;
+  string worktree = 4;
+  string agent = 5;
+  string title = 6;
+  uint64 told_unix_ms = 7;
+  // When it was first on the screen; 0 before.
+  uint64 seen_unix_ms = 8;
+}
+
 message QuestionList {
   // In the order they were asked and written down.
   repeated Question questions = 1;
   repeated FollowUp follow_ups = 2;
+  // In the order they were told.
+  repeated Sheet sheets = 3;
 }
 
 // Stops the daemon. Its clients are hung up on. The sessions and their

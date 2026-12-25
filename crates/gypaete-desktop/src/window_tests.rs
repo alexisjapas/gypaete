@@ -2401,6 +2401,7 @@ fn line(repository: &str, worktree: &str, listed: Option<usize>, last: bool) -> 
         place: Place::new(repository, worktree),
         listed,
         last,
+        merge: None,
     })
 }
 

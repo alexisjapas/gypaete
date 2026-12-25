@@ -10,6 +10,7 @@ mod elsewhere;
 mod environment;
 mod reload;
 mod render;
+mod tell;
 mod tty;
 
 use std::ffi::OsString;
@@ -318,6 +319,22 @@ fn run(command: Command) -> Result<ExitCode, String> {
                 .follow(Some(session), "", &point)
                 .map_err(explain)?;
             print("Noted. The user finds it in Gypaete, among what waits for them.");
+        }
+        Command::TellHelp => print(tell::HELP.trim_end()),
+        Command::Tell(title) => {
+            let session = proposing_session()?;
+            if io::stdin().is_terminal() {
+                return Err(
+                    "the explanation is expected on the standard input; tell --help says how"
+                        .to_owned(),
+                );
+            }
+            let told = gypaete_client::Tell {
+                title,
+                text: read_message()?,
+            };
+            let number = connect()?.tell(&session, told).map_err(explain)?;
+            print(&tell::taken(number));
         }
         Command::Ready {
             directory,

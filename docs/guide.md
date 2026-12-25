@@ -10,6 +10,7 @@ it works inside in [architecture.md](architecture.md).
 - [Agents](#agents)
 - [Review and merge](#review-and-merge)
 - [What agents ask you](#what-agents-ask-you)
+- [What agents explain to you](#what-agents-explain-to-you)
 - [Requests that are about something else](#requests-that-are-about-something-else)
 - [Sessions that outlive the window](#sessions-that-outlive-the-window)
 - [The icon of the notification area](#the-icon-of-the-notification-area)
@@ -228,6 +229,32 @@ Your answer is given to the agent as a message once it is at rest, and you can
 take it back until then. All of it is kept on disk: a question outlives its
 conversation, its worktree and the daemon. Only Claude Code is told of the
 command, and only it can be given an answer: for another agent, you copy it.
+
+## What agents explain to you
+
+When you ask an agent to explain something and the answer needs a table, a
+list or more than a few paragraphs, it writes it with `gypaete tell`, and its
+terminal only says that it is beside. The sheet opens to the right of the
+terminal, drawn as a question is, without gold: nothing waits for you, and
+you answer in the terminal, as you would to any answer.
+
+- **It opens by itself** when the agent on the screen writes it, or when you
+  go to an agent whose last sheet you never saw. Over the changes, or in a
+  window too narrow for both, it waits behind "Sheet", above the terminal,
+  which has a dot while there is something you did not see.
+- **Closed** with its cross or Escape, it stays behind "Sheet", and does not
+  open by itself again until the agent writes something new. "‹" and "›" go
+  through the sheets of that agent. One it writes again under the same title
+  takes the place of the one before.
+- **A question comes first**: the sheet is back once it is closed. A sheet you
+  open with "Sheet" is over the question, which waits behind its gold button.
+- **Its words are selected** with the mouse, and copied with Ctrl+C. The
+  button at the top copies all of it, as the agent wrote it.
+
+Titles, lists, tables, blocks of code, quotes, bold, italics and links are
+laid out. The last hundred sheets of a project are kept on disk with the
+questions; those of a closed session are under the pill, in "Sheets". Only
+Claude Code is told of the command.
 
 ## Requests that are about something else
 

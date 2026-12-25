@@ -395,6 +395,8 @@ pub(crate) enum PanelSign {
     /// It goes back beside the terminals.
     Beside,
     Close,
+    /// What it says goes to the clipboard.
+    Copy,
 }
 
 impl PanelSign {
@@ -403,6 +405,7 @@ impl PanelSign {
             Self::Spread => "spread-side",
             Self::Beside => "side-beside",
             Self::Close => "close-side",
+            Self::Copy => "copy-side",
         }
     }
 }
@@ -438,6 +441,17 @@ pub(crate) fn panel_sign(sign: PanelSign, color: Hsla) -> impl IntoElement {
                 path.line_to(pen.at(12., 12.));
                 path.move_to(pen.at(12., 4.));
                 path.line_to(pen.at(4., 12.));
+            }
+            // A sheet, and the one under it.
+            PanelSign::Copy => {
+                path.move_to(pen.at(6., 6.));
+                path.line_to(pen.at(13., 6.));
+                path.line_to(pen.at(13., 13.));
+                path.line_to(pen.at(6., 13.));
+                path.close();
+                path.move_to(pen.at(10., 3.5));
+                path.line_to(pen.at(3.5, 3.5));
+                path.line_to(pen.at(3.5, 10.));
             }
         });
     })
