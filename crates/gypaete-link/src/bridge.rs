@@ -10,8 +10,8 @@
 use std::io;
 use std::path::PathBuf;
 
-use gypaete_client::start_daemon;
-use gypaete_proto::handshake::refusal;
+use gypaete_client::{start_daemon, wait_for_starting_daemon};
+use gypaete_proto::handshake::{refusal, waits_for_daemon};
 use gypaete_proto::local::RuntimeDir;
 use gypaete_proto::{ClientMessage, ClientRequest, Sender};
 use iroh::endpoint::{Connection, RecvStream, SendStream};
@@ -57,26 +57,64 @@ fn comes_from(computer: &str) -> Vec<u8> {
     bytes
 }
 
+/// The name of the socket of the daemon in the runtime directory.
+pub(crate) const DAEMON_SOCKET: &str = "daemon.sock";
+
 /// The daemon of this computer, which a stream of another one is joined
-/// to: started when none runs, as a client starts one.
+/// to: started when none runs, as a client starts one, unless the client
+/// waits for one.
 #[derive(Clone, Debug)]
 pub(crate) struct Daemon {
     pub(crate) directory: RuntimeDir,
     /// The `gypaete` program of this computer.
     pub(crate) program: PathBuf,
+    /// Told each time the socket of a daemon appears in the directory.
+    pub(crate) appeared: tokio::sync::watch::Sender<()>,
 }
 
 impl Daemon {
-    async fn connect(&self) -> Result<UnixStream, String> {
-        let socket = self.directory.daemon_socket();
-        match UnixStream::connect(&socket).await {
-            Ok(stream) => return Ok(stream),
+    /// The daemon that runs; `None` when none does.
+    async fn running(&self) -> Result<Option<UnixStream>, String> {
+        match UnixStream::connect(self.directory.daemon_socket()).await {
+            Ok(stream) => Ok(Some(stream)),
             Err(error)
                 if matches!(
                     error.kind(),
                     io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
-                ) => {}
-            Err(error) => return Err(format!("the daemon cannot be reached: {error}")),
+                ) =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(format!("the daemon cannot be reached: {error}")),
+        }
+    }
+
+    /// The daemon that runs, or the next one that does.
+    async fn once_it_runs(&self) -> Result<UnixStream, String> {
+        let mut appeared = self.appeared.subscribe();
+        loop {
+            // One that starts has its socket before it listens there, and
+            // holds a lock until it does.
+            let directory = self.directory.clone();
+            let started =
+                tokio::task::spawn_blocking(move || wait_for_starting_daemon(&directory)).await;
+            if let Ok(Err(error)) = started {
+                log::warn!("cannot wait for a daemon that starts: {error}");
+            }
+            if let Some(stream) = self.running().await? {
+                return Ok(stream);
+            }
+            log::info!("a client waits for a daemon to run");
+            if appeared.changed().await.is_err() {
+                return Err("no daemon runs".to_owned());
+            }
+        }
+    }
+
+    async fn connect(&self) -> Result<UnixStream, String> {
+        let socket = self.directory.daemon_socket();
+        if let Some(stream) = self.running().await? {
+            return Ok(stream);
         }
         let (program, directory) = (self.program.clone(), self.directory.clone());
         tokio::task::spawn_blocking(move || start_daemon(&program, &directory))
@@ -100,7 +138,16 @@ pub(crate) async fn carry_in(
     let Ok(hello) = hello(&mut recv).await else {
         return;
     };
-    let local = match daemon.connect().await {
+    let joined = if waits_for_daemon(&hello) {
+        tokio::select! {
+            joined = daemon.once_it_runs() => joined,
+            // The client is gone, or its computer.
+            _ = send.stopped() => return,
+        }
+    } else {
+        daemon.connect().await
+    };
+    let local = match joined {
         Ok(local) => local,
         Err(why) => {
             log::warn!("a client of {computer} was refused: {why}");
@@ -148,11 +195,22 @@ pub(crate) async fn carry_out(
             .map_err(|_| why("the connection was lost"))?;
         // Until the other end answers, a connection that is closed under
         // the stream is told in words: it is how a computer that forgot
-        // this one, or refuses it, says so.
+        // this one, or refuses it, says so. A client that waits for a
+        // daemon there can leave long before.
         let mut first = vec![0; 4096];
-        let read = tokio::select! {
-            read = recv.read(&mut first) => read,
-            reason = connection.closed() => return Err(closed(&reason)),
+        let mut more = [0; 256];
+        let read = loop {
+            tokio::select! {
+                read = recv.read(&mut first) => break read,
+                reason = connection.closed() => return Err(closed(&reason)),
+                said = local_read.read(&mut more) => match said {
+                    Ok(said) if said > 0 => send
+                        .write_all(&more[..said])
+                        .await
+                        .map_err(|_| why("the connection was lost"))?,
+                    _ => return Err("the client left".to_owned()),
+                },
+            }
         };
         match read {
             Ok(Some(read)) => {

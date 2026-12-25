@@ -4,6 +4,7 @@
 
 use std::collections::HashSet;
 
+use gypaete_client::names::{bare, computer_of};
 use gypaete_client::{Question, SessionId, SessionInfo, Status};
 use gypaete_eye::Eye;
 
@@ -82,54 +83,84 @@ pub(crate) enum Daemon<'a> {
     },
 }
 
-/// What the icon shows. `window` is whether one is open. `failure` is what
-/// the last thing the user asked for could not do, said first until they
-/// ask for something else.
-pub(crate) fn shown(daemon: Daemon<'_>, window: bool, failure: Option<&str>) -> Shown {
+/// What there is on another computer that answers, named by it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Elsewhere<'a> {
+    pub(crate) sessions: &'a [SessionInfo],
+    /// What agents ask there and the user has not answered.
+    pub(crate) questions: &'a [Question],
+}
+
+/// Whether something runs in a session. A session whose program has ended is
+/// neither waiting nor running, nor is one that is stopped: nothing of them
+/// is waited for.
+fn runs(session: &&SessionInfo) -> bool {
+    session.exit.is_none() && !session.stopped
+}
+
+/// What the icon shows. `others` are the other computers that answer: what
+/// one that does not was doing is not known. `window` is whether one is
+/// open. `failure` is what the last thing the user asked for could not do,
+/// said first until they ask for something else.
+pub(crate) fn shown(
+    daemon: Daemon<'_>,
+    others: &[Elsewhere<'_>],
+    window: bool,
+    failure: Option<&str>,
+) -> Shown {
     let mut menu: Vec<Entry> = failure
         .map(|failure| Entry::Said(failure.to_owned()))
         .into_iter()
         .collect();
-    let Daemon::Running {
-        sessions,
-        questions,
-        build,
-    } = daemon
-    else {
+    if matches!(daemon, Daemon::Absent) && others.is_empty() {
         menu.extend([
             Entry::Said("Gypaete is stopped.".to_owned()),
             Entry::Separator,
             open_or_hide(window),
-            Entry::Line {
-                label: "Remove this icon".to_owned(),
-                action: Action::Quit,
-            },
+            remove_this_icon(),
         ]);
         return Shown {
             eye: Eye::Asleep,
             summary: "Stopped".to_owned(),
             menu,
         };
-    };
+    }
 
+    let (here, build) = match daemon {
+        Daemon::Absent => {
+            menu.push(Entry::Said(
+                "Gypaete is stopped on this computer.".to_owned(),
+            ));
+            (None, None)
+        }
+        Daemon::Running {
+            sessions,
+            questions,
+            build,
+        } => {
+            let here = Elsewhere {
+                sessions,
+                questions,
+            };
+            (Some(here), Some(build))
+        }
+    };
     match build {
-        Build::Same => {}
-        Build::Other => menu.push(Entry::Said(
+        None | Some(Build::Same) => {}
+        Some(Build::Other) => menu.push(Entry::Said(
             "The daemon is another build of Gypaete than this icon.".to_owned(),
         )),
-        Build::Successor => {
+        Some(Build::Successor) => {
             menu.push(Entry::Said(
                 "This build of Gypaete was replaced.".to_owned(),
             ));
         }
     }
-    // A session whose program has ended is neither waiting nor running.
-    // Neither those whose program ended nor those that are stopped: nothing
-    // runs in them, and nothing of them is waited for.
-    let running: Vec<&SessionInfo> = sessions
-        .iter()
-        .filter(|session| session.exit.is_none() && !session.stopped)
-        .collect();
+    // This computer first, then the others in the order of their list.
+    let everywhere: Vec<Elsewhere<'_>> = here.iter().chain(others).copied().collect();
+    let sessions: Vec<&SessionInfo> = everywhere.iter().flat_map(|one| one.sessions).collect();
+    let questions: Vec<&Question> = everywhere.iter().flat_map(|one| one.questions).collect();
+    let running: Vec<&SessionInfo> = sessions.iter().copied().filter(runs).collect();
     let waiting: Vec<&SessionInfo> = running
         .iter()
         .copied()
@@ -146,7 +177,7 @@ pub(crate) fn shown(daemon: Daemon<'_>, window: bool, failure: Option<&str>) -> 
     // A question waits for the user also when nothing runs where it was
     // asked.
     menu.extend(questions.iter().map(|question| {
-        let there = |session: &&SessionInfo| Some(&session.id) == question.session.as_ref();
+        let there = |session: &&&SessionInfo| Some(&session.id) == question.session.as_ref();
         Entry::Line {
             label: asks(question),
             action: Action::Open(sessions.iter().find(there).map(|one| one.id.clone())),
@@ -163,29 +194,46 @@ pub(crate) fn shown(daemon: Daemon<'_>, window: bool, failure: Option<&str>) -> 
     }
     menu.push(open_or_hide(window));
     // Not from a build that was replaced: it would bring that build back.
-    if build != Build::Successor {
+    if matches!(build, Some(Build::Same | Build::Other)) {
         menu.push(Entry::Line {
             label: "Restart Gypaete".to_owned(),
             action: Action::Restart,
         });
     }
-    menu.push(Entry::Group {
-        label: "Stop everything".to_owned(),
-        entries: vec![Entry::Line {
-            label: match running.len() {
-                0 => "Stop Gypaete".to_owned(),
-                1 => "Stop the session and Gypaete".to_owned(),
-                count => format!("Stop the {count} sessions and Gypaete"),
+    match here {
+        None => menu.push(remove_this_icon()),
+        // What runs elsewhere goes on.
+        Some(here) => menu.push(Entry::Group {
+            label: if others.is_empty() {
+                "Stop everything".to_owned()
+            } else {
+                "Stop everything on this computer".to_owned()
             },
-            action: Action::Quit,
-        }],
-    });
+            entries: vec![Entry::Line {
+                label: match here.sessions.iter().filter(runs).count() {
+                    0 => "Stop Gypaete".to_owned(),
+                    1 => "Stop the session and Gypaete".to_owned(),
+                    count => format!("Stop the {count} sessions and Gypaete"),
+                },
+                action: Action::Quit,
+            }],
+        }),
+    }
 
     let mut summary = match running.len() {
         0 => "No session".to_owned(),
         1 => "1 session".to_owned(),
         count => format!("{count} sessions"),
     };
+    let computers: HashSet<Option<&str>> = running
+        .iter()
+        .map(|session| computer_of(session.id.as_str()))
+        .collect();
+    match (computers.len(), computers.iter().flatten().next()) {
+        (1, Some(only)) => summary.push_str(&format!(" on {only}")),
+        (0 | 1, _) => {}
+        (count, _) => summary.push_str(&format!(" on {count} computers")),
+    }
     match waiting {
         0 => {}
         1 => summary.push_str(", 1 waits for you"),
@@ -195,6 +243,14 @@ pub(crate) fn shown(daemon: Daemon<'_>, window: bool, failure: Option<&str>) -> 
         eye: Eye::open(waiting, working),
         summary,
         menu,
+    }
+}
+
+/// The line that ends the icon, when nothing else runs on this computer.
+fn remove_this_icon() -> Entry {
+    Entry::Line {
+        label: "Remove this icon".to_owned(),
+        action: Action::Quit,
     }
 }
 
@@ -216,13 +272,15 @@ fn open_or_hide(window: bool) -> Entry {
 fn waits(session: &SessionInfo) -> String {
     // The title a program sets changes with what it does: the name the
     // user chose comes first, then the agent.
+    let id = bare(session.id.as_str());
     let name = if !session.name.is_empty() {
         session.name.clone()
     } else if !session.agent.is_empty() {
-        format!("{} (session {})", session.agent, session.id)
+        format!("{} (session {id})", session.agent)
     } else {
-        format!("Session {}", session.id)
+        format!("Session {id}")
     };
+    let name = on_its_computer(name, session.id.as_str());
     let line = if session.status_detail.is_empty() {
         format!("{name} waits for you")
     } else {
@@ -233,13 +291,21 @@ fn waits(session: &SessionInfo) -> String {
 
 /// The line of a question: where it is asked, and what it is about.
 fn asks(question: &Question) -> String {
-    let place = [&question.worktree, &question.repository]
+    let place = [question.worktree.as_str(), bare(&question.repository)]
         .into_iter()
-        .find(|place| !place.is_empty());
-    cut(match place {
-        Some(place) => format!("{place} asks: {}", question.title),
-        None => format!("An agent asks: {}", question.title),
-    })
+        .find(|place| !place.is_empty())
+        .unwrap_or("An agent");
+    let place = on_its_computer(place.to_owned(), &question.repository);
+    cut(format!("{place} asks: {}", question.title))
+}
+
+/// `label` for something called `name`, which says which computer it is of
+/// when it is another one.
+fn on_its_computer(label: String, name: &str) -> String {
+    match computer_of(name) {
+        None => label,
+        Some(computer) => format!("{label} on {computer}"),
+    }
 }
 
 fn cut(line: String) -> String {
@@ -307,6 +373,79 @@ mod tests {
             build: Build::Same,
         };
         shown(daemon, false, None)
+    }
+
+    #[test]
+    fn what_another_computer_does_counts_and_is_not_stopped_from_here() {
+        let mine = [
+            session("1", Status::Working, ""),
+            session("2", Status::None, ""),
+        ];
+        let theirs = [
+            session("desktop/1", Status::Waiting, "Bash: Run the tests"),
+            session("desktop/2", Status::Done, ""),
+        ];
+        let asked = [Question {
+            session: Some(SessionId::new("desktop/2")),
+            repository: "desktop/gypaete".to_owned(),
+            title: "Which name?".to_owned(),
+            ..Question::default()
+        }];
+        let desktop = Elsewhere {
+            sessions: &theirs,
+            questions: &asked,
+        };
+        let daemon = Daemon::Running {
+            sessions: &mine,
+            questions: &[],
+            build: Build::Same,
+        };
+        let open = |id: &str| Action::Open(Some(SessionId::new(id)));
+        let waiting = [
+            line(
+                "claude (session 1) on desktop waits: Bash: Run the tests",
+                open("desktop/1"),
+            ),
+            line("gypaete on desktop asks: Which name?", open("desktop/2")),
+        ];
+        let both = super::shown(daemon, &[desktop], false, None);
+        assert_eq!(both.eye, Eye::Attention);
+        assert_eq!(both.summary, "4 sessions on 2 computers, 2 wait for you");
+        assert_eq!(both.menu[..2], waiting);
+        assert_eq!(
+            both.menu[3..],
+            [
+                line("Open Gypaete", Action::Open(None)),
+                line("Restart Gypaete", Action::Restart),
+                Entry::Group {
+                    label: "Stop everything on this computer".to_owned(),
+                    entries: vec![line("Stop the 2 sessions and Gypaete", Action::Quit)],
+                },
+            ]
+        );
+
+        // Nothing runs here, and it does there.
+        let there = super::shown(Daemon::Absent, &[desktop], false, None);
+        assert_eq!(there.eye, Eye::Attention);
+        assert_eq!(there.summary, "2 sessions on desktop, 2 wait for you");
+        assert_eq!(
+            there.menu[0],
+            Entry::Said("Gypaete is stopped on this computer.".to_owned())
+        );
+        assert_eq!(there.menu[1..3], waiting);
+        assert_eq!(
+            there.menu[3..],
+            [
+                Entry::Separator,
+                line("Open Gypaete", Action::Open(None)),
+                line("Remove this icon", Action::Quit),
+            ]
+        );
+    }
+
+    /// What is shown with no other computer.
+    fn shown(daemon: Daemon<'_>, window: bool, failure: Option<&str>) -> Shown {
+        super::shown(daemon, &[], window, failure)
     }
 
     #[test]

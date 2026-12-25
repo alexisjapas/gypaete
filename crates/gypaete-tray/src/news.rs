@@ -5,8 +5,67 @@
 
 use std::collections::{HashMap, HashSet};
 
+use gypaete_client::names::computer_of;
 use gypaete_client::{Known, Notice, Question, SessionId, SessionInfo, Status, Subject};
 use gypaete_client::{asks, notices, notices_missed};
+
+/// What there is to tell of each computer (ADR 0052). They are kept apart: a
+/// computer that answers for the first time, or again, says nothing of what
+/// was told of the others.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct AllNews {
+    here: News,
+    others: HashMap<String, News>,
+}
+
+/// What a line starts with that is of another computer, before its name. A
+/// line without it is of this one, as every line was before there were
+/// others.
+const ON: &str = "on";
+
+impl AllNews {
+    /// The news of a computer, `None` being this one.
+    pub(crate) fn of(&mut self, computer: Option<&str>) -> &mut News {
+        match computer {
+            None => &mut self.here,
+            Some(name) => self.others.entry(name.to_owned()).or_default(),
+        }
+    }
+
+    /// Forgets the other computers but those that are to be kept.
+    pub(crate) fn keep_computers(&mut self, to_keep: impl Fn(&str) -> bool) {
+        self.others.retain(|name, _| to_keep(name));
+    }
+
+    /// A window told this to the user, while there was no icon.
+    pub(crate) fn told_by_a_window(&mut self, session: SessionId, subject: Subject) {
+        let computer = computer_of(session.as_str()).map(str::to_owned);
+        self.of(computer.as_deref())
+            .told_by_a_window(session, subject);
+    }
+
+    /// All of it, as lines of text.
+    pub(crate) fn to_lines(&self) -> Vec<String> {
+        let mut lines = self.here.to_lines();
+        for (name, news) in &self.others {
+            let theirs = news.to_lines().into_iter();
+            lines.extend(theirs.map(|line| format!("{ON} {name} {line}")));
+        }
+        lines
+    }
+
+    /// Takes in one of the lines [`Self::to_lines`] wrote.
+    pub(crate) fn take_line(&mut self, line: &str) {
+        let elsewhere = line
+            .strip_prefix(ON)
+            .and_then(|rest| rest.strip_prefix(' '))
+            .and_then(|rest| rest.split_once(' '));
+        match elsewhere {
+            Some((name, line)) => self.of(Some(name)).take_line(line),
+            None => self.here.take_line(line),
+        }
+    }
+}
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct News {
@@ -291,6 +350,51 @@ mod tests {
             again.take_line(&line);
         }
         again
+    }
+
+    #[test]
+    fn each_computer_has_news_of_its_own() {
+        let mut news = AllNews::default();
+        news.of(None).listed(&[session("1", Status::Working, 10)]);
+        // What another one has when it first answers is no news.
+        let there = |status, since| session("desktop/1", status, since);
+        let desktop = Some("desktop");
+        let first = news.of(desktop).listed(&[there(Status::Waiting, 5)]);
+        assert!(first.is_empty());
+        news.of(desktop).asked(&[], &[]);
+
+        // Run again, and that computer does not answer for a while: what
+        // happened there meanwhile is told once it does, and once only.
+        let mut again = AllNews::default();
+        for line in news.to_lines() {
+            again.take_line(&line);
+        }
+        assert_eq!(again, news);
+        assert!(
+            again
+                .of(desktop)
+                .listed(&[there(Status::Waiting, 5)])
+                .is_empty()
+        );
+        let done = [there(Status::Done, 30)];
+        assert_eq!(
+            titles(again.of(desktop).listed(&done)),
+            ["sdesktop/1 on desktop is done"]
+        );
+        assert!(again.of(desktop).listed(&done).is_empty());
+        // Nothing of it touched this computer, whose session has the same
+        // number.
+        assert_eq!(again.of(None), news.of(None));
+
+        again.told_by_a_window(SessionId::new("desktop/1"), Subject::Status(40));
+        assert!(
+            again
+                .of(desktop)
+                .listed(&[there(Status::Done, 40)])
+                .is_empty()
+        );
+        again.keep_computers(|name| name != "desktop");
+        assert!(!again.to_lines().iter().any(|line| line.contains("desktop")));
     }
 
     #[test]
