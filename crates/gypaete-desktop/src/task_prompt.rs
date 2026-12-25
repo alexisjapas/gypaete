@@ -516,6 +516,7 @@ mod tests {
         RepositoryInfo {
             name: name.to_owned(),
             path: format!("/code/{name}"),
+            review: true,
             first_commits: Vec::new(),
         }
     }

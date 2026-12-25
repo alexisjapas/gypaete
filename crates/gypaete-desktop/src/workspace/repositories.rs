@@ -266,6 +266,42 @@ impl Workspace {
         .detach();
     }
 
+    /// Whether the work of the worktrees of a repository is reviewed when it
+    /// is ready: as the daemon said with them, and so until it says.
+    pub(super) fn is_reviewed(&self, repository: &str) -> bool {
+        self.worktree(&Place::new(repository, ""))
+            .is_none_or(|main| main.reviewed)
+    }
+
+    /// Has the work of the worktrees of a repository reviewed when it is
+    /// ready (ADR 0058), or not, away from the UI thread; a refusal is said.
+    pub(super) fn set_review(
+        &mut self,
+        repository: String,
+        on: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let daemons = self.daemons();
+        let computer = self.computer_of(&repository);
+        let name = repository.clone();
+        let setting = cx.background_spawn(async move { daemons.set_review(&name, on) });
+        cx.spawn_in(window, async move |this, cx| {
+            let set = setting.await;
+            let _ = this.update_in(cx, |this, window, cx| match set {
+                Ok(()) => this.list_worktrees_of(computer, window, cx),
+                Err(error) => {
+                    let refusal = Said::Refusal {
+                        what: format!("The review of {repository} is as it was"),
+                        why: describe(&error),
+                    };
+                    this.say(refusal, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
     /// Gives the branch of a worktree another name, away from the UI
     /// thread; a refusal is said. The daemon tells when it is done, and
     /// the list is asked for again then.

@@ -200,7 +200,9 @@ impl Workspace {
             });
             let spine = if listed {
                 let missing = self.is_missing(&Place::new(&name, ""));
-                let actions = menu::of_repository(&name, missing, self.agents_of(&name));
+                let reviewed = self.is_reviewed(&name);
+                let agents = self.agents_of(&name);
+                let actions = menu::of_repository(&name, missing, reviewed, agents);
                 order::dragged_by(spine, Place::new(&name, ""), &name, look).on_mouse_down(
                     MouseButton::Right,
                     cx.listener(move |this, event: &MouseDownEvent, window, cx| {

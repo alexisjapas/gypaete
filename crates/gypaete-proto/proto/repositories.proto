@@ -14,11 +14,13 @@ message Repository {
   string name = 1;
   // Where its main working tree is.
   string path = 2;
+  // The work of its worktrees is not reviewed when it is ready (ADR 0058).
+  bool review_off = 3;
   // The commits without a parent that its main branch goes back to: one,
   // unless its history merged others. A repository of another computer with
   // one of them is the same repository (ADR 0052). Empty while it has no
   // commit, and from a daemon that does not tell them.
-  repeated string first_commits = 3;
+  repeated string first_commits = 4;
 }
 
 // One working tree of a repository, as git describes it.
@@ -48,6 +50,9 @@ message Worktree {
   // Absent when it is on no branch, and when nothing says which remote its
   // branch goes to.
   RemoteBranch remote = 10;
+  // The work of the worktrees of its repository is not reviewed when it is
+  // ready (ADR 0058), as its user chose.
+  bool review_off = 11;
   // Set for the folder where several worktrees are put together, and tested,
   // before they are merged: it is not the work of anyone. At most one in a
   // repository.

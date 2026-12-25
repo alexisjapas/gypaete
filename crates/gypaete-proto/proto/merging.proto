@@ -4,6 +4,8 @@ syntax = "proto3";
 
 package gypaete;
 
+import "review.proto";
+
 // What becomes of a worktree that was ready to be merged and that a merge
 // made late: its agent is asked to take in what the main working tree has,
 // one worktree of a repository at a time.
@@ -54,6 +56,9 @@ message Readiness {
   // from a daemon that does not tell.
   repeated string in_the_way_of = 6;
   bool in_the_way_known = 7;
+  // Where its review is (ADR 0058). Absent when it is not reviewed, and
+  // from a daemon that does not review.
+  Review review = 8;
 }
 
 // Asks what was committed in a worktree that the main working tree of its
@@ -77,6 +82,9 @@ message MarkReady {
   string summary = 2;
   // The session this is said from; may be empty.
   string session = 3;
+  // What its author answers to the blocking points of the last review that
+  // it does not correct, by their numbers.
+  repeated PointAnswer answers = 4;
 }
 
 // Takes `MarkReady` back. Nothing to do for a worktree that was not said to
@@ -138,4 +146,7 @@ message Comparison {
   string base = 2;
   // How many commits the worktree has that the main working tree does not.
   uint64 ahead = 3;
+  // In the answer to `MarkReady`: which review of the task a reviewer begins
+  // on it (ADR 0058), 0 for none.
+  uint32 review = 4;
 }

@@ -22,6 +22,7 @@ mod metrics;
 mod panel;
 mod places;
 mod prose;
+mod review;
 mod settings;
 mod spine;
 mod split;

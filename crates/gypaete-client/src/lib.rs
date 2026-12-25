@@ -41,13 +41,14 @@ pub use gypaete_proto::local::{
     MERGING_FOLDER, RUNTIME_DIR_VARIABLE, RuntimeDir, build_of, data_dir_from_env,
 };
 pub use gypaete_proto::{
-    AgentChoice, AgentEvent, AgentEventKind, AgentInfo, AgentModel, Ask, Candidate, ChangedFile,
-    ChangedLine, ChangedLines, Combination, CombinedMember, Comparison, Conflict, CreateSession,
-    Document, ErrorCode, Exit, FileChange, FileExtent, FollowUp, Handover, HandoverStep,
-    InWorktree, LineChange, MergeTogether, MergedTogether, Proposal, Query, QueryAnswer, Question,
-    QuestionChange, QuestionList, QuestionStep, ReadChange, Readiness, RemoteBranch,
-    RepositoryInfo, SessionId, SessionInfo, Sheet, StartSession, Status, Tell, Together,
-    TogetherMember, TogetherRequest, TogetherStep, Update, UpdateStep, Usage, UsageLimit,
+    AgentChoice, AgentEvent, AgentEventKind, AgentInfo, AgentModel, Ask, Asked, Candidate,
+    ChangedFile, ChangedLine, ChangedLines, Combination, CombinedMember, Comparison, Conflict,
+    CreateSession, Document, ErrorCode, Exit, FileChange, FileExtent, FollowUp, Handover,
+    HandoverStep, InWorktree, LineChange, MergeTogether, MergedTogether, Outcome, Point,
+    PointAnswer, Proposal, Query, QueryAnswer, Question, QuestionChange, QuestionList,
+    QuestionStep, ReadChange, Readiness, RemoteBranch, RepositoryInfo, Review, ReviewNews,
+    ReviewStep, SessionId, SessionInfo, SessionReview, Sheet, StartSession, Status, Tell, Together,
+    TogetherMember, TogetherRequest, TogetherStep, Update, UpdateStep, Usage, UsageLimit, Verdict,
     WorktreeChanges, WorktreeInfo,
 };
 
@@ -437,6 +438,29 @@ impl Client {
         })
     }
 
+    /// Has the work of the worktrees of a repository, given by its name or
+    /// a path inside it, reviewed by an agent that did not write it when it
+    /// is ready (ADR 0058), or not.
+    pub fn set_review(&self, repository: &str, on: bool) -> Result<(), ClientError> {
+        self.inner.request_ok(ClientRequest::SetReview {
+            repository: repository.to_owned(),
+            on,
+        })
+    }
+
+    /// Says what the reviewer that runs in `session` found. Returns what
+    /// became of it, for the reviewer to read.
+    pub fn reviewed(&self, session: &SessionId, verdict: Verdict) -> Result<String, ClientError> {
+        let request = ClientRequest::Reviewed {
+            session: session.clone(),
+            verdict,
+        };
+        match self.inner.request(request)? {
+            ServerReply::Note(note) => Ok(note),
+            other => Err(unexpected(other)),
+        }
+    }
+
     /// Tells the daemon where a repository is, given by its name, now that
     /// its directory was moved. `path` is absolute, and can be anywhere
     /// inside the repository.
@@ -644,10 +668,23 @@ impl Client {
         summary: &str,
         session: Option<SessionId>,
     ) -> Result<Comparison, ClientError> {
+        self.mark_ready_answering(directory, summary, session, Vec::new())
+    }
+
+    /// [`Self::mark_ready`], with why blocking points of the review before
+    /// were not corrected (ADR 0058).
+    pub fn mark_ready_answering(
+        &self,
+        directory: &str,
+        summary: &str,
+        session: Option<SessionId>,
+        answers: Vec<PointAnswer>,
+    ) -> Result<Comparison, ClientError> {
         let request = ClientRequest::MarkReady {
             directory: directory.to_owned(),
             summary: summary.to_owned(),
             session,
+            answers,
         };
         match self.inner.request(request)? {
             ServerReply::Comparison(comparison) => Ok(comparison),

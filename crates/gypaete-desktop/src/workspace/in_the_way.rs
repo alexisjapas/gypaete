@@ -28,6 +28,11 @@ impl Workspace {
         if tabs.iter().any(at_work) {
             return None;
         }
+        // What its reviewer found comes first (ADR 0058): the question
+        // says whose way it is in.
+        if self.worktree(place)?.readiness.as_ref()?.review.is_some() {
+            return None;
+        }
         let names = self.in_the_way_of(place)?;
         let summary = self.worktree(place)?.readiness.as_ref()?.summary.clone();
         Some(

@@ -784,6 +784,7 @@ mod tests {
             stopped: false,
             proposals: Vec::new(),
             handovers: Vec::new(),
+            review: None,
         }
     }
 

@@ -5,6 +5,7 @@ use gypaete_client::{
     Handover, HandoverStep, Question, Readiness, SessionId, SessionInfo, Status, program_name,
 };
 
+use crate::review;
 use crate::voices::Voices;
 
 /// How much a state asks for the user's attention.
@@ -154,10 +155,11 @@ pub(crate) fn lost(tabs: &[&SessionInfo]) -> Option<Voices> {
     Some(Voices::ours("not handed over").then_theirs(&one.summary))
 }
 
-/// Whether any agent of a place works, or waits for the user.
+/// Whether any agent of a place works, or waits for the user. Its reviewer
+/// does not count: what it does is said of what is ready.
 fn is_going_on(tabs: &[&SessionInfo]) -> bool {
     tabs.iter()
-        .any(|tab| matches!(mark(tab), Mark::Working | Mark::Waiting))
+        .any(|tab| !review::is_reviewer(tab) && matches!(mark(tab), Mark::Working | Mark::Waiting))
 }
 
 /// So many commits, in words.
@@ -172,6 +174,13 @@ fn ready_badge(readiness: &Readiness) -> Badge {
     let state = if readiness.is_merged() {
         "merged"
     } else if readiness.is_ready() {
+        if let Some(reviewed) = &readiness.review {
+            let (state, tone) = review::on_the_line(reviewed);
+            return Badge {
+                tone,
+                text: Voices::ours(state).then_theirs(&readiness.summary),
+            };
+        }
         "ready to merge"
     } else {
         let commits = commits_in_words(readiness.behind);
@@ -436,6 +445,7 @@ mod tests {
             stopped: false,
             proposals: Vec::new(),
             handovers: Vec::new(),
+            review: None,
         }
     }
 
@@ -532,6 +542,7 @@ mod tests {
             session: None,
             goes_with_main: false,
             in_the_way_of: None,
+            review: None,
         };
         let behind = Readiness {
             behind: 1,

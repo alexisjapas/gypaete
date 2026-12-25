@@ -9,6 +9,7 @@ use super::{Said, Workspace};
 use crate::drawn::Named as _;
 use crate::marks;
 use crate::places::{self, Place};
+use crate::review;
 use crate::status::{self, Mark};
 use crate::theme::Words;
 
@@ -55,9 +56,12 @@ impl Workspace {
                 .contains(place)
                 .then_some(End::Removed),
         }?;
-        let goes_on = self
-            .sessions_of(place)
-            .any(|session| matches!(status::mark(session), Mark::Working | Mark::Waiting));
+        // A reviewer at work holds nothing back: the question says that its
+        // review is not over.
+        let goes_on = self.sessions_of(place).any(|session| {
+            !review::is_reviewer(session)
+                && matches!(status::mark(session), Mark::Working | Mark::Waiting)
+        });
         (!goes_on).then_some(end)
     }
 

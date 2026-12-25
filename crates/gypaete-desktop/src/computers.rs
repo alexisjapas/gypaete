@@ -127,6 +127,9 @@ impl Computer {
         };
         if let Some(readiness) = &mut worktree.readiness {
             session(&mut readiness.session);
+            if let Some(review) = &mut readiness.review {
+                session(&mut review.session);
+            }
         }
         if let Some(update) = &mut worktree.update {
             session(&mut update.session);
@@ -483,6 +486,11 @@ impl Daemons {
         client.pull_branch(repository, name)
     }
 
+    pub(crate) fn set_review(&self, repository: &str, on: bool) -> Result<(), ClientError> {
+        let (client, repository) = self.of_name(repository)?;
+        client.set_review(repository, on)
+    }
+
     pub(crate) fn fetch_remotes(&self, repository: &str) -> Result<(), ClientError> {
         let (client, repository) = self.of_name(repository)?;
         client.fetch_remotes(repository, None)
@@ -671,6 +679,7 @@ mod tests {
             stopped: false,
             proposals: Vec::new(),
             handovers: Vec::new(),
+            review: None,
         }
     }
 

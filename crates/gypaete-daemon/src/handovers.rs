@@ -205,7 +205,10 @@ fn is_held(handover: &Handover) -> bool {
 /// Whether the agent of a session can be handed a request, at once or once
 /// it is started again.
 pub(crate) fn can_be_handed_one(session: &SessionInfo) -> bool {
-    session.exit.is_none() && Agent::from_name(&session.agent).is_some_and(Agent::takes_messages)
+    // A reviewer reads the work of its worktree, and nothing else.
+    session.exit.is_none()
+        && !session.is_reviewer()
+        && Agent::from_name(&session.agent).is_some_and(Agent::takes_messages)
 }
 
 #[cfg(test)]
@@ -239,6 +242,7 @@ mod tests {
             stopped: false,
             proposals: Vec::new(),
             handovers: Vec::new(),
+            review: None,
         }
     }
 

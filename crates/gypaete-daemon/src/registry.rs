@@ -7,6 +7,7 @@ mod hosts;
 mod proposals;
 mod questions;
 mod requests;
+mod reviews;
 mod starting;
 mod terminal;
 mod together;
@@ -26,6 +27,7 @@ use gypaete_proto::{
 };
 
 use crate::agents::Agents;
+use crate::asked::Asked;
 use crate::connection::{ClientLink, HostLink};
 use crate::handovers::Handovers;
 use crate::launcher::HostLauncher;
@@ -38,6 +40,8 @@ use crate::updates::Updates;
 use crate::usage::Usages;
 
 use self::proposals::Proposed;
+pub(crate) use self::reviews::ReviewDone;
+use self::reviews::Reviews;
 pub(crate) use self::together::Done;
 use self::together::Merges;
 use self::updates::Listing;
@@ -94,6 +98,8 @@ pub(crate) enum Event {
     /// A thread kept another choice of agents: whoever lists them is to be
     /// told.
     AgentsChanged,
+    /// A thread did something for the review of a worktree (ADR 0058).
+    Review(Box<ReviewDone>),
     /// A thread looked up what a proposal is to be checked with.
     Proposed(Box<Proposed>),
     /// A thread asks what runs, before it removes a worktree.
@@ -255,6 +261,11 @@ pub(crate) struct Registry {
     updates: Updates,
     /// The worktrees that are merged at once.
     merges: Merges,
+    /// The reviews of worktrees that are ready (ADR 0058).
+    reviews: Reviews,
+    /// What the users asked in the sessions of worktrees, for their
+    /// reviewers.
+    asked: Asked,
     /// Numbers the listings made for them, in the order they are begun.
     next_ticket: Arc<AtomicU64>,
     /// `Some` once the daemon was asked to stop every session and to stop,
@@ -305,12 +316,15 @@ impl Registry {
             stop_asked,
         } = parts;
         let merges = Merges::open(records.directory());
+        let asked = Asked::open(records.directory());
+        let repositories = Arc::new(repositories);
+        let reviews = Reviews::open(&repositories, &events);
         Self {
             directory,
             launcher,
             program,
             build,
-            repositories: Arc::new(repositories),
+            repositories,
             agents: Arc::new(agents),
             records,
             events,
@@ -328,6 +342,8 @@ impl Registry {
             messages: Messages::default(),
             updates: Updates::default(),
             merges,
+            reviews,
+            asked,
             next_ticket: Arc::new(AtomicU64::new(1)),
             quitting: None,
             clearing: Vec::new(),
@@ -366,6 +382,7 @@ impl Registry {
         );
         // One that was stopped may still wait to be given something.
         info.handovers = self.handovers.of(&info.id);
+        info.review = self.reviews.of(&info.id);
         let session = Session {
             info: info.clone(),
             host,
@@ -451,6 +468,7 @@ impl Registry {
                     self.answered(creator);
                     if let Some(id) = self.started(creator) {
                         self.merge_session_failed(&id, &error.message);
+                        self.reviewer_failed(&id, &error.message);
                         for (request, _) in self.take_early(&id) {
                             self.not_running(request, &id);
                         }
@@ -499,6 +517,7 @@ impl Registry {
                     self.announce(&ServerEvent::AgentsChanged, Vec::new());
                 }
                 Event::Proposed(proposed) => self.take_proposal(*proposed),
+                Event::Review(done) => self.take_review(*done),
                 Event::Running { reply } => {
                     // Whoever asked may have given up: nothing to do then.
                     let _ = reply.try_send(Running {
@@ -600,6 +619,7 @@ impl Registry {
     fn stopped(&self, record: &Record) -> SessionInfo {
         SessionInfo {
             handovers: self.handovers.of(&record.id),
+            review: self.reviews.of(&record.id),
             ..record.stopped()
         }
     }

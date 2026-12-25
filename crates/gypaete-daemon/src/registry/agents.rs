@@ -83,6 +83,12 @@ impl Registry {
             }
             _ => None,
         };
+        self.review_heard(session, &event);
+        // What its user typed is not the host's to know.
+        let event = AgentEvent {
+            prompt: String::new(),
+            ..event
+        };
         self.send_to_host(session, HostRequest::AgentEvent(event));
         self.reply(request, note.map_or(ServerReply::Ok, ServerReply::Note));
         // Nothing watches the repositories, and what an agent did there in

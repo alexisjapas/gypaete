@@ -17,13 +17,14 @@ use gypaete_daemon::{
 use gypaete_proto::handshake::{self, Peer, Protocol};
 use gypaete_proto::local::{REPOSITORY_VARIABLE, RuntimeDir, WORKTREE_VARIABLE, build_of};
 use gypaete_proto::{
-    AgentEvent, AgentEventKind, Ask, Candidate, ChangedFile, ClientMessage, ClientRequest,
+    AgentEvent, AgentEventKind, Ask, Asked, Candidate, ChangedFile, ClientMessage, ClientRequest,
     Combination, CombinedMember, Comparison, Conflict, CreateSession, Document, ErrorCode,
     ErrorReply, Exit, FileExtent, HandoverStep, InWorktree, Input, LineChange, MergeTogether,
-    MergedTogether, Proposal, Query, QueryAnswer, Question, QuestionRequest, QuestionStep,
-    ReadChange, ReadLines, Readiness, Receiver, RemoteBranch, RepositoryInfo, Resize, Sender,
-    ServerEvent, ServerMessage, ServerReply, SessionId, SessionInfo, StartSession, Status,
-    Together, TogetherRequest, TogetherStep, UpdateStep, Usage, UsageLimit, WorktreeInfo,
+    MergedTogether, Outcome, Point, Proposal, Query, QueryAnswer, Question, QuestionRequest,
+    QuestionStep, ReadChange, ReadLines, Readiness, Receiver, RemoteBranch, RepositoryInfo, Resize,
+    ReviewStep, Sender, ServerEvent, ServerMessage, ServerReply, SessionId, SessionInfo,
+    SessionReview, StartSession, Status, Together, TogetherRequest, TogetherStep, UpdateStep,
+    Usage, UsageLimit, Verdict, WorktreeInfo,
 };
 use gypaete_term::{GridSize, Modes, Snapshot};
 
@@ -2412,6 +2413,7 @@ fn repositories_are_added_listed_and_forgotten() {
     let expected = RepositoryInfo {
         name: "app".to_owned(),
         path: text(&app),
+        review: true,
         first_commits: vec![git(&app, &["rev-parse", "HEAD"])],
     };
     assert_eq!(added, expected);
@@ -3734,6 +3736,7 @@ fn a_repository_that_moved_is_found_again_with_its_worktrees_and_sessions() {
         ServerReply::Repository(RepositoryInfo {
             name: "app".to_owned(),
             path: text(&new),
+            review: true,
             first_commits: vec![git(&new, &["rev-parse", "HEAD"])],
         })
     );
@@ -3774,6 +3777,7 @@ fn a_worktree_is_compared_with_the_main_working_tree() {
             branch: branch.to_owned(),
             base: "main".to_owned(),
             ahead,
+            review: 0,
         })
     };
     let commit = ["commit", "--quiet", "--allow-empty", "--message", "work"];
@@ -3812,6 +3816,7 @@ fn a_worktree_is_ready_to_be_merged_until_something_moves() {
         directory: text(at),
         summary: summary.to_owned(),
         session: None,
+        answers: Vec::new(),
     };
     let undo = |at: &Path| ClientRequest::UnmarkReady {
         directory: text(at),
@@ -3827,6 +3832,7 @@ fn a_worktree_is_ready_to_be_merged_until_something_moves() {
             goes_with_main: false,
             // Nobody else is there to be in the way of.
             in_the_way_of: (ahead > 0 && behind == 0).then(Vec::new),
+            review: None,
         })
     };
 
@@ -3856,6 +3862,7 @@ fn a_worktree_is_ready_to_be_merged_until_something_moves() {
             branch: "fix".to_owned(),
             base: "main".to_owned(),
             ahead: 1,
+            review: 0,
         })
     );
     watcher.event(|event| *event == ServerEvent::WorktreesChanged);
@@ -3938,6 +3945,7 @@ fn a_worktree_that_is_ready_is_merged_and_removed_with_its_sessions() {
             directory: text(&fix),
             summary: String::new(),
             session: Some(session.id.clone()),
+            answers: Vec::new(),
         };
         let reply = client.request(mark);
         assert!(matches!(reply, ServerReply::Comparison(_)), "{reply:?}");
@@ -4046,6 +4054,7 @@ fn the_agents_of_those_a_merge_makes_late_are_asked_one_at_a_time() {
             directory: text(&directory.worktree("app", name)),
             summary: String::new(),
             session: Some(session.clone()),
+            answers: Vec::new(),
         };
         let reply = client.request(mark);
         assert!(matches!(reply, ServerReply::Comparison(_)), "{reply:?}");
@@ -4184,6 +4193,7 @@ fn a_worktree_is_not_merged_once_the_main_working_tree_moved_on() {
         directory: text(&fix),
         summary: String::new(),
         session: None,
+        answers: Vec::new(),
     };
     assert!(matches!(client.request(mark), ServerReply::Comparison(_)));
     let elsewhere = commit(&app, "elsewhere");
@@ -4250,6 +4260,7 @@ fn a_worktree_goes_with_its_branch_and_what_is_kept_for_it_elsewhere() {
         directory: text(&merged),
         summary: String::new(),
         session: None,
+        answers: Vec::new(),
     };
     assert!(matches!(client.request(mark), ServerReply::Comparison(_)));
     client.expect_ok(ClientRequest::MergeWorktree {
@@ -4289,6 +4300,7 @@ fn only_a_worktree_on_a_branch_is_said_to_be_ready() {
         directory: at.to_owned(),
         summary: String::new(),
         session: None,
+        answers: Vec::new(),
     };
     // A repository the daemon was not told of.
     assert_eq!(
@@ -4822,6 +4834,7 @@ impl Group {
             directory: text(directory),
             summary: "it works".to_owned(),
             session: None,
+            answers: Vec::new(),
         };
         match self.client.request(mark) {
             ServerReply::Comparison(comparison) => Ok(comparison),
@@ -5571,6 +5584,7 @@ fn a_set_goes_on_by_itself_through_its_conflicts_within_bounds() {
             directory: text(&directory.worktree("app", name)),
             summary: String::new(),
             session: Some(session.clone()),
+            answers: Vec::new(),
         };
         let reply = client.request(mark);
         assert!(matches!(reply, ServerReply::Comparison(_)), "{reply:?}");
@@ -5734,6 +5748,7 @@ fn the_agent_of_a_set_of_one_whose_check_fails_is_asked_once() {
             directory: text(&directory.worktree("app", name)),
             summary: String::new(),
             session: Some(session.clone()),
+            answers: Vec::new(),
         };
         let reply = client.request(mark);
         assert!(matches!(reply, ServerReply::Comparison(_)), "{reply:?}");
@@ -5964,6 +5979,7 @@ impl Conflicting {
             directory: text(&self.path(name)),
             summary: String::new(),
             session: Some(session.clone()),
+            answers: Vec::new(),
         };
         let reply = self.client.request(mark);
         assert!(matches!(reply, ServerReply::Comparison(_)), "{reply:?}");
@@ -6151,4 +6167,376 @@ fn a_client_of_another_computer_runs_its_programs_with_what_this_one_has() {
         computer: "laptop".to_owned(),
     });
     assert_eq!(shows(&mut here), "[the laptop]");
+}
+
+/// What a reviewer says when nothing blocks, or when one point does.
+fn verdict(blocking: bool) -> Verdict {
+    Verdict {
+        outcome: if blocking {
+            Outcome::Blocking
+        } else {
+            Outcome::Clear
+        },
+        does: "The wheel scrolls the terminal.".to_owned(),
+        asked: Asked::Yes,
+        points: vec![Point {
+            blocking,
+            what: "It scrolls the wrong way.".to_owned(),
+            details: "In scroll.rs.".to_owned(),
+            ..Point::default()
+        }],
+        touches: vec!["what the user sees".to_owned()],
+        ..Verdict::default()
+    }
+}
+
+#[test]
+fn work_that_is_ready_is_reviewed_by_an_agent_that_did_not_write_it() {
+    let directory = TestDir::new();
+    let _daemon = directory.start();
+    let agent = directory.fake_agent();
+    let mut client = directory.client();
+    let app = directory.repository("app");
+    client.add_repository(&app, "").expect("added");
+    std::fs::create_dir_all(app.join(".gypaete")).expect("create");
+    std::fs::write(app.join(".gypaete/review"), "Every change has a test.\n").expect("write");
+    let author = client
+        .try_create(CreateSession {
+            program: agent.clone(),
+            cwd: "/".to_owned(),
+            size: GridSize::new(120, 30),
+            worktree: Some(branch("app", "fix")),
+            ..CreateSession::default()
+        })
+        .expect("the author starts");
+    assert_eq!(author.agent, "claude");
+    let fix = directory.worktree("app", "fix");
+    client.expect_ok(ClientRequest::Subscribe);
+    // What its user asks is kept for its reviewer, and the host is not told.
+    let asked = AgentEvent::new(AgentEventKind::TurnStarted).prompt("Make the wheel scroll.");
+    client.report(&author.id, asked);
+    client.report(&author.id, AgentEvent::new(AgentEventKind::TurnEnded));
+
+    std::fs::write(fix.join("wheel"), "scrolls\n").expect("write a file");
+    git(&fix, &["add", "wheel"]);
+    git(
+        &fix,
+        &["commit", "--quiet", "--message", "Scroll with the wheel"],
+    );
+    let ready = |client: &mut TestClient, session: &SessionId, answers| {
+        client.request(ClientRequest::MarkReady {
+            directory: text(&fix),
+            summary: "the wheel scrolls".to_owned(),
+            session: Some(session.clone()),
+            answers,
+        })
+    };
+    let reply = ready(&mut client, &author.id, Vec::new());
+    let ServerReply::Comparison(comparison) = reply else {
+        panic!("{reply:?}");
+    };
+    assert_eq!(comparison.review, 1);
+
+    // The reviewer is a tab of the worktree, which reads and does not write.
+    let added = client.event(|event| matches!(event, ServerEvent::SessionAdded(_)));
+    let ServerEvent::SessionAdded(reviewer) = added else {
+        unreachable!()
+    };
+    assert_eq!(reviewer.name, "Reviewer");
+    assert_eq!(reviewer.agent, "claude");
+    assert_eq!(reviewer.program, agent);
+    assert_eq!(reviewer.worktree, "fix");
+    let args = reviewer.args.join(" ");
+    for wanted in [
+        "--permission-mode dontAsk",
+        "--disallowedTools Edit Write NotebookEdit",
+        "--model opus",
+        "--effort high",
+        "Make the wheel scroll.",
+        "the wheel scrolls",
+        "Scroll with the wheel",
+        "Every change has a test.",
+    ] {
+        assert!(args.contains(wanted), "{wanted:?} in {args}");
+    }
+    let review = |client: &mut TestClient| {
+        let worktrees = client.worktrees("app");
+        let readiness = worktrees[1].readiness.clone().expect("it is ready");
+        readiness.review.expect("it is reviewed")
+    };
+    assert_eq!(review(&mut client).step, ReviewStep::Running);
+    let sessions = client.list();
+    let of = |id: &SessionId| sessions.iter().find(|session| session.id == *id).cloned();
+    let reviewer = of(&reviewer.id).expect("listed");
+    assert_eq!(reviewer.review, Some(SessionReview::Reviewer));
+    let news = of(&author.id).and_then(|author| author.review_news().cloned());
+    assert!(news.is_some_and(|news| !news.over));
+
+    // It is not the agent of its worktree.
+    let refusal = client.expect_error(ClientRequest::MarkReady {
+        directory: text(&fix),
+        summary: String::new(),
+        session: Some(reviewer.id.clone()),
+        answers: Vec::new(),
+    });
+    assert!(
+        refusal.message.contains("gypaete reviewed"),
+        "{}",
+        refusal.message
+    );
+    // And only it says what it found.
+    let refusal = client.expect_error(ClientRequest::Reviewed {
+        session: author.id.clone(),
+        verdict: verdict(false),
+    });
+    assert!(
+        refusal.message.contains("reviews nothing"),
+        "{}",
+        refusal.message
+    );
+
+    let reply = client.request(ClientRequest::Reviewed {
+        session: reviewer.id.clone(),
+        verdict: verdict(false),
+    });
+    assert!(
+        matches!(&reply, ServerReply::Note(note) if note.starts_with("Taken.")),
+        "{reply:?}"
+    );
+    let over = review(&mut client);
+    assert_eq!(over.step, ReviewStep::Over);
+    assert_eq!(over.in_words(), "reviewed · nothing blocks");
+    assert_eq!(
+        over.verdict
+            .as_ref()
+            .map(|verdict| verdict.points[0].number),
+        Some(1)
+    );
+    // Once.
+    let refusal = client.expect_error(ClientRequest::Reviewed {
+        session: reviewer.id.clone(),
+        verdict: verdict(true),
+    });
+    assert!(
+        refusal.message.contains("taken already"),
+        "{}",
+        refusal.message
+    );
+
+    // Said again with nothing changed: what was found holds, and nobody
+    // reads it again.
+    let reply = ready(&mut client, &author.id, Vec::new());
+    assert!(
+        matches!(&reply, ServerReply::Comparison(comparison) if comparison.review == 0),
+        "{reply:?}"
+    );
+    assert_eq!(review(&mut client), over);
+    assert_eq!(client.list().len(), 2);
+
+    // Changed: a second review, by another reviewer. The one before is
+    // closed.
+    std::fs::write(fix.join("wheel"), "scrolls both ways\n").expect("write a file");
+    git(
+        &fix,
+        &["commit", "--quiet", "--all", "--message", "Both ways"],
+    );
+    let reply = ready(&mut client, &author.id, Vec::new());
+    assert!(
+        matches!(&reply, ServerReply::Comparison(comparison) if comparison.review == 2),
+        "{reply:?}"
+    );
+    client.event(|event| matches!(event, ServerEvent::SessionRemoved(id) if *id == reviewer.id));
+    let added = client.event(|event| matches!(event, ServerEvent::SessionAdded(_)));
+    let ServerEvent::SessionAdded(second) = added else {
+        unreachable!()
+    };
+    let args = second.args.join(" ");
+    assert!(args.contains("It scrolls the wrong way."), "{args}");
+    assert!(args.contains("Both ways"), "{args}");
+
+    // A reviewer that changes the worktree reviewed nothing.
+    std::fs::write(fix.join("wheel"), "changed\n").expect("write a file");
+    let reply = client.request(ClientRequest::Reviewed {
+        session: second.id.clone(),
+        verdict: verdict(true),
+    });
+    assert!(
+        matches!(&reply, ServerReply::Note(note) if note.starts_with("Not taken")),
+        "{reply:?}"
+    );
+    git(&fix, &["checkout", "--quiet", "--", "wheel"]);
+    let void = review(&mut client);
+    assert!(matches!(void.step, ReviewStep::Void(_)), "{void:?}");
+    assert_eq!(void.verdict, None);
+}
+
+#[test]
+fn a_reviewer_that_ends_without_a_verdict_reviewed_nothing_and_a_repository_can_do_without() {
+    let directory = TestDir::new();
+    let _daemon = directory.start();
+    let agent = directory.fake_agent();
+    let mut client = directory.client();
+    let app = directory.repository("app");
+    client.add_repository(&app, "").expect("added");
+    let author = client
+        .try_create(CreateSession {
+            program: agent,
+            cwd: "/".to_owned(),
+            size: GridSize::new(120, 30),
+            worktree: Some(branch("app", "fix")),
+            ..CreateSession::default()
+        })
+        .expect("the author starts");
+    let fix = directory.worktree("app", "fix");
+    client.expect_ok(ClientRequest::Subscribe);
+    std::fs::write(fix.join("wheel"), "scrolls\n").expect("write a file");
+    git(&fix, &["add", "wheel"]);
+    git(&fix, &["commit", "--quiet", "--message", "Scroll"]);
+    let ready = |client: &mut TestClient| {
+        client.request(ClientRequest::MarkReady {
+            directory: text(&fix),
+            summary: String::new(),
+            session: Some(author.id.clone()),
+            answers: Vec::new(),
+        })
+    };
+    ready(&mut client);
+    let added = client.event(|event| matches!(event, ServerEvent::SessionAdded(_)));
+    let ServerEvent::SessionAdded(reviewer) = added else {
+        unreachable!()
+    };
+    client.report(&reviewer.id, AgentEvent::new(AgentEventKind::TurnStarted));
+    client.report(&reviewer.id, AgentEvent::new(AgentEventKind::TurnEnded));
+    let review = |client: &mut TestClient| {
+        let worktrees = client.worktrees("app");
+        worktrees[1]
+            .readiness
+            .clone()
+            .and_then(|readiness| readiness.review)
+    };
+    // It is kept on a thread of its own, which then says so.
+    let deadline = Instant::now() + PATIENCE;
+    while review(&mut client).is_some_and(|review| review.step == ReviewStep::Running) {
+        assert!(Instant::now() < deadline, "the review still runs");
+        client.event(|event| matches!(event, ServerEvent::WorktreesChanged));
+    }
+    let step = review(&mut client).map(|review| review.step);
+    assert_eq!(
+        step,
+        Some(ReviewStep::Void(
+            "its reviewer ended its turn without saying what it found".to_owned()
+        ))
+    );
+
+    // Turned off, there is none.
+    client.expect_ok(ClientRequest::SetReview {
+        repository: "app".to_owned(),
+        on: false,
+    });
+    assert!(!client.repositories()[0].review);
+    assert!(
+        client
+            .worktrees("app")
+            .iter()
+            .all(|worktree| !worktree.reviewed)
+    );
+    let reply = ready(&mut client);
+    assert!(
+        matches!(&reply, ServerReply::Comparison(comparison) if comparison.review == 0),
+        "{reply:?}"
+    );
+    assert_eq!(review(&mut client), None);
+}
+
+#[test]
+fn what_blocks_goes_back_to_its_author_and_the_review_is_over_once_it_answered() {
+    let directory = TestDir::new();
+    let _daemon = directory.start();
+    let mut client = directory.client();
+    let app = directory.repository("app");
+    client.add_repository(&app, "").expect("added");
+    let claude = text(&write_program(
+        &directory.0.path().join("bin").join("claude"),
+        FAKE_CLAUDE,
+    ));
+    let author = client
+        .try_create(CreateSession {
+            program: claude,
+            env: vec![("PATH".to_owned(), std::env::var("PATH").expect("a PATH"))],
+            cwd: "/".to_owned(),
+            size: GridSize::new(80, 8),
+            worktree: Some(branch("app", "fix")),
+            ..CreateSession::default()
+        })
+        .expect("the author starts");
+    let fix = directory.worktree("app", "fix");
+    client.expect_ok(ClientRequest::Subscribe);
+    client.report(&author.id, AgentEvent::new(AgentEventKind::Started));
+    client.status(&author.id, Status::Idle);
+    std::fs::write(fix.join("wheel"), "scrolls\n").expect("write a file");
+    git(&fix, &["add", "wheel"]);
+    git(&fix, &["commit", "--quiet", "--message", "Scroll"]);
+    let reply = client.request(ClientRequest::MarkReady {
+        directory: text(&fix),
+        summary: String::new(),
+        session: Some(author.id.clone()),
+        answers: Vec::new(),
+    });
+    assert!(matches!(reply, ServerReply::Comparison(_)), "{reply:?}");
+    let added = client.event(|event| matches!(event, ServerEvent::SessionAdded(_)));
+    let ServerEvent::SessionAdded(reviewer) = added else {
+        unreachable!()
+    };
+    let reply = client.request(ClientRequest::Reviewed {
+        session: reviewer.id.clone(),
+        verdict: verdict(true),
+    });
+    assert!(
+        matches!(&reply, ServerReply::Note(note) if note.contains("go to its author")),
+        "{reply:?}"
+    );
+    // Written to its author, which is at rest, and the user is not told
+    // yet.
+    let asked = || std::fs::read_to_string(fix.with_extension("asked")).unwrap_or_default();
+    let deadline = Instant::now() + PATIENCE;
+    while !asked().contains("It scrolls the wrong way.") {
+        assert!(
+            Instant::now() < deadline,
+            "its author was not told: {:?}",
+            asked()
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(asked().contains("--answer <number>"), "{}", asked());
+    let news = |client: &mut TestClient| {
+        let sessions = client.list();
+        let author = sessions.iter().find(|session| session.id == author.id);
+        author.and_then(|author| author.review_news().cloned())
+    };
+    assert!(news(&mut client).is_some_and(|news| !news.over));
+    // It takes it, and ends without saying the work is ready again: what
+    // it did not correct is left to the user.
+    client.report(&author.id, AgentEvent::new(AgentEventKind::TurnStarted));
+    client.report(&author.id, AgentEvent::new(AgentEventKind::TurnEnded));
+    let news = news(&mut client).expect("it has news of the review");
+    assert!(news.over);
+    assert_eq!(news.words, "reviewed · 1 point open");
+
+    // The user merges all the same. Its reviewer, which still runs, goes
+    // with it without being named, and holds nothing back.
+    assert!(
+        client
+            .list()
+            .iter()
+            .any(|session| session.id == reviewer.id)
+    );
+    client.expect_ok(ClientRequest::MergeWorktree {
+        repository: "app".to_owned(),
+        name: "fix".to_owned(),
+        head: git(&fix, &["rev-parse", "HEAD"]),
+        close: vec![author.id.clone()],
+        delete_branch: false,
+    });
+    assert!(!fix.exists());
+    assert!(client.list().is_empty());
 }

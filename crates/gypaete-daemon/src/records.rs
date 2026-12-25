@@ -127,6 +127,7 @@ impl Record {
             stopped: true,
             proposals: Vec::new(),
             handovers: Vec::new(),
+            review: None,
         }
     }
 }

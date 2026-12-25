@@ -873,7 +873,9 @@ impl Workspace {
             .and_then(|known| known.readiness.as_ref()?.session.as_ref());
         self.sessions_of(place)
             .filter(|session| {
+                // What a reviewer found is in the question itself.
                 status::mark(session) == Mark::Over
+                    && !session.is_reviewer()
                     && self.read.get(&session.id) != Some(&session.status_unix_ms)
             })
             .max_by_key(|session| (by == Some(&session.id), session.status_unix_ms))

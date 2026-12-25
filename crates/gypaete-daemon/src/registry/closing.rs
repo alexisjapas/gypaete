@@ -22,6 +22,7 @@ impl Registry {
         {
             self.records.forget(id);
             self.messages.forget(id);
+            self.review_session_gone(id, true);
             let changed = self.handovers.closed(id);
             self.announce(&ServerEvent::SessionRemoved(id.clone()), Vec::new());
             self.tell_handovers(changed);
@@ -159,6 +160,7 @@ impl Registry {
         self.usages.forget(id);
         let attached = session.attached();
         let closed = session.closing;
+        self.review_session_gone(id, closed);
         let mut changed = Vec::new();
         if closed {
             self.messages.forget(id);

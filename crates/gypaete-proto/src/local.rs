@@ -42,6 +42,11 @@ pub const REPOSITORY_VARIABLE: &str = "GYPAETE_REPOSITORY";
 /// in, which is the main working tree itself when it was started there.
 pub const WORKTREE_VARIABLE: &str = "GYPAETE_WORKTREE";
 
+/// Set for the program of the session that reviews the work of a worktree
+/// (ADR 0058): it is not the agent of that worktree, and is not told what
+/// that one is.
+pub const REVIEWER_VARIABLE: &str = "GYPAETE_REVIEWER";
+
 /// What the folder is called where worktrees are put together before they are
 /// merged at once (ADR 0044). No branch can have that name, and no worktree of
 /// a branch is called so.

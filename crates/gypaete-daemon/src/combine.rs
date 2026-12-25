@@ -573,6 +573,7 @@ impl Repositories {
             branch: String::new(),
             base: merge.branch.clone(),
             ahead: commits,
+            review: 0,
         };
         Ok((Repaired { head, commits }, comparison))
     }
