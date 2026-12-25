@@ -131,7 +131,11 @@ impl Registry {
             for request in advance.requests {
                 self.send_to_host(&id, request);
             }
+            if let Some(topic) = advance.written {
+                self.written_by_gypaete(&id, topic);
+            }
             match advance.written {
+                Some(Topic::Review) => {}
                 Some(Topic::Update) => self.updates.written(&id),
                 Some(Topic::Repair) => {}
                 Some(Topic::Dismissed) => self.proposals.told(&id),

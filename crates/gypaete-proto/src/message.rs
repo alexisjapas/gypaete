@@ -20,6 +20,7 @@ use crate::frame::Frame;
 use crate::framing::{ProtocolError, WireMessage};
 use crate::lines::{self, ReadLines};
 use crate::questions::{self, Document, QuestionList, QuestionRequest};
+use crate::review::{self, PointAnswer, Review, ReviewNews, Verdict};
 use crate::together::{
     Combination, MergedTogether, Together, TogetherRequest, combination_from_wire,
     combination_to_wire, merged_from_wire, merged_to_wire, request_from_wire, request_to_wire,
@@ -135,6 +136,9 @@ pub struct AgentEvent {
     /// does not, and for what a sub-agent does: that one may run another
     /// model.
     pub model: String,
+    /// For the start of a turn: what its user typed, as the agent was
+    /// given it. Empty when something else started the turn.
+    pub prompt: String,
 }
 
 impl AgentEvent {
@@ -147,6 +151,7 @@ impl AgentEvent {
             conversation: String::new(),
             background_tasks: 0,
             model: String::new(),
+            prompt: String::new(),
         }
     }
 
@@ -172,6 +177,11 @@ impl AgentEvent {
 
     pub fn model(mut self, model: impl Into<String>) -> Self {
         self.model = model.into();
+        self
+    }
+
+    pub fn prompt(mut self, prompt: impl Into<String>) -> Self {
+        self.prompt = prompt.into();
         self
     }
 }
@@ -242,9 +252,35 @@ pub struct SessionInfo {
     /// the user is done with them, and those that its own agent is still to
     /// be given. Said by the daemon.
     pub handovers: Vec<Handover>,
+    /// Whether it is the reviewer of its worktree, or how the review of the
+    /// work of its agent goes (ADR 0058). Said by the daemon.
+    pub review: Option<SessionReview>,
+}
+
+/// What a session has to do with the review of a worktree (ADR 0058).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SessionReview {
+    /// It is the reviewer of its worktree, not its agent: what is said of
+    /// that agent is not said of it.
+    Reviewer,
+    /// The work of its agent is reviewed.
+    Author(ReviewNews),
 }
 
 impl SessionInfo {
+    /// Whether it is the reviewer of its worktree (ADR 0058).
+    pub fn is_reviewer(&self) -> bool {
+        self.review == Some(SessionReview::Reviewer)
+    }
+
+    /// What there is to tell of the review of the work of its agent.
+    pub fn review_news(&self) -> Option<&ReviewNews> {
+        match &self.review {
+            Some(SessionReview::Author(news)) => Some(news),
+            _ => None,
+        }
+    }
+
     /// Whether the agent is between two turns, and would take what it is
     /// told now for its next request. It can still have tasks in the
     /// background, and is then not done.
@@ -384,6 +420,8 @@ pub struct RepositoryInfo {
     pub name: String,
     /// Where its main working tree is.
     pub path: String,
+    /// The work of its worktrees is reviewed when it is ready (ADR 0058).
+    pub review: bool,
 }
 
 /// One working tree of a repository, as git describes it.
@@ -416,6 +454,9 @@ pub struct WorktreeInfo {
     /// Set for the folder where worktrees are put together before they are
     /// merged at once, which is the work of nobody.
     pub together: Option<Together>,
+    /// The work of the worktrees of its repository is reviewed when it is
+    /// ready (ADR 0058), as it is unless its user chose otherwise.
+    pub reviewed: bool,
 }
 
 /// The branch of a remote that has the name of a local one, as of the last
@@ -500,6 +541,8 @@ pub struct Readiness {
     /// Empty when it is in nobody's way. `None` while git was not asked yet,
     /// and from a daemon that does not tell.
     pub in_the_way_of: Option<Vec<String>>,
+    /// Where its review is (ADR 0058). `None` when it is not reviewed.
+    pub review: Option<Review>,
 }
 
 impl Readiness {
@@ -537,6 +580,9 @@ pub struct Comparison {
     /// How many commits the worktree has that the main working tree does
     /// not.
     pub ahead: u64,
+    /// In the answer to [`ClientRequest::MarkReady`]: which review of the
+    /// task a reviewer begins on it (ADR 0058), 0 for none.
+    pub review: u32,
 }
 
 /// The worktree a new session starts in: the one a branch has, created if
@@ -824,6 +870,24 @@ pub enum ClientRequest {
         summary: String,
         /// The session this is said from, if it is from one.
         session: Option<SessionId>,
+        /// What its author answers to the blocking points of the last
+        /// review that it does not correct (ADR 0058).
+        answers: Vec<PointAnswer>,
+    },
+    /// The verdict of the reviewer of a worktree, which runs in `session`
+    /// (ADR 0058). Refused from any other session, and once one was taken.
+    /// Answered with [`ServerReply::Note`], which says what became of it:
+    /// git may find the worktree changed, and it then counts for nothing.
+    Reviewed {
+        session: SessionId,
+        verdict: Verdict,
+    },
+    /// Has the work of the worktrees of a repository reviewed when it is
+    /// ready, or not. Answered with [`ServerReply::Ok`].
+    SetReview {
+        /// Its name, or an absolute path anywhere inside it.
+        repository: String,
+        on: bool,
     },
     /// Takes [`Self::MarkReady`] back. Answered with [`ServerReply::Ok`].
     UnmarkReady {
@@ -1291,12 +1355,27 @@ impl WireMessage for ClientMessage {
                 directory,
                 summary,
                 session,
+                answers,
             } => (
                 None,
                 Body::MarkReady(wire::MarkReady {
                     directory: directory.clone(),
                     summary: summary.clone(),
                     session: name_of_session(session.as_ref()),
+                    answers: review::answers_to_wire(answers),
+                }),
+            ),
+            ClientRequest::Reviewed { session, verdict } => (
+                Some(session),
+                Body::Reviewed(wire::Reviewed {
+                    verdict: Some(review::verdict_to_wire(verdict)),
+                }),
+            ),
+            ClientRequest::SetReview { repository, on } => (
+                None,
+                Body::SetReview(wire::SetReview {
+                    repository: repository.clone(),
+                    off: !on,
                 }),
             ),
             ClientRequest::MergeWorktree {
@@ -1556,6 +1635,15 @@ impl WireMessage for ClientMessage {
                 directory: mark.directory,
                 summary: mark.summary,
                 session: session_named(mark.session),
+                answers: review::answers_from_wire(mark.answers),
+            },
+            Some(Body::Reviewed(reviewed)) => ClientRequest::Reviewed {
+                session: session()?,
+                verdict: review::verdict_from_wire(reviewed.verdict.unwrap_or_default()),
+            },
+            Some(Body::SetReview(set)) => ClientRequest::SetReview {
+                repository: set.repository,
+                on: !set.off,
             },
             Some(Body::MergeWorktree(merge)) => ClientRequest::MergeWorktree {
                 repository: merge.repository,
@@ -1677,6 +1765,7 @@ impl WireMessage for ServerMessage {
                         branch: comparison.branch.clone(),
                         base: comparison.base.clone(),
                         ahead: comparison.ahead,
+                        review: comparison.review,
                     }),
                     ServerReply::Changes(changes) => Body::Changes(changes_to_wire(changes)),
                     ServerReply::ChangedLines(lines) => Body::ChangedLines(lines_to_wire(lines)),
@@ -1715,6 +1804,10 @@ impl WireMessage for ServerMessage {
                                             .clone()
                                             .unwrap_or_default(),
                                         in_the_way_known: readiness.in_the_way_of.is_some(),
+                                        review: readiness
+                                            .review
+                                            .as_ref()
+                                            .map(review::review_to_wire),
                                     }
                                 }),
                                 update: worktree.update.as_ref().map(update_to_wire),
@@ -1726,6 +1819,7 @@ impl WireMessage for ServerMessage {
                                     trouble: remote.trouble.clone(),
                                 }),
                                 together: worktree.together.as_ref().map(together_to_wire),
+                                review_off: !worktree.reviewed,
                             })
                             .collect(),
                     }),
@@ -1840,6 +1934,7 @@ impl WireMessage for ServerMessage {
                 branch: comparison.branch,
                 base: comparison.base,
                 ahead: comparison.ahead,
+                review: comparison.review,
             })),
             Some(Body::Changes(changes)) => reply(ServerReply::Changes(changes_from_wire(changes))),
             Some(Body::ChangedLines(lines)) => {
@@ -1879,6 +1974,7 @@ impl WireMessage for ServerMessage {
                             in_the_way_of: readiness
                                 .in_the_way_known
                                 .then_some(readiness.in_the_way_of),
+                            review: readiness.review.map(review::review_from_wire),
                         }),
                         update: worktree.update.map(update_from_wire),
                         remote: worktree.remote.map(|remote| RemoteBranch {
@@ -1889,6 +1985,7 @@ impl WireMessage for ServerMessage {
                             trouble: remote.trouble,
                         }),
                         together: worktree.together.map(together_from_wire),
+                        reviewed: !worktree.review_off,
                     })
                     .collect(),
             )),
@@ -2089,6 +2186,8 @@ fn session_to_wire(session: &SessionInfo) -> wire::Session {
         stopped: session.stopped,
         proposals: session.proposals.iter().map(proposal_to_wire).collect(),
         handovers: session.handovers.iter().map(handover_to_wire).collect(),
+        reviewer: session.is_reviewer(),
+        review: session.review_news().map(review::news_to_wire),
     }
 }
 
@@ -2221,6 +2320,7 @@ fn repository_to_wire(repository: &RepositoryInfo) -> wire::Repository {
     wire::Repository {
         name: repository.name.clone(),
         path: repository.path.clone(),
+        review_off: !repository.review,
     }
 }
 
@@ -2228,6 +2328,7 @@ fn repository_from_wire(repository: wire::Repository) -> RepositoryInfo {
     RepositoryInfo {
         name: repository.name,
         path: repository.path,
+        review: !repository.review_off,
     }
 }
 
@@ -2272,6 +2373,11 @@ fn session_from_wire(session: wire::Session) -> Result<SessionInfo, ProtocolErro
             .into_iter()
             .map(handover_from_wire)
             .collect::<Result<_, _>>()?,
+        review: match (session.reviewer, session.review) {
+            (true, _) => Some(SessionReview::Reviewer),
+            (false, Some(news)) => Some(SessionReview::Author(review::news_from_wire(news))),
+            (false, None) => None,
+        },
     })
 }
 
@@ -2294,6 +2400,7 @@ fn agent_event_to_wire(event: &AgentEvent) -> wire::AgentEvent {
         background_tasks: event.background_tasks,
         model: event.model.clone(),
         takes_note: false,
+        prompt: event.prompt.clone(),
     }
 }
 
@@ -2315,6 +2422,7 @@ fn agent_event_from_wire(event: wire::AgentEvent) -> AgentEvent {
         conversation: event.conversation,
         background_tasks: event.background_tasks,
         model: event.model,
+        prompt: event.prompt,
     }
 }
 
@@ -2495,6 +2603,7 @@ mod tests {
             ]
             .map(handover)
             .to_vec(),
+            review: None,
         }
     }
 
@@ -2524,6 +2633,7 @@ mod tests {
         RepositoryInfo {
             name: "gypaete".to_owned(),
             path: "/home/someone/Code/gypaete".to_owned(),
+            review: true,
         }
     }
 
@@ -2801,11 +2911,13 @@ mod tests {
                 directory: "/data/worktrees/gypaete/tarn".to_owned(),
                 summary: "the wheel scrolls the right way".to_owned(),
                 session: None,
+                answers: Vec::new(),
             },
             ClientRequest::MarkReady {
                 directory: "/data/worktrees/gypaete/tarn".to_owned(),
                 summary: String::new(),
                 session: Some(SessionId::new("s7")),
+                answers: Vec::new(),
             },
             ClientRequest::MergeWorktree {
                 repository: "gypaete".to_owned(),
@@ -3034,6 +3146,7 @@ mod tests {
                 branch: "tarn".to_owned(),
                 base: "main".to_owned(),
                 ahead: 3,
+                review: 0,
             }),
             ServerReply::Changes(WorktreeChanges::default()),
             ServerReply::Changes(WorktreeChanges {
@@ -3085,6 +3198,7 @@ mod tests {
                         trouble: "no route to host".to_owned(),
                     }),
                     together: None,
+                    reviewed: true,
                 },
                 WorktreeInfo {
                     repository: "gypaete".to_owned(),
@@ -3096,6 +3210,7 @@ mod tests {
                         session: Some(SessionId::new("s7")),
                         goes_with_main: true,
                         in_the_way_of: Some(vec!["ibex".to_owned()]),
+                        review: None,
                     }),
                     update: Some(Update {
                         step: UpdateStep::After("ibex".to_owned()),
@@ -3118,6 +3233,7 @@ mod tests {
                     }),
                     remote: None,
                     together: None,
+                    reviewed: true,
                 },
             ]),
             ServerReply::Worktrees(Vec::new()),

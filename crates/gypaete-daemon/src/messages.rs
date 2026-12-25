@@ -37,6 +37,9 @@ pub(crate) enum Topic {
     /// The user dismissed sessions the agent proposed: all of those that
     /// were not told yet, in one message.
     Dismissed,
+    /// The blocking points that the reviewer of its worktree found (ADR
+    /// 0058).
+    Review,
 }
 
 impl Topic {
@@ -45,7 +48,7 @@ impl Topic {
     /// them can be a server, which never ends.
     fn waits_for_the_end(self) -> bool {
         match self {
-            Topic::Update | Topic::Repair => true,
+            Topic::Update | Topic::Repair | Topic::Review => true,
             Topic::Handover(_) | Topic::Answer(_) | Topic::Dismissed => false,
         }
     }
@@ -208,7 +211,11 @@ impl Messages {
     pub(crate) fn retain_answers(&mut self, keep: impl Fn(&SessionId, u64) -> bool) {
         self.held.retain(|message| match message.topic {
             Topic::Answer(id) => keep(&message.session, id),
-            Topic::Update | Topic::Handover(_) | Topic::Repair | Topic::Dismissed => true,
+            Topic::Update
+            | Topic::Handover(_)
+            | Topic::Repair
+            | Topic::Dismissed
+            | Topic::Review => true,
         });
     }
 
@@ -505,6 +512,7 @@ mod tests {
             stopped: false,
             proposals: Vec::new(),
             handovers: Vec::new(),
+            review: None,
         }
     }
 

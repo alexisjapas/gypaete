@@ -251,6 +251,9 @@ the program.
   the notifications of the desktop that are about a session, whether a window is open or not, takes them back once they are of
   no use, and opens the session of the one that is clicked on
   ([ADR-0045](adr/0045-the-icon-sends-the-notifications.md)).
+  An agent whose work is being reviewed is not said to be done: "was
+  reviewed" is said once the review is over, and a reviewer is never news
+  ([ADR-0058](adr/0058-an-agent-that-did-not-write-a-change-reviews-it.md)).
   Restarting runs
   the program of
   the icon again, as the build that is installed where it was started from;
@@ -354,9 +357,10 @@ not the runtime directory: `$GYPAETE_DATA_DIR` if set, else
 | `window.json` | How the last window was left: its size and whether it filled the screen, the tab it showed, the tabs that were looked at, how they shared the screen, which turns of agents were read, of which commits the changes were opened, the comments on them that were not sent, and the answers to questions that were not. Written by the window, not by the daemon, half a second after one of them changed and when it closes. Written beside itself and renamed. What cannot be read of it is as if it were not there. |
 | `repositories.lock` | Locked while that list is changed, so that two daemons sharing the directory do not lose each other's change. |
 | `agents.json` | Which agents the user wants offered where one is started, and which one is preferred ([ADR-0025](adr/0025-the-daemon-knows-which-agents-are-offered.md)). Not there until a choice is made. Written beside itself and renamed. A file that cannot be read is left as it is: the agents are not listed until it is dealt with. |
-| `ready.json` | The worktrees that were said to be ready to be merged ([ADR-0028](adr/0028-the-agent-of-a-worktree-says-it-is-ready-to-merge.md)): the path of each, the commit it was said of, what was done, and the session it was said from. Written beside itself and renamed, under the lock `ready.lock`. A file that cannot be read is left as it is: nothing is shown as ready until it is dealt with. |
+| `ready.json` | The worktrees that were said to be ready to be merged ([ADR-0028](adr/0028-the-agent-of-a-worktree-says-it-is-ready-to-merge.md)): the path of each, the commit it was said of, what was done, and the session it was said from; and where its review is ([ADR-0058](adr/0058-an-agent-that-did-not-write-a-change-reviews-it.md)): its step and round, the commit it read, its reviewer and its author, and the verdict, with each point and what the author answered. Written beside itself and renamed, under the lock `ready.lock`. A file that cannot be read is left as it is: nothing is shown as ready until it is dealt with. |
 | `worktrees/<repository>/<worktree>/` | The worktrees Gypaete created. They hold work that may not be committed, which is why they are not in the runtime directory. |
 | `sessions/<runtime directory>/sessions.json` | What it takes to start each session of that runtime directory again ([ADR-0023](adr/0023-sessions-are-kept-and-started-again-on-request.md)): the command that was asked for, the directory, the agent and its conversation, the last title. The directory is named after the path of the runtime directory, with `%2F` for each `/`, so that two daemons that share a data directory keep their sessions apart. For the user alone, like its directory: the arguments of an agent hold what was asked of it. Written beside itself and renamed. A file that cannot be read is put aside as `sessions.json.unusable`, and the list starts empty. |
+| `sessions/<runtime directory>/asked.json` | What the user typed in each session of a worktree, the last 200 requests of each, and the request a handover carried, for the reviewer of that worktree ([ADR-0058](adr/0058-an-agent-that-did-not-write-a-change-reviews-it.md)). What Gypaete typed there itself is left out. For the user alone. Forgotten with its session. |
 | `sessions/<runtime directory>/questions.json` | What agents ask, the answers, the points to follow ([ADR-0043](adr/0043-what-waits-for-the-user-is-kept-in-one-panel.md)), and the sheets they tell ([ADR-0049](adr/0049-an-explanation-is-told-on-a-sheet-beside-the-terminal.md)). For the user alone. Written beside itself and renamed, before the daemon says that it has what it was given. |
 | `sessions/<runtime directory>/<session>.terminal` | What the terminal of a session held when its host ended on request: its history and its screen, as the bytes that print them again. For the user alone. Removed when the session is closed, and before a new session is given the same number. |
 | `sessions/<runtime directory>/together.json` | The worktrees that are being merged together ([ADR-0044](adr/0044-worktrees-are-merged-together-once-tested-together.md)): the commit of each, where the main branch was, what was put together, which step it is at, and the sessions of the tests and of the agent that repairs. The next daemon goes on from there. |
@@ -1134,6 +1138,34 @@ command line, and from the window for what is said at the end:
   refused, and names it. Only the window asks for it. A worktree that is
   ready but behind is not brought forward to: the window has it merged as
   one worktree merged together, below.
+- **The review by an agent that did not write it**
+  ([ADR-0058](adr/0058-an-agent-that-did-not-write-a-change-reviews-it.md)),
+  its first step. `gypaete ready` said from Claude Code in a worktree of a
+  repository whose review is on, as it is by default, starts a reviewer:
+  Claude Code, in a tab "Reviewer" of that worktree, with Opus at effort
+  `high`, `--permission-mode dontAsk`, its tools that write denied, and only
+  the commands that read allowed (git, search, the usual test runners by
+  name) with `gypaete reviewed`. Its first request, built by
+  `gypaete-agents/src/review.rs`, holds what the user typed in the sessions
+  of the author (`asked.json`, above), the questions the author asked and
+  their answers, what the author said with `gypaete ready`, the messages of
+  its commits, the command that shows the change, and `.gypaete/review` read
+  from the main working tree; not the conversation of the author. The
+  reviewer ends with `gypaete reviewed`, its verdict on the standard input
+  in the form `gypaete reviewed --help` gives. The daemon checks with git
+  that the worktree is at the commit it read with nothing changed, or the
+  review counts for nothing, and keeps it in `ready.json`. Blocking points
+  are typed to the author once it is at rest, three reviews at most: the
+  author corrects them or answers with `gypaete ready "<line>" --answer
+  <number> "<why not>"`, which starts the next review. A point the author
+  contested and the reviewer keeps ends the review at once, for the user. An
+  author that ends its turn without saying it is ready again ends it too.
+  `registry/reviews.rs` holds what is under way, and keeps it on a thread of
+  its own; `reviews.rs` decides the next round and numbers the points. The
+  reviewer is not the agent of its worktree: it cannot say `gypaete ready`,
+  is told no update nor repair, is handed nothing, and is closed with the
+  merge without being named. `SetReview` turns the review off for a
+  repository, from its menu or with `gypaete repo review <name> off`.
 - **Whose way a merge is in.** `in_the_way.rs` says, of each worktree that
   is ready, which other worktrees of its repository would conflict with the
   main working tree once it is merged, in a file where they do not now. It
@@ -1515,6 +1547,15 @@ one that is shown is brought into sight. From the list and the tabs:
   ticked: a terminal that still runs there is ended, and the question says
   so. It is taken back if an agent there is given something to
   do meanwhile.
+- **Its review** (ADR-0058) is said on its line instead, by `review.rs` of
+  the window: "ready · being reviewed", then "reviewed · nothing blocks" or
+  "reviewed · 2 points open", or "ready · not reviewed". The question of the
+  merge has one more row under what its agent said: that the review is not
+  over, or what its reviewer found, with the blocking points and the
+  answers of the author. A reviewer at work holds "Merge" back neither
+  there nor in a merge together, where a worktree whose review is not over,
+  or left points open, is not ticked at first, with that reason. Its last
+  words are not among those to read.
 - **A worktree that was merged or removed with git**, by an agent or by hand,
   says "merged", when it had been said to be ready, or "removed", when it
   still has tabs. A bin is there in the place of "Merge", to remove it or to

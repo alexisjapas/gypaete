@@ -1079,6 +1079,7 @@ impl Registry {
                     && session.agent == Agent::Claude.name()
                     && session.exit.is_none()
                     && !session.stopped
+                    && !session.is_reviewer()
             })
             .max_by_key(|session| session.status_unix_ms);
         let why = match agent {
@@ -1247,6 +1248,7 @@ impl Registry {
             session.repository == repository
                 && session.worktree == name
                 && session.exit.is_none()
+                && !session.is_reviewer()
                 && matches!(session.status, Status::Working | Status::Waiting)
         })
     }

@@ -11,6 +11,7 @@
 mod folds;
 mod questions;
 mod review;
+mod reviewer;
 mod together;
 mod updates;
 
@@ -2731,7 +2732,7 @@ fn repositories_and_worktrees_are_managed_from_the_window() {
     let offered = harness
         .window
         .update(&mut harness.cx, |window, _, _| {
-            menu::of_repository("app", false, &window.agents)
+            menu::of_repository("app", false, true, &window.agents)
         })
         .expect("window is open");
     let task = Action::NewTask {
@@ -2745,6 +2746,10 @@ fn repositories_and_worktrees_are_managed_from_the_window() {
                 runs: Runs::Terminal,
             },
             task.clone(),
+            Action::SetReview {
+                repository: "app".to_owned(),
+                on: false,
+            },
             Action::ForgetRepository {
                 repository: "app".to_owned(),
             },
@@ -2826,6 +2831,7 @@ fn repositories_and_worktrees_are_managed_from_the_window() {
             branch: "old".to_owned(),
             base: "main".to_owned(),
             ahead,
+            review: 0,
         }),
     };
     let removal = |ending: &[SessionId]| ahead(ending, 0);

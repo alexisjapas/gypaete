@@ -103,6 +103,7 @@ impl Workspace {
             Action::ForgetRepository { repository } => {
                 self.say(Said::Forgetting { repository }, window, cx);
             }
+            Action::SetReview { repository, on } => self.set_review(repository, on, window, cx),
         }
     }
 

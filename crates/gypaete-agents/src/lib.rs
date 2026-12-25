@@ -14,6 +14,7 @@ mod claude;
 mod codex;
 mod options;
 mod prompt;
+pub mod review;
 
 use std::ffi::OsStr;
 use std::io;

@@ -34,6 +34,8 @@ const SESSION: &str = "session";
 const TOLD: &str = "told";
 /// The word for [`Status::None`], which has none of its own.
 const NO_STATUS: &str = "none";
+/// Since when the review of the work of a session is over.
+const REVIEW: &str = "review";
 
 impl News {
     /// Takes in what the daemon reports of a session, and returns what there
@@ -150,6 +152,10 @@ impl News {
             for proposal in &known.proposals {
                 line.push_str(&format!(" {proposal}"));
             }
+            // After the numbers, where a tray before it stops reading.
+            if let Some(since) = known.review {
+                line.push_str(&format!(" {REVIEW} {since}"));
+            }
             line
         });
         let told = self
@@ -210,10 +216,21 @@ fn known_from_words<'a>(words: &mut impl Iterator<Item = &'a str>) -> Option<(Se
             .into_iter()
             .find(|status| status.as_str() == word)?,
     };
+    let since = words.next()?.parse().ok()?;
+    let mut proposals = Vec::new();
+    let mut review = None;
+    while let Some(word) = words.next() {
+        match word.parse() {
+            Ok(proposal) => proposals.push(proposal),
+            Err(_) if word == REVIEW => review = words.next().and_then(|since| since.parse().ok()),
+            Err(_) => break,
+        }
+    }
     let known = Known {
         status,
-        since: words.next()?.parse().ok()?,
-        proposals: words.map_while(|word| word.parse().ok()).collect(),
+        since,
+        proposals,
+        review,
     };
     Some((session, known))
 }
@@ -249,6 +266,7 @@ mod tests {
             stopped: false,
             proposals: Vec::new(),
             handovers: Vec::new(),
+            review: None,
         }
     }
 
@@ -324,6 +342,33 @@ mod tests {
         // Neither again, nor once the daemon is replaced too.
         assert!(run_again(&news).listed(&after).is_empty());
         assert!(news.listed(&after).is_empty());
+    }
+
+    #[test]
+    fn a_review_that_was_told_is_not_told_again_by_an_icon_run_again() {
+        use gypaete_client::{ReviewNews, SessionReview};
+        let reviewed = |over| SessionInfo {
+            review: Some(SessionReview::Author(ReviewNews {
+                over,
+                since_unix_ms: 40,
+                words: "reviewed · 2 points open".to_owned(),
+            })),
+            ..proposing(7, session("1", Status::Done, 30))
+        };
+        let mut news = News::default();
+        news.listed(&[proposing(7, session("1", Status::Working, 10))]);
+        assert_eq!(news.reported(&reviewed(false)), Some(Vec::new()));
+        let told = news.reported(&reviewed(true)).expect("taken in");
+        assert_eq!(titles(told), ["s1 was reviewed"]);
+        let mut again = run_again(&news);
+        assert!(again.listed(&[reviewed(true)]).is_empty());
+        // What came after the review is still read.
+        assert!(
+            run_again(&news)
+                .to_lines()
+                .iter()
+                .any(|line| line.ends_with(" 7 review 40"))
+        );
     }
 
     #[test]

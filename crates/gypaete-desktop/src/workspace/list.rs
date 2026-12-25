@@ -658,7 +658,7 @@ impl Workspace {
             return line;
         }
         let missing = self.is_missing(&Place::new(&name, ""));
-        let actions = menu::of_repository(&name, missing, &self.agents);
+        let actions = menu::of_repository(&name, missing, self.is_reviewed(&name), &self.agents);
         let new = menu::new_worktree(&name, &self.agents);
         let tip = new.label();
         // Its name is what it is dragged by, to give it another place.

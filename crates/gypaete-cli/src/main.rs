@@ -22,17 +22,17 @@ use std::process::ExitCode;
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
-use gypaete_agents::Agent;
+use gypaete_agents::{Agent, review};
 use gypaete_client::{
-    AgentEventKind, Client, ClientEvent, Comparison, CreateSession, Document, InWorktree, Proposal,
-    Readiness, SessionId, SessionInfo, StartSession, Status, Together, TogetherStep, Update,
-    UpdateStep, WorktreeInfo, build_of, daemon_program, replace_daemon,
+    AgentEventKind, Client, ClientEvent, Comparison, CreateSession, Document, InWorktree,
+    PointAnswer, Proposal, Readiness, SessionId, SessionInfo, StartSession, Status, Together,
+    TogetherStep, Update, UpdateStep, WorktreeInfo, build_of, daemon_program, replace_daemon,
 };
 use gypaete_daemon::{Daemon, DaemonConfig, DaemonError, GitCli, ProcessLauncher, Report};
 use gypaete_host::HostConfig;
 use gypaete_proto::local::{
-    MERGING_FOLDER, READY_LINE, REPOSITORY_VARIABLE, RuntimeDir, SESSION_VARIABLE, TOO_OLD_LINE,
-    WORKTREE_VARIABLE,
+    MERGING_FOLDER, READY_LINE, REPOSITORY_VARIABLE, REVIEWER_VARIABLE, RuntimeDir,
+    SESSION_VARIABLE, TOO_OLD_LINE, WORKTREE_VARIABLE,
 };
 
 use crate::args::{Command, Destination, New};
@@ -221,6 +221,32 @@ fn run(command: Command) -> Result<ExitCode, String> {
             let client = connect()?;
             return Ok(each(names, |name| client.remove_repository(&name)));
         }
+        Command::RepoReview { repository, on } => {
+            let client = connect()?;
+            client.set_review(&repository, on).map_err(explain)?;
+            print(if on {
+                "Its worktrees are reviewed when they are ready."
+            } else {
+                "Its worktrees are not reviewed any more."
+            });
+        }
+        Command::ReviewedHelp => print(review::VERDICT_HELP.trim_end()),
+        Command::Reviewed => {
+            let session = std::env::var(SESSION_VARIABLE).ok();
+            let session = session.filter(|id| !id.is_empty()).map(SessionId::new);
+            let Some(session) = session else {
+                return Err(format!(
+                    "{SESSION_VARIABLE} is not set: reviewed is for the reviewer that Gypaete \
+                     starts in a session"
+                ));
+            };
+            let text = read_message()?;
+            let verdict = review::parse_verdict(&text).map_err(|why| {
+                format!("{why}. Nothing was taken: say it again as reviewed --help says")
+            })?;
+            let client = connect()?;
+            print(&client.reviewed(&session, verdict).map_err(explain)?);
+        }
         Command::WorktreeList { repository } => {
             let client = connect()?;
             let worktrees = client.list_worktrees(&repository).map_err(explain)?;
@@ -402,6 +428,7 @@ fn run(command: Command) -> Result<ExitCode, String> {
             directory,
             undo,
             summary,
+            answers,
         } => {
             let directory = absolute(directory.as_deref())?;
             let client = connect()?;
@@ -412,8 +439,12 @@ fn run(command: Command) -> Result<ExitCode, String> {
                 // The window leads the user to what the agent says there.
                 let session = std::env::var(SESSION_VARIABLE).ok();
                 let session = session.filter(|id| !id.is_empty()).map(SessionId::new);
+                let answers = answers
+                    .into_iter()
+                    .map(|(number, answer)| PointAnswer { number, answer })
+                    .collect();
                 let ready = client
-                    .mark_ready(&directory, &summary, session)
+                    .mark_ready_answering(&directory, &summary, session, answers)
                     .map_err(explain)?;
                 print(&ready_in_words(&ready));
             }
@@ -478,12 +509,24 @@ fn ready_in_words(ready: &Comparison) -> String {
     } else {
         &ready.base
     };
-    format!(
+    let round = ready.review;
+    let ready = format!(
         "{} is ready: {} to merge into {base}. The user merges it from the window of Gypaete, \
          which then removes the worktree: leave both to them.",
         ready.branch,
         commits(ready.ahead)
-    )
+    );
+    match round {
+        0 => ready,
+        1 => format!(
+            "{ready} Another agent reviews it now, in a tab of its own: end your turn with what \
+             the user has to know. What it finds blocking comes to you as a message."
+        ),
+        round => format!(
+            "{ready} Its reviewer reads it again now (review {round} of {}): end your turn.",
+            review::MOST_ROUNDS
+        ),
+    }
 }
 
 fn commits(count: u64) -> String {
@@ -740,6 +783,11 @@ enum Unreported {
 /// in the main working tree of a repository. `None` outside of any.
 fn is_in_a_worktree() -> Option<bool> {
     let of = |name| std::env::var_os(name).filter(|path| !path.is_empty());
+    // A reviewer is told what it is to do in its first request, and is
+    // not the agent of its worktree.
+    if of(REVIEWER_VARIABLE).is_some() {
+        return None;
+    }
     let (repository, worktree) = (of(REPOSITORY_VARIABLE)?, of(WORKTREE_VARIABLE)?);
     // Where worktrees are put together is not one to prepare for a merge:
     // the agent that repairs there was told what to do.
@@ -1571,6 +1619,7 @@ mod tests {
             stopped: false,
             proposals: Vec::new(),
             handovers: Vec::new(),
+            review: None,
         }
     }
 
@@ -1758,6 +1807,7 @@ gone        -           -           -         ~/Code/gone (missing)
                 session: None,
                 goes_with_main: name == "pika",
                 in_the_way_of: None,
+                review: None,
             }),
             ..WorktreeInfo::default()
         };
@@ -1797,6 +1847,7 @@ app         wren      wren    -         /data/wren   to update after ibex
             branch: "fix".to_owned(),
             base: "main".to_owned(),
             ahead: 1,
+            review: 0,
         };
         assert_eq!(
             ready_in_words(&ready),

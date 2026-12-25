@@ -198,6 +198,23 @@ terminal can be started too.
   the two branches moves; the menu of the line does the same by hand. Claude
   Code and Codex are told of it when they start in a worktree; what your
   `AGENTS.md` or `CLAUDE.md` says about committing and merging comes first.
+- **Reviewed by another agent.** When Claude Code says that its worktree is
+  ready, a second Claude Code reads the change in a "Reviewer" tab of that
+  worktree, on Opus. It was not shown the conversation of the first: it is
+  given what you asked there, what its author says it did, the change, and
+  the rules of `.gypaete/review` in the main working tree, if you wrote some.
+  It writes nothing. What it finds blocking goes back to the author, which
+  corrects it or says why not, three reviews at most; a point the author
+  contests and the reviewer keeps comes to you at once. The line of the
+  worktree says "ready · being reviewed", then "reviewed · nothing blocks"
+  or "reviewed · 2 points open", and you are notified once it is over, not
+  before. You can merge at any time: the question of the merge says what the
+  reviewer found, or that it has not finished, and the "Reviewer" tab closes
+  with the merge. "Stop reviewing the work that is ready", in the menu of a
+  repository, turns it off there, as does `gypaete repo review <name> off`.
+  It uses the subscription of Claude Code. A reviewer can only run the usual
+  test runners, such as `cargo test`, by their name: not a script of the
+  repository.
 - **Merge.** You merge, from the window, with "Merge" on the line. Its
   question says what the agent said with `gypaete ready`, beside "Changes" and
   "Last words", which lead to them, with a gold dot while you have not read

@@ -85,6 +85,10 @@ message AgentEvent {
   // something to tell. A daemon that does not know of it answers `Ok`, and
   // keeps for later what it had to tell.
   bool takes_note = 7;
+  // For the start of a turn: what its user typed, as the agent was given
+  // it. Empty when something else started the turn, and in what the daemon
+  // tells a host.
+  string prompt = 8;
 }
 
 enum AgentEventKind {

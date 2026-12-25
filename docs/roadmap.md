@@ -317,6 +317,16 @@ What came out of it:
     ([ADR-0044](adr/0044-worktrees-are-merged-together-once-tested-together.md)).
     **Exists** since 2026-12-24, tried in tests and not in daily work. The
     agent that repairs is Claude Code. Resolving conflicts there is **planned**.
+  - The work reviewed by an agent that did not write it, before the owner
+    merges it
+    ([ADR-0058](adr/0058-an-agent-that-did-not-write-a-change-reviews-it.md)).
+    Its first step **exists** since 2026-12-25, for Claude Code as author,
+    tried in tests and once with the real one on a throwaway repository; it
+    is to be tried on the next ten worktrees that are ready here. The review
+    of resolutions and repairs, the dry run, the model in the settings,
+    other authors, the "Review" page and the review in words
+    ([ADR-0059](adr/0059-a-review-in-words-tells-what-was-checked-from-what-is-claimed.md))
+    are **planned**.
 - The changes of a worktree, file by file, against the branch of the main
   working tree, opened before it is merged
   ([ADR-0032](adr/0032-the-changes-of-a-worktree-are-read-in-its-place.md)).

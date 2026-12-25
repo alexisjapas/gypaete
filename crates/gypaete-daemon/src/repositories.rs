@@ -17,8 +17,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 
 use gypaete_git::{Checkout, Git, GitError, Worktree};
 use gypaete_proto::{
-    Comparison, ErrorCode, ErrorReply, InWorktree, Readiness, RepositoryInfo, SessionId,
-    SessionInfo, Status, Together, WorktreeInfo,
+    Comparison, ErrorCode, ErrorReply, InWorktree, PointAnswer, Readiness, RepositoryInfo, Review,
+    ReviewStep, SessionId, SessionInfo, Status, Together, WorktreeInfo,
     local::{REPOSITORY_VARIABLE, WORKTREE_VARIABLE},
 };
 use serde_json::{Value, json};
@@ -30,6 +30,7 @@ use crate::launcher::Report;
 use crate::names;
 use crate::ready::{Mark, Marks};
 use crate::remotes::Remotes;
+use crate::reviews::{self, Kept, Next};
 
 const FILE_NAME: &str = "repositories.json";
 
@@ -49,6 +50,49 @@ const UNNAMED: &str = "repository";
 pub(crate) const SETUP_SCRIPT: &str = ".gypaete/setup";
 /// And the one that clears what is kept for a worktree outside of it.
 const TEARDOWN_SCRIPT: &str = ".gypaete/teardown";
+/// And what its reviewers are told besides (ADR 0058).
+const REVIEW_RULES: &str = ".gypaete/review";
+
+/// What is known of whoever says that a worktree is ready, for its review.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Reviewing {
+    /// It is an agent whose work is reviewed: Claude Code, in a session of
+    /// that worktree, and not a reviewer.
+    pub(crate) by_an_author: bool,
+    /// What it answers to the blocking points it does not correct.
+    pub(crate) answers: Vec<PointAnswer>,
+    pub(crate) now_unix_ms: u64,
+}
+
+/// A worktree that was said to be ready.
+#[derive(Debug)]
+pub(crate) struct Readied {
+    pub(crate) comparison: Comparison,
+    pub(crate) path: PathBuf,
+    /// The commit that is ready.
+    pub(crate) head: String,
+    /// Where its review is, if it is reviewed.
+    pub(crate) kept: Option<Kept>,
+    /// What its reviewer is to be told, when a review begins.
+    pub(crate) plan: Option<Plan>,
+}
+
+/// What a reviewer that begins is told of the place and of the change.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Plan {
+    pub(crate) repository: String,
+    pub(crate) worktree: String,
+    pub(crate) branch: String,
+    pub(crate) base_branch: String,
+    pub(crate) head: String,
+    /// Where its branch left the main working tree.
+    pub(crate) base: String,
+    pub(crate) main_head: String,
+    /// The messages of its commits, the newest first.
+    pub(crate) commits: Vec<String>,
+    /// `.gypaete/review` of the main working tree.
+    pub(crate) rules: Option<String>,
+}
 
 /// Where a session works: a worktree of a repository the daemon knows.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -167,6 +211,8 @@ pub(crate) struct Known {
     /// The names of its other worktrees, in the order they are listed in.
     /// Git says which there are: one that is not here goes last.
     pub(crate) order: Vec<String>,
+    /// The work of its worktrees is reviewed when it is ready (ADR 0058).
+    pub(crate) review: bool,
 }
 
 impl Known {
@@ -174,6 +220,7 @@ impl Known {
         RepositoryInfo {
             name: self.name.clone(),
             path: self.path.to_string_lossy().into_owned(),
+            review: self.review,
         }
     }
 }
@@ -298,6 +345,7 @@ impl Repositories {
                 name,
                 path: main.path.clone(),
                 order: Vec::new(),
+                review: true,
             };
             let info = added.info();
             known.push(added);
@@ -365,6 +413,17 @@ impl Repositories {
             if known.len() == before {
                 return Err(no_repository(name));
             }
+            Ok(())
+        })
+    }
+
+    /// Has the work of the worktrees of a repository reviewed when it is
+    /// ready, or not.
+    pub(crate) fn set_review(&self, repository: &str, on: bool) -> Result<(), ErrorReply> {
+        let name = self.resolve(repository, None)?.name;
+        self.change(|known| {
+            let found = known.iter_mut().find(|known| known.name == name);
+            found.ok_or_else(|| no_repository(&name))?.review = on;
             Ok(())
         })
     }
@@ -574,6 +633,7 @@ impl Repositories {
                                 .path
                                 .starts_with(self.together_dir())
                                 .then(Together::default),
+                            reviewed: known.review,
                         }
                     });
                     let mut described: Vec<WorktreeInfo> = described.collect();
@@ -591,6 +651,7 @@ impl Repositories {
                     repository: known.name.clone(),
                     path: known.path.to_string_lossy().into_owned(),
                     missing: true,
+                    reviewed: known.review,
                     ..WorktreeInfo::default()
                 }),
                 Err(error) => return Err(git_error(error)),
@@ -636,6 +697,7 @@ impl Repositories {
                 session: mark.session.clone(),
                 goes_with_main,
                 in_the_way_of: None,
+                review: mark.review.as_ref().map(|kept| kept.review.clone()),
             }))
         };
         asked().unwrap_or_else(|error| {
@@ -889,6 +951,7 @@ impl Repositories {
             branch: worktree.branch.clone().unwrap_or_default(),
             base: main.branch.clone().unwrap_or_default(),
             ahead,
+            review: 0,
         })
     }
 
@@ -896,12 +959,16 @@ impl Repositories {
     /// to be merged, as it is committed now, with a few words on what was
     /// done. Refused when it could not be merged as it is: the reason says
     /// what to do, since it is an agent that most often reads it.
+    ///
+    /// Says too what becomes of its review (ADR 0058): one begins, or what
+    /// was found holds, or there is none.
     pub(crate) fn mark_ready(
         &self,
         directory: &str,
         summary: &str,
         session: Option<SessionId>,
-    ) -> Result<Comparison, ErrorReply> {
+        reviewing: &Reviewing,
+    ) -> Result<Readied, ErrorReply> {
         let _changing = self.changing();
         let (known, listed, index) = self.place_of(directory)?;
         let (main, worktree) = (usable(&listed[0])?, &listed[index]);
@@ -950,17 +1017,140 @@ impl Repositories {
                  or rebase {branch} onto it, run the tests and try again"
             )));
         }
+        let wants = known.review && reviewing.by_an_author && session.is_some();
+        let before = if wants {
+            let marks = self.ready.load()?;
+            marks
+                .into_iter()
+                .find(|mark| mark.path == worktree.path)
+                .and_then(|mark| mark.review)
+        } else {
+            None
+        };
+        let next = wants.then(|| {
+            // Whether its author changed anything since the last review, but
+            // for what came from the main working tree.
+            let changed = before.as_ref().is_none_or(|before| {
+                before.review.head != worktree.head
+                    && self
+                        .git
+                        .commits_after(
+                            &worktree.path,
+                            &worktree.head,
+                            &[&before.review.head, &main.head],
+                        )
+                        .map_or(true, |made| made.iter().any(|one| one.parents.len() < 2))
+            });
+            reviews::next(before.as_ref(), &reviewing.answers, changed)
+        });
+        let (kept, plan) = match next {
+            None => (None, None),
+            Some(Next::Keep(kept)) => (Some(*kept), None),
+            Some(Next::Begin {
+                round,
+                since,
+                earlier,
+            }) => {
+                let kept = Kept {
+                    review: Review {
+                        step: ReviewStep::Running,
+                        round,
+                        head: worktree.head.clone(),
+                        since_unix_ms: reviewing.now_unix_ms,
+                        session: None,
+                        verdict: None,
+                    },
+                    author: session.clone(),
+                    since,
+                    earlier,
+                };
+                let plan = self.plan(&known, main, worktree, &name);
+                (Some(kept), Some(plan))
+            }
+        };
         self.ready.set(Mark {
             path: worktree.path.clone(),
             head: worktree.head.clone(),
             summary: summary.to_owned(),
             session,
+            review: kept.clone(),
         })?;
-        Ok(Comparison {
-            branch: branch.clone(),
-            base: main.branch.clone().unwrap_or_default(),
-            ahead,
+        Ok(Readied {
+            comparison: Comparison {
+                branch: branch.clone(),
+                base: main.branch.clone().unwrap_or_default(),
+                ahead,
+                review: plan
+                    .as_ref()
+                    .map_or(0, |_| kept.as_ref().map_or(0, |kept| kept.review.round)),
+            },
+            path: worktree.path.clone(),
+            head: worktree.head.clone(),
+            kept,
+            plan,
         })
+    }
+
+    /// What a reviewer of the worktree `name` is to be told, besides what was
+    /// asked and what is kept of earlier reviews.
+    fn plan(&self, known: &Known, main: &Worktree, worktree: &Worktree, name: &str) -> Plan {
+        let base = self
+            .git
+            .common_ancestor(&worktree.path, &main.head, &worktree.head)
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| main.head.clone());
+        let commits = self
+            .git
+            .commit_messages(&worktree.path, &worktree.head, &[&main.head])
+            .unwrap_or_default();
+        // From the main working tree: a branch does not soften its own
+        // review.
+        let rules = std::fs::read_to_string(main.path.join(REVIEW_RULES)).ok();
+        Plan {
+            repository: known.name.clone(),
+            worktree: name.to_owned(),
+            branch: worktree.branch.clone().unwrap_or_default(),
+            base_branch: main.branch.clone().unwrap_or_default(),
+            head: worktree.head.clone(),
+            base,
+            main_head: main.head.clone(),
+            commits,
+            rules,
+        }
+    }
+
+    /// Keeps where the review of the worktree at `path`, said to be ready at
+    /// `head`, is. Returns whether it still was ready at that commit, and so
+    /// whether it was kept.
+    pub(crate) fn keep_review(
+        &self,
+        path: &Path,
+        head: &str,
+        kept: &Kept,
+    ) -> Result<bool, ErrorReply> {
+        self.ready.set_review(path, head, kept)
+    }
+
+    /// Why the review of the worktree at `path`, of the commit `head`, counts
+    /// for nothing, if it does: git finds the worktree changed.
+    pub(crate) fn changed_under_review(&self, path: &Path, head: &str) -> Option<String> {
+        let listed = self.listed(path).ok()?;
+        let worktree = listed.iter().find(|worktree| worktree.path == path);
+        let Some(worktree) = worktree else {
+            return Some("its worktree is gone".to_owned());
+        };
+        if worktree.head != head {
+            return Some("the worktree is at another commit than the one it read".to_owned());
+        }
+        match self.git.has_changes(path) {
+            Ok(false) => None,
+            Ok(true) => Some("the worktree holds changes since it was read".to_owned()),
+            Err(error) => Some(format!(
+                "git cannot tell whether it changed: {}",
+                Report(&error)
+            )),
+        }
     }
 
     /// Takes [`Self::mark_ready`] back.
@@ -1122,7 +1312,11 @@ impl Repositories {
                     // not known yet says nothing of a worktree.
                     || real(Path::new(&session.cwd)).starts_with(&directory)
             })
-            .partition(|session| close.has(&session.id));
+            // Its reviewer goes with the merge: what it reads is merged or
+            // left (ADR 0058).
+            .partition(|session| {
+                close.has(&session.id) || (merge.is_some() || was_merged) && session.is_reviewer()
+            });
         let (stopped, running): (Vec<&SessionInfo>, Vec<&SessionInfo>) = others
             .into_iter()
             .filter(|session| session.exit.is_none())
@@ -1168,7 +1362,9 @@ impl Repositories {
         }
 
         let at_work = to_close.iter().any(|session| {
-            session.exit.is_none() && matches!(session.status, Status::Working | Status::Waiting)
+            session.exit.is_none()
+                && !session.is_reviewer()
+                && matches!(session.status, Status::Working | Status::Waiting)
         });
         if (merge.is_some() || was_merged) && at_work {
             return Err(failed(format!(
@@ -1380,6 +1576,8 @@ fn parse(text: &str) -> Result<Vec<Known>, String> {
                     .flatten()
                     .filter_map(|name| name.as_str().map(str::to_owned))
                     .collect(),
+                // On unless it was turned off.
+                review: entry.get("review").and_then(Value::as_bool) != Some(false),
             })
         })
         .collect()
@@ -1393,6 +1591,7 @@ fn render(known: &[Known]) -> String {
                 "name": known.name,
                 "path": known.path.to_string_lossy(),
                 "worktrees": known.order,
+                "review": known.review,
             })
         })
         .collect();
@@ -1596,6 +1795,7 @@ mod tests {
             name: name.to_owned(),
             path: PathBuf::from(path),
             order: Vec::new(),
+            review: true,
         }
     }
 
@@ -1807,6 +2007,10 @@ mod tests {
             Ok(Vec::new())
         }
 
+        fn commit_messages(&self, _: &Path, _: &str, _: &[&str]) -> Result<Vec<String>, GitError> {
+            Ok(Vec::new())
+        }
+
         fn repair_worktrees(&self, _: &Path, _: &[PathBuf]) -> Result<(), GitError> {
             Ok(())
         }
@@ -1934,6 +2138,7 @@ mod tests {
             stopped: false,
             proposals: Vec::new(),
             handovers: Vec::new(),
+            review: None,
         }
     }
 

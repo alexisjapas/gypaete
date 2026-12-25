@@ -273,6 +273,7 @@ fn session_info(config: &HostConfig, terminal: &Terminal) -> SessionInfo {
         stopped: false,
         proposals: Vec::new(),
         handovers: Vec::new(),
+        review: None,
     }
 }
 
