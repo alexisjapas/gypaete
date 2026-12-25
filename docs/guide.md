@@ -256,8 +256,13 @@ terminal can be started too.
   come first goes. They are merged in the order of the list. The line of one
   left out says what it conflicts with ("ready to merge · conflicts with
   zoom"), the main branch or all of them together, and says so also when no
-  two go and there is no button. Unticking a box in the question chooses
-  again among the others.
+  two go. Unticking a box in the question chooses again among the others.
+- **When they all conflict.** When no two go together, the button says "Merge
+  3 one after the other": the first that goes with the main branch is merged,
+  then the agents of the others resolve their conflicts and each goes once the
+  check passes, as below, without you coming back. After the first, two go
+  that way at most; those left stay ready, or late, as usual. Unticking the
+  box for those that conflict merges only the first.
 - **Those that conflict, next.** The same question has a box, ticked: "Then
   merge those that conflict, once their agents resolved it and the check
   passes". Their agents are asked at once to take the main branch in, and those

@@ -1264,12 +1264,14 @@ command line, and from the window for what is said at the end:
   main, then each pair, the second on what the first makes with main, and
   takes the largest set where no two conflict, merged one after the other in
   the order of the list; of sets as large, that of the first ones in the list
-  ([ADR-0063](adr/0063-the-most-worktrees-go-together-and-those-that-all-conflict-go-one-after-the-other.md),
-  proposed). A set that conflicts as a whole gives way to the next. For ten,
-  that is 55 runs the first time, and none when it is asked again; above 16
-  that go with main, they are taken in the order of the list. One left out
-  is told with what it conflicts: main, one that goes, or all of them. The
-  window shows that on its line, whether a button is there or not. Those the user
+  ([ADR-0063](adr/0063-the-most-worktrees-go-together-and-those-that-all-conflict-go-one-after-the-other.md)).
+  A set that conflicts as a whole gives way to the next. For ten, that is 55
+  runs the first time, and none when it is asked again; above 16 that go
+  with main, they are taken in the order of the list. One left out is told
+  with what it conflicts: main, one that goes, or all of them. The window
+  shows that on its line, whether a button is there or not. When no two go,
+  the button merges the one that goes and carries the others as ADR-0056
+  says ("Merge 3 one after the other"). Those the user
   agreed to are put together with a merge commit for each, on no branch, in a
   folder apart. The executable file `.gypaete/check` of the main working tree
   runs there, after the setup script, in a session named "Tests". When it

@@ -299,7 +299,7 @@ fn worktrees_that_go_together_are_shown_asked_about_and_merged_at_once() {
 
 #[test]
 #[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
-fn the_most_go_together_and_the_line_of_one_left_out_says_why() {
+fn the_most_go_together_and_those_that_all_conflict_go_one_after_the_other() {
     // As on 2026-12-25: the first conflicts with each of two that go
     // together, and nothing was offered.
     let first = "review-in-words";
@@ -314,23 +314,38 @@ fn the_most_go_together_and_the_line_of_one_left_out_says_why() {
             told.is_some_and(|told| told == words)
         });
     };
-    // Two that conflict: there is no button, and the line says why.
+    // Two that conflict: the line says why, and the button merges them one
+    // after the other (ADR 0063).
     says(
         &mut bench,
         "zoom",
         &format!("ready to merge · conflicts with {first}"),
     );
-    assert!(
-        bench
-            .harness
-            .act_for(|window| window.drawn.at("together:app").is_none())
-    );
-    bench.in_both_themes("together_none_go");
+    bench.show_the_button();
+    let main = Place::new("app", "");
+    let words = bench.harness.act_for(|window| window.words_of_group(&main));
+    assert_eq!(words.as_deref(), Some("Merge 2 one after the other"));
+    bench.in_both_themes("together_in_turn");
+    bench.harness.click_on("together:app");
+    bench
+        .harness
+        .wait_for_window("it can be agreed to", |window| {
+            window.said.is_some() && window.can_agree()
+        });
+    assert_eq!(bench.wanted(), [first, "zoom"]);
+    assert!(bench.picks().carry_on);
+    bench.in_both_themes("together_in_turn_asked");
+    bench.harness.click_on("refuse");
+    bench
+        .harness
+        .wait_for_window("nothing is asked", |window| window.said.is_none());
 
     // A third that goes with the second: those two go, though the first
     // comes before them.
     bench.make("proposal-in-its-tile", "tile", "the proposal in its tile");
-    bench.wait_for_the_button();
+    bench.harness.wait_for_window("two go together", |window| {
+        window.words_of_group(&main).as_deref() == Some("Merge 2 together")
+    });
     let group = bench.harness.act_for(|window| {
         let group = window.group_of("app").unwrap_or_default();
         group.into_iter().map(str::to_owned).collect::<Vec<_>>()
