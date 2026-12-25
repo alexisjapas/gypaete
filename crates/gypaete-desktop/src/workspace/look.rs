@@ -834,7 +834,7 @@ pub(super) fn tab_face(ground: &Ground, narrow: bool, look: Look) -> Div {
 
 /// What a tab is called. It is as wide as when it is bold whether it is or
 /// not: the tabs beside it do not move when another one is shown.
-pub(super) fn tab_label(label: SharedString, bold: bool) -> Div {
+pub(super) fn tab_label(label: Voices, bold: bool) -> Div {
     let line = |weight| div().truncate().font_weight(weight).child(label.clone());
     div()
         .min_w_0()
@@ -2247,8 +2247,7 @@ impl Workspace {
                             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                 this.ask_for_repository(window, cx);
                             }))
-                            .ours()
-                            .child(ADD_A_REPOSITORY),
+                            .child(Voices::ours(ADD_A_REPOSITORY)),
                     )
                     .child(div().flex_1())
                     .child(settings)
@@ -2511,7 +2510,7 @@ impl Workspace {
                                 ground.dim,
                                 Look { colors: on, ..look },
                             ))
-                            .child(tab_label(label, is_selected || waiting)),
+                            .child(tab_label(Voices::theirs(label), is_selected || waiting)),
                     ),
             );
         }
