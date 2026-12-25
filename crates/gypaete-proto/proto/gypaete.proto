@@ -769,7 +769,16 @@ message ClientMessage {
     Usage report_usage = 90;
     // Reply: `UsageList`.
     ListUsage list_usage = 91;
+    // Which paired computer the connection comes from: the first message
+    // after the handshake, from the link that carries it (ADR 0050), and
+    // read nowhere else. No reply.
+    ComesFrom comes_from = 100;
   }
+}
+
+message ComesFrom {
+  // The name this computer gave the other one when they were paired.
+  string computer = 1;
 }
 
 message ListSessions {}

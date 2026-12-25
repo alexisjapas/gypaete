@@ -5756,3 +5756,47 @@ fn the_agent_of_a_set_of_one_whose_check_fails_is_asked_once() {
     assert_eq!(git(&app, &["log", "--format=%s", "-1"]), "Merge branch 'a'");
     client.expect_ok(ClientRequest::CloseSession(b));
 }
+
+#[test]
+fn a_client_of_another_computer_runs_its_programs_with_what_this_one_has() {
+    let directory = TestDir::new();
+    let _daemon = directory.start();
+    let shows = |client: &mut TestClient| {
+        let session = client
+            .try_create(CreateSession {
+                program: "sh".to_owned(),
+                args: vec![
+                    "-c".to_owned(),
+                    "printf '[%s]\\r\\n' \"$GYPAETE_FROM\"; cat".to_owned(),
+                ],
+                cwd: "/".to_owned(),
+                env: vec![("GYPAETE_FROM".to_owned(), "the laptop".to_owned())],
+                size: GridSize::new(40, 6),
+                ..CreateSession::default()
+            })
+            .expect("the session starts");
+        client.attach(&session.id);
+        let mut screen = Snapshot::default();
+        client.frames_until(&session.id, &mut screen, |screen| {
+            screen.row_text(0).starts_with('[')
+        });
+        screen.row_text(0)
+    };
+
+    // The link says it first, and the environment of the other computer
+    // is not the one programs run with here.
+    let mut elsewhere = directory.client();
+    elsewhere.send(ClientRequest::ComesFrom {
+        computer: "laptop".to_owned(),
+    });
+    assert_eq!(shows(&mut elsewhere), "[]");
+
+    // Said later, it is not taken: a client cannot say it of itself once it
+    // has started to ask.
+    let mut here = directory.client();
+    assert_eq!(here.list().len(), 1);
+    here.send(ClientRequest::ComesFrom {
+        computer: "laptop".to_owned(),
+    });
+    assert_eq!(shows(&mut here), "[the laptop]");
+}

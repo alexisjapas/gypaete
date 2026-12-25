@@ -17,8 +17,8 @@ use std::time::{Duration, Instant};
 
 use gypaete_proto::handshake::{self, Protocol, Told};
 use gypaete_proto::{
-    ClientMessage, HostMessage, HostRequest, ProtocolError, Receiver, Sender, ServerMessage,
-    SessionId, SessionInfo, WireMessage,
+    ClientMessage, ClientRequest, HostMessage, HostRequest, ProtocolError, Receiver, Sender,
+    ServerMessage, SessionId, SessionInfo, WireMessage,
 };
 
 use crate::SOFTWARE;
@@ -162,7 +162,21 @@ fn serve_client(mut stream: UnixStream, id: u64, events: &SyncSender<Event>, ide
     }
 
     let mut requests = Receiver::<_, ClientMessage>::new(BufReader::new(stream));
-    while let Ok(message) = requests.receive() {
+    // Told by the link that carries a connection from another computer, in
+    // its first message, and by nothing else (ADR 0050).
+    let mut elsewhere = None;
+    let mut first = true;
+    while let Ok(mut message) = requests.receive() {
+        if std::mem::take(&mut first)
+            && let ClientRequest::ComesFrom { computer } = &message.request
+        {
+            log::info!("client {id} comes from the computer {computer:?}");
+            elsewhere = Some(computer.clone());
+            continue;
+        }
+        if elsewhere.is_some() {
+            from_elsewhere(&mut message.request);
+        }
         let event = Event::ClientRequest {
             client: id,
             message,
@@ -171,7 +185,23 @@ fn serve_client(mut stream: UnixStream, id: u64, events: &SyncSender<Event>, ide
             return;
         }
     }
+    if let Some(computer) = elsewhere {
+        log::info!("client {id} of the computer {computer:?} is gone");
+    }
     let _ = events.send(Event::ClientGone { client: id });
+}
+
+/// What a client of another computer asks is done with what this computer
+/// has: the environment of its programs and where its agents are looked
+/// for are those of the daemon (ADR 0050). The ones of the other computer,
+/// if it sent them, name programs and directories that are not here.
+fn from_elsewhere(request: &mut ClientRequest) {
+    match request {
+        ClientRequest::CreateSession(create) => create.env.clear(),
+        ClientRequest::StartSession { start, .. } => start.env.clear(),
+        ClientRequest::ListAgents { path } => path.clear(),
+        _ => {}
+    }
 }
 
 #[derive(Debug, thiserror::Error)]

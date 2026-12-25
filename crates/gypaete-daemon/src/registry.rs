@@ -1088,6 +1088,9 @@ impl Registry {
                 // `quit_once_nothing_runs`.
                 self.quitting.get_or_insert_default().push(request);
             }
+            // Taken where a connection starts, and from nowhere else: see
+            // `connection::serve_client`.
+            ClientRequest::ComesFrom { .. } => {}
             ClientRequest::Unknown => self.fail(
                 request,
                 ErrorCode::Unsupported,

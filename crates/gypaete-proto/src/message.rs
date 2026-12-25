@@ -928,6 +928,11 @@ pub enum ClientRequest {
     /// first. Answered with [`ServerReply::Ok`] once the programs have
     /// ended, before the daemon stops.
     Quit,
+    /// Which paired computer the connection comes from, by the name this
+    /// computer gave it (ADR 0050). Said by the link that carries the
+    /// connection, as the first message after the handshake, and taken
+    /// from there alone. No answer.
+    ComesFrom { computer: String },
     /// A request this version does not know.
     Unknown,
 }
@@ -1392,6 +1397,12 @@ impl WireMessage for ClientMessage {
             ),
             ClientRequest::StopDaemon => (None, Body::StopDaemon(wire::StopDaemon {})),
             ClientRequest::Quit => (None, Body::Quit(wire::Quit {})),
+            ClientRequest::ComesFrom { computer } => (
+                None,
+                Body::ComesFrom(wire::ComesFrom {
+                    computer: computer.clone(),
+                }),
+            ),
             ClientRequest::StartSession { session, start } => {
                 (Some(session), Body::StartSession(start_to_wire(start)))
             }
@@ -1603,6 +1614,9 @@ impl WireMessage for ClientMessage {
             },
             Some(Body::StopDaemon(wire::StopDaemon {})) => ClientRequest::StopDaemon,
             Some(Body::Quit(wire::Quit {})) => ClientRequest::Quit,
+            Some(Body::ComesFrom(from)) => ClientRequest::ComesFrom {
+                computer: from.computer,
+            },
             Some(Body::StartSession(start)) => ClientRequest::StartSession {
                 session: session()?,
                 start: start_from_wire(start)?,
@@ -2843,6 +2857,9 @@ mod tests {
             },
             ClientRequest::StopDaemon,
             ClientRequest::Quit,
+            ClientRequest::ComesFrom {
+                computer: "desktop".to_owned(),
+            },
             ClientRequest::StartSession {
                 session: SessionId::new("s1"),
                 start: start(),

@@ -224,6 +224,27 @@ fn accept_with<S: Read + Write>(
     Err(ProtocolError::Refused(reason))
 }
 
+/// The answer to a `Hello` that refuses the connection and says why, as the
+/// bytes to write after it: for a program that carries connections to a
+/// daemon and has none to carry this one to, such as the link of ADR 0050
+/// when the other computer does not answer. The side that connected reads
+/// it as [`ProtocolError::Refused`] with `reason`.
+pub fn refusal(software: &str, reason: &str) -> Vec<u8> {
+    let reply = wire::HelloReply {
+        result: Some(wire::hello_reply::Result::Refused(reason.to_owned())),
+        software: software.to_owned(),
+        build: String::new(),
+        replaced: Vec::new(),
+    };
+    let (mut bytes, mut buffer) = (Vec::new(), Vec::new());
+    // Writing to memory fails only for a message larger than any frame,
+    // which a reason in words is not; it is then cut to nothing.
+    if write_proto(&mut bytes, &mut buffer, &reply).is_err() {
+        bytes.clear();
+    }
+    bytes
+}
+
 fn describe(software: &str) -> &str {
     if software.is_empty() {
         "the other program"
@@ -325,6 +346,28 @@ mod tests {
         );
         assert!(matches!(connected, Err(ProtocolError::Refused(_))));
         assert!(matches!(accepted, Err(ProtocolError::Refused(_))));
+    }
+
+    #[test]
+    fn a_program_that_carries_connections_can_refuse_one() {
+        use std::io::Read as _;
+
+        let (mut near, mut far) = UnixStream::pair().expect("socket pair");
+        let carrier = thread::spawn(move || {
+            // Only the length of the `Hello` is read, and what it says.
+            let mut length = [0; 4];
+            far.read_exact(&mut length).expect("length");
+            let mut hello = vec![0; u32::from_le_bytes(length) as usize];
+            far.read_exact(&mut hello).expect("hello");
+            far.write_all(&refusal("gypaete-link", "desktop does not answer"))
+                .expect("refuse");
+        });
+        let result = connect(&mut near, Protocol::Client, "client");
+        carrier.join().expect("carrier");
+        let Err(ProtocolError::Refused(reason)) = result else {
+            panic!("expected a refusal, got {result:?}");
+        };
+        assert_eq!(reason, "desktop does not answer");
     }
 
     #[test]

@@ -145,6 +145,37 @@ impl RuntimeDir {
         self.0.join("windows")
     }
 
+    /// Where the link of ADR 0050 gives each paired computer a directory
+    /// that looks like the runtime directory of its daemon.
+    pub fn computers(&self) -> PathBuf {
+        self.0.join("computers")
+    }
+
+    /// The socket of the link through which the daemon of the computer
+    /// called `name` is reached, as the one of a daemon is; `None` for a
+    /// name that is not a [`computer name`](is_computer_name).
+    pub fn computer_socket(&self, name: &str) -> Option<PathBuf> {
+        is_computer_name(name).then(|| self.computers().join(name).join("daemon.sock"))
+    }
+
+    /// The socket on which the link is asked to pair this computer, and
+    /// says what it is connected to.
+    pub fn link_socket(&self) -> PathBuf {
+        self.0.join("link.sock")
+    }
+
+    /// Locked by the link for as long as it runs: there is one per
+    /// directory.
+    pub fn link_lock(&self) -> PathBuf {
+        self.0.join("link.lock")
+    }
+
+    /// Held by a link while it starts, so that another one that finds the
+    /// place taken knows when the first is ready.
+    pub fn link_starting(&self) -> PathBuf {
+        self.0.join("link.starting")
+    }
+
     /// Where the daemon keeps the number of the next session.
     pub fn session_counter(&self) -> PathBuf {
         self.0.join("next-session")
@@ -198,6 +229,20 @@ impl RuntimeDir {
         private.create(self.hosts())?;
         private.create(self.windows())
     }
+}
+
+/// Whether `name` can name a paired computer: one to 63 letters, digits,
+/// `-`, `_` and `.`, starting with a letter or a digit, as a host name
+/// does. Such a name is one file in a directory and nothing else.
+pub fn is_computer_name(name: &str) -> bool {
+    name.len() < 64
+        && name
+            .bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_alphanumeric())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
 /// An identifier that names one file in a directory and nothing else.
@@ -354,6 +399,30 @@ mod tests {
             directory.session_of(Path::new("/run/gypaete/hosts/notes.txt")),
             None
         );
+    }
+
+    #[test]
+    fn a_computer_is_reached_through_a_socket_named_after_it() {
+        let directory = RuntimeDir::new("/run/gypaete");
+        assert_eq!(
+            directory.computer_socket("desktop"),
+            Some(PathBuf::from("/run/gypaete/computers/desktop/daemon.sock"))
+        );
+        assert!(directory.computer_socket("my-Laptop.home_2").is_some());
+        let long = "a".repeat(64);
+        for name in [
+            "",
+            ".",
+            "..",
+            "../daemon",
+            "a/b",
+            "-a",
+            ".hidden",
+            "é",
+            &long,
+        ] {
+            assert_eq!(directory.computer_socket(name), None, "{name:?}");
+        }
     }
 
     #[test]
