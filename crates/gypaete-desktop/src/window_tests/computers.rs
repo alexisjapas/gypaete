@@ -361,10 +361,16 @@ fn the_other_computer_is_in_the_window() {
     assert_eq!(title.as_deref(), Some("Close sh on desktop?"));
     harness.press("enter");
     harness.wait_for_window("it is gone", |window| {
-        !window.sessions.iter().any(|session| session.id == started_here)
+        !window
+            .sessions
+            .iter()
+            .any(|session| session.id == started_here)
     });
     let there = desktop.client.list_sessions().expect("its sessions");
-    assert!(!there.iter().any(|session| session.id == started.id), "it ended there");
+    assert!(
+        !there.iter().any(|session| session.id == started.id),
+        "it ended there"
+    );
 
     // Once it does not answer, what it has stays, as it was last known.
     desktop.stop();
