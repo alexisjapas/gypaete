@@ -12,6 +12,44 @@ the most part, and nobody has started it. They wait for the owner to say when.
 An entry says what is wanted, since when, and what is known of the code. It is
 taken out by the change that does it.
 
+## Fewer conflicts between branches
+
+### Files that many branches change at once
+
+Agreed with the owner on 2026-12-25, to have fewer conflicts between branches.
+Of the 37 times a branch took `main` in, on 2026-12-24 and in the first minutes
+of the next day, 24 were in conflict. After `docs/adr/README.md`, the files that
+conflicted most were `gypaete.proto` and `workspace.rs` (8 times each), then
+`look.rs` and `registry.rs` (6 each).
+
+Each is to be split by subject, with no change of behavior, so that two features
+do not meet in one file. It is to be done when few branches are open: it puts in
+conflict all those that change these files.
+
+### What a merge would make the agents at work do
+
+Agreed with the owner on 2026-12-25. On a worktree that is ready, a word says
+whether its merge is in anyone's way: nobody's, or the names of the worktrees at
+work that will have to adapt. It is told and prevents nothing.
+
+It comes from trying the merge with `git merge-tree`, as is done between the
+worktrees that are ready
+([ADR-0044](adr/0044-worktrees-are-merged-together-once-tested-together.md)),
+and not from the files they have in common. On that day two open branches had 11
+files in common and no conflict, and two others had 13 and conflicts in 4. Only
+what the worktrees at work have committed can be tried, so it has to say that it
+is what is known so far.
+
+To merge early is the better way most of the time: the agent at work has to take
+`main` in anyway, and knows its subject. It is worth waiting when another
+worktree is almost ready, for one check of both, or when the one that is ready
+moves a lot of code. Two worktrees that merge without a conflict can still break
+one another, which only the tests tell.
+
+To start after `merging-subtree` is merged: it changes the same lines of the
+list. What tells before an agent is started that its subject meets the work of
+another is for [an agent that organizes the others](ideas.md#an-agent-that-organizes-the-others).
+
 ## Quick features
 
 ### The latest model of each kind in a proposal
