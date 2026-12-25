@@ -49,6 +49,7 @@ use crate::theme::{self, Theme};
 use crate::workspace::{
     Compared, Connector, DaemonBuild, End, NoFrame, Reopen, Said, Workspace, session_to_create,
 };
+use crate::zoom;
 
 mod gallery;
 mod readme;
@@ -770,7 +771,7 @@ impl Harness {
                 let view = view.read(cx);
                 let layout = view.layout.expect("a frame was drawn");
                 (
-                    measure_cell(&view.font, view.font_size, window),
+                    measure_cell(&view.font, view.font_size * zoom::factor(window), window),
                     layout.origin,
                 )
             })
@@ -6571,4 +6572,58 @@ fn a_worktree_is_dragged_to_the_place_of_another_of_its_repository() {
     harness.wait_for_window("the next window lists them", |window| {
         order(window) == "app moss fix tarn alder"
     });
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn the_zoom_makes_the_terminal_larger_and_tells_its_program() {
+    let mut harness = Harness::start("while read -r _; do stty size; done");
+    harness.draw();
+    let before = harness.screen().size;
+    let told = |harness: &mut Harness| {
+        let size = harness.screen().size;
+        harness.press("enter");
+        harness.wait_until("the program was told", |screen| {
+            screen
+                .text()
+                .contains(&format!("{} {}", size.rows, size.cols))
+        });
+        size
+    };
+    // 110, 125, 150: on the layouts where plus is under Shift, the
+    // platform says plus; equals is on the same key.
+    harness.press("ctrl-+ ctrl-= ctrl-add");
+    harness.wait_until("larger cells", |screen| {
+        screen.size.cols < before.cols && screen.size.rows < before.rows
+    });
+    let larger = told(&mut harness);
+    assert_eq!(
+        harness.cx.update(|cx| settings::current(cx).zoom),
+        zoom::Zoom::percent(150)
+    );
+    // Control with Shift and minus is underscore, for the program.
+    harness.press("ctrl-_");
+    harness.draw();
+    assert_eq!(harness.screen().size, larger);
+    // The wheel with Control held zooms, wherever the pointer is.
+    let position = harness.middle_of(2, 1);
+    for _ in 0..3 {
+        harness.dispatch(PlatformInput::Scroll(ScrollEvent {
+            position,
+            delta: ScrollDelta::Lines(point(0., -1.)),
+            modifiers: Modifiers {
+                control: true,
+                ..Modifiers::default()
+            },
+            ..ScrollEvent::default()
+        }));
+        harness.draw();
+    }
+    harness.wait_until("the size of before", |screen| screen.size == before);
+    assert_eq!(harness.screen().display_offset, 0, "it did not scroll");
+    harness.press("ctrl-subtract");
+    harness.wait_until("smaller cells", |screen| screen.size.cols > before.cols);
+    told(&mut harness);
+    harness.press("ctrl-0");
+    harness.wait_until("the size of before", |screen| screen.size == before);
 }

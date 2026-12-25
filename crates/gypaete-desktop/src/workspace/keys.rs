@@ -7,6 +7,7 @@ use super::{Said, Workspace};
 use crate::menu::Runs;
 use crate::split::Zone;
 use crate::task_prompt::Outcome;
+use crate::zoom;
 
 impl Workspace {
     /// The keys of the window itself, taken before the terminal sees them.
@@ -16,6 +17,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The zoom is for whatever has the keys.
+        if let Some(step) = zoom::Step::of(&event.keystroke) {
+            zoom::zoom(step, cx);
+            cx.stop_propagation();
+            return;
+        }
         if self.client.is_none() {
             // Nothing can be typed into a session we cannot reach: any key
             // asks to try again.

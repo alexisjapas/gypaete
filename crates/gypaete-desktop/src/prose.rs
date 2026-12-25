@@ -11,6 +11,7 @@ use gpui::{
 };
 
 use crate::theme::{Colors, TITLE_FONT};
+use crate::zoom;
 
 mod selection;
 
@@ -595,7 +596,7 @@ pub(crate) fn block(index: usize, block: &Block, inks: Inks<'_>) -> AnyElement {
             let row = row.pt(above(14.));
             if *level <= 2 {
                 row.font_family(TITLE_FONT)
-                    .text_size(px(if *level == 1 { 20. } else { 17. }))
+                    .text_size(zoom::read(px(if *level == 1 { 20. } else { 17. })))
                     .child(title)
             } else {
                 row.font_weight(FontWeight::BOLD).child(title)
@@ -659,7 +660,7 @@ pub(crate) fn block(index: usize, block: &Block, inks: Inks<'_>) -> AnyElement {
                     .border_color(colors.line)
                     .bg(colors.background)
                     .font_family(inks.code.clone())
-                    .text_size(CODE_SIZE)
+                    .text_size(zoom::read(CODE_SIZE))
                     .child(words(&code, BETWEEN_BLOCKS)),
             )
         }

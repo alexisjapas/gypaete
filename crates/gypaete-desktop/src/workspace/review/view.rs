@@ -35,6 +35,7 @@ use crate::status;
 use crate::text_box::{Inks, TextBox, TextBoxEvent};
 use crate::theme::{TITLE_FONT, Words as _};
 use crate::voices::Voices;
+use crate::zoom;
 
 /// A tooltip that shows nothing: what is hovered has nothing more to say.
 struct Nothing;
@@ -110,6 +111,8 @@ pub(crate) struct ReviewView {
     /// The message of a commit of what is not committed.
     commit: commit::Commit,
     rows: ListState,
+    /// The zoom its rows were measured with.
+    zoom: zoom::Measured,
     files: UniformListScrollHandle,
     /// The file that was marked in the list of files in the last frame.
     marked: Option<usize>,
@@ -157,6 +160,7 @@ impl ReviewView {
             writing: None,
             commit: commit::Commit::default(),
             rows: ListState::new(0, ListAlignment::Top, BEYOND),
+            zoom: zoom::Measured::default(),
             files: UniformListScrollHandle::new(),
             marked: None,
             focus_handle: cx.focus_handle(),
@@ -414,7 +418,7 @@ impl ReviewView {
         self.rows.scroll_to_reveal_item(at);
         // Not under the name of the file, which stays on the page.
         if at <= top.item_ix && matches!(self.cursor, Some(Row::Line { .. })) {
-            self.rows.scroll_by(-FILE_HEIGHT);
+            self.rows.scroll_by(-FILE_HEIGHT * self.zoom.factor());
         }
         cx.notify();
     }
@@ -582,8 +586,12 @@ impl ReviewView {
 
     fn page(&mut self, step: f32, cx: &mut Context<Self>) {
         self.from = None;
-        let height = self.rows.viewport_bounds().size.height - LINE_HEIGHT * 2. - FILE_HEIGHT;
-        let height = height.clamp(LINE_HEIGHT, BEYOND - LINE_HEIGHT * 2.);
+        let (line, file) = (
+            LINE_HEIGHT * self.zoom.factor(),
+            FILE_HEIGHT * self.zoom.factor(),
+        );
+        let height = self.rows.viewport_bounds().size.height - line * 2. - file;
+        let height = height.clamp(line, BEYOND - line * 2.);
         self.rows.set_follow_mode(FollowMode::Normal);
         self.rows.scroll_by(height * step);
         self.cursor = None;
@@ -857,7 +865,7 @@ impl ReviewView {
         let look = self.look;
         let colors = look.colors;
         let line = div()
-            .h(FILES_ROW)
+            .h(zoom::read(FILES_ROW))
             .w_full()
             .px(px(12.))
             .flex()
@@ -945,7 +953,7 @@ impl ReviewView {
             .named(&self.drawn, || part)
             .relative()
             .w_full()
-            .h(FILE_HEIGHT)
+            .h(zoom::read(FILE_HEIGHT))
             .px(px(12.))
             .flex()
             .items_center()
@@ -1054,7 +1062,7 @@ impl ReviewView {
                     .child(
                         div()
                             .font_family(TITLE_FONT)
-                            .text_size(px(19.))
+                            .text_size(zoom::read(px(19.)))
                             .child(section_name(uncommitted)),
                     )
                     .child(small(besides).ours().text_color(colors.dim)),
@@ -1091,8 +1099,8 @@ impl ReviewView {
             .w_full()
             .flex()
             .font_family(self.font_family.clone())
-            .text_size(LINE_SIZE)
-            .line_height(LINE_HEIGHT)
+            .text_size(zoom::read(LINE_SIZE))
+            .line_height(zoom::read(LINE_HEIGHT))
             .when_some(under, |row, under| row.bg(under))
             .on_mouse_down(
                 MouseButton::Left,
@@ -1311,7 +1319,7 @@ impl ReviewView {
                 .child(
                     div()
                         .font_family(TITLE_FONT)
-                        .text_size(px(26.))
+                        .text_size(zoom::read(px(26.)))
                         .child(title),
                 )
                 .child(
@@ -1379,10 +1387,10 @@ fn numbers(file: &File, line: &Line, color: Hsla) -> [gpui::Div; 2] {
     [line.old, line.new].map(|number| {
         div()
             .flex_shrink_0()
-            .w(width)
+            .w(zoom::read(width))
             .pl(px(4.))
             .text_right()
-            .text_size(px(12.))
+            .text_size(zoom::read(px(12.)))
             .text_color(color)
             .when(is_line && number > 0, |column| {
                 column.child(SharedString::from(number.to_string()))
@@ -1404,6 +1412,7 @@ fn cursor_mark(color: Hsla) -> impl IntoElement {
 impl Render for ReviewView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.read(cx);
+        self.zoom.again_if_zoomed(&self.rows, window);
         if self.changes.files.iter().any(|file| file.file.uncommitted) {
             self.prepare_commit(window, cx);
         }

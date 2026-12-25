@@ -231,6 +231,22 @@ were more of them: the three loops ran with up to 20, 40 and 60 worktrees. On
 a real repository the checkout of the files dominates, and was not measured.
 There is no budget for either yet.
 
+**What the zoom costs.** Measured on 2026-12-25 on the same machine, with
+the release build, the window at the size it opens with: `--bench-typing`,
+twice at each zoom, the zoom written in the `settings` of a data directory
+of its own. 50% is the smallest zoom, which gives the terminal the most
+cells.
+
+| | Zoom | p50 | p95 | p99 |
+|---|---|---|---|---|
+| Input latency, software part | 100% | 0.70 to 0.71 ms | 0.85 to 0.97 ms | 0.92 to 1.12 ms |
+| Input latency, software part | 50% | 1.10 to 1.11 ms | 1.32 to 1.42 ms | 1.55 to 1.60 ms |
+| Frame build | 100% | 0.16 to 0.18 ms | 0.24 to 0.25 ms | 0.29 to 0.30 ms |
+| Frame build | 50% | 0.20 ms | 0.28 to 0.30 ms | 0.35 to 0.57 ms |
+
+The smallest zoom stays within the budgets. Continuous output was not
+measured with a zoom.
+
 ## Reproducing
 
 Inside the development shell, from the repository root. The window must stay
