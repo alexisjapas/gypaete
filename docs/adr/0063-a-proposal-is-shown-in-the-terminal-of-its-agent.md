@@ -1,6 +1,6 @@
 # ADR-0063: A proposal is shown in the terminal of its agent
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-25
 - Refines: [ADR-0031](0031-an-agent-proposes-a-session-for-what-is-off-topic.md)
 
