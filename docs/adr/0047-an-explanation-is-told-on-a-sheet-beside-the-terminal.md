@@ -1,6 +1,6 @@
 # ADR-0047: An explanation is told on a sheet beside the terminal
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-25
 - Refines: [ADR-0043](0043-what-waits-for-the-user-is-kept-in-one-panel.md)
   and [ADR-0046](0046-a-question-is-shown-beside-the-agent-that-asks-it.md)
@@ -67,10 +67,18 @@ user goes to an agent that has a sheet they have not seen. The terminal keeps
 the keys. On another agent it is not there.
 
 **It is not waited for.** The agent ends its turn as usual: its status, the
-pill, the icon and the notifications are what they would be without it. A
-sheet that was never on the screen is marked as new, in plain ink, never in
-gold; how is chosen on drawings. Once it was on the screen
-of the active window, it is read.
+pill, the icon and the notifications are what they would be without it.
+A sheet that was never on the screen of the active window is new; once it
+was, it is read.
+
+**It looks like a question**, as the owner chose on drawings on 2026-12-25
+(variant A of three): the same panel, without gold. Its header says
+"fix-tabs explains", with a page for a mark; under it, where it comes from,
+its title and its text. In the bar above the terminal, "Sheet" is in plain
+ink, beside "Changes", with a dot while a sheet of that agent is new. The
+list of worktrees shows nothing more: the last words of the agent say that
+it is beside. The other two variants were a page laid on the ground, with
+its icon on the line of the agent, and a tab with the title of the sheet.
 
 **It closes with its cross**, or with the button "Sheet" in the bar above the
 terminal, which opens it again. That button is there while the agent on the
@@ -146,3 +154,5 @@ each project, the last hundred sheets are kept.
 
 - `crates/gypaete-daemon/src/questions.rs`, `crates/gypaete-cli/src/ask.rs`
 - `crates/gypaete-desktop/src/prose.rs` and `workspace/questions/view.rs`
+- The drawings: "Feuilles à côté du terminal", a page of the owner,
+  2026-12-25

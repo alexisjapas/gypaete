@@ -85,4 +85,4 @@ changed in an afternoon does not need one.
 | [0044](0044-worktrees-are-merged-together-once-tested-together.md) | Worktrees that go together are merged at once, after one test of the result (refines 0018, 0028, 0029 and 0033) | Accepted |
 | [0045](0045-the-icon-sends-the-notifications.md) | The icon sends the notifications, and a window says what is looked at (refines 0017, 0022, 0040 and 0043) | Accepted |
 | [0046](0046-a-question-is-shown-beside-the-agent-that-asks-it.md) | A question is shown beside the agent that asks it, and all that waits behind the pill (refines 0043 and 0045) | Accepted |
-| [0047](0047-an-explanation-is-told-on-a-sheet-beside-the-terminal.md) | An explanation is told on a sheet beside the terminal (refines 0043 and 0046) | Proposed |
+| [0047](0047-an-explanation-is-told-on-a-sheet-beside-the-terminal.md) | An explanation is told on a sheet beside the terminal (refines 0043 and 0046) | Accepted |
