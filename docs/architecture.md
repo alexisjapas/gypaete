@@ -1605,9 +1605,10 @@ is meant to be achieved. The measurements and the budgets are in
   GPUI window rendered off screen, on a daemon started inside the test
   process. They press keys, click on the parts of the window where the
   window says it drew them, and check both the grid and the pixels of the
-  rendered image. They need a graphics adapter and fonts, which the build
-  sandbox does not have, so `nix flake check` and CI skip them; they are run
-  by hand.
+  rendered image. They need a graphics adapter and fonts: plain `cargo test`
+  skips them, `cargo test -- --ignored` runs them on the graphics card of the
+  machine, and `nix flake check` runs them in its build sandbox, on the
+  software Vulkan renderer of Mesa (lavapipe) and fonts the flake gives.
 - **Icon of the notification area, exists today:** tests that run the real
   `gypaete-tray` on a session bus the test starts for itself with
   `dbus-daemon`, in front of a stand-in for the notification area, with a

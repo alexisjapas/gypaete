@@ -3,8 +3,9 @@
 //! the real renderer drawing into an image instead of onto a screen.
 //!
 //! They need a graphics adapter (a software one is enough) and at least one
-//! installed font, which a build sandbox does not have: they are ignored by
-//! default and run with `cargo test -p gypaete-desktop -- --ignored`.
+//! installed font. `cargo test` skips them unless it is given `-- --ignored`.
+//! `nix flake check` runs them in its build sandbox, on lavapipe and the
+//! fonts the flake gives.
 //! Set `GYPAETE_SCREENSHOT_DIR` to keep the rendered images.
 
 mod questions;
