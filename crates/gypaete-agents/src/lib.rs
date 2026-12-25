@@ -281,6 +281,7 @@ impl Agent {
         // It asks no other agent how it takes to it yet.
         if self == Agent::Claude && in_a_worktree.is_some() {
             parts.push(about_questions(program));
+            parts.push(about_sheets(program));
         }
         // Codex does not say what runs in its background.
         if self == Agent::Claude {
@@ -651,6 +652,17 @@ fn about_questions(program: &str) -> String {
     )
 }
 
+/// What an agent is told to do with an explanation that deserves a page
+/// (ADR 0049). When it is, is what `gypaete tell --help` says.
+fn about_sheets(program: &str) -> String {
+    let program = shell_word(program);
+    format!(
+        "When the user asks you to explain something and the answer needs a table, a list or \
+         more than a few paragraphs, write it with `{program} tell \"<title>\"`: they read it \
+         beside your terminal, and `--help` says how. Not for reports of your work."
+    )
+}
+
 /// How much of what an agent said is passed on, in characters.
 const MAX_DETAIL_CHARS: usize = 300;
 
@@ -908,13 +920,20 @@ mod tests {
         for in_a_worktree in [Some(true), Some(false), None] {
             for agent in Agent::ALL {
                 let told = agent.told_at_start(start, program, in_a_worktree);
-                let is_told = told.is_some_and(|told| told.contains("`/bin/gypaete ask`"));
-                assert_eq!(is_told, *agent == Agent::Claude && in_a_worktree.is_some());
+                let is_told = |command: &str| {
+                    told.as_ref()
+                        .is_some_and(|told| told.contains(&format!("`/bin/gypaete {command}")))
+                };
+                let is_claude = *agent == Agent::Claude && in_a_worktree.is_some();
+                assert_eq!(is_told("ask`"), is_claude);
+                assert_eq!(is_told("tell "), is_claude);
             }
         }
         // Each conversation pays for it.
         let words = about_questions("gypaete");
         assert!(words.split_whitespace().count() <= 110, "{words}");
+        let words = about_sheets("gypaete");
+        assert!(words.split_whitespace().count() <= 50, "{words}");
     }
 
     #[test]

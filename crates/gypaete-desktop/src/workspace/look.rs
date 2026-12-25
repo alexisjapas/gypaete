@@ -2303,8 +2303,9 @@ impl Workspace {
     /// What can be opened on the side from where the window is.
     fn side_tabs(&self) -> Vec<Side> {
         let changes = self.has_changes_tab().then_some(Side::Changes);
+        let sheet = self.has_sheet_tab().then_some(Side::Sheet);
         let questions = self.question_behind().map(|_| Side::Questions);
-        changes.into_iter().chain(questions).collect()
+        changes.into_iter().chain(sheet).chain(questions).collect()
     }
 
     /// What is above the terminal: where the tabs are, the tabs of that

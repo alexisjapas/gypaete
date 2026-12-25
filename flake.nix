@@ -280,6 +280,13 @@
             inherit (project) src;
             inherit (commonArgs) pname version;
           };
+
+          # The headings, statuses and links of the decisions. It reads only
+          # docs/adr.
+          adr = pkgs.runCommand "adr-index-check" { } ''
+            ${pkgs.bash}/bin/bash ${./scripts/adr-index} --check ${./docs/adr}
+            touch $out
+          '';
         }
       );
 
