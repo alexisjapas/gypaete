@@ -968,6 +968,25 @@ impl Workspace {
                 .tooltip(Tip::ours("Settings".to_owned(), look))
                 .child(marks::sliders(colors.dim_on_stone))
         };
+        let indicator = self.others.indicator().map(|indicator| {
+            let dot = div()
+                .flex_shrink_0()
+                .size(px(7.))
+                .rounded_full()
+                .when(indicator.open, |dot| dot.bg(colors.done))
+                .when(!indicator.open, |dot| {
+                    dot.border_1().border_color(colors.dim_on_stone)
+                });
+            div()
+                .id("indicator")
+                .named(&self.drawn, || "indicator".to_owned())
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .tooltip(Tip::ours(indicator.in_a_sentence(), look))
+                .child(dot)
+                .when(!look.folded, |line| line.child(small(indicator.in_words())))
+        });
         if look.folded {
             // What there is to say takes room: it is said once the list is
             // unfolded, which a click here does.
@@ -994,6 +1013,7 @@ impl Workspace {
                 .py(look.around_the_footer())
                 .text_color(colors.dim_on_stone)
                 .children(said)
+                .children(indicator)
                 .child(
                     plus("add-repository", false, "Add a repository".to_owned(), look)
                         .named(&self.drawn, || "add-repository".to_owned())
@@ -1042,6 +1062,7 @@ impl Workspace {
             .py(look.around_the_footer())
             .text_color(colors.dim_on_stone)
             .children(build)
+            .children(indicator)
             .child(
                 div()
                     .flex()

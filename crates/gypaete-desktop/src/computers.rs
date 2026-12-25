@@ -207,7 +207,7 @@ fn mark_in(id: u64) -> u16 {
 }
 
 /// The number the daemon gave.
-fn number_in(id: u64) -> u64 {
+pub(crate) fn number_in(id: u64) -> u64 {
     id & ((1 << MARK_SHIFT) - 1)
 }
 

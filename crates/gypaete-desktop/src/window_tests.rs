@@ -8,6 +8,7 @@
 //! fonts the flake gives.
 //! Set `GYPAETE_SCREENSHOT_DIR` to keep the rendered images.
 
+mod computers;
 mod folds;
 mod questions;
 mod review;
@@ -358,9 +359,7 @@ impl Harness {
     /// The lines of the list of the window.
     fn rows(&mut self) -> Vec<Row> {
         self.window
-            .update(&mut self.cx, |window, _, _| {
-                places::rows(&window.sessions, &window.worktrees)
-            })
+            .update(&mut self.cx, |window, _, _| window.rows())
             .expect("window is open")
     }
 
@@ -5637,7 +5636,7 @@ fn a_repository_is_dragged_to_the_place_of_another() {
     }
     add_a_worktree(&mut harness, &one, "fix");
     let order = |window: &Workspace| -> String {
-        let rows = crate::places::rows(&window.sessions, &window.worktrees);
+        let rows = window.rows();
         let names = rows.iter().filter_map(|row| match row {
             Row::Repository { name, .. } => Some(name.as_str()),
             _ => None,
@@ -6038,8 +6037,7 @@ fn a_worktree_is_dragged_to_the_place_of_another_of_its_repository() {
     }
     add_a_worktree(&mut harness, &site, "other");
     let order = |window: &Workspace| -> String {
-        let places =
-            crate::places::places(&crate::places::rows(&window.sessions, &window.worktrees));
+        let places = crate::places::places(&window.rows());
         let of_app = places.iter().filter(|place| place.repository == "app");
         let names = of_app.map(|place| match place.worktree.as_str() {
             "" => "app",

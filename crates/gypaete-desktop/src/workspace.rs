@@ -498,10 +498,12 @@ impl Workspace {
     }
 
     /// What a place is called in a sentence and above its tabs: its
-    /// repository, then what the list calls it. Nothing for what is in no
-    /// repository.
+    /// repository, then what the list calls it, and the computer it is on
+    /// when it is another one. Nothing for what is in no repository here.
     fn place_label(&self, place: &Place) -> String {
-        place_label(&place.repository, &place.worktree, self.worktree(place))
+        let repository = crate::computers::bare(&place.repository);
+        let label = place_label(repository, &place.worktree, self.worktree(place));
+        on_its_computer(label, &place.repository)
     }
 
     /// The same, for what is said or asked about a whole repository or one
@@ -510,7 +512,8 @@ impl Workspace {
         if place.is_attached() {
             self.place_label(place)
         } else {
-            place.repository.clone()
+            let repository = crate::computers::bare(&place.repository).to_owned();
+            on_its_computer(repository, &place.repository)
         }
     }
 
@@ -1120,5 +1123,15 @@ pub(crate) fn session_to_create(program: &[String]) -> CreateSession {
 impl Focusable for Workspace {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
+    }
+}
+
+/// What is said of something of another computer says which: `label` with
+/// "on desktop" after it, or alone for what is of this computer.
+fn on_its_computer(label: String, name: &str) -> String {
+    match (crate::computers::computer_of(name), label.is_empty()) {
+        (None, _) => label,
+        (Some(computer), true) => format!("Terminals on {computer}"),
+        (Some(computer), false) => format!("{label} on {computer}"),
     }
 }

@@ -757,6 +757,75 @@ impl Workspace {
     }
 }
 
+/// What the indicator of the list says of the other computers (ADR 0051):
+/// whether this computer is open to them, and to how many it is connected.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Indicator {
+    /// Whether this computer accepts connections, as the link says.
+    pub(crate) open: bool,
+    /// How many paired computers are connected now, in either direction.
+    pub(crate) connected: usize,
+    /// How many computers are paired with this one.
+    pub(crate) paired: usize,
+    /// No link runs, though computers are paired.
+    pub(crate) no_link: bool,
+}
+
+impl Indicator {
+    /// What the indicator says, in a few words.
+    pub(crate) fn in_words(&self) -> String {
+        if self.no_link {
+            return "Not linked".to_owned();
+        }
+        let open = if self.open { "Open" } else { "Closed" };
+        format!("{open} · {} of {} connected", self.connected, self.paired)
+    }
+
+    /// The same, in a sentence, for its tip.
+    pub(crate) fn in_a_sentence(&self) -> String {
+        if self.no_link {
+            return "The link to the other computers does not run.".to_owned();
+        }
+        let open = if self.open {
+            "This computer accepts connections"
+        } else {
+            "This computer does not accept connections"
+        };
+        let computers = |count: usize| match count {
+            1 => "1 computer".to_owned(),
+            count => format!("{count} computers"),
+        };
+        format!(
+            "{open}. {} of the {} paired with it {} connected now.",
+            self.connected,
+            computers(self.paired),
+            if self.connected == 1 { "is" } else { "are" },
+        )
+    }
+}
+
+impl Others {
+    /// What the indicator says; `None` while this computer has no link and
+    /// is paired with none: nothing is said of other computers then.
+    pub(crate) fn indicator(&self) -> Option<Indicator> {
+        match &self.link {
+            Some(link) => Some(Indicator {
+                open: link.accepting,
+                connected: link.connected(),
+                paired: link.computers.len(),
+                no_link: false,
+            }),
+            None if !self.computers.is_empty() => Some(Indicator {
+                open: false,
+                connected: 0,
+                paired: self.computers.len(),
+                no_link: true,
+            }),
+            None => None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
