@@ -50,6 +50,10 @@ pub(crate) mod close {
     pub(crate) const NOT_PAIRING: u32 = 4;
     /// Pairing is over, whatever came of it.
     pub(crate) const DONE: u32 = 5;
+    /// The user disconnected the other end here (ADR 0062).
+    pub(crate) const DISCONNECTED: u32 = 6;
+    /// This computer went offline (ADR 0062).
+    pub(crate) const OFFLINE: u32 = 7;
 }
 
 pub(crate) fn code(code: u32) -> VarInt {
@@ -242,16 +246,20 @@ impl Link {
     }
 
     /// What the endpoint should be bound as, from the book and the pairing.
-    fn wanted(&self) -> Bound {
+    /// Nothing while this computer is offline.
+    fn wanted(&self) -> Option<Bound> {
         let book = self.book.borrow();
+        if book.offline {
+            return None;
+        }
         let accepting =
             (book.accepting && !book.computers.is_empty()) || *self.pairing_open.borrow();
         let port = if accepting { book.port } else { 0 };
-        Bound {
+        Some(Bound {
             accepting,
             local_network: book.local_network,
             addresses: book.bind_addresses(port),
-        }
+        })
     }
 
     /// Keeps the endpoint bound as the book and the pairing want it.
@@ -268,7 +276,7 @@ impl Link {
                 .as_ref()
                 .map(|(bound, _)| bound.clone());
             let is_busy = *busy.borrow_and_update();
-            if current.as_ref() != Some(&wanted) && !(is_busy && current.is_some()) {
+            if current != wanted && !(is_busy && current.is_some()) {
                 if let Some((_, old)) = self.endpoint.send_replace(None) {
                     // A computer that was forgotten is told so before the
                     // endpoint closes under it.
@@ -279,28 +287,35 @@ impl Link {
                     // its port is not free before they are all gone.
                     self.let_go_of_connections().await;
                 }
-                let endpoint = match self.bind(&wanted).await {
-                    Ok(endpoint) => {
+                let endpoint = match wanted {
+                    None => {
+                        log::info!("this computer is offline");
                         *lock(&self.bind_error) = None;
-                        Some((wanted.clone(), endpoint))
+                        None
                     }
-                    Err(why) => {
-                        log::error!("{why}");
-                        *lock(&self.bind_error) = Some(why);
-                        // This computer still reaches the others.
-                        let dialing = Bound {
-                            accepting: false,
-                            local_network: wanted.local_network,
-                            addresses: self.book.borrow().bind_addresses(0),
-                        };
-                        match self.bind(&dialing).await {
-                            Ok(endpoint) => Some((dialing, endpoint)),
-                            Err(why) => {
-                                log::error!("{why}");
-                                None
+                    Some(wanted) => match self.bind(&wanted).await {
+                        Ok(endpoint) => {
+                            *lock(&self.bind_error) = None;
+                            Some((wanted.clone(), endpoint))
+                        }
+                        Err(why) => {
+                            log::error!("{why}");
+                            *lock(&self.bind_error) = Some(why);
+                            // This computer still reaches the others.
+                            let dialing = Bound {
+                                accepting: false,
+                                local_network: wanted.local_network,
+                                addresses: self.book.borrow().bind_addresses(0),
+                            };
+                            match self.bind(&dialing).await {
+                                Ok(endpoint) => Some((dialing, endpoint)),
+                                Err(why) => {
+                                    log::error!("{why}");
+                                    None
+                                }
                             }
                         }
-                    }
+                    },
                 };
                 if let Some((bound, endpoint)) = &endpoint
                     && bound.accepting
@@ -482,6 +497,11 @@ impl Link {
             connection.close(code(close::NOT_PAIRED), b"not paired");
             return;
         };
+        if computer.disconnected {
+            log::info!("refused {}, which is disconnected", computer.name);
+            connection.close(code(close::DISCONNECTED), b"disconnected");
+            return;
+        }
         log::info!("{} connected", computer.name);
         self.track(&key, Way::In, &connection);
         loop {
@@ -545,9 +565,14 @@ impl Link {
             let reason = connection.closed().await;
             if way == Way::Out
                 && let ConnectionError::ApplicationClosed(closed) = &reason
-                && [close::NOT_PAIRED, close::FORGOTTEN]
-                    .map(u64::from)
-                    .contains(&closed.error_code.into_inner())
+                && [
+                    close::NOT_PAIRED,
+                    close::FORGOTTEN,
+                    close::DISCONNECTED,
+                    close::OFFLINE,
+                ]
+                .map(u64::from)
+                .contains(&closed.error_code.into_inner())
             {
                 let name = link
                     .book
@@ -628,21 +653,34 @@ impl Link {
         UnixListener::bind(&socket).map_err(|error| format!("{}: {error}", socket.display()))
     }
 
-    /// Hangs up on the computers that are no longer in the book.
+    /// Hangs up on the computers that are no longer in the book, on those
+    /// that are disconnected, and on all of them when this one is offline,
+    /// with a code that tells each why.
     fn hang_up_on_strangers(&self) {
         let book = self.book.borrow().clone();
         let mut connections = lock(&self.connections);
         connections.retain(|tracked| {
-            let known = book.computer(&tracked.key).is_some();
-            if !known {
-                log::info!("hung up on a computer that was forgotten");
-                tracked
-                    .connection
-                    .close(code(close::FORGOTTEN), b"forgotten");
-            }
-            known
+            let (why, reason): (u32, &[u8]) = match book.computer(&tracked.key) {
+                None => {
+                    log::info!("hung up on a computer that was forgotten");
+                    (close::FORGOTTEN, b"forgotten")
+                }
+                Some(computer) if computer.disconnected => {
+                    log::info!("hung up on {}, which was disconnected", computer.name);
+                    (close::DISCONNECTED, b"disconnected")
+                }
+                Some(_) if book.offline => (close::OFFLINE, b"offline"),
+                Some(_) => return true,
+            };
+            tracked.connection.close(code(why), reason);
+            false
         });
-        lock(&self.outgoing).retain(|key, _| book.computer(key).is_some());
+        lock(&self.outgoing).retain(|key, _| {
+            !book.offline
+                && book
+                    .computer(key)
+                    .is_some_and(|computer| !computer.disconnected)
+        });
     }
 
     /// Carries each client of this computer that connects to the socket
@@ -684,6 +722,19 @@ impl Link {
             .computer(key)
             .cloned()
             .ok_or_else(|| "this computer was forgotten".to_owned())?;
+        if computer.disconnected {
+            return Err(format!(
+                "{} is disconnected here: connect it again on the page of the computers, or with \
+                 `gypaete computer connect {}`",
+                computer.name, computer.name
+            ));
+        }
+        if self.book.borrow().offline {
+            return Err(
+                "this computer is offline: it reaches the others once it is open or closed again"
+                    .to_owned(),
+            );
+        }
         let endpoint = self.endpoint().await?;
         let target = EndpointAddr::from_parts(
             *key,
@@ -756,6 +807,7 @@ impl Link {
                     "connected": computer.connected,
                     "refused": refusals.get(&computer.key),
                     "nearby": nearby.contains_key(&computer.key),
+                    "disconnected": computer.disconnected,
                 })
             })
             .collect();
@@ -773,6 +825,7 @@ impl Link {
         let mut status = json!({
             "accepting": accepting,
             "wants_to_accept": book.accepting,
+            "offline": book.offline,
             "port": book.port,
             "addresses": addresses,
             "computers": computers,
@@ -812,6 +865,8 @@ pub(crate) fn refused(name: &str, reason: &ConnectionError) -> String {
                      be paired again"
                 ),
                 close::FORGOTTEN => format!("{name} forgot this computer"),
+                close::DISCONNECTED => format!("{name} disconnected this computer"),
+                close::OFFLINE => format!("{name} is offline"),
                 close::STOPPING => format!("the link of {name} stopped"),
                 _ => format!("{name} closed the connection"),
             }
@@ -837,12 +892,21 @@ impl EndpointHooks for Gate {
             // Dialed by this computer, to a key it chose.
             return AfterHandshakeOutcome::accept();
         }
-        let allowed = match connection.alpn() {
-            LINK_ALPN => self
+        let disconnected = connection.alpn() == LINK_ALPN
+            && self
                 .book
                 .borrow()
                 .computer(&connection.remote_id())
-                .is_some(),
+                .is_some_and(|computer| computer.disconnected);
+        let allowed = match connection.alpn() {
+            LINK_ALPN => {
+                !disconnected
+                    && self
+                        .book
+                        .borrow()
+                        .computer(&connection.remote_id())
+                        .is_some()
+            }
             PAIR_ALPN => *self.pairing.borrow(),
             _ => false,
         };
@@ -850,7 +914,10 @@ impl EndpointHooks for Gate {
             AfterHandshakeOutcome::accept()
         } else {
             // Its key is not written: a log is no place for one.
-            let (why, reason): (u32, &[u8]) = if connection.alpn() == PAIR_ALPN {
+            let (why, reason): (u32, &[u8]) = if disconnected {
+                log::info!("refused a computer that is disconnected");
+                (close::DISCONNECTED, b"disconnected")
+            } else if connection.alpn() == PAIR_ALPN {
                 log::info!("refused a computer that came to pair: this one is not pairing");
                 (close::NOT_PAIRING, b"not pairing")
             } else {

@@ -862,11 +862,7 @@ fn the_window_pairs_closes_and_forgets_through_the_socket_of_the_link() {
 
     let forget = serde_json::json!({"ask": "forget", "name": laptop_name});
     ask_link(&desktop.runtime(), forget.clone()).expect("forgotten");
-    assert!(
-        !desktop.book().contains(&key(&laptop.book())),
-        "{}",
-        desktop.book()
-    );
+    assert!(!desktop.book().contains("\"key\""), "{}", desktop.book());
     let again = ask_link(&desktop.runtime(), forget).expect_err("forgotten already");
     assert!(again.to_string().contains("no computer called"), "{again}");
 }
@@ -904,4 +900,109 @@ fn a_pairing_refused_in_the_window_keeps_nothing() {
     }
     assert!(!laptop.book().contains("\"key\""), "{}", laptop.book());
     assert!(!desktop.book().contains("\"key\""), "{}", desktop.book());
+}
+
+/// Disconnecting refuses a computer both ways until it is connected again,
+/// without forgetting it (ADR 0062).
+#[test]
+fn a_computer_disconnected_while_connected_is_refused_both_ways_until_connected_again() {
+    let laptop = Computer::new("disconnected", "laptop");
+    let desktop = Computer::new("disconnected", "desktop");
+    pair(&laptop, "laptop", &desktop, "desktop");
+    let (hung_up, gone) = mpsc::channel();
+    laptop.start(None);
+    let connected = Client::connect_to_computer(
+        &laptop.runtime(),
+        "desktop",
+        Path::new(LINK),
+        "gypaete-link tests",
+        move |event| {
+            if event == ClientEvent::Disconnected {
+                let _ = hung_up.send(());
+            }
+        },
+    )
+    .expect("the laptop reaches the desktop");
+
+    let off = desktop.run(&["computer", "disconnect", "laptop"]);
+    assert!(off.status.success(), "{off:?}");
+    gone.recv_timeout(PATIENCE)
+        .expect("the connection of the laptop ends at once");
+    assert!(is_closed(&connected));
+    let listed = String::from_utf8_lossy(&desktop.run(&["computer", "list"]).stdout).into_owned();
+    assert!(listed.contains("disconnected here"), "{listed}");
+
+    let refused = laptop.connect_to("desktop").expect_err("refused since");
+    assert!(refused.contains("disconnected this computer"), "{refused}");
+    let refused = desktop.connect_to("laptop").expect_err("not dialed either");
+    assert!(refused.contains("laptop is disconnected here"), "{refused}");
+    assert!(
+        desktop.book().contains("\"name\": \"laptop\""),
+        "not forgotten"
+    );
+
+    let on = desktop.run(&["computer", "connect", "laptop"]);
+    assert!(on.status.success(), "{on:?}");
+    laptop.connect_to("desktop").expect("let in again");
+    desktop.connect_to("laptop").expect("dialed again");
+}
+
+/// Offline, a computer has no connection either way and binds nothing; it
+/// pairs once it is left (ADR 0062).
+#[test]
+fn an_offline_computer_has_no_connection_and_binds_nothing() {
+    let laptop = Computer::new("offline", "laptop");
+    let desktop = Computer::new("offline", "desktop");
+    pair(&laptop, "laptop", &desktop, "desktop");
+    let (hung_up, gone) = mpsc::channel();
+    laptop.start(None);
+    let connected = Client::connect_to_computer(
+        &laptop.runtime(),
+        "desktop",
+        Path::new(LINK),
+        "gypaete-link tests",
+        move |event| {
+            if event == ClientEvent::Disconnected {
+                let _ = hung_up.send(());
+            }
+        },
+    )
+    .expect("the laptop reaches the desktop");
+
+    let off = desktop.run(&["computer", "offline", "on"]);
+    assert!(off.status.success(), "{off:?}");
+    gone.recv_timeout(PATIENCE)
+        .expect("the connection of the laptop ends at once");
+    assert!(is_closed(&connected));
+    let status = || {
+        gypaete_client::ask_link(&desktop.runtime(), serde_json::json!({"ask": "status"}))
+            .expect("asked")
+            .expect("a link runs")
+    };
+    let until = Instant::now() + PATIENCE;
+    while status()["addresses"] != serde_json::json!([]) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let offline = status();
+    assert_eq!(offline["offline"], true, "{offline}");
+    assert_eq!(offline["accepting"], false, "{offline}");
+    let listed = String::from_utf8_lossy(&desktop.run(&["computer", "list"]).stdout).into_owned();
+    assert!(listed.contains("This computer is offline"), "{listed}");
+
+    let refused = laptop.connect_to("desktop").expect_err("nobody answers");
+    assert!(refused.contains("is offline"), "{refused}");
+    let refused = desktop.connect_to("laptop").expect_err("reaches nobody");
+    assert!(refused.contains("this computer is offline"), "{refused}");
+    let mut pairing = desktop.pair(&[]);
+    let said = pairing.expect("offline");
+    assert!(said.contains("offline"), "{said}");
+
+    let on = desktop.run(&["computer", "offline", "off"]);
+    assert!(on.status.success(), "{on:?}");
+    let until = Instant::now() + PATIENCE;
+    while status()["accepting"] != true && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    laptop.connect_to("desktop").expect("let in again");
+    desktop.connect_to("laptop").expect("reaches it again");
 }

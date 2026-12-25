@@ -223,6 +223,8 @@ async fn keep(
                 // Paired again: it keeps the name it had.
                 known.addresses = addresses;
                 known.paired = now();
+                // Paired again on purpose: it is let in again.
+                known.disconnected = false;
                 return Ok(known.name.clone());
             }
             let name = book.free_name(wanted.as_deref().unwrap_or(&offered));
@@ -232,6 +234,7 @@ async fn keep(
                 paired: now(),
                 connected: now(),
                 addresses,
+                disconnected: false,
             });
             Ok(name)
         })

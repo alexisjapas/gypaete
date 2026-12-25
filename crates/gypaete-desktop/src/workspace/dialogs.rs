@@ -349,7 +349,8 @@ impl Workspace {
                 text: format!(
                     "It is refused from now on, and its connections end. Only a new pairing, \
                      in front of both computers, brings it back. {name} still lists this \
-                     computer until it forgets it too."
+                     computer until it forgets it too. To refuse it for a while, disconnect it \
+                     instead."
                 ),
                 agree: Some("Forget computer"),
                 takes_away: true,

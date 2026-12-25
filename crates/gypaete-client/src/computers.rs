@@ -192,6 +192,8 @@ pub struct LinkStatus {
     pub trouble: Option<String>,
     /// The computers heard on the local network that wait to be paired.
     pub pairable: Vec<Pairable>,
+    /// This computer is offline (ADR 0062): no connection either way.
+    pub offline: bool,
 }
 
 /// A computer heard on the local network that waits to be paired (ADR
@@ -214,6 +216,9 @@ pub struct ComputerStatus {
     pub nearby: bool,
     /// Why it refused this computer the last time, if it did.
     pub refused: Option<String>,
+    /// The user disconnected it here (ADR 0062): it is refused, both ways,
+    /// until it is connected again.
+    pub disconnected: bool,
 }
 
 impl ComputerStatus {
@@ -252,6 +257,10 @@ impl LinkStatus {
                         .get("refused")
                         .and_then(serde_json::Value::as_str)
                         .map(str::to_owned),
+                    disconnected: computer
+                        .get("disconnected")
+                        .and_then(serde_json::Value::as_bool)
+                        == Some(true),
                 })
             })
             .collect();
@@ -280,6 +289,7 @@ impl LinkStatus {
                     })
                 })
                 .collect(),
+            offline: line.get("offline").and_then(serde_json::Value::as_bool) == Some(true),
         })
     }
 }

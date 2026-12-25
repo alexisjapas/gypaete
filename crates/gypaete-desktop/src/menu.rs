@@ -139,6 +139,12 @@ pub(crate) enum Action {
     ForgetRepository {
         repository: String,
     },
+    /// Refuses a paired computer, both ways, until it is connected again
+    /// (ADR 0062); or connects it again.
+    DisconnectComputer {
+        name: String,
+        disconnected: bool,
+    },
     /// Forgets a paired computer, after a question (ADR 0051).
     ForgetComputer(String),
     /// Has the work of the worktrees of a repository reviewed when it is
@@ -193,6 +199,13 @@ impl Action {
             Self::RemoveWorktree { .. } => "Remove worktree".to_owned(),
             Self::FindRepository { .. } => "Find its new location".to_owned(),
             Self::ForgetRepository { .. } => "Forget repository".to_owned(),
+            Self::DisconnectComputer {
+                disconnected: true, ..
+            } => "Disconnect".to_owned(),
+            Self::DisconnectComputer {
+                disconnected: false,
+                ..
+            } => "Connect".to_owned(),
             Self::ForgetComputer(_) => "Forget computer".to_owned(),
             Self::SetReview { on: true, .. } => "Review the work that is ready".to_owned(),
             Self::SetReview { on: false, .. } => "Stop reviewing the work that is ready".to_owned(),
@@ -257,6 +270,7 @@ impl Action {
             | Self::PutAway(_)
             | Self::BringBack(_)
             | Self::FindRepository { .. }
+            | Self::DisconnectComputer { .. }
             | Self::SetReview { .. } => false,
             Self::CloseSession(_)
             | Self::RemoveWorktree { .. }

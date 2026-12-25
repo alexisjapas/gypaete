@@ -335,6 +335,9 @@ impl Workspace {
             cx.notify();
             return;
         };
+        // Left offline: every computer can be reached again.
+        let back_online =
+            self.others.link.as_ref().is_some_and(|link| link.offline) && !status.offline;
         let names: Vec<&str> = status.computers.iter().map(|c| c.name.as_str()).collect();
         let marks = marks(names.iter().copied());
         let mut computers = Vec::new();
@@ -350,7 +353,8 @@ impl Workspace {
                     // What tells that it can be reached now.
                     let heard = told.nearby && !other.status.nearby;
                     let came = told.connections_in > 0 && other.status.connections_in == 0;
-                    if (heard || came) && !other.answers() {
+                    let connected_again = other.status.disconnected && !told.disconnected;
+                    if (heard || came || connected_again || back_online) && !other.answers() {
                         to_reach.push(computer.clone());
                     }
                     other.status = told.clone();
@@ -387,10 +391,24 @@ impl Workspace {
         let Some(name) = computer.name().map(str::to_owned) else {
             return;
         };
+        // Not tried: the link would refuse at once (ADR 0062).
+        let offline = self.others.link.as_ref().is_some_and(|link| link.offline);
         let Some(other) = self.others.of_mut(&name) else {
             return;
         };
         if other.answers() || other.connecting {
+            return;
+        }
+        if offline || other.status.disconnected {
+            other.trouble = Some(
+                if offline {
+                    "Offline"
+                } else {
+                    "Disconnected here"
+                }
+                .to_owned(),
+            );
+            cx.notify();
             return;
         }
         other.connecting = true;
@@ -778,11 +796,16 @@ pub(crate) struct Indicator {
     pub(crate) paired: usize,
     /// No link runs, though computers are paired.
     pub(crate) no_link: bool,
+    /// This computer is offline (ADR 0062).
+    pub(crate) offline: bool,
 }
 
 impl Indicator {
     /// What the indicator says, in a few words.
     pub(crate) fn in_words(&self) -> String {
+        if self.offline {
+            return "Offline".to_owned();
+        }
         if self.paired == 0 {
             return "No computer paired".to_owned();
         }
@@ -795,6 +818,10 @@ impl Indicator {
 
     /// The same, in a sentence, for its tip.
     pub(crate) fn in_a_sentence(&self) -> String {
+        if self.offline {
+            return "This computer is offline: no connection either way. A click here changes it."
+                .to_owned();
+        }
         if self.paired == 0 {
             return "No other computer is paired with this one. A click here pairs one.".to_owned();
         }
@@ -829,12 +856,14 @@ impl Others {
                 connected: link.connected(),
                 paired: link.computers.len(),
                 no_link: false,
+                offline: link.offline,
             }),
             None => Some(Indicator {
                 open: false,
                 connected: 0,
                 paired: self.computers.len(),
                 no_link: true,
+                offline: false,
             }),
         }
     }

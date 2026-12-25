@@ -216,6 +216,10 @@ pub(crate) struct Book {
     /// Whether the computers are looked for, and this one announces itself,
     /// on the local network.
     pub(crate) local_network: bool,
+    /// Whether this computer is offline (ADR 0062): no connection either
+    /// way, no port bound, nothing sent or listened to on the network.
+    /// `accepting` is kept, for when it is left.
+    pub(crate) offline: bool,
     pub(crate) computers: Vec<Computer>,
 }
 
@@ -226,6 +230,7 @@ impl Default for Book {
             port: PORT,
             bind: Vec::new(),
             local_network: true,
+            offline: false,
             computers: Vec::new(),
         }
     }
@@ -243,6 +248,9 @@ pub(crate) struct Computer {
     pub(crate) connected: u64,
     /// Where it accepted connections when it was last heard of.
     pub(crate) addresses: Vec<SocketAddr>,
+    /// Whether the user disconnected it here (ADR 0062): it is refused,
+    /// both ways, until it is connected again.
+    pub(crate) disconnected: bool,
 }
 
 impl Book {
@@ -252,6 +260,18 @@ impl Book {
 
     pub(crate) fn named(&self, name: &str) -> Option<&Computer> {
         self.computers.iter().find(|computer| computer.name == name)
+    }
+
+    /// Disconnects the computer called `name`, or connects it again
+    /// (ADR 0062).
+    pub(crate) fn disconnect(&mut self, name: &str, disconnected: bool) -> Result<(), String> {
+        let computer = self
+            .computers
+            .iter_mut()
+            .find(|computer| computer.name == name)
+            .ok_or(format!("no computer called {name} is paired with this one"))?;
+        computer.disconnected = disconnected;
+        Ok(())
     }
 
     /// The addresses the port is bound on, with `port` in place of it.
@@ -314,6 +334,9 @@ impl Book {
                 .as_bool()
                 .ok_or("local_network is not true or false")?;
         }
+        if let Some(offline) = value.get("offline") {
+            book.offline = offline.as_bool().ok_or("offline is not true or false")?;
+        }
         for (n, computer) in value
             .get("computers")
             .map(|list| list.as_array().ok_or("computers is not a list"))
@@ -337,6 +360,7 @@ impl Book {
             "accepting": self.accepting,
             "port": self.port,
             "local_network": self.local_network,
+            "offline": self.offline,
             "computers": self.computers.iter().map(Computer::to_value).collect::<Vec<_>>(),
         });
         if !self.bind.is_empty() {
@@ -371,12 +395,19 @@ impl Computer {
             .flatten()
             .filter_map(|address| address.as_str()?.parse().ok())
             .collect();
+        let disconnected = match value.get("disconnected") {
+            None => false,
+            Some(it) => it
+                .as_bool()
+                .ok_or(format!("disconnected of {name} is not true or false"))?,
+        };
         Ok(Self {
             name,
             key,
             paired: number("paired"),
             connected: number("connected"),
             addresses,
+            disconnected,
         })
     }
 
@@ -387,6 +418,7 @@ impl Computer {
             "paired": self.paired,
             "connected": self.connected,
             "addresses": self.addresses.iter().map(ToString::to_string).collect::<Vec<_>>(),
+            "disconnected": self.disconnected,
         })
     }
 }
@@ -494,6 +526,7 @@ mod tests {
             paired: 1,
             connected: 2,
             addresses: vec!["192.168.1.2:7393".parse().expect("an address")],
+            disconnected: false,
         }
     }
 
@@ -507,7 +540,14 @@ mod tests {
             port: 4000,
             bind: vec!["127.0.0.1".parse().expect("an address")],
             local_network: false,
-            computers: vec![computer("desktop"), computer("laptop")],
+            offline: true,
+            computers: vec![
+                computer("desktop"),
+                Computer {
+                    disconnected: true,
+                    ..computer("laptop")
+                },
+            ],
         };
         let written = book.clone();
         files

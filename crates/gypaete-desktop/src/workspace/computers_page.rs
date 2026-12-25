@@ -243,10 +243,45 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Lets the paired computers in, or not (ADR 0051).
-    pub(crate) fn set_accepting(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let request = serde_json::json!({"ask": "accept", "on": on});
-        self.ask_the_link(request, "Nothing was changed", window, cx);
+    /// Makes this computer open, closed or offline (ADR 0062).
+    pub(crate) fn set_presence(
+        &mut self,
+        presence: Presence,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Accepting first: leaving offline then opens as it was chosen.
+        let requests = match presence {
+            Presence::Offline => vec![serde_json::json!({"ask": "offline", "on": true})],
+            Presence::Open | Presence::Closed => vec![
+                serde_json::json!({"ask": "accept", "on": presence == Presence::Open}),
+                serde_json::json!({"ask": "offline", "on": false}),
+            ],
+        };
+        self.ask_the_link(requests, "Nothing was changed", window, cx);
+    }
+
+    /// Refuses a paired computer until it is connected again, or connects
+    /// it again (ADR 0062).
+    pub(crate) fn disconnect_other_computer(
+        &mut self,
+        name: String,
+        disconnected: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let what = if disconnected {
+            format!("{name} was not disconnected")
+        } else {
+            format!("{name} was not connected")
+        };
+        let ask = if disconnected {
+            "disconnect"
+        } else {
+            "connect"
+        };
+        let request = serde_json::json!({"ask": ask, "name": name});
+        self.ask_the_link(vec![request], &what, window, cx);
     }
 
     /// Forgets a paired computer, once the user agreed to it.
@@ -258,14 +293,15 @@ impl Workspace {
     ) {
         let what = format!("{name} was not forgotten");
         let request = serde_json::json!({"ask": "forget", "name": name});
-        self.ask_the_link(request, &what, window, cx);
+        self.ask_the_link(vec![request], &what, window, cx);
     }
 
     /// Asks the link to change the list of the computers, starting it if it
-    /// does not run. What changed comes as the link says it.
+    /// does not run, one request after the other. What changed comes as the
+    /// link says it.
     fn ask_the_link(
         &mut self,
-        request: serde_json::Value,
+        requests: Vec<serde_json::Value>,
         what: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -275,11 +311,14 @@ impl Workspace {
             if !link_is_running(&directory) {
                 start_link(&link_program(), &directory).map_err(|error| describe(&error))?;
             }
-            match ask_link(&directory, request) {
-                Ok(Some(_)) => Ok(()),
-                Ok(None) => Err("the link does not run".to_owned()),
-                Err(error) => Err(error.to_string()),
+            for request in requests {
+                match ask_link(&directory, request) {
+                    Ok(Some(_)) => {}
+                    Ok(None) => return Err("the link does not run".to_owned()),
+                    Err(error) => return Err(error.to_string()),
+                }
             }
+            Ok(())
         });
         let what = what.to_owned();
         cx.spawn_in(window, async move |this, cx| {
@@ -342,29 +381,25 @@ impl Workspace {
                 .into_any_element(),
             ),
             Some(link) => {
-                let open = link.wants_to_accept;
-                let does = if open {
-                    "The paired computers come in, and this one reaches them."
-                } else {
-                    "None comes in. This one still reaches them."
-                };
-                let choices = [(true, "Open"), (false, "Closed")].map(|(on, words)| {
-                    chip(("accepting", usize::from(on)), on == open, look)
-                        .named(&self.drawn, || format!("accepting:{on}"))
+                let now = Presence::of(link);
+                let choices = Presence::ALL.map(|presence| {
+                    chip(("presence", presence as usize), presence == now, look)
+                        .named(&self.drawn, || format!("presence:{}", presence.name()))
                         .py(px(1.))
                         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            if on != open {
-                                this.set_accepting(on, window, cx);
+                            if presence != now {
+                                this.set_presence(presence, window, cx);
                             }
                         }))
-                        .child(small(words).ours())
+                        .child(small(presence.name()).ours())
                 });
+                let does = now.does();
                 here.push(
                     line("Others come in", does, look)
                         .child(chooses().children(choices))
                         .into_any_element(),
                 );
-                if let Some(trouble) = &link.trouble {
+                if let Some(trouble) = link.trouble.as_ref().filter(|_| !link.offline) {
                     here.push(
                         line(format!("Nobody comes in: {trouble}"), "", look)
                             .text_color(colors.failed)
@@ -462,6 +497,16 @@ impl Workspace {
         let colors = look.colors;
         let name = other.computer.name().unwrap_or_default().to_owned();
         let connected = other.status.is_connected();
+        let disconnected = other.status.disconnected;
+        let offline = self.others.link.as_ref().is_some_and(|link| link.offline);
+        let connect = disconnected.then(|| {
+            let name = name.clone();
+            button(("connect-computer", index), "Connect", false, look)
+                .named(&self.drawn, || format!("connect-computer:{name}"))
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.disconnect_other_computer(name.clone(), false, window, cx);
+                }))
+        });
         let dot = div()
             .flex_shrink_0()
             .size(px(7.))
@@ -484,7 +529,13 @@ impl Workspace {
                 cx.listener({
                     let name = name.clone();
                     move |this, event: &MouseDownEvent, window, cx| {
-                        let actions = vec![Action::ForgetComputer(name.clone())];
+                        let actions = vec![
+                            Action::DisconnectComputer {
+                                name: name.clone(),
+                                disconnected: !disconnected,
+                            },
+                            Action::ForgetComputer(name.clone()),
+                        ];
                         this.open_menu(event.position, actions, window, cx);
                         window.prevent_default();
                         cx.stop_propagation();
@@ -501,12 +552,13 @@ impl Workspace {
             .child(dot)
             .child(div().flex_shrink_0().child(SharedString::from(name)))
             .child(
-                small(computer_in_words(other))
+                small(computer_in_words(other, offline))
                     .flex_grow(1.)
                     .min_w_0()
                     .text_color(colors.dim)
                     .ours(),
             )
+            .children(connect)
             .child(menu)
             .into_any_element()
     }
@@ -514,6 +566,16 @@ impl Workspace {
     /// The two buttons that pair, or the pairing under way in their place.
     fn pairing_part(&self, look: Look, cx: &mut Context<Self>) -> AnyElement {
         let colors = look.colors;
+        let offline = self.others.link.as_ref().is_some_and(|link| link.offline);
+        if offline && self.others.pairing.is_none() {
+            return small(
+                "Offline, this computer pairs with none: it does once it is open or closed.",
+            )
+            .mt(px(6.))
+            .text_color(colors.dim)
+            .ours()
+            .into_any_element();
+        }
         let Some(pairing) = &self.others.pairing else {
             return div()
                 .mt(px(6.))
@@ -726,7 +788,13 @@ impl Workspace {
 }
 
 /// How a paired computer is, in a few words.
-fn computer_in_words(other: &Other) -> String {
+fn computer_in_words(other: &Other, offline: bool) -> String {
+    if other.status.disconnected {
+        return "Disconnected here".to_owned();
+    }
+    if offline {
+        return "Offline".to_owned();
+    }
     if other.status.is_connected() {
         return "Connected".to_owned();
     }
@@ -807,4 +875,43 @@ fn chooses() -> Div {
         .flex()
         .items_center()
         .gap(px(8.))
+}
+
+/// What this computer is to the others (ADR 0062): one of three.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Presence {
+    Open,
+    Closed,
+    Offline,
+}
+
+impl Presence {
+    const ALL: [Self; 3] = [Self::Open, Self::Closed, Self::Offline];
+
+    fn of(link: &gypaete_client::LinkStatus) -> Self {
+        if link.offline {
+            Self::Offline
+        } else if link.wants_to_accept {
+            Self::Open
+        } else {
+            Self::Closed
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Open => "Open",
+            Self::Closed => "Closed",
+            Self::Offline => "Offline",
+        }
+    }
+
+    /// What it does, in the words of the page.
+    fn does(self) -> &'static str {
+        match self {
+            Self::Open => "The paired computers come in, and this one reaches them.",
+            Self::Closed => "None comes in. This one still reaches them.",
+            Self::Offline => "No connection either way, and nothing is sent on the network.",
+        }
+    }
 }

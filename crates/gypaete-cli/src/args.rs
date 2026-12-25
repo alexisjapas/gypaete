@@ -128,6 +128,11 @@ Other computers:
   computer list             List the paired computers
   computer forget <name>... Forget computers: they are refused at once
   computer accept on|off    Let the paired computers in, or not
+  computer offline on|off   No connection either way, or again
+  computer disconnect <name>...
+                            Refuse computers until they are connected again
+  computer connect <name>...
+                            Let disconnected computers in again
 
 Options:
   --computer <name>         Run the command on a paired computer: list, new,

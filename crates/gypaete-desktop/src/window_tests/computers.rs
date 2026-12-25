@@ -607,7 +607,7 @@ fn a_computer_is_paired_closed_and_forgotten_from_the_page_of_the_computers() {
     });
 
     // Closed, then open again.
-    harness.click_on("accepting:false");
+    harness.click_on("presence:Closed");
     harness.wait_for_window("this computer is closed", |window| {
         window
             .others
@@ -620,7 +620,7 @@ fn a_computer_is_paired_closed_and_forgotten_from_the_page_of_the_computers() {
         "{}",
         laptop.book()
     );
-    harness.click_on("accepting:true");
+    harness.click_on("presence:Open");
     // On its port again, though it was given up a moment before.
     harness.wait_for_window("this computer is open", |window| {
         window
@@ -638,14 +638,76 @@ fn a_computer_is_paired_closed_and_forgotten_from_the_page_of_the_computers() {
     });
     assert_eq!(trouble, None, "{}", laptop.log());
 
-    // Forgotten from its menu, after a question.
+    // Disconnected from its menu, then connected again from its line.
     harness.click_on(&format!("computer-menu:{name}"));
+    let disconnect = Action::DisconnectComputer {
+        name: name.clone(),
+        disconnected: true,
+    };
     let forget = Action::ForgetComputer(name.clone());
     harness.wait_for_window("its menu is open", |window| {
         window
             .menu
             .as_ref()
-            .is_some_and(|menu| menu.actions == [forget.clone()])
+            .is_some_and(|menu| menu.actions == [disconnect.clone(), forget.clone()])
+    });
+    harness.act(|window, w, cx| window.choose(disconnect.clone(), w, cx));
+    harness.wait_for_window("it is disconnected", |window| {
+        window.others.computers[0].status.disconnected
+    });
+    assert!(
+        laptop.book().contains("\"disconnected\": true"),
+        "{}",
+        laptop.book()
+    );
+    harness.picture("computers-disconnected");
+    harness.click_on(&format!("connect-computer:{name}"));
+    harness.wait_for_window("it is connected again", |window| {
+        !window.others.computers[0].status.disconnected
+    });
+
+    // Offline, then open again.
+    harness.click_on("presence:Offline");
+    harness.wait_for_window("this computer is offline", |window| {
+        window.others.link.as_ref().is_some_and(|link| link.offline)
+            && window
+                .others
+                .indicator()
+                .is_some_and(|indicator| indicator.in_words() == "Offline")
+    });
+    harness.wait_for_window("and has no connection", |window| {
+        window
+            .others
+            .link
+            .as_ref()
+            .is_some_and(|link| link.connected() == 0)
+    });
+    harness.picture("computers-offline");
+    let pairs = harness.act_for(|window| window.drawn.at("pair-computer").is_some());
+    assert!(!pairs, "offline, it does not pair");
+    harness.click_on("presence:Open");
+    harness.wait_for_window("this computer is open again", |window| {
+        window
+            .others
+            .link
+            .as_ref()
+            .is_some_and(|link| !link.offline && link.accepting)
+    });
+
+    // Forgotten from its menu, after a question.
+    harness.click_on(&format!("computer-menu:{name}"));
+    let connected_menu = [
+        Action::DisconnectComputer {
+            name: name.clone(),
+            disconnected: true,
+        },
+        forget.clone(),
+    ];
+    harness.wait_for_window("its menu is open", |window| {
+        window
+            .menu
+            .as_ref()
+            .is_some_and(|menu| menu.actions == connected_menu)
     });
     harness.act(|window, w, cx| window.choose(forget.clone(), w, cx));
     harness.wait_for_window("it is asked first", |window| {
