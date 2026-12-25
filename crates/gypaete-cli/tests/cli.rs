@@ -2129,10 +2129,19 @@ fn an_agent_proposes_a_session_that_only_the_user_starts() {
         "Write it.",
     );
     assert_eq!(said.code, Some(0), "{said:?}");
+    assert!(said.stdout.contains("If they dismiss it"), "{said:?}");
     client
-        .dismiss_proposal(proposed()[0].id)
+        .dismiss_proposal(proposed()[0].id, "")
         .expect("it is dismissed");
     assert_eq!(proposed(), []);
+    // Without a reason, its agent is told as its next turn starts, once.
+    let prompt = r#"{"hook_event_name":"UserPromptSubmit","prompt":"Go on."}"#;
+    let turn = sandbox.hook(&["hook", "claude"], Some("1"), prompt);
+    assert!(turn.stdout.contains("\"additionalContext\""), "{turn:?}");
+    assert!(turn.stdout.contains("dismissed the session"), "{turn:?}");
+    assert!(turn.stdout.contains("Write"), "{turn:?}");
+    let turn = sandbox.hook(&["hook", "claude"], Some("1"), prompt);
+    assert_eq!(turn.stdout, "", "{turn:?}");
 }
 
 #[test]

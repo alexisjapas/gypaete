@@ -1,4 +1,4 @@
-//! What an agent explains to its user with `gypaete tell` (ADR 0047): how
+//! What an agent explains to its user with `gypaete tell` (ADR 0049): how
 //! it is written, and what the command answers. An agent reads both.
 
 /// What `gypaete tell --help` prints. Only the agents that tell read it.

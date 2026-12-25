@@ -1,4 +1,4 @@
-# ADR-0047: An explanation is told on a sheet beside the terminal
+# ADR-0049: An explanation is told on a sheet beside the terminal
 
 - Status: Accepted
 - Date: 2026-12-25

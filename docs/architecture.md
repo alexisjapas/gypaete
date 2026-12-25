@@ -341,7 +341,7 @@ not the runtime directory: `$GYPAETE_DATA_DIR` if set, else
 | `ready.json` | The worktrees that were said to be ready to be merged ([ADR-0028](adr/0028-the-agent-of-a-worktree-says-it-is-ready-to-merge.md)): the path of each, the commit it was said of, what was done, and the session it was said from. Written beside itself and renamed, under the lock `ready.lock`. A file that cannot be read is left as it is: nothing is shown as ready until it is dealt with. |
 | `worktrees/<repository>/<worktree>/` | The worktrees Gypaete created. They hold work that may not be committed, which is why they are not in the runtime directory. |
 | `sessions/<runtime directory>/sessions.json` | What it takes to start each session of that runtime directory again ([ADR-0023](adr/0023-sessions-are-kept-and-started-again-on-request.md)): the command that was asked for, the directory, the agent and its conversation, the last title. The directory is named after the path of the runtime directory, with `%2F` for each `/`, so that two daemons that share a data directory keep their sessions apart. For the user alone, like its directory: the arguments of an agent hold what was asked of it. Written beside itself and renamed. A file that cannot be read is put aside as `sessions.json.unusable`, and the list starts empty. |
-| `sessions/<runtime directory>/questions.json` | What agents ask, the answers, the points to follow ([ADR-0043](adr/0043-what-waits-for-the-user-is-kept-in-one-panel.md)), and the sheets they tell ([ADR-0047](adr/0047-an-explanation-is-told-on-a-sheet-beside-the-terminal.md)). For the user alone. Written beside itself and renamed, before the daemon says that it has what it was given. |
+| `sessions/<runtime directory>/questions.json` | What agents ask, the answers, the points to follow ([ADR-0043](adr/0043-what-waits-for-the-user-is-kept-in-one-panel.md)), and the sheets they tell ([ADR-0049](adr/0049-an-explanation-is-told-on-a-sheet-beside-the-terminal.md)). For the user alone. Written beside itself and renamed, before the daemon says that it has what it was given. |
 | `sessions/<runtime directory>/<session>.terminal` | What the terminal of a session held when its host ended on request: its history and its screen, as the bytes that print them again. For the user alone. Removed when the session is closed, and before a new session is given the same number. |
 | `sessions/<runtime directory>/together.json` | The worktrees that are being merged together ([ADR-0044](adr/0044-worktrees-are-merged-together-once-tested-together.md)): the commit of each, where the main branch was, what was put together, which step it is at, and the sessions of the tests and of the agent that repairs. The next daemon goes on from there. |
 | `together/<repository>/merging..together/` | The folder where they are put together: a worktree on no branch, which is there for as long as the merge lasts. No branch can have that name. |
@@ -444,7 +444,8 @@ repository; what a listing says of each worktree says where it is there. `Propos
 part of what is told of the session it comes from, with the agent, the model
 and the effort it would run with; a session is created from it by its number,
 with those or with what the user chose instead, and `DismissProposal` forgets
-it. `ListAgents` says which models and efforts there are to choose from. `HandOver` passes a
+it, and has the agent that proposed it told so, with the reason the user gives
+if any: a daemon of before ignores the reason and tells nothing. `ListAgents` says which models and efforts there are to choose from. `HandOver` passes a
 request of the user on from one session to the agent of another, which the
 daemon holds until it can write it, and tells of in both sessions;
 `EndHandover` withdraws it, or puts away one that is over. A client that subscribed is told
@@ -605,11 +606,15 @@ sequenceDiagram
   Claude Code says into one of seven events (started, turn started, active,
   blocked, unblocked, turn ended, ended) and sends it to the daemon. It
   always succeeds, and prints nothing, so that it does not change what the
-  agent does; without a daemon it gives up at once. There is one exception:
-  the hook that starts a conversation answers with a few sentences for the
+  agent does; without a daemon it gives up at once. There are two exceptions.
+  The hook that starts a conversation answers with a few sentences for the
   agent: in a worktree, on how to say that its work there is ready to be
   merged (see [Worktrees](#worktrees)), and for Claude Code, on how to mark a
-  command that does not end by itself.
+  command that does not end by itself. The hook that starts a turn of Claude
+  Code says that it takes a note, and the daemon may answer it with one: what
+  the agent is to be told without a turn of its own, as that a proposal of it
+  was dismissed (see "What is off topic" in [Worktrees](#worktrees)). It is printed
+  as context of what the agent is asked.
 - **Taking a conversation up again.** What Claude Code reports carries the
   identifier of its conversation, which the daemon keeps with the session.
   A session that is started again is given the options it was first started
@@ -631,6 +636,12 @@ sequenceDiagram
   command whose description starts with `Server:` is left out, and so is the
   watch that Claude Code starts by itself on a published artifact. Codex does
   not tell what it left running, and is *done* at the end of its turn.
+- **The model.** Most hooks of Claude Code give the model by its full name,
+  such as `claude-opus-5-5`: all of them but those of a request and of the
+  end. The host keeps the last one the agent itself gave, not one of its
+  sub-agents, and the session carries it. `/model` runs no hook, so the
+  model it chose is told by the next tool call or end of turn. Codex gives it
+  to every hook. The tab that is shown writes it after its name.
 - **Showing it.** `gypaete list` shows the status and a few words that came
   with it: what is waited for, or the first line of what the agent last
   said. In the desktop application the tab of a session has a mark in the
@@ -702,6 +713,29 @@ With Claude Code 2.1.347, on a throwaway repository, a message of 161
 comments and 34 KB, with accents, blank lines and blocks of code, was found
 whole in its conversation, and it started on it. Tabs become four spaces
 there. `ListAgents` tells which agents can be told something.
+
+### What is left of the subscription
+
+**Exists today, for Claude Code**
+([ADR-0048](adr/0048-the-limits-of-an-account-come-from-the-status-line-of-its-agent.md)).
+Claude Code gives the limits of the account to its status line only
+(`rate_limits.five_hour` and `seven_day`: the share used and when it starts
+again), once the session had an answer. The settings it is given at launch
+hold a status line, `gypaete status-line claude`, which reports them to the
+daemon (`ReportUsage`, one exchange, as a hook) and then runs, by `sh`, the
+status line the user had: from their `--settings`, from the project
+(`.claude/settings.local.json`, `.claude/settings.json`) or from their own
+settings, looked for at launch.
+
+The daemon keeps, for each agent, the last thing said of each window, in
+memory, and tells the clients that subscribed (`UsageChanged`); `ListUsage`
+answers what is known. A report carries a mark, for Claude Code the time it
+waited for its model: a session that says again what it said, as one at rest
+does, is not news. The window shows one gauge for each agent under the
+terminal, for the window of which the least is left; nothing is asked on a
+timer, and the window draws again only when the time of a limit comes. With
+Claude Code 2.1.347, a real session reported its limits to a daemon of its
+own on 2026-12-25.
 
 ### The agents that are offered
 
@@ -1061,6 +1095,20 @@ command line, and from the window for what is said at the end:
   three, and did a follow-up where it was. Codex is answered the same, which
   was not tried.
 
+  When the user dismisses a proposal
+  ([ADR-0047](adr/0047-an-agent-is-told-that-its-proposal-was-dismissed.md)),
+  the agent that proposed it is told, if it is Claude Code and its session
+  still runs; one that is replaced by another of the same name tells nothing. With the reason the user gives,
+  `messages.rs` writes it a message as soon as it is at rest, which takes
+  along those dismissed without a reason that it was not told of yet.
+  Without one, nothing is worth waking it: the hook that reports the start of
+  its next turn says it can hand the agent a note, and the daemon answers it
+  with one, which Claude Code takes as context of what it is asked. A hook of
+  before does not say so and is answered as before, and the note waits for
+  the next one. Either way the agent is told that there is nothing to do
+  again for it, and `gypaete propose` tells it beforehand that it would be.
+  Nothing of it is kept on disk.
+
 - **What waits for the user**
   ([ADR-0043](adr/0043-what-waits-for-the-user-is-kept-in-one-panel.md)).
   `gypaete ask`, typed by an agent in its session, reads a context and one to
@@ -1079,7 +1127,7 @@ command line, and from the window for what is said at the end:
   a decision it asked once by itself, and once only after the user said that
   the decision was theirs. It was then given the answer, and went on with it.
 - **What agents explain**
-  ([ADR-0047](adr/0047-an-explanation-is-told-on-a-sheet-beside-the-terminal.md)).
+  ([ADR-0049](adr/0049-an-explanation-is-told-on-a-sheet-beside-the-terminal.md)).
   `gypaete tell "<title>"`, typed by an agent in its session, reads an
   explanation in Markdown on the standard input, 64 KiB at most, and returns
   its number once it is on disk. `questions.rs` keeps the sheets with the
@@ -1159,8 +1207,11 @@ one that is shown is brought into sight. From the list and the tabs:
   the model and the effort, as in "Start Opus, high", in the color of the
   agent; it leaves on the screen what is there. The arrow beside it opens a
   menu to change the agent, the model and the effort, for this proposal only,
-  which stays open while they are chosen. "Dismiss" forgets the proposal. No
-  key does any of it.
+  which stays open while they are chosen. "Dismiss" forgets the proposal, and
+  the box beside it, "Reason", says why to the agent that proposed it: it
+  takes the keys once it is clicked, Enter dismisses with what is written
+  there and Escape gives the keys back to the terminal. No other key does any
+  of it.
   From another place, the line of the worktree says that something is
   proposed, unless an agent waits there.
 - **A request that is handed over** is shown in the same place, in both
@@ -1237,7 +1288,7 @@ one that is shown is brought into sight. From the list and the tabs:
   questions asked before a tab is closed, or a worktree merged or removed,
   say how many are left open.
 - **A sheet is read beside the agent that told it**
-  ([ADR-0047](adr/0047-an-explanation-is-told-on-a-sheet-beside-the-terminal.md)).
+  ([ADR-0049](adr/0049-an-explanation-is-told-on-a-sheet-beside-the-terminal.md)).
   `workspace/sheets.rs` keeps which one is open until it is closed or another
   session is looked at, and opens by itself the last one of the session that
   is looked at when it was never seen, unless the changes are open or there is
@@ -1911,6 +1962,18 @@ What repositories and worktrees leave out so far:
 - Two daemons can share a data directory and its list of repositories, but
   each only knows its own sessions: one does not see that a session of the
   other runs in a worktree it is asked to remove.
+- What is left of the subscription is only known for Claude Code. Codex
+  writes its limits in the files of its sessions
+  (`~/.codex/sessions/.../rollout-*.jsonl`, events `token_count`), in a
+  format it does not document, and gives them to no hook nor to a command of
+  its own: Gypaete does not read them yet
+  ([ADR-0048](adr/0048-the-limits-of-an-account-come-from-the-status-line-of-its-agent.md)).
+- What the daemon knows of those limits is lost when it is replaced, until
+  the next answer of an agent. A status line of the user set up while Claude
+  Code runs is shown from its next start on; one that relies on a shell other
+  than `sh` has to say so. Without one, Claude Code keeps an empty line at the
+  bottom of its screen for the status line of Gypaete. A limit is shown as
+  full once its time has come, even if the account was used elsewhere since.
 
 ## Platforms
 

@@ -1,4 +1,4 @@
-//! What agents write for the user to read (ADR 0047): a sheet beside the
+//! What agents write for the user to read (ADR 0049): a sheet beside the
 //! terminal of its agent, drawn as a question is, without gold. The daemon
 //! keeps the sheets with the questions; the window tells it which were seen.
 //!

@@ -20,6 +20,7 @@ mod review;
 mod sheets;
 mod together;
 mod updates;
+mod usage;
 
 #[cfg(test)]
 pub(crate) use frame::NoFrame;
@@ -39,7 +40,7 @@ use gpui::{
 use gypaete_client::{
     self as client, AgentChoice, AgentInfo, Client, ClientError, ClientEvent, Comparison,
     CreateSession, InWorktree, Known, Question, QuestionChange, RuntimeDir, SessionId, SessionInfo,
-    WindowRequest, WindowSocket, WorktreeInfo, notices, place_label, replace_daemon,
+    Usage, WindowRequest, WindowSocket, WorktreeInfo, notices, place_label, replace_daemon,
 };
 
 use crate::cli::Options;
@@ -389,6 +390,14 @@ pub(crate) struct Workspace {
     listing_agents: bool,
     /// They changed again since they were asked for.
     listing_agents_again: bool,
+    /// What the agents last said of the limits of their accounts (ADR
+    /// 0048), as the daemon told it. Nothing from a daemon that does not
+    /// know of them.
+    pub(crate) usage: Vec<Usage>,
+    listing_usage: bool,
+    listing_usage_again: bool,
+    /// What draws the window again when a limit starts again.
+    next_reset: Option<Task<()>>,
     /// The agents are shown in the place of a terminal, for the user to
     /// choose those that are offered.
     pub(crate) in_settings: bool,
@@ -509,6 +518,9 @@ pub(crate) struct Workspace {
     /// What the user chose to start a proposal with, by its number, where it
     /// is not what was proposed.
     chosen: HashMap<u64, AgentChoice>,
+    /// Why the user dismisses a proposal, by its number, from the moment
+    /// they click where it is written.
+    pub(crate) reasons: HashMap<u64, proposals::Reason>,
     /// The agents of one folder of which the user knows that they are there
     /// together: it is not said again until another one is opened.
     company_seen: HashSet<SessionId>,
@@ -560,6 +572,10 @@ impl Workspace {
             agents_unknown: None,
             listing_agents: false,
             listing_agents_again: false,
+            usage: Vec::new(),
+            listing_usage: false,
+            listing_usage_again: false,
+            next_reset: None,
             in_settings: false,
             reviews: Reviews::new(left.reviewed.clone(), left.comments.clone()),
             questions: Questions::new(left.answers.clone(), cx),
@@ -620,6 +636,7 @@ impl Workspace {
             unfolded: HashSet::new(),
             accepted: HashSet::new(),
             chosen: HashMap::new(),
+            reasons: HashMap::new(),
             company_seen: HashSet::new(),
             moving: None,
             drawn: Drawn::default(),
@@ -893,6 +910,7 @@ impl Workspace {
         self.list_questions(window, cx);
         self.show_selection(window, cx);
         self.list_agents(window, cx);
+        self.list_usage(window, cx);
         self.keep_fetching(cx);
 
         // A daemon of another build took the place of the build of this
@@ -928,6 +946,7 @@ impl Workspace {
             }
             ClientEvent::AgentsChanged => self.list_agents(window, cx),
             ClientEvent::QuestionsChanged => self.list_questions(window, cx),
+            ClientEvent::UsageChanged => self.list_usage(window, cx),
             ClientEvent::MergedTogether(merged) => {
                 self.were_merged(&merged, cx);
                 self.list_worktrees(window, cx);
@@ -1275,6 +1294,34 @@ impl Workspace {
     /// Asks the daemon again for the agents that can be started by their
     /// name, away from the UI thread: which are installed, and which the
     /// user wants offered. One question at a time, as for the worktrees.
+    /// Asks the daemon what the agents last said of their limits.
+    fn list_usage(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        if self.listing_usage {
+            self.listing_usage_again = true;
+            return;
+        }
+        self.listing_usage = true;
+        let listing = cx.background_spawn(async move { client.list_usage() });
+        cx.spawn_in(window, async move |this, cx| {
+            let listed = listing.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.listing_usage = false;
+                // A daemon older than this window knows nothing of them:
+                // nothing is shown.
+                this.usage = listed.unwrap_or_default();
+                this.redraw_at_the_next_reset(cx);
+                if std::mem::take(&mut this.listing_usage_again) {
+                    this.list_usage(window, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn list_agents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(client) = self.client.clone() else {
             return;

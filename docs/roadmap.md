@@ -334,7 +334,7 @@ What came out of it:
   Code.
 - What agents explain, on a sheet beside their terminal, written with
   `gypaete tell`
-  ([ADR-0047](adr/0047-an-explanation-is-told-on-a-sheet-beside-the-terminal.md)).
+  ([ADR-0049](adr/0049-an-explanation-is-told-on-a-sheet-beside-the-terminal.md)).
   The owner asked for it on 2026-12-25. **Exists** since that day, for Claude
   Code, tried in tests only.
 - Push from the tool, with where each branch stands against its remote, and the

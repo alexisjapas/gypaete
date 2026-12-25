@@ -1,5 +1,5 @@
 //! What agents ask their user, what the user answers, the points they
-//! follow (ADR 0043), and the sheets agents tell them (ADR 0047).
+//! follow (ADR 0043), and the sheets agents tell them (ADR 0049).
 //!
 //! It is kept on disk, beside the list of sessions: a question outlives the
 //! session that asks it, and the daemon. Whoever changes something is
@@ -1389,6 +1389,7 @@ mod tests {
             status_detail: String::new(),
             status_unix_ms: 0,
             background_tasks: 0,
+            model: String::new(),
             repository: "app".to_owned(),
             worktree: worktree.to_owned(),
             host_is_another_build: false,

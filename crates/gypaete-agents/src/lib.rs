@@ -20,7 +20,7 @@ use std::io;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
-use gypaete_proto::{AgentEvent, AgentModel, Question};
+use gypaete_proto::{AgentEvent, AgentModel, Question, Usage};
 use gypaete_term::Snapshot;
 use serde_json::{Value, json};
 
@@ -300,6 +300,24 @@ impl Agent {
         Some(answer.to_string())
     }
 
+    /// What its hook answers, as a turn starts, for the agent to be given
+    /// `note` with what it is asked. `None` for an agent that is not known
+    /// to take it: only Claude Code so far.
+    pub fn told_at_turn(self, note: &str) -> Option<String> {
+        match self {
+            Agent::Claude => {
+                let answer = json!({
+                    "hookSpecificOutput": {
+                        "hookEventName": "UserPromptSubmit",
+                        "additionalContext": note,
+                    },
+                });
+                Some(answer.to_string())
+            }
+            Agent::Codex => None,
+        }
+    }
+
     /// What to send to the terminal of the agent, while it is at rest, for
     /// it to be handed a message of its user: `words`, which are what they
     /// ask for, on one line, and what goes with them. `None` for an agent
@@ -433,6 +451,38 @@ impl Agent {
         (words, format!("{summary}\n\n{message}"))
     }
 
+    /// What an agent is told of the sessions it proposed and the user
+    /// dismissed: the line that says so, and what goes with it, which is
+    /// what each was about and why, when the user said it. It is all said:
+    /// the agent has nothing to do but keep it in mind, and a turn costs
+    /// it all of its conversation. `at_turn` when it is told with what the
+    /// user asks as its turn starts, and not in a message of its own.
+    pub fn dismissed<'a>(
+        dismissed: impl IntoIterator<Item = (&'a str, &'a str)>,
+        at_turn: bool,
+    ) -> (String, String) {
+        let parts: Vec<String> = dismissed
+            .into_iter()
+            .map(|(summary, reason)| match reason.trim() {
+                "" => summary.to_owned(),
+                reason => format!("{summary}\nWhy, in their words: {reason}"),
+            })
+            .collect();
+        let what = if parts.len() == 1 {
+            "the session you proposed in Gypaete: it will not be started"
+        } else {
+            "sessions you proposed in Gypaete: they will not be started"
+        };
+        let then = if at_turn {
+            "only keep it in mind, and do what they ask now"
+        } else {
+            "only keep it in mind. Answer in a few words at most"
+        };
+        let words =
+            format!("The user dismissed {what}. There is nothing to do again for it: {then}:");
+        (words, parts.join("\n\n"))
+    }
+
     /// What an agent is told of the answer to a `question`: the line that
     /// says so, and what goes with it. `is_its_own` for the agent that
     /// asked. Another one, which the user chose because the first is gone,
@@ -514,6 +564,16 @@ impl Agent {
             Agent::Codex => codex::event(payload),
         }
     }
+
+    /// What the agent says of the limits of its account in what it gives its
+    /// status line: `payload` (ADR 0048). `None` when it says nothing of
+    /// them, and for an agent that has no status line Gypaete is given.
+    pub fn usage(self, payload: &[u8]) -> Option<Usage> {
+        match self {
+            Agent::Claude => claude::usage(payload),
+            Agent::Codex => None,
+        }
+    }
 }
 
 /// A branch that was put together with others.
@@ -593,7 +653,7 @@ fn about_questions(program: &str) -> String {
 }
 
 /// What an agent is told to do with an explanation that deserves a page
-/// (ADR 0047). When it is, is what `gypaete tell --help` says.
+/// (ADR 0049). When it is, is what `gypaete tell --help` says.
 fn about_sheets(program: &str) -> String {
     let program = shell_word(program);
     format!(
@@ -906,6 +966,24 @@ mod tests {
         assert_eq!(
             besides,
             format!("Merge together\n\nMain moves alone.\n\n{answers}")
+        );
+    }
+
+    #[test]
+    fn a_dismissal_says_why_in_the_words_of_the_user() {
+        let (words, besides) = Agent::dismissed([("Turn the bones", "")], false);
+        assert!(words.contains("the session you proposed"), "{words}");
+        assert!(words.contains("nothing to do again"), "{words}");
+        assert_eq!(besides, "Turn the bones");
+        let (words, besides) = Agent::dismissed(
+            [("Turn the bones", ""), ("Fix the tray", " Done in main. ")],
+            true,
+        );
+        assert!(words.contains("do what they ask now"), "{words}");
+        assert!(words.contains("sessions you proposed"), "{words}");
+        assert_eq!(
+            besides,
+            "Turn the bones\n\nFix the tray\nWhy, in their words: Done in main."
         );
     }
 

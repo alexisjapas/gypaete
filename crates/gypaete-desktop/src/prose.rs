@@ -1,4 +1,4 @@
-//! What agents write for their user to read (ADR 0043 and 0047), laid out:
+//! What agents write for their user to read (ADR 0043 and 0049), laid out:
 //! titles, paragraphs, lists, tables, code and links, as Markdown marks
 //! them. It is what a question, a decision record or an explanation needs,
 //! and no more: what is not understood is shown as it was written.

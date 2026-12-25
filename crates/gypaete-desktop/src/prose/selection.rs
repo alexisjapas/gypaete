@@ -1,4 +1,4 @@
-//! Selecting prose with the mouse, and copying it (ADR 0047).
+//! Selecting prose with the mouse, and copying it (ADR 0049).
 //!
 //! Each run of words that is drawn is a piece, in the order of the text: a
 //! paragraph, an item, a cell of a table, a block of code. What is selected

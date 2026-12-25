@@ -1,5 +1,5 @@
 //! What agents ask the user, what they tell them, and what the user follows
-//! (ADR 0043 and 0047).
+//! (ADR 0043 and 0049).
 
 use crate::framing::ProtocolError;
 use crate::message::{SessionId, name_of_session, session_id_from_wire, session_named};

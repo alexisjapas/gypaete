@@ -759,3 +759,97 @@ fn a_branch_is_pushed_from_the_window_and_what_others_pushed_is_fetched() {
     });
     harness.picture("branch_not_fetched");
 }
+
+/// Whether the summary of what is compared is told in its short form.
+fn summary(harness: &mut Harness) -> bool {
+    harness.draw();
+    let view = harness
+        .act_for(|window| window.review().cloned())
+        .expect("the changes are shown");
+    harness
+        .cx
+        .update_window(harness.window.into(), |_, _, cx| {
+            view.read(cx).summary_is_shortened()
+        })
+        .expect("window is open")
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn the_summary_of_the_changes_is_told_short_when_it_has_not_the_room_for_all_of_it() {
+    let mut harness = Harness::start("printf one; cat");
+    harness.resize(1100., 700.);
+    harness.wait_until("the first session", |snapshot| {
+        snapshot.row_text(0) == "one"
+    });
+    a_worktree_with_changes(&mut harness);
+    harness.press("ctrl-shift-d");
+    wait_for_changes(&mut harness, "all of it is read", all_is_read);
+    harness.draw();
+    harness.draw();
+
+    // Beside the terminal there is only room for the count of the files.
+    let shortened = summary(&mut harness);
+    assert!(
+        shortened,
+        "the whole sentence does not fit beside the terminal"
+    );
+    harness.picture("summary_short");
+
+    // With all the room, the whole sentence is there.
+    harness.click_on("spread-side");
+    harness.draw();
+    harness.draw();
+    let shortened = summary(&mut harness);
+    assert!(!shortened, "the whole sentence fits with all the room");
+    harness.picture("summary_whole");
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_line_that_is_cut_has_its_dots_whole_in_small_capitals() {
+    use crate::voices::{Fitting, Voices};
+
+    let mut harness = Harness::start("printf one; cat");
+    harness.wait_until("the first session", |snapshot| {
+        snapshot.row_text(0) == "one"
+    });
+    harness
+        .window
+        .update(&mut harness.cx, |_, window, _| {
+            let said = Voices::ours("7 files changed since it left ").and(Voices::theirs("main"));
+            let style = window.text_style();
+            let fitting = Fitting::new(&said, None, "…".into(), &style, window);
+            let whole = fitting.choose(None, window).0.width();
+            let mut cut = 0;
+            // Every room that is less than the whole.
+            let mut room = px(10.);
+            while room < whole {
+                let (line, _) = fitting.choose(Some(room), window);
+                assert!(
+                    line.width() <= room,
+                    "{:?} is wider than {room:?}: {:?}",
+                    line.text,
+                    line.width()
+                );
+                assert!(
+                    line.text.ends_with('…'),
+                    "{:?} does not say that it is cut",
+                    line.text
+                );
+                assert!(
+                    !line.text.trim_end_matches('…').ends_with(' '),
+                    "{:?} has a space before its dots",
+                    line.text
+                );
+                cut += 1;
+                room += px(3.);
+            }
+            assert!(cut > 10);
+            // What fits is not cut.
+            let (line, shortened) = fitting.choose(Some(whole), window);
+            assert_eq!(line.text.as_ref(), &*said);
+            assert!(!shortened);
+        })
+        .expect("window is open");
+}

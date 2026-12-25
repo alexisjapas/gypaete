@@ -30,6 +30,7 @@ mod remotes;
 mod repositories;
 mod together;
 mod updates;
+mod usage;
 
 use std::fs::{File, TryLockError};
 use std::io::{self, BufReader, ErrorKind, Write as _};

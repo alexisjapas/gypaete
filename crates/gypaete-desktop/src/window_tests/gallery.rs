@@ -684,7 +684,21 @@ fn a_tour_of_the_tabs_of_agents() {
         let tab = window.sessions.iter().find(|tab| tab.id == waits);
         tab.is_some_and(|tab| tab.status == Status::Waiting)
     });
+    // The tab that is shown says which model its agent runs.
+    let active = AgentEvent::new(AgentEventKind::Active).model("claude-opus-5-6");
+    harness.report(&tabs[1], active);
+    let told = tabs[1].clone();
+    harness.wait_for_window("the model is told", move |window| {
+        let tab = window.sessions.iter().find(|tab| tab.id == told);
+        tab.is_some_and(|tab| tab.model == "claude-opus-5-6")
+    });
     harness.click_on(&format!("tab:{}", tabs[1]));
+    let shown = harness.part(&format!("tab:{}", tabs[1]));
+    let model = harness.part("model-of-shown");
+    assert!(
+        shown.left() < model.left() && model.right() <= shown.right(),
+        "{model:?} {shown:?}"
+    );
     show(&mut harness, "tabs-of-agents", ALL);
     harness.click_on(&format!("tab:{}", tabs[5]));
     show(&mut harness, "tabs-of-agents-vibe", WIDE);
@@ -726,4 +740,60 @@ fn a_tour_of_two_agents_in_one_folder() {
         turn(&mut harness, &tabs[tabs.len() - 1], None);
     }
     show(&mut harness, "two-agents", ALL);
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_tour_of_what_is_left_of_the_subscription() {
+    let mut harness = Harness::start(r"printf '\033]0;~\007$ \r\n'; cat");
+    let (width, height) = Size::Wide.of();
+    harness.resize(width, height);
+    harness.wait_for_window("the terminal has its title", |window| {
+        window.sessions.len() == 1 && window.sessions[0].title == "~"
+    });
+    harness.install_program("claude", r"printf '\033]0;✳ Fix the tabs\007'");
+    let directory = harness.connector.runtime_dir.path().join("agents");
+    let program = directory.join("claude").to_string_lossy().into_owned();
+    harness.act(|window, w, cx| window.start(session_to_create(&[program]), None, w, cx));
+    harness.wait_for_window("the agent is there", |window| window.sessions.len() == 2);
+    let session = harness.act_for(|window| window.selected().cloned().expect("a tab is shown"));
+    // Nothing is known yet: there is no bar.
+    harness.draw();
+    assert!(harness.act_for(|window| window.drawn.at("usage-claude").is_none()));
+
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| i64::try_from(since.as_secs()).unwrap_or(0));
+    let said = gypaete_client::Usage {
+        agent: "claude".to_owned(),
+        limits: vec![
+            gypaete_client::UsageLimit {
+                minutes: gypaete_client::UsageLimit::FIVE_HOURS,
+                used_percent: 22.,
+                resets_at: now + 2 * 3600 + 600,
+            },
+            gypaete_client::UsageLimit {
+                minutes: gypaete_client::UsageLimit::WEEK,
+                used_percent: 64.,
+                resets_at: now + 5 * 24 * 3600 + 600,
+            },
+        ],
+        mark: "1".to_owned(),
+        told_at: 0,
+    };
+    gypaete_client::report_usage(
+        &harness.connector.runtime_dir.daemon_socket(),
+        "window test",
+        &session,
+        said,
+        Duration::from_secs(5),
+    )
+    .expect("the daemon takes it in");
+    harness.wait_for_window("the window is told", |window| !window.usage.is_empty());
+    harness.draw();
+    // The week is the one of which the least is left.
+    let bar = harness.part("usage-claude");
+    assert!(bar.size.width > px(0.));
+    show(&mut harness, "usage", WIDE_AND_NARROW);
+    show_under_the_pointer(&mut harness, "tip-usage", "usage-claude");
 }

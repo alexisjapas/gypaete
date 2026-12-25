@@ -1,6 +1,6 @@
 //! What shares the window with the terminals (ADR 0036): the changes of a
 //! place, the question of an agent (ADR 0046) or what it wrote for the user
-//! to read (ADR 0047), one at a time. It
+//! to read (ADR 0049), one at a time. It
 //! is to the right of them, as wide as the user makes it by dragging its
 //! edge, or has all the room when it is asked to. A window that is too narrow
 //! for both only has it.
@@ -14,7 +14,7 @@ use super::Workspace;
 use super::look::{DIVIDER_WIDTH, Ground, Look, Tip, gold_count, tab_face, tab_label, touched};
 use crate::drawn::{Drawn, Named as _};
 use crate::marks::{self, PanelSign};
-use crate::theme::Words as _;
+use crate::voices::Voices;
 
 /// The least the terminals keep, and the least the side has.
 const TERMINALS: Pixels = px(360.);
@@ -358,7 +358,7 @@ impl Workspace {
                             style.border_color(colors.accent.opacity(0.45))
                         })
                     })
-                    .child(tab_label(words.into(), shown || waits).ours())
+                    .child(tab_label(Voices::ours(words), shown || waits))
                     // Something it never showed.
                     .when(side == Side::Sheet && self.has_new_sheet(), |face| {
                         face.child(

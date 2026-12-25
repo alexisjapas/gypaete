@@ -210,6 +210,11 @@ pub(crate) enum Command {
     /// not by hand: the argument is the name of the agent, and what it says
     /// comes on the standard input.
     Hook(Vec<OsString>),
+    /// Shows the status line of an agent, and reports what it says there of
+    /// the limits of its account. Run by the agent, not by hand: the
+    /// arguments are the name of the agent, then `--then` and the command of
+    /// the status line the user had, if they had one.
+    StatusLine(Vec<OsString>),
     /// Runs a setup script, then becomes a program. Started by the daemon
     /// in a session whose worktree was just created, not by hand: the
     /// arguments are the script, `--`, then the program and its arguments,
@@ -275,6 +280,9 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command,
     // would take the refusal for an answer.
     if command == "hook" {
         return Ok(Command::Hook(args.collect()));
+    }
+    if command == "status-line" {
+        return Ok(Command::StatusLine(args.collect()));
     }
     if command == "keep-environment" {
         return Ok(Command::KeepEnvironment(args.collect()));
