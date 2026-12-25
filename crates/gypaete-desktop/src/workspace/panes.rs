@@ -1,11 +1,9 @@
-//! The terminals that share the screen in a place (ADR 0024's tabs, split):
-//! how they are laid out, where a dragged tab lands on them, and the
-//! dividers between them.
+//! The terminals that share the screen in a place: how they are laid out,
+//! where a tab that is dragged onto them goes, and what is between them.
 
-use gpui::prelude::*;
 use gpui::{
     AnyElement, Bounds, ClickEvent, Context, Div, DragMoveEvent, EmptyView, Entity, MouseDownEvent,
-    Pixels, Point, SharedString, Window, div, img, px, relative,
+    Pixels, Point, SharedString, Window, div, img, prelude::*, px, relative,
 };
 use gypaete_client::{SessionId, SessionInfo};
 

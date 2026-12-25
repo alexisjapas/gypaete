@@ -19,6 +19,7 @@ mod questions;
 mod remotes;
 mod review;
 mod sheets;
+mod tabs;
 mod together;
 mod updates;
 mod usage;
