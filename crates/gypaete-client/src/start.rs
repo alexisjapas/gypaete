@@ -56,7 +56,7 @@ pub fn window_program() -> PathBuf {
 
 /// The program called `name` that is installed next to the running one;
 /// failing that its name alone, to be looked for on the `PATH`.
-fn sibling(name: &str) -> PathBuf {
+pub(crate) fn sibling(name: &str) -> PathBuf {
     let sibling = std::env::current_exe()
         .ok()
         .and_then(|program| Some(program.parent()?.join(name)))
@@ -267,7 +267,7 @@ fn run_daemon(program: &Path, directory: &RuntimeDir, replace: bool) -> Result<(
 /// is put aside while a daemon runs, but when another one is started to
 /// take its place: the last lines of the daemon that stops then go to that
 /// file as well.
-fn open_log(log: &Path, limit: u64) -> io::Result<File> {
+pub(crate) fn open_log(log: &Path, limit: u64) -> io::Result<File> {
     if std::fs::metadata(log).is_ok_and(|log| log.len() > limit) {
         let mut aside = log.as_os_str().to_owned();
         aside.push(".old");

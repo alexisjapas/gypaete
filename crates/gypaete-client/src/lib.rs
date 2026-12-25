@@ -7,6 +7,7 @@
 //! one is attached to: it keeps a copy of the screen up to date, frame by
 //! frame (ADR 0015), and offers what an in-process terminal offers.
 
+mod computers;
 mod notices;
 mod report;
 mod settings;
@@ -50,6 +51,7 @@ pub use gypaete_proto::{
     WorktreeChanges, WorktreeInfo,
 };
 
+pub use crate::computers::{link_is_running, link_program, start_link};
 pub use crate::notices::{
     Known, Notice, Subject, asks, notices, notices_missed, place_label, program_name,
     worktree_label,
@@ -90,6 +92,12 @@ pub enum ClientError {
     Refused(#[from] ErrorReply),
     #[error("the daemon gave an answer that does not fit the question")]
     UnexpectedReply,
+    /// No computer of that name is paired with this one (ADR 0051).
+    #[error("no computer called {0} is paired with this one; `gypaete computer list` lists them")]
+    NoSuchComputer(String),
+    /// The link to the other computers could not be started (ADR 0050).
+    #[error("failed to start the link to the other computers with {program}: {reason}")]
+    StartLink { program: PathBuf, reason: String },
 }
 
 impl ClientError {

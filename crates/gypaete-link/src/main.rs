@@ -1,0 +1,498 @@
+//! `gypaete-link`: the other computers of the user (ADR 0050 and 0051).
+//!
+//! The only program of Gypaete with iroh, an asynchronous runtime and a
+//! socket on the network. It runs on each computer that is paired: it lets
+//! the paired computers in and joins their streams to the socket of the
+//! daemon, and it gives each of them a socket that looks like the one of a
+//! daemon, through which the clients of this computer reach it.
+//!
+//! It is also what `gypaete pair` and `gypaete computer` run, which ask the
+//! link that runs, on a socket of the runtime directory.
+
+mod autostart;
+mod book;
+mod bridge;
+mod code;
+mod control;
+mod lines;
+mod link;
+mod pairing;
+mod watch;
+
+use std::fs::File;
+use std::io::{self, BufRead as _, BufReader, IsTerminal as _, Write as _};
+use std::os::unix::net::UnixStream;
+use std::process::ExitCode;
+
+use gypaete_client::{daemon_program, start_link};
+use gypaete_proto::local::{READY_LINE, RuntimeDir, data_dir_from_env, is_computer_name};
+use serde_json::{Value, json};
+
+use crate::book::Files;
+use crate::lines::text;
+
+/// How this program names itself to the clients it refuses.
+pub(crate) const SOFTWARE: &str = concat!("gypaete-link ", env!("CARGO_PKG_VERSION"));
+
+const USAGE: &str = "\
+Usage: gypaete-link <command>
+
+  run                       Run the link in the foreground; the commands
+                            below start one when none is running
+  stop                      Stop the link; the computers are not forgotten
+  pair [--name <name>]      Ask for this computer to be paired with
+                            another, for two minutes: it shows a line to
+                            type on the other one, then a code to compare.
+                            The name is what this computer calls the other
+  pair with <line> [--name <name>]
+                            Pair this computer with the one that shows
+                            this line
+  computer list             List the paired computers
+  computer forget <name>... Forget computers: their connections end at once,
+                            and they are refused from then on
+  computer accept on|off    Let the paired computers in, or not; this one
+                            still reaches them
+
+Each computer drives the other once they are paired: it can type in its
+terminals. `gypaete --computer <name> <command>` runs a command of gypaete
+on a paired computer.";
+
+fn main() -> ExitCode {
+    logger::init();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    let result = match words.as_slice() {
+        ["run"] => run(),
+        ["stop"] => stop(),
+        ["pair", rest @ ..] => pair(rest),
+        ["computer", "list" | "ls"] => list(),
+        ["computer", "forget", names @ ..] if !names.is_empty() => forget(names),
+        ["computer", "accept", "on"] => accept(true),
+        ["computer", "accept", "off"] => accept(false),
+        ["-h" | "--help" | "help"] => {
+            println!("{USAGE}");
+            Ok(ExitCode::SUCCESS)
+        }
+        ["-V" | "--version"] => {
+            println!("{SOFTWARE}");
+            Ok(ExitCode::SUCCESS)
+        }
+        _ => {
+            eprintln!("gypaete-link: that is not a command\n\n{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    match result {
+        Ok(code) => code,
+        Err(message) => {
+            eprintln!("gypaete: {message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn files() -> Files {
+    Files::new(data_dir_from_env())
+}
+
+/// Runs the link until it is asked to stop, or told to terminate.
+fn run() -> Result<ExitCode, String> {
+    let runtime = RuntimeDir::from_env();
+    runtime.create().map_err(|error| error.to_string())?;
+    // One link per runtime directory. Whoever starts one while another
+    // starts waits for it to be ready.
+    let starting = open(&runtime.link_starting())?;
+    starting.lock().map_err(|error| error.to_string())?;
+    let held = open(&runtime.link_lock())?;
+    match held.try_lock() {
+        Ok(()) => {}
+        Err(std::fs::TryLockError::WouldBlock) => {
+            println!("{READY_LINE}");
+            return Ok(ExitCode::SUCCESS);
+        }
+        Err(std::fs::TryLockError::Error(error)) => return Err(error.to_string()),
+    }
+    let _ = (&held).write_all(format!("{}\n", std::process::id()).as_bytes());
+    let files = files();
+    let secret = files.secret()?;
+    let host_name = host_name();
+    let daemon = bridge::Daemon {
+        directory: runtime.clone(),
+        program: daemon_program(),
+    };
+    let _ = std::fs::remove_dir_all(runtime.computers());
+    let _ = std::fs::remove_file(runtime.link_socket());
+
+    let threads = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .thread_name("gypaete-link")
+        .enable_all()
+        .build()
+        .map_err(|error| error.to_string())?;
+    threads.block_on(async move {
+        let control = tokio::net::UnixListener::bind(runtime.link_socket())
+            .map_err(|error| format!("{}: {error}", runtime.link_socket().display()))?;
+        let link = link::Link::new(runtime, files.clone(), secret, host_name, daemon);
+        let watched = std::sync::Arc::clone(&link);
+        if let Err(error) = watch::changes(files.directory(), book::BOOK, move || watched.reload())
+        {
+            log::warn!("not told when the list of computers changes: {error}");
+        }
+        let signalled = std::sync::Arc::clone(&link);
+        tokio::spawn(async move {
+            use tokio::signal::unix::{SignalKind, signal};
+            let (Ok(mut terminate), Ok(mut interrupt)) = (
+                signal(SignalKind::terminate()),
+                signal(SignalKind::interrupt()),
+            ) else {
+                return;
+            };
+            tokio::select! {
+                _ = terminate.recv() => {}
+                _ = interrupt.recv() => {}
+            }
+            signalled.stop();
+        });
+        log::info!("the link of {} runs", link.host_name);
+        link.run(control, move || {
+            println!("{READY_LINE}");
+            let _ = io::stdout().flush();
+            drop(starting);
+        })
+        .await;
+        Ok::<_, String>(())
+    })?;
+    drop(held);
+    Ok(ExitCode::SUCCESS)
+}
+
+fn open(path: &std::path::Path) -> Result<File, String> {
+    File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path)
+        .map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// The name of this computer on its network, which the other one is
+/// offered to call it.
+fn host_name() -> String {
+    let name = rustix::system::uname();
+    let name = name.nodename().to_string_lossy();
+    let name = name.split('.').next().unwrap_or_default();
+    if is_computer_name(name) {
+        name.to_owned()
+    } else {
+        "computer".to_owned()
+    }
+}
+
+/// A connection to the link that runs, which is started if need be.
+fn connect(start: bool) -> Result<Option<UnixStream>, String> {
+    let runtime = RuntimeDir::from_env();
+    match UnixStream::connect(runtime.link_socket()) {
+        Ok(stream) => return Ok(Some(stream)),
+        Err(_) if !start => return Ok(None),
+        Err(_) => {}
+    }
+    let program = std::env::current_exe().map_err(|error| error.to_string())?;
+    start_link(&program, &runtime).map_err(|error| error.to_string())?;
+    UnixStream::connect(runtime.link_socket())
+        .map(Some)
+        .map_err(|error| format!("the link does not answer: {error}"))
+}
+
+/// Asks the link one thing, and returns its answer.
+fn ask(request: Value, start: bool) -> Result<Option<Value>, String> {
+    let Some(mut stream) = connect(start)? else {
+        return Ok(None);
+    };
+    let mut request = request;
+    request["link"] = json!(control::VERSION);
+    lines::write_blocking(&mut stream, &request).map_err(|error| error.to_string())?;
+    let answer =
+        lines::read_blocking(&mut BufReader::new(stream)).map_err(|error| error.to_string())?;
+    match answer {
+        Some(answer) => match text(&answer, "error") {
+            Some(why) => Err(why.to_owned()),
+            None => Ok(Some(answer)),
+        },
+        None => Err("the link hung up".to_owned()),
+    }
+}
+
+fn stop() -> Result<ExitCode, String> {
+    match ask(json!({"ask": "stop"}), false)? {
+        Some(_) => eprintln!("The link stopped. The paired computers are not forgotten."),
+        None => eprintln!("No link is running."),
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Asks for this computer to be paired, or pairs it with the one that
+/// shows a line, and asks the user to compare the codes.
+fn pair(words: &[&str]) -> Result<ExitCode, String> {
+    let (mut line, mut name) = (None, None);
+    let mut words = words.iter();
+    while let Some(word) = words.next() {
+        match *word {
+            "with" if line.is_none() => line = Some(*words.next().ok_or("pair with needs a line")?),
+            "--name" | "-n" => name = Some(*words.next().ok_or("--name needs a name")?),
+            other => return Err(format!("pair does not take {other:?}")),
+        }
+    }
+    if let Some(name) = name
+        && !is_computer_name(name)
+    {
+        return Err(format!(
+            "{name:?} cannot name a computer: letters, digits, '-', '_' and '.' only"
+        ));
+    }
+    let request = match line {
+        Some(line) => json!({"ask": "join", "line": line, "name": name}),
+        None => json!({"ask": "pair", "name": name}),
+    };
+    let mut stream = connect(true)?.ok_or("the link does not run")?;
+    let mut request = request;
+    request["link"] = json!(control::VERSION);
+    lines::write_blocking(&mut stream, &request).map_err(|error| error.to_string())?;
+    let answers = stream.try_clone().map_err(|error| error.to_string())?;
+    let mut said = BufReader::new(stream);
+    loop {
+        let message = lines::read_blocking(&mut said)
+            .map_err(|error| error.to_string())?
+            .ok_or("the link hung up")?;
+        if let Some(why) = text(&message, "error") {
+            return Err(why.to_owned());
+        }
+        if let Some(line) = text(&message, "line") {
+            let here = text(&message, "name").unwrap_or("This computer");
+            println!(
+                "{here} can be paired for two minutes. On the other computer, type:\n\n    \
+                 gypaete pair with {line}\n\nThen check that both show the same code."
+            );
+        } else if let Some(note) = text(&message, "note") {
+            println!("{note}");
+        } else if let Some(code) = text(&message, "code") {
+            let from = text(&message, "from").unwrap_or("computer");
+            println!(
+                "\nThe other computer is {from}. Both screens show a code:\n\n    {code}\n\n\
+                 Is it the same code on both? Type yes or no, then Enter."
+            );
+            if io::stdout().is_terminal() {
+                print!("> ");
+            }
+            let _ = io::stdout().flush();
+            let mut answers = answers.try_clone().map_err(|error| error.to_string())?;
+            // Read on its own: the other computer can end the pairing while
+            // the user thinks.
+            std::thread::spawn(move || {
+                let mut typed = String::new();
+                let yes = io::stdin().lock().read_line(&mut typed).is_ok()
+                    && matches!(typed.trim().to_lowercase().as_str(), "yes" | "y");
+                let _ = lines::write_blocking(&mut answers, &json!({ "answer": yes }));
+            });
+        } else if let Some(name) = text(&message, "paired") {
+            println!(
+                "Paired. The other computer is called {name} here: `gypaete --computer {name} \
+                 list` lists its sessions."
+            );
+            if message.get("confirmed").and_then(Value::as_bool) == Some(false) {
+                println!(
+                    "The other computer did not say that it kept this one: \
+                     `gypaete computer list` there tells."
+                );
+            }
+            return Ok(ExitCode::SUCCESS);
+        } else if let Some(why) = text(&message, "ended") {
+            println!("Not paired: {why}.");
+            return Ok(ExitCode::FAILURE);
+        }
+    }
+}
+
+fn list() -> Result<ExitCode, String> {
+    let book = files().read()?;
+    let status = ask(json!({"ask": "status"}), false)?;
+    let connected = |name: &str| {
+        let computer = status
+            .as_ref()?
+            .get("computers")?
+            .as_array()?
+            .iter()
+            .find(|computer| text(computer, "name") == Some(name))?;
+        let count = |way| computer.get(way).and_then(Value::as_u64).unwrap_or(0);
+        Some((count("in"), count("out")))
+    };
+    match &status {
+        None => println!("The link is not running: nothing is connected."),
+        Some(status) if status.get("accepting").and_then(Value::as_bool) == Some(true) => {
+            let addresses: Vec<&str> = status
+                .get("addresses")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+            println!(
+                "This computer lets the paired computers in, on {}.",
+                addresses.join(", ")
+            );
+        }
+        Some(status) => {
+            if let Some(why) = text(status, "bind_error") {
+                println!("This computer lets nobody in: {why}.");
+            } else if book.accepting {
+                println!("This computer lets nobody in: no computer is paired.");
+            } else {
+                println!("This computer lets nobody in: accepting is off.");
+            }
+        }
+    }
+    if book.computers.is_empty() {
+        println!("No computer is paired with this one.");
+        return Ok(ExitCode::SUCCESS);
+    }
+    println!();
+    let mut rows = vec![["NAME", "NOW", "LAST CONNECTED", "PAIRED"].map(str::to_owned)];
+    for computer in &book.computers {
+        let now = match connected(&computer.name) {
+            Some((0, 0)) | None => "-".to_owned(),
+            Some((inward, 0)) => format!("it reaches this one ({inward})"),
+            Some((0, _)) => "reached".to_owned(),
+            Some(_) => "both ways".to_owned(),
+        };
+        let when = |ms: u64| {
+            if ms == 0 {
+                "never".to_owned()
+            } else {
+                date(ms)
+            }
+        };
+        rows.push([
+            computer.name.clone(),
+            now,
+            when(computer.connected),
+            when(computer.paired),
+        ]);
+    }
+    let widths: Vec<usize> = (0..4)
+        .map(|column| rows.iter().map(|row| row[column].len()).max().unwrap_or(0))
+        .collect();
+    for row in rows {
+        let cells: Vec<String> = row
+            .iter()
+            .zip(&widths)
+            .map(|(cell, width)| format!("{cell:width$}"))
+            .collect();
+        println!("{}", cells.join("  ").trim_end());
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// A date in UTC, to the minute.
+fn date(ms: u64) -> String {
+    let seconds = ms / 1000;
+    let (days, rest) = (seconds / 86_400, seconds % 86_400);
+    // From the days since 1970 to a date of the proleptic Gregorian
+    // calendar (Howard Hinnant's algorithm).
+    let z = days as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year}-{month:02}-{day:02} {:02}:{:02} UTC",
+        rest / 3600,
+        rest % 3600 / 60
+    )
+}
+
+fn forget(names: &[&str]) -> Result<ExitCode, String> {
+    let forgotten = files().change(|book| {
+        let mut forgotten = Vec::new();
+        for name in names {
+            let before = book.computers.len();
+            book.computers.retain(|computer| computer.name != *name);
+            if book.computers.len() == before {
+                return Err(format!("no computer called {name} is paired with this one"));
+            }
+            forgotten.push(*name);
+        }
+        Ok(forgotten)
+    })?;
+    // Told at once, rather than when the kernel says that the file changed.
+    let _ = ask(json!({"ask": "reload"}), false);
+    for name in forgotten {
+        println!(
+            "Forgotten: {name} is refused from now on, and its connections were closed. \
+             It still lists this computer until it forgets it too."
+        );
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn accept(on: bool) -> Result<ExitCode, String> {
+    files().change(|book| {
+        book.accepting = on;
+        Ok(())
+    })?;
+    let _ = ask(json!({"ask": "reload"}), false);
+    if on {
+        println!("The paired computers are let in.");
+    } else {
+        println!(
+            "The paired computers are no longer let in, and nothing listens on the network; \
+             this computer still reaches them."
+        );
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+mod logger {
+    use log::{Level, LevelFilter, Log, Metadata, Record};
+
+    struct Stderr;
+
+    impl Log for Stderr {
+        fn enabled(&self, metadata: &Metadata<'_>) -> bool {
+            metadata.level() <= log::max_level() && metadata.target().starts_with("gypaete")
+        }
+
+        fn log(&self, record: &Record<'_>) {
+            if self.enabled(record.metadata()) {
+                let level = match record.level() {
+                    Level::Error => "error",
+                    Level::Warn => "warn",
+                    Level::Info => "info",
+                    Level::Debug => "debug",
+                    Level::Trace => "trace",
+                };
+                eprintln!("[{level} {}] {}", record.target(), record.args());
+            }
+        }
+
+        fn flush(&self) {}
+    }
+
+    /// What is logged is said by `GYPAETE_LOG`, as for the other programs;
+    /// the link says what it connects to, by default.
+    pub(crate) fn init() {
+        let level = match std::env::var("GYPAETE_LOG").as_deref() {
+            Ok("off") => LevelFilter::Off,
+            Ok("error") => LevelFilter::Error,
+            Ok("warn") => LevelFilter::Warn,
+            Ok("debug") => LevelFilter::Debug,
+            Ok("trace") => LevelFilter::Trace,
+            _ => LevelFilter::Info,
+        };
+        if log::set_logger(&Stderr).is_ok() {
+            log::set_max_level(level);
+        }
+    }
+}

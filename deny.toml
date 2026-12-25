@@ -51,6 +51,14 @@ allow = ["MPL-2.0"]
 crate = "ksni" # the notification area (ADR 0022)
 allow = ["Unlicense"]
 
+# A permissive licence for data, which asks only that it be given with what
+# is shared of the data. The crate is the list of the certificate
+# authorities of Mozilla, which iroh links for relays and the resolution of
+# names; the link uses neither (ADR 0050).
+[[licenses.exceptions]]
+crate = "webpki-roots" # through iroh, in gypaete-link alone
+allow = ["CDLA-Permissive-2.0"]
+
 [bans]
 # GPUI's dependency tree carries several versions of some crates; that costs
 # build time, not correctness.

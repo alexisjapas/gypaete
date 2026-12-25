@@ -120,7 +120,7 @@
               doCheck = false;
             }
           );
-          packageArgs = "--locked -p gypaete-cli -p gypaete-desktop -p gypaete-tray";
+          packageArgs = "--locked -p gypaete-cli -p gypaete-desktop -p gypaete-tray -p gypaete-link";
 
           # Lints and tests use the development profile, as cargo does in the
           # development shell: it compiles several times faster than release,
@@ -143,9 +143,10 @@
             }
           );
 
-          # The three programs in one package: the desktop application starts
-          # the daemon with the `gypaete` it finds next to itself, and the
-          # icon of the notification area with the `gypaete-tray` there.
+          # The four programs in one package: the desktop application starts
+          # the daemon with the `gypaete` it finds next to itself, the icon of
+          # the notification area with the `gypaete-tray` there, and the
+          # clients reach the other computers with the `gypaete-link` there.
           gypaete = craneLib.buildPackage (
             commonArgs
             // {
@@ -185,7 +186,9 @@
               cargo build -p gypaete-cli -p gypaete-tray && exec cargo run -p gypaete-desktop -- "$@"
             '')
             (pkgs.writeShellScriptBin "run-gypaete" ''
-              exec cargo run --quiet -p gypaete-cli -- "$@"
+              # `gypaete pair` and `gypaete --computer` run the `gypaete-link`
+              # next to it.
+              cargo build --quiet -p gypaete-link && exec cargo run --quiet -p gypaete-cli -- "$@"
             '')
           ];
         in
