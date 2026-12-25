@@ -1,0 +1,211 @@
+// Repositories, their worktrees, and their branches.
+
+syntax = "proto3";
+
+package gypaete;
+
+import "merging.proto";
+import "together.proto";
+
+// A git repository the daemon was told about: it can create worktrees of
+// it, and tells which sessions work in it.
+message Repository {
+  // What it is called on this daemon, where no two have the same name.
+  string name = 1;
+  // Where its main working tree is.
+  string path = 2;
+}
+
+// One working tree of a repository, as git describes it.
+message Worktree {
+  // The name of its repository.
+  string repository = 1;
+  // What it is called: the name of its directory. Empty for the main
+  // working tree.
+  string name = 2;
+  string path = 3;
+  // The branch it has checked out; empty when it is on none.
+  string branch = 4;
+  // The commit it has checked out; empty when unknown.
+  string head = 5;
+  // Protected against removal, with `git worktree lock`.
+  bool locked = 6;
+  // Git does not find it any more: its directory is gone. For the main
+  // working tree, the repository itself can no longer be read.
+  bool missing = 7;
+  // Its work was said to be ready to be merged (`MarkReady`). Absent when it
+  // was not, and when what it holds is no longer what was said to be ready.
+  Readiness readiness = 8;
+  // Where it is in the line of those that were ready and that a merge made
+  // late. Absent when it is in none, and once it is ready again.
+  Update update = 9;
+  // The branch it is pushed to, as of the last time the remote was heard of.
+  // Absent when it is on no branch, and when nothing says which remote its
+  // branch goes to.
+  RemoteBranch remote = 10;
+  // Set for the folder where several worktrees are put together, and tested,
+  // before they are merged: it is not the work of anyone. At most one in a
+  // repository.
+  Together together = 80;
+}
+
+// The branch of a remote that has the name of a local one.
+message RemoteBranch {
+  // The name of the remote, such as `origin`.
+  string remote = 1;
+  // The remote has such a branch. The counts are zero when it does not.
+  bool exists = 2;
+  // How many commits the worktree has that it does not, and the other way.
+  uint64 ahead = 3;
+  uint64 behind = 4;
+  // Why the remotes of the repository could not be asked the last time they
+  // were; empty when they answered, or were not asked yet.
+  string trouble = 5;
+}
+
+// Makes a repository known. Asking again for one that is known changes
+// nothing.
+message AddRepository {
+  // An absolute path anywhere inside the repository.
+  string path = 1;
+  // What to call it. Empty: after the directory of its main working tree,
+  // as near as a name can be, with a number if another repository has that
+  // name. The reply tells the name.
+  string name = 2;
+}
+
+// Forgets a repository. Nothing is deleted: its worktrees stay where they
+// are, and git still knows them.
+message RemoveRepository {
+  string name = 1;
+}
+
+// Tells where a repository is now that its directory was moved. It keeps
+// its name; git is made to find its worktrees again, and the sessions that
+// are stopped in the directory that was moved are started in the new one.
+message RelocateRepository {
+  // The name of the repository.
+  string name = 1;
+  // An absolute path anywhere inside it, where it is now.
+  string path = 2;
+}
+
+// Gives a repository another place in the list of repositories, which has the
+// order its users gave it. Their worktrees are listed in that order too.
+message MoveRepository {
+  // The name of the repository.
+  string name = 1;
+  // The name of the one it goes before. Empty: after all the others.
+  string before = 2;
+}
+
+// Gives a worktree another place among those of its repository, which are
+// listed in the order its users gave them. The main working tree is always
+// the first one.
+message MoveWorktree {
+  // The repository: its name, or an absolute path anywhere inside it.
+  string repository = 1;
+  // The name of the worktree.
+  string name = 2;
+  // The name of the one it goes before. Empty: after all the others.
+  string before = 3;
+}
+
+message ListRepositories {}
+
+message ListWorktrees {
+  // A repository: its name, or an absolute path anywhere inside it. Empty:
+  // every repository.
+  string repository = 1;
+}
+
+// Deletes a worktree and makes git forget it. Its branch stays, unless it
+// was asked for too. What the repository keeps for its worktrees elsewhere is
+// cleared by its own script, `.gypaete/teardown`. Refused for the main working tree, and while there is a session in the worktree,
+// running or stopped, that is not one of those to `close`.
+message RemoveWorktree {
+  // The repository: its name, or an absolute path anywhere inside it.
+  string repository = 1;
+  // The name of the worktree.
+  string name = 2;
+  // Also when it holds changes that are not committed, or files git does
+  // not track: they are lost.
+  bool force = 3;
+  // The sessions that are closed for it, by their identifiers: those the
+  // user was told of. One that is not in the worktree is left alone. None
+  // is closed when the worktree is found not to be removable.
+  repeated string close = 4;
+  // Its branch is deleted too, once the worktree is. Git refuses for one that
+  // is not merged: the error says that the branch stays, and the worktree is
+  // gone all the same.
+  bool delete_branch = 5;
+}
+
+// Asks for a name a new worktree of a repository could have, with its
+// branch: one that nothing has at this moment. Nothing is made, and the name
+// is not kept for whoever asked.
+message ProposeWorktree {
+  // The repository: its name, or an absolute path anywhere inside it.
+  string repository = 1;
+}
+
+// Sends the branch a worktree has checked out to the branch of the same name
+// on its remote. Refused when that one has commits the worktree does not.
+message PushBranch {
+  // As in `ListChanges`.
+  string repository = 1;
+  string name = 2;
+}
+
+// Brings a worktree forward to the branch of the same name on its remote, as
+// of the last time it was heard of. Refused when the worktree has commits
+// that one does not: nothing is merged.
+message PullBranch {
+  // As in `ListChanges`.
+  string repository = 1;
+  string name = 2;
+}
+
+// Asks the remotes what they have.
+message FetchRemotes {
+  // The repository, as in `ListChanges`. Empty for all of them.
+  string repository = 1;
+  // Leave out the repositories whose remotes were asked less than this many
+  // seconds ago. Zero when a user asks: they are told what goes wrong, and
+  // can be asked for a password.
+  uint64 unless_within_seconds = 2;
+}
+
+// Gives the branch a worktree has checked out another name. The worktree
+// stays where it is and keeps its own name, and what runs in it goes on.
+// Refused for the main working tree, for a worktree that is on no branch,
+// and when a branch already has the name.
+message RenameBranch {
+  // The repository: its name, or an absolute path anywhere inside it.
+  string repository = 1;
+  // The name of the worktree.
+  string worktree = 2;
+  // What its branch is called from now on.
+  string branch = 3;
+}
+
+message ProposedName {
+  string name = 1;
+}
+
+message RepositoryList {
+  repeated Repository repositories = 1;
+}
+
+message WorktreeList {
+  // Those of one repository follow each other, its main working tree first.
+  repeated Worktree worktrees = 1;
+}
+
+// Sent to the clients that subscribed: the repositories the daemon knows, or
+// the worktrees it made or removed, are no longer what they were. It does not
+// say what changed: whoever shows them asks again (`list_repositories`,
+// `list_worktrees`). Also sent when the agent of a session in a repository
+// ends its turn: it may have committed, or changed branch. What else is done
+// to a repository with git itself, behind the daemon, is not told.
+message WorktreesChanged {}

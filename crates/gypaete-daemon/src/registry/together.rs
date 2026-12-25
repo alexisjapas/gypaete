@@ -24,10 +24,9 @@ use gypaete_proto::{
 use gypaete_term::pty::Command;
 use gypaete_term::{LineText, Snapshot};
 
-use super::{
-    Event, Listing, Pending, Registry, Request, Starting, Work, close_and_wait, emulator, environ,
-    what_runs,
-};
+use super::requests::{Work, close_and_wait, what_runs};
+use super::starting::{Starting, emulator, environ};
+use super::{Event, Listing, Pending, Registry, Request};
 use crate::combine::{CHECK_SCRIPT, Checked, Outcome, Repaired};
 use crate::launcher::Launch;
 use crate::messages::Topic;

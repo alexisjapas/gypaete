@@ -1,0 +1,135 @@
+// Work that is ready to be merged, its merge, and the worktrees a merge made late.
+
+syntax = "proto3";
+
+package gypaete;
+
+// What becomes of a worktree that was ready to be merged and that a merge
+// made late: its agent is asked to take in what the main working tree has,
+// one worktree of a repository at a time.
+message Update {
+  enum Step {
+    STEP_UNSPECIFIED = 0;
+    // Another one comes first: it has its turn once that one is merged.
+    STEP_IN_LINE = 1;
+    // It is its turn, and its agent was not asked yet.
+    STEP_HELD = 2;
+    // Its agent was asked, and has not said that it is ready.
+    STEP_ASKED = 3;
+    // Nothing goes on without the user.
+    STEP_BLOCKED = 4;
+    // It is ready again, and was not merged with the set the user agreed
+    // to, for the reason in words (ADR 0056): it is for the user to merge.
+    STEP_KEPT = 5;
+  }
+  Step step = 1;
+  // In line, the branch of the one that comes just before. Held or blocked,
+  // the reason, in words that follow "because".
+  string words = 2;
+  // The session of the agent that is asked; empty when there is none.
+  string session = 3;
+}
+
+// Work that was said to be ready to be merged.
+message Readiness {
+  // What was done, in the words of whoever said so. Can be empty.
+  string summary = 1;
+  // How many commits the worktree has that the main working tree does not.
+  // None once it is merged: nothing is left to do there.
+  uint64 ahead = 2;
+  // How many commits the main working tree has that the worktree does not:
+  // it moved on since.
+  uint64 behind = 3;
+  // The session this was said from, whose agent has more to say of it;
+  // empty when it was said from none.
+  string session = 4;
+  // When it is behind: what the main working tree has goes with it without
+  // a conflict, and the repository says how the result is tested. It is
+  // still ready then, and is merged once tested with it (ADR 0057). False
+  // from a daemon that does not tell.
+  bool goes_with_main = 5;
+}
+
+// Asks what was committed in a worktree that the main working tree of its
+// repository does not have: what is not merged yet.
+message CompareWorktree {
+  // The repository: its name, or an absolute path anywhere inside it.
+  string repository = 1;
+  // The name of the worktree.
+  string name = 2;
+}
+
+// Says that the work of a worktree is ready to be merged into what the main
+// working tree of its repository has checked out. It holds for the commit
+// that is checked out at this moment. Refused for the main working tree, for
+// a worktree that is on no branch, that holds what is not committed, that
+// has no commit the main working tree lacks, or that lacks one it has.
+message MarkReady {
+  // An absolute path anywhere inside the worktree.
+  string directory = 1;
+  // What was done, in a few words. Can be empty.
+  string summary = 2;
+  // The session this is said from; may be empty.
+  string session = 3;
+}
+
+// Takes `MarkReady` back. Nothing to do for a worktree that was not said to
+// be ready.
+message UnmarkReady {
+  // An absolute path anywhere inside the worktree.
+  string directory = 1;
+}
+
+// Has the agent of a worktree that was ready, and that is late, asked to take
+// in what the main working tree has. It joins the line of those that a merge
+// made late; one whose agent was asked already is asked again. Refused for a
+// worktree that is not known to be late.
+message UpdateWorktree {
+  // The repository: its name, or an absolute path anywhere inside it.
+  string repository = 1;
+  // The name of the worktree.
+  string name = 2;
+}
+
+// Takes a worktree out of that line: its agent is not asked, not after the
+// next merges either, until it is said to be ready again. What was asked
+// already goes on.
+message LeaveWorktree {
+  // The name of the repository.
+  string repository = 1;
+  // The name of the worktree. Empty: all those of the repository.
+  string name = 2;
+}
+
+// Merges a worktree that is ready into what the main working tree has checked
+// out, and removes it with its sessions. The user asks for it: nothing else
+// does. The branch of the main working tree is brought forward to the commit
+// that was said to be ready, and no commit is made. Refused, with nothing
+// merged, when the worktree is not ready any more, when an agent works or
+// waits there, for what `RemoveWorktree` is refused for without `force`, and
+// when git refuses, as for changes of the main working tree that are in the
+// way. The branch stays, unless it was asked for too.
+message MergeWorktree {
+  // The repository: its name, or an absolute path anywhere inside it.
+  string repository = 1;
+  // The name of the worktree.
+  string name = 2;
+  // The commit the user agreed to merge: the one the worktree was listed
+  // with. Refused when it has another one.
+  string head = 3;
+  // The sessions there that the user knows of, which are closed.
+  repeated string close = 4;
+  // As in `RemoveWorktree`.
+  bool delete_branch = 5;
+}
+
+// A worktree next to the main working tree of its repository.
+message Comparison {
+  // The branch the worktree has checked out; empty when it is on none.
+  string branch = 1;
+  // The branch the main working tree has checked out; empty when it is on
+  // none.
+  string base = 2;
+  // How many commits the worktree has that the main working tree does not.
+  uint64 ahead = 3;
+}

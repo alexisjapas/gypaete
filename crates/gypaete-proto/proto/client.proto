@@ -1,0 +1,185 @@
+// The client protocol: what a client sends the daemon, and what it is sent.
+
+syntax = "proto3";
+
+package gypaete;
+
+import "agents.proto";
+import "changes.proto";
+import "handovers.proto";
+import "merging.proto";
+import "proposals.proto";
+import "questions.proto";
+import "repositories.proto";
+import "sessions.proto";
+import "terminal.proto";
+import "together.proto";
+import "usage.proto";
+
+// Client to daemon.
+message ClientMessage {
+  // Echoed in the reply. 0 for a message that expects no reply.
+  uint64 id = 1;
+  // The session the request is about, for the requests that concern one.
+  string session = 2;
+
+  oneof body {
+    // Reply: `SessionList`.
+    ListSessions list_sessions = 10;
+    // From now on, send a `SessionEvent` whenever the list of sessions or
+    // one of them changes. Reply: `Ok`.
+    Subscribe subscribe = 11;
+    // Reply: `Session`.
+    CreateSession create_session = 12;
+    // Start receiving this session's terminal: its frames on request, its
+    // `TerminalEvent`s as they happen. Reply: `Session`.
+    Attach attach = 13;
+    // Reply: `Ok`.
+    Detach detach = 14;
+    // Only when attached. Reply: `Frame`.
+    NextFrame next_frame = 15;
+    // No reply.
+    Input input = 16;
+    // No reply. The size of a session is the last one it was given.
+    Resize resize = 17;
+    // No reply.
+    Scroll scroll = 18;
+    // Hang up on the program if it still runs, and forget the session: what
+    // the daemon kept of it, and what its terminal showed. Reply: `Ok`.
+    CloseSession close_session = 19;
+    // Reply: `Ok`.
+    AgentEvent agent_event = 20;
+    // Reply: `Repository`.
+    AddRepository add_repository = 21;
+    // Reply: `Ok`.
+    RemoveRepository remove_repository = 22;
+    // Reply: `RepositoryList`.
+    ListRepositories list_repositories = 23;
+    // Reply: `WorktreeList`.
+    ListWorktrees list_worktrees = 24;
+    // Reply: `Ok`.
+    RemoveWorktree remove_worktree = 25;
+    // Reply: `Ok`, and then the daemon stops. A client that is hung up on
+    // before it read the reply was answered all the same.
+    StopDaemon stop_daemon = 26;
+    // Reply: `Ok` once every session has ended, and then the daemon stops.
+    // The clients that subscribed are sent `Quitting` first.
+    Quit quit = 27;
+    // Start a session that is stopped again: its program, in the directory
+    // it was in, in the terminal as it was when it stopped. An agent takes
+    // its conversation up again. Reply: `Session`, also for a session that
+    // already runs.
+    StartSession start_session = 28;
+    // Reply: `Ok`.
+    RenameBranch rename_branch = 29;
+    // Reply: `AgentList`.
+    ListAgents list_agents = 30;
+    // Reply: `Ok`.
+    SetAgents set_agents = 31;
+    // Only when attached. No reply. The frames this client is sent of the
+    // session are drawn with these colors, those of the other clients are
+    // not. Programs that ask the terminal for its colors are told the last
+    // ones it was given.
+    Palette set_palette = 32;
+    // Reply: `Repository`.
+    RelocateRepository relocate_repository = 33;
+    ProposeWorktree propose_worktree = 34;
+    // Reply: `Comparison`.
+    CompareWorktree compare_worktree = 35;
+    // Reply: `Comparison`, of the worktree that is now ready.
+    MarkReady mark_ready = 36;
+    // Reply: `Ok`.
+    UnmarkReady unmark_ready = 37;
+    // Reply: `Ok`, once it is merged and removed.
+    MergeWorktree merge_worktree = 38;
+    // Propose to start a session, from the session this is about. One that has
+    // the name of another of its proposals takes its place. `id` is not
+    // read. Refused for a worktree that has an agent which can be handed the
+    // request, and for an agent the user does not keep. Reply: `Ok`.
+    Proposal propose = 39;
+    // Reply: `Ok`, also when it is no longer there.
+    DismissProposal dismiss_proposal = 40;
+    // Reply: `WorktreeChanges`.
+    ListChanges list_changes = 41;
+    // Reply: `ChangedLines`.
+    ReadChange read_change = 42;
+    // Hand a message of the user to the agent of a session, as if they had
+    // typed it there. Reply: `Ok` once it is on its way. Refused while the
+    // agent works or waits for an answer, and for an agent the daemon does
+    // not know how to hand one to.
+    TellAgent tell_agent = 43;
+    // Reply: `Ok`, once it is in the line of those to update.
+    UpdateWorktree update_worktree = 45;
+    // Reply: `Ok`, also when it is in no line.
+    LeaveWorktree leave_worktree = 46;
+    // Reply: `Ok`, once the remote has it.
+    PushBranch push_branch = 47;
+    // Reply: `Ok`, once the worktree has it.
+    PullBranch pull_branch = 48;
+    // Reply: `Ok`, once the remotes answered or, unless a user asked, could
+    // not. The clients that subscribed are told when something changed.
+    FetchRemotes fetch_remotes = 49;
+    // Reply: `Ok`.
+    MoveRepository move_repository = 50;
+    // Pass a request of the user on, from the session this is about to the
+    // agent of another one of the same repository. Reply: `Ok` once the
+    // daemon holds it.
+    HandOver hand_over = 51;
+    // Reply: `Ok`, also when it is no longer there.
+    EndHandover end_handover = 52;
+    // Reply: `Ok`.
+    MoveWorktree move_worktree = 53;
+    // Only when attached, and with a numbering that a frame of the session
+    // gave: a host that gives none does not answer. Reply: `Lines`.
+    ReadLines read_lines = 60;
+    // About what waits for the user. Those of a session, `ask`, `answered`
+    // and `follow`, are about this one.
+    QuestionRequest questions = 70;
+    // Merging several worktrees of a repository at once.
+    TogetherRequest together = 80;
+    // What an agent said of the limits of the account it runs with, from
+    // the session this is about. Reply: `Ok`.
+    Usage report_usage = 90;
+    // Reply: `UsageList`.
+    ListUsage list_usage = 91;
+  }
+}
+
+// Daemon to client.
+message ServerMessage {
+  // The `id` of the request this answers. 0 for an event.
+  uint64 reply_to = 1;
+
+  oneof body {
+    Ok ok = 10;
+    Error error = 11;
+    SessionList sessions = 12;
+    Session session = 13;
+    Frame frame = 14;
+    Repository repository = 15;
+    RepositoryList repositories = 16;
+    WorktreeList worktrees = 17;
+    AgentList agents = 18;
+    ProposedName proposed_name = 19;
+    // 20 to 24 are events.
+    Comparison comparison = 25;
+    WorktreeChanges changes = 26;
+    ChangedLines changed_lines = 27;
+    Lines lines = 60;
+    QuestionList questions = 70;
+    uint64 number = 71;
+    Document document = 72;
+    Combination combination = 80;
+    Note note = 82;
+
+    SessionEvent session_event = 20;
+    TerminalEvent terminal_event = 21;
+    WorktreesChanged worktrees_changed = 22;
+    Quitting quitting = 23;
+    AgentsChanged agents_changed = 24;
+    QuestionsChanged questions_changed = 73;
+    MergedTogether merged_together = 81;
+    UsageList usage = 90;
+    UsageChanged usage_changed = 91;
+  }
+}
