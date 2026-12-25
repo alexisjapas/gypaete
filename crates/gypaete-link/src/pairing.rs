@@ -27,7 +27,7 @@ use gypaete_proto::local::is_computer_name;
 use iroh::endpoint::{Connection, RecvStream, SendStream};
 use iroh::{EndpointAddr, TransportAddr};
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufRead, AsyncWrite, BufReader};
+use tokio::io::{AsyncBufRead, AsyncReadExt, AsyncWrite, BufReader};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
 
@@ -151,10 +151,17 @@ impl Peer {
         }
     }
 
-    /// Ends the connection once what was said is sent.
+    /// Ends the connection once the other end has said all it had to say.
+    /// What is sent but not yet read there is dropped when the connection
+    /// closes, a "no" included: each end finishes what it says only once it
+    /// has heard what it needs, so its end of the stream comes after that.
     async fn end(mut self) {
         let _ = self.send.finish();
-        let _ = tokio::time::timeout(Duration::from_secs(2), self.send.stopped()).await;
+        let drained = async {
+            let mut buffer = [0; 1024];
+            while matches!(self.recv.read(&mut buffer).await, Ok(1..)) {}
+        };
+        let _ = tokio::time::timeout(Duration::from_secs(2), drained).await;
         self.connection.close(close_code(close::DONE), b"done");
     }
 }
