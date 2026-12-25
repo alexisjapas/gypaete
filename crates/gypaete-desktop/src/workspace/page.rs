@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use gpui::{AnyElement, ClickEvent, Context, Div, SharedString, Window, div, img, prelude::*, px};
+use gpui::{AnyElement, ClickEvent, Context, Div, SharedString, Window, div, img, prelude::*};
 
 use super::look::{Look, button};
 use super::{Selection, Workspace};
@@ -16,6 +16,7 @@ use crate::places::{self, Place};
 use crate::split::Layout;
 use crate::status;
 use crate::theme::{PAGE_TITLE_SIZE, TITLE_FONT};
+use crate::zoom::px;
 
 /// What is being made is said in the place of its terminal from here on:
 /// most of the time it is there before.
@@ -183,7 +184,7 @@ impl Workspace {
                 self.settings_page(look, cx)
             })
         } else if self.is_side_whole() {
-            self.side_page(look, window, cx)
+            self.side_page(look, cx)
         } else if gone.is_some() {
             None
         } else {

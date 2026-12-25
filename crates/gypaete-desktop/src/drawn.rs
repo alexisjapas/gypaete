@@ -41,6 +41,13 @@ impl Drawn {
     pub(crate) fn at(&self, name: &str) -> Option<Bounds<Pixels>> {
         self.0.borrow().get(name).copied()
     }
+
+    /// Everything that was drawn in the last frame.
+    #[cfg(test)]
+    pub(crate) fn all(&self) -> Vec<(String, Bounds<Pixels>)> {
+        let all = self.0.borrow();
+        all.iter().map(|(name, at)| (name.clone(), *at)).collect()
+    }
 }
 
 /// Something that is drawn, and that the tests can ask about by a name.

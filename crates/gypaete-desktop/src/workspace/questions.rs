@@ -14,7 +14,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui::{
     App, Bounds, ClipboardItem, Context, Entity, FocusHandle, Focusable, KeyDownEvent,
-    ListAlignment, ListState, Pixels, Subscription, Window, prelude::*, px,
+    ListAlignment, ListState, Pixels, Subscription, Window, prelude::*,
 };
 use gypaete_client::{
     self as client, ClientError, Document, FollowUp, QueryAnswer, Question, QuestionChange,
@@ -33,7 +33,7 @@ use crate::text_box::{Inks, TextBox, TextBoxEvent};
 use crate::{describe, status, zoom};
 
 /// How far beyond the page the blocks of a document are laid out.
-const BEYOND: Pixels = px(800.);
+const BEYOND: Pixels = gpui::px(800.);
 
 /// One line of the list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

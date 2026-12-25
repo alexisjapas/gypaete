@@ -15,7 +15,7 @@ use std::time::Instant;
 
 use gpui::{
     AnyElement, App, Bounds, FontWeight, Hsla, Pixels, SharedString, canvas, div, fill, point,
-    prelude::*, px, size,
+    prelude::*, size,
 };
 use gypaete_term::Rgb;
 
@@ -29,14 +29,15 @@ use crate::status::Mark;
 use crate::terminal_element::to_hsla;
 use crate::theme::{Colors, Theme};
 use crate::voices::Voices;
+use crate::zoom::{self, Px, px};
 
 /// With less room than this under the top of the list, the head of the bird
 /// would be cut: nothing falls.
-const LEAST_ROOM: Pixels = px(48.);
+const LEAST_ROOM: Px = Px(48.);
 /// How high the line under the list is. What lies there covers it: the line
 /// around the bones and the feet of the bird is one pixel lower than they
 /// are.
-pub(super) const GROUND: Pixels = px(1.);
+pub(super) const GROUND: Px = Px(1.);
 
 /// What the line of a worktree says.
 #[derive(Clone)]
@@ -128,7 +129,7 @@ impl Bones {
     /// Makes a line fall from where it was last drawn.
     fn fall(&mut self, (line, words): Line, folded: bool, now: Instant) {
         let mut room = self.room.get();
-        room.size.height -= GROUND;
+        room.size.height -= GROUND.on_screen();
         if room.size.height < LEAST_ROOM || room.size.width <= px(0.) {
             return;
         }
@@ -139,13 +140,13 @@ impl Bones {
         let playing = self.playing.get_or_insert_with(|| {
             let (wide, high) = (room.size.width, room.size.height);
             Playing {
-                scene: Scene::new(seed, wide.as_f32().into(), high.as_f32().into()),
+                scene: Scene::new(seed, unzoomed(wide), unzoomed(high)),
                 since: now,
                 words: Vec::new(),
                 folded,
             }
         });
-        let whole = |length: Pixels| f64::from(length.as_f32().round());
+        let whole = |length: Pixels| unzoomed(length).round();
         // Counted from the ground: the window may have had another height when
         // the first one fell. A line that was out of sight falls from the edge
         // it was behind.
@@ -162,6 +163,12 @@ impl Bones {
         playing.scene.fall(line, at);
         playing.words.push(words);
     }
+}
+
+/// A size of the window as one of the scene, which knows nothing of the
+/// zoom: it is drawn with it.
+fn unzoomed(length: Pixels) -> f64 {
+    zoom::without(length).as_f32().into()
 }
 
 impl Workspace {

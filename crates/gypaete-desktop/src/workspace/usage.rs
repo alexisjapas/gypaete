@@ -10,17 +10,18 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use gpui::{AnyElement, Context, Hsla, SharedString, Window, div, prelude::*, px};
+use gpui::{AnyElement, Context, Hsla, SharedString, Window, div, prelude::*};
 use gypaete_client::{AgentInfo, Usage, UsageLimit};
 
 use super::Workspace;
 use super::look::{Look, Tip};
 use crate::drawn::Named as _;
 use crate::theme::Words as _;
+use crate::zoom::{Px, px};
 
 /// How high the bar is, and how wide a gauge is.
-const HEIGHT: gpui::Pixels = px(26.);
-const GAUGE: gpui::Pixels = px(64.);
+const HEIGHT: Px = Px(26.);
+const GAUGE: Px = Px(64.);
 
 /// The time, in seconds since the Unix epoch.
 pub(super) fn now() -> i64 {

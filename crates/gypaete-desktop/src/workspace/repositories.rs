@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use gpui::{Context, PathPromptOptions, Window, div, prelude::*, px};
+use gpui::{Context, PathPromptOptions, Window, div, prelude::*};
 use gypaete_client::{CreateSession, InWorktree, RepositoryInfo, WorktreeInfo};
 
 use super::look::Look;
@@ -17,6 +17,7 @@ use crate::menu::Runs;
 use crate::places::{self, Place};
 use crate::task_prompt::{RenamePrompt, WorktreePrompt};
 use crate::theme::{PAGE_TITLE_SIZE, TITLE_FONT};
+use crate::zoom::px;
 
 impl Workspace {
     /// Asks the daemon of this computer again for the worktrees it knows,

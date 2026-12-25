@@ -230,10 +230,13 @@ the program.
   lay the windows out again (`workspace/frame.rs`). Another setting
   stops all that moves in it.
   The zoom (`zoom.rs`) is one for the application, kept with the settings,
-  and reaches the terminals and what is read beside them, not the rest of the
-  window. A window carries it as its rem size, which nothing else follows:
-  the other sizes of the window are in pixels. The pages that are read give
-  their sizes in rems, and a terminal multiplies its font by it: the cells it
+  and reaches all of the window
+  ([ADR-0065](adr/0065-one-zoom-for-the-whole-window.md), proposed). GPUI has
+  none: sizes are written as they are at 100%, with the `px` of `zoom.rs` or as
+  a `Px`, which multiply them, and `gpui::px` is only for what is measured on
+  the screen already. The list keeps its width without zoom, and is folded
+  while a zoomed window has no room for its words. A terminal multiplies its
+  font by the zoom: the cells it
   measures in the next frame give it another grid, which its program is told
   as when the window is resized.
   The marble behind the list and the tabs, which is one stone, and behind a

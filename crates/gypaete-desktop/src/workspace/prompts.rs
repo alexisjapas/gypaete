@@ -1,7 +1,7 @@
 //! What the user types in the window itself: the task an agent starts
 //! with, the name of a new worktree and the new name of a branch.
 
-use gpui::{ClickEvent, Context, Div, SharedString, Window, div, prelude::*, px};
+use gpui::{ClickEvent, Context, Div, SharedString, Window, div, prelude::*};
 use gypaete_client::CreateSession;
 
 use super::look::{Look, asked, button, chip, main_button, small};
@@ -13,6 +13,7 @@ use crate::task_prompt::{
     self, Named, RenamePrompt, Task as AskedTask, TaskPrompt, Unfinished, WorktreePrompt,
 };
 use crate::theme::Words;
+use crate::zoom::px;
 
 /// How many characters of what is typed for a task fit there.
 const PROMPT_CHARACTERS: usize = 44;

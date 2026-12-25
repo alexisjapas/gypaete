@@ -8,8 +8,7 @@
 use std::collections::HashMap;
 
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, FontWeight, Pixels, SharedString, Window, div,
-    prelude::*, px,
+    AnyElement, ClickEvent, Context, Div, FontWeight, Pixels, SharedString, Window, div, prelude::*,
 };
 use gypaete_client::{
     Candidate, Client, ClientError, Combination, Conflict, MergeTogether, MergedTogether,
@@ -31,6 +30,7 @@ use crate::status::{self, About, Mark, Notice};
 use crate::theme::Colors;
 use crate::theme::Words as _;
 use crate::voices::Voices;
+use crate::zoom::{Px, px};
 
 /// The worktree where an agent writes the script that runs the tests.
 const SCRIPT_WORKTREE: &str = "check-script";
@@ -261,18 +261,18 @@ fn news(repository: &str, together: &Together) -> Option<Notice> {
 /// drawn under that of a merge.
 pub(super) fn further(line: &Line) -> Pixels {
     match line.merge {
-        Some(merge) if !merge.folder => UNDER,
+        Some(merge) if !merge.folder => UNDER.on_screen(),
         _ => Pixels::ZERO,
     }
 }
 
 /// How much further the worktrees of a merge are than its line: under its
 /// mark.
-const UNDER: Pixels = px(28.);
+const UNDER: Px = Px(28.);
 
 /// Where the green of a merge goes down, from under its mark: the room
 /// around the list, the tie, and the room in the line before the mark.
-const UNDER_THE_MARK: Pixels = px(8. + 28. + 1. + 9. + 8. - 1.5);
+const UNDER_THE_MARK: Px = Px(8. + 28. + 1. + 9. + 8. - 1.5);
 
 /// What ties the line of a merge, or of one of its worktrees, to the tree:
 /// the thin line of the repository as for every worktree, and the thick

@@ -792,7 +792,7 @@ impl Harness {
                 let view = view.read(cx);
                 let layout = view.layout.expect("a frame was drawn");
                 (
-                    measure_cell(&view.font, view.font_size * zoom::factor(window), window),
+                    measure_cell(&view.font, view.font_size * zoom::factor(), window),
                     layout.origin,
                 )
             })

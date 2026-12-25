@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 
-use gpui::{App, Bounds, Global, Pixels, Size, WindowBounds, px, size};
+use gpui::{App, Bounds, Global, Pixels, Size, WindowBounds, size};
 use gypaete_client::SessionId;
 use serde_json::{Value, json};
 
@@ -21,7 +21,7 @@ use crate::places::Place;
 use crate::split::{Axis, Layout, Part, Split};
 
 /// The least a window that is opened has, whatever was kept.
-const LEAST: Size<Pixels> = size(px(480.), px(160.));
+const LEAST: Size<Pixels> = size(gpui::px(480.), gpui::px(160.));
 /// How deep a layout that is read can be: far more than a screen has room
 /// for.
 const DEEPEST: usize = 16;
@@ -155,7 +155,7 @@ impl Left {
         let id = |value: &Value| value.as_str().map(SessionId::new);
         let length = |at: usize| {
             let length = kept["size"][at].as_f64()?;
-            (length.is_finite() && length > 0.).then(|| px(length as f32))
+            (length.is_finite() && length > 0.).then(|| gpui::px(length as f32))
         };
         let pages = |kept: &Value| {
             let pages = list(&kept["pages"]).iter();
@@ -348,6 +348,7 @@ pub(crate) fn kept(cx: &App) -> Left {
 mod tests {
     use super::*;
     use crate::comments::tests::{comment, quoted};
+    use crate::zoom::px;
     use gypaete_client::{LineChange, QueryAnswer};
 
     fn id(name: &str) -> SessionId {

@@ -12,7 +12,9 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use gpui::{Pixels, px};
+use gpui::Pixels;
+
+use crate::zoom::px;
 use gypaete_client::{SessionId, SessionInfo, WorktreeInfo, worktree_label};
 
 use crate::computers;

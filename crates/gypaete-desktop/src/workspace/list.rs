@@ -4,7 +4,7 @@
 
 use gpui::{
     AnyElement, ClickEvent, Context, EmptyView, FontWeight, Hsla, MouseButton, MouseDownEvent,
-    Pixels, Window, div, font, img, prelude::*, px,
+    Pixels, Window, div, font, img, prelude::*,
 };
 use gypaete_client::{SessionInfo, Status, WorktreeInfo};
 
@@ -23,34 +23,35 @@ use crate::places::{self, Line, Place, Row};
 use crate::status::{self, Mark};
 use crate::theme::{Colors, TEXT_FONT, TITLE_FONT, Theme, Words};
 use crate::voices::Voices;
+use crate::zoom::{Px, px};
 
 /// The room the number of agents that wait takes next to the name of the
 /// window, with what is around it.
-const WAITING_WIDTH: Pixels = px(96.);
+const WAITING_WIDTH: Px = Px(96.);
 
 /// What is under the list.
 const ADD_A_REPOSITORY: &str = "+ Add a repository";
 const SETTINGS: &str = "Settings";
 /// How wide the dot that says whether the other computers come in is, and
 /// how high.
-pub(super) const INDICATOR_DOT: Pixels = px(7.);
+pub(super) const INDICATOR_DOT: Px = Px(7.);
 
 /// How far the eye is from the side of the window: in the middle of a folded
 /// list.
-const EYE_LEFT: Pixels = px(22.);
+const EYE_LEFT: Px = Px(22.);
 
 /// What the list has besides its words: the line between it and the
 /// terminal, and what is lost by rounding.
-const AROUND_WORDS: Pixels = px(3.);
+const AROUND_WORDS: Px = Px(3.);
 
 /// How wide words are on one line, in the voices they are said in.
 /// Between the name of a branch and how far it is from its remote.
-const DISTANCE_GAP: Pixels = px(6.);
+const DISTANCE_GAP: Px = Px(6.);
 
 /// The least side of the square that holds the number of tabs, and the room
 /// inside it around the number.
-const TAB_COUNT_SIDE: Pixels = px(9.);
-const TAB_COUNT_PADDING: Pixels = px(3.);
+const TAB_COUNT_SIDE: Px = Px(9.);
+const TAB_COUNT_PADDING: Px = Px(3.);
 
 /// The number of tabs of a line, in a small square with an edge, as phone
 /// browsers show theirs: a thing of its own, not one more number beside
@@ -76,14 +77,14 @@ fn width_of(
     words: &Voices,
     family: &'static str,
     weight: FontWeight,
-    size: Pixels,
+    size: Px,
     window: &Window,
 ) -> Pixels {
     let font = gpui::Font {
         weight,
         ..font(family)
     };
-    words.width(&font, size, window)
+    words.width(&font, size.on_screen(), window)
 }
 
 /// How wide what is under the list is when all of it is in words. The
@@ -517,12 +518,13 @@ impl Workspace {
     /// large as the others: the names are in one column.
     pub(super) fn mark_of_line(
         &self,
-        side: Pixels,
+        side: impl Into<Pixels>,
         mark: Option<Mark>,
         selected: bool,
         dim: Hsla,
         look: Look,
     ) -> AnyElement {
+        let side = side.into();
         let Some(mark) = mark else {
             return div()
                 .flex_shrink_0()
@@ -581,7 +583,7 @@ impl Workspace {
     /// How wide the list has to be for all that is written in it to be
     /// read. What an agent says takes two lines when it is long.
     fn width_of_words(&self, window: &Window) -> Pixels {
-        let wide = |words: &Voices, family: &'static str, weight: FontWeight, size: Pixels| {
+        let wide = |words: &Voices, family: &'static str, weight: FontWeight, size: Px| {
             width_of(words, family, weight, size, window)
         };
         let small = |words: &Voices| wide(words, TEXT_FONT, FontWeight::NORMAL, SMALL_TEXT_SIZE);
@@ -620,7 +622,7 @@ impl Workspace {
             let count = self
                 .tabs_of_line(&place, &tabs)
                 .map_or(Pixels::ZERO, |(count, _)| {
-                    small(&Voices::theirs(count.to_string())).max(TAB_COUNT_SIDE)
+                    small(&Voices::theirs(count.to_string())).max(TAB_COUNT_SIDE.on_screen())
                         + TAB_COUNT_PADDING * 2.
                         + px(2. + 9.)
                 });
