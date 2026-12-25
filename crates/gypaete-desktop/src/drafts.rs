@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use gypaete_client::{QueryAnswer, Question, QuestionList};
+use gypaete_client::{QueryAnswer, Question, QuestionList, QuestionStep};
 use serde_json::{Value, json};
 
 /// By the number of the question, one answer for each of its queries.
@@ -27,43 +27,24 @@ pub(crate) fn answered(answers: &[QueryAnswer]) -> usize {
 }
 
 /// Lets go of what is about questions that do not wait for an answer any
-/// more. What an agent asks again, in the place of what it had asked, keeps
-/// what was written, and what was chosen among the same choices.
-pub(crate) fn settle(drafts: &mut Drafts, before: &QuestionList, now: &QuestionList) {
-    let is_open = |id: u64| {
+/// more. A question its agent took back or replaced keeps what was written
+/// for it, to be read there (ADR 0054): what replaces it starts empty, as
+/// the owner chose.
+pub(crate) fn settle(drafts: &mut Drafts, now: &QuestionList) {
+    drafts.retain(|id, _| {
         let mut questions = now.questions.iter();
-        questions.any(|question| question.id == id && question.is_open())
-    };
-    let gone: Vec<u64> = drafts.keys().copied().filter(|id| !is_open(*id)).collect();
-    for id in gone {
-        let Some(answers) = drafts.remove(&id) else {
-            continue;
-        };
-        if now.questions.iter().any(|question| question.id == id) {
-            continue;
-        }
-        let Some(old) = before.questions.iter().find(|question| question.id == id) else {
-            continue;
-        };
-        let again = now.questions.iter().find(|question| {
-            question.is_open()
-                && question.id > id
-                && question.session == old.session
-                && question.title == old.title
-        });
-        let Some(again) = again else {
-            continue;
-        };
-        let kept = answers.into_iter().enumerate().map(|(index, answer)| {
-            let choices = |question: &Question| question.queries.get(index).cloned();
-            QueryAnswer {
-                choice: answer.choice.filter(|_| choices(old) == choices(again)),
-                note: answer.note,
-            }
-        });
-        let kept = kept.collect();
-        drafts.entry(again.id).or_insert(kept);
-    }
+        questions.any(|question| question.id == *id && keeps_its_draft(question))
+    });
+}
+
+/// Whether what was written for a question is kept: while it waits, and
+/// once its agent no longer asks it.
+pub(crate) fn keeps_its_draft(question: &Question) -> bool {
+    question.is_open()
+        || matches!(
+            question.step,
+            QuestionStep::Withdrawn(_) | QuestionStep::Replaced(_)
+        )
 }
 
 pub(crate) fn to_json(drafts: &Drafts) -> Value {
@@ -94,7 +75,7 @@ pub(crate) fn from_json(kept: &Value) -> Drafts {
 
 #[cfg(test)]
 mod tests {
-    use gypaete_client::{Query, QuestionStep, SessionId};
+    use gypaete_client::{Query, SessionId};
 
     use super::*;
 
@@ -133,13 +114,13 @@ mod tests {
     fn what_was_chosen_is_there_until_it_is_sent() {
         let open = list(vec![question(1, QuestionStep::Open)]);
         let mut drafts = Drafts::from([(1, vec![answer(Some(1), "Not yet.")])]);
-        settle(&mut drafts, &QuestionList::default(), &open);
+        settle(&mut drafts, &open);
         let answers = of(&drafts, &open.questions[0]);
         assert_eq!(answers, [answer(Some(1), "Not yet."), answer(None, "")]);
         assert_eq!(answered(&answers), 1);
 
         let sent = list(vec![question(1, QuestionStep::Written)]);
-        settle(&mut drafts, &open, &sent);
+        settle(&mut drafts, &sent);
         assert_eq!(drafts, Drafts::new());
         // Once it is taken back, it starts from what it was.
         let mut back = question(1, QuestionStep::Open);
@@ -148,16 +129,17 @@ mod tests {
     }
 
     #[test]
-    fn what_was_written_goes_to_the_question_that_takes_the_place_of_another() {
-        let before = list(vec![question(1, QuestionStep::Open)]);
-        let mut again = question(2, QuestionStep::Open);
-        again.queries[1].choices.push("Later".to_owned());
+    fn what_was_written_stays_with_a_question_its_agent_no_longer_asks() {
         let draft = vec![answer(Some(1), ""), answer(Some(0), "But why?")];
-        let mut drafts = Drafts::from([(1, draft)]);
-        settle(&mut drafts, &before, &list(vec![again]));
-        let kept = vec![answer(Some(1), ""), answer(None, "But why?")];
-        assert_eq!(drafts, Drafts::from([(2, kept)]));
-        settle(&mut drafts, &before, &list(Vec::new()));
+        let mut drafts = Drafts::from([(1, draft.clone()), (2, draft.clone())]);
+        let replaced = question(1, QuestionStep::Replaced(3));
+        let withdrawn = question(2, QuestionStep::Withdrawn("Not needed.".to_owned()));
+        let again = question(3, QuestionStep::Open);
+        settle(&mut drafts, &list(vec![replaced, withdrawn, again.clone()]));
+        assert_eq!(drafts, Drafts::from([(1, draft.clone()), (2, draft)]));
+        // What replaces it starts empty.
+        assert_eq!(of(&drafts, &again), [answer(None, ""), answer(None, "")]);
+        settle(&mut drafts, &list(vec![again]));
         assert_eq!(drafts, Drafts::new());
     }
 

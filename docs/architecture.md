@@ -1118,7 +1118,7 @@ command line, and from the window for what is said at the end:
   agent takes back one of its open questions with `--withdraw <number>`, or
   asks another in its place with `--replaces <number>`; what it takes back or
   replaces stays among what is over, with why or by what
-  ([ADR-0054](adr/0054-an-agent-keeps-what-it-asks-up-to-date.md), proposed).
+  ([ADR-0054](adr/0054-an-agent-keeps-what-it-asks-up-to-date.md)).
   What `ask` answers lists the other open questions of the session. As a
   turn of the session ends, the daemon reads again the files of its open
   questions; one that changed is marked, and the `Stop` hook of Claude Code

@@ -1,6 +1,6 @@
 # ADR-0054: An agent keeps what it asks up to date
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-25
 - Refines: [ADR-0043](0043-what-waits-for-the-user-is-kept-in-one-panel.md)
   and [ADR-0046](0046-a-question-is-shown-beside-the-agent-that-asks-it.md)
@@ -62,12 +62,15 @@ pill and the count. It stays among what is over, as an answered question
 does, and opens there to be read. The question that replaces says, above its
 title, which one it replaces, with a way to read it.
 
-**What the user was writing is not lost.** When the question on the screen is
-replaced, the panel goes to the new one and says so; what they wrote goes with
-it, and what they chose too, for each question whose choices did not change.
-When it is taken back, the panel stays on it if they had chosen or written
-something: it says that it was taken back and why, shows what they wrote, and
-offers to copy it. Otherwise it goes, as an answered question does.
+**What the user was writing is not lost**, and stays where it was written, as
+the owner chose on drawings on 2026-12-25. When the question on the screen is
+replaced, the panel goes to the new one, which starts empty and says above its
+title which one it replaces, and that what they had begun stays with it. When
+it is taken back, the panel goes on to the next question of that agent, or
+closes, as for an answered question; if they had chosen or written something,
+a line under the tabs says which question was taken back and why, with "Show
+it". Either way, what they wrote is read on the old question, among what is
+over.
 
 **A document is read again as the turn of its agent ends.** The command keeps
 where the file is, besides its text. When a turn of the session ends, the
@@ -125,6 +128,12 @@ is there for every agent.
   perhaps hours.
 - **Telling the agent at its start** to keep its questions up to date. Paid
   for by every conversation, and forgotten by the time it matters.
+- **The panel staying on a question taken back**, over, with what was
+  written and a button to copy it. Nothing moves under the eyes of the user.
+  The owner chose that the panel go on, with a line that says what went.
+- **What was written going to the question that replaces**, its notes, and
+  its choices where they are the same. Less to write again. The owner chose
+  that the new question start empty: it may ask something else.
 - **Deleting what is replaced**, as before. Simpler. The history would not
   say what was asked, and the user could not find the question they were
   reading.

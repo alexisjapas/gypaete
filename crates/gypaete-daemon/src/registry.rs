@@ -1799,12 +1799,14 @@ impl Registry {
             }
             // What it asked about may have changed in its turn: it is told
             // before the user reads what is no longer so.
-            AgentEventKind::TurnEnded if takes_note => {
+            // The question says so for every agent; only one that can be
+            // told is.
+            AgentEventKind::TurnEnded => {
                 let note = self.questions.at_turn_end(session);
                 if note.is_some() {
                     self.announce(&ServerEvent::QuestionsChanged, Vec::new());
                 }
-                note
+                note.filter(|_| takes_note)
             }
             _ => None,
         };

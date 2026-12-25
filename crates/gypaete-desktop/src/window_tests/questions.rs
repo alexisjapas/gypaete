@@ -933,3 +933,89 @@ fn a_sheet_is_read_beside_its_agent_and_waits_for_nothing() {
     harness.click_on(&format!("sheet:{last}"));
     assert_eq!(sheet(&mut harness), Some(last));
 }
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn what_its_agent_no_longer_asks_goes_and_says_so() {
+    let mut harness = Harness::start("printf one; cat");
+    let agents = agents_in(&mut harness, &["two-computers"]);
+    let here = &agents[0];
+    turn(&mut harness, here, None);
+    let first = ask(&mut harness, here, merge_together());
+    harness.wait_for_window("it is shown", |window| {
+        window.question_shown() == Some(first)
+    });
+    reach(&mut harness, "choice:0:0");
+    let draft = harness.act_for(|window| window.draft_of(first).cloned());
+    assert!(draft.is_some());
+
+    // Replaced, the panel goes to what replaces it, which starts empty and
+    // says what it replaces. What was begun stays with the one before.
+    let instead = Ask {
+        replaces: Some(first),
+        ..one_panel()
+    };
+    let second = ask(&mut harness, here, instead);
+    wait_for_step(&mut harness, first, &QuestionStep::Replaced(second));
+    assert_eq!(panel(&mut harness), Some(second));
+    assert!(is_drawn(&mut harness, "replaces"));
+    assert_eq!(
+        harness.act_for(|window| window.draft_of(second).cloned()),
+        None
+    );
+    assert_eq!(
+        harness.act_for(|window| window.draft_of(first).cloned()),
+        draft
+    );
+    harness.picture("question_replaces");
+    harness.click_on("read-replaced");
+    assert_eq!(panel(&mut harness), Some(first));
+    assert!(is_drawn(&mut harness, "show-replacing"));
+    harness.click_on("show-replacing");
+    assert_eq!(panel(&mut harness), Some(second));
+
+    // Its document changed in the turn of its agent: the card says so.
+    let path = harness.connector.runtime_dir.path().join("0054.md");
+    std::fs::write(&path, "# Before\n").expect("write");
+    let with_file = Ask {
+        document: Some(Document {
+            name: "0054.md".to_owned(),
+            text: "# Before\n".to_owned(),
+            path: path.to_string_lossy().into_owned(),
+        }),
+        ..merge_together()
+    };
+    let third = ask(&mut harness, here, with_file);
+    std::fs::write(&path, "# After\n").expect("write");
+    harness.report(here, AgentEvent::new(AgentEventKind::TurnEnded));
+    harness.wait_for_window("it is marked", |window| {
+        let mut questions = window.known_questions().questions.iter();
+        questions.any(|question| question.id == third && question.document_changed)
+    });
+
+    // Taken back while it is being answered: the panel goes on to what is
+    // left, and a line says what went.
+    select(&mut harness, here);
+    harness.act(|window, w, cx| window.show_question(second, w, cx));
+    assert_eq!(panel(&mut harness), Some(second));
+    reach(&mut harness, "choice:0:0");
+    let session = here.clone();
+    client(&harness)
+        .withdraw_question(&session, second, "You said more since.")
+        .expect("it is taken back");
+    let withdrawn = QuestionStep::Withdrawn("You said more since.".to_owned());
+    wait_for_step(&mut harness, second, &withdrawn);
+    assert_eq!(panel(&mut harness), Some(third));
+    assert!(is_drawn(&mut harness, "question-gone"));
+    assert!(is_drawn(&mut harness, "document-changed"));
+    harness.picture("question_gone");
+    harness.click_on("show-gone");
+    assert_eq!(panel(&mut harness), Some(second));
+    assert!(!is_drawn(&mut harness, "question-gone"));
+    // What was chosen is still there to be read.
+    assert!(
+        harness
+            .act_for(|window| window.draft_of(second).cloned())
+            .is_some()
+    );
+}

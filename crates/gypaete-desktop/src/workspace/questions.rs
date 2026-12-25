@@ -87,6 +87,9 @@ pub(super) struct Questions {
     picked: Option<u64>,
     /// The session whose panel the user closed, while they stay on it.
     dismissed: Option<SessionId>,
+    /// The question on the screen that its agent took back while the user
+    /// was answering it: a line says so, under the tabs (ADR 0054).
+    pub(super) gone: Option<u64>,
     /// The session that was looked at the last time the panel was seen to.
     seen: Option<SessionId>,
     /// The list of all that waits is unfolded, under the pill.
@@ -119,6 +122,7 @@ impl Questions {
             panel: None,
             picked: None,
             dismissed: None,
+            gone: None,
             seen: None,
             overview: false,
             pill: Rc::default(),
@@ -279,7 +283,7 @@ impl Workspace {
         questions.refused = None;
         let is_first = !std::mem::replace(&mut questions.known, true);
         let before = std::mem::replace(&mut questions.list, list);
-        drafts::settle(&mut questions.drafts, &before, &questions.list);
+        drafts::settle(&mut questions.drafts, &questions.list);
         let is_new =
             |question: &&Question| !before.questions.iter().any(|known| known.id == question.id);
         let news: Vec<Question> = questions
@@ -293,19 +297,31 @@ impl Workspace {
         if let Some(picked) = questions.picked {
             let was = before.questions.iter().find(|known| known.id == picked);
             let now = questions.question(picked);
-            match (was, now) {
-                // What the user asked for is over: it goes, as one that
-                // opened by itself does. One that was over already stays,
-                // to be read.
-                (Some(was), Some(now)) if !was.step.is_over() && now.step.is_over() => {
-                    questions.picked = None;
-                }
-                // What replaces it is what was shown.
-                (Some(old), None) => {
-                    let again = news
-                        .iter()
-                        .find(|new| new.session == old.session && new.title == old.title);
-                    questions.picked = again.map(|again| again.id);
+            // What the user asked for is over: it goes, as one that opened
+            // by itself does. One that was over already stays, to be read.
+            if let (Some(was), Some(now)) = (was, now)
+                && !was.step.is_over()
+                && now.step.is_over()
+            {
+                questions.picked = None;
+            }
+        }
+        // What its agent no longer asks, on the screen (ADR 0054): the panel
+        // goes to what replaces it, or to what comes next, and a line says
+        // what went if the user had begun to answer.
+        if let Some(shown) = questions.panel
+            && before
+                .questions
+                .iter()
+                .any(|known| known.id == shown && !known.step.is_over())
+        {
+            match questions.question(shown).map(|now| &now.step) {
+                Some(QuestionStep::Replaced(by)) => questions.picked = Some(*by),
+                Some(QuestionStep::Withdrawn(_)) => {
+                    let draft = questions.drafts.get(&shown);
+                    if draft.is_some_and(|draft| drafts::answered(draft) > 0) {
+                        questions.gone = Some(shown);
+                    }
                 }
                 _ => {}
             }
@@ -521,6 +537,7 @@ impl Workspace {
             self.questions.seen = looked_at;
             self.questions.dismissed = None;
             self.questions.picked = None;
+            self.questions.gone = None;
         }
         let before = self.questions.panel;
         let id = self.question_to_show();
@@ -775,7 +792,7 @@ impl Workspace {
     /// What there is to give for a question: what was chosen, or what was
     /// sent already.
     fn answers_of(&self, question: &Question) -> Vec<QueryAnswer> {
-        if question.is_open() {
+        if drafts::keeps_its_draft(question) {
             drafts::of(&self.questions.drafts, question)
         } else {
             question.answers.clone()
