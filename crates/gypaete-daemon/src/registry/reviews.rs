@@ -257,6 +257,9 @@ impl Registry {
                 let _ = events.send(Event::Review(Box::new(readied)));
                 if done {
                     let _ = events.send(Event::WorktreesChanged);
+                    // Its pictures are drawn as soon as it is ready, whether a
+                    // window lists it or not (ADR 0059).
+                    repositories.draw_when_ready(&directory);
                 }
             });
         if let Err(error) = spawned {

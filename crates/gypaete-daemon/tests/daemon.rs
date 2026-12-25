@@ -6783,6 +6783,11 @@ fn the_window_is_drawn_before_and_after_a_change_that_is_ready_and_compared() {
         picture(&path.join("scenes/merge.png"), Some((7, 3)));
         picture(&path.join("scenes/new.png"), None);
     });
+    // It is drawn without being asked: nothing listed the worktrees yet.
+    let drawn = || std::fs::read_to_string(out.join("drawn")).unwrap_or_default();
+    while drawn().lines().count() < 2 {
+        client.event(|event| *event == ServerEvent::WorktreesChanged);
+    }
     let pictures_of = |client: &mut TestClient, name: &str| {
         let worktrees = client.worktrees("app");
         let worktree = worktrees.iter().find(|worktree| worktree.name == name);

@@ -150,6 +150,14 @@ impl Repositories {
             .join(name.replace('%', "%25").replace('/', "%2F"))
     }
 
+    /// Asks for what is to be drawn of the worktrees of the repository
+    /// `directory` is in, once one of them was said to be ready.
+    pub(crate) fn draw_when_ready(&self, directory: &str) {
+        if let Err(error) = self.worktrees(directory) {
+            log::warn!("cannot tell what to draw: {}", error.message);
+        }
+    }
+
     /// Says, of each worktree of one repository that is ready, what was
     /// drawn of it, and asks for what was not. The main working tree is the
     /// first of `worktrees`.
