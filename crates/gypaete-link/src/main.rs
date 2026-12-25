@@ -224,7 +224,13 @@ fn ask(request: Value, start: bool) -> Result<Option<Value>, String> {
 
 fn stop() -> Result<ExitCode, String> {
     match ask(json!({"ask": "stop"}), false)? {
-        Some(_) => eprintln!("The link stopped. The paired computers are not forgotten."),
+        Some(_) => {
+            // Gone once its lock is free, which it holds until it ends.
+            if let Ok(lock) = File::open(RuntimeDir::from_env().link_lock()) {
+                let _ = lock.lock();
+            }
+            eprintln!("The link stopped. The paired computers are not forgotten.");
+        }
         None => eprintln!("No link is running."),
     }
     Ok(ExitCode::SUCCESS)

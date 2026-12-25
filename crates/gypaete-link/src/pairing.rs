@@ -43,6 +43,19 @@ pub(crate) const PATIENCE: Duration = Duration::from_secs(120);
 /// it too.
 const KEPT_PATIENCE: Duration = Duration::from_secs(10);
 
+/// How long a pairing waits. The tests of a debug build shorten it with
+/// `GYPAETE_LINK_PAIRING_SECONDS`, which can never make it longer.
+fn patience() -> Duration {
+    #[cfg(debug_assertions)]
+    if let Some(seconds) = std::env::var("GYPAETE_LINK_PAIRING_SECONDS")
+        .ok()
+        .and_then(|seconds| seconds.parse().ok())
+    {
+        return Duration::from_secs(seconds).min(PATIENCE);
+    }
+    PATIENCE
+}
+
 /// The pairing asked for on this computer, while it waits for the other.
 pub(crate) struct Window {
     secret: Secret,
@@ -270,7 +283,7 @@ pub(crate) async fn ask<R, W>(
     W: AsyncWrite + Unpin,
 {
     let (events, mut attempts) = mpsc::channel(4);
-    let deadline = Instant::now() + PATIENCE;
+    let deadline = Instant::now() + patience();
     let opened = (|| {
         let mut window = crate::link::lock(&link.window);
         if window.is_some() || *link.pairing_busy.borrow() {
@@ -304,7 +317,7 @@ pub(crate) async fn ask<R, W>(
     };
     tell(
         &mut to_user,
-        json!({"line": line.to_string(), "name": link.host_name, "seconds": PATIENCE.as_secs()}),
+        json!({"line": line.to_string(), "name": link.host_name, "seconds": patience().as_secs()}),
     )
     .await;
 
@@ -312,18 +325,18 @@ pub(crate) async fn ask<R, W>(
     // answer, or that they left.
     let answer = user_says(&mut from_user);
     tokio::pin!(answer);
-    let (code, from, reply, outcome) = loop {
-        tokio::select! {
-            event = attempts.recv() => match event {
-                Some(Event::TurnedAway(why)) => tell(&mut to_user, json!({"note": why})).await,
-                Some(Event::Code { code, from, answer, outcome }) => break (code, from, answer, outcome),
-                None => return,
-            },
-            () = tokio::time::sleep_until(deadline) => {
-                return tell(&mut to_user, json!({"ended": "the two minutes passed, and nothing was kept"})).await;
+    let (code, from, reply, outcome) = tokio::select! {
+        event = attempts.recv() => match event {
+            Some(Event::TurnedAway(why)) => {
+                return tell(&mut to_user, json!({"ended": format!("{why}, and nothing was kept")})).await;
             }
-            _ = &mut answer => return,
+            Some(Event::Code { code, from, answer, outcome }) => (code, from, answer, outcome),
+            None => return,
+        },
+        () = tokio::time::sleep_until(deadline) => {
+            return tell(&mut to_user, json!({"ended": "the two minutes passed, and nothing was kept"})).await;
         }
+        _ = &mut answer => return,
     };
     tell(
         &mut to_user,
@@ -376,17 +389,22 @@ pub(crate) async fn asked(link: Arc<Link>, connection: Connection) {
         recv: BufReader::new(recv),
         connection,
     };
-    let turned_away = |why: &str| {
-        let _ = events.try_send(Event::TurnedAway(why.to_owned()));
-    };
     let hello = match tokio::time::timeout_at(deadline, peer.hear()).await {
         Ok(Ok(hello)) => hello,
         _ => return,
     };
     let with_secret = bytes::<16>(&hello, "secret");
     if !with_secret.is_some_and(|theirs| code::same_secret(&theirs, &secret)) {
-        let why = "a computer came with a line that is not the one shown here; it was turned away";
-        turned_away(why);
+        // A line that is wrong ends the pairing: whoever has the right one
+        // can ask for another, and nobody gets a second try at guessing.
+        let taken = crate::link::lock(&link.window)
+            .as_mut()
+            .and_then(|window| window.events.take());
+        if let Some(events) = taken {
+            let _ = events.try_send(Event::TurnedAway(
+                "a computer came with a line that is not the one shown here".to_owned(),
+            ));
+        }
         let _ = peer
             .say(
                 &json!({"refused": "the line is not the one the other computer shows: \
@@ -479,7 +497,7 @@ pub(crate) async fn join<R, W>(
         .await;
     }
     let _closing = Closing(&link);
-    let deadline = Instant::now() + PATIENCE;
+    let deadline = Instant::now() + patience();
     let outcome = tokio::time::timeout_at(deadline, async {
         if line.key == link.public() {
             return Err("this is the line of this computer itself".to_owned());

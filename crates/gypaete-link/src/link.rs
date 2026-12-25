@@ -241,6 +241,9 @@ impl Link {
             let is_busy = *busy.borrow_and_update();
             if current.as_ref() != Some(&wanted) && !(is_busy && current.is_some()) {
                 if let Some((_, old)) = self.endpoint.send_replace(None) {
+                    // A computer that was forgotten is told so before the
+                    // endpoint closes under it.
+                    self.hang_up_on_strangers();
                     old.close().await;
                 }
                 let endpoint = match self.bind(&wanted).await {
@@ -658,9 +661,9 @@ pub(crate) fn refused(name: &str, reason: &ConnectionError) -> String {
         ConnectionError::ApplicationClosed(closed) => {
             match u32::try_from(closed.error_code.into_inner()).unwrap_or(0) {
                 close::NOT_PAIRED => format!(
-                    "{name} does not know this computer: it was forgotten there. \
-                     `gypaete computer forget {name}` forgets it here too, and they can be \
-                     paired again"
+                    "{name} does not know this computer: it was forgotten there, or never \
+                     paired. `gypaete computer forget {name}` forgets it here too, and they can \
+                     be paired again"
                 ),
                 close::FORGOTTEN => format!("{name} forgot this computer"),
                 close::STOPPING => format!("the link of {name} stopped"),
@@ -700,9 +703,12 @@ impl EndpointHooks for Gate {
         if allowed {
             AfterHandshakeOutcome::accept()
         } else {
+            // Its key is not written: a log is no place for one.
             let (why, reason): (u32, &[u8]) = if connection.alpn() == PAIR_ALPN {
+                log::info!("refused a computer that came to pair: this one is not pairing");
                 (close::NOT_PAIRING, b"not pairing")
             } else {
+                log::info!("refused a computer it does not know");
                 (close::NOT_PAIRED, b"not paired")
             };
             AfterHandshakeOutcome::Reject {

@@ -1,0 +1,573 @@
+//! Computers on this one, each with directories of its own and a link on a
+//! port of the loopback interface: nothing is sent beyond this computer,
+//! and nothing listens on another interface.
+//!
+//! What is refused matters more here than what works: another computer
+//! that is let in can type in the terminals of this one.
+
+use std::fs;
+use std::io::{BufRead, BufReader, Write as _};
+use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Output, Stdio};
+use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use gypaete_client::{Client, ClientEvent};
+use gypaete_proto::local::RuntimeDir;
+
+const LINK: &str = env!("CARGO_BIN_EXE_gypaete-link");
+
+/// The longest a test waits for something that comes at once.
+const PATIENCE: Duration = Duration::from_secs(20);
+
+/// Each computer of each test listens on a port of its own.
+static NEXT_PORT: AtomicU16 = AtomicU16::new(0);
+
+/// A computer: directories of its own, and a link that is stopped, its
+/// daemon too, when the test ends.
+struct Computer {
+    root: PathBuf,
+    port: u16,
+}
+
+impl Computer {
+    fn new(test: &str, name: &str) -> Computer {
+        let root =
+            std::env::temp_dir().join(format!("gypaete-link-{}-{test}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for directory in ["run", "data", "config"] {
+            fs::create_dir_all(root.join(directory)).expect("create the directories");
+            fs::set_permissions(root.join(directory), fs::Permissions::from_mode(0o700))
+                .expect("keep them to the user");
+        }
+        let base = 40_000 + (std::process::id() % 2000) as u16 * 10;
+        let port = base + NEXT_PORT.fetch_add(1, Ordering::Relaxed);
+        let computer = Computer { root, port };
+        computer.write_book(&format!(
+            r#"{{"accepting": true, "port": {port}, "bind": ["127.0.0.1"], "local_network": false, "computers": []}}"#
+        ));
+        computer
+    }
+
+    fn data(&self) -> PathBuf {
+        self.root.join("data")
+    }
+
+    fn runtime(&self) -> RuntimeDir {
+        RuntimeDir::new(self.root.join("run"))
+    }
+
+    fn write_book(&self, text: &str) {
+        let path = self.data().join("computers.json");
+        fs::write(&path, text).expect("write the book");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).expect("keep it");
+    }
+
+    fn book(&self) -> String {
+        fs::read_to_string(self.data().join("computers.json")).unwrap_or_default()
+    }
+
+    /// A command of the link, run on this computer.
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(LINK);
+        command
+            .args(args)
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("HOME", &self.root)
+            .env("XDG_CONFIG_HOME", self.root.join("config"))
+            .env("GYPAETE_RUNTIME_DIR", self.root.join("run"))
+            .env("GYPAETE_DATA_DIR", self.data())
+            .env("GYPAETE_BIN", gypaete())
+            .env("GYPAETE_LOG", "debug");
+        command
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        self.command(args)
+            .stdin(Stdio::null())
+            .output()
+            .expect("run gypaete-link")
+    }
+
+    /// Starts a pairing, which waits for what is typed.
+    fn pair(&self, args: &[&str]) -> Pairing {
+        self.start(None);
+        let mut child = self
+            .command(&[&["pair"], args].concat())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("start the pairing");
+        let stdin = child.stdin.take();
+        let (lines, said) = mpsc::channel();
+        for output in [
+            Box::new(child.stdout.take().expect("stdout")) as Box<dyn std::io::Read + Send>,
+            Box::new(child.stderr.take().expect("stderr")),
+        ] {
+            let lines = lines.clone();
+            thread::spawn(move || {
+                for line in BufReader::new(output).lines().map_while(Result::ok) {
+                    if lines.send(line).is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+        Pairing {
+            child,
+            stdin,
+            said,
+            heard: Vec::new(),
+        }
+    }
+
+    /// Starts the link of this computer if it does not run, with the
+    /// directories of this computer: one a client starts would have those
+    /// of the tests, and so the data of the user.
+    fn start(&self, pairing_seconds: Option<u32>) {
+        if UnixStream::connect(self.runtime().link_socket()).is_ok() {
+            return;
+        }
+        let mut link = self.command(&["run"]);
+        if let Some(seconds) = pairing_seconds {
+            link.env("GYPAETE_LINK_PAIRING_SECONDS", seconds.to_string());
+        }
+        let mut link = link
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(fs::File::create(self.root.join("link.err")).expect("a log"))
+            .spawn()
+            .expect("start the link");
+        let mut ready = String::new();
+        BufReader::new(link.stdout.take().expect("stdout"))
+            .read_line(&mut ready)
+            .expect("ready");
+        thread::spawn(move || link.wait());
+        assert_eq!(
+            ready.trim(),
+            "ready",
+            "{}",
+            fs::read_to_string(self.root.join("link.err")).unwrap_or_default()
+        );
+    }
+
+    /// The daemon of `computer`, through the link of this computer.
+    fn connect_to(&self, computer: &str) -> Result<Client, String> {
+        self.start(None);
+        Client::connect_to_computer(
+            &self.runtime(),
+            computer,
+            Path::new(LINK),
+            "gypaete-link tests",
+            |_| {},
+        )
+        .map_err(|error| report(&error))
+    }
+
+    fn log(&self) -> String {
+        let mut log = fs::read_to_string(self.root.join("run/link.log")).unwrap_or_default();
+        log.push_str(&fs::read_to_string(self.root.join("link.err")).unwrap_or_default());
+        log.push_str(&fs::read_to_string(self.root.join("run/daemon.log")).unwrap_or_default());
+        log
+    }
+}
+
+impl Drop for Computer {
+    fn drop(&mut self) {
+        let _ = self.run(&["stop"]);
+        let _ = Command::new(gypaete())
+            .args(["daemon", "stop"])
+            .env("GYPAETE_RUNTIME_DIR", self.root.join("run"))
+            .env("GYPAETE_DATA_DIR", self.data())
+            .stdin(Stdio::null())
+            .output();
+        if !thread::panicking() {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+}
+
+/// The `gypaete` of this build, which the links start as the daemon.
+fn gypaete() -> PathBuf {
+    let program = Path::new(LINK).with_file_name("gypaete");
+    assert!(
+        program.exists(),
+        "{} is missing: `cargo test --workspace` builds it",
+        program.display()
+    );
+    program
+}
+
+/// An error with what caused it, as the commands say it.
+fn report(error: &dyn std::error::Error) -> String {
+    let mut words = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        words.push_str(&format!(": {cause}"));
+        source = cause.source();
+    }
+    words
+}
+
+/// A pairing that runs, in a terminal of its own.
+struct Pairing {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    said: mpsc::Receiver<String>,
+    heard: Vec<String>,
+}
+
+impl Pairing {
+    /// Waits for a line that says `what`, and returns it.
+    fn expect(&mut self, what: &str) -> String {
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.said.recv_timeout(left) {
+                Ok(line) => {
+                    self.heard.push(line.clone());
+                    if line.contains(what) {
+                        return line;
+                    }
+                }
+                Err(_) => panic!("{what:?} was not said; it said:\n{}", self.heard.join("\n")),
+            }
+        }
+    }
+
+    /// The line to type on the other computer.
+    fn line(&mut self) -> String {
+        let line = self.expect("gypaete pair with ");
+        line.trim()
+            .strip_prefix("gypaete pair with ")
+            .expect("the line")
+            .to_owned()
+    }
+
+    /// The code shown, once the other computer joined.
+    fn code(&mut self) -> String {
+        self.expect("Both screens show a code");
+        loop {
+            let line = self.expect("");
+            let line = line.trim();
+            if !line.is_empty() {
+                return line.to_owned();
+            }
+        }
+    }
+
+    fn answer(&mut self, answer: &str) {
+        let stdin = self.stdin.as_mut().expect("the terminal");
+        writeln!(stdin, "{answer}").expect("type");
+    }
+
+    /// Waits for the pairing to end, and says whether it paired.
+    fn ended(mut self) -> bool {
+        self.stdin = None;
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            if let Some(status) = self.child.try_wait().expect("the pairing") {
+                return status.success();
+            }
+            // What it says meanwhile is kept for the failure message.
+            if let Ok(line) = self.said.recv_timeout(Duration::from_millis(100)) {
+                self.heard.push(line);
+            }
+            assert!(Instant::now() < deadline, "the pairing did not end");
+        }
+    }
+}
+
+/// Pairs `a`, which calls the other `b_name`, and `b`, which calls it
+/// `a_name`.
+fn pair(a: &Computer, a_name: &str, b: &Computer, b_name: &str) {
+    let mut asked = a.pair(&["--name", b_name]);
+    let line = asked.line();
+    let mut joining = b.pair(&["with", &line, "--name", a_name]);
+    assert_eq!(asked.code(), joining.code(), "both show the same code");
+    asked.answer("yes");
+    joining.answer("yes");
+    asked.expect("Paired.");
+    joining.expect("Paired.");
+    assert!(asked.ended() && joining.ended());
+}
+
+fn key(book: &str) -> String {
+    let start = book.find("\"key\": \"").expect("a key") + 8;
+    book[start..start + 64].to_owned()
+}
+
+fn is_closed(client: &Client) -> bool {
+    client.list_sessions().is_err()
+}
+
+#[test]
+fn two_computers_that_paired_reach_each_other_and_log_no_key() {
+    let laptop = Computer::new("reach", "laptop");
+    let desktop = Computer::new("reach", "desktop");
+    let mut asked = laptop.pair(&["--name", "desktop"]);
+    let line = asked.line();
+    let mut joining = desktop.pair(&["with", &line, "--name", "laptop"]);
+    let code = asked.code();
+    assert_eq!(code, joining.code());
+    assert_eq!(code.len(), 7, "six digits, in two groups: {code}");
+    asked.answer("yes");
+    joining.answer("y");
+    assert!(asked.ended() && joining.ended());
+
+    // Each knows the other, under the name it was given.
+    assert!(laptop.book().contains("\"name\": \"desktop\""));
+    assert!(desktop.book().contains("\"name\": \"laptop\""));
+    let key_mode = |computer: &Computer| {
+        fs::metadata(computer.data().join("computer.key"))
+            .expect("a key")
+            .permissions()
+            .mode()
+            & 0o777
+    };
+    assert_eq!(key_mode(&laptop), 0o600);
+    assert_eq!(key_mode(&desktop), 0o600);
+
+    // Each reaches the daemon of the other, which its link starts.
+    let to_desktop = laptop
+        .connect_to("desktop")
+        .expect("the laptop reaches the desktop");
+    assert_eq!(to_desktop.list_sessions().expect("its sessions"), []);
+    let to_laptop = desktop
+        .connect_to("laptop")
+        .expect("the desktop reaches the laptop");
+    assert_eq!(to_laptop.list_sessions().expect("its sessions"), []);
+    assert!(desktop.log().contains("comes from the computer \"laptop\""));
+
+    // No key and no secret was written in a log.
+    let secret = line.rsplit('#').next().expect("the secret").to_owned();
+    let public = line
+        .strip_prefix("gypaete-pair:")
+        .and_then(|line| line.split('@').next())
+        .expect("the key of the laptop")
+        .to_owned();
+    let mut words = vec![secret, public, key(&laptop.book()), key(&desktop.book())];
+    for computer in [&laptop, &desktop] {
+        let private = fs::read(computer.data().join("computer.key")).expect("the key");
+        words.push(private.iter().map(|byte| format!("{byte:02x}")).collect());
+    }
+    for computer in [&laptop, &desktop] {
+        let log = computer.log();
+        assert!(
+            log.contains("paired with"),
+            "the log says what happened:\n{log}"
+        );
+        for word in &words {
+            assert!(
+                !log.contains(word.as_str()),
+                "a key or a secret in the log:\n{log}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_computer_whose_key_is_not_listed_is_refused() {
+    let laptop = Computer::new("unknown", "laptop");
+    let desktop = Computer::new("unknown", "desktop");
+    pair(&laptop, "laptop", &desktop, "desktop");
+    // A third computer that knows where the desktop is and its key, but
+    // that the desktop never paired with.
+    let stranger = Computer::new("unknown", "stranger");
+    stranger.write_book(&format!(
+        r#"{{"accepting": true, "port": {}, "bind": ["127.0.0.1"], "local_network": false,
+            "computers": [{{"name": "desktop", "key": "{}", "paired": 1, "connected": 0,
+                            "addresses": ["127.0.0.1:{}"]}}]}}"#,
+        stranger.port,
+        key(&laptop.book()),
+        desktop.port,
+    ));
+    let refused = stranger
+        .connect_to("desktop")
+        .expect_err("the desktop does not let the stranger in");
+    assert!(
+        refused.contains("desktop does not know this computer"),
+        "{refused}"
+    );
+    assert!(
+        desktop
+            .log()
+            .contains("refused a computer it does not know")
+    );
+    // The computers that are paired still reach it.
+    laptop.connect_to("desktop").expect("the laptop is let in");
+}
+
+#[test]
+fn a_line_with_another_secret_is_refused_and_ends_the_pairing() {
+    let laptop = Computer::new("secret", "laptop");
+    let desktop = Computer::new("secret", "desktop");
+    let mut asked = laptop.pair(&[]);
+    let line = asked.line();
+    let (start, secret) = line.rsplit_once('#').expect("a secret");
+    let other: String = secret
+        .chars()
+        .map(|digit| if digit == '0' { '1' } else { '0' })
+        .collect();
+    let joining = desktop.pair(&["with", &format!("{start}#{other}")]);
+    assert!(!joining.ended());
+    asked.expect("Not paired");
+    assert!(!asked.ended());
+    // Not even the right line is taken afterwards: one attempt per
+    // pairing.
+    let late = desktop.pair(&["with", &line]);
+    assert!(!late.ended());
+    assert!(!laptop.book().contains("\"name\""));
+    assert!(!desktop.book().contains("\"name\""));
+}
+
+#[test]
+fn a_code_refused_on_either_side_keeps_nothing_on_both() {
+    for refusing in ["asked", "joining"] {
+        let laptop = Computer::new(&format!("refused-{refusing}"), "laptop");
+        let desktop = Computer::new(&format!("refused-{refusing}"), "desktop");
+        let mut asked = laptop.pair(&[]);
+        let line = asked.line();
+        let mut joining = desktop.pair(&["with", &line]);
+        assert_eq!(asked.code(), joining.code());
+        let (yes, no) = if refusing == "asked" {
+            (&mut joining, &mut asked)
+        } else {
+            (&mut asked, &mut joining)
+        };
+        yes.answer("yes");
+        no.answer("no");
+        no.expect("it was refused here");
+        yes.expect("it was refused on the other computer");
+        assert!(!asked.ended() && !joining.ended());
+        assert!(!laptop.book().contains("\"name\""), "{refusing}");
+        assert!(!desktop.book().contains("\"name\""), "{refusing}");
+    }
+}
+
+#[test]
+fn a_pairing_ends_when_its_time_has_passed() {
+    let laptop = Computer::new("time", "laptop");
+    let desktop = Computer::new("time", "desktop");
+
+    // Nobody typed the line in time.
+    let mut asked = Pairing::with_patience(&laptop, 2);
+    let line = asked.line();
+    asked.expect("the two minutes passed");
+    assert!(!asked.ended());
+    let late = desktop.pair(&["with", &line]);
+    assert!(!late.ended());
+
+    // The line was typed, and the code was not answered in time.
+    let mut asked = Pairing::with_patience(&laptop, 3);
+    let line = asked.line();
+    let mut joining = desktop.pair(&["with", &line]);
+    asked.code();
+    joining.code();
+    asked.expect("Not paired");
+    joining.expect("Not paired");
+    assert!(!asked.ended() && !joining.ended());
+    assert!(!laptop.book().contains("\"name\""));
+    assert!(!desktop.book().contains("\"name\""));
+}
+
+impl Pairing {
+    /// A pairing on a link that is started for it, which waits `seconds`
+    /// rather than two minutes.
+    fn with_patience(computer: &Computer, seconds: u32) -> Pairing {
+        let _ = computer.run(&["stop"]);
+        computer.start(Some(seconds));
+        computer.pair(&[])
+    }
+}
+
+#[test]
+fn a_computer_forgotten_while_connected_is_hung_up_on_and_refused() {
+    let laptop = Computer::new("forgotten", "laptop");
+    let desktop = Computer::new("forgotten", "desktop");
+    pair(&laptop, "laptop", &desktop, "desktop");
+    let (hung_up, gone) = mpsc::channel();
+    laptop.start(None);
+    let connected = Client::connect_to_computer(
+        &laptop.runtime(),
+        "desktop",
+        Path::new(LINK),
+        "gypaete-link tests",
+        move |event| {
+            if event == ClientEvent::Disconnected {
+                let _ = hung_up.send(());
+            }
+        },
+    )
+    .expect("the laptop reaches the desktop");
+    assert_eq!(connected.list_sessions().expect("its sessions"), []);
+
+    let forgot = desktop.run(&["computer", "forget", "laptop"]);
+    assert!(forgot.status.success(), "{forgot:?}");
+    gone.recv_timeout(PATIENCE)
+        .expect("the connection of the laptop ends at once");
+    assert!(is_closed(&connected));
+
+    let refused = laptop.connect_to("desktop").expect_err("refused since");
+    assert!(
+        refused.contains("forgot this computer") || refused.contains("does not know"),
+        "{refused}"
+    );
+}
+
+#[test]
+fn a_computer_that_does_not_accept_lets_nobody_in_and_still_reaches_the_other() {
+    let laptop = Computer::new("closed", "laptop");
+    let desktop = Computer::new("closed", "desktop");
+    pair(&laptop, "laptop", &desktop, "desktop");
+    let off = desktop.run(&["computer", "accept", "off"]);
+    assert!(off.status.success(), "{off:?}");
+    let listed = String::from_utf8_lossy(&desktop.run(&["computer", "list"]).stdout).into_owned();
+    assert!(listed.contains("accepting is off"), "{listed}");
+
+    let refused = laptop.connect_to("desktop").expect_err("nobody is let in");
+    assert!(refused.contains("does not answer"), "{refused}");
+    desktop
+        .connect_to("laptop")
+        .expect("the desktop still reaches the laptop");
+
+    let on = desktop.run(&["computer", "accept", "on"]);
+    assert!(on.status.success(), "{on:?}");
+    laptop.connect_to("desktop").expect("let in again");
+}
+
+#[test]
+fn a_key_or_a_list_others_could_read_or_change_is_not_used() {
+    let laptop = Computer::new("modes", "laptop");
+    let desktop = Computer::new("modes", "desktop");
+    pair(&laptop, "laptop", &desktop, "desktop");
+    laptop.run(&["stop"]);
+
+    let key = laptop.data().join("computer.key");
+    fs::set_permissions(&key, fs::Permissions::from_mode(0o644)).expect("open the key");
+    let refused = laptop.run(&["run"]);
+    assert!(!refused.status.success());
+    let said = String::from_utf8_lossy(&refused.stderr).into_owned();
+    assert!(said.contains("can be read by other users"), "{said}");
+    fs::set_permissions(&key, fs::Permissions::from_mode(0o600)).expect("close the key");
+
+    // A list others can change could have been given another key: the
+    // link lets nobody in, and reaches nobody.
+    let book = desktop.data().join("computers.json");
+    desktop.run(&["stop"]);
+    fs::set_permissions(&book, fs::Permissions::from_mode(0o666)).expect("open the list");
+    let refused = laptop.connect_to("desktop").expect_err("not let in");
+    assert!(!refused.is_empty());
+    let refused = desktop.connect_to("laptop").expect_err("reaches nobody");
+    assert!(refused.contains("no computer called laptop"), "{refused}");
+    let listed = desktop.run(&["computer", "list"]);
+    assert!(!listed.status.success());
+    let said = String::from_utf8_lossy(&listed.stderr).into_owned();
+    assert!(said.contains("can be changed by other users"), "{said}");
+}
