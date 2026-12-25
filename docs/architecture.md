@@ -1328,7 +1328,16 @@ one that is shown is brought into sight. From the list and the tabs:
   box each, and those that cannot go with the reason; to untick one can free
   another. Where `.gypaete/check` is missing, it offers to have an agent write
   it instead. Then "Merging into main" is in the list, with a page that says
-  what each brings, which step it is at, and what the user can do next. A
+  what each brings, which step it is at, and what the user can do next. For
+  as long as it lasts, the worktrees it puts together are drawn right under
+  that line, one step further and tied to its mark by the same green line,
+  and each says what it brings. This makes ADR-0044 more precise: the line of
+  the merge does not name them, since they are under it. Their order, chosen
+  by dragging them (ADR-0041), is not changed: they go with the line when the
+  merge succeeds, and are back at their place when it is given up, or when
+  one that got a commit meanwhile stays. They are not dragged meanwhile, and
+  one dropped on the merge goes first of the others. In the folded list they
+  follow its square, with a green line under each. A
   notification tells when they are merged, or when something waits for the
   user. The window does the asking (`together.rs`), because it knows what was
   reviewed.
