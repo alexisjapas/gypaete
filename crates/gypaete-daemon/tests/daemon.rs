@@ -2313,6 +2313,88 @@ fn branch(repository: &str, branch: &str) -> InWorktree {
 const WHERE: &str =
     r#"printf '%s\r\n' "in $PWD" "of $GYPAETE_REPOSITORY" "at $GYPAETE_WORKTREE" end; exec cat"#;
 
+/// What tells a repository on another computer (ADR 0052): a clone has the
+/// same first commit, one with a history of its own another one, and a
+/// history that merged another has both.
+#[test]
+fn a_repository_tells_its_first_commits_and_keeps_them() {
+    let directory = TestDir::new();
+    let daemon = directory.start();
+    let mut client = directory.client();
+    let app = directory.repository("app");
+    let first = git(&app, &["rev-parse", "HEAD"]);
+    git(
+        &app,
+        &["commit", "--quiet", "--allow-empty", "--message", "second"],
+    );
+    let clone = directory.0.path().join("clone");
+    git(
+        directory.0.path(),
+        &["clone", "--quiet", &text(&app), &text(&clone)],
+    );
+    let other = directory.repository("other");
+    // Made in the same second, with the same file: it would be the same
+    // commit.
+    git(
+        &other,
+        &["commit", "--quiet", "--amend", "--message", "another first"],
+    );
+    let empty = directory.0.path().join("empty");
+    std::fs::create_dir_all(&empty).expect("create a directory");
+    git(&empty, &["init", "--quiet", "--initial-branch", "main"]);
+
+    let added = |client: &mut TestClient, path: &Path| {
+        let added = client.add_repository(path, "").expect("added");
+        added.first_commits
+    };
+    assert_eq!(added(&mut client, &app), std::slice::from_ref(&first));
+    assert_eq!(added(&mut client, &clone), std::slice::from_ref(&first));
+    let others = added(&mut client, &other);
+    assert_eq!(others, [git(&other, &["rev-parse", "HEAD"])]);
+    // Nothing yet, and nothing to fail on.
+    assert_eq!(added(&mut client, &empty), [] as [String; 0]);
+
+    git(&app, &["fetch", "--quiet", &text(&other), "main"]);
+    git(
+        &app,
+        &[
+            "merge",
+            "--quiet",
+            "--allow-unrelated-histories",
+            "--message",
+            "both",
+            "FETCH_HEAD",
+        ],
+    );
+    // What was kept is told: it changes only if the history is written
+    // again.
+    let listed = client.repositories();
+    assert_eq!(listed[0].first_commits, std::slice::from_ref(&first));
+
+    // A list written before they were kept: they are asked once, and kept.
+    drop(client);
+    directory.stop_everything(daemon);
+    let file = directory.data_dir().join("repositories.json");
+    let kept = std::fs::read_to_string(&file).expect("the list is there");
+    let mut kept: serde_json::Value = serde_json::from_str(&kept).expect("JSON");
+    for repository in kept["repositories"].as_array_mut().expect("a list") {
+        repository
+            .as_object_mut()
+            .expect("an object")
+            .remove("first_commits");
+    }
+    std::fs::write(&file, kept.to_string()).expect("write the list");
+    let _daemon = directory.start();
+    let mut client = directory.client();
+    let mut merged = client.repositories()[0].first_commits.clone();
+    merged.sort();
+    let mut both = vec![first, others[0].clone()];
+    both.sort();
+    assert_eq!(merged, both);
+    let kept = std::fs::read_to_string(&file).expect("the list is there");
+    assert!(kept.contains(&others[0]), "{kept}");
+}
+
 #[test]
 fn repositories_are_added_listed_and_forgotten() {
     let directory = TestDir::new();
@@ -2330,6 +2412,7 @@ fn repositories_are_added_listed_and_forgotten() {
     let expected = RepositoryInfo {
         name: "app".to_owned(),
         path: text(&app),
+        first_commits: vec![git(&app, &["rev-parse", "HEAD"])],
     };
     assert_eq!(added, expected);
     // Adding it again changes nothing, and it keeps its name.
@@ -3651,6 +3734,7 @@ fn a_repository_that_moved_is_found_again_with_its_worktrees_and_sessions() {
         ServerReply::Repository(RepositoryInfo {
             name: "app".to_owned(),
             path: text(&new),
+            first_commits: vec![git(&new, &["rev-parse", "HEAD"])],
         })
     );
     let worktrees = client.worktrees("app");

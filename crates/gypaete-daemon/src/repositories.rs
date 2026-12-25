@@ -167,6 +167,11 @@ pub(crate) struct Known {
     /// The names of its other worktrees, in the order they are listed in.
     /// Git says which there are: one that is not here goes last.
     pub(crate) order: Vec<String>,
+    /// The commits without a parent its main branch goes back to, which
+    /// tell it on another computer (ADR 0052). Asked of git once, when it
+    /// is added or, for one added before they were kept, when it is next
+    /// listed. Empty while it has no commit: it is asked again then.
+    pub(crate) first_commits: Vec<String>,
 }
 
 impl Known {
@@ -174,6 +179,7 @@ impl Known {
         RepositoryInfo {
             name: self.name.clone(),
             path: self.path.to_string_lossy().into_owned(),
+            first_commits: self.first_commits.clone(),
         }
     }
 }
@@ -272,6 +278,9 @@ impl Repositories {
             let directory = main.path.file_name().map(|name| name.to_string_lossy());
             name_from(directory.as_deref().unwrap_or_default())
         };
+        // Before the lock: git can take its time. A repository that is
+        // known already keeps those it has.
+        let first_commits = self.first_commits_of(&main.path);
 
         self.change(|known| {
             if let Some(existing) = known.iter().find(|known| same(&known.path, &main.path)) {
@@ -298,6 +307,7 @@ impl Repositories {
                 name,
                 path: main.path.clone(),
                 order: Vec::new(),
+                first_commits,
             };
             let info = added.info();
             known.push(added);
@@ -481,7 +491,44 @@ impl Repositories {
     }
 
     pub(crate) fn list(&self) -> Result<Vec<RepositoryInfo>, ErrorReply> {
-        Ok(self.load()?.iter().map(Known::info).collect())
+        let known = self.load()?;
+        // Those that were added before the first commits were kept, or
+        // while they had none, are asked once, and kept.
+        let found: Vec<(String, Vec<String>)> = known
+            .iter()
+            .filter(|known| known.first_commits.is_empty())
+            .map(|known| (known.name.clone(), self.first_commits_of(&known.path)))
+            .filter(|(_, commits)| !commits.is_empty())
+            .collect();
+        if found.is_empty() {
+            return Ok(known.iter().map(Known::info).collect());
+        }
+        let known = self.change(|known| {
+            for known in known
+                .iter_mut()
+                .filter(|known| known.first_commits.is_empty())
+            {
+                if let Some((_, commits)) = found.iter().find(|(name, _)| *name == known.name) {
+                    known.first_commits.clone_from(commits);
+                }
+            }
+            Ok(known.clone())
+        })?;
+        Ok(known.iter().map(Known::info).collect())
+    }
+
+    /// The first commits of the repository whose main working tree is at
+    /// `path`. None when git cannot tell: a repository whose directory is
+    /// gone says so where its worktrees are listed.
+    fn first_commits_of(&self, path: &Path) -> Vec<String> {
+        self.git.first_commits(path).unwrap_or_else(|error| {
+            log::debug!(
+                "the first commits of {} are not known: {}",
+                path.display(),
+                Report(&error)
+            );
+            Vec::new()
+        })
     }
 
     /// Finds a repository by its name, or by an absolute path inside it.
@@ -1380,6 +1427,14 @@ fn parse(text: &str) -> Result<Vec<Known>, String> {
                     .flatten()
                     .filter_map(|name| name.as_str().map(str::to_owned))
                     .collect(),
+                // Not there in what was written before they were kept.
+                first_commits: entry
+                    .get("first_commits")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|commit| commit.as_str().map(str::to_owned))
+                    .collect(),
             })
         })
         .collect()
@@ -1393,6 +1448,7 @@ fn render(known: &[Known]) -> String {
                 "name": known.name,
                 "path": known.path.to_string_lossy(),
                 "worktrees": known.order,
+                "first_commits": known.first_commits,
             })
         })
         .collect();
@@ -1596,6 +1652,7 @@ mod tests {
             name: name.to_owned(),
             path: PathBuf::from(path),
             order: Vec::new(),
+            first_commits: Vec::new(),
         }
     }
 
@@ -1718,6 +1775,10 @@ mod tests {
     }
 
     impl Git for FakeGit {
+        fn first_commits(&self, _: &Path) -> Result<Vec<String>, GitError> {
+            Ok(vec!["first".to_owned()])
+        }
+
         fn worktrees(&self, _: &Path) -> Result<Vec<Worktree>, GitError> {
             let worktree = |path: &str, branch: &str| Worktree {
                 path: PathBuf::from(path),
