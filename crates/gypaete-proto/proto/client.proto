@@ -6,6 +6,7 @@ package gypaete;
 
 import "agents.proto";
 import "changes.proto";
+import "forge.proto";
 import "handovers.proto";
 import "merging.proto";
 import "pictures.proto";
@@ -153,6 +154,8 @@ message ClientMessage {
     Usage report_usage = 90;
     // Reply: `UsageList`.
     ListUsage list_usage = 91;
+    // The pull request of a worktree.
+    PullRequestRequest pull_request = 110;
     // Which paired computer the connection comes from: the first message
     // after the handshake, from the link that carries it (ADR 0050), and
     // read nowhere else. No reply.
@@ -202,5 +205,8 @@ message ServerMessage {
     MergedTogether merged_together = 81;
     UsageList usage = 90;
     UsageChanged usage_changed = 91;
+    PullRequestFound pull_request = 110;
+    CheckLog check_log = 111;
+    DiscussionList discussions = 112;
   }
 }

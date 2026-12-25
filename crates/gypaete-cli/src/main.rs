@@ -29,7 +29,7 @@ use gypaete_client::{
     PointAnswer, Proposal, Readiness, SessionId, SessionInfo, StartSession, Status, Together,
     TogetherStep, Update, UpdateStep, WorktreeInfo, build_of, daemon_program, replace_daemon,
 };
-use gypaete_daemon::{Daemon, DaemonConfig, DaemonError, GitCli, ProcessLauncher, Report};
+use gypaete_daemon::{Daemon, DaemonConfig, DaemonError, GhCli, GitCli, ProcessLauncher, Report};
 use gypaete_host::HostConfig;
 use gypaete_proto::local::{
     MERGING_FOLDER, READY_LINE, REPOSITORY_VARIABLE, REVIEWER_VARIABLE, RuntimeDir,
@@ -701,6 +701,7 @@ fn daemon(replace: bool) -> Result<ExitCode, String> {
         }),
         program,
         git: Arc::new(GitCli::default()),
+        forge: Arc::new(GhCli::default()),
         data_dir: gypaete_daemon::data_dir_from_env(),
     };
     let started = if replace {

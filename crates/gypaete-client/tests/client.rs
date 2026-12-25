@@ -12,7 +12,7 @@ use gypaete_client::{
     Client, ClientError, ClientEvent, CreateSession, ErrorCode, Exit, RemoteEvent, RemoteTerminal,
     RuntimeDir, SessionId, StartSession,
 };
-use gypaete_daemon::{Daemon, DaemonConfig, GitCli, ThreadLauncher};
+use gypaete_daemon::{Daemon, DaemonConfig, GhCli, GitCli, ThreadLauncher};
 use gypaete_term::{GridSize, Modes, Pointed, Selection, Snapshot, Unit};
 
 /// How long a test waits for something before it is declared missing.
@@ -45,6 +45,8 @@ impl TestDir {
             launcher: Arc::new(ThreadLauncher),
             program,
             git: Arc::new(GitCli::default()),
+            // Nothing here goes to GitHub.
+            forge: Arc::new(GhCli::new("/nowhere/gh")),
             data_dir: self.0.path().join("data"),
         })
         .expect("the daemon starts")
@@ -599,6 +601,8 @@ fn a_client_is_told_which_of_its_program_and_the_daemon_replaced_the_other() {
         launcher: Arc::new(ThreadLauncher),
         program: program.to_owned(),
         git: Arc::new(GitCli::default()),
+        // Nothing here goes to GitHub.
+        forge: Arc::new(GhCli::new("/nowhere/gh")),
         data_dir: directory.0.path().join("data"),
     };
 

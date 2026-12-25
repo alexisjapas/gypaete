@@ -2,6 +2,7 @@
 
 mod agents;
 mod closing;
+mod forge;
 mod handovers;
 mod hosts;
 mod proposals;
@@ -29,6 +30,7 @@ use gypaete_proto::{
 use crate::agents::Agents;
 use crate::asked::Asked;
 use crate::connection::{ClientLink, HostLink};
+use crate::forge::ToTell;
 use crate::handovers::Handovers;
 use crate::launcher::HostLauncher;
 use crate::messages::Messages;
@@ -100,6 +102,11 @@ pub(crate) enum Event {
     AgentsChanged,
     /// A thread did something for the review of a worktree (ADR 0058).
     Review(Box<ReviewDone>),
+    /// A thread asked the forge what the agent of a worktree is to be told.
+    ToTell {
+        request: Request,
+        to_tell: Box<Result<ToTell, ErrorReply>>,
+    },
     /// A thread looked up what a proposal is to be checked with.
     Proposed(Box<Proposed>),
     /// A thread asks what runs, before it removes a worktree.
@@ -530,6 +537,9 @@ impl Registry {
                 Event::Together { repository, done } => self.take_together(&repository, done),
                 Event::AgentsChanged => {
                     self.announce(&ServerEvent::AgentsChanged, Vec::new());
+                }
+                Event::ToTell { request, to_tell } => {
+                    self.tell_of_pull_request(request, *to_tell);
                 }
                 Event::Proposed(proposed) => self.take_proposal(*proposed),
                 Event::Review(done) => self.take_review(*done),

@@ -33,7 +33,7 @@ use gypaete_client::{
     Proposal, RuntimeDir, SessionId, Status, Subject, WindowLink, WindowRequest, WindowSocket,
     WindowWord, window_sockets,
 };
-use gypaete_daemon::{Daemon, DaemonConfig, GitCli, ThreadLauncher};
+use gypaete_daemon::{Daemon, DaemonConfig, GhCli, GitCli, ThreadLauncher};
 use gypaete_term::{Modes, Palette, Rgb, Snapshot};
 
 use crate::Failure;
@@ -870,6 +870,8 @@ fn daemon_config(connector: &Connector) -> DaemonConfig {
                 .env("GIT_CONFIG_GLOBAL", "/dev/null")
                 .env("GIT_CONFIG_NOSYSTEM", "1"),
         ),
+        // Nothing here goes to GitHub.
+        forge: Arc::new(GhCli::new("/nowhere/gh")),
         data_dir: connector.runtime_dir.path().join("data"),
     }
 }

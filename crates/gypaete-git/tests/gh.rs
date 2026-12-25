@@ -87,6 +87,7 @@ fn a_pull_request_is_opened_with_the_words_it_is_given() {
         "cat >\"$LOG.text\"\necho 'Creating it' >&2\necho https://github.com/a/b/pull/7",
     );
     let new = NewPullRequest {
+        head: "fix",
         base: "main",
         title: "--it's \"$HOME\"",
         text: "One line.\n\nAnd `another`.",
@@ -95,11 +96,12 @@ fn a_pull_request_is_opened_with_the_words_it_is_given() {
     assert_eq!(fixture.gh.open(&fixture.root, new).expect("opened"), 7);
     let run = fixture.was_run_with();
     assert_eq!(
-        run[..6],
+        run[..7],
         [
             "pr",
             "create",
             "--base=main",
+            "--head=fix",
             "--title=--it's \"$HOME\"",
             "--body-file=-",
             "--draft"

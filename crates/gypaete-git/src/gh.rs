@@ -188,10 +188,10 @@ impl Forge for GhCli {
     fn open(&self, directory: &Path, new: NewPullRequest<'_>) -> Result<u64, ForgeError> {
         let base = format!("--base={}", new.base);
         let title = format!("--title={}", new.title);
-        // Without `--head`, it finds the branch that is checked out where it
-        // was pushed, a fork or not, and pushes nothing by itself as it
-        // cannot ask.
-        let mut args = vec!["pr", "create", &base, &title, "--body-file=-"];
+        // Named, so that it neither looks for it nor asks where to push it: a
+        // branch can follow another one than its own.
+        let head = format!("--head={}", new.head);
+        let mut args = vec!["pr", "create", &base, &head, &title, "--body-file=-"];
         if new.draft {
             args.push("--draft");
         }

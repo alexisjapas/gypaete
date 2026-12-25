@@ -135,7 +135,7 @@ impl Registry {
                 self.written_by_gypaete(&id, topic);
             }
             match advance.written {
-                Some(Topic::Review) => {}
+                Some(Topic::Review | Topic::PullRequest(_)) => {}
                 Some(Topic::Update) => self.updates.written(&id),
                 Some(Topic::Repair) => {}
                 Some(Topic::Dismissed) => self.proposals.told(&id),

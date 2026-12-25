@@ -17,6 +17,7 @@
 //! - [`local`] says where the processes of one machine find each other.
 
 mod changes;
+mod forge;
 mod frame;
 mod framing;
 pub mod handshake;
@@ -43,6 +44,10 @@ mod wire {
 pub use changes::{
     ChangedFile, ChangedLine, ChangedLines, CommitChanges, FileChange, FileExtent, LineChange,
     ReadChange, WorktreeChanges,
+};
+pub use forge::{
+    Check, CheckLog, CheckOutcome, Decision, Discussion, DiscussionWords, OpenPullRequest,
+    PullRequest, PullRequestRequest, PullRequestState,
 };
 pub use frame::{Frame, FrameError};
 pub use framing::{MAX_MESSAGE_BYTES, ProtocolError, Receiver, Sender, WireMessage};

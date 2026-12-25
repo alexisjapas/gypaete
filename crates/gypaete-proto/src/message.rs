@@ -16,6 +16,10 @@ use crate::changes::{
     ChangedLines, CommitChanges, ReadChange, WorktreeChanges, changes_from_wire, changes_to_wire,
     commit_from_wire, commit_to_wire, lines_from_wire, lines_to_wire, read_from_wire, read_to_wire,
 };
+use crate::forge::{
+    self, CheckLog, Discussion, PullRequest, PullRequestRequest, pull_request_from_wire,
+    pull_request_to_wire,
+};
 use crate::frame::Frame;
 use crate::framing::{ProtocolError, WireMessage};
 use crate::lines::{self, ReadLines};
@@ -470,6 +474,9 @@ pub struct WorktreeInfo {
     /// repository that were closed since, and waits for the user there (ADR
     /// 0061). Empty for the others, and from a daemon of before.
     pub proposals: Vec<Proposal>,
+    /// The pull request of its branch, as of the last time the forge was
+    /// asked. `None` when it has none, and when the forge was not asked.
+    pub pull_request: Option<PullRequest>,
 }
 
 /// The branch of a remote that has the name of a local one, as of the last
@@ -987,6 +994,14 @@ pub enum ClientRequest {
         repository: String,
         request: TogetherRequest,
     },
+    /// About the pull request of a worktree.
+    PullRequest {
+        /// Its name, or an absolute path anywhere inside it.
+        repository: String,
+        /// The name of the worktree.
+        name: String,
+        request: PullRequestRequest,
+    },
     /// Gives the branch a worktree has checked out another name. The
     /// worktree stays where it is and keeps its own name. Refused for the
     /// main working tree, for a worktree that is on no branch, and when a
@@ -1076,6 +1091,12 @@ pub enum ServerReply {
     /// each agent that said any, in the order of [`ServerReply::Agents`].
     Usage(Vec<Usage>),
     Document(Document),
+    /// The pull request of a worktree. `None` when its branch has none.
+    PullRequest(Option<Box<PullRequest>>),
+    CheckLog(CheckLog),
+    /// What people say of a pull request: of the whole first, then of its
+    /// lines.
+    Discussions(Vec<Discussion>),
 }
 
 /// Something the daemon tells a client without being asked.
@@ -1436,6 +1457,14 @@ impl WireMessage for ClientMessage {
                 repository,
                 request,
             } => (None, Body::Together(request_to_wire(repository, request))),
+            ClientRequest::PullRequest {
+                repository,
+                name,
+                request,
+            } => (
+                None,
+                Body::PullRequest(forge::request_to_wire(repository, name, request)),
+            ),
             ClientRequest::Propose { session, proposal } => {
                 (Some(session), Body::Propose(proposal_to_wire(proposal)))
             }
@@ -1704,6 +1733,14 @@ impl WireMessage for ClientMessage {
                     request,
                 }
             }
+            Some(Body::PullRequest(request)) => {
+                let (repository, name, request) = forge::request_from_wire(request);
+                ClientRequest::PullRequest {
+                    repository,
+                    name,
+                    request,
+                }
+            }
             Some(Body::Propose(proposal)) => ClientRequest::Propose {
                 session: session()?,
                 proposal: proposal_from_wire(proposal),
@@ -1824,6 +1861,16 @@ impl WireMessage for ServerMessage {
                     ServerReply::Usage(usage) => Body::Usage(wire::UsageList {
                         usage: usage.iter().map(usage_to_wire).collect(),
                     }),
+                    ServerReply::PullRequest(found) => Body::PullRequest(wire::PullRequestFound {
+                        pull_request: found.as_deref().map(pull_request_to_wire),
+                    }),
+                    ServerReply::CheckLog(log) => Body::CheckLog(wire::CheckLog {
+                        text: log.text.clone(),
+                        cut: log.cut,
+                    }),
+                    ServerReply::Discussions(discussions) => {
+                        Body::Discussions(forge::discussions_to_wire(discussions))
+                    }
                     ServerReply::Document(document) => {
                         Body::Document(questions::document_to_wire(document))
                     }
@@ -1876,6 +1923,10 @@ impl WireMessage for ServerMessage {
                                     .iter()
                                     .map(proposal_to_wire)
                                     .collect(),
+                                pull_request: worktree
+                                    .pull_request
+                                    .as_ref()
+                                    .map(pull_request_to_wire),
                             })
                             .collect(),
                     }),
@@ -2008,6 +2059,16 @@ impl WireMessage for ServerMessage {
             Some(Body::Usage(list)) => reply(ServerReply::Usage(
                 list.usage.into_iter().map(usage_from_wire).collect(),
             )),
+            Some(Body::PullRequest(found)) => reply(ServerReply::PullRequest(
+                found.pull_request.map(pull_request_from_wire).map(Box::new),
+            )),
+            Some(Body::CheckLog(log)) => reply(ServerReply::CheckLog(CheckLog {
+                text: log.text,
+                cut: log.cut,
+            })),
+            Some(Body::Discussions(list)) => {
+                reply(ServerReply::Discussions(forge::discussions_from_wire(list)))
+            }
             Some(Body::Document(document)) => reply(ServerReply::Document(
                 questions::document_from_wire(document),
             )),
@@ -2050,6 +2111,7 @@ impl WireMessage for ServerMessage {
                             .into_iter()
                             .map(proposal_from_wire)
                             .collect(),
+                        pull_request: worktree.pull_request.map(pull_request_from_wire),
                     })
                     .collect(),
             )),
@@ -2627,6 +2689,9 @@ mod tests {
 
     use super::*;
     use crate::changes::{ChangedFile, ChangedLine, FileChange, FileExtent, LineChange};
+    use crate::forge::{
+        Check, CheckOutcome, Decision, DiscussionWords, OpenPullRequest, PullRequestState,
+    };
     use crate::framing::{Receiver, Sender};
     use crate::together::{
         Candidate, CombinedMember, Conflict, MergeTogether, TogetherMember, TogetherStep,
@@ -3046,6 +3111,24 @@ mod tests {
                 head: "16e6af1".to_owned(),
             })),
             together(TogetherRequest::Unknown),
+            pull_request(PullRequestRequest::Read),
+            pull_request(PullRequestRequest::Open(OpenPullRequest {
+                head: "16e6af1".to_owned(),
+                title: "The wheel scrolls".to_owned(),
+                text: "It *does*.".to_owned(),
+                draft: true,
+            })),
+            pull_request(PullRequestRequest::ReadLog {
+                job: "149".to_owned(),
+            }),
+            pull_request(PullRequestRequest::ReadDiscussions),
+            pull_request(PullRequestRequest::TellCheck {
+                job: "149".to_owned(),
+            }),
+            pull_request(PullRequestRequest::TellDiscussions {
+                ids: vec!["T1".to_owned(), "C2".to_owned()],
+            }),
+            pull_request(PullRequestRequest::Unknown),
             ClientRequest::RenameBranch {
                 repository: "gypaete".to_owned(),
                 worktree: "marmot".to_owned(),
@@ -3112,6 +3195,54 @@ mod tests {
             cell_pixels: (9, 18),
             palette: Some(Palette::porphyry()),
         }
+    }
+
+    fn pull_request(request: PullRequestRequest) -> ClientRequest {
+        ClientRequest::PullRequest {
+            repository: "gypaete".to_owned(),
+            name: "tarn".to_owned(),
+            request,
+        }
+    }
+
+    /// Pull requests in every state, with every decision and every outcome.
+    fn pull_requests() -> Vec<PullRequest> {
+        let decided = [
+            (PullRequestState::Unknown, Decision::None),
+            (PullRequestState::Draft, Decision::Awaited),
+            (PullRequestState::Open, Decision::Approved),
+            (PullRequestState::Merged, Decision::ChangesAsked),
+            (PullRequestState::Closed, Decision::None),
+        ];
+        let outcomes = [
+            CheckOutcome::Unknown,
+            CheckOutcome::Running,
+            CheckOutcome::Passed,
+            CheckOutcome::Failed,
+            CheckOutcome::Skipped,
+            CheckOutcome::Cancelled,
+        ];
+        let checks = outcomes.map(|outcome| Check {
+            name: "tests".to_owned(),
+            workflow: "CI".to_owned(),
+            outcome,
+            url: "https://example.org/run".to_owned(),
+            job: "149".to_owned(),
+        });
+        decided
+            .map(|(state, decision)| PullRequest {
+                number: 12,
+                url: "https://example.org/12".to_owned(),
+                title: "The wheel scrolls".to_owned(),
+                state,
+                head: "16e6af1".to_owned(),
+                base: "main".to_owned(),
+                decision,
+                conflicts: state == PullRequestState::Draft,
+                can_be_merged: state == PullRequestState::Open,
+                checks: checks.to_vec(),
+            })
+            .to_vec()
     }
 
     fn together(request: TogetherRequest) -> ClientRequest {
@@ -3206,7 +3337,7 @@ mod tests {
     #[test]
     fn server_messages_round_trip() {
         let id = SessionId::new("s1");
-        let replies = vec![
+        let mut replies = vec![
             ServerReply::Ok,
             ServerReply::Error(ErrorReply::new(ErrorCode::NotFound, "no such session: s9")),
             ServerReply::Error(ErrorReply::new(ErrorCode::Unsupported, "")),
@@ -3313,6 +3444,7 @@ mod tests {
                         from_worktree: "scroll".to_owned(),
                         ..Proposal::default()
                     }],
+                    pull_request: None,
                 },
                 WorktreeInfo {
                     repository: "gypaete".to_owned(),
@@ -3368,6 +3500,7 @@ mod tests {
                     together: None,
                     reviewed: true,
                     proposals: Vec::new(),
+                    pull_request: None,
                 },
             ]),
             ServerReply::Worktrees(Vec::new()),
@@ -3431,7 +3564,41 @@ mod tests {
                 told_at: 1_798_156_587,
             }]),
             ServerReply::Usage(Vec::new()),
+            ServerReply::PullRequest(None),
+            ServerReply::CheckLog(CheckLog {
+                text: "it broke".to_owned(),
+                cut: true,
+            }),
+            ServerReply::Discussions(vec![
+                Discussion {
+                    id: "T1".to_owned(),
+                    url: "https://example.org/12#1".to_owned(),
+                    file: "src/lib.rs".to_owned(),
+                    line: Some(4),
+                    resolved: true,
+                    words: vec![DiscussionWords {
+                        author: "ada".to_owned(),
+                        has_rights: true,
+                        text: "Why?".to_owned(),
+                    }],
+                },
+                Discussion::default(),
+            ]),
+            ServerReply::Worktrees(
+                pull_requests()
+                    .into_iter()
+                    .map(|pull_request| WorktreeInfo {
+                        pull_request: Some(pull_request),
+                        ..WorktreeInfo::default()
+                    })
+                    .collect(),
+            ),
         ];
+        replies.extend(
+            pull_requests()
+                .into_iter()
+                .map(|found| ServerReply::PullRequest(Some(Box::new(found)))),
+        );
         let mut messages: Vec<ServerMessage> = replies
             .into_iter()
             .zip(1..)

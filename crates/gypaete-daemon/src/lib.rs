@@ -19,6 +19,7 @@ mod combine;
 mod connection;
 mod environment;
 mod files;
+mod forge;
 mod handovers;
 mod in_the_way;
 mod launcher;
@@ -64,7 +65,7 @@ use crate::repositories::Repositories;
 
 pub use crate::launcher::{HostLauncher, Launch, ProcessLauncher, Report, ThreadLauncher};
 // What a `DaemonConfig` is made of, for those who start a daemon.
-pub use gypaete_git::{Git, GitCli};
+pub use gypaete_git::{Forge, GhCli, Git, GitCli};
 pub use gypaete_proto::local::{DATA_DIR_VARIABLE, data_dir_from_env};
 
 /// How this program names itself in a handshake.
@@ -95,6 +96,8 @@ pub struct DaemonConfig {
     /// that is.
     pub program: PathBuf,
     pub git: Arc<dyn Git>,
+    /// Where the repositories are shared, for their pull requests.
+    pub forge: Arc<dyn Forge>,
     /// Where the daemon keeps what must outlast it and the session of its
     /// user: the list of repositories, and the worktrees it creates. Unlike
     /// the runtime directory, it survives a reboot.
@@ -260,7 +263,7 @@ impl Daemon {
         let identity = Arc::new(Identity { build, replaced });
         let (events, inbox) = mpsc::sync_channel(INBOX_EVENTS);
         let (ask_to_stop, stop_asked) = mpsc::sync_channel(1);
-        let repositories = Repositories::new(config.git, config.data_dir.clone());
+        let repositories = Repositories::new(config.git, config.forge, config.data_dir.clone());
         let news = events.clone();
         repositories.trying.tell_with(move || {
             let _ = news.send(Event::WorktreesChanged);

@@ -416,6 +416,11 @@ impl Registry {
                 repository,
                 request: asked,
             } => self.together(request, repository, asked),
+            ClientRequest::PullRequest {
+                repository,
+                name,
+                request: asked,
+            } => self.about_pull_request(request, repository, name, asked),
             ClientRequest::HandOver {
                 from,
                 to,

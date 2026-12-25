@@ -112,6 +112,9 @@ pub struct Words {
 /// A pull request to open.
 #[derive(Clone, Copy, Debug)]
 pub struct NewPullRequest<'a> {
+    /// The branch it brings, which the repository has already: nothing is
+    /// pushed. One that is in a fork cannot be told so far.
+    pub head: &'a str,
     /// The branch it goes into.
     pub base: &'a str,
     pub title: &'a str,
@@ -159,9 +162,7 @@ pub trait Forge: Send + Sync + fmt::Debug + 'static {
     /// Only for one that [has some](PullRequest::has_checks).
     fn checks(&self, directory: &Path, number: u64) -> Result<Vec<Check>, ForgeError>;
 
-    /// Opens a pull request for the branch that is checked out at
-    /// `directory`, which the forge has already: nothing is pushed. Answers
-    /// with its number.
+    /// Opens a pull request, and answers with its number.
     fn open(&self, directory: &Path, new: NewPullRequest<'_>) -> Result<u64, ForgeError>;
 
     /// What a [job](Check::job) that failed printed, up to its failure, and

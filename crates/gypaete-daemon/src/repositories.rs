@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 
-use gypaete_git::{Checkout, Git, GitError, Worktree};
+use gypaete_git::{Checkout, Forge, Git, GitError, Worktree};
 use gypaete_proto::{
     Card, Comparison, ErrorCode, ErrorReply, InWorktree, PointAnswer, Readiness, RepositoryInfo,
     Review, ReviewStep, SessionId, SessionInfo, Status, Together, WorktreeInfo,
@@ -25,6 +25,7 @@ use serde_json::{Value, json};
 
 use crate::combine::{self, Answers};
 use crate::files;
+use crate::forge::PullRequests;
 use crate::in_the_way::Trying;
 use crate::launcher::Report;
 use crate::names;
@@ -234,12 +235,15 @@ impl Known {
 #[derive(Debug)]
 pub(crate) struct Repositories {
     pub(crate) git: Arc<dyn Git>,
+    pub(crate) forge: Arc<dyn Forge>,
     /// What the daemon keeps from one run to the next.
     data_dir: PathBuf,
     /// The worktrees that were said to be ready to be merged.
     ready: Marks,
     /// When the remotes were asked last, and what came of it.
     pub(crate) remotes: Remotes,
+    /// What the forge last said of the pull requests of the worktrees.
+    pub(crate) pull_requests: PullRequests,
     /// Which commits go together, as far as git was asked.
     answers: Arc<Mutex<Answers>>,
     /// What git is being asked, to tell whose way a merge is in.
@@ -252,15 +256,17 @@ pub(crate) struct Repositories {
 }
 
 impl Repositories {
-    pub(crate) fn new(git: Arc<dyn Git>, data_dir: PathBuf) -> Self {
+    pub(crate) fn new(git: Arc<dyn Git>, forge: Arc<dyn Forge>, data_dir: PathBuf) -> Self {
         // Git is given the paths of worktrees from their repository, and
         // programs are started in them: whatever the directory was given
         // as, it is one place.
         let data_dir = std::path::absolute(&data_dir).unwrap_or(data_dir);
         Self {
             git,
+            forge,
             ready: Marks::new(data_dir.clone()),
             remotes: Remotes::default(),
+            pull_requests: PullRequests::default(),
             answers: Arc::default(),
             trying: Arc::default(),
             drawing: Arc::default(),
@@ -690,6 +696,7 @@ impl Repositories {
                                 .then(Together::default),
                             reviewed: known.review,
                             proposals: Vec::new(),
+                            pull_request: self.pull_requests.of(worktree),
                         }
                     });
                     let mut described: Vec<WorktreeInfo> = described.collect();
@@ -1872,6 +1879,11 @@ mod tests {
 
     use super::*;
 
+    /// Nothing here asks it anything.
+    fn no_forge() -> Arc<dyn Forge> {
+        Arc::new(gypaete_git::GhCli::new("/nowhere/gh"))
+    }
+
     fn known(name: &str, path: &str) -> Known {
         Known {
             name: name.to_owned(),
@@ -2167,7 +2179,11 @@ mod tests {
             branches: Some(vec![names[0].clone()]),
             ..FakeGit::default()
         });
-        let repositories = Repositories::new(Arc::clone(&git) as Arc<dyn Git>, directory.clone());
+        let repositories = Repositories::new(
+            Arc::clone(&git) as Arc<dyn Git>,
+            no_forge(),
+            directory.clone(),
+        );
         repositories
             .add("/code/app", "")
             .expect("the repository is added");
@@ -2191,7 +2207,11 @@ mod tests {
 
         // Every name is taken: it is said, and nothing is made.
         let all_taken = Arc::new(FakeGit::default());
-        let full = Repositories::new(Arc::clone(&all_taken) as Arc<dyn Git>, directory.clone());
+        let full = Repositories::new(
+            Arc::clone(&all_taken) as Arc<dyn Git>,
+            no_forge(),
+            directory.clone(),
+        );
         let refused = full
             .enter_from(&unnamed, Path::new("/"), false, 7)
             .expect_err("no name is left");
@@ -2237,8 +2257,11 @@ mod tests {
     fn sessions_are_only_closed_for_a_worktree_that_can_be_removed() {
         let directory = std::env::temp_dir().join(format!("gyp-c-{}", std::process::id()));
         let removed = |git: &Arc<FakeGit>, close: &[SessionId], force: bool| {
-            let repositories =
-                Repositories::new(Arc::clone(git) as Arc<dyn Git>, directory.clone());
+            let repositories = Repositories::new(
+                Arc::clone(git) as Arc<dyn Git>,
+                no_forge(),
+                directory.clone(),
+            );
             repositories
                 .add("/code/app", "")
                 .expect("the repository is known");
@@ -2327,7 +2350,11 @@ mod tests {
     fn a_worktree_is_not_removed_under_a_session_that_runs_or_may_be_starting() {
         let directory = std::env::temp_dir().join(format!("gyp-r-{}", std::process::id()));
         let git = Arc::new(FakeGit::default());
-        let repositories = Repositories::new(Arc::clone(&git) as Arc<dyn Git>, directory.clone());
+        let repositories = Repositories::new(
+            Arc::clone(&git) as Arc<dyn Git>,
+            no_forge(),
+            directory.clone(),
+        );
         repositories
             .add("/code/app", "")
             .expect("the repository is added");

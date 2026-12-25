@@ -21,7 +21,7 @@ use gypaete_client::{
     AgentEvent, AgentEventKind, Ask, Client, CreateSession, Proposal, Query, QuestionChange,
     RuntimeDir, SessionId, Status, Subject, WindowRequest, WindowSocket,
 };
-use gypaete_daemon::{Daemon, DaemonConfig, GitCli, ThreadLauncher};
+use gypaete_daemon::{Daemon, DaemonConfig, GhCli, GitCli, ThreadLauncher};
 use gypaete_term::GridSize;
 use zbus::zvariant::{OwnedValue, Value};
 
@@ -461,6 +461,8 @@ impl Desktop {
                     .env("GIT_CONFIG_GLOBAL", "/dev/null")
                     .env("GIT_CONFIG_NOSYSTEM", "1"),
             ),
+            // Nothing here goes to GitHub.
+            forge: Arc::new(GhCli::new("/nowhere/gh")),
             data_dir: self.root.join("data"),
         })
         .expect("the daemon starts")
