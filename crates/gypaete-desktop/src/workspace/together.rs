@@ -17,9 +17,9 @@ use gypaete_client::{
     WorktreeInfo,
 };
 
+use super::list::{tie, tree_line};
 use super::look::{
-    Look, Tip, asked, button, main_button, small, small_said, tick_box, tie, tree_line,
-    under_the_pointer,
+    Look, Tip, asked, button, main_button, small, small_said, tick_box, under_the_pointer,
 };
 use super::questions::{left_open, left_open_by_several};
 use super::{Said, Selection, Workspace};
