@@ -18,6 +18,7 @@ mod proposals;
 mod questions;
 mod remotes;
 mod review;
+mod settings_page;
 mod sheets;
 mod tabs;
 mod together;
@@ -1264,141 +1265,6 @@ impl Workspace {
         .detach();
     }
 
-    pub(crate) fn list_agents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(client) = self.client.clone() else {
-            return;
-        };
-        if self.listing_agents {
-            self.listing_agents_again = true;
-            return;
-        }
-        self.listing_agents = true;
-        let path = self.connector.agents_path.clone().unwrap_or_else(|| {
-            crate::environment::for_a_session()
-                .into_iter()
-                .find(|(name, _)| name == "PATH")
-                .map(|(_, path)| path)
-                .unwrap_or_default()
-        });
-        let listing = cx.background_spawn(async move { client.list_agents(&path) });
-        cx.spawn_in(window, async move |this, cx| {
-            let listed = listing.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.listing_agents = false;
-                match listed {
-                    Ok(agents) => {
-                        this.agents = agents;
-                        this.agents_unknown = None;
-                    }
-                    // A daemon older than this window, for one: no agent
-                    // is offered, and a terminal still is. Why is said
-                    // where the agents are chosen.
-                    Err(error) => {
-                        let reason = describe(&error);
-                        log::warn!("cannot list the agents: {reason}");
-                        this.agents.clear();
-                        this.agents_unknown = Some(reason);
-                    }
-                }
-                if std::mem::take(&mut this.listing_agents_again) {
-                    this.list_agents(window, cx);
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    /// Shows the agents in the place of the terminal, for the user to
-    /// choose among them, and asks the daemon for them again: one may have
-    /// been installed since.
-    pub(crate) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.prompt = None;
-        self.naming = None;
-        self.renaming = None;
-        self.said = None;
-        self.menu = None;
-        self.in_settings = true;
-        self.list_agents(window, cx);
-        // What is typed is not for the terminal that is hidden.
-        window.focus(&self.focus_handle, cx);
-        cx.notify();
-    }
-
-    /// Offers an agent where something is started, or no longer does. One
-    /// that is no longer offered is no longer the one that is preferred.
-    pub(crate) fn offer_agent(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let mut offered = self.offered();
-        let mut preferred = self.preferred();
-        match offered.iter().position(|known| known == name) {
-            Some(index) => {
-                offered.remove(index);
-                if preferred == name {
-                    preferred.clear();
-                }
-            }
-            None => offered.push(name.to_owned()),
-        }
-        self.set_agents(offered, preferred, window, cx);
-    }
-
-    /// Makes an agent the one that is started where no choice is given,
-    /// which it is offered for; asked of the one that is already, none is.
-    pub(crate) fn prefer_agent(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let mut offered = self.offered();
-        let preferred = if self.preferred() == name {
-            String::new()
-        } else {
-            if !offered.iter().any(|known| known == name) {
-                offered.push(name.to_owned());
-            }
-            name.to_owned()
-        };
-        self.set_agents(offered, preferred, window, cx);
-    }
-
-    /// The names of the agents that are offered.
-    fn offered(&self) -> Vec<String> {
-        let offered = self.agents.iter().filter(|agent| agent.offered);
-        offered.map(|agent| agent.name.clone()).collect()
-    }
-
-    /// The name of the agent that is preferred, or nothing.
-    fn preferred(&self) -> String {
-        let preferred = self.agents.iter().find(|agent| agent.preferred);
-        preferred
-            .map(|agent| agent.name.clone())
-            .unwrap_or_default()
-    }
-
-    /// Has the daemon keep a choice of agents, away from the UI thread. It
-    /// tells every window when it has: the list is asked for again then. A
-    /// refusal is said.
-    fn set_agents(
-        &mut self,
-        offered: Vec<String>,
-        preferred: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(client) = self.client.clone() else {
-            return;
-        };
-        let setting = cx.background_spawn(async move { client.set_agents(&offered, &preferred) });
-        cx.spawn_in(window, async move |this, cx| {
-            if let Err(error) = setting.await {
-                let _ = this.update_in(cx, |this, window, cx| {
-                    let refusal = Said::Refusal {
-                        what: "The choice of agents cannot be kept".to_owned(),
-                        why: describe(&error),
-                    };
-                    this.say(refusal, window, cx);
-                });
-            }
-        })
-        .detach();
-    }
-
     /// Drops a session that no longer exists, and returns the one to look
     /// at in its place: the tab that was beside it on the screen, or else
     /// the one that followed it in its place, or the one before it. A
@@ -1913,12 +1779,6 @@ impl Workspace {
         if let (Some(prompt), Some(branch)) = (self.renaming.take(), asked) {
             self.rename_branch(&prompt, branch, window, cx);
         }
-        self.show_selection(window, cx);
-    }
-
-    /// Closes the choice of agents: what it took the place of is shown.
-    fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.in_settings = false;
         self.show_selection(window, cx);
     }
 
