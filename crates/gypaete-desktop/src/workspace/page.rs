@@ -110,7 +110,7 @@ impl Workspace {
     /// other. The agents share theirs, and go on under it when they are too
     /// many for it. All share one in a window that is too low for several.
     fn to_open_first(&self, look: Look, cx: &mut Context<Self>) -> Div {
-        let mut lines = menu::of_empty_place(&self.place, &self.agents);
+        let mut lines = menu::of_empty_place(&self.place, self.agents_of(&self.place.repository));
         if look.compact {
             lines = vec![lines.concat()];
         }

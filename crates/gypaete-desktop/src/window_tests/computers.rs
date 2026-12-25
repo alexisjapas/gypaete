@@ -25,6 +25,7 @@ struct Desktop {
     daemon: Option<Daemon>,
     client: Client,
     runtime_dir: RuntimeDir,
+    data_dir: std::path::PathBuf,
     link: mpsc::Sender<String>,
 }
 
@@ -35,7 +36,8 @@ impl Desktop {
         let here = harness.connector.runtime_dir.path().to_path_buf();
         let runtime_dir = RuntimeDir::new(here.join("computers").join(DESKTOP));
         std::fs::create_dir_all(runtime_dir.path()).expect("create its directory");
-        let daemon = start_daemon(&runtime_dir, &here.join("desktop-data"));
+        let data_dir = here.join("desktop-data");
+        let daemon = start_daemon(&runtime_dir, &data_dir);
         let client = Client::connect(&runtime_dir.daemon_socket(), "test", |_| {})
             .expect("connect to the other daemon");
         let link = serve_link(&here.join("link.sock"));
@@ -43,25 +45,33 @@ impl Desktop {
             daemon: Some(daemon),
             client,
             runtime_dir,
+            data_dir,
             link,
         };
-        desktop.say(true, 1);
+        desktop.say(true, 1, true);
         desktop
     }
 
     /// Has the link say whether this computer is open, and how many
     /// connections it has to the other one.
-    fn say(&self, accepting: bool, out: u64) {
+    fn say(&self, accepting: bool, out: u64, nearby: bool) {
         let status = serde_json::json!({
             "accepting": accepting,
             "computers": [{
                 "name": DESKTOP, "in": 0, "out": out, "paired": 1,
-                "connected": out, "nearby": true,
+                "connected": out, "nearby": nearby,
             }],
         });
         self.link
             .send(status.to_string())
             .expect("the link is there");
+    }
+
+    /// The other computer answers again, as when it is turned on.
+    fn start_again(&mut self) {
+        self.daemon = Some(start_daemon(&self.runtime_dir, &self.data_dir));
+        self.client = Client::connect(&self.runtime_dir.daemon_socket(), "test", |_| {})
+            .expect("connect to the other daemon");
     }
 
     /// The other computer stops answering, as when it is turned off.
@@ -120,6 +130,42 @@ fn serve_link(socket: &Path) -> mpsc::Sender<String> {
         }
     });
     sender
+}
+
+/// The commit a working tree is on.
+fn head_of(directory: &Path) -> String {
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(directory)
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .expect("run git");
+    String::from_utf8_lossy(&output.stdout).trim().to_owned()
+}
+
+/// Whether git says yes.
+fn git_succeeds(directory: &Path, args: &[&str]) -> bool {
+    let status = std::process::Command::new("git")
+        .arg("-C")
+        .arg(directory)
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .status()
+        .expect("run git");
+    status.success()
+}
+
+/// Whether `done` comes to be true before the patience of the tests ends.
+fn wait_for(done: impl Fn() -> bool) -> bool {
+    let until = std::time::Instant::now() + super::TIMEOUT;
+    while std::time::Instant::now() < until {
+        if done() {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    false
 }
 
 /// A repository with one commit at `path`, or a clone of `from`.
@@ -207,6 +253,7 @@ fn the_other_computer_is_in_the_window() {
         .client
         .create_session(create)
         .expect("it starts there");
+    let started_here = crate::computers::Computer::paired(DESKTOP, 1).session(&started.id);
     harness.wait_for_window("its worktree is listed", |window| {
         window
             .worktrees
@@ -267,7 +314,7 @@ fn the_other_computer_is_in_the_window() {
         };
         window.choose(action, w, cx);
     });
-    harness.agree_to_the_name();
+    let name = harness.agree_to_the_name();
     harness.wait_for_window("a session starts there", |window| {
         window.sessions.iter().any(|session| {
             session.repository == "desktop/app" && session.id.as_str() != started.id.as_str()
@@ -276,6 +323,36 @@ fn the_other_computer_is_in_the_window() {
     let there = desktop.client.list_sessions().expect("its sessions");
     assert_eq!(there.len(), 2, "{there:?}");
     assert!(here.list_sessions().expect("those here").len() == 1);
+
+    // It is merged on its own computer, into the main branch there.
+    let worktrees = desktop.client.list_worktrees("app").expect("its worktrees");
+    let made = worktrees.iter().find(|worktree| worktree.name == name);
+    let made = Path::new(&made.expect("it is there").path).to_path_buf();
+    std::fs::write(made.join("NEW"), "two\n").expect("write a file");
+    git(&made, &["add", "NEW"]);
+    git(&made, &["commit", "--quiet", "--message", "second"]);
+    let head = head_of(&made);
+    let (daemons, close) = harness.act_for(|window| {
+        let inside = window
+            .sessions
+            .iter()
+            .filter(|session| session.worktree == name);
+        let close: Vec<_> = inside.map(|session| session.id.clone()).collect();
+        (window.daemons(), close)
+    });
+    daemons
+        .mark_ready("desktop/app", &made.to_string_lossy(), "", None)
+        .expect("it is ready there");
+    daemons
+        .merge_worktree("desktop/app", &name, &head, &close, false)
+        .expect("it is merged there");
+    let merged =
+        wait_for(|| git_succeeds(&theirs, &["merge-base", "--is-ancestor", &head, "main"]));
+    assert!(merged, "the main branch there has it");
+    assert!(
+        !git_succeeds(&mine, &["cat-file", "-e", &head]),
+        "nothing came here"
+    );
 
     // Once it does not answer, what it has stays, as it was last known.
     desktop.stop();
@@ -291,11 +368,23 @@ fn the_other_computer_is_in_the_window() {
         "{rows:?}"
     );
     harness.picture("other_computer_away");
-    desktop.say(false, 0);
+    desktop.say(false, 0, false);
     harness.wait_for_window("the indicator says it", |window| {
         window
             .others
             .indicator()
             .is_some_and(|indicator| indicator.in_words() == "Closed · 0 of 1 connected")
+    });
+
+    // It is tried again when the link hears it on the network, and what
+    // ended there in the meantime is gone.
+    desktop.start_again();
+    desktop.say(false, 0, true);
+    harness.wait_for_window("it answers again", |window| {
+        window.answers("desktop/app")
+            && !window
+                .sessions
+                .iter()
+                .any(|session| session.id == started_here)
     });
 }
