@@ -440,11 +440,11 @@ See [ADR-0009](adr/0009-git-and-github-through-clis-behind-traits.md).
 - Sending a CI failure or a review comment back to the agent that owns the
   worktree.
 
-Begun on 2026-12-26, ahead of its turn, at the request of the owner. Built: the
-forge trait and `gh`, and the daemon side of the three points above but for
-merging. The window waits for
-[ADR-0065](adr/0065-a-repository-can-have-its-worktrees-merged-by-pull-request.md),
-which is proposed.
+Begun on 2026-12-26, ahead of its turn, at the request of the owner. The three
+points above are built, in the daemon and in the window, as
+[ADR-0065](adr/0065-a-repository-can-have-its-worktrees-merged-by-pull-request.md)
+has them. They were tried with a stand-in for GitHub only: what is left is the
+exit criterion, with a real pull request.
 
 **Exit criterion:** a change goes from agent to merged pull request without
 opening a browser.

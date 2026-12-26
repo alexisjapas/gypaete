@@ -48,8 +48,9 @@ and can run commands on the machine of the user.
 
 **The repository chooses.** Its menu has "Merge by pull request", off by
 default, kept by the daemon next to the one of the review (ADR-0058). It is
-only offered where `gh` finds a GitHub repository among the remotes. When `gh`
-is missing or not signed in, the menu says so, and what to do.
+only offered where the repository has a remote. Choosing it asks `gh` about the
+repository: when it is not on GitHub, or `gh` is missing or not signed in, this
+is said, with what to do, and nothing changes. So no menu waits for the network.
 
 **"Open pull request" takes the place of "Merge"** on a worktree that is
 ready. Its question shows the title, which is the summary of `gypaete ready`,

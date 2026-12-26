@@ -359,7 +359,7 @@ not the runtime directory: `$GYPAETE_DATA_DIR` if set, else
 
 | File | What it is |
 |---|---|
-| `repositories.json` | The repositories the daemon was told about: a name and the path of the main working tree, for each, in the order of the list, and the names of its other worktrees in theirs. For each, the commits of its history that have no parent, asked of git once, which is how another computer finds the same repository (ADR-0052). Written beside itself and renamed, so that it is never read half written. |
+| `repositories.json` | The repositories the daemon was told about: a name and the path of the main working tree, for each, in the order of the list, and the names of its other worktrees in theirs. For each, the commits of its history that have no parent, asked of git once, which is how another computer finds the same repository (ADR-0052). Also whether its worktrees are merged by pull request (ADR-0065). Written beside itself and renamed, so that it is never read half written. |
 | `theme` | The theme the window was left in, `light` or `dark`. Written by the window, not by the daemon. |
 | `list` | The width the user gave the list of the window, in pixels, and `folded` when it was left folded. Written by the window, not by the daemon. |
 | `settings` | Who draws the title and the buttons of the window (`frame desktop`, `own` or `bare`), whether anything moves in it (`animations on` or `off`), whether the remotes are fetched (`fetches on` or `off`), and the zoom in percent (`zoom 125`). Written by the window, not by the daemon, once a choice is made. |
@@ -367,6 +367,7 @@ not the runtime directory: `$GYPAETE_DATA_DIR` if set, else
 | `repositories.lock` | Locked while that list is changed, so that two daemons sharing the directory do not lose each other's change. |
 | `agents.json` | Which agents the user wants offered where one is started, and which one is preferred ([ADR-0025](adr/0025-the-daemon-knows-which-agents-are-offered.md)). Not there until a choice is made. Written beside itself and renamed. A file that cannot be read is left as it is: the agents are not listed until it is dealt with. |
 | `ready.json` | The worktrees that were said to be ready to be merged ([ADR-0028](adr/0028-the-agent-of-a-worktree-says-it-is-ready-to-merge.md)): the path of each, the commit it was said of, what was done, the session it was said from, and the card of its author for the user ([ADR-0059](adr/0059-a-review-in-words-tells-what-was-checked-from-what-is-claimed.md)), cut at 1200 characters a heading; and where its review is ([ADR-0058](adr/0058-an-agent-that-did-not-write-a-change-reviews-it.md)): its step and round, the commit it read, its reviewer and its author, the verdict, with each point and what the author answered, and the commit the user agreed to merge once it is reviewed, with its repository and worktree ([ADR-0064](adr/0064-merge-waits-for-the-review-at-work-unless-asked-not-to.md)). Written beside itself and renamed, under the lock `ready.lock`. A file that cannot be read is left as it is: nothing is shown as ready until it is dealt with. |
+| `pull-requests.json` | The pull requests that were opened from here ([ADR-0065](adr/0065-a-repository-can-have-its-worktrees-merged-by-pull-request.md)): the path of each worktree, the number of its pull request, and the commits whose failure its agent was told of, by the daemon or by the user. Written beside itself and renamed. A file that cannot be read is left as it is: no agent is told of a failure by itself until it is dealt with. |
 | `worktrees/<repository>/<worktree>/` | The worktrees Gypaete created. They hold work that may not be committed, which is why they are not in the runtime directory. |
 | `sessions/<runtime directory>/sessions.json` | What it takes to start each session of that runtime directory again ([ADR-0023](adr/0023-sessions-are-kept-and-started-again-on-request.md)): the command that was asked for, the directory, the agent and its conversation, the last title. The directory is named after the path of the runtime directory, with `%2F` for each `/`, so that two daemons that share a data directory keep their sessions apart. For the user alone, like its directory: the arguments of an agent hold what was asked of it. Written beside itself and renamed. A file that cannot be read is put aside as `sessions.json.unusable`, and the list starts empty. |
 | `sessions/<runtime directory>/asked.json` | What the user typed in each session of a worktree, the last 200 requests of each, and the request a handover carried, for the reviewer of that worktree ([ADR-0058](adr/0058-an-agent-that-did-not-write-a-change-reviews-it.md)). What Gypaete typed there itself is left out. For the user alone. Forgotten with its session. |
@@ -484,7 +485,8 @@ removes it. `Together` is what is asked about several of them: which can be
 merged at once, to do it, to give it up, to have an agent repair, to agree to
 what was repaired, and to have the script that runs the tests written; a
 `MergedTogether` event tells that they are. `PushBranch`, `PullBranch` and `FetchRemotes` are what goes on
-with the remotes, and `PullRequestRequest` what goes on with the pull request of a worktree. `UpdateWorktree` has the agent of a worktree that was ready, and
+with the remotes, and `PullRequestRequest` what goes on with the pull request of a worktree,
+in a repository where `SetPullRequests` turned it on. `UpdateWorktree` has the agent of a worktree that was ready, and
 that a merge made late, asked to take in what was merged, when it is its
 turn, and `LeaveWorktree` takes it out of that line, or all those of the
 repository; what a listing says of each worktree says where it is there. `Propose` puts a session to start to the user, which is then
@@ -1906,17 +1908,34 @@ sessions, and whoever asks for a repository is told what is missing. Git is
 run without a terminal to ask anything on, and what it says when it refuses
 is passed on to the user.
 
-**Exists today, without the window:** the second trait, `Forge`, and its
-implementation with `gh`. The clients can ask the daemon
-(`PullRequestRequest`) for the pull request of a worktree with its checks, for
-the end of the log of a check that failed, and for what people say of it; to
-push the branch and open a pull request; and to have the agent of the worktree
-told of a failure or of a comment. No client does yet: how it shows, how a
-repository chooses it, when GitHub is asked and how it merges are
-[proposed](adr/0065-a-repository-can-have-its-worktrees-merged-by-pull-request.md).
+**Exists today**, tried with a stand-in for `gh` alone but for reading: the
+second trait, `Forge`, and its implementation with `gh`. A repository can have
+its worktrees merged by pull request
+([ADR-0065](adr/0065-a-repository-can-have-its-worktrees-merged-by-pull-request.md)):
+`SetPullRequests` turns it on once GitHub was asked about the repository, and
+refuses, with what to do, where it cannot be merged from here.
+`PullRequestRequest` is what goes on with the pull request of one worktree: what
+opening it would send and who could read it, opening it, its checks, the end of
+the log of one that failed, what people say, and having the agent of the
+worktree told of either. `MergeWorktree` then has GitHub merge, brings the main
+working tree forward to what GitHub has, and removes the worktree.
 
-- GitHub is only asked when a client asks. The last answer is kept in memory
-  and goes with the listing of the worktrees, which asks nobody.
+- GitHub is asked with the remotes, for the worktrees that are ready or have a
+  pull request, when a client asks, and after what the daemon did there itself.
+  Nothing asks without a client. The last answer is kept in memory and goes with
+  the listing of the worktrees, which asks nobody. Questions are numbered: a late
+  answer does not replace that of a later question.
+- When all the checks of a commit are over and some failed, the daemon tells the
+  agent by itself, once for each commit and three times at most for a pull
+  request (`followed.rs`). Once the agent says that it is ready again, and its
+  review ended well, the daemon pushes its commits. Both are only done for a pull
+  request that was opened from Gypaete, and which one that is, with the commits
+  that were told of, is on disk: a daemon that is replaced does not start
+  counting again.
+- Before GitHub is asked to merge, the daemon looks for what would keep the main
+  working tree from following: commits of its own that GitHub does not have, or
+  another branch. The commit the user agreed to goes with the request, which
+  GitHub refuses when the branch has moved.
 - A pull request is that of a worktree when it is open in the same repository
   for a branch of that name, or when it has the commit of the worktree or the
   one that was pushed. So neither a fork with a branch of the same name nor a
@@ -1926,12 +1945,18 @@ repository chooses it, when GitHub is asked and how it merges are
   repository of GitHub among the remotes, the message says so and what to do.
   Gypaete reads no token.
 - What the agent is told waits until it is at rest, in memory only: a daemon
-  that is replaced meanwhile forgets it. The log and the comments are pasted
-  apart from what is asked of it, which is typed: they are the text of a
-  program or of somebody else, who is said to have rights on the repository or
-  not to be known to.
+  that is replaced meanwhile forgets it. A failure is told again with the next
+  fetch. The log and the comments are pasted apart from what is asked of it,
+  which is typed: they are the text of a program or of somebody else, who is said
+  to have rights on the repository or not to be known to.
 - A branch that is pushed to a fork cannot be opened: `gh` is told the name of
-  the branch alone.
+  the branch alone. A repository that only allows squashing or rebasing cannot
+  choose it. The branch that was pushed stays on GitHub after the merge.
+- In the window, `pull_request.rs` says what comes in the place of "Merge" and
+  what the line says, `workspace/pulls.rs` does it, and
+  `workspace/review/view/pull.rs` draws the page, a third face of the side panel.
+  What people say is read when that page is opened or refreshed, and only then.
+  An address that a check gives is only opened when it is one of `https`.
 
 Using the user's own `git` is the most reliable way to get worktrees right and
 to respect the user's configuration, hooks, credential helpers and commit
@@ -2029,7 +2054,7 @@ power, leaves what the stop before wrote, or nothing.
 | `gypaete-tray` | Binary `gypaete-tray`: the icon of the notification area, with its drawings. | Exists today, on Linux |
 | `gypaete-link` | Binary `gypaete-link`: the link to the other computers of the user, over iroh, and their pairing. The only crate with iroh and tokio. | Exists today, on Linux, without the icon |
 | `gypaete-agents` | Agent adapters: how to start an agent so that it reports its status, and what its reports mean. | Exists today, for Claude Code |
-| `gypaete-git` | Git and GitHub layer: the `git` program behind a trait, and `gh` behind another. | Exists today; pull requests without a client that asks for them |
+| `gypaete-git` | Git and GitHub layer: the `git` program behind a trait, and `gh` behind another. | Exists today |
 
 Dependency direction: UI crates depend on `gypaete-client`; `gypaete-client`
 and `gypaete-daemon` depend on `gypaete-proto`; nothing below the UI depends on

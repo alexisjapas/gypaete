@@ -338,6 +338,38 @@ terminal can be started too.
   cannot tell. It is told and prevents nothing: merging early is the better
   way most of the time, as the agent at work has to take the main branch in
   anyway.
+- **Merge by pull request.** "Merge by pull request", in the menu of a
+  repository that has a remote, has GitHub merge its worktrees instead of this
+  computer; `gypaete repo pull-requests <name> on` does the same. It needs
+  `gh`, the program of GitHub, installed and signed in (`gh auth login`), and a
+  repository that allows merge commits: what is missing is said when you choose
+  it. "Merge without a pull request" goes back.
+  - A worktree that is ready then has "Open pull request" where "Merge" was. It
+    sends nothing yet: the panel beside the terminal shows, under "GitHub", the
+    title and the text, which are the summary and the card of its agent, for
+    you to change. It says where the branch goes and who can read it there. The
+    button at the bottom sends it.
+  - Its line then says how it goes: "#12 · checks running", "#12 · 1 check
+    failed", "#12 · changes asked", "#12 · can be merged". "Show" opens its
+    page: the checks, the log of one that failed, and what people say of it.
+    GitHub is asked every five minutes while a window is open, with the
+    remotes, and by "Refresh".
+  - When checks failed and all of them are over, Gypaete tells the agent of the
+    worktree by itself, with the end of the log, once it is at rest. Once the
+    agent says that it is ready again, and its review ended well, its commits
+    are pushed. This happens three times at most: then the line says that it is for
+    you to look at. It is only done for a pull request that you opened from
+    Gypaete.
+  - A comment only goes to the agent when you send it, with "Send to the agent"
+    or all at once. One from somebody who is not known to have rights on the
+    repository is marked in gold: anyone can write on a public repository, so
+    read it before you send it.
+  - "Merge" comes back once GitHub says that nothing is in the way, and asks as
+    usual. GitHub makes a merge commit, main moves here to what GitHub has, and
+    the worktree is removed. The branch stays on GitHub.
+  - These worktrees are left out of "Merge 2 together": GitHub tests them, not
+    `.gypaete/check`. A review in progress can be passed over with "Show pull
+    request", in the menu of the line.
 - **Merge several at once.** When worktrees that are ready go together without a
   conflict, the line of the main working tree offers to merge them together. You
   agree once: they are put together apart, `.gypaete/check` runs on the result,
