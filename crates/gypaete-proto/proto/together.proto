@@ -173,4 +173,7 @@ message MergedTogether {
   // For each worktree of the set whose agent resolved a conflict, a
   // sentence that names the files it resolved.
   repeated string resolved = 6;
+  // The names of those that would have been merged without the user, by the
+  // rule that is tried without being followed (ADR 0058).
+  repeated string would_go = 7;
 }

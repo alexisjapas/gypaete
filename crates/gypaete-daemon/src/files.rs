@@ -57,7 +57,7 @@ pub(crate) fn read(path: &Path) -> Result<Option<String>, ErrorReply> {
     }
 }
 
-fn cannot(what: &str, path: &Path, error: &io::Error) -> ErrorReply {
+pub(crate) fn cannot(what: &str, path: &Path, error: &io::Error) -> ErrorReply {
     ErrorReply::new(
         ErrorCode::Failed,
         format!("cannot {what} {}: {error}", path.display()),
