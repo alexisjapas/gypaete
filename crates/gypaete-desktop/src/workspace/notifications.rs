@@ -7,6 +7,7 @@ use gpui::{Context, SystemNotification, Window};
 use gypaete_client::{self as client, Question, SessionId, WindowRequest, WindowSocket};
 
 use super::Workspace;
+use crate::computers::bare;
 use crate::places::Place;
 use crate::status::{self, About, Notice};
 
@@ -28,8 +29,11 @@ impl Workspace {
         {
             return;
         }
+        // The notice says by itself which computer it is of.
+        let repository = bare(&place.repository);
+        let label = client::place_label(repository, &place.worktree, self.worktree(place));
         let notice = Notice {
-            title: notice.title(&self.place_label(place)),
+            title: notice.title(&label),
             about: About::Session(notice.session),
             body: notice.body,
         };
@@ -86,6 +90,7 @@ impl Workspace {
                 if let Some(session) = session {
                     self.select(session.clone(), window, cx);
                     self.open_question_of(&session, window, cx);
+                    self.await_session(session, window, cx);
                 }
                 window.activate_window();
             }

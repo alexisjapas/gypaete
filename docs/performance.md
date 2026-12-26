@@ -247,6 +247,26 @@ cells.
 The smallest zoom stays within the budgets. Continuous output was not
 measured with a zoom.
 
+**What the zoom of the whole window costs.** Measured on 2026-12-26 on the
+same machine, with release builds of before and after the zoom reached the
+list, the tabs and the rest: `--bench-typing`, twice each, one after the
+other, at 1240 × 660 in a compositor off screen (`gamescope --backend
+headless`), while other builds kept the machine busy, with a load of 33 to
+40. The two can be compared with each other, not with the other tables nor
+with the budgets: the version before is over those of latency and memory in
+these conditions too.
+
+| | Zoom | Before | After |
+|---|---|---|---|
+| Frame build, p50 | 100% | 0.32 to 0.33 ms | 0.33 ms |
+| Frame build, p50 | 50% | 0.37 ms | 0.37 to 0.38 ms |
+| Input latency, software part, p50 | 100% | 3.34 to 4.11 ms | 3.05 to 3.67 ms |
+| Input latency, software part, p50 | 50% | 3.15 to 4.55 ms | 2.76 to 2.90 ms |
+| Resident memory after the run | both | 165.5 to 167.5 MiB | 167.0 to 169.4 MiB |
+
+The frame build is that of the terminal alone. The budgets remain to be
+measured again on a quiet machine, in a window on the screen.
+
 ## Reproducing
 
 Inside the development shell, from the repository root. The window must stay

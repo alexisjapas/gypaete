@@ -3,9 +3,7 @@
 //! what the window says of one, on its line and between the tabs and the
 //! terminal, and the buttons to help it on or to leave it out.
 
-use gpui::{
-    AnyElement, ClickEvent, Context, FontWeight, SharedString, Window, div, prelude::*, px,
-};
+use gpui::{AnyElement, ClickEvent, Context, FontWeight, SharedString, Window, div, prelude::*};
 use gypaete_client::{ClientError, SessionInfo, Update, UpdateStep};
 
 use super::look::{Look, button, small};
@@ -15,6 +13,7 @@ use crate::describe;
 use crate::drawn::Named as _;
 use crate::places::Place;
 use crate::voices::Voices;
+use crate::zoom::px;
 
 /// What the line of a worktree says of its update. `base` is the branch it
 /// takes in. Nothing for a step this window does not know.

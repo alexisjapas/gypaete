@@ -24,7 +24,7 @@ use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, FollowMode,
     FontWeight, Hsla, KeyDownEvent, ListAlignment, ListOffset, ListState, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, ScrollStrategy, SharedString,
-    Subscription, Task, UniformListScrollHandle, Window, div, list, prelude::*, px, relative,
+    Subscription, Task, UniformListScrollHandle, Window, div, list, prelude::*, relative,
     uniform_list,
 };
 use gypaete_client::{FileExtent, LineChange, ReadChange};
@@ -42,7 +42,7 @@ use crate::status;
 use crate::text_box::{Inks, TextBox, TextBoxEvent};
 use crate::theme::{TITLE_FONT, Words as _};
 use crate::voices::Voices;
-use crate::zoom;
+use crate::zoom::{self, Px, px};
 
 /// A tooltip that shows nothing: what is hovered has nothing more to say.
 struct Nothing;
@@ -54,19 +54,19 @@ impl Render for Nothing {
 }
 
 /// The text of the lines, and how far apart they are.
-const LINE_SIZE: Pixels = px(13.);
-const LINE_HEIGHT: Pixels = px(19.);
+const LINE_SIZE: Px = Px(13.);
+const LINE_HEIGHT: Px = Px(19.);
 /// How wide a character of it is at most, in the fonts of terminals.
-const CHARACTER: Pixels = px(8.);
+const CHARACTER: Px = Px(8.);
 /// The height of the line a file starts with.
-const FILE_HEIGHT: Pixels = px(32.);
+const FILE_HEIGHT: Px = Px(32.);
 /// The list of files, and what the page has to have for it to be there.
-const FILES_WIDTH: Pixels = px(250.);
-const WITH_FILES: Pixels = px(760.);
-const FILES_ROW: Pixels = px(25.);
+const FILES_WIDTH: Px = Px(250.);
+const WITH_FILES: Px = Px(760.);
+const FILES_ROW: Px = Px(25.);
 /// How far beyond the screen rows are prepared: a page at a time can be
 /// gone through without finding what is not there yet.
-const BEYOND: Pixels = px(1500.);
+const BEYOND: Pixels = gpui::px(1500.);
 /// How many rows from the top of the page on are to have their lines: more
 /// than there are on a screen.
 const READ_AHEAD: usize = 150;
@@ -443,7 +443,7 @@ impl ReviewView {
         self.rows.scroll_to_reveal_item(at);
         // Not under the name of the file, which stays on the page.
         if at <= top.item_ix && matches!(self.cursor, Some(Row::Line { .. })) {
-            self.rows.scroll_by(-FILE_HEIGHT * self.zoom.factor());
+            self.rows.scroll_by(-FILE_HEIGHT.on_screen());
         }
         cx.notify();
     }
@@ -612,10 +612,7 @@ impl ReviewView {
 
     fn page(&mut self, step: f32, cx: &mut Context<Self>) {
         self.from = None;
-        let (line, file) = (
-            LINE_HEIGHT * self.zoom.factor(),
-            FILE_HEIGHT * self.zoom.factor(),
-        );
+        let (line, file) = (LINE_HEIGHT.on_screen(), FILE_HEIGHT.on_screen());
         let height = self.rows.viewport_bounds().size.height - line * 2. - file;
         let height = height.clamp(line, BEYOND - line * 2.);
         self.rows.set_follow_mode(FollowMode::Normal);
@@ -927,7 +924,7 @@ impl ReviewView {
         let look = self.look;
         let colors = look.colors;
         let line = div()
-            .h(zoom::read(FILES_ROW))
+            .h(FILES_ROW)
             .w_full()
             .px(px(12.))
             .flex()
@@ -1015,7 +1012,7 @@ impl ReviewView {
             .named(&self.drawn, || part)
             .relative()
             .w_full()
-            .h(zoom::read(FILE_HEIGHT))
+            .h(FILE_HEIGHT)
             .px(px(12.))
             .flex()
             .items_center()
@@ -1124,7 +1121,7 @@ impl ReviewView {
                     .child(
                         div()
                             .font_family(TITLE_FONT)
-                            .text_size(zoom::read(px(19.)))
+                            .text_size(px(19.))
                             .child(section_name(uncommitted)),
                     )
                     .child(small(besides).ours().text_color(colors.dim)),
@@ -1161,8 +1158,8 @@ impl ReviewView {
             .w_full()
             .flex()
             .font_family(self.font_family.clone())
-            .text_size(zoom::read(LINE_SIZE))
-            .line_height(zoom::read(LINE_HEIGHT))
+            .text_size(LINE_SIZE)
+            .line_height(LINE_HEIGHT)
             .when_some(under, |row, under| row.bg(under))
             .on_mouse_down(
                 MouseButton::Left,
@@ -1381,7 +1378,7 @@ impl ReviewView {
                 .child(
                     div()
                         .font_family(TITLE_FONT)
-                        .text_size(zoom::read(px(26.)))
+                        .text_size(px(26.))
                         .child(title),
                 )
                 .child(
@@ -1449,10 +1446,10 @@ fn numbers(file: &File, line: &Line, color: Hsla) -> [gpui::Div; 2] {
     [line.old, line.new].map(|number| {
         div()
             .flex_shrink_0()
-            .w(zoom::read(width))
+            .w(width)
             .pl(px(4.))
             .text_right()
-            .text_size(zoom::read(px(12.)))
+            .text_size(px(12.))
             .text_color(color)
             .when(is_line && number > 0, |column| {
                 column.child(SharedString::from(number.to_string()))
@@ -1477,7 +1474,7 @@ impl Render for ReviewView {
         if !in_words {
             self.read(cx);
         }
-        self.zoom.again_if_zoomed(&self.rows, window);
+        self.zoom.again_if_zoomed(&self.rows);
         if self.changes.files.iter().any(|file| file.file.uncommitted) {
             self.prepare_commit(window, cx);
         }

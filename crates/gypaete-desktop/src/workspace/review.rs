@@ -10,7 +10,7 @@ mod view;
 
 use std::collections::HashMap;
 
-use gpui::{AnyElement, ClickEvent, Context, Entity, Subscription, Window, div, prelude::*, px};
+use gpui::{AnyElement, ClickEvent, Context, Entity, Subscription, Window, div, prelude::*};
 use gypaete_client::SessionInfo;
 
 use self::fix::Told;
@@ -26,6 +26,7 @@ use crate::drawn::Named as _;
 use crate::left::Left;
 use crate::places::{self, Place};
 use crate::status::{self, Mark};
+use crate::zoom::px;
 
 /// The changes the window shows, or showed last.
 #[derive(Default)]

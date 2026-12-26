@@ -58,7 +58,7 @@ to its terminal, and is gone with its worktree.
 > Nothing leaves the list without an answer.
 ";
 
-fn merge_together() -> Ask {
+pub(super) fn merge_together() -> Ask {
     let query = |text: &str, why: &str, choices: [&str; 2]| Query {
         text: text.to_owned(),
         why: why.to_owned(),
@@ -111,7 +111,7 @@ fn one_panel() -> Ask {
 
 /// A repository `app` with a worktree for each name, an agent at rest in
 /// each. The last one is shown.
-fn agents_in(harness: &mut Harness, names: &[&str]) -> Vec<SessionId> {
+pub(super) fn agents_in(harness: &mut Harness, names: &[&str]) -> Vec<SessionId> {
     harness.resize(1200., 760.);
     let programs = harness.connector.runtime_dir.path().join("agents");
     write_program(&programs.join("claude"), FAKE_CLAUDE);
@@ -151,7 +151,7 @@ fn agents_in(harness: &mut Harness, names: &[&str]) -> Vec<SessionId> {
         .collect()
 }
 
-fn ask(harness: &mut Harness, session: &SessionId, ask: Ask) -> u64 {
+pub(super) fn ask(harness: &mut Harness, session: &SessionId, ask: Ask) -> u64 {
     let id = client(harness).ask(session, ask).expect("it is asked");
     harness.wait_for_window("the question is known", |window| {
         let mut questions = window.known_questions().questions.iter();

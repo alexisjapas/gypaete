@@ -77,6 +77,7 @@ impl Workspace {
             return;
         }
         self.in_settings = false;
+        self.others.awaited = None;
         self.make_way();
         self.selection = Selection::Session(session);
         self.show_selection(window, cx);
@@ -184,6 +185,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.in_settings = false;
+        self.others.awaited = None;
         self.selection = self.tab_to_show(&place);
         self.place = place;
         self.show_selection(window, cx);

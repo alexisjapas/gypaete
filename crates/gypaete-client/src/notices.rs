@@ -7,6 +7,8 @@ use std::path::Path;
 use gypaete_proto::local::MERGING_FOLDER;
 use gypaete_proto::{Question, SessionId, SessionInfo, Status, WorktreeInfo};
 
+use crate::names::computer_of;
+
 /// What a notice of a session is about. Two of the same session about the
 /// same thing are the same news.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -115,13 +117,17 @@ pub struct Notice {
 impl Notice {
     /// The notice in one line. `place` is where the session is, as the list
     /// of the window calls it, or nothing for one that is in no repository.
+    /// One of another computer says which, as the session is named by it.
     pub fn title(&self, place: &str) -> String {
         let Self { who, what, .. } = self;
-        if place.is_empty() {
-            format!("{who} {what}")
-        } else {
-            format!("{who} in {place} {what}")
+        let mut title = who.clone();
+        if !place.is_empty() {
+            title.push_str(&format!(" in {place}"));
         }
+        if let Some(computer) = computer_of(self.session.as_str()) {
+            title.push_str(&format!(" on {computer}"));
+        }
+        format!("{title} {what}")
     }
 }
 

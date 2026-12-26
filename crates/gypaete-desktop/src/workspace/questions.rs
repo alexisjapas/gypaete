@@ -14,7 +14,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui::{
     App, Bounds, ClipboardItem, Context, Entity, FocusHandle, Focusable, KeyDownEvent,
-    ListAlignment, ListState, Pixels, Subscription, Window, prelude::*, px,
+    ListAlignment, ListState, Pixels, Subscription, Window, prelude::*,
 };
 use gypaete_client::{
     self as client, ClientError, Document, FollowUp, QueryAnswer, Question, QuestionChange,
@@ -33,7 +33,7 @@ use crate::text_box::{Inks, TextBox, TextBoxEvent};
 use crate::{describe, status, zoom};
 
 /// How far beyond the page the blocks of a document are laid out.
-const BEYOND: Pixels = px(800.);
+const BEYOND: Pixels = gpui::px(800.);
 
 /// One line of the list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -78,8 +78,11 @@ pub(super) struct Questions {
     pub(super) list: QuestionList,
     /// What the daemon of this computer last listed.
     here: QuestionList,
-    /// The daemon gave the list once: what is new from then on is news.
-    known: bool,
+    /// The daemon of this computer gave its list.
+    here_listed: bool,
+    /// The computers whose lists were taken in, `None` being this one: what
+    /// is new there from then on is news.
+    known: HashSet<Option<String>>,
     /// Why it could not be had the last time.
     refused: Option<String>,
     /// It is being asked for, and is to be again: it changed since.
@@ -122,7 +125,8 @@ impl Questions {
         Self {
             list: QuestionList::default(),
             here: QuestionList::default(),
-            known: false,
+            here_listed: false,
+            known: HashSet::new(),
             refused: None,
             listing: false,
             listing_again: false,
@@ -268,6 +272,7 @@ impl Workspace {
                 match listed {
                     Ok(list) => {
                         this.questions.here = list;
+                        this.questions.here_listed = true;
                         this.gather_questions(window, cx);
                     }
                     Err(error) if error.is_unsupported() => {
@@ -301,9 +306,15 @@ impl Workspace {
     }
 
     fn take_questions(&mut self, list: QuestionList, window: &mut Window, cx: &mut Context<Self>) {
+        let reached = self.others.computers.iter().filter(|other| other.reached);
+        let listed = reached
+            .filter_map(|other| other.computer.name())
+            .map(|name| Some(name.to_owned()))
+            .chain(self.questions.here_listed.then_some(None))
+            .collect();
         let questions = &mut self.questions;
         questions.refused = None;
-        let is_first = !std::mem::replace(&mut questions.known, true);
+        let known = std::mem::replace(&mut questions.known, listed);
         let before = std::mem::replace(&mut questions.list, list);
         drafts::settle(&mut questions.drafts, &questions.list);
         let is_new =
@@ -312,9 +323,10 @@ impl Workspace {
             .list
             .questions
             .iter()
-            .filter(|question| !is_first && question.is_open())
-            // The icon tells of this computer only, for now.
-            .filter(|question| computers::is_of_this_computer(question.id))
+            .filter(|question| question.is_open())
+            .filter(|question| {
+                known.contains(&computers::computer_of(&question.repository).map(str::to_owned))
+            })
             .filter(is_new)
             .cloned()
             .collect();

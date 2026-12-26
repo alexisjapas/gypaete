@@ -8,7 +8,7 @@
 use gpui::{
     AnyView, App, Bounds, ClickEvent, Context, CursorStyle, Div, DragMoveEvent, ElementId,
     FontWeight, Hsla, Pixels, Point, SharedString, Stateful, Window, canvas, div, point,
-    prelude::*, px, relative, size,
+    prelude::*, relative, size,
 };
 use gypaete_client::SessionInfo;
 
@@ -25,15 +25,15 @@ use crate::settings;
 use crate::status::{self, Mark};
 use crate::theme::{self, Colors, TEXT_FONT, Theme, Words};
 use crate::voices::Voices;
-use crate::zoom;
+use crate::zoom::{self, Px, px};
 
-pub(super) const TEXT_SIZE: Pixels = px(15.);
+pub(super) const TEXT_SIZE: Px = Px(15.);
 /// What a session says of itself, under its name.
-pub(super) const SMALL_TEXT_SIZE: Pixels = px(13.);
-pub(super) const HEADING_SIZE: Pixels = px(16.);
-pub(super) const TITLE_SIZE: Pixels = px(21.);
+pub(super) const SMALL_TEXT_SIZE: Px = Px(13.);
+pub(super) const HEADING_SIZE: Px = Px(16.);
+pub(super) const TITLE_SIZE: Px = Px(21.);
 /// The title of what goes together on a page that has its own title.
-pub(super) const SECTION_TITLE_SIZE: Pixels = px(19.);
+pub(super) const SECTION_TITLE_SIZE: Px = Px(19.);
 
 /// What the place of what is in no repository is called.
 pub(super) const TERMINALS: &str = "Terminals";
@@ -49,16 +49,16 @@ pub(super) const MERGES_ONCE_REVIEWED: &str = "Will merge";
 
 /// The height of what is above the list and above the terminal: their lower
 /// edges are one line.
-pub(super) const HEADER_HEIGHT: Pixels = px(54.);
+pub(super) const HEADER_HEIGHT: Px = Px(54.);
 /// A window that is less high than this keeps its room for the list and the
 /// terminal: its name is not above the list, and the tabs are less high.
-const COMPACT_HEIGHT: Pixels = px(360.);
-const COMPACT_TABS_HEIGHT: Pixels = px(32.);
+const COMPACT_HEIGHT: Px = Px(360.);
+const COMPACT_TABS_HEIGHT: Px = Px(32.);
 /// How high a `+` is.
-pub(super) const PLUS: Pixels = px(20.);
+pub(super) const PLUS: Px = Px(20.);
 /// How wide what is between two terminals is for the pointer, and between
 /// the list and them. What is drawn is one line.
-pub(super) const DIVIDER_WIDTH: Pixels = px(7.);
+pub(super) const DIVIDER_WIDTH: Px = Px(7.);
 
 /// What every part of the window is drawn with.
 #[derive(Clone, Copy)]
@@ -170,9 +170,9 @@ impl Look {
     /// How high what is above the terminal is.
     pub(super) fn tabs_height(self) -> Pixels {
         if self.compact {
-            COMPACT_TABS_HEIGHT
+            COMPACT_TABS_HEIGHT.on_screen()
         } else {
-            HEADER_HEIGHT
+            HEADER_HEIGHT.on_screen()
         }
     }
 }
@@ -463,7 +463,7 @@ impl Workspace {
     /// The mark of a state. The one of what works turns: the window is then
     /// drawn again for its next step.
     pub(super) fn mark(&self, mark: Mark, color: Hsla, look: Look) -> impl IntoElement + use<> {
-        self.sized_mark(MARK, mark, color, look)
+        self.sized_mark(MARK.on_screen(), mark, color, look)
     }
 
     pub(super) fn sized_mark(
@@ -500,7 +500,7 @@ impl Workspace {
             theme,
             colors: theme.colors(),
             compact: window.viewport_size().height < COMPACT_HEIGHT,
-            folded: self.panel.folded,
+            folded: self.panel.is_folded(),
             around: Around::of(window, settings, cx),
             moves: settings.animations,
             turn: if settings.animations {
@@ -517,6 +517,7 @@ impl Render for Workspace {
         self.drawn.clear();
         self.turns.set(false);
         zoom::apply(window, cx);
+        self.panel.give_way(window.viewport_size().width);
         self.note_what_is_read(window);
         self.say_what_is_looked_at(window);
         self.note_what_is_reviewed(window, cx);
@@ -636,7 +637,7 @@ impl Render for Workspace {
                             .h_full()
                             .child(self.shown(look, window, cx)),
                     )
-                    .children(self.side_beside(look, window, cx)),
+                    .children(self.side_beside(look, cx)),
             );
         // Under the terminal, as wide as it.
         let main = main.children(self.usage_bar(look));
@@ -672,7 +673,7 @@ impl Render for Workspace {
             renaming.map(|prompt| self.rename_dialog(prompt, look, cx))
         };
         let asked = asked.map(|content| self.dialog(content, look, cx));
-        let menu = self.open_menu_box(look, cx);
+        let menu = self.open_menu_box(look, window, cx);
         let overview = self.overview_box(look, window, cx);
         if self.turns.get() {
             self.keep_turning(cx);

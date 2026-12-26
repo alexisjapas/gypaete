@@ -10,7 +10,7 @@ use std::collections::HashMap;
 
 use gpui::{
     AnyElement, ClickEvent, Context, Div, ElementId, Entity, Focusable as _, FontWeight,
-    ScrollHandle, SharedString, Subscription, Task, Window, div, prelude::*, px,
+    ScrollHandle, SharedString, Subscription, Task, Window, div, prelude::*,
 };
 use gypaete_client::{
     Check, CheckLog, CheckOutcome, ClientError, Discussion, OpenPullRequest, PullRequest,
@@ -26,7 +26,7 @@ use crate::prose;
 use crate::pull_request::{self, Step};
 use crate::text_box::{TextBox, TextBoxEvent};
 use crate::theme::{TITLE_FONT, Words as _};
-use crate::zoom;
+use crate::zoom::px;
 
 /// The key of what is sent when all that people say is, among [`Pull::sent`].
 const ALL: &str = "all";
@@ -743,7 +743,7 @@ impl ReviewView {
                         .border_color(colors.line)
                         .bg(colors.raised)
                         .font_family(self.font_family.clone())
-                        .text_size(zoom::read(px(12.)))
+                        .text_size(px(12.))
                         // The room around it is within what scrolls.
                         .child(
                             div()

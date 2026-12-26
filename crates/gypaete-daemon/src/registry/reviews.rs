@@ -18,8 +18,8 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Sender};
 use std::thread;
 
-use gypaete_agents::Agent;
 use gypaete_agents::review::{self, QuestionAsked, ToReview};
+use gypaete_agents::{Agent, Combined};
 use gypaete_host::HostConfig;
 use gypaete_proto::local::REVIEWER_VARIABLE;
 use gypaete_proto::{
@@ -34,6 +34,7 @@ use crate::launcher::Launch;
 use crate::messages::Topic;
 use crate::repositories::{Plan, Readied, Repositories, Reviewing};
 use crate::reviews::{self, Agreed, Kept};
+use crate::together::Merge;
 
 use super::starting::{Starting, emulator};
 use super::{Event, Registry, Request, now_ms};
@@ -51,10 +52,23 @@ struct Live {
     written: bool,
     /// What its reviewer found is being checked with git.
     taking: bool,
+    /// It is of what an agent repaired in the folder of a merge, in this
+    /// repository: it is kept with the merge.
+    merge: Option<String>,
     /// What the session of the tests is given, when the user agreed to merge
     /// it once reviewed. Not kept: a daemon that starts has its own
     /// environment only.
     start: Option<StartSession>,
+}
+
+/// What the review of a worktree is for a set that goes by itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum ForASet {
+    Goes,
+    /// It is not over.
+    Waits,
+    /// The user is to look at it first, for this reason.
+    Stops(String),
 }
 
 /// What a thread did for the reviews, for the thread that owns the state.
@@ -129,6 +143,7 @@ impl Reviews {
                         written: kept.review.step == ReviewStep::Returned,
                         kept,
                         taking: false,
+                        merge: None,
                         start: None,
                     },
                 ))
@@ -162,7 +177,8 @@ impl Reviews {
             if live.kept.review.session.as_ref() == Some(session) {
                 return Some(SessionReview::Reviewer);
             }
-            if live.kept.author.as_ref() == Some(session) {
+            // What is repaired is told with the merge.
+            if live.merge.is_none() && live.kept.author.as_ref() == Some(session) {
                 news = Some(SessionReview::Author(live.kept.news()));
             }
         }
@@ -354,6 +370,7 @@ impl Registry {
                     kept,
                     written,
                     taking: false,
+                    merge: None,
                     start: None,
                 },
             );
@@ -371,12 +388,19 @@ impl Registry {
         let live = self.reviews.live.get(path)?;
         let kept = &live.kept;
         let author = kept.author.clone();
-        let said = author
-            .as_ref()
+        let put_together = (live.merge.as_ref())
+            .map(|repository| self.merges.members_of(repository))
+            .unwrap_or_default();
+        let put_together: Vec<Combined<'_>> = put_together
+            .iter()
+            .map(|(branch, summary)| Combined { branch, summary })
+            .collect();
+        // Nobody but Gypaete asks anything of an agent that repairs.
+        let asker = author.as_ref().filter(|_| live.merge.is_none());
+        let said = asker
             .map(|author| self.asked.of(author))
             .unwrap_or_default();
-        let questions: Vec<QuestionAsked> = author
-            .as_ref()
+        let questions: Vec<QuestionAsked> = asker
             .map(|author| {
                 self.questions
                     .list()
@@ -406,6 +430,13 @@ impl Registry {
             round: kept.review.round,
             since: &kept.since,
             earlier: &kept.earlier,
+            resolution: (kept.resolution.as_ref()).map(|resolution| review::Resolution {
+                reviewed: &resolution.reviewed,
+                merges: &resolution.merges,
+                files: &resolution.files,
+                again: resolution.again,
+            }),
+            repair: live.merge.is_some().then_some(put_together.as_slice()),
         });
         // As large as the terminal of its author, which the user sees beside
         // it, and the same Claude Code.
@@ -429,12 +460,7 @@ impl Registry {
             Ok(id) => {
                 let live = self.reviews.live.get_mut(path)?;
                 live.kept.review.session = Some(id.clone());
-                let job = Job::Keep {
-                    path: path.clone(),
-                    ready: live.ready.clone(),
-                    kept: live.kept.clone(),
-                };
-                self.reviews.send(job);
+                self.keep_live(path);
                 Some(id)
             }
             Err(why) => {
@@ -559,9 +585,14 @@ impl Registry {
         let Some(live) = self.reviews.live.get_mut(&path) else {
             return;
         };
-        let (verdict, step) =
-            reviews::settle(verdict, &live.kept.earlier, live.kept.review.round, back);
         let mut kept = live.kept.clone();
+        let (verdict, step) = reviews::settle(
+            verdict,
+            &live.kept.earlier,
+            live.kept.review.round,
+            back,
+            kept.resolution.as_mut(),
+        );
         kept.review.verdict = Some(verdict);
         kept.review.step = step;
         kept.review.since_unix_ms = now_ms();
@@ -598,6 +629,12 @@ impl Registry {
         live.kept = kept;
         live.kept.agreed = agreed;
         live.kept.review.once_reviewed = once;
+        if live.merge.is_some() {
+            self.keep_live(&path);
+        }
+        let Some(live) = self.reviews.live.get(&path) else {
+            return;
+        };
         let kept = &live.kept;
         let note = match &kept.review.step {
             ReviewStep::Void(why) => format!(
@@ -612,11 +649,16 @@ impl Registry {
         let mut told: Vec<SessionId> = kept.author.iter().cloned().collect();
         told.extend(kept.review.session.clone());
         if kept.review.step == ReviewStep::Returned
-            && let (Some(author), Some(verdict)) = (&kept.author, &kept.review.verdict)
+            && let Some(author) = &kept.author
         {
-            let blocking: Vec<_> = verdict.blocking().collect();
+            let blocking = kept.to_give_back();
             let program = self.program.to_string_lossy();
-            let (words, besides) = review::told_of_points(&blocking, kept.review.round, &program);
+            let (words, besides) = match &kept.resolution {
+                Some(resolution) => {
+                    review::told_of_resolution(&blocking, &resolution.base_branch, &program)
+                }
+                None => review::told_of_points(&blocking, kept.review.round, &program),
+            };
             self.messages
                 .post_with(author, Topic::Review, &words, &besides);
         }
@@ -637,12 +679,7 @@ impl Registry {
         live.kept.review.step = ReviewStep::Void(why.to_owned());
         live.kept.review.since_unix_ms = now_ms();
         let told: Vec<SessionId> = live.kept.author.iter().cloned().collect();
-        let job = Job::Keep {
-            path: path.clone(),
-            ready: live.ready.clone(),
-            kept: live.kept.clone(),
-        };
-        self.reviews.send(job);
+        self.keep_live(path);
         self.tell_reviews(told);
         self.merge_once_reviewed(path);
     }
@@ -686,19 +723,101 @@ impl Registry {
             live.kept.author.as_ref() == Some(session)
                 && live.kept.review.step == ReviewStep::Returned
                 && live.written
+                && !live.taking
         });
         let Some((path, live)) = found else {
             return;
         };
         live.kept.review.step = ReviewStep::Over;
         live.kept.review.since_unix_ms = now_ms();
-        let job = Job::Keep {
-            path: path.clone(),
-            ready: live.ready.clone(),
-            kept: live.kept.clone(),
-        };
-        self.reviews.send(job);
+        let path = path.clone();
+        self.keep_live(&path);
         self.tell_reviews(vec![session.clone()]);
+    }
+
+    /// Keeps where a review that is under way is: with what is ready, or
+    /// with the merge it is of.
+    fn keep_live(&mut self, path: &Path) {
+        let Some(live) = self.reviews.live.get(path) else {
+            return;
+        };
+        let kept = live.kept.clone();
+        match live.merge.clone() {
+            Some(repository) => self.repair_reviewed(&repository, kept),
+            None => {
+                let job = Job::Keep {
+                    path: path.to_owned(),
+                    ready: live.ready.clone(),
+                    kept,
+                };
+                self.reviews.send(job);
+            }
+        }
+    }
+
+    // ---------------------------------------- What was repaired in a merge
+
+    /// Has what an agent repaired in the folder of a merge read by a
+    /// reviewer, with what it is to be told.
+    pub(super) fn review_a_repair(&mut self, merge: &Merge, kept: Kept, plan: &Plan) {
+        self.follow_a_repair(merge, kept);
+        let told = self.start_reviewer(&merge.folder, "", plan);
+        self.tell_reviews(told.into_iter().collect());
+    }
+
+    /// Follows the review of a repair, as it is kept with its merge.
+    pub(super) fn follow_a_repair(&mut self, merge: &Merge, kept: Kept) {
+        let live = Live {
+            ready: merge.tested.clone(),
+            // Its points may have been written by a daemon that stopped.
+            written: kept.review.step == ReviewStep::Returned,
+            kept,
+            taking: false,
+            merge: Some(merge.repository.clone()),
+            start: None,
+        };
+        self.reviews.live.insert(merge.folder.clone(), live);
+    }
+
+    /// The agent that repairs says that it is done: until git was asked,
+    /// what else happens there changes nothing of the review. `false` once
+    /// it was refused.
+    pub(super) fn hold_the_review(&mut self, folder: &Path, held: bool) {
+        if let Some(live) = self.reviews.live.get_mut(folder) {
+            live.taking = held;
+        }
+    }
+
+    /// Nobody reads what was repaired in this folder any more: its reviewer
+    /// goes.
+    pub(super) fn leave_the_repair(&mut self, folder: &Path) {
+        let live = self.reviews.live.remove(folder);
+        if let Some(reviewer) = live.and_then(|live| live.kept.review.session) {
+            self.close(&reviewer);
+        }
+    }
+
+    /// The agent that repairs is gone while it had points to correct: they
+    /// are for the user.
+    pub(super) fn end_the_review_of(&mut self, folder: &Path) {
+        if let Some(live) = self.reviews.live.get_mut(folder) {
+            live.kept.review.step = ReviewStep::Over;
+            live.kept.review.since_unix_ms = now_ms();
+        }
+        self.keep_live(folder);
+    }
+
+    /// Whether the reviewer of a repair is there, after the daemon started.
+    pub(super) fn find_the_reviewer_of(&mut self, folder: &Path) {
+        let reviewer = self.reviews.live.get(folder);
+        let reviewer = reviewer.and_then(|live| live.kept.review.session.as_ref());
+        let runs = reviewer
+            .and_then(|id| self.sessions.get(id))
+            .is_some_and(|session| session.info.exit.is_none());
+        if !runs {
+            let why = "its reviewer was stopped before it said what it found";
+            self.void_review(&folder.to_owned(), why);
+        }
     }
 
     /// Keeps what the user asked in a session of a worktree, but what
@@ -884,6 +1003,40 @@ impl Registry {
             then: Vec::new(),
         };
         self.begin(request, &agreed.repository, merge);
+    }
+
+    /// How far the review of the worktree at `path`, which has the commit
+    /// `head`, lets it go with a set that goes by itself (ADR 0058). The
+    /// user agreed to the commit `agreed`, reviewed or not.
+    pub(super) fn review_for_a_set(&self, path: &Path, head: &str, agreed: &str) -> ForASet {
+        let Some(live) = self.reviews.live.get(path).filter(|_| head != agreed) else {
+            return ForASet::Goes;
+        };
+        // It was just said to be ready, and its review is about to begin.
+        if live.ready != head || live.taking {
+            return ForASet::Waits;
+        }
+        let kept = &live.kept;
+        let by = match kept.review.step {
+            ReviewStep::Running => &kept.review.session,
+            ReviewStep::Returned => &kept.author,
+            // Nothing but what came from the main branch is new since what it
+            // read, and the user agreed to that.
+            ReviewStep::Over if kept.review.head != head => return ForASet::Goes,
+            ReviewStep::Over | ReviewStep::Void(_) => {
+                return kept.stops_the_set().map_or(ForASet::Goes, ForASet::Stops);
+            }
+        };
+        let is_there = by.as_ref().is_some_and(|id| {
+            let runs = |session: &super::Session| session.info.exit.is_none();
+            self.sessions.get(id).is_some_and(runs)
+                || self.starting.iter().any(|(_, starting, _)| starting == id)
+        });
+        if is_there {
+            ForASet::Waits
+        } else {
+            ForASet::Stops("its review was not brought to its end".to_owned())
+        }
     }
 
     /// Has a repository's worktrees reviewed when they are ready, or not.

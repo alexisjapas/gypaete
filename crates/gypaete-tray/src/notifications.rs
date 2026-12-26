@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::Duration;
 
+use gypaete_client::names::{bare, computer_of};
 use gypaete_client::{Client, Notice, SessionId, Subject, place_label};
 use zbus::blocking::{Connection, MessageIterator, connection::Builder};
 use zbus::zvariant::Value;
@@ -97,6 +98,8 @@ impl Whereabouts {
             repository,
             worktree,
         } = self;
+        // As its daemon calls it: the notice says which computer it is of.
+        let repository = bare(repository);
         if repository.is_empty() {
             return String::new();
         }
@@ -108,9 +111,17 @@ impl Whereabouts {
     }
 }
 
+/// Where the session of a notice is, for the thread that shows it.
+enum Place {
+    /// To be asked of the daemon of this computer.
+    Here(Whereabouts),
+    /// What another computer answered.
+    Called(String),
+}
+
 /// What is asked of the thread that speaks to the desktop, in order.
 enum Order {
-    Show(Notice, Whereabouts),
+    Show(Notice, Place),
     Close(Sent),
     /// Everything before this is done.
     Settle(Sender<()>),
@@ -206,7 +217,23 @@ impl Notifications {
             subject: notice.subject.clone(),
             sent: None,
         });
-        self.order(Order::Show(notice, place));
+        if computer_of(notice.session.as_str()).is_none() {
+            self.order(Order::Show(notice, Place::Here(place)));
+            return;
+        }
+        // Another computer can take its time to answer, or be gone: what is
+        // told of this one does not wait for it.
+        let orders = self.orders.clone();
+        let session = notice.session.clone();
+        let asking = thread::Builder::new()
+            .name("gypaete-tray-place".to_owned())
+            .spawn(move || {
+                let label = place.label();
+                let _ = orders.send(Order::Show(notice, Place::Called(label)));
+            });
+        if let Err(error) = asking {
+            log::warn!("the user was not told of {session}: {error}");
+        }
     }
 
     /// Takes back the notifications of a session, but for those that are
@@ -215,14 +242,33 @@ impl Notifications {
         self.take_back(|shown| shown.session == *session && !to_keep(&shown.subject));
     }
 
-    /// Takes back those of the questions that are not open any more.
-    pub(crate) fn keep_questions(&self, is_open: impl Fn(u64) -> bool) {
-        self.take_back(|shown| matches!(shown.subject, Subject::Question(id) if !is_open(id)));
+    /// Takes back those of the questions of a computer, `None` being this
+    /// one, that are not open any more.
+    pub(crate) fn keep_questions(&self, computer: Option<&str>, is_open: impl Fn(u64) -> bool) {
+        self.take_back(|shown| {
+            computer_of(shown.session.as_str()) == computer
+                && matches!(shown.subject, Subject::Question(id) if !is_open(id))
+        });
     }
 
-    /// Takes back the notifications of the sessions that are not there.
-    pub(crate) fn keep_those_of(&self, is_there: impl Fn(&SessionId) -> bool) {
-        self.take_back(|shown| !is_there(&shown.session));
+    /// Takes back the notifications of the sessions of a computer that are
+    /// not there.
+    pub(crate) fn keep_those_of(
+        &self,
+        computer: Option<&str>,
+        is_there: impl Fn(&SessionId) -> bool,
+    ) {
+        self.take_back(|shown| {
+            computer_of(shown.session.as_str()) == computer && !is_there(&shown.session)
+        });
+    }
+
+    /// Takes back those of the other computers, but those that are to be
+    /// kept.
+    pub(crate) fn keep_computers(&self, to_keep: impl Fn(&str) -> bool) {
+        self.take_back(|shown| {
+            computer_of(shown.session.as_str()).is_some_and(|computer| !to_keep(computer))
+        });
     }
 
     /// Takes back all of them: nobody will be there to be told of a click.
@@ -264,7 +310,10 @@ fn obey(bus: &Connection, orders: &Receiver<Order>, shown: &AllShown) {
                 if is_over() {
                     continue;
                 }
-                let title = notice.title(&place.label());
+                let title = match &place {
+                    Place::Here(place) => notice.title(&place.label()),
+                    Place::Called(label) => notice.title(label),
+                };
                 let _arriving = shown.arriving();
                 let sent = match notify(bus, &title, &notice.body) {
                     Ok(sent) => sent,

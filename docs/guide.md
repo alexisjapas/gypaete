@@ -68,10 +68,12 @@ by side.
 | Ctrl+Shift+D | Shows the changes of the working tree |
 | Ctrl+Shift+Q | Shows or hides the question of the agent on the screen; else all that waits for you |
 | Ctrl+Shift+C, Ctrl+Shift+V | Copy, paste |
-| Ctrl+plus, Ctrl+minus, Ctrl+0 | Larger, smaller, back to the size of before: the terminals and what is read beside them |
+| Ctrl+plus, Ctrl+minus, Ctrl+0 | Larger, smaller, back to the size of before: the whole window |
 
-- **The zoom** makes the terminals larger or smaller, and the changes, the
-  sheets and the questions; the list, the tabs and the buttons keep their size.
+- **The zoom** makes the whole window larger or smaller: the terminals, the
+  list, the tabs, the buttons, the menus and what is read beside the terminals.
+  When the zoom leaves too little room for the words of the list, it is folded
+  until there is room again.
   It goes from 50% to 300%, by the steps of a browser, and is one for every
   window. The next window opens with it. Ctrl+= and Ctrl+Shift+= are Ctrl+plus
   too, for the layouts that have plus under Shift, and so are the plus and the
@@ -254,7 +256,9 @@ terminal can be started too.
   the rules of `.gypaete/review` in the main working tree, if you wrote some.
   It writes nothing. What it finds blocking goes back to the author, which
   corrects it or says why not, three reviews at most; a point the author
-  contests and the reviewer keeps comes to you at once. The line of the
+  contests and the reviewer keeps comes to you at once. When its author then
+  takes the main branch in and resolves a conflict, how it resolved it is
+  reviewed on its own, and goes back to it once at most. The line of the
   worktree says "ready · being reviewed", then "reviewed · nothing blocks"
   or "reviewed · 2 points open", and you are notified once it is over, not
   before. While the reviewer reads, or its points are with the author, the
@@ -276,6 +280,11 @@ terminal can be started too.
   It uses the subscription of Claude Code. A reviewer can only run the usual
   test runners, such as `cargo test`, by their name: not a script of the
   repository.
+- **What could go without you: a dry run.** For each worktree you merge, Gypaete
+  notes whether it could have gone without you: only documentation, or only tests
+  that were added, and nothing that blocks for its reviewer. The notification of a
+  merge of several names them. Nothing is ever merged that way: the list, in
+  `dry-run.jsonl` where Gypaete keeps its data, is there to decide later.
 - **The review in words.** On a worktree that is ready, "Changes" above its
   terminal is called "Review", with a gold dot until you saw it as it is
   now. It opens on "In words", for someone who does not read code; "The
@@ -374,7 +383,10 @@ terminal can be started too.
   conflict, the line of the main working tree offers to merge them together. You
   agree once: they are put together apart, `.gypaete/check` runs on the result,
   and the main branch only moves if it succeeds. When it fails, a Claude Code is
-  asked to repair. Without that script, nothing is merged together.
+  asked to repair. Where work is reviewed, a second one then reads what it
+  repaired, and the page of the merge shows what it found: you only have to read
+  the repair yourself when it left a point open or could not tell. "Merge without
+  waiting" is there meanwhile. Without that script, nothing is merged together.
 - **Which ones go.** The most of them that go together, whatever their order
   in the list: one that conflicts with two others that go together leaves them
   the place, even when it comes first. Of sets as large, the one of those that
@@ -392,8 +404,9 @@ terminal can be started too.
   merge those that conflict, once their agents resolved it and the check
   passes". Their agents are asked at once to take the main branch in, and those
   whose merge changes only the files that conflicted are merged by themselves
-  if the check passes, for two rounds at most. One that did more stays ready,
-  and its line says why: you merge it. The notification names the files each
+  if the check passes, for two rounds at most. Where work is reviewed, how each
+  was resolved is reviewed first. One that did more, or whose resolution has a
+  point that blocks, stays ready, and its line says why: you merge it. The notification names the files each
   agent resolved. This is for Claude Code only.
 - **Push, pull and fetch** are in the window, with how far a branch is from its
   remote. The remotes are fetched every five minutes while a window is open;
@@ -542,6 +555,14 @@ A click opens its menu, which:
   windows. The sessions keep running;
 - stops everything: the sessions are then stopped, and kept.
 
+With [other computers](#two-computers) paired, it does so for all of them:
+its globe counts their agents, its menu has a line for each of their sessions
+that waits, and their notifications come here too, with the name of the
+computer. An agent that waits on one computer is then told on each of those
+that are on. A computer that does not answer is not counted, and tells what is
+new once it is back. "Restart Gypaete" and "Stop everything on this computer"
+leave the others alone.
+
 `--no-tray` opens the window without it. It needs a desktop with a notification
 area that speaks StatusNotifierItem.
 
@@ -620,12 +641,14 @@ Once they are paired, the window of each shows the other too:
 - The "+" of a repository starts a worktree on this computer; the small arrow
   beside it, on another that has the repository too. A worktree is merged on
   its own computer, into the main branch there.
-- What the agents of every computer ask waits in the same panel.
+- What the agents of every computer ask waits in the same panel, and
+  [the icon](#the-icon-of-the-notification-area) tells of it; without the
+  icon the window does, while it is open.
 - Closing the tab of a session of another computer ends it there, as here,
   after a question that names the computer.
 - While a computer does not answer, what it has stays, as it was last known,
-  in italics. It is asked again when the link hears of it, when it connects
-  to this one, or when you click on something of it.
+  in italics. It is asked again when the link hears of it or starts again,
+  when it connects to this one, or when you click on something of it.
 - Under the list, a dot says whether this computer lets the others in, and
   how many of those paired with it are connected now.
 - A click on that line opens the page "Computers". This computer is one of
@@ -663,5 +686,4 @@ Once they are paired, the window of each shows the other too:
 - Showing text while an input method composes it, and the kitty keyboard
   protocol.
 - Scrolling back in `gypaete attach`.
-- The icon of the other computer.
 - The rest of [the known gaps](architecture.md#known-gaps).

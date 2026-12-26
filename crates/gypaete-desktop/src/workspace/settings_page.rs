@@ -1,7 +1,7 @@
 //! The settings, which are shown in the place of a terminal: how the window
 //! is drawn, and which agents are offered and which one is started first.
 
-use gpui::{AnyElement, ClickEvent, Context, Div, SharedString, Window, div, prelude::*, px};
+use gpui::{AnyElement, ClickEvent, Context, Div, SharedString, Window, div, prelude::*};
 use gypaete_client::AgentInfo;
 
 use super::look::{Look, SECTION_TITLE_SIZE, button, chip, small, small_said, tick_box};
@@ -11,6 +11,7 @@ use crate::drawn::Named as _;
 use crate::settings::{self, Frame};
 use crate::theme::{PAGE_TITLE_SIZE, TITLE_FONT, Words};
 use crate::voices::Voices;
+use crate::zoom::px;
 
 impl Workspace {
     pub(crate) fn list_agents(&mut self, window: &mut Window, cx: &mut Context<Self>) {

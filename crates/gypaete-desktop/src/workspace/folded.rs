@@ -6,7 +6,7 @@
 use gpui::App;
 use gpui::{
     AnyElement, ClickEvent, Context, Div, Hsla, MouseButton, MouseDownEvent, Pixels, SharedString,
-    Stateful, Window, div, img, prelude::*, px, relative,
+    Stateful, Window, div, img, prelude::*, relative,
 };
 use gypaete_client::SessionInfo;
 
@@ -20,6 +20,7 @@ use crate::drawn::Named as _;
 use crate::places::{self, Line, Place, Row, Stack};
 use crate::status::Mark;
 use crate::theme::Colors;
+use crate::zoom::{Px, px};
 use crate::{menu, spine};
 
 /// The cells of a folded list are squares: the one of the main working tree
@@ -31,26 +32,26 @@ const GAP: f32 = 2.;
 /// The main working tree is as wide as a row of worktrees with the gaps
 /// between them, so that their edges are its own.
 const SIDE: f32 = SMALL_SIDE * places::ACROSS as f32 + GAP * (places::ACROSS - 1) as f32;
-const CELL: Pixels = px(SIDE);
-const SMALL_CELL: Pixels = px(SMALL_SIDE);
+const CELL: Px = Px(SIDE);
+const SMALL_CELL: Px = Px(SMALL_SIDE);
 
 /// What is between two cells, and what is around those of a repository
 /// and around its name.
-pub(super) const CELL_GAP: Pixels = px(GAP);
+pub(super) const CELL_GAP: Px = Px(GAP);
 
 /// The mark of a worktree there, and the one of the main working tree, which
 /// is as much larger as its cell is.
 const SMALL_MARK_SIDE: f32 = 14.;
-pub(super) const SMALL_MARK: Pixels = px(SMALL_MARK_SIDE);
-const MAIN_MARK: Pixels = px(SMALL_MARK_SIDE * SIDE / SMALL_SIDE);
-const AROUND_CELLS: Pixels = px(7.);
-const AROUND_SPINE: Pixels = px(4.);
+pub(super) const SMALL_MARK: Px = Px(SMALL_MARK_SIDE);
+const MAIN_MARK: Px = Px(SMALL_MARK_SIDE * SIDE / SMALL_SIDE);
+const AROUND_CELLS: Px = Px(7.);
+const AROUND_SPINE: Px = Px(4.);
 
 /// What is under a folded list: how high the buttons of the settings and of
 /// the theme are together, with the room around their signs, and what is
 /// between two buttons.
-const FOLDED_BUTTONS: Pixels = px(24. + 26.);
-pub(super) const FOLDED_FOOTER_GAP: Pixels = px(6.);
+const FOLDED_BUTTONS: Px = Px(24. + 26.);
+pub(super) const FOLDED_FOOTER_GAP: Px = Px(6.);
 
 /// The color of the name of a repository in a folded list: the one that has
 /// the place that is shown stands out.
@@ -260,7 +261,7 @@ impl Workspace {
     fn spine_length(&self, name: &str, holds_shown: bool, look: Look) -> Pixels {
         let drawn = self.spines.of(name, spine_color(holds_shown, &look.colors));
         // Letters that are not written upwards have the height of a line.
-        let length = drawn.map_or(SMALL_TEXT_SIZE * 1.3, |drawn| drawn.length);
+        let length = drawn.map_or(SMALL_TEXT_SIZE * 1.3, |drawn| drawn.length.on_screen());
         length + AROUND_SPINE * 2.
     }
 
@@ -347,9 +348,9 @@ impl Workspace {
         };
         // A worktree is smaller than the working tree it is attached to.
         let (cell, side, corner) = if place.is_attached() {
-            (SMALL_CELL, SMALL_MARK, px(5.))
+            (SMALL_CELL, SMALL_MARK.on_screen(), px(5.))
         } else {
-            (CELL, MAIN_MARK.round(), px(8.))
+            (CELL, MAIN_MARK.on_screen().round(), px(8.))
         };
         let to_show = place.clone();
         div()

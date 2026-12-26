@@ -8,6 +8,7 @@
 //! frame (ADR 0015), and offers what an in-process terminal offers.
 
 mod computers;
+pub mod names;
 mod notices;
 mod report;
 mod settings;
@@ -55,8 +56,8 @@ pub use gypaete_proto::{
 };
 
 pub use crate::computers::{
-    ComputerStatus, LinkStatus, Pairable, Pairing, PairingNews, ask_link, link_is_running,
-    link_program, replace_link, start_link, watch_link,
+    ComputerStatus, LinkStatus, Listing, Pairable, PairedComputer, Pairing, PairingNews, ask_link,
+    link_is_running, link_program, reach_computer, replace_link, start_link, watch_link,
 };
 pub use crate::notices::{
     Known, Notice, Subject, asks, notices, notices_missed, place_label, program_name,
@@ -235,12 +236,32 @@ impl Client {
         software: &str,
         on_event: impl Fn(ClientEvent) + Send + Sync + 'static,
     ) -> Result<Client, ClientError> {
+        Self::connect_with(socket, software, handshake::connect, on_event)
+    }
+
+    /// Connects through `socket` to a daemon elsewhere without having one
+    /// started there: when none runs, this returns once one does, or when
+    /// the way to it is lost. A link older than this starts one all the same.
+    pub fn connect_waiting(
+        socket: &Path,
+        software: &str,
+        on_event: impl Fn(ClientEvent) + Send + Sync + 'static,
+    ) -> Result<Client, ClientError> {
+        Self::connect_with(socket, software, handshake::connect_waiting, on_event)
+    }
+
+    fn connect_with(
+        socket: &Path,
+        software: &str,
+        greet: fn(&mut UnixStream, Protocol, &str) -> Result<handshake::Peer, ProtocolError>,
+        on_event: impl Fn(ClientEvent) + Send + Sync + 'static,
+    ) -> Result<Client, ClientError> {
         let connect = |source| ClientError::Connect {
             path: socket.to_owned(),
             source,
         };
         let mut stream = UnixStream::connect(socket).map_err(connect)?;
-        let daemon = handshake::connect(&mut stream, Protocol::Client, software)?;
+        let daemon = greet(&mut stream, Protocol::Client, software)?;
 
         let reading = stream.try_clone().map_err(connect)?;
         let writing = stream.try_clone().map_err(connect)?;

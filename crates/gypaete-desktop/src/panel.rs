@@ -2,32 +2,44 @@
 //! dragging its edge, and as narrow as the marks of its places when it is
 //! folded.
 //!
+//! Its width is given and kept as it is without zoom, so that the list keeps
+//! its part of the words when the window is zoomed, and gives way as in a
+//! smaller window.
+//!
 //! It is one for the application, as the theme is, and is kept in a file:
 //! the next window opens with the list as it was left.
 
 use std::io;
 use std::path::{Path, PathBuf};
 
-use gpui::{App, Global, Pixels, px};
+use gpui::{App, Global, Pixels};
 
 use crate::workspace::name_width;
+use crate::zoom;
 
 /// How wide the list is when it is folded: enough for two worktrees next to
 /// each other, beside the name of their repository.
-pub(crate) const FOLDED: Pixels = px(76.);
+pub(crate) const FOLDED: Pixels = gpui::px(76.);
 /// The least the edge of the list can be dragged to while it has its words:
 /// what the name needs when nothing waits, so that it is always there.
 fn least() -> Pixels {
-    name_width(false).ceil()
+    zoom::without(name_width(false)).ceil()
 }
 /// Dragged nearer to the side of the window than this, the list folds.
-const FOLDS_UNDER: Pixels = px(120.);
+const FOLDS_UNDER: Pixels = gpui::px(120.);
+
+/// In a window narrower than this, without zoom, the list is folded whatever
+/// was asked: its words would leave next to nothing to the terminal. No
+/// window is, unless it is zoomed.
+const WORDS_FROM: Pixels = gpui::px(360.);
 
 /// How wide the list is in a window of this width when nobody chose: wide
 /// enough for what an agent waits for to be read without opening its
 /// session, and never at the expense of the terminal.
 fn standard(window: Pixels) -> Pixels {
-    (window * 0.28).clamp(px(200.), px(292.)).round()
+    (window * 0.28)
+        .clamp(gpui::px(200.), gpui::px(292.))
+        .round()
 }
 
 /// The most of a window the list can have.
@@ -43,14 +55,39 @@ pub(crate) struct Panel {
     /// The width the user gave it, for when it is not folded. `None` for
     /// the standard one.
     asked: Option<Pixels>,
+    /// The window is too narrow for its words, as of the last frame.
+    squeezed: bool,
 }
 
 impl Panel {
-    /// How wide the list is in a window of this width. A smaller window
-    /// makes it give way, and it has what was asked again in a larger one.
+    /// Folds the list in a window of this width if it has no room for its
+    /// words. They are back once it has.
+    pub(crate) fn give_way(&mut self, window: Pixels) {
+        self.squeezed = zoom::without(window) < WORDS_FROM;
+    }
+
+    /// Whether only the marks are drawn.
+    pub(crate) fn is_folded(self) -> bool {
+        self.folded || self.squeezed
+    }
+
+    /// Folds the list, or unfolds it, unless there is no room for that.
+    pub(crate) fn toggle(&mut self) {
+        if !self.squeezed {
+            self.folded = !self.folded;
+        }
+    }
+
+    /// How wide the list is on the screen in a window of this width. A
+    /// smaller window makes it give way, and it has what was asked again in
+    /// a larger one.
     pub(crate) fn width(self, window: Pixels) -> Pixels {
+        (self.unzoomed(zoom::without(window)) * zoom::factor()).round()
+    }
+
+    fn unzoomed(self, window: Pixels) -> Pixels {
         match self.asked {
-            _ if self.folded => FOLDED,
+            _ if self.is_folded() => FOLDED,
             Some(asked) => asked.clamp(least(), most(window)),
             None => standard(window),
         }
@@ -58,6 +95,10 @@ impl Panel {
 
     /// Follows the pointer, which has its edge at `at`.
     pub(crate) fn drag(&mut self, at: Pixels, window: Pixels) {
+        if self.squeezed {
+            return;
+        }
+        let (at, window) = (zoom::without(at), zoom::without(window));
         self.folded = at < FOLDS_UNDER;
         if !self.folded {
             self.asked = Some(at.clamp(least(), most(window)).round());
@@ -67,8 +108,12 @@ impl Panel {
     /// Makes the list as wide as what is written in it, which is `words`;
     /// asked again when it is, gives it back its standard width.
     pub(crate) fn fit(&mut self, words: Pixels, window: Pixels) {
+        if self.squeezed {
+            return;
+        }
+        let (words, window) = (zoom::without(words), zoom::without(window));
         let fits = words.clamp(least(), most(window)).ceil();
-        let does = !self.folded && (self.width(window) - fits).abs() < px(1.);
+        let does = !self.folded && (self.unzoomed(window) - fits).abs() < gpui::px(1.);
         self.folded = false;
         self.asked = (!does).then_some(fits);
     }
@@ -79,7 +124,7 @@ impl Panel {
             if word == "folded" {
                 panel.folded = true;
             } else if let Ok(width) = word.parse::<u16>() {
-                panel.asked = Some(px(width.into()));
+                panel.asked = Some(gpui::px(width.into()));
             }
         }
         panel
@@ -135,8 +180,9 @@ pub(crate) fn install(file: PathBuf, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::zoom::px;
 
-    const WINDOW: Pixels = px(1240.);
+    const WINDOW: Pixels = gpui::px(1240.);
 
     #[test]
     fn the_list_gives_way_to_the_terminal_in_a_narrow_window() {
@@ -197,6 +243,22 @@ mod tests {
     }
 
     #[test]
+    fn the_list_is_folded_while_its_words_have_no_room() {
+        let mut panel = Panel::default();
+        panel.drag(px(333.), WINDOW);
+        let kept = panel.in_words();
+        panel.give_way(px(359.));
+        assert_eq!((panel.is_folded(), panel.width(px(359.))), (true, FOLDED));
+        // Nothing that is done to it then is a choice for later.
+        panel.toggle();
+        panel.drag(px(100.), px(359.));
+        panel.fit(px(200.), px(359.));
+        assert_eq!(panel.in_words(), kept);
+        panel.give_way(WINDOW);
+        assert_eq!((panel.is_folded(), panel.width(WINDOW)), (false, px(333.)));
+    }
+
+    #[test]
     fn the_width_is_kept_in_a_file() {
         for (folded, asked) in [
             (false, None),
@@ -204,7 +266,11 @@ mod tests {
             (false, Some(px(333.))),
             (true, Some(px(333.))),
         ] {
-            let panel = Panel { folded, asked };
+            let panel = Panel {
+                folded,
+                asked,
+                ..Panel::default()
+            };
             assert_eq!(Panel::from_words(&panel.in_words()), panel);
         }
         assert_eq!(Panel::from_words("wide -3 1e9 NaN"), Panel::default());

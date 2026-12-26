@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{BufRead as _, BufReader};
+use std::io::{BufRead as _, BufReader, Write as _};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -712,6 +712,115 @@ impl Desktop {
             "{program} {} {arguments}",
             self.runtime_dir.path().display()
         )
+    }
+}
+
+/// What the paired computer of a test is called.
+const TOWER: &str = "tower";
+
+/// Another computer, paired with the one of a test: its daemon, in the test
+/// process, where the link would give its socket, and a stand-in for the
+/// link that says what it is told to say.
+struct Tower {
+    runtime_dir: RuntimeDir,
+    data_dir: PathBuf,
+    program: PathBuf,
+    daemon: Option<Daemon>,
+    says: Sender<serde_json::Value>,
+}
+
+impl Tower {
+    /// Pairs one that does not answer yet, before the icon is there.
+    fn pair(desktop: &Desktop) -> Self {
+        let runtime_dir = RuntimeDir::new(desktop.runtime_dir.computers().join(TOWER));
+        std::fs::create_dir_all(runtime_dir.path()).expect("create its directory");
+        let link = std::os::unix::net::UnixListener::bind(desktop.runtime_dir.link_socket())
+            .expect("listen where the link does");
+        let (says, said) = mpsc::channel::<serde_json::Value>();
+        thread::spawn(move || {
+            // An icon that is run again follows it again, and is told where
+            // things stand.
+            let (mut stream, _) = link.accept().expect("the icon");
+            link.set_nonblocking(true).expect("look without waiting");
+            let mut last = None;
+            loop {
+                if let Ok((again, _)) = link.accept() {
+                    stream = again;
+                    if let Some(last) = &last {
+                        let _ = writeln!(stream, "{last}");
+                    }
+                }
+                match said.recv_timeout(Duration::from_millis(10)) {
+                    Ok(status) => {
+                        let _ = writeln!(stream, "{status}");
+                        last = Some(status);
+                    }
+                    Err(RecvTimeoutError::Timeout) => {}
+                    Err(RecvTimeoutError::Disconnected) => return,
+                }
+            }
+        });
+        let tower = Self {
+            runtime_dir,
+            data_dir: desktop.root.join("tower-data"),
+            program: desktop.root.join("bin/gypaete"),
+            daemon: None,
+            says,
+        };
+        tower.is_heard(false);
+        tower
+    }
+
+    /// Has the link say whether it hears the computer on the network.
+    fn is_heard(&self, nearby: bool) {
+        self.link_says(serde_json::json!([{
+            "name": TOWER, "in": 0, "out": 0, "nearby": nearby,
+        }]));
+    }
+
+    fn link_says(&self, computers: serde_json::Value) {
+        let status = serde_json::json!({"accepting": true, "computers": computers});
+        self.says.send(status).expect("the link is there");
+    }
+
+    /// Its daemon runs, and the link hears it.
+    fn answers(&mut self) -> Client {
+        let client = self.starts();
+        self.is_heard(true);
+        client
+    }
+
+    /// Its daemon runs, and nothing says so yet.
+    fn starts(&mut self) -> Client {
+        self.daemon = Some(
+            Daemon::start(DaemonConfig {
+                runtime_dir: self.runtime_dir.clone(),
+                launcher: Arc::new(ThreadLauncher),
+                program: self.program.clone(),
+                git: Arc::new(GitCli::default().env("GIT_CONFIG_GLOBAL", "/dev/null")),
+                forge: Arc::new(GhCli::new("/nowhere/gh")),
+                data_dir: self.data_dir.clone(),
+            })
+            .expect("the daemon of the other computer starts"),
+        );
+        self.client()
+    }
+
+    fn client(&self) -> Client {
+        Client::connect(&self.runtime_dir.daemon_socket(), "test client", |_| {})
+            .expect("connect to the daemon of the other computer")
+    }
+
+    /// The computer does not answer any more. Its sessions go on.
+    fn is_lost(&mut self) {
+        self.daemon = None;
+        self.is_heard(false);
+    }
+
+    fn report(&self, session: &SessionId, event: AgentEvent) {
+        let socket = self.runtime_dir.daemon_socket();
+        gypaete_client::report(&socket, "test hook", session, event, PATIENCE)
+            .expect("the daemon there takes the report in");
     }
 }
 
@@ -1613,6 +1722,170 @@ fn what_an_agent_asks_is_told_until_it_is_answered() {
     desktop.report(&session, event(AgentEventKind::TurnEnded));
     notifications.shown(DONE, "");
     notifications.nothing();
+}
+
+#[test]
+fn the_icon_counts_and_tells_for_every_computer() {
+    let desktop = Desktop::new();
+    let notifications = desktop.show_notifications();
+    let mut tower = Tower::pair(&desktop);
+    let _daemon = desktop.start_daemon();
+    let mine = desktop.start_session(&desktop.client());
+    let tray = desktop.run_tray(&[]);
+    let item = desktop.registration();
+    let alone = [
+        "Open Gypaete",
+        "Restart Gypaete",
+        "Stop everything",
+        "  Stop the session and Gypaete",
+    ];
+    desktop.wait_for_menu(&item, &alone);
+    tray.said("tower is not followed");
+
+    // It answers, with a session that waits already: that is no news, and
+    // it counts.
+    let there = tower.starts();
+    let old = desktop.start_session(&there);
+    let theirs = desktop.start_session(&there);
+    tower.report(&old, event(AgentEventKind::Blocked).detail("old"));
+    while !there
+        .list_sessions()
+        .expect("the sessions")
+        .iter()
+        .any(|session| session.status == Status::Waiting)
+    {
+        thread::sleep(Duration::from_millis(5));
+    }
+    tower.is_heard(true);
+    desktop.wait_for_eye(&item, "gypaete-eye-attention");
+    let both = [
+        "fix__parser on tower waits: old",
+        "---",
+        "Open Gypaete",
+        "Restart Gypaete",
+        "Stop everything on this computer",
+        "  Stop the session and Gypaete",
+    ];
+    desktop.wait_for_menu(&item, &both);
+    notifications.nothing();
+
+    // What happens there is told, with its name, and the session of the
+    // same number here is another one.
+    assert_eq!(mine, old, "the two daemons give the same numbers");
+    tower.report(&theirs, event(AgentEventKind::TurnStarted));
+    tower.report(&theirs, event(AgentEventKind::TurnEnded).detail("built"));
+    let done = notifications.shown("fix_parser on tower is done", "built");
+    desktop.report(&mine, event(AgentEventKind::Blocked));
+    let waits = notifications.shown(WAITS, "");
+    desktop.report(&mine, event(AgentEventKind::TurnStarted));
+    notifications.closed(waits);
+
+    // A click opens the window on that session, by the name the window has
+    // for it.
+    notifications.click(done);
+    let named = format!("--session tower/{theirs}");
+    assert_eq!(desktop.ran(), desktop.says("window", &named));
+    tray.said(ENDED);
+
+    // What is asked there is told, and taken back once it is answered.
+    let ask = Ask {
+        title: "Which color?".to_owned(),
+        queries: vec![Query {
+            choices: vec!["One".to_owned(), "Other".to_owned()],
+            ..Query::default()
+        }],
+        ..Ask::default()
+    };
+    let color = there.ask(&theirs, ask).expect("it is asked");
+    let shown = notifications.shown("fix_parser on tower asks you", "Which color?");
+    there
+        .change_question(color, QuestionChange::PutAway)
+        .expect("put it away");
+    notifications.closed(shown);
+
+    // It stops everything there: this computer goes on, and its icon too.
+    there.close_session(&old).expect("the session ends");
+    there.close_session(&theirs).expect("the session ends");
+    notifications.closed(done);
+    tower.is_lost();
+    desktop.wait_for_menu(&item, &alone);
+    notifications.nothing();
+}
+
+#[test]
+fn a_computer_that_does_not_answer_holds_nothing_back_and_repeats_nothing() {
+    let desktop = Desktop::new();
+    let notifications = desktop.show_notifications();
+    let mut tower = Tower::pair(&desktop);
+    // It takes the connection, and says nothing for as long as it lives.
+    let silent =
+        std::os::unix::net::UnixListener::bind(tower.runtime_dir.daemon_socket()).expect("listen");
+    let _daemon = desktop.start_daemon();
+    let mine = desktop.start_session(&desktop.client());
+    let _tray = desktop.run_tray(&[]);
+    let item = desktop.registration();
+    let (stream, _) = silent.accept().expect("the icon tries it");
+    desktop.wait_for_eye(&item, "gypaete-eye");
+    desktop.report(&mine, event(AgentEventKind::Blocked));
+    let waits = notifications.shown(WAITS, "");
+    desktop.report(&mine, event(AgentEventKind::TurnStarted));
+    notifications.closed(waits);
+    desktop.wait_for_eye(&item, "gypaete-eye-working");
+    // It is heard while it is tried: it is tried once more after that, and
+    // not again until something else happens.
+    tower.is_heard(true);
+    drop(silent);
+    std::fs::remove_file(tower.runtime_dir.daemon_socket()).expect("remove");
+    drop(stream);
+    tower.is_heard(false);
+
+    let there = tower.answers();
+    let theirs = desktop.start_session(&there);
+    let on_the_tower = "Stop everything on this computer";
+    let has_line = |item: &str, label: &str| {
+        desktop.wait_for(label, || {
+            let menu = desktop.menu(item)?;
+            menu.iter().any(|line| line.label == label).then_some(())
+        });
+    };
+    has_line(&item, on_the_tower);
+    tower.report(&theirs, event(AgentEventKind::TurnStarted));
+    tower.report(&theirs, event(AgentEventKind::Blocked).detail("first"));
+    let first = notifications.shown("fix_parser on tower is waiting for you", "first");
+    drop(there);
+
+    // Lost, and found again as it was: it is not told again, nor by an icon
+    // that was run again while it was away.
+    tower.is_lost();
+    has_line(&item, "Stop everything");
+    notifications.nothing();
+    drop(tower.answers());
+    has_line(&item, on_the_tower);
+    tower.is_lost();
+    has_line(&item, "Stop everything");
+    desktop.click(&item, "Restart Gypaete");
+    assert_eq!(desktop.ran(), desktop.says("gypaete", "daemon --replace"));
+    let item = desktop.registration();
+    has_line(&item, "Stop everything");
+    drop(tower.answers());
+    has_line(&item, "fix__parser on tower waits: first");
+    notifications.nothing();
+
+    // What was shown is still its own, and what is new is told.
+    tower.report(&theirs, event(AgentEventKind::TurnStarted));
+    notifications.closed(first);
+    tower.report(&theirs, event(AgentEventKind::TurnEnded).detail("built"));
+    let done = notifications.shown("fix_parser on tower is done", "built");
+
+    // Forgotten, nothing of it is left.
+    tower.link_says(serde_json::json!([]));
+    notifications.closed(done);
+    has_line(&item, "Stop everything");
+    notifications.nothing();
+    tower
+        .client()
+        .close_session(&theirs)
+        .expect("the session ends");
 }
 
 #[test]

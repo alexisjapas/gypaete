@@ -1278,6 +1278,7 @@ fn together_in_words(together: &Together) -> String {
         TogetherStep::Merging => "the tests passed".to_owned(),
         TogetherStep::Failed(why) => format!("the tests failed, {why}"),
         TogetherStep::Repairing => "an agent repairs".to_owned(),
+        TogetherStep::Reviewing => "what was repaired is being reviewed".to_owned(),
         TogetherStep::Passed(_) => "the tests pass, and it waits for you".to_owned(),
         TogetherStep::Stopped(why) => format!("stopped, {why}"),
     };

@@ -816,3 +816,132 @@ fn a_tour_of_what_is_used_of_the_subscription() {
     show(&mut harness, "usage", WIDE_AND_NARROW);
     show_under_the_pointer(&mut harness, "tip-usage", "usage-claude");
 }
+
+pub(super) fn zoom_to(harness: &mut Harness, percent: u16) {
+    harness.act(|_, _, cx| {
+        settings::change(|settings| settings.zoom = zoom::Zoom::percent(percent), cx);
+        cx.refresh_windows();
+    });
+    harness.draw();
+    harness.draw();
+}
+
+/// Draws the window at several zooms, and checks that a window twice as
+/// large at 200% has every part where the one at 100% has it, twice as
+/// large: what does not follow the zoom is found by it, whatever it is.
+fn show_zoomed(harness: &mut Harness, name: &str) {
+    /// The lines stay as thin as they are, and a line of words is a whole
+    /// number of pixels high: under many of them it adds up.
+    const APART: f32 = 24.;
+    let everything = |harness: &mut Harness| {
+        harness.draw();
+        harness.act_for(|window| window.drawn.all())
+    };
+    harness.act(|window, _, _| window.leave_nothing_to_chance(STONE, 0));
+    let (width, height) = Size::Wide.of();
+    harness.resize(width, height);
+    let before = everything(harness);
+    assert!(before.len() > 5, "{name}: {before:?}");
+    harness.resize(width * 2., height * 2.);
+    zoom_to(harness, 200);
+    let mut wrong = Vec::new();
+    for (part, was) in before {
+        let is = harness.act_for(|window| window.drawn.at(&part));
+        let Some(is) = is else {
+            wrong.push(format!("{part} is gone"));
+            continue;
+        };
+        let sides = [
+            (was.left(), is.left()),
+            (was.top(), is.top()),
+            (was.size.width, is.size.width),
+            (was.size.height, is.size.height),
+        ];
+        if sides
+            .into_iter()
+            .any(|(was, is)| (was * 2. - is).abs() > px(APART))
+        {
+            wrong.push(format!("{part}: {was:?} became {is:?}"));
+        }
+    }
+    let pictures = std::env::var_os("GYPAETE_SCREENSHOT_DIR").is_some();
+    if pictures {
+        for (percent, size) in [
+            (50, Size::Wide),
+            (200, Size::Wide),
+            (150, Size::Narrow),
+            (300, Size::Narrow),
+        ] {
+            let (width, height) = size.of();
+            harness.resize(width, height);
+            zoom_to(harness, percent);
+            harness.wait_for_marble();
+            for _ in 0..3 {
+                std::thread::sleep(Duration::from_millis(15));
+                harness.draw();
+            }
+            harness.picture(&format!("zoom-{percent}-{name}-{}", size.name()));
+        }
+    }
+    zoom_to(harness, 100);
+    harness.resize(width, height);
+    assert!(wrong.is_empty(), "{name}:\n{}", wrong.join("\n"));
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_tour_of_the_zoom() {
+    let mut harness = Harness::start(r"printf '\033]0;~\007$ \r\n'; cat");
+    let (width, height) = Size::Wide.of();
+    harness.resize(width, height);
+    let agents = super::questions::agents_in(&mut harness, &["merge-together", "fix-tabs"]);
+    turn(&mut harness, &agents[1], None);
+    let app = path_of(&mut harness, &Place::new("app", ""));
+    add_a_worktree(&mut harness, &app, "empty-one");
+    show_zoomed(&mut harness, "list");
+    harness.click_on("eye");
+    show_zoomed(&mut harness, "list-folded");
+    harness.click_on("eye");
+    open_menu(&mut harness, &place("app", "fix-tabs"));
+    show_zoomed(&mut harness, "menu");
+    escape(&mut harness);
+    let notes = agents[1].clone();
+    harness.act(|window, w, cx| window.choose(Action::CloseSession(notes), w, cx));
+    show_zoomed(&mut harness, "ask-close");
+    escape(&mut harness);
+    harness.press("ctrl-shift-n");
+    harness.wait_for_window("a task is asked", |window| window.prompt.is_some());
+    show_zoomed(&mut harness, "ask-task");
+    escape(&mut harness);
+    let here = agents[0].clone();
+    harness.act(|window, w, cx| window.select(here, w, cx));
+    turn(&mut harness, &agents[0], None);
+    super::questions::ask(&mut harness, &agents[0], super::questions::merge_together());
+    harness.wait_for_window("the question is open", |window| {
+        window.side() == Some(crate::workspace::Side::Questions)
+    });
+    show_zoomed(&mut harness, "question");
+    // It goes away where the zoom has it cover the terminal, and comes back.
+    for (percent, side) in [(200, None), (100, Some(crate::workspace::Side::Questions))] {
+        zoom_to(&mut harness, percent);
+        assert_eq!(harness.act_for(Workspace::side), side, "at {percent}%");
+    }
+    harness.click_on("settings");
+    harness.wait_for_window("the settings are shown", |window| window.in_settings);
+    show_zoomed(&mut harness, "settings");
+    harness.press("escape");
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_tour_of_the_zoom_of_the_changes() {
+    use super::review::{a_worktree_with_changes, all_is_read, open_whole, wait_for_changes};
+
+    let mut harness = Harness::start("printf one; cat");
+    let (width, height) = Size::Wide.of();
+    harness.resize(width, height);
+    a_worktree_with_changes(&mut harness);
+    open_whole(&mut harness);
+    wait_for_changes(&mut harness, "all of it is read", all_is_read);
+    show_zoomed(&mut harness, "changes");
+}

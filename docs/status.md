@@ -24,6 +24,9 @@ the [user guide](guide.md).
 | Those that conflict in such a set merged next by themselves, once their agents resolved it within the bounds of ADR-0056 and the check passes | 3 | Implemented for Claude Code. Tried on 2026-12-25 with Claude Code 2.1.347 through the client protocol, on a throwaway repository: two rounds, main moved by hand, an agent interrupted, one closed, the daemon restarted while an agent resolved or before it was asked, and a check that failed for a set of one |
 | Whose way the merge of a worktree that is ready is in: nobody's, or the worktrees at work that would conflict, from what they committed | 3 | Implemented, tried in tests only |
 | The work of a worktree that is ready reviewed by a second Claude Code that did not write it, its blocking points sent back to the author for three reviews at most, said on the line and in the question of the merge, notified once it is over, turned off per repository (the first step of ADR-0058) | 3 | Implemented for Claude Code as author. Tried in tests, and once on 2026-12-25 with Claude Code 2.1.347 on a throwaway repository of two files: the reviewer found a test missing, the author added it, and the second review found nothing blocking, in 14 seconds. The window and the notification are tried in tests only. Not yet tried on this repository |
+| How the author of a reviewed worktree resolved its conflicts with the main branch, reviewed on its own, sent back once at most, and waited for by a set that goes by itself (ADR-0058) | 3 | Implemented for Claude Code. Tried in tests only, with stand-ins for the author and the reviewer |
+| What an agent repaired in a merge together, reviewed before the user is asked, its blocking points sent back to that agent for three reviews at most, and merged without the user reading it when nothing blocks (ADR-0058) | 3 | Implemented for Claude Code. Tried in tests only, with stand-ins for both agents |
+| A note, for each worktree that is merged, of whether it would have gone without the user, by the rule that ADR-0058 tries without following it | 3 | Implemented. Tried in tests only. A merge of one worktree with "Merge" is noted, but nothing says so in the window |
 | "Merge" kept from the line and the bar above the tabs while a reviewer reads, "Being reviewed" in its place; "Merge without waiting for the review" and "Merge once reviewed", which merges by itself through the check once the review ends well (ADR-0064) | 3 | Implemented, tried in tests only: in the window with a stand-in for Claude Code, and in the daemon with a check that passes. Not yet tried with a real reviewer |
 | The review in words of a worktree that is ready, beside its terminal, named "Review" with a dot until seen: what it does for the user, what to look at in gold, what is good to know, each with who says it (Gypaete, the second agent, or its author in italics); a point or a request sent to its author, and a merge from there; the card of `gypaete ready` and the areas of `.gypaete/areas` (the first step of ADR-0059) | 3 | Implemented, tried in tests only. Not yet tried with a real agent writing its card |
 | The pictures of the window on that page: drawn by Gypaete with `.gypaete/pictures` as soon as a worktree is ready, before on main and after in the worktree, at the lowest priority, and compared to the pixel; not drawn again when nothing `.gypaete/pictures-from` names changed | 3 | Implemented, tried in tests, and once on 2026-12-25 on a copy of this repository with a daemon of its own: 3 min 41 s for main and 3 min 43 s for the worktree, each built from nothing with the cache of sccache, 214 MB for each set of 249 pictures, a build directory of 3.9 GB for the folder of main; 4 scenes of 249 changed, where the heading that was renamed is. The compilations that go through the shared sccache server run at its priority, not at the lowest. Not yet tried on worktrees that are merged here |
@@ -40,7 +43,8 @@ the [user guide](guide.md).
 | Two computers of one user: `gypaete-link`, pairing in a terminal by six digits shown on both, forgetting a computer, accepting turned off, and `gypaete --computer <name>` | 4 | Implemented without the window; tried in tests and by hand with two computers on one, on the loopback interface. Finding them by mDNS is not tried |
 | The other computer in the window: one connection to each, a repository of both shown once, its worktrees labelled with its name and grayed while it does not answer, the arrow beside the "+", what waits there in the panel, and whether this computer is open and to how many it is connected | 4 | Implemented, tried in tests only, with a second daemon and a stand-in for the link |
 | The page "Computers", opened by the indicator: this computer open, closed or offline, a computer disconnected and connected again, pairing in both directions with the computers of the local network that wait to be paired, forgetting a computer after a question, a link of another build said and restarted | 4 | Implemented; tried with two links on one computer, in a window test and by hand, not between two computers. What was not tried is said below |
-| The icon for the other computer, main branches that follow each other, relays, QR pairing, Android client | 4 | Planned |
+| The icon of the notification area counts and tells for every paired computer | 4 | Implemented; tried in tests, and by hand with two links on one computer, not between two computers |
+| Main branches that follow each other, relays, QR pairing, Android client | 4 | Planned |
 | GitHub pull requests, where a repository chose them: opened from the window, followed on the line with their checks, logs and comments, a failure told to the agent by itself and its correction pushed, a comment sent on request, merged by GitHub | 6 | Implemented. Tried in tests, of the daemon and of the window, with a stand-in for `gh`; reading was tried once with `gh` 2.108.0 on a public repository. Opening, pushing to and merging a pull request on GitHub itself were not tried |
 | macOS, push notifications, Windows, structured (ACP) mode, minimal editor, plugins | 7 | Planned |
 
@@ -52,9 +56,9 @@ The X11 backend is compiled in but has not been tried.
 - **By automated tests:** the daemon killed under running sessions, with real
   processes; and, driving a real window off screen: colors and text styles, wide
   and combining characters, box drawing, typing, control keys, scrollback with
-  the wheel and with Shift+PageUp and Shift+PageDown, the zoom by its keys and
-  by the wheel with Ctrl, and the grid its program is told of then, paste,
-  selection, copies
+  the wheel and with Shift+PageUp and Shift+PageDown, the zoom of the whole
+  window by its keys and by the wheel with Ctrl, and the grid its program is
+  told of then, paste, selection, copies
   requested by the program (OSC 52), the mouse events a program asks for: wheel,
   clicks and drags, and the focus gained and lost, for a program that asks to be
   told.
@@ -91,6 +95,21 @@ The X11 backend is compiled in but has not been tried.
   reached again once the link said it heard it. The other ways of trying
   again, when it connects to this one or on a click, are not tried, nor the
   window with the real link, nor between two computers.
+- **The icon for every computer** was tried on 2026-12-26 in tests of the
+  real icon on a session bus of its own, with a second daemon where the link
+  gives its socket and a stand-in for `link.sock`: what it counts, the line
+  of a session that waits there, notifications that name the computer, taken
+  back once they are of no use, a click that opens the window on that
+  session, a computer that takes the connection and never answers while this
+  one goes on being told of, one lost and found again without a word told
+  twice, across a restart of the icon too, and one forgotten. A window test
+  shows a session of another computer once that one answers, and has the
+  window tell of it without an icon. By hand, with the real icon and two
+  real links on 127.0.0.1: the other computer counted, its daemon replaced,
+  stopped without the icon starting it again, and started again; its link
+  stopped and run again; this computer offline and back. Not tried: a
+  notification through two real links, two real computers, one that sleeps
+  and wakes up, and a panel.
 - **The page "Computers"** was tried in a window test with two real links,
   each with directories of its own and a port of 127.0.0.1: the page opened
   from the indicator, a pairing asked there and joined by the other link from

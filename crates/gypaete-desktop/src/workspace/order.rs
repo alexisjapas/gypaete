@@ -5,7 +5,7 @@
 
 use gpui::{
     Context, CursorStyle, Div, DragMoveEvent, InteractiveElement, ParentElement, Pixels, Point,
-    SharedString, Stateful, Window, div, point, prelude::*, px,
+    SharedString, Stateful, Window, div, point, prelude::*,
 };
 
 use super::folded::CELL_GAP;
@@ -14,16 +14,17 @@ use super::{Said, Workspace};
 use crate::computers::computer_of;
 use crate::describe;
 use crate::places::{self, Place};
+use crate::zoom::{Px, px};
 
 /// How thick the line is that shows where what is dragged goes.
-const LINE: Pixels = px(2.);
+const LINE: Px = Px(2.);
 /// Where the line of a worktree begins in the wide list: past what ties it
 /// to the main working tree, which tells it from that of a repository.
-const PAST_THE_TIE: Pixels = px(36.);
+const PAST_THE_TIE: Px = Px(36.);
 /// Where the name of a worktree is from the pointer that drags it in the
 /// folded list: past the second square when it is on the first, and as high
 /// as they are.
-const PAST_THE_SQUARES: Point<Pixels> = point(px(40.), px(-18.));
+const PAST_THE_SQUARES: Point<Px> = point(Px(40.), Px(-18.));
 
 /// What is being dragged: a worktree or, by its main working tree, a whole
 /// repository.
@@ -56,7 +57,7 @@ pub(super) fn dragged_by(
     handle.on_drag(DraggedPlace(place), move |_, held, _, cx| {
         let label = label.clone();
         let aside = if beside {
-            held + PAST_THE_SQUARES
+            held + PAST_THE_SQUARES.map(Px::on_screen)
         } else {
             Point::default()
         };

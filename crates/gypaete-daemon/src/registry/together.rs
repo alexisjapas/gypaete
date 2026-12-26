@@ -18,19 +18,21 @@ use gypaete_agents::{Agent, Combined};
 use gypaete_host::HostConfig;
 use gypaete_proto::{
     Candidate, Combination, Comparison, CreateSession, ErrorCode, ErrorReply, Frame, HostRequest,
-    InWorktree, MergeTogether, MergedTogether, ReadLines, ServerEvent, ServerReply, SessionId,
-    StartSession, Status, TogetherRequest, WorktreeInfo,
+    InWorktree, MergeTogether, MergedTogether, PointAnswer, ReadLines, Review, ReviewStep,
+    ServerEvent, ServerReply, SessionId, StartSession, Status, TogetherRequest, WorktreeInfo,
 };
 use gypaete_term::pty::Command;
 use gypaete_term::{LineText, Snapshot};
 
 use super::requests::{Work, close_and_wait, what_runs};
+use super::reviews::ForASet;
 use super::starting::{Starting, emulator, environ};
 use super::{Event, Listing, Pending, Registry, Request};
 use crate::combine::{CHECK_SCRIPT, Checked, Outcome, Repaired};
 use crate::launcher::Launch;
 use crate::messages::Topic;
-use crate::repositories::{Repositories, SETUP_SCRIPT};
+use crate::repositories::{Plan, Repositories, SETUP_SCRIPT};
+use crate::reviews::{self, Kept as Reviewed, Next, Since};
 use crate::together::{Agreed, Carried, Carry, Kept, Merge, Step};
 
 /// What the session that runs the tests is called.
@@ -122,6 +124,8 @@ pub(crate) enum Done {
     /// The worktrees went, but for those that are `left`.
     Removed {
         left: Vec<String>,
+        /// Those that would have gone without the user (ADR 0058).
+        would_go: Vec<String>,
     },
     GivenUp {
         request: Request,
@@ -129,8 +133,12 @@ pub(crate) enum Done {
     },
     Repaired {
         request: Request,
+        /// What the agent answered to the points of its reviewer.
+        answers: Vec<PointAnswer>,
         done: Result<(Repaired, Comparison), ErrorReply>,
     },
+    /// What the reviewer of a repair is to be told, if it is reviewed.
+    Planned(Option<Box<(Plan, Since)>>),
     /// What the agents of a set that goes by itself did, and which of them go
     /// together.
     Checked(Result<(Vec<Checked>, Combination), ErrorReply>),
@@ -165,6 +173,17 @@ impl Merges {
                 let names = carried.carry.then.iter().map(|agreed| agreed.name.clone());
                 (carried.repository.clone(), names.collect())
             })
+            .collect()
+    }
+
+    /// What was put together in a repository: each branch, and what it was
+    /// said to do.
+    pub(super) fn members_of(&self, repository: &str) -> Vec<(String, String)> {
+        let mut all = self.under_way.iter();
+        let one = all.find(|one| one.merge.repository == repository);
+        let members = one.map(|one| one.merge.members.as_slice());
+        (members.unwrap_or_default().iter())
+            .map(|member| (member.about.branch.clone(), member.about.summary.clone()))
             .collect()
     }
 
@@ -424,6 +443,11 @@ impl Registry {
             self.fail(request, ErrorCode::Failed, why);
             return;
         }
+        let folder = one.merge.folder.clone();
+        if one.merge.step == Step::Reviewing {
+            one.merge.step = Step::Passed;
+        }
+        self.leave_the_repair(&folder);
         self.go_on(repository, move |all, events, merge| {
             let done = all.remove_folder(
                 merge,
@@ -444,7 +468,11 @@ impl Registry {
 
     fn agree(&mut self, request: Request, repository: &str, head: &str) {
         let known = self.merges.of(repository);
-        let one = known.filter(|one| !one.busy && one.merge.step == Step::Passed);
+        // The user does not have to wait for the review of a repair.
+        let can_be = |one: &&mut UnderWay| {
+            !one.busy && matches!(one.merge.step, Step::Passed | Step::Reviewing)
+        };
+        let one = known.filter(can_be);
         let Some(one) = one.filter(|one| one.merge.tested == head) else {
             let why = "it is not what it was any more: look at it again";
             self.fail(request, ErrorCode::Failed, why);
@@ -452,6 +480,13 @@ impl Registry {
         };
         one.merge.step = Step::Merging;
         one.merge.ask.clear();
+        let folder = one.merge.folder.clone();
+        if let Some(kept) = &mut one.merge.review
+            && !kept.review.is_over()
+        {
+            kept.review.step = ReviewStep::Void("you did not wait for it".to_owned());
+        }
+        self.leave_the_repair(&folder);
         self.reply(request, ServerReply::Ok);
         self.bring_forward(repository, true);
     }
@@ -498,7 +533,12 @@ impl Registry {
 
     /// Takes in that the agent in the folder of a merge is done, if
     /// `directory` is in one. Returns whether it is.
-    pub(super) fn said_repaired(&mut self, request: Request, directory: &str) -> bool {
+    pub(super) fn said_repaired(
+        &mut self,
+        request: Request,
+        directory: &str,
+        answers: &[PointAnswer],
+    ) -> bool {
         let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_owned());
         let directory = real(Path::new(directory));
         let mut all = self.merges.under_way.iter_mut();
@@ -507,7 +547,7 @@ impl Registry {
         };
         let can_be = matches!(
             one.merge.step,
-            Step::Failed | Step::Repairing | Step::Passed
+            Step::Failed | Step::Repairing | Step::Reviewing | Step::Passed
         );
         if one.busy || !can_be {
             let why = "the tests run here already, or what they passed is being merged: wait for \
@@ -516,8 +556,12 @@ impl Registry {
             return true;
         }
         let repository = one.merge.repository.clone();
+        let folder = one.merge.folder.clone();
+        let answers = answers.to_vec();
+        self.hold_the_review(&folder, true);
         self.go_on(&repository, move |all, _, merge| Done::Repaired {
             request,
+            answers,
             done: all.repaired(merge),
         });
         true
@@ -592,7 +636,7 @@ impl Registry {
                 );
                 self.tell_merges();
             }
-            Done::Removed { left } => {
+            Done::Removed { left, would_go } => {
                 let merged = MergedTogether {
                     repository: repository.to_owned(),
                     base: one.merge.branch.clone(),
@@ -602,6 +646,7 @@ impl Registry {
                     left,
                     round: one.merge.carry.round,
                     resolved: one.merge.carry.resolved.clone(),
+                    would_go,
                 };
                 // Those that conflicted go next, once their agents resolved
                 // it, if the user agreed to it (ADR 0056).
@@ -650,16 +695,113 @@ impl Registry {
                     self.tell_merges();
                 }
             },
-            Done::Repaired { request, done } => match done {
+            Done::Planned(planned) => self.review_the_repair(repository, planned),
+            Done::Repaired {
+                request,
+                answers,
+                done,
+            } => match done {
                 Ok((repaired, comparison)) => {
                     one.merge.tested = repaired.head;
                     one.merge.repairs = repaired.commits;
+                    if let Some(kept) = &mut one.merge.review
+                        && kept.review.verdict.is_some()
+                    {
+                        kept.review.verdict = Some(kept.answered_verdict(&answers));
+                    }
+                    let folder = one.merge.folder.clone();
+                    self.leave_the_repair(&folder);
                     self.reply(request, ServerReply::Comparison(comparison));
                     self.run_the_tests(repository, false);
                 }
-                Err(error) => self.reply(request, ServerReply::Error(error)),
+                Err(error) => {
+                    let folder = one.merge.folder.clone();
+                    self.hold_the_review(&folder, false);
+                    self.reply(request, ServerReply::Error(error));
+                }
             },
         }
+    }
+
+    // ------------------------------------------------ The review of a repair
+
+    /// Has what an agent repaired read by another one before the user is
+    /// asked (ADR 0058), unless it was read already. Returns whether it is.
+    fn plan_the_review(&mut self, repository: &str) -> bool {
+        let Some(one) = self.merges.of(repository) else {
+            return false;
+        };
+        let merge = &mut one.merge;
+        let was_read = (merge.review.as_ref())
+            .is_some_and(|kept| kept.review.is_over() && kept.review.head == merge.tested);
+        if merge.repairs == 0 || was_read || merge.agent.is_none() || self.quitting.is_some() {
+            return false;
+        }
+        merge.step = Step::Reviewing;
+        self.go_on(repository, |all, _, merge| {
+            let read = merge.review.as_ref().map(Reviewed::read_last);
+            Done::Planned(all.plan_of_repair(merge, read).map(Box::new))
+        });
+        true
+    }
+
+    fn review_the_repair(&mut self, repository: &str, planned: Option<Box<(Plan, Since)>>) {
+        let Some(one) = self.merges.of(repository) else {
+            return;
+        };
+        let merge = &mut one.merge;
+        let Some((plan, done)) = planned.map(|planned| *planned) else {
+            // Its work is not reviewed: the user reads it.
+            merge.step = Step::Passed;
+            self.tell_merges();
+            return;
+        };
+        match reviews::next(merge.review.as_ref(), &[], done, "") {
+            Next::Keep(kept) => {
+                merge.review = Some(*kept);
+                merge.step = Step::Passed;
+                self.tell_merges();
+            }
+            Next::Begin {
+                round,
+                since,
+                earlier,
+                ..
+            } => {
+                let kept = Reviewed {
+                    review: Review {
+                        step: ReviewStep::Running,
+                        round,
+                        head: merge.tested.clone(),
+                        since_unix_ms: super::now_ms(),
+                        ..Review::default()
+                    },
+                    author: merge.agent.clone(),
+                    since,
+                    earlier,
+                    ..Reviewed::default()
+                };
+                let merge = merge.clone();
+                self.review_a_repair(&merge, kept, &plan);
+            }
+        }
+    }
+
+    /// Takes note of where the review of a repair is: its points go back to
+    /// the agent that repaired, and the user is asked once it is over.
+    pub(super) fn repair_reviewed(&mut self, repository: &str, kept: Reviewed) {
+        let Some(one) = self.merges.of(repository) else {
+            return;
+        };
+        if matches!(one.merge.step, Step::Reviewing | Step::Repairing) {
+            one.merge.step = match kept.review.step {
+                ReviewStep::Running => Step::Reviewing,
+                ReviewStep::Returned => Step::Repairing,
+                ReviewStep::Over | ReviewStep::Void(_) => Step::Passed,
+            };
+        }
+        one.merge.review = Some(kept);
+        self.tell_merges();
     }
 
     fn forget_merge(&mut self, repository: &str) {
@@ -679,7 +821,12 @@ impl Registry {
                 self.remove_merged(repository);
                 return;
             }
-            Outcome::CanBe => merge.step = Step::Passed,
+            Outcome::CanBe => {
+                merge.step = Step::Passed;
+                if self.plan_the_review(repository) {
+                    return;
+                }
+            }
             Outcome::MainMoved => {
                 let by_itself =
                     !merge.was_built_again && merge.repairs == 0 && merge.ask.is_empty();
@@ -724,12 +871,17 @@ impl Registry {
     }
 
     fn remove_merged(&mut self, repository: &str) {
-        self.go_on(repository, |all, events, merge| Done::Removed {
-            left: all.remove_merged(
-                merge,
-                || what_runs(events),
-                |sessions| close_and_wait(events, sessions),
-            ),
+        self.go_on(repository, |all, events, merge| {
+            // Before what is known of them goes with them.
+            let would_go = all.note_merged_together(merge);
+            Done::Removed {
+                left: all.remove_merged(
+                    merge,
+                    || what_runs(events),
+                    |sessions| close_and_wait(events, sessions),
+                ),
+                would_go,
+            }
         });
     }
 
@@ -886,6 +1038,25 @@ impl Registry {
         }
         for repository in left {
             if let Some(one) = self.merges.of(&repository) {
+                let had_points = (one.merge.review.as_ref())
+                    .is_some_and(|kept| kept.review.step == ReviewStep::Returned);
+                if had_points {
+                    // The tests passed: only its points are left.
+                    let folder = one.merge.folder.clone();
+                    self.end_the_review_of(&folder);
+                    // Nothing follows it any more when giving the merge up
+                    // failed.
+                    if let Some(one) = self.merges.of(&repository)
+                        && one.merge.step == Step::Repairing
+                    {
+                        one.merge.step = Step::Passed;
+                        if let Some(kept) = &mut one.merge.review {
+                            kept.review.step = ReviewStep::Over;
+                        }
+                        self.tell_merges();
+                    }
+                    continue;
+                }
                 one.merge.step = Step::Failed;
                 one.merge.agent = None;
             }
@@ -1219,7 +1390,7 @@ impl Registry {
             return;
         }
         let mut ready = Vec::new();
-        let mut left = Vec::new();
+        let mut stopped = Vec::new();
         for agreed in &carried.carry.then {
             let mut listed = following.listed.iter();
             let worktree =
@@ -1231,12 +1402,23 @@ impl Registry {
                 // it does until then would not be merged.
                 (Some(_), _) if self.is_at_work(repository, &agreed.name) => return,
                 (Some(worktree), Some(readiness)) if readiness.is_ready() => {
-                    ready.push((agreed.clone(), worktree.head.clone()));
+                    let path = Path::new(&worktree.path);
+                    match self.review_for_a_set(path, &worktree.head, &agreed.head) {
+                        ForASet::Goes => ready.push((agreed.clone(), worktree.head.clone())),
+                        // How it was resolved is being read (ADR 0058).
+                        ForASet::Waits => return,
+                        ForASet::Stops(why) => {
+                            stopped.push((agreed.name.clone(), worktree.head.clone(), why));
+                        }
+                    }
                 }
                 // Gone, merged, or its agent stopped without saying that it
                 // is ready: its line says so.
-                _ => left.push(agreed.name.clone()),
+                _ => {}
             }
+        }
+        for (name, head, why) in stopped {
+            self.updates.keep_back(repository, &name, &head, why);
         }
         if ready.is_empty() {
             self.end_the_set(repository);
@@ -1416,8 +1598,38 @@ impl Registry {
                     self.bring_forward(&repository, false);
                 }
                 (Step::Removing, _) => self.remove_merged(&repository),
+                (Step::Reviewing | Step::Repairing, _) => self.take_a_review_up(&repository),
                 _ => {}
             }
+        }
+    }
+}
+
+impl Registry {
+    /// Goes on with the review of a repair, as the last daemon left it.
+    fn take_a_review_up(&mut self, repository: &str) {
+        let Some(one) = self.merges.of(repository) else {
+            return;
+        };
+        let merge = one.merge.clone();
+        let step = merge.review.as_ref().map(|kept| kept.review.step.clone());
+        match (merge.step, merge.review.clone(), step) {
+            (Step::Reviewing, Some(kept), Some(ReviewStep::Running)) => {
+                self.follow_a_repair(&merge, kept);
+                self.find_the_reviewer_of(&merge.folder);
+            }
+            (Step::Repairing, Some(kept), Some(ReviewStep::Returned)) => {
+                self.follow_a_repair(&merge, kept);
+            }
+            // It was about to begin.
+            (Step::Reviewing, ..) => {
+                if !self.plan_the_review(repository)
+                    && let Some(one) = self.merges.of(repository)
+                {
+                    one.merge.step = Step::Passed;
+                }
+            }
+            _ => {}
         }
     }
 }

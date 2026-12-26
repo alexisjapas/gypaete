@@ -3,7 +3,7 @@
 
 use gpui::{
     AnyElement, ClickEvent, Context, Div, MouseDownEvent, Pixels, Point, Stateful, Window,
-    anchored, deferred, div, prelude::*, px,
+    anchored, deferred, div, prelude::*,
 };
 use gypaete_client::QuestionChange;
 
@@ -13,6 +13,7 @@ use super::{Menu, Said, Workspace};
 use crate::menu::{Action, Runs};
 use crate::task_prompt::RenamePrompt;
 use crate::theme::Words;
+use crate::zoom::px;
 
 impl Workspace {
     /// Opens a menu where a line of the list, or a tab, was clicked.
@@ -148,14 +149,31 @@ impl Workspace {
     }
 
     /// The menu that is open, kept inside the window.
-    pub(super) fn open_menu_box(&self, look: Look, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn open_menu_box(
+        &self,
+        look: Look,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let colors = look.colors;
         // What is chosen for a proposal is under its button.
         let menu = self.menu.as_ref().filter(|menu| menu.choice.is_none())?;
-        let mut items = menu_box(look, cx);
+        // Zoomed, the window can be smaller than the menu.
+        let around = px(4.);
+        let room = window.viewport_size();
+        let mut items = menu_box(look, cx)
+            .max_w(room.width - around * 2.)
+            .max_h(room.height - around * 2.)
+            .overflow_y_scroll();
         for (index, action) in menu.actions.iter().enumerate() {
             if index > 0 && action.is_apart_from(&menu.actions[index - 1]) {
-                items = items.child(div().my(px(4.)).border_t_1().border_color(colors.line));
+                items = items.child(
+                    div()
+                        .flex_shrink_0()
+                        .my(px(4.))
+                        .border_t_1()
+                        .border_color(colors.line),
+                );
             }
             let to_do = action.clone();
             let color = if action.takes_away() {
@@ -167,6 +185,7 @@ impl Workspace {
                 div()
                     .id(("menu-item", index))
                     .flex()
+                    .flex_shrink_0()
                     .items_center()
                     .justify_between()
                     .gap(px(28.))
@@ -182,13 +201,16 @@ impl Workspace {
                     .child(action.said())
                     // Of the color of the line, which changes under the
                     // pointer.
-                    .children(self.keys_of(action).map(|keys| small(keys).opacity(0.7))),
+                    .children(
+                        self.keys_of(action)
+                            .map(|keys| small(keys).min_w_0().truncate().opacity(0.7)),
+                    ),
             );
         }
         let menu = deferred(
             anchored()
                 .position(menu.at)
-                .snap_to_window_with_margin(px(4.))
+                .snap_to_window_with_margin(around)
                 .child(items),
         );
         Some(menu.into_any_element())
