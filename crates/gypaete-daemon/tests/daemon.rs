@@ -5815,6 +5815,10 @@ fn a_set_goes_on_by_itself_through_its_conflicts_within_bounds() {
     let _daemon = directory.start();
     let mut client = directory.client();
     client.add_repository(&app, "").expect("added");
+    client.expect_ok(ClientRequest::SetReview {
+        repository: "app".to_owned(),
+        on: false,
+    });
     let claude = text(&write_program(
         &directory.0.path().join("bin").join("claude"),
         FAKE_CLAUDE,
@@ -5980,6 +5984,10 @@ fn the_agent_of_a_set_of_one_whose_check_fails_is_asked_once() {
     let _daemon = directory.start();
     let mut client = directory.client();
     client.add_repository(&app, "").expect("added");
+    client.expect_ok(ClientRequest::SetReview {
+        repository: "app".to_owned(),
+        on: false,
+    });
     let claude = text(&write_program(
         &directory.0.path().join("bin").join("claude"),
         FAKE_CLAUDE,
@@ -6159,8 +6167,13 @@ struct Conflicting {
 }
 
 impl Conflicting {
-    /// `check` is the whole script that runs the tests.
+    /// `check` is the whole script that runs the tests. Nothing is reviewed.
     fn new(names: &[&str], check: &str) -> Self {
+        Self::with_reviews(names, check, false)
+    }
+
+    /// The same, where what is ready is reviewed or not.
+    fn with_reviews(names: &[&str], check: &str, on: bool) -> Self {
         let directory = TestDir::new();
         let app = directory.repository("app");
         git(&app, &["config", "user.name", "Someone"]);
@@ -6171,6 +6184,10 @@ impl Conflicting {
         let daemon = directory.start();
         let mut client = directory.client();
         client.add_repository(&app, "").expect("added");
+        client.expect_ok(ClientRequest::SetReview {
+            repository: "app".to_owned(),
+            on,
+        });
         let claude = text(&write_program(
             &directory.0.path().join("bin").join("claude"),
             FAKE_CLAUDE,
@@ -6298,6 +6315,47 @@ impl Conflicting {
         self.ready(name, &session);
     }
 
+    /// Has the reviewer of a worktree, once it is there, say what it found.
+    /// Returns what it was asked.
+    fn reviewed(&mut self, name: &str, blocking: bool) -> String {
+        let deadline = Instant::now() + PATIENCE;
+        let reviewer = loop {
+            let sessions = self.client.list().into_iter();
+            let found = sessions
+                .filter(|session| session.worktree == name && session.is_reviewer())
+                .max_by_key(|session| session.id.as_str().parse::<u64>().ok());
+            if let Some(found) = found {
+                break found;
+            }
+            assert!(Instant::now() < deadline, "{name} has no reviewer");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        let reply = self.client.request(ClientRequest::Reviewed {
+            session: reviewer.id,
+            verdict: verdict(blocking),
+        });
+        assert!(
+            matches!(&reply, ServerReply::Note(note) if note.starts_with("Taken.")),
+            "{reply:?}"
+        );
+        reviewer.args.join(" ")
+    }
+
+    /// A set of two that conflict, both reviewed, where the first is merged
+    /// and the agent of the second resolved the conflict.
+    fn resolved_and_reviewed() -> Self {
+        let mut trial = Self::with_reviews(&["a", "b"], "#!/bin/sh\nexit 0\n", true);
+        for name in ["a", "b"] {
+            trial.reviewed(name, false);
+        }
+        trial.merge(&["a"], &["b"]);
+        assert_eq!(trial.merged().round, 0);
+        trial.wait_until_asked("b", "in one merge commit");
+        trial.resolve("b", "b\n");
+        trial.end_turn("b");
+        trial
+    }
+
     fn end_turn(&mut self, name: &str) {
         let session = self.session(name);
         self.turn(&session, AgentEventKind::TurnEnded, Status::Done);
@@ -6348,6 +6406,52 @@ fn a_set_waits_for_the_agent_that_resolved_to_end_its_turn() {
         git(&trial.app, &["log", "--format=%s", "-1"]),
         "Merge branch 'b'"
     );
+}
+
+#[test]
+fn a_set_waits_for_the_review_of_a_resolution_which_goes_back_once() {
+    let mut trial = Conflicting::resolved_and_reviewed();
+    // It is read apart from the change, and nothing goes meanwhile.
+    let told = trial.reviewed("b", true);
+    assert!(told.contains("git show --remerge-diff"), "{told}");
+    assert!(told.contains("The files: notes."), "{told}");
+    assert_eq!(trial.names(), ["", "b"]);
+    trial.wait_until_asked("b", "how you resolved the conflicts with main");
+
+    // Its agent corrects it in the merge commit, which is read once more.
+    let session = trial.session("b");
+    trial.turn(&session, AgentEventKind::TurnStarted, Status::Working);
+    let path = trial.path("b");
+    std::fs::write(path.join("notes"), "a\nb\n").expect("write a file");
+    git(
+        &path,
+        &["commit", "--quiet", "--all", "--amend", "--no-edit"],
+    );
+    trial.ready("b", &session);
+    trial.end_turn("b");
+    assert_eq!(trial.names(), ["", "b"]);
+    let told = trial.reviewed("b", false);
+    assert!(told.contains("second and last review"), "{told}");
+    let merged = trial.merged();
+    assert_eq!((merged.names, merged.round), (vec!["b".to_owned()], 1));
+    assert_eq!(merged.resolved, ["b: its agent resolved notes"]);
+    let notes = std::fs::read_to_string(trial.app.join("notes")).expect("read it");
+    assert_eq!(notes, "a\nb\n");
+}
+
+#[test]
+fn a_resolution_that_its_agent_leaves_as_it_is_stops_there_for_the_user() {
+    let mut trial = Conflicting::resolved_and_reviewed();
+    trial.reviewed("b", true);
+    trial.wait_until_asked("b", "how you resolved the conflicts with main");
+    // Its agent ends its turn without saying that it is ready again.
+    let session = trial.session("b");
+    trial.turn(&session, AgentEventKind::TurnStarted, Status::Working);
+    trial.end_turn("b");
+    let why = "its reviewer found what blocks in how its agent resolved it";
+    let kept = UpdateStep::Kept(why.to_owned());
+    wait_for_update(&mut trial.client, "b", Some(&kept));
+    assert_eq!(trial.names(), ["", "b"]);
 }
 
 #[test]

@@ -30,7 +30,7 @@ use crate::launcher::Report;
 use crate::names;
 use crate::ready::{Mark, Marks};
 use crate::remotes::Remotes;
-use crate::reviews::{self, Kept, Next};
+use crate::reviews::{self, Kept, Next, Since};
 
 const FILE_NAME: &str = "repositories.json";
 
@@ -1091,20 +1091,12 @@ impl Repositories {
         };
         let before = said_before.and_then(|mark| mark.review).filter(|_| wants);
         let next = wants.then(|| {
-            // Whether its author changed anything since the last review, but
-            // for what came from the main working tree.
-            let changed = before.as_ref().is_none_or(|before| {
-                before.review.head != worktree.head
-                    && self
-                        .git
-                        .commits_after(
-                            &worktree.path,
-                            &worktree.head,
-                            &[&before.review.head, &main.head],
-                        )
-                        .map_or(true, |made| made.iter().any(|one| one.parents.len() < 2))
-            });
-            reviews::next(before.as_ref(), &reviewing.answers, changed)
+            let done = before
+                .as_ref()
+                .map(|before| self.done_since(worktree, before.read_last(), &main.head))
+                .unwrap_or_default();
+            let base = main.branch.as_deref().unwrap_or("the main branch");
+            reviews::next(before.as_ref(), &reviewing.answers, done, base)
         });
         let (kept, plan) = match next {
             None => (None, None),
@@ -1120,6 +1112,7 @@ impl Repositories {
                 round,
                 since,
                 earlier,
+                resolution,
             }) => {
                 let kept = Kept {
                     review: Review {
@@ -1135,6 +1128,7 @@ impl Repositories {
                     since,
                     earlier,
                     agreed: None,
+                    resolution: resolution.map(|resolution| *resolution),
                 };
                 let plan = self.plan(&known, main, worktree, &name);
                 (Some(kept), Some(plan))
@@ -1162,6 +1156,40 @@ impl Repositories {
             kept,
             plan,
         })
+    }
+
+    /// What the author of a worktree did since the commit `read`: what it
+    /// changed, and what it resolved by hand while it took the main working
+    /// tree in (ADR 0058). What git cannot tell is taken for a change.
+    fn done_since(&self, worktree: &Worktree, read: &str, main: &str) -> Since {
+        if read == worktree.head {
+            return Since::default();
+        }
+        let unknown = Since {
+            changed: true,
+            ..Since::default()
+        };
+        let path = &worktree.path;
+        let Ok(made) = self.git.commits_after(path, &worktree.head, &[read, main]) else {
+            return unknown;
+        };
+        let mut done = Since::default();
+        for one in made {
+            if one.parents.len() < 2 {
+                done.changed = true;
+                continue;
+            }
+            let Ok(files) = self.git.resolved_in(path, &one.commit) else {
+                return unknown;
+            };
+            if !files.is_empty() {
+                done.merges.push(one.commit);
+                done.files.extend(files);
+            }
+        }
+        done.files.sort_unstable();
+        done.files.dedup();
+        done
     }
 
     /// What a reviewer of the worktree `name` is to be told, besides what was
