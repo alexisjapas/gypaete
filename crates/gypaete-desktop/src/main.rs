@@ -46,7 +46,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use anyhow::{Context as _, anyhow};
-use gpui::{App, AppContext as _, TitlebarOptions, WindowOptions, px, size};
+use gpui::{App, AppContext as _, TitlebarOptions, WindowOptions, size};
 use gypaete_client::{
     ClientError, OwnProgram, RuntimeDir, WindowSocket, daemon_program, data_dir_from_env,
     settings_file, start_tray, tray_program,
@@ -209,14 +209,14 @@ fn run(options: Options) -> anyhow::Result<()> {
         .detach();
 
         let window_options = WindowOptions {
-            window_bounds: Some(left::kept(cx).bounds(size(px(1240.), px(660.)), cx)),
+            window_bounds: Some(left::kept(cx).bounds(size(gpui::px(1240.), gpui::px(660.)), cx)),
             window_decorations: Some(settings::current(cx).frame.decorations()),
             titlebar: Some(TitlebarOptions {
                 title: Some(WINDOW_TITLE.into()),
                 ..TitlebarOptions::default()
             }),
             app_id: Some(APP_ID.to_owned()),
-            window_min_size: Some(size(px(480.), px(160.))),
+            window_min_size: Some(size(gpui::px(480.), gpui::px(160.))),
             ..WindowOptions::default()
         };
         let window = cx.open_window(window_options, move |window, cx| {

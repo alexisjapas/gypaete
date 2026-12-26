@@ -21,8 +21,9 @@ use gypaete_proto::local::{
 };
 use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
 
+use crate::names::{Computer, marks};
 use crate::start::{open_log, sibling};
-use crate::{Client, ClientError, ClientEvent};
+use crate::{Client, ClientError, ClientEvent, SessionInfo};
 
 /// A log larger than this, in bytes, is put aside when a link is started.
 const LOG_LIMIT: u64 = 1 << 20;
@@ -203,6 +204,79 @@ impl Client {
     }
 }
 
+/// Connects to the daemon of a paired computer through the link that runs,
+/// subscribes, and returns the sessions there, named by it. This waits for
+/// that computer to answer. `on_event` hears what its daemon says from then
+/// on, in the names that daemon gives, and can hear it before this returns.
+///
+/// With `waits` no daemon is started there: this returns once one runs
+/// ([`Client::connect_waiting`]).
+pub fn reach_computer(
+    directory: &RuntimeDir,
+    computer: &Computer,
+    software: &str,
+    waits: bool,
+    on_event: impl Fn(ClientEvent) + Send + Sync + 'static,
+) -> Result<(Client, Vec<SessionInfo>), ClientError> {
+    let name = computer.name().unwrap_or_default();
+    let socket = directory
+        .computer_socket(name)
+        .ok_or_else(|| ClientError::NoSuchComputer(name.to_owned()))?;
+    let client = if waits {
+        Client::connect_waiting(&socket, software, on_event)
+    } else {
+        Client::connect(&socket, software, on_event)
+    }?;
+    // In this order: a session that appears in between is in both the list
+    // and the events, which is harmless; the other way round it would be in
+    // neither.
+    client.subscribe()?;
+    let mut sessions = client.list_sessions()?;
+    for session in &mut sessions {
+        computer.name_session(session);
+    }
+    Ok((client, sessions))
+}
+
+/// What a question asked of a daemon away from the main thread, which can
+/// have to be asked again before it was answered.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Listing {
+    /// It is being asked.
+    busy: bool,
+    /// It changed since it was asked.
+    again: bool,
+}
+
+impl Listing {
+    /// Whether to ask now. When it is being asked already, it is asked
+    /// again once there is an answer.
+    pub fn begins(&mut self) -> bool {
+        if self.busy {
+            self.again = true;
+            return false;
+        }
+        self.busy = true;
+        true
+    }
+
+    /// The answer is there: whether to ask again.
+    pub fn ends(&mut self) -> bool {
+        self.busy = false;
+        std::mem::take(&mut self.again)
+    }
+}
+
+/// A paired computer, as [`LinkStatus::paired_since`] finds it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PairedComputer {
+    pub computer: Computer,
+    pub status: ComputerStatus,
+    /// Something happened since that makes it worth trying to connect to,
+    /// for a client that is not connected to it.
+    pub worth_trying: bool,
+}
+
 /// What the link of this computer says of itself, as it answers `watch` on
 /// `link.sock`: whether this computer is open to the others, and where each
 /// paired computer stands (ADR 0051).
@@ -268,6 +342,53 @@ impl LinkStatus {
             .iter()
             .filter(|computer| computer.is_connected())
             .count()
+    }
+
+    /// The paired computers, and which of them a client that is not
+    /// connected to them tries now (ADR 0050). Nothing is tried on a timer:
+    /// a computer is when it was just paired, when the link hears it on the
+    /// local network, when it connects to this one, when it is connected
+    /// again or this computer leaves offline, and when the link starts.
+    ///
+    /// `before` is what the link said before this; `None` when none ran.
+    pub fn paired_since(&self, before: Option<&LinkStatus>) -> Vec<PairedComputer> {
+        fn named(status: &LinkStatus) -> impl Iterator<Item = (Computer, &ComputerStatus)> {
+            let marks = marks(status.computers.iter().map(|one| one.name.as_str()));
+            marks
+                .into_iter()
+                .zip(&status.computers)
+                .map(|((name, mark), status)| (Computer::paired(name, mark), status))
+        }
+        let known: Vec<_> = before.into_iter().flat_map(named).collect();
+        let back_online = before.is_some_and(|before| before.offline) && !self.offline;
+        named(self)
+            .map(|(computer, status)| {
+                let known = known.iter().find(|(known, _)| *known == computer);
+                let worth_trying = known.is_none_or(|(_, before)| {
+                    let heard = status.nearby && !before.nearby;
+                    let came = status.connections_in > 0 && before.connections_in == 0;
+                    let connected_again = before.disconnected && !status.disconnected;
+                    heard || came || connected_again || back_online
+                });
+                PairedComputer {
+                    computer,
+                    status: status.clone(),
+                    worth_trying,
+                }
+            })
+            .collect()
+    }
+
+    /// Why the computer called `name` is not to be tried: the link would
+    /// refuse at once (ADR 0062).
+    pub fn why_not_tried(&self, name: &str) -> Option<&'static str> {
+        if self.offline {
+            return Some("Offline");
+        }
+        let mut computers = self.computers.iter();
+        computers
+            .any(|computer| computer.name == name && computer.disconnected)
+            .then_some("Disconnected here")
     }
 
     /// What is understood of a line of the link. `None` for one that is not
@@ -586,6 +707,53 @@ mod tests {
         assert!(status.computers[0].nearby);
         let refusal = serde_json::json!({"error": "this link speaks another version"});
         assert_eq!(LinkStatus::from_json(&refusal), None);
+    }
+
+    #[test]
+    fn a_computer_is_tried_on_an_event_and_at_no_other_time() {
+        let status = |nearby, connections_in, disconnected| LinkStatus {
+            computers: vec![ComputerStatus {
+                name: "desktop".to_owned(),
+                nearby,
+                connections_in,
+                disconnected,
+                ..ComputerStatus::default()
+            }],
+            ..LinkStatus::default()
+        };
+        let away = status(false, 0, false);
+        let tried = |before: Option<&LinkStatus>, now: &LinkStatus| {
+            let paired = now.paired_since(before);
+            assert_eq!(paired[0].computer.name(), Some("desktop"));
+            paired[0].worth_trying
+        };
+        // The link starts, or the computer was just paired.
+        assert!(tried(None, &away));
+        assert!(tried(Some(&LinkStatus::default()), &away));
+        // Heard, it came, or is connected again.
+        assert!(tried(Some(&away), &status(true, 0, false)));
+        assert!(tried(Some(&away), &status(false, 1, false)));
+        assert!(tried(Some(&status(false, 0, true)), &away));
+        // Nothing of it changed, or only for the worse.
+        assert!(!tried(Some(&away), &away));
+        assert!(!tried(Some(&status(true, 1, false)), &away));
+        assert!(!tried(
+            Some(&status(true, 1, false)),
+            &status(true, 2, false)
+        ));
+
+        let offline = LinkStatus {
+            offline: true,
+            ..away.clone()
+        };
+        assert_eq!(offline.why_not_tried("desktop"), Some("Offline"));
+        assert!(tried(Some(&offline), &away));
+        assert_eq!(away.why_not_tried("desktop"), None);
+        let disconnected = status(true, 0, true);
+        assert_eq!(
+            disconnected.why_not_tried("desktop"),
+            Some("Disconnected here")
+        );
     }
 
     /// A link that starts after the watch is told by the kernel, and one

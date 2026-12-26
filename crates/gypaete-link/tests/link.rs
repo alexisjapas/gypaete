@@ -947,6 +947,65 @@ fn a_computer_disconnected_while_connected_is_refused_both_ways_until_connected_
     desktop.connect_to("laptop").expect("dialed again");
 }
 
+/// The icon of another computer follows the daemon of this one and starts
+/// none: what the user stopped stays so, and is heard of once it runs again.
+#[test]
+fn a_client_that_waits_for_a_daemon_has_none_started() {
+    let laptop = Computer::new("waits", "laptop");
+    let desktop = Computer::new("waits", "desktop");
+    pair(&laptop, "laptop", &desktop, "desktop");
+    laptop.start(None);
+    let socket = laptop.runtime().computer_socket("desktop").expect("a name");
+    let daemon = |ask: &str| {
+        let mut command = desktop.command_of(&gypaete(), &["daemon", ask]);
+        let done = command.stdin(Stdio::null()).output().expect("run gypaete");
+        assert!(done.status.success(), "{done:?}");
+    };
+    let waits = |times: usize| {
+        let until = Instant::now() + PATIENCE;
+        let said = || desktop.log().matches("waits for a daemon").count();
+        while said() < times {
+            assert!(Instant::now() < until, "{}", desktop.log());
+            thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let connect = || {
+        let (socket, (answered, answer)) = (socket.clone(), mpsc::channel());
+        thread::spawn(move || {
+            let client = Client::connect_waiting(&socket, "gypaete-link tests", |_| {});
+            let _ = answered.send(client.map_err(|error| report(&error)));
+        });
+        answer
+    };
+
+    // One that runs answers at once.
+    drop(laptop.connect_to("desktop").expect("it starts the daemon"));
+    let client = connect().recv_timeout(PATIENCE).expect("an answer");
+    let client = client.expect("the daemon that runs");
+    daemon("stop");
+    assert!(is_closed(&client));
+
+    let answer = connect();
+    waits(1);
+    assert!(!desktop.runtime().daemon_socket().exists(), "none started");
+    assert!(answer.try_recv().is_err(), "it waits");
+    // One started for another reason is the one it waited for.
+    drop(laptop.connect_to("desktop").expect("it starts the daemon"));
+    let client = answer.recv_timeout(PATIENCE).expect("an answer");
+    let client = client.expect("the next daemon");
+    client.list_sessions().expect("it answers");
+
+    // While it waits, it is told that the way there is lost.
+    daemon("stop");
+    let answer = connect();
+    waits(2);
+    assert!(desktop.run(&["stop"]).status.success());
+    let lost = answer.recv_timeout(PATIENCE).expect("an answer");
+    let lost = lost.expect_err("the link there stopped");
+    assert!(lost.contains("the link of desktop stopped"), "{lost}");
+    assert!(!desktop.runtime().daemon_socket().exists(), "none started");
+}
+
 /// Offline, a computer has no connection either way and binds nothing; it
 /// pairs once it is left (ADR 0062).
 #[test]

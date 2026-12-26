@@ -5,7 +5,7 @@
 use gpui::{
     AnyElement, Bounds, ClickEvent, Context, Div, ElementId, FontWeight, MouseButton,
     MouseDownEvent, Pixels, SharedString, Stateful, Window, anchored, canvas, deferred, div, list,
-    point, prelude::*, px, relative,
+    point, prelude::*, relative,
 };
 use gypaete_client::{FollowUp, Question, QuestionChange, QuestionStep, SessionInfo, Sheet};
 
@@ -22,9 +22,9 @@ use crate::prose;
 use crate::status::{self, Mark};
 use crate::theme::{TITLE_FONT, Words as _};
 use crate::voices::Voices;
-use crate::zoom;
+use crate::zoom::{Px, px};
 
-pub(in crate::workspace) const HEADER_HEIGHT: Pixels = px(44.);
+pub(in crate::workspace) const HEADER_HEIGHT: Px = Px(44.);
 
 /// Where something comes from, as git has it, then what Gypaete says of it.
 fn aside_in_voices(place: String, ours: impl IntoIterator<Item = String>) -> Voices {
@@ -35,10 +35,10 @@ fn aside_in_voices(place: String, ours: impl IntoIterator<Item = String>) -> Voi
         })
 }
 /// What is read is not wider than this, however wide the panel is.
-pub(in crate::workspace) const TEXT_WIDTH: Pixels = px(820.);
+pub(in crate::workspace) const TEXT_WIDTH: Px = Px(820.);
 /// How wide the list of all that waits is, and how far from the pill.
-const OVERVIEW_WIDTH: Pixels = px(400.);
-const UNDER_THE_PILL: Pixels = px(6.);
+const OVERVIEW_WIDTH: Px = Px(400.);
+const UNDER_THE_PILL: Px = Px(6.);
 /// What it has of the height of the window at most.
 const OVERVIEW_SHARE: f32 = 0.7;
 
@@ -168,7 +168,7 @@ impl Workspace {
         }
         let colors = look.colors;
         let pill = self.questions.pill.get();
-        let at = pill.map_or(point(px(8.), HEADER_HEIGHT), |pill| {
+        let at = pill.map_or(point(px(8.), HEADER_HEIGHT.on_screen()), |pill| {
             point(pill.left(), pill.bottom() + UNDER_THE_PILL)
         });
         let height = window.viewport_size().height * OVERVIEW_SHARE;
@@ -565,14 +565,13 @@ impl Workspace {
     pub(in crate::workspace) fn questions_page(
         &self,
         look: Look,
-        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let colors = look.colors;
         if let Some(reading) = &self.questions.reading
             && let Some(Ok((_, list))) = &reading.text
         {
-            reading.zoom.again_if_zoomed(list, window);
+            reading.zoom.again_if_zoomed(list);
         }
         let page = div()
             .id("questions-page")
@@ -651,7 +650,7 @@ impl Workspace {
                     .min_w_0()
                     .truncate()
                     .font_family(TITLE_FONT)
-                    .text_size(zoom::read(px(17.)))
+                    .text_size(px(17.))
                     .child(SharedString::from(words)),
             )
             .children(steps)
@@ -1038,7 +1037,7 @@ impl Workspace {
                     .pt(px(2.))
                     .pb(px(8.))
                     .font_family(TITLE_FONT)
-                    .text_size(zoom::read(px(21.)))
+                    .text_size(px(21.))
                     .line_height(relative(1.25))
                     .child(SharedString::from(question.title.clone())),
             )

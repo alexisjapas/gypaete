@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use gpui::{
     AnyElement, ClickEvent, Context, Div, Image, ImageFormat, SharedString, Task, div, img,
-    prelude::*, px,
+    prelude::*,
 };
 use gypaete_client::{ChangedScene, ReadPicture};
 
@@ -18,6 +18,7 @@ use super::{ReviewView, describe};
 use crate::drawn::Named as _;
 use crate::review::{Drawn, Page, Who};
 use crate::theme::Words as _;
+use crate::zoom::{self, px};
 
 /// One picture, as far as it was read.
 enum Shot {
@@ -74,7 +75,7 @@ impl ReviewView {
             return line.into_any_element();
         };
         self.read_pictures(drawn, &scene.name, cx);
-        let width = self.width.as_f32().min(READABLE) - AROUND;
+        let width = zoom::without(self.width).as_f32().min(READABLE) - AROUND;
         let side = ((width - BETWEEN) / 2.).max(80.);
         let before = self.shot(&drawn.before, &scene, "Before · main", "before", side);
         let after = self.shot(&drawn.after, &scene, "After · this commit", "after", side);

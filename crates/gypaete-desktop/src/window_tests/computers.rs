@@ -33,6 +33,13 @@ impl Desktop {
     /// Starts the daemon of the other computer, where the link gives its
     /// socket, and a link that says it is connected.
     fn start(harness: &Harness) -> Self {
+        let desktop = Self::unheard(harness);
+        desktop.say(true, 1, true);
+        desktop
+    }
+
+    /// The same with a link that says nothing yet.
+    fn unheard(harness: &Harness) -> Self {
         let here = harness.connector.runtime_dir.path().to_path_buf();
         let runtime_dir = RuntimeDir::new(here.join("computers").join(DESKTOP));
         std::fs::create_dir_all(runtime_dir.path()).expect("create its directory");
@@ -41,15 +48,13 @@ impl Desktop {
         let client = Client::connect(&runtime_dir.daemon_socket(), "test", |_| {})
             .expect("connect to the other daemon");
         let link = serve_link(&here.join("link.sock"));
-        let desktop = Self {
+        Self {
             daemon: Some(daemon),
             client,
             runtime_dir,
             data_dir,
             link,
-        };
-        desktop.say(true, 1, true);
-        desktop
+        }
     }
 
     /// Has the link say whether this computer is open, and how many
@@ -302,7 +307,7 @@ fn the_other_computer_is_in_the_window() {
         let mut questions = window.known_questions().questions.iter();
         questions.any(|question| {
             crate::computers::number_in(question.id) == asked
-                && !crate::computers::is_of_this_computer(question.id)
+                && !gypaete_client::names::is_of_this_computer(question.id)
         })
     });
 
@@ -404,6 +409,85 @@ fn the_other_computer_is_in_the_window() {
                 .iter()
                 .any(|session| session.id == started_here)
     });
+}
+
+/// The icon leads to a session of another computer that does not answer
+/// yet, and without an icon the window tells what happens there.
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_session_of_another_computer_is_shown_once_it_answers_and_the_others_are_told_of() {
+    use gypaete_client::{AgentEvent, AgentEventKind, WindowRequest};
+
+    let mut harness = Harness::start("printf one; cat");
+    harness.wait_until("the first session", |snapshot| {
+        snapshot.row_text(0) == "one"
+    });
+    let desktop = Desktop::unheard(&harness);
+    let start = |name: &str| {
+        let create = gypaete_client::CreateSession {
+            name: name.to_owned(),
+            ..session_to_create(&["sh".to_owned(), "-c".to_owned(), "cat".to_owned()])
+        };
+        let started = desktop.client.create_session(create);
+        started.expect("it starts there").id
+    };
+    let (shown, other) = (start("shown"), start("other"));
+    let ask = |title: &str| {
+        let ask = Ask {
+            title: title.to_owned(),
+            context: "There are two.".to_owned(),
+            queries: vec![Query {
+                text: "Which one?".to_owned(),
+                choices: vec!["One".to_owned(), "Two".to_owned()],
+                ..Query::default()
+            }],
+            document: None,
+            replaces: None,
+        };
+        let asked = desktop.client.ask(&other, ask);
+        asked.expect("it is asked there")
+    };
+    ask("Asked before");
+
+    let named = crate::computers::Computer::paired(DESKTOP, 1).session(&shown);
+    let show = WindowRequest::Show(Some(named.clone()));
+    harness.act(|window, w, cx| window.asked(show, w, cx));
+    assert_ne!(
+        harness.act_for(|window| window.selected().cloned()),
+        Some(named.clone())
+    );
+    desktop.say(true, 1, true);
+    harness.wait_for_window("the session is shown", |window| {
+        window.selected() == Some(&named)
+    });
+
+    // What was there when it first answered is no news.
+    assert_eq!(harness.act_for(|window| window.notices.len()), 0);
+    let report = |kind| {
+        let socket = desktop.runtime_dir.daemon_socket();
+        let event = AgentEvent::new(kind);
+        gypaete_client::report(&socket, "test hook", &other, event, super::TIMEOUT)
+            .expect("the daemon there takes it in");
+    };
+    report(AgentEventKind::TurnStarted);
+    report(AgentEventKind::Blocked);
+    harness.wait_for_window("the user is told of it", |window| window.notices.len() == 1);
+    ask("Asked since");
+    harness.wait_for_window("and of what is asked", |window| window.notices.len() == 2);
+    let told = harness.act_for(|window| {
+        let notices = window.notices.iter();
+        notices
+            .map(|notice| (notice.title.clone(), notice.body.clone()))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(told[0].0, "other on desktop is waiting for you");
+    assert_eq!(
+        told[1],
+        (
+            "other on desktop asks you".to_owned(),
+            "Asked since".to_owned()
+        )
+    );
 }
 
 /// A real link, with directories of its own and a port of the loopback

@@ -1,12 +1,14 @@
-//! What the icon does: it follows the daemon of its directory, shows what
-//! it finds there, tells the user what they are not looking at, and does
-//! what its menu is asked.
+//! What the icon does: it follows the daemon of its directory and those of
+//! the other computers, shows what it finds there, tells the user what they
+//! are not looking at, and does what its menu is asked.
 //!
 //! Nothing is looked at again after a delay. The daemon reports what
 //! changes, the kernel tells when the socket of a daemon or of a window
 //! appears and when a window is no more, a window says what is looked at in
 //! it, and the desktop tells what the user clicks: each is an event of one
 //! loop. The one thing that comes with time is the eye that blinks.
+
+mod others;
 
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt as _;
@@ -17,16 +19,18 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use gypaete_client::names::{Computer, computer_of};
 use gypaete_client::{
-    Client, ClientEvent, Notice, OwnProgram, Question, QuestionList, RUNTIME_DIR_VARIABLE,
-    RuntimeDir, SessionId, SessionInfo, Subject, WindowLink, WindowRequest, WindowWord,
-    animations_in, daemon_program, is_window_socket, settings_file, wait_for_starting_daemon,
-    window_program, window_sockets,
+    Client, ClientError, ClientEvent, LinkStatus, Notice, OwnProgram, Question, QuestionList,
+    RUNTIME_DIR_VARIABLE, RuntimeDir, SessionId, SessionInfo, Subject, WindowLink, WindowRequest,
+    WindowWord, animations_in, daemon_program, is_window_socket, settings_file,
+    wait_for_starting_daemon, watch_link, window_program, window_sockets,
 };
 
+use self::others::{Others, Reached};
 use crate::blinks::Blinks;
 use crate::eye::Drawing;
-use crate::news::News;
+use crate::news::AllNews;
 use crate::notifications::{Notifications, Shown as Notification, Whereabouts};
 use crate::notifier::{Notifier, Told};
 use crate::shown::{self, Action, Build, Daemon, Shown};
@@ -64,6 +68,17 @@ enum Event {
     Daemon(u64, Box<ClientEvent>),
     /// The socket of a daemon appeared in the directory.
     Appeared,
+    /// What the link to the other computers says of itself; `None` when none
+    /// runs.
+    Link(Option<LinkStatus>),
+    /// The connection of this number to another computer was made, or could
+    /// not be.
+    Reached(u64, Box<Result<Reached, ClientError>>),
+    /// The daemon of another computer reported something on the connection
+    /// of this number.
+    Elsewhere(u64, Box<ClientEvent>),
+    /// What agents ask on the other computer of this connection.
+    AskedElsewhere(u64, Option<Vec<Question>>),
     /// Another icon was started for the directory, and left the path of its
     /// program.
     Next,
@@ -131,8 +146,10 @@ struct Tray {
     events: Sender<Event>,
     /// `None` while no daemon runs.
     daemon: Option<Connected>,
+    /// The other computers, and what the icon knows of them.
+    others: Others,
     /// What the user was told, and what is news to them.
-    news: News,
+    news: AllNews,
     notifications: Notifications,
     /// How many connections were tried: what one of them still reports
     /// after it was given up is told apart by its number.
@@ -219,6 +236,7 @@ pub(crate) fn run(config: Config) -> Result<(), String> {
         own,
         events: events.clone(),
         daemon: None,
+        others: Others::default(),
         news,
         notifications,
         connections: 0,
@@ -238,6 +256,13 @@ pub(crate) fn run(config: Config) -> Result<(), String> {
         tray.window_opened(&socket);
     }
     tray.connect();
+    // The other computers after this one, which never waits for them.
+    let said = events.clone();
+    if let Err(error) = watch_link(&tray.directory, move |status| {
+        let _ = said.send(Event::Link(status));
+    }) {
+        log::warn!("the other computers are not followed: {error}");
+    }
 
     let told = events;
     let notifier = Notifier::start(
@@ -303,11 +328,14 @@ fn wait(inbox: &Receiver<Event>, wakes: Option<Instant>) -> Next {
     }
 }
 
-/// What agents ask the user and is not answered. `None` from a daemon that
-/// cannot tell, as one that is older than the request.
-fn open_questions(client: &Client) -> Option<Vec<Question>> {
+/// What agents ask the user on `computer` and is not answered, named by it.
+/// `None` from a daemon that cannot tell, as one that is older than the
+/// request.
+fn open_questions(client: &Client, computer: &Computer) -> Option<Vec<Question>> {
     match client.list_questions() {
-        Ok(QuestionList { mut questions, .. }) => {
+        Ok(mut list) => {
+            computer.name_questions(&mut list);
+            let QuestionList { mut questions, .. } = list;
             questions.retain(Question::is_open);
             Some(questions)
         }
@@ -330,7 +358,7 @@ fn may_move() -> bool {
 /// What an icon leaves for the program that runs next in its process, as
 /// lines of text. The number of the process comes first: left by another
 /// one, which was to be run again and was not, it is from another time.
-fn memory(news: &News, shown: &[Notification]) -> String {
+fn memory(news: &AllNews, shown: &[Notification]) -> String {
     let mut lines = vec![format!("{PROCESS} {}", std::process::id())];
     lines.extend(news.to_lines());
     lines.extend(shown.iter().filter_map(Notification::to_line));
@@ -341,11 +369,11 @@ fn memory(news: &News, shown: &[Notification]) -> String {
 const PROCESS: &str = "process";
 
 /// Takes what [`memory`] wrote, which is then no longer there.
-fn take_memory(directory: &RuntimeDir) -> (News, Vec<Notification>) {
+fn take_memory(directory: &RuntimeDir) -> (AllNews, Vec<Notification>) {
     let file = directory.tray_memory();
     let written = std::fs::read_to_string(&file).unwrap_or_default();
     let _ = std::fs::remove_file(&file);
-    let (mut news, mut shown) = (News::default(), Vec::new());
+    let (mut news, mut shown) = (AllNews::default(), Vec::new());
     let mut lines = written.lines();
     if lines.next() == Some(&format!("{PROCESS} {}", std::process::id())) {
         for line in lines {
@@ -361,7 +389,7 @@ fn take_memory(directory: &RuntimeDir) -> (News, Vec<Notification>) {
 impl Tray {
     /// Tells the eye whether it is open where the user can see it.
     fn look(&mut self) {
-        let seen = self.area && self.daemon.is_some();
+        let seen = self.area && (self.daemon.is_some() || self.others.any_answers());
         self.blinks.seen(seen, Instant::now());
     }
 
@@ -374,7 +402,28 @@ impl Tray {
                 build: daemon.build,
             },
         };
-        shown::shown(daemon, !self.windows.is_empty(), self.failure.as_deref())
+        shown::shown(
+            daemon,
+            &self.others.shown(),
+            !self.windows.is_empty(),
+            self.failure.as_deref(),
+        )
+    }
+
+    /// What the icon knows of the daemon of a computer that answers, `None`
+    /// being this one.
+    fn connected(&self, computer: Option<&str>) -> Option<&Connected> {
+        match computer {
+            None => self.daemon.as_ref(),
+            Some(name) => self.others.connected(name),
+        }
+    }
+
+    fn connected_mut(&mut self, computer: Option<&str>) -> Option<&mut Connected> {
+        match computer {
+            None => self.daemon.as_mut(),
+            Some(name) => self.others.connected_mut(name),
+        }
     }
 
     /// Connects to the daemon that runs, if one does. The icon starts
@@ -401,7 +450,7 @@ impl Tray {
                 // other way round it would be in neither.
                 client.subscribe()?;
                 let sessions = client.list_sessions()?;
-                let questions = open_questions(&client);
+                let questions = open_questions(&client, &Computer::here());
                 Ok((client, sessions, questions))
             });
         let (client, sessions, questions) = match connected {
@@ -440,23 +489,25 @@ impl Tray {
             let reason = self.start_again(&[]);
             log::warn!("the icon stays the build that was replaced: {reason}");
         }
-        self.catch_up();
+        let here = Computer::here();
+        self.catch_up(&here);
         if let Some(questions) = questions {
-            self.asked_of_the_user(questions);
+            self.asked_of_the_user(&here, questions);
         }
     }
 
-    /// Takes in the questions that are open: tells the user of those that
-    /// are new, and takes back those that are answered.
-    fn asked_of_the_user(&mut self, questions: Vec<Question>) {
-        let Some(daemon) = &mut self.daemon else {
+    /// Takes in the questions that are open on a computer: tells the user of
+    /// those that are new, and takes back those that are answered.
+    fn asked_of_the_user(&mut self, computer: &Computer, questions: Vec<Question>) {
+        let Some(daemon) = self.connected_mut(computer.name()) else {
             return;
         };
-        let news = self.news.asked(&questions, &daemon.sessions);
-        self.notifications
-            .keep_questions(|id| questions.iter().any(|question| question.id == id));
-        daemon.questions = questions;
         let sessions = daemon.sessions.clone();
+        daemon.questions.clone_from(&questions);
+        let news = self.news.of(computer.name()).asked(&questions, &sessions);
+        self.notifications.keep_questions(computer.name(), |id| {
+            questions.iter().any(|question| question.id == id)
+        });
         for notice in news {
             if let Some(session) = sessions.iter().find(|known| known.id == notice.session) {
                 self.tell(notice, session);
@@ -464,16 +515,17 @@ impl Tray {
         }
     }
 
-    /// Tells the user what happened in the sessions since they were last
-    /// followed, and takes back what is over.
-    fn catch_up(&mut self) {
-        let Some(daemon) = &self.daemon else {
+    /// Tells the user what happened in the sessions of a computer since they
+    /// were last followed, and takes back what is over.
+    fn catch_up(&mut self, computer: &Computer) {
+        let Some(daemon) = self.connected(computer.name()) else {
             return;
         };
         let sessions = daemon.sessions.clone();
-        let news = self.news.listed(&sessions);
-        self.notifications
-            .keep_those_of(|known| sessions.iter().any(|session| session.id == *known));
+        let news = self.news.of(computer.name()).listed(&sessions);
+        self.notifications.keep_those_of(computer.name(), |known| {
+            sessions.iter().any(|session| session.id == *known)
+        });
         for session in &sessions {
             self.notifications
                 .keep(&session.id, |subject| subject.is_current(session));
@@ -498,7 +550,7 @@ impl Tray {
         if self.windows.iter().any(sees) {
             return;
         }
-        let Some(daemon) = &self.daemon else {
+        let Some(daemon) = self.connected(computer_of(session.id.as_str())) else {
             return;
         };
         let place = Whereabouts {
@@ -571,6 +623,10 @@ impl Tray {
             }
             // From a connection that was given up.
             Event::Daemon(..) => {}
+            Event::Link(status) => self.link_said(status),
+            Event::Reached(number, reached) => self.reached(number, *reached),
+            Event::Elsewhere(number, event) => self.heard_elsewhere(number, *event),
+            Event::AskedElsewhere(number, questions) => self.asked_elsewhere(number, questions),
             Event::WindowOpened(socket) => self.window_opened(&socket),
             Event::WindowSaid(number, word) => self.window_said(number, word),
             Event::WindowClosed(number) => self.window_closed(number),
@@ -600,36 +656,47 @@ impl Tray {
         Flow::Stay
     }
 
+    /// The daemon of a computer reported a session, new or changed.
+    fn session_reported(&mut self, computer: &Computer, mut info: SessionInfo) {
+        computer.name_session(&mut info);
+        // `None` for what was said before the sessions were listed.
+        if let Some(news) = self.news.of(computer.name()).reported(&info) {
+            self.notifications
+                .keep(&info.id, |subject| subject.is_current(&info));
+            for notice in news {
+                self.tell(notice, &info);
+            }
+        }
+        if let Some(daemon) = self.connected_mut(computer.name()) {
+            match daemon.sessions.iter_mut().find(|known| known.id == info.id) {
+                Some(known) => *known = info,
+                None => daemon.sessions.push(info),
+            }
+        }
+    }
+
+    /// The daemon of a computer has a session no more.
+    fn session_removed(&mut self, computer: &Computer, session: &SessionId) {
+        let session = computer.session(session);
+        self.news.of(computer.name()).removed(&session);
+        self.notifications.keep(&session, |_| false);
+        if let Some(daemon) = self.connected_mut(computer.name()) {
+            daemon.sessions.retain(|known| known.id != session);
+        }
+    }
+
     /// What the daemon reported.
     fn heard(&mut self, event: ClientEvent) -> Flow {
+        let here = Computer::here();
         match event {
             ClientEvent::SessionAdded(info) | ClientEvent::SessionChanged(info) => {
-                // `None` for what was said before the sessions were listed.
-                if let Some(news) = self.news.reported(&info) {
-                    self.notifications
-                        .keep(&info.id, |subject| subject.is_current(&info));
-                    for notice in news {
-                        self.tell(notice, &info);
-                    }
-                }
-                if let Some(daemon) = &mut self.daemon {
-                    match daemon.sessions.iter_mut().find(|known| known.id == info.id) {
-                        Some(known) => *known = info,
-                        None => daemon.sessions.push(info),
-                    }
-                }
+                self.session_reported(&here, info);
             }
-            ClientEvent::SessionRemoved(session) => {
-                self.news.removed(&session);
-                self.notifications.keep(&session, |_| false);
-                if let Some(daemon) = &mut self.daemon {
-                    daemon.sessions.retain(|known| known.id != session);
-                }
-            }
+            ClientEvent::SessionRemoved(session) => self.session_removed(&here, &session),
             ClientEvent::QuestionsChanged => {
-                let questions = self.daemon.as_ref().map(|daemon| &daemon.client);
-                if let Some(questions) = questions.and_then(open_questions) {
-                    self.asked_of_the_user(questions);
+                let client = self.daemon.as_ref().map(|daemon| &daemon.client);
+                if let Some(questions) = client.and_then(|client| open_questions(client, &here)) {
+                    self.asked_of_the_user(&here, questions);
                 }
             }
             ClientEvent::WorktreesChanged

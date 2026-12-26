@@ -4,9 +4,7 @@
 //! as it waits there. Nothing asks for an answer: the daemon writes it to
 //! the agent by itself, and the user can take it back before.
 
-use gpui::{
-    AnyElement, ClickEvent, Context, FontWeight, SharedString, Window, div, prelude::*, px,
-};
+use gpui::{AnyElement, ClickEvent, Context, FontWeight, SharedString, Window, div, prelude::*};
 use gypaete_client::{Handover, HandoverStep, SessionId};
 
 use super::look::{Look, button, small};
@@ -14,6 +12,7 @@ use super::{Said, Workspace};
 use crate::describe;
 use crate::drawn::Named as _;
 use crate::places::{self, Place};
+use crate::zoom::px;
 
 /// What is said of a request where it comes from, given what the place it
 /// goes to is called. Nothing for a step this window does not know.

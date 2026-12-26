@@ -4,7 +4,7 @@
 
 use gpui::{
     AnyElement, Bounds, ClickEvent, Context, Div, DragMoveEvent, EmptyView, Entity, MouseButton,
-    MouseDownEvent, Pixels, Point, SharedString, Size, Window, canvas, div, img, prelude::*, px,
+    MouseDownEvent, Pixels, Point, SharedString, Size, Window, canvas, div, img, prelude::*,
     relative,
 };
 use gypaete_client::{SessionId, SessionInfo};
@@ -16,12 +16,13 @@ use crate::marks::{Eye, MARK, SMALL_EYE};
 use crate::split::{Axis, Layout, Zone};
 use crate::terminal_view::TerminalView;
 use crate::voices::Voices;
+use crate::zoom::{Px, px};
 use crate::{menu, places, status};
 
 /// The least room a terminal is given by moving what is next to it.
-const LEAST_PANE: Pixels = gpui::px(90.);
+const LEAST_PANE: Px = Px(90.);
 /// How high the bar of a terminal that shares its page is.
-pub(super) const BAR: Pixels = gpui::px(22.);
+pub(super) const BAR: Px = Px(22.);
 /// A page where one of its terminals would have fewer columns or rows than
 /// these shows the one that has the keys alone, until there is room again.
 const LEAST_COLUMNS: f32 = 20.;
@@ -222,10 +223,12 @@ impl Workspace {
             (Axis::Down, cell) => (
                 at.y - split.origin.y,
                 split.size.height,
-                cell.map_or(0., |(_, height)| height * (LEAST_ROWS + 0.5) + BAR.as_f32()),
+                cell.map_or(0., |(_, height)| {
+                    height * (LEAST_ROWS + 0.5) + BAR.on_screen().as_f32()
+                }),
             ),
         };
-        let least = px(least).max(LEAST_PANE);
+        let least = gpui::px(least).max(LEAST_PANE.on_screen());
         shared.move_divider(divider.index, at / length, least / length);
         cx.notify();
     }
@@ -311,7 +314,7 @@ impl Workspace {
         };
         page.rooms().into_iter().any(|(_, room)| {
             let columns = room.width * width.as_f32() / cell_width;
-            let rows = (room.height * height.as_f32() - BAR.as_f32()) / cell_height;
+            let rows = (room.height * height.as_f32() - BAR.on_screen().as_f32()) / cell_height;
             columns < LEAST_COLUMNS || rows < LEAST_ROWS
         })
     }

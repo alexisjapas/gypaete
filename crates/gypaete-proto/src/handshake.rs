@@ -115,7 +115,26 @@ pub fn connect<S: Read + Write>(
     protocol: Protocol,
     software: &str,
 ) -> Result<Peer, ProtocolError> {
-    connect_with(stream, protocol, protocol.versions(), software)
+    connect_with(stream, protocol, protocol.versions(), software, false)
+}
+
+/// The same as a client that has no daemon started for it: when none runs
+/// where the connection is carried to, the answer comes once one does.
+pub fn connect_waiting<S: Read + Write>(
+    stream: &mut S,
+    protocol: Protocol,
+    software: &str,
+) -> Result<Peer, ProtocolError> {
+    connect_with(stream, protocol, protocol.versions(), software, true)
+}
+
+/// Whether the client that opened a connection with these bytes, its first
+/// message whole, waits for a daemon rather than have one started. For a
+/// program that carries connections, as [`refusal`] is.
+pub fn waits_for_daemon(first: &[u8]) -> bool {
+    let mut first = first;
+    read_proto::<_, wire::Hello>(&mut first, &mut Vec::new())
+        .is_ok_and(|hello| hello.waits_for_daemon)
 }
 
 /// Opens a connection from the side that accepted it, which tells the
@@ -133,6 +152,7 @@ fn connect_with<S: Read + Write>(
     protocol: Protocol,
     versions: Versions,
     software: &str,
+    waits_for_daemon: bool,
 ) -> Result<Peer, ProtocolError> {
     let mut buffer = Vec::new();
     let hello = wire::Hello {
@@ -140,6 +160,7 @@ fn connect_with<S: Read + Write>(
         min_version: versions.min,
         max_version: versions.max,
         software: software.to_owned(),
+        waits_for_daemon,
     };
     write_proto(stream, &mut buffer, &hello)?;
 
@@ -274,7 +295,7 @@ mod tests {
             };
             accept_with(&mut far, accepting.0, accepting.1, told)
         });
-        let connected = connect_with(&mut near, connecting.0, connecting.1, "client 1.0");
+        let connected = connect_with(&mut near, connecting.0, connecting.1, "client 1.0", false);
         (connected, acceptor.join().expect("acceptor thread"))
     }
 
@@ -346,6 +367,21 @@ mod tests {
         );
         assert!(matches!(connected, Err(ProtocolError::Refused(_))));
         assert!(matches!(accepted, Err(ProtocolError::Refused(_))));
+    }
+
+    #[test]
+    fn a_program_that_carries_connections_knows_which_wait_for_a_daemon() {
+        for waits in [false, true] {
+            let mut first = Vec::new();
+            let hello = wire::Hello {
+                software: "client 1.0".to_owned(),
+                waits_for_daemon: waits,
+                ..wire::Hello::default()
+            };
+            write_proto(&mut first, &mut Vec::new(), &hello).expect("in memory");
+            assert_eq!(waits_for_daemon(&first), waits);
+        }
+        assert!(!waits_for_daemon(b"something else"));
     }
 
     #[test]

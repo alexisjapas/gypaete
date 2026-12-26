@@ -10,30 +10,31 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-use gpui::{Hsla, Image, ImageFormat, Pixels, Rgba, px};
+use gpui::{Hsla, Image, ImageFormat, Rgba};
 use ttf_parser::{Face, OutlineBuilder};
 
 use crate::theme::TITLE_FONT_FILE;
+use crate::zoom::{self, Px};
 
 /// How large the letters are, and how far apart, in the size of the font:
 /// capitals want some room between them.
 const SIZE: f32 = 13.;
 const APART: f32 = 0.09;
 /// How wide a spine is, and how long it gets before its name is cut.
-pub(crate) const WIDTH: Pixels = px(18.);
+pub(crate) const WIDTH: Px = Px(18.);
 const LONGEST: f32 = 168.;
 
 /// A name that is drawn, and how long it is.
 #[derive(Clone)]
 pub(crate) struct Spine {
     pub(crate) image: Arc<Image>,
-    pub(crate) length: Pixels,
+    pub(crate) length: Px,
 }
 
-/// The names that were drawn. `None` for one that has a letter the font
-/// has not.
+/// The names that were drawn, in each color and at each zoom. `None` for one
+/// that has a letter the font has not.
 #[derive(Default)]
-pub(crate) struct Spines(RefCell<HashMap<(String, u32), Option<Spine>>>);
+pub(crate) struct Spines(RefCell<HashMap<(String, u32, u32), Option<Spine>>>);
 
 impl Spines {
     /// The spine of a name, or nothing if the font of titles cannot write
@@ -42,7 +43,7 @@ impl Spines {
         let color = u32::from(Rgba::from(color)) >> 8;
         self.0
             .borrow_mut()
-            .entry((name.to_owned(), color))
+            .entry((name.to_owned(), color, zoom::factor().to_bits()))
             .or_insert_with(|| draw(name, color))
             .clone()
     }
@@ -128,7 +129,7 @@ fn draw(name: &str, color: u32) -> Option<Spine> {
     let capitals = face
         .capital_height()
         .map_or(0.7 * SIZE, |height| f32::from(height) * scale);
-    let width = WIDTH.as_f32();
+    let width = WIDTH.0;
     let mut path = String::new();
     let mut at = 0.;
     for (glyph, advance) in letters {
@@ -144,12 +145,14 @@ fn draw(name: &str, color: u32) -> Option<Spine> {
         );
         at += advance;
     }
+    // GPUI turns it into pixels at the size it says it has.
+    let (wide, high) = (width * zoom::factor(), length * zoom::factor());
     let drawing = format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{length}" viewBox="0 0 {width} {length}"><path fill="#{color:06x}" d="{path}"/></svg>"##
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{wide}" height="{high}" viewBox="0 0 {width} {length}"><path fill="#{color:06x}" d="{path}"/></svg>"##
     );
     Some(Spine {
         image: Arc::new(Image::from_bytes(ImageFormat::Svg, drawing.into_bytes())),
-        length: px(length),
+        length: Px(length),
     })
 }
 
@@ -159,7 +162,7 @@ mod tests {
 
     #[test]
     fn a_name_is_as_long_as_its_letters_up_to_a_point() {
-        let length = |name: &str| draw(name, 0).map(|spine| spine.length.as_f32());
+        let length = |name: &str| draw(name, 0).map(|spine| spine.length.0);
         let (short, long) = (length("app"), length("gypaete"));
         assert!(short > Some(20.) && short < Some(40.), "{short:?}");
         assert!(long > Some(60.) && long < Some(90.), "{long:?}");

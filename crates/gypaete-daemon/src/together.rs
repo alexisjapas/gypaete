@@ -11,6 +11,7 @@ use gypaete_proto::{SessionId, Together, TogetherMember, TogetherStep};
 use serde_json::{Value, json};
 
 use crate::files::Keeper;
+use crate::reviews::{self, Kept as Reviewed};
 
 const FILE_NAME: &str = "together.json";
 
@@ -54,6 +55,8 @@ pub(crate) struct Merge {
     pub(crate) failure: String,
     /// What goes on after it (ADR 0056).
     pub(crate) carry: Carry,
+    /// The review of what an agent repaired (ADR 0058).
+    pub(crate) review: Option<Reviewed>,
 }
 
 /// What goes on after a merge, when the user agreed to more than it: those
@@ -136,6 +139,8 @@ pub(crate) enum Step {
     /// The tests failed ([`Merge::failure`]).
     Failed,
     Repairing,
+    /// The tests succeeded, and what was repaired is being reviewed.
+    Reviewing,
     /// The tests succeeded, and the user is asked ([`Merge::ask`]).
     Passed,
     /// Nothing goes on, for the reason in [`Merge::failure`].
@@ -143,12 +148,13 @@ pub(crate) enum Step {
 }
 
 impl Step {
-    const ALL: [(Step, &'static str); 7] = [
+    const ALL: [(Step, &'static str); 8] = [
         (Step::Testing, "testing"),
         (Step::Merging, "merging"),
         (Step::Removing, "removing"),
         (Step::Failed, "failed"),
         (Step::Repairing, "repairing"),
+        (Step::Reviewing, "reviewing"),
         (Step::Passed, "passed"),
         (Step::Stopped, "stopped"),
     ];
@@ -168,12 +174,16 @@ impl Step {
 impl Merge {
     /// What clients are told of it.
     pub(crate) fn described(&self) -> Together {
+        // What was read before the last repair says nothing of it.
+        let review = self.review.as_ref().map(|kept| &kept.review);
+        let review = review.filter(|review| review.head == self.tested);
         Together {
             step: match self.step {
                 Step::Testing => TogetherStep::Testing,
                 Step::Merging | Step::Removing => TogetherStep::Merging,
                 Step::Failed => TogetherStep::Failed(self.failure.clone()),
                 Step::Repairing => TogetherStep::Repairing,
+                Step::Reviewing => TogetherStep::Reviewing,
                 Step::Passed => TogetherStep::Passed(self.ask.clone()),
                 Step::Stopped => TogetherStep::Stopped(self.failure.clone()),
             },
@@ -182,6 +192,7 @@ impl Merge {
             tests: self.tests.clone(),
             agent: self.agent.clone(),
             repairs: self.repairs,
+            review: review.cloned(),
         }
     }
 }
@@ -273,6 +284,7 @@ fn render<'a>(
                 "ask": merge.ask,
                 "failure": merge.failure,
                 "carry": render_carry(&merge.carry),
+                "review": merge.review.as_ref().map(reviews::to_json),
             })
         })
         .collect();
@@ -428,6 +440,12 @@ fn merge(entry: &Value) -> Result<Merge, String> {
         ask: text("ask")?,
         failure: text("failure")?,
         carry: carry_of(entry)?,
+        // A file of an older Gypaete has none.
+        review: entry
+            .get("review")
+            .filter(|review| review.is_object())
+            .map(reviews::from_json)
+            .transpose()?,
     })
 }
 
@@ -484,6 +502,11 @@ mod tests {
                 resolved: vec!["fix: its agent resolved src/tabs.rs".to_owned()],
                 asked_to_fix: vec!["tarn".to_owned()],
             },
+            review: Some(Reviewed {
+                author: Some(SessionId::new("5")),
+                since: "aa".to_owned(),
+                ..Reviewed::default()
+            }),
         };
         let carried = Carried {
             repository: "app".to_owned(),

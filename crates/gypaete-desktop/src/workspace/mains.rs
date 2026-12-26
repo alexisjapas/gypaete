@@ -3,7 +3,7 @@
 //! are connected: something is said only where they do not, and there a button
 //! joins them.
 
-use gpui::{AnyElement, ClickEvent, Context, Window, div, prelude::*, px};
+use gpui::{AnyElement, ClickEvent, Context, Window, div, prelude::*};
 use gypaete_client::{JoinedMain, OtherMain, SessionInfo, WorktreeInfo};
 
 use super::look::{Look, Tip, small, under_the_pointer};
@@ -15,6 +15,7 @@ use crate::places::Place;
 use crate::status::{self, About, Mark, Notice};
 use crate::theme::Words as _;
 use crate::voices::Voices;
+use crate::zoom::px;
 
 /// What joins two main branches that parted.
 const JOIN: &str = "Join";

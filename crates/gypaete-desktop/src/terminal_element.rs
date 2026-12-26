@@ -12,19 +12,19 @@ use gpui::{
     App, Bounds, DispatchPhase, Element, ElementId, ElementInputHandler, Entity, Font, FontStyle,
     FontWeight, GlobalElementId, Hsla, InspectorElementId, LayoutId, MouseMoveEvent, PaintQuad,
     Pixels, Point, Rgba, ShapedLine, SharedString, StrikethroughStyle, Style, TextAlign, TextRun,
-    UnderlineStyle, Window, fill, outline, point, px, relative, size,
+    UnderlineStyle, Window, fill, outline, point, relative, size,
 };
 use gypaete_term::{Cell, CellFlags, CursorShape, GridSize, Pointed, Rgb, Snapshot};
 
 use crate::terminal_view::{PADDING, TerminalView};
-use crate::zoom;
+use crate::zoom::{self, Px, px};
 
 /// Height of a row relative to the font size, for a font that does not
 /// report its own metrics.
 const FALLBACK_LINE_HEIGHT_FACTOR: f32 = 1.2;
 /// Thickness of beam and underline cursors, and of text decorations.
-const STROKE: Pixels = px(1.);
-const CURSOR_STROKE: Pixels = px(2.);
+const STROKE: Px = Px(1.);
+const CURSOR_STROKE: Px = Px(2.);
 
 /// The attributes that change how a cell's text is shaped or decorated.
 const STYLE_FLAGS: CellFlags = CellFlags::BOLD
@@ -155,7 +155,7 @@ impl Element for TerminalElement {
             let view = self.view.read(cx);
             (
                 view.font.clone(),
-                view.font_size * zoom::factor(window),
+                view.font_size * zoom::factor(),
                 view.focused,
             )
         };
@@ -247,13 +247,14 @@ impl Element for TerminalElement {
             frame.cursor = Some(match shape {
                 CursorShape::Block => fill(cell_bounds, color),
                 CursorShape::HollowBlock => outline(cell_bounds, color, Default::default()),
-                CursorShape::Beam => {
-                    fill(Bounds::new(origin, size(CURSOR_STROKE, cell.height)), color)
-                }
+                CursorShape::Beam => fill(
+                    Bounds::new(origin, size(CURSOR_STROKE.on_screen(), cell.height)),
+                    color,
+                ),
                 CursorShape::Underline => fill(
                     Bounds::new(
                         point(origin.x, origin.y + cell.height - CURSOR_STROKE),
-                        size(width, CURSOR_STROKE),
+                        size(width, CURSOR_STROKE.on_screen()),
                     ),
                     color,
                 ),
@@ -314,7 +315,7 @@ impl Element for TerminalElement {
 
         // The room around the grid too: the view that lays it out only knows
         // the background of the frame before, which can be of another theme.
-        window.paint_quad(fill(bounds.dilate(PADDING), frame.background));
+        window.paint_quad(fill(bounds.dilate(PADDING.on_screen()), frame.background));
         for rect in frame.rects.drain(..) {
             window.paint_quad(rect);
         }
@@ -526,14 +527,14 @@ fn text_run(len: usize, (color, flags): (Rgb, CellFlags), fonts: &FontVariants) 
         underline: flags
             .contains(CellFlags::UNDERLINE)
             .then_some(UnderlineStyle {
-                thickness: STROKE,
+                thickness: STROKE.on_screen(),
                 color: None,
                 wavy: false,
             }),
         strikethrough: flags
             .contains(CellFlags::STRIKEOUT)
             .then_some(StrikethroughStyle {
-                thickness: STROKE,
+                thickness: STROKE.on_screen(),
                 color: None,
             }),
     }

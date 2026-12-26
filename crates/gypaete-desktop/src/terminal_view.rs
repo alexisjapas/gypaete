@@ -16,7 +16,7 @@ use gpui::{
     App, Bounds, ClipboardItem, Context, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
     Font, KeyDownEvent, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     Pixels, Point, ScrollEvent, SharedString, Subscription, Task, UTF16Selection, Window, div,
-    font, prelude::*, px,
+    font, prelude::*,
 };
 use gypaete_client::{
     ClientError, CreateSession, RemoteEvent, RemoteTerminal, SessionId, SessionInfo, StartSession,
@@ -29,6 +29,7 @@ use crate::computers::{Computer, Daemons};
 use crate::metrics::Metrics;
 use crate::terminal_element::{GridLayout, TerminalElement, to_hsla};
 use crate::theme;
+use crate::zoom::{Px, px};
 
 /// Monospace fonts tried in order when `GYPAETE_FONT` is not set. A bundled
 /// font will replace this guesswork once there is a settings file.
@@ -45,9 +46,9 @@ const FONT_CANDIDATES: &[&str] = &[
     "Consolas",
 ];
 
-const FONT_SIZE: Pixels = px(14.);
+const FONT_SIZE: Pixels = gpui::px(14.);
 /// Space between the edge of the view and the grid.
-pub(crate) const PADDING: Pixels = px(12.);
+pub(crate) const PADDING: Px = Px(12.);
 
 /// Delay between two characters typed by `--bench-typing`: long enough for
 /// each one to get its own frame, even on a 30 Hz display.

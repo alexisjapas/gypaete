@@ -407,7 +407,7 @@ impl Registry {
                 answers,
                 card,
             } => {
-                if self.said_repaired(request, &directory) {
+                if self.said_repaired(request, &directory, &answers) {
                     return;
                 }
                 self.mark_ready(request, directory, summary, session, answers, card);

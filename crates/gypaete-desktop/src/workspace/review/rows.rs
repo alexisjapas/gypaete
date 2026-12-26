@@ -3,7 +3,7 @@
 //! the user, with who says it, then how many points there are to look at,
 //! in gold, or that there is nothing to watch, and the pictures, in one line.
 
-use gpui::{Div, div, prelude::*, px};
+use gpui::{Div, div, prelude::*};
 use gypaete_client::ReviewStep;
 
 use super::super::End;
@@ -15,6 +15,7 @@ use crate::drawn::Named as _;
 use crate::places::Place;
 use crate::review::{self, Facts, Page};
 use crate::theme::Words as _;
+use crate::zoom::px;
 
 impl Workspace {
     /// The review in words of a worktree that is ready, as far as the window

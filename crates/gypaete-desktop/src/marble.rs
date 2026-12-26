@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use gpui::{
     Bounds, Context, Corners, Entity, IntoElement, Pixels, RenderImage, Window, canvas, point,
-    prelude::*, px, size,
+    prelude::*, size,
 };
 use gypaete_marble::{Cut, Slab, tile};
 
@@ -200,7 +200,7 @@ pub(crate) fn marble(
                 scale: window.scale_factor(),
             };
             let parts = if parts.is_empty() {
-                vec![Bounds::new(point(px(0.), px(0.)), bounds.size)]
+                vec![Bounds::new(point(gpui::px(0.), gpui::px(0.)), bounds.size)]
             } else {
                 parts
             };
@@ -210,8 +210,8 @@ pub(crate) fn marble(
             (squares, parts, source.scale)
         },
         |bounds, (squares, parts, scale), window, _| {
-            let side = px(SIDE as f32 / scale);
-            let margin = px(MARGIN as f32 / scale);
+            let side = gpui::px(SIDE as f32 / scale);
+            let margin = gpui::px(MARGIN as f32 / scale);
             for ((column, row), image) in squares {
                 let origin = bounds.origin + point(side * column as f32, side * row as f32);
                 let square = Bounds::new(origin, size(side, side));

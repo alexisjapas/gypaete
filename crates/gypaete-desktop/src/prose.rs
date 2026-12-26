@@ -7,11 +7,11 @@ use std::ops::Range;
 
 use gpui::{
     AnyElement, Div, ElementId, FontStyle, FontWeight, HighlightStyle, Hsla, InteractiveText,
-    Pixels, SharedString, Stateful, StyledText, UnderlineStyle, div, prelude::*, px, relative,
+    SharedString, Stateful, StyledText, UnderlineStyle, div, prelude::*, relative,
 };
 
 use crate::theme::{Colors, TITLE_FONT};
-use crate::zoom;
+use crate::zoom::{Px, px};
 
 mod selection;
 
@@ -25,8 +25,8 @@ const LONGEST: usize = 20_000;
 const DEEPEST: usize = 6;
 /// What is before an item without a number.
 const DOT: &str = "•";
-const LIST_INDENT: Pixels = px(18.);
-const CODE_SIZE: Pixels = px(12.5);
+const LIST_INDENT: Px = Px(18.);
+const CODE_SIZE: Px = Px(12.5);
 
 /// Text without its marks, and what they said of it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -596,7 +596,7 @@ pub(crate) fn block(index: usize, block: &Block, inks: Inks<'_>) -> AnyElement {
             let row = row.pt(above(14.));
             if *level <= 2 {
                 row.font_family(TITLE_FONT)
-                    .text_size(zoom::read(px(if *level == 1 { 20. } else { 17. })))
+                    .text_size(px(if *level == 1 { 20. } else { 17. }))
                     .child(title)
             } else {
                 row.font_weight(FontWeight::BOLD).child(title)
@@ -660,7 +660,7 @@ pub(crate) fn block(index: usize, block: &Block, inks: Inks<'_>) -> AnyElement {
                     .border_color(colors.line)
                     .bg(colors.background)
                     .font_family(inks.code.clone())
-                    .text_size(zoom::read(CODE_SIZE))
+                    .text_size(CODE_SIZE)
                     .child(words(&code, BETWEEN_BLOCKS)),
             )
         }

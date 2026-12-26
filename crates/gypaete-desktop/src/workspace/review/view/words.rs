@@ -5,7 +5,7 @@
 
 use gpui::{
     AnyElement, ClickEvent, Context, Div, Entity, FontWeight, Hsla, ScrollHandle, SharedString,
-    Subscription, Window, div, prelude::*, px,
+    Subscription, Window, div, prelude::*,
 };
 use gypaete_client::Readiness;
 
@@ -18,6 +18,7 @@ use crate::marks::{Voucher, voucher};
 use crate::review::{self, Facts, GOOD_TO_KNOW, Page, ToLookAt, Who};
 use crate::text_box::{TextBox, TextBoxEvent};
 use crate::theme::{TITLE_FONT, Words as _};
+use crate::zoom::px;
 
 /// The faces of the review of a worktree that is ready.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

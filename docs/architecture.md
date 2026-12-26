@@ -230,10 +230,13 @@ the program.
   lay the windows out again (`workspace/frame.rs`). Another setting
   stops all that moves in it.
   The zoom (`zoom.rs`) is one for the application, kept with the settings,
-  and reaches the terminals and what is read beside them, not the rest of the
-  window. A window carries it as its rem size, which nothing else follows:
-  the other sizes of the window are in pixels. The pages that are read give
-  their sizes in rems, and a terminal multiplies its font by it: the cells it
+  and reaches all of the window
+  ([ADR-0065](adr/0065-one-zoom-for-the-whole-window.md)). GPUI has
+  none: sizes are written as they are at 100%, with the `px` of `zoom.rs` or as
+  a `Px`, which multiply them, and `gpui::px` is only for what is measured on
+  the screen already. The list keeps its width without zoom, and is folded
+  while a zoomed window has no room for its words. A terminal multiplies its
+  font by the zoom: the cells it
   measures in the next frame give it another grid, which its program is told
   as when the window is resized.
   The marble behind the list and the tabs, which is one stone, and behind a
@@ -273,6 +276,8 @@ the program.
   sessions that run, not those that are stopped. The window starts the
   icon when it opens, unless it is given `--no-tray`; there is one icon per
   runtime directory, and it becomes the build of the window opened last. It
+  counts, lists and tells what happens on the paired computers too (see
+  [Other computers](#other-computers)). It
   starts no daemon: the kernel tells it when the socket of one appears. It
   speaks the StatusNotifierItem protocol on the session bus, and leaves
   when that bus is gone. The eye blinks when its menu is opened, and by
@@ -303,7 +308,7 @@ the program.
   agent of a session of this computer types. `gypaete pair` and `gypaete
   computer` are the commands of `gypaete-link`.
 - **Link to the other computers** (`gypaete-link`, **exists today**, on
-  Linux, without the icon): see
+  Linux): see
   [Other computers](#other-computers).
 
 All of them use `gypaete-client`, a Rust library that implements the
@@ -370,12 +375,13 @@ not the runtime directory: `$GYPAETE_DATA_DIR` if set, else
 | `ready.json` | The worktrees that were said to be ready to be merged ([ADR-0028](adr/0028-the-agent-of-a-worktree-says-it-is-ready-to-merge.md)): the path of each, the commit it was said of, what was done, the session it was said from, and the card of its author for the user ([ADR-0059](adr/0059-a-review-in-words-tells-what-was-checked-from-what-is-claimed.md)), cut at 1200 characters a heading; and where its review is ([ADR-0058](adr/0058-an-agent-that-did-not-write-a-change-reviews-it.md)): its step and round, the commit it read, its reviewer and its author, the verdict, with each point and what the author answered, and the commit the user agreed to merge once it is reviewed, with its repository and worktree ([ADR-0064](adr/0064-merge-waits-for-the-review-at-work-unless-asked-not-to.md)). Written beside itself and renamed, under the lock `ready.lock`. A file that cannot be read is left as it is: nothing is shown as ready until it is dealt with. |
 | `worktrees/<repository>/<worktree>/` | The worktrees Gypaete created. They hold work that may not be committed, which is why they are not in the runtime directory. |
 | `sessions/<runtime directory>/sessions.json` | What it takes to start each session of that runtime directory again ([ADR-0023](adr/0023-sessions-are-kept-and-started-again-on-request.md)): the command that was asked for, the directory, the agent and its conversation, the last title. The directory is named after the path of the runtime directory, with `%2F` for each `/`, so that two daemons that share a data directory keep their sessions apart. For the user alone, like its directory: the arguments of an agent hold what was asked of it. Written beside itself and renamed. A file that cannot be read is put aside as `sessions.json.unusable`, and the list starts empty. |
+| `dry-run.jsonl` | The worktrees that the user merged, one JSON object a line, the oldest first ([ADR-0058](adr/0058-an-agent-that-did-not-write-a-change-reviews-it.md)): when, the repository and the worktree, the commits it goes from and to, how many files and reviews, whether the check ran on it, and whether it would have gone without the user by the rule that is tried, or why not. Only added to, under the lock `dry-run.lock`. Nothing in Gypaete reads it. |
 | `sessions/<runtime directory>/asked.json` | What the user typed in each session of a worktree, the last 200 requests of each, and the request a handover carried, for the reviewer of that worktree ([ADR-0058](adr/0058-an-agent-that-did-not-write-a-change-reviews-it.md)). What Gypaete typed there itself is left out. For the user alone. Forgotten with its session. |
 | `sessions/<runtime directory>/questions.json` | What agents ask, the answers, the points to follow ([ADR-0043](adr/0043-what-waits-for-the-user-is-kept-in-one-panel.md)), and the sheets they tell ([ADR-0049](adr/0049-an-explanation-is-told-on-a-sheet-beside-the-terminal.md)). For the user alone. Written beside itself and renamed, before the daemon says that it has what it was given. |
 | `sessions/<runtime directory>/proposals.json` | The sessions agents proposed and the user did not start or dismiss yet ([ADR-0061](adr/0061-what-waits-for-the-user-is-kept-on-disk.md)), with the repository and the worktree of each, and the dismissals their agents are not told of yet. For the user alone: it holds what agents are to be asked. When that session is closed they wait in the main working tree of its repository, and are no longer told to anyone. |
 | `sessions/<runtime directory>/handovers.json` | The requests handed over from one agent to another ([ADR-0038](adr/0038-a-request-goes-to-the-agent-on-its-subject.md)), and the step of each: held, given, or lost. A daemon that starts holds again those not written. For the user alone. |
 | `sessions/<runtime directory>/<session>.terminal` | What the terminal of a session held when its host ended on request: its history and its screen, as the bytes that print them again. For the user alone. Removed when the session is closed, and before a new session is given the same number. |
-| `sessions/<runtime directory>/together.json` | The worktrees that are being merged together ([ADR-0044](adr/0044-worktrees-are-merged-together-once-tested-together.md)): the commit of each, where the main branch was, what was put together, which step it is at, and the sessions of the tests and of the agent that repairs. The next daemon goes on from there. |
+| `sessions/<runtime directory>/together.json` | The worktrees that are being merged together ([ADR-0044](adr/0044-worktrees-are-merged-together-once-tested-together.md)): the commit of each, where the main branch was, what was put together, which step it is at, and the sessions of the tests and of the agent that repairs, and the review of what it repaired. The next daemon goes on from there. |
 | `together/<repository>/merging..together/` | The folder where they are put together: a worktree on no branch, which is there for as long as the merge lasts. No branch can have that name. |
 | `computer.key` | The secret key of this computer for the link ([ADR-0051](adr/0051-two-computers-are-paired-by-a-code-shown-on-both.md)): 32 bytes, made the first time the link runs, for the user alone. A key that others can read, or that is a link to another file, stops the link. |
 | `computers.json` | The paired computers: for each, its name, its key, when it was paired and last connected, and its last addresses, the last that worked first. Also whether this computer accepts them, its port (7393 by default), the addresses it binds, and whether it uses the local network. Written beside itself and renamed, under the lock `computers.lock`. One that others can change, or that cannot be read, lets nobody in and reaches nobody until it is dealt with. |
@@ -525,7 +531,7 @@ handshake, and its own version number.
 
 ### Other computers
 
-**Exists today, without the icon**, on Linux
+**Exists today**, on Linux
 ([ADR-0050](adr/0050-other-computers-are-reached-through-a-link-program-over-iroh.md),
 [ADR-0051](adr/0051-two-computers-are-paired-by-a-code-shown-on-both.md)).
 `gypaete-link` runs once per runtime directory. A client that needs it and
@@ -558,7 +564,12 @@ client.
   disconnected computer is not dialed either, until it is connected again;
   pairing it again connects it again.
 - **Accepting.** Each stream of a computer that is let in is a client of the
-  daemon of this computer, which the link starts when none runs. The link
+  daemon of this computer, which the link starts when none runs. A client
+  whose `Hello` says `waits_for_daemon` has none started: the link waits
+  until one runs, which the kernel tells it, or until the client leaves. The
+  icon asks for that, since it is always there: it would bring back at once
+  what "Stop everything" stopped on another computer. A link built before
+  2026-12-26 does not know the field, and still starts a daemon for it. The link
   reads the `Hello` of the client, gives it to the daemon, then the message
   `ComesFrom` with the name of the computer, then joins the two. The daemon
   takes `ComesFrom` only as the first message of a client, logs it, and from
@@ -642,10 +653,26 @@ client.
   this computer is shown under it, the one of the same name first; its main
   working tree is that of this computer. A computer whose connection is lost
   keeps its lines as they were, and is tried again only when the link hears
-  it on the local network, when it connects to this one, or when the user
-  clicks on something of it. The main working tree of the other computer has
-  a line of its own once the two main branches parted. What waits on every computer is in one panel;
-  notifications and the icon are still of this computer only.
+  it on the local network, when it connects to this one, when it is
+  connected again after it was disconnected, when the link starts again, or
+  when the user clicks on something of it. The main working tree of the
+  other computer has a line of its own once the two main branches parted.
+  What waits on every computer is in one panel. The window tells of the
+  other computers too when no icon does. Opened on a session of another
+  computer, as the icon does, it shows that session once its computer
+  answers.
+- **In the icon.** `gypaete-tray` holds a connection per paired computer in
+  the same way: the names, how a computer is reached and what makes it worth
+  trying again are in `gypaete-client`, for the window and the icon. It
+  starts neither the link nor a daemon. Each computer is reached on a thread
+  of its own, so that one that does not answer holds nothing back. A lost
+  connection is tried once more at once, then only on what the link says. A
+  computer that does not answer is neither counted nor listed; what was
+  already told of it is kept, across a restart of the icon too, so that
+  nothing is told twice when it is back. The first time a computer answers,
+  what was there already is no news. Restarting and stopping are of this
+  computer only. The icon keeps the connection between the two links open
+  for as long as it runs, where it was open only with a window before.
 - **The page "Computers"**
   ([ADR-0062](adr/0062-the-computers-are-kept-on-a-page-of-the-window.md),
   proposed). The indicator under the list is always there, and a click on it
@@ -664,7 +691,7 @@ client.
   `gypaete/link/1`. It is described
   [below](#main-branches-of-two-computers).
 - **Not built yet**: trying again when the network of this computer changes,
-  and the icon, which ADR-0050 and ADR-0051 describe.
+  which ADR-0050 describes.
 
 ### Main branches of two computers
 
@@ -1296,7 +1323,7 @@ command line, and from the window for what is said at the end:
   one worktree merged together, below.
 - **The review by an agent that did not write it**
   ([ADR-0058](adr/0058-an-agent-that-did-not-write-a-change-reviews-it.md)),
-  its first step. `gypaete ready` said from Claude Code in a worktree of a
+  its first step, the review of resolutions and that of repairs. `gypaete ready` said from Claude Code in a worktree of a
   repository whose review is on, as it is by default, starts a reviewer:
   Claude Code, in a tab "Reviewer" of that worktree, with Opus at effort
   `high`, `--permission-mode dontAsk`, its tools that write denied, and only
@@ -1316,6 +1343,29 @@ command line, and from the window for what is said at the end:
   <number> "<why not>"`, which starts the next review. A point the author
   contested and the reviewer keeps ends the review at once, for the user. An
   author that ends its turn without saying it is ready again ends it too.
+  When all that an author did since the last review is to take the main
+  branch in, and git finds files it resolved by hand (`git show
+  --remerge-diff`), the next review is of that resolution alone. It counts
+  apart from the three, goes back to the author once, who corrects it in the
+  merge commit itself, and what it finds is added to the verdict on the
+  change (`Resolution` in `reviews.rs`). A set that goes by itself, below,
+  waits for it: a worktree whose resolution has a blocking point left, or
+  was not reviewed, stops there and its line says why. What an agent
+  repaired in the folder of a merge together is reviewed too, once the check
+  passes and before the user is asked (`review_the_repair` in
+  `registry/together.rs`): the reviewer is told what was put together, and
+  its verdict is kept with the merge, in `together.json`. Its blocking
+  points go back to the agent that repairs, three reviews at most; without
+  it, they are for the user. The page of the merge says what it found, asks
+  the user to read the repair first only when it did not come out clear, and
+  has "Merge without waiting" meanwhile. `dry_run.rs` is the dry run of
+  merges without the user: nothing is merged by it. When the user merges a
+  worktree, alone or with others, it looks at the files git says it changes
+  and at its review, and notes in `dry-run.jsonl` whether the rule that is
+  tried would have let it go: all in `docs/` but `docs/adr/`, or nothing but
+  lines added to files of tests, known by their names, and a review that
+  found nothing that blocks. `MergedTogether.would_go` names those, for the
+  notification of a merge together.
   `registry/reviews.rs` holds what is under way, and keeps it on a thread of
   its own; `reviews.rs` decides the next round and numbers the points. The
   reviewer is not the agent of its worktree: it cannot say `gypaete ready`,
@@ -1744,7 +1794,8 @@ one that is shown is brought into sight. From the list and the tabs:
   last words were not read when they were not. What an agent said last is
   read when its terminal is on the screen of the window that is active. The
   window still notes which commit had its changes opened, for what an agent
-  repaired in a merge together, which is reviewed first. The question is
+  repaired in a merge together, which the user reads first unless its
+  reviewer found nothing that blocks. The question is
   answered with Enter: the worktree is merged and removed with its tabs, and its
   branch is deleted, unless the box for it is unticked. Nothing has to be
   ticked: a terminal that still runs there is ended, and the question says
@@ -2019,7 +2070,7 @@ power, leaves what the stop before wrote, or nothing.
   in files that only their owner can read: the command of each session, and
   what its terminal showed when it was stopped. A secret that was printed
   in a terminal is in that file until the session is closed.
-- **The other computers of the user** (**exists today**, without the window).
+- **The other computers of the user** (**exists today**).
   A computer is let in by its key alone, and only once the user compared the
   same six digits on both and said yes on both
   ([ADR-0051](adr/0051-two-computers-are-paired-by-a-code-shown-on-both.md)).
@@ -2068,7 +2119,7 @@ power, leaves what the stop before wrote, or nothing.
 | `gypaete-marble` | The marble of the desktop application, as pixels. No UI dependency. | Exists today |
 | `gypaete-eye` | The eye that the window and the icon show: its shape, and how it blinks. No dependency. | Exists today |
 | `gypaete-tray` | Binary `gypaete-tray`: the icon of the notification area, with its drawings. | Exists today, on Linux |
-| `gypaete-link` | Binary `gypaete-link`: the link to the other computers of the user, over iroh, their pairing, and the `git upload-pack` they fetch from. The only crate with iroh and tokio. | Exists today, on Linux, without the icon |
+| `gypaete-link` | Binary `gypaete-link`: the link to the other computers of the user, over iroh, their pairing, and the `git upload-pack` they fetch from. The only crate with iroh and tokio. | Exists today, on Linux |
 | `gypaete-agents` | Agent adapters: how to start an agent so that it reports its status, and what its reports mean. | Exists today, for Claude Code |
 | `gypaete-git` | Git and GitHub layer: the `git` program behind a trait. | Exists today, for worktrees; the rest in milestones 3 and 6 |
 
@@ -2276,6 +2327,9 @@ What the icon of the notification area leaves out so far:
   panel otherwise.
 - Nothing starts it with the desktop session: it appears with the first
   window. On a desktop without a notification area it shows nothing.
+- What happens on another computer is told by the icon of each computer that
+  is on, the one the user sits at or not.
+- It does not say in its menu which computers do not answer: the window does.
 - Whether a window takes the focus on COSMIC, when the icon opens it or
   leads it to a session, was not seen. The sources of COSMIC 1.12.0 say that
   it does.

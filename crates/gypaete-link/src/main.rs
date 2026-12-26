@@ -137,7 +137,14 @@ fn run() -> Result<ExitCode, String> {
     let daemon = bridge::Daemon {
         directory: runtime.clone(),
         program: daemon_program(),
+        appeared: tokio::sync::watch::Sender::new(()),
     };
+    let appeared = daemon.appeared.clone();
+    if let Err(error) = watch::changes(runtime.path(), bridge::DAEMON_SOCKET, move || {
+        appeared.send_replace(());
+    }) {
+        log::warn!("not told when a daemon starts: {error}");
+    }
     let _ = std::fs::remove_dir_all(runtime.computers());
     let _ = std::fs::remove_file(runtime.link_socket());
 

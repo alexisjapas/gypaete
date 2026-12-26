@@ -2,6 +2,7 @@
 //! protocol directly. Hosts run on threads of the test process, so they
 //! outlive a daemon that is stopped, as host processes do.
 
+use std::ffi::OsStr;
 use std::io::BufReader;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -155,7 +156,7 @@ impl TestDir {
     fn config(&self) -> DaemonConfig {
         DaemonConfig {
             runtime_dir: self.0.clone(),
-            launcher: Arc::new(ThreadLauncher),
+            launcher: Arc::new(StandIns(self.0.path().join("bin"))),
             program: self.program(),
             git: Arc::new(self.git()),
             data_dir: self.data_dir(),
@@ -797,6 +798,22 @@ fn told(directory: &TestDir) -> Peer {
 /// Which build the daemon of `directory` says it is, in the handshake.
 fn build_told(directory: &TestDir) -> String {
     told(directory).build
+}
+
+/// Starts hosts as [`ThreadLauncher`] does, where an agent that the daemon
+/// starts by itself, by its name alone, is the stand-in of this directory:
+/// never the one of whoever runs the tests.
+#[derive(Debug)]
+struct StandIns(PathBuf);
+
+impl HostLauncher for StandIns {
+    fn launch(&self, mut launch: Launch) -> Result<(), String> {
+        let program = &mut launch.config.command.program;
+        if launch.env.is_none() && program.as_deref() == Some(OsStr::new("claude")) {
+            *program = Some(self.0.join("claude").into());
+        }
+        ThreadLauncher.launch(launch)
+    }
 }
 
 /// Starts hosts that tell the daemon they are a given build, as the hosts
@@ -5175,6 +5192,7 @@ fn worktrees_that_go_together_are_tested_as_one_and_merged_at_once() {
             left: Vec::new(),
             round: 0,
             resolved: Vec::new(),
+            would_go: Vec::new(),
         }
     );
     // One merge commit for each, by the user, on what main had.
@@ -5397,6 +5415,12 @@ fn a_merge_is_given_up_with_all_that_runs_for_it() {
     let request = group.merge(&["a", "b"]);
     group.client.expect_ok(request);
     group.wait_for(&TogetherStep::Testing);
+    // The step is told before the session that runs the tests is there.
+    let deadline = Instant::now() + PATIENCE;
+    while group.client.list().is_empty() {
+        assert!(Instant::now() < deadline, "the tests were not started");
+        thread::sleep(Duration::from_millis(5));
+    }
     assert_eq!(group.client.list().len(), 1);
     group
         .client
@@ -5449,6 +5473,10 @@ fn tests_that_change_what_they_test_have_not_tested_it() {
 fn an_agent_repairs_what_does_not_work_together_and_the_user_reads_it() {
     let check = "echo looking for fixed\ntest -f fixed || { echo it is not there; exit 3; }";
     let mut group = Group::new(&["a", "b"], check);
+    group.client.expect_ok(ClientRequest::SetReview {
+        repository: "app".to_owned(),
+        on: false,
+    });
     let main = group.head("");
     let claude = group.directory.fake_agent();
     let bin = Path::new(&claude).parent().expect("a directory");
@@ -5522,6 +5550,214 @@ fn an_agent_repairs_what_does_not_work_together_and_the_user_reads_it() {
     group.client.expect_ok(agree(fixed.clone()));
     group.wait_for_the_merge();
     assert_eq!(group.head(""), fixed);
+    assert_eq!(group.client.list(), []);
+}
+
+/// Worktrees whose tests failed together and were repaired: the session of
+/// the agent that did, a stand-in for Claude Code.
+fn repaired() -> (Group, SessionId) {
+    let mut group = Group::new(&["a", "b"], "test -f fixed");
+    let bin = group.directory.0.path().join("bin");
+    write_program(&bin.join("claude"), FAKE_CLAUDE);
+    let request = group.merge(&["a", "b"]);
+    group.client.expect_ok(request);
+    group.wait_for(&TogetherStep::Failed("exit code 1".to_owned()));
+    let path = std::env::var("PATH").expect("a PATH");
+    let repair = StartSession {
+        env: vec![("PATH".to_owned(), format!("{}:{path}", bin.display()))],
+        size: GridSize::new(80, 8),
+        ..StartSession::default()
+    };
+    let reply = group
+        .client
+        .request(Group::asked(TogetherRequest::Repair(repair)));
+    let ServerReply::Session(agent) = reply else {
+        panic!("expected the session of the agent, got {reply:?}");
+    };
+    group
+        .client
+        .report(&agent.id, AgentEvent::new(AgentEventKind::Started));
+    group.client.status(&agent.id, Status::Idle);
+    commit_a_repair(&mut group, "yes\n");
+    (group, agent.id)
+}
+
+/// Has the agent that repairs commit this, and say that it is done.
+fn commit_a_repair(group: &mut Group, fixed: &str) {
+    let folder = group.folder();
+    std::fs::write(folder.join("fixed"), fixed).expect("write a file");
+    git(&folder, &["add", "fixed"]);
+    git(&folder, &["commit", "--quiet", "--message", "fix"]);
+    say_repaired(group, Vec::new());
+}
+
+/// Has the agent that repairs say that it is done, with these answers to its
+/// reviewer.
+fn say_repaired(group: &mut Group, answers: Vec<gypaete_proto::PointAnswer>) {
+    let folder = group.folder();
+    let reply = group.client.request(ClientRequest::MarkReady {
+        directory: text(&folder),
+        summary: String::new(),
+        session: None,
+        answers,
+        card: Card::default(),
+    });
+    assert!(matches!(reply, ServerReply::Comparison(_)), "{reply:?}");
+}
+
+/// The reviewer of what was repaired, once it is there.
+fn reviewer_of_the_repair(group: &mut Group) -> SessionId {
+    loop {
+        let told = group.wait_for(&TogetherStep::Reviewing);
+        let reviewer = told.review.and_then(|review| review.session);
+        let mut listed = group.client.list().into_iter();
+        if let Some(reviewer) = listed.find(|session| Some(&session.id) == reviewer.as_ref()) {
+            return reviewer.id;
+        }
+        // It is being started.
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Has the reviewer of a repair say what it found. Returns what it was
+/// asked.
+fn review_the_repair(group: &mut Group, blocking: bool) -> String {
+    say_found(group, verdict(blocking))
+}
+
+fn say_found(group: &mut Group, verdict: Verdict) -> String {
+    let reviewer = reviewer_of_the_repair(group);
+    let sessions = group.client.list();
+    let info = sessions.iter().find(|session| session.id == reviewer);
+    let info = info.expect("it is listed");
+    assert!(info.is_reviewer() && info.worktree == FOLDER, "{info:?}");
+    let reply = group.client.request(ClientRequest::Reviewed {
+        session: reviewer,
+        verdict,
+    });
+    assert!(
+        matches!(&reply, ServerReply::Note(note) if note.starts_with("Taken.")),
+        "{reply:?}"
+    );
+    info.args.join(" ")
+}
+
+#[test]
+fn what_is_repaired_is_reviewed_before_the_user_is_asked_and_goes_back_to_its_agent() {
+    let (mut group, agent) = repaired();
+    let main = group.head("");
+    let told = review_the_repair(&mut group, true);
+    assert!(
+        told.contains("what an agent repaired in a folder apart"),
+        "{told}"
+    );
+    assert!(told.contains("- a: it works"), "{told}");
+    // Its point is with the agent, which is told of it.
+    let returned = group.wait_for(&TogetherStep::Repairing);
+    assert_eq!(
+        returned.review.map(|review| review.step),
+        Some(ReviewStep::Returned)
+    );
+    let asked = PathBuf::from(format!("{}.asked", text(&group.folder())));
+    let deadline = Instant::now() + PATIENCE;
+    let said = || std::fs::read_to_string(&asked).unwrap_or_default();
+    while !said().contains("It scrolls the wrong way.") {
+        assert!(Instant::now() < deadline, "it was not told: {:?}", said());
+        thread::sleep(Duration::from_millis(5));
+    }
+    group
+        .client
+        .report(&agent, AgentEvent::new(AgentEventKind::TurnStarted));
+    commit_a_repair(&mut group, "yes, both\n");
+    group
+        .client
+        .report(&agent, AgentEvent::new(AgentEventKind::TurnEnded));
+
+    // Tested again, and read again by another one.
+    let told = review_the_repair(&mut group, false);
+    assert!(told.contains("This is review 2 of at most 3"), "{told}");
+    let passed = group.wait_for(&TogetherStep::Passed(String::new()));
+    let review = passed.review.expect("it was reviewed");
+    assert_eq!(review.in_words(), "reviewed · nothing blocks");
+    assert_eq!(group.head(""), main);
+    let head = group.head(FOLDER);
+    let agree = TogetherRequest::Agree { head: head.clone() };
+    group.client.expect_ok(Group::asked(agree));
+    group.wait_for_the_merge();
+    assert_eq!(group.head(""), head);
+    assert_eq!(group.client.list(), []);
+}
+
+#[test]
+fn a_repair_is_reviewed_three_times_and_what_comes_after_is_for_the_user() {
+    let (mut group, _) = repaired();
+    review_the_repair(&mut group, true);
+    let returned = group.wait_for(&TogetherStep::Repairing);
+    let found = returned.review.and_then(|review| review.verdict);
+    let found = found.expect("it was reviewed");
+    let number = found.blocking().next().expect("a point blocks").number;
+    // It changes nothing, and says why; its reviewer keeps the point.
+    let answer = "The other way is what the user asked for.".to_owned();
+    say_repaired(
+        &mut group,
+        vec![gypaete_proto::PointAnswer {
+            number,
+            answer: answer.clone(),
+        }],
+    );
+    let mut kept = verdict(true);
+    kept.points[0].number = number;
+    let told = say_found(&mut group, kept);
+    assert!(told.contains(&answer), "{told}");
+
+    // The last review it can have.
+    let passed = |group: &mut Group, repairs: u64| loop {
+        let told = group.wait_for(&TogetherStep::Passed(String::new()));
+        if told.repairs == repairs {
+            break told.review;
+        }
+        thread::sleep(Duration::from_millis(5));
+    };
+    let review = passed(&mut group, 1).expect("it was reviewed");
+    assert_eq!((review.round, review.points_open()), (2, 1));
+    commit_a_repair(&mut group, "yes, both\n");
+    review_the_repair(&mut group, false);
+    let review = passed(&mut group, 2).expect("it was reviewed");
+    assert_eq!((review.round, review.points_open()), (3, 0));
+
+    // Nobody reads this one: it is not said to be reviewed.
+    commit_a_repair(&mut group, "yes, all of them\n");
+    assert_eq!(passed(&mut group, 3), None);
+}
+
+#[test]
+fn the_review_of_a_repair_outlives_the_daemon_and_nobody_has_to_wait_for_it() {
+    let (mut group, _) = repaired();
+    let before = reviewer_of_the_repair(&mut group);
+    drop(group.daemon.take());
+    group.daemon = Some(group.directory.start());
+    group.client = group.directory.client();
+    group.client.expect_ok(ClientRequest::Subscribe);
+    let told = group.wait_for(&TogetherStep::Reviewing);
+    assert_eq!(
+        told.review.and_then(|review| review.session),
+        Some(before.clone())
+    );
+
+    // Its reviewer is closed: the user is asked, and told that nobody read it.
+    group.client.expect_ok(ClientRequest::CloseSession(before));
+    let passed = group.wait_for(&TogetherStep::Passed(String::new()));
+    let step = passed.review.map(|review| review.step);
+    assert!(matches!(step, Some(ReviewStep::Void(_))), "{step:?}");
+
+    // Another one, merged while it is read.
+    let (mut group, _) = repaired();
+    reviewer_of_the_repair(&mut group);
+    let head = group.head(FOLDER);
+    let agree = TogetherRequest::Agree { head: head.clone() };
+    group.client.expect_ok(Group::asked(agree));
+    group.wait_for_the_merge();
+    assert_eq!(group.head(""), head);
     assert_eq!(group.client.list(), []);
 }
 
@@ -5817,6 +6053,10 @@ fn a_set_goes_on_by_itself_through_its_conflicts_within_bounds() {
     let _daemon = directory.start();
     let mut client = directory.client();
     client.add_repository(&app, "").expect("added");
+    client.expect_ok(ClientRequest::SetReview {
+        repository: "app".to_owned(),
+        on: false,
+    });
     let claude = text(&write_program(
         &directory.0.path().join("bin").join("claude"),
         FAKE_CLAUDE,
@@ -5955,6 +6195,7 @@ fn a_set_goes_on_by_itself_through_its_conflicts_within_bounds() {
             left: Vec::new(),
             round: 1,
             resolved: vec!["b: its agent resolved notes".to_owned()],
+            would_go: Vec::new(),
         }
     );
     let kept = "its merge of main changed extra besides what conflicted";
@@ -5982,6 +6223,10 @@ fn the_agent_of_a_set_of_one_whose_check_fails_is_asked_once() {
     let _daemon = directory.start();
     let mut client = directory.client();
     client.add_repository(&app, "").expect("added");
+    client.expect_ok(ClientRequest::SetReview {
+        repository: "app".to_owned(),
+        on: false,
+    });
     let claude = text(&write_program(
         &directory.0.path().join("bin").join("claude"),
         FAKE_CLAUDE,
@@ -6161,8 +6406,13 @@ struct Conflicting {
 }
 
 impl Conflicting {
-    /// `check` is the whole script that runs the tests.
+    /// `check` is the whole script that runs the tests. Nothing is reviewed.
     fn new(names: &[&str], check: &str) -> Self {
+        Self::with_reviews(names, check, false)
+    }
+
+    /// The same, where what is ready is reviewed or not.
+    fn with_reviews(names: &[&str], check: &str, on: bool) -> Self {
         let directory = TestDir::new();
         let app = directory.repository("app");
         git(&app, &["config", "user.name", "Someone"]);
@@ -6173,6 +6423,10 @@ impl Conflicting {
         let daemon = directory.start();
         let mut client = directory.client();
         client.add_repository(&app, "").expect("added");
+        client.expect_ok(ClientRequest::SetReview {
+            repository: "app".to_owned(),
+            on,
+        });
         let claude = text(&write_program(
             &directory.0.path().join("bin").join("claude"),
             FAKE_CLAUDE,
@@ -6300,6 +6554,47 @@ impl Conflicting {
         self.ready(name, &session);
     }
 
+    /// Has the reviewer of a worktree, once it is there, say what it found.
+    /// Returns what it was asked.
+    fn reviewed(&mut self, name: &str, blocking: bool) -> String {
+        let deadline = Instant::now() + PATIENCE;
+        let reviewer = loop {
+            let sessions = self.client.list().into_iter();
+            let found = sessions
+                .filter(|session| session.worktree == name && session.is_reviewer())
+                .max_by_key(|session| session.id.as_str().parse::<u64>().ok());
+            if let Some(found) = found {
+                break found;
+            }
+            assert!(Instant::now() < deadline, "{name} has no reviewer");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        let reply = self.client.request(ClientRequest::Reviewed {
+            session: reviewer.id,
+            verdict: verdict(blocking),
+        });
+        assert!(
+            matches!(&reply, ServerReply::Note(note) if note.starts_with("Taken.")),
+            "{reply:?}"
+        );
+        reviewer.args.join(" ")
+    }
+
+    /// A set of two that conflict, both reviewed, where the first is merged
+    /// and the agent of the second resolved the conflict.
+    fn resolved_and_reviewed() -> Self {
+        let mut trial = Self::with_reviews(&["a", "b"], "#!/bin/sh\nexit 0\n", true);
+        for name in ["a", "b"] {
+            trial.reviewed(name, false);
+        }
+        trial.merge(&["a"], &["b"]);
+        assert_eq!(trial.merged().round, 0);
+        trial.wait_until_asked("b", "in one merge commit");
+        trial.resolve("b", "b\n");
+        trial.end_turn("b");
+        trial
+    }
+
     fn end_turn(&mut self, name: &str) {
         let session = self.session(name);
         self.turn(&session, AgentEventKind::TurnEnded, Status::Done);
@@ -6350,6 +6645,52 @@ fn a_set_waits_for_the_agent_that_resolved_to_end_its_turn() {
         git(&trial.app, &["log", "--format=%s", "-1"]),
         "Merge branch 'b'"
     );
+}
+
+#[test]
+fn a_set_waits_for_the_review_of_a_resolution_which_goes_back_once() {
+    let mut trial = Conflicting::resolved_and_reviewed();
+    // It is read apart from the change, and nothing goes meanwhile.
+    let told = trial.reviewed("b", true);
+    assert!(told.contains("git show --remerge-diff"), "{told}");
+    assert!(told.contains("The files: notes."), "{told}");
+    assert_eq!(trial.names(), ["", "b"]);
+    trial.wait_until_asked("b", "how you resolved the conflicts with main");
+
+    // Its agent corrects it in the merge commit, which is read once more.
+    let session = trial.session("b");
+    trial.turn(&session, AgentEventKind::TurnStarted, Status::Working);
+    let path = trial.path("b");
+    std::fs::write(path.join("notes"), "a\nb\n").expect("write a file");
+    git(
+        &path,
+        &["commit", "--quiet", "--all", "--amend", "--no-edit"],
+    );
+    trial.ready("b", &session);
+    trial.end_turn("b");
+    assert_eq!(trial.names(), ["", "b"]);
+    let told = trial.reviewed("b", false);
+    assert!(told.contains("second and last review"), "{told}");
+    let merged = trial.merged();
+    assert_eq!((merged.names, merged.round), (vec!["b".to_owned()], 1));
+    assert_eq!(merged.resolved, ["b: its agent resolved notes"]);
+    let notes = std::fs::read_to_string(trial.app.join("notes")).expect("read it");
+    assert_eq!(notes, "a\nb\n");
+}
+
+#[test]
+fn a_resolution_that_its_agent_leaves_as_it_is_stops_there_for_the_user() {
+    let mut trial = Conflicting::resolved_and_reviewed();
+    trial.reviewed("b", true);
+    trial.wait_until_asked("b", "how you resolved the conflicts with main");
+    // Its agent ends its turn without saying that it is ready again.
+    let session = trial.session("b");
+    trial.turn(&session, AgentEventKind::TurnStarted, Status::Working);
+    trial.end_turn("b");
+    let why = "its reviewer found what blocks in how its agent resolved it";
+    let kept = UpdateStep::Kept(why.to_owned());
+    wait_for_update(&mut trial.client, "b", Some(&kept));
+    assert_eq!(trial.names(), ["", "b"]);
 }
 
 #[test]
@@ -6438,6 +6779,127 @@ fn verdict(blocking: bool) -> Verdict {
         touches: vec!["what the user sees".to_owned()],
         ..Verdict::default()
     }
+}
+
+#[test]
+fn each_merge_notes_whether_it_would_have_gone_without_the_user() {
+    let directory = TestDir::new();
+    let app = directory.repository("app");
+    git(&app, &["config", "user.name", "Someone"]);
+    git(&app, &["config", "user.email", "someone@example.invalid"]);
+    write_program(&app.join(".gypaete/check"), "#!/bin/sh\n");
+    git(&app, &["add", "."]);
+    git(&app, &["commit", "--quiet", "--message", "check"]);
+    let agent = directory.fake_agent();
+    let _daemon = directory.start();
+    let mut client = directory.client();
+    client.add_repository(&app, "").expect("added");
+    client.expect_ok(ClientRequest::Subscribe);
+    // A worktree with a file, reviewed: nothing blocks. Its author.
+    let reviewed = |client: &mut TestClient, name: &str, file: &str| {
+        let author = client
+            .try_create(CreateSession {
+                program: agent.clone(),
+                cwd: "/".to_owned(),
+                size: GridSize::new(80, 8),
+                worktree: Some(branch("app", name)),
+                ..CreateSession::default()
+            })
+            .expect("the author starts");
+        let path = directory.worktree("app", name);
+        let file = path.join(file);
+        std::fs::create_dir_all(file.parent().expect("a folder")).expect("create it");
+        std::fs::write(&file, "done\n").expect("write a file");
+        git(&path, &["add", "."]);
+        git(&path, &["commit", "--quiet", "--message", name]);
+        let reply = client.request(ClientRequest::MarkReady {
+            directory: text(&path),
+            summary: String::new(),
+            session: Some(author.id.clone()),
+            answers: Vec::new(),
+            card: Card::default(),
+        });
+        assert!(matches!(reply, ServerReply::Comparison(_)), "{reply:?}");
+        let added = client.event(
+            |event| matches!(event, ServerEvent::SessionAdded(session) if session.is_reviewer()),
+        );
+        let ServerEvent::SessionAdded(reviewer) = added else {
+            unreachable!()
+        };
+        let reply = client.request(ClientRequest::Reviewed {
+            session: reviewer.id,
+            verdict: verdict(false),
+        });
+        assert!(matches!(&reply, ServerReply::Note(_)), "{reply:?}");
+        // It is kept on a thread of its own, after the answer.
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            let worktrees = client.worktrees("app");
+            let worktree = worktrees.iter().find(|worktree| worktree.name == name);
+            let readiness = worktree.and_then(|worktree| worktree.readiness.as_ref());
+            let review = readiness.and_then(|readiness| readiness.review.as_ref());
+            if review.is_some_and(|review| review.step == ReviewStep::Over) {
+                break;
+            }
+            assert!(Instant::now() < deadline, "{name} is not reviewed");
+            thread::sleep(Duration::from_millis(5));
+        }
+        (author.id, git(&path, &["rev-parse", "HEAD"]))
+    };
+    let noted = || -> Vec<serde_json::Value> {
+        let list = std::fs::read_to_string(directory.data_dir().join("dry-run.jsonl"));
+        let list = list.expect("it was kept");
+        list.lines()
+            .map(|line| serde_json::from_str(line).expect("one merge a line"))
+            .collect()
+    };
+
+    let base = git(&app, &["rev-parse", "HEAD"]);
+    let (guide_author, guide) = reviewed(&mut client, "guide", "docs/guide.md");
+    let (code_author, code) = reviewed(&mut client, "code", "src/main.rs");
+    let candidate = |name: &str, head: &str| Candidate {
+        name: name.to_owned(),
+        head: head.to_owned(),
+    };
+    client.expect_ok(ClientRequest::Together {
+        repository: "app".to_owned(),
+        request: TogetherRequest::Merge(MergeTogether {
+            worktrees: vec![candidate("guide", &guide), candidate("code", &code)],
+            close: vec![guide_author, code_author],
+            ..MergeTogether::default()
+        }),
+    });
+    let merged = client.event(|event| matches!(event, ServerEvent::MergedTogether(_)));
+    let ServerEvent::MergedTogether(merged) = merged else {
+        unreachable!()
+    };
+    assert_eq!(merged.names, ["guide", "code"]);
+    assert_eq!(merged.would_go, ["guide"]);
+    let list = noted();
+    let of = |at: usize, key: &str| list[at][key].clone();
+    assert_eq!(list.len(), 2);
+    assert_eq!(of(0, "worktree"), "guide");
+    assert_eq!(of(0, "head"), guide.as_str());
+    assert_eq!(of(0, "base"), base.as_str());
+    assert_eq!(of(0, "would_go"), true);
+    assert_eq!(of(0, "checked"), true);
+    assert_eq!(of(1, "would_go"), false);
+    let why = of(1, "why_not").to_string();
+    assert!(why.contains("src/main.rs"), "{why}");
+
+    // One that is merged by itself, without the check.
+    let (author, head) = reviewed(&mut client, "more", "docs/more.md");
+    client.expect_ok(ClientRequest::MergeWorktree {
+        repository: "app".to_owned(),
+        name: "more".to_owned(),
+        head,
+        close: vec![author],
+        delete_branch: false,
+    });
+    let list = noted();
+    assert_eq!(list.len(), 3);
+    assert_eq!(list[2]["would_go"], true);
+    assert_eq!(list[2]["checked"], false);
 }
 
 #[test]
