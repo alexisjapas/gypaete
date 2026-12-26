@@ -8,7 +8,7 @@
 use gpui::{
     Anchor, AnyElement, ClickEvent, Context, Entity, Focusable as _, FontWeight, MouseButton,
     MouseDownEvent, Pixels, SharedString, Subscription, Window, anchored, deferred, div, point,
-    prelude::*, px,
+    prelude::*,
 };
 use gypaete_client::{AgentChoice, CreateSession, Proposal, SessionInfo};
 use gypaete_term::GridSize;
@@ -23,22 +23,23 @@ use crate::drawn::Named as _;
 use crate::marks;
 use crate::text_box::{TextBox, TextBoxEvent};
 use crate::theme::Words as _;
+use crate::zoom::{Px, px};
 
 /// How much of what the new agent is asked is shown at first, in
 /// characters, and how high all of it can be before it is scrolled.
 const FIRST_CHARACTERS: usize = 160;
-const WHOLE_HEIGHT: Pixels = px(220.);
+const WHOLE_HEIGHT: Px = Px(220.);
 /// The widest the button that starts one gets: the name of a model can be
 /// long.
-const START_WIDTH: Pixels = px(260.);
+const START_WIDTH: Px = Px(260.);
 /// What a proposal is about has at least this room beside its buttons:
 /// with less, they go under it.
-const SUMMARY_WIDTH: Pixels = px(200.);
+const SUMMARY_WIDTH: Px = Px(200.);
 /// What is around the menu of what it is started with, from the edges of the
 /// window.
-const AROUND_THE_MENU: Pixels = px(4.);
+const AROUND_THE_MENU: Px = Px(4.);
 /// How wide the box is that says why one is dismissed.
-const REASON_WIDTH: Pixels = px(170.);
+const REASON_WIDTH: Px = Px(170.);
 
 /// Why the user dismisses a proposal, as they write it, and what keeps the
 /// window listening to it.
@@ -461,7 +462,7 @@ impl Workspace {
         let menu = anchored()
             .anchor(Anchor::TopRight)
             .offset(point(px(0.), px(6.)))
-            .snap_to_window_with_margin(AROUND_THE_MENU)
+            .snap_to_window_with_margin(AROUND_THE_MENU.on_screen())
             .child(items);
         div()
             .absolute()

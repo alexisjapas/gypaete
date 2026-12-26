@@ -8,7 +8,7 @@ use std::fmt::Write as _;
 
 use gypaete_proto::{Asked, NamedTest, Outcome, Point, ReviewedTests, Verdict};
 
-use crate::shell_word;
+use crate::{Combined, shell_word};
 
 /// The model and the effort a review runs with.
 pub const MODEL: &str = "opus";
@@ -118,6 +118,25 @@ pub struct ToReview<'a> {
     /// From the second: every point raised in the task before, with what
     /// the author answered.
     pub earlier: &'a [Point],
+    /// When it is only how conflicts were resolved that is reviewed.
+    pub resolution: Option<Resolution<'a>>,
+    /// When it is what an agent repaired, in the folder where these branches
+    /// were put together, that is reviewed.
+    pub repair: Option<&'a [Combined<'a>]>,
+}
+
+/// How the conflicts of a change with the main branch were resolved, which
+/// is reviewed apart from the change.
+#[derive(Clone, Copy, Debug)]
+pub struct Resolution<'a> {
+    /// The commit that the last review of the change itself read.
+    pub reviewed: &'a str,
+    /// The merge commits that resolved something by hand.
+    pub merges: &'a [String],
+    /// The files that are not as git merges them by itself.
+    pub files: &'a [String],
+    /// Its author corrected it, or answered, after a first review of it.
+    pub again: bool,
 }
 
 /// The arguments that start Claude Code as the reviewer, on `message`: its
@@ -191,16 +210,32 @@ pub fn asked_to_review(review: &ToReview<'_>) -> String {
         "You review a change before it is merged, for the user of Gypaete, who does not read \
          the code. You did not write it, and you have not seen the conversation of the agent \
          that did: judge the change on what it is, never on what its author says of it. It is \
-         the branch {branch} of the repository {repository}, in the worktree {worktree}, where \
-         you are.\n",
-        branch = review.branch,
+         {place} of the repository {repository}, where you are.\n",
+        place = if review.repair.is_some() {
+            "what an agent repaired in a folder apart".to_owned()
+        } else {
+            format!(
+                "the branch {}, in the worktree {},",
+                review.branch, review.worktree
+            )
+        },
         repository = review.repository,
-        worktree = review.worktree,
     );
 
     text.push_str("\n# What was asked\n\n");
     let said = asked_in_full(review.said);
-    if said.is_empty() && review.questions.is_empty() {
+    if let Some(branches) = review.repair {
+        let _ = writeln!(
+            text,
+            "Gypaete put these branches together in this folder, to merge them into {base_branch} \
+             at once, and the tests failed. It asked the author to find out why and to repair \
+             that, and nothing else. The branches are not what you review: the user agreed to \
+             them. They have to keep doing what they are for.\n"
+        );
+        for branch in branches {
+            let _ = writeln!(text, "- {}: {}", branch.branch, branch.summary);
+        }
+    } else if said.is_empty() && review.questions.is_empty() {
         text.push_str(
             "Gypaete kept nothing of what the user asked in the session of the author: judge \
              what was asked from the commits and from the summary, and say so.\n",
@@ -245,19 +280,27 @@ pub fn asked_to_review(review: &ToReview<'_>) -> String {
     text.push_str("\n# The change\n\n");
     let _ = writeln!(
         text,
-        "The commit that is ready is {head}, which the worktree has checked out. Its branch left \
-         {base_branch} at {base}: `git diff {base} {head}` is the whole change, `git log \
+        "The commit that is ready is {head}, which the worktree has checked out. {left} at \
+         {base}: `git diff {base} {head}` is the whole change, `git log \
          {base}..{head}` its commits. You can read everything around it.",
+        left = if review.repair.is_some() {
+            "What was put together, before anything was repaired, is".to_owned()
+        } else {
+            format!("Its branch left {base_branch}")
+        },
         head = review.head,
         base = review.base,
     );
-    if review.round > 1 {
+    if let Some(resolution) = &review.resolution {
+        text.push_str(&asked_of_a_resolution(review, resolution, &base_branch));
+    } else if review.round > 1 {
         let _ = writeln!(
             text,
             "\nThis is review {round} of at most {MOST_ROUNDS}. The last one read {since}. What \
              its author changed since, without what came from {base_branch}: `git log -p \
-             --no-merges {head} ^{since} ^{main}`. Look at your earlier points and at what \
-             changed: raise nothing new in what did not change, and never raise a point twice. \
+             --no-merges {head} ^{since} ^{main}`. If it took {base_branch} in since, `git \
+             show --remerge-diff <the merge commit>` is what it resolved by hand there, which is \
+             part of what changed. Look at your earlier points and at what changed: raise nothing new in what did not change, and never raise a point twice. \
              Keep the number of each earlier point you keep. A point that its author answered \
              and that you keep goes to the user as it is, with its answer.\n\nThe earlier \
              points, and what the author answered to those it did not correct:\n",
@@ -266,16 +309,7 @@ pub fn asked_to_review(review: &ToReview<'_>) -> String {
             head = review.head,
             main = review.main_head,
         );
-        for point in review.earlier {
-            let kind = if point.blocking { "blocking" } else { "a note" };
-            let _ = writeln!(text, "{}. ({kind}) {}", point.number, point.what);
-            if !point.details.is_empty() {
-                let _ = writeln!(text, "   {}", point.details.replace('\n', "\n   "));
-            }
-            if !point.answer.is_empty() {
-                let _ = writeln!(text, "   Its author answered: \"{}\"", point.answer);
-            }
-        }
+        text.push_str(&points_and_answers(review.earlier));
     }
 
     text.push_str(
@@ -318,6 +352,69 @@ pub fn asked_to_review(review: &ToReview<'_>) -> String {
          nobody reads what you say after it. It refuses what is not written as below, and says \
          why: write it again then.\n\n{VERDICT_HELP}",
     );
+    text
+}
+
+/// What a reviewer is told when only the resolution of conflicts is to be
+/// read: the change itself was reviewed before.
+fn asked_of_a_resolution(
+    review: &ToReview<'_>,
+    resolution: &Resolution<'_>,
+    base_branch: &str,
+) -> String {
+    let mut text = format!(
+        "\nThe change was reviewed already, at {since}. Since then its author took {base_branch} \
+         in, and resolved by hand what conflicted. Review that resolution alone, not the change \
+         again: whether it keeps what each side meant, the change and what came from \
+         {base_branch}, and does nothing else. What was resolved, beyond what git merges by \
+         itself:\n\n",
+        since = resolution.reviewed,
+    );
+    for merge in resolution.merges {
+        let _ = writeln!(text, "- `git show --remerge-diff {merge}`");
+    }
+    let _ = writeln!(text, "\nThe files: {}.", resolution.files.join(", "));
+    text.push_str(
+        "\nIn your verdict, `asked:` says whether both sides are kept, and `tests:` counts only \
+         what the resolution did to the tests: one that either side had and that is gone is \
+         removed.\n",
+    );
+    if resolution.again {
+        let _ = writeln!(
+            text,
+            "\nThis is the second and last review of this resolution. The first one read {since}: \
+             `git diff {since} {head}` is what changed since. Look at your earlier points and at \
+             what changed: raise nothing new in what did not change. A point that its author \
+             answered and that you keep goes to the user as it is, with its answer.",
+            since = review.since,
+            head = review.head,
+        );
+    }
+    if !review.earlier.is_empty() {
+        text.push_str(
+            "\nThe points raised so far. Do not raise again those about the change itself: they \
+             are with the user. Keep the number of a point about the resolution that you \
+             keep.\n\n",
+        );
+        text.push_str(&points_and_answers(review.earlier));
+    }
+    text
+}
+
+/// Points raised before, as a reviewer reads them, with what the author
+/// answered.
+fn points_and_answers(points: &[Point]) -> String {
+    let mut text = String::new();
+    for point in points {
+        let kind = if point.blocking { "blocking" } else { "a note" };
+        let _ = writeln!(text, "{}. ({kind}) {}", point.number, point.what);
+        if !point.details.is_empty() {
+            let _ = writeln!(text, "   {}", point.details.replace('\n', "\n   "));
+        }
+        if !point.answer.is_empty() {
+            let _ = writeln!(text, "   Its author answered: \"{}\"", point.answer);
+        }
+    }
     text
 }
 
@@ -365,6 +462,28 @@ pub fn told_of_points(points: &[&Point], round: u32, program: &str) -> (String, 
          done>\" --answer <number> \"<why not>\". Tell the user nothing of it unless you need \
          them: they hear of it once the review is over."
     );
+    (words, listed(points))
+}
+
+/// The same for how it resolved the conflicts with `base_branch`. Its
+/// correction goes in the merge commit itself: a set that goes by itself
+/// takes nothing but a merge (ADR 0056).
+pub fn told_of_resolution(points: &[&Point], base_branch: &str, program: &str) -> (String, String) {
+    let ready = format!("{} ready", shell_word(program));
+    let words = format!(
+        "An agent that has not seen this conversation read how you resolved the conflicts with \
+         {base_branch}, and found what would keep the user from merging it. For each point: \
+         correct it, or say in one sentence why not. Put what you correct in the merge commit \
+         itself, with git commit --amend --no-edit, and touch only the files that conflicted. \
+         Then run the tests, and say that it is ready again, with an answer for each point you \
+         do not correct: {ready} \"<what was done>\" --answer <number> \"<why not>\". It is read \
+         once more, then goes to the user. Tell them nothing of it unless you need them."
+    );
+    (words, listed(points))
+}
+
+/// Points as their author reads them.
+fn listed(points: &[&Point]) -> String {
     let mut besides = String::new();
     for point in points {
         let _ = writeln!(besides, "{}. {}", point.number, point.what);
@@ -372,7 +491,7 @@ pub fn told_of_points(points: &[&Point], round: u32, program: &str) -> (String, 
             let _ = writeln!(besides, "   {}", point.details.replace('\n', "\n   "));
         }
     }
-    (words, besides.trim_end().to_owned())
+    besides.trim_end().to_owned()
 }
 
 /// Reads what a reviewer found, as [`VERDICT_HELP`] says it is written. The
@@ -811,7 +930,52 @@ touches: what the user sees, tests
             round: 1,
             since: "",
             earlier,
+            resolution: None,
+            repair: None,
         }
+    }
+
+    #[test]
+    fn a_resolution_is_reviewed_apart_from_the_change() {
+        let earlier = [Point {
+            number: 1,
+            blocking: true,
+            what: "A user loses their place.".to_owned(),
+            ..Point::default()
+        }];
+        let merges = ["3333333".to_owned()];
+        let files = ["view.rs".to_owned(), "wheel.rs".to_owned()];
+        let mut resolution = Resolution {
+            reviewed: "0aaaaaa",
+            merges: &merges,
+            files: &files,
+            again: false,
+        };
+        let told = |resolution| {
+            asked_to_review(&ToReview {
+                round: 2,
+                since: "0bbbbbb",
+                resolution: Some(resolution),
+                ..to_review(&[], &earlier)
+            })
+        };
+        let text = told(resolution);
+        assert!(text.contains("reviewed already, at 0aaaaaa"), "{text}");
+        assert!(text.contains("`git show --remerge-diff 3333333`"), "{text}");
+        assert!(text.contains("The files: view.rs, wheel.rs."), "{text}");
+        assert!(text.contains("1. (blocking) A user loses their place."));
+        assert!(!text.contains("This is review"));
+        assert!(!text.contains("second and last review"));
+        resolution.again = true;
+        let text = told(resolution);
+        assert!(text.contains("second and last review"));
+        assert!(text.contains("`git diff 0bbbbbb 16e6af1`"));
+
+        let (words, besides) = told_of_resolution(&[&earlier[0]], "main", "/bin/gypaete");
+        assert!(words.contains("resolved the conflicts with main"));
+        assert!(words.contains("git commit --amend"));
+        assert!(words.contains("/bin/gypaete ready"));
+        assert_eq!(besides, "1. A user loses their place.");
     }
 
     #[test]
@@ -835,6 +999,23 @@ touches: what the user sees, tests
         assert!(text.contains("End with `/bin/gypaete reviewed`"));
         assert!(!text.contains("This is review"));
         assert!(text.len() < LONGEST_REQUEST);
+    }
+
+    #[test]
+    fn the_reviewer_of_a_repair_is_told_what_was_put_together() {
+        let branches = [Combined {
+            branch: "tarn",
+            summary: "the menu says Hide",
+        }];
+        let text = asked_to_review(&ToReview {
+            repair: Some(&branches),
+            ..to_review(&[], &[])
+        });
+        assert!(text.contains("what an agent repaired in a folder apart"));
+        assert!(text.contains("\n- tarn: the menu says Hide\n"), "{text}");
+        assert!(text.contains("before anything was repaired, is at 1090fda"));
+        assert!(!text.contains("Gypaete kept nothing"));
+        assert!(!text.contains("Its branch left"));
     }
 
     #[test]

@@ -61,7 +61,7 @@ use gypaete_client::{
 };
 
 use crate::cli::Options;
-use crate::computers::Computer;
+use crate::computers::{Computer, computer_of};
 use crate::drawn::Drawn;
 use crate::gaze::Gaze;
 use crate::left::{self, Left};
@@ -460,6 +460,10 @@ impl Workspace {
         // a shell, as a terminal would open.
         let is_there = |asked: &SessionId| workspace.session(asked).is_some();
         let asked = options.session.as_deref().map(SessionId::new);
+        // One of another computer is shown once that computer answers.
+        let elsewhere = asked
+            .clone()
+            .filter(|asked| computer_of(asked.as_str()).is_some());
         let asked = asked.filter(is_there);
         let without_a_tab = asked.is_none()
             && left.session.is_none()
@@ -468,7 +472,7 @@ impl Workspace {
         let asked = asked.or_else(|| left.session.clone().filter(is_there));
         if options.bench_typing.is_some()
             || !options.program.is_empty()
-            || workspace.sessions.is_empty()
+            || workspace.sessions.is_empty() && elsewhere.is_none()
         {
             let create = session_to_create(&options.program);
             workspace.start(create, options.bench_typing, window, cx);
@@ -479,6 +483,9 @@ impl Workspace {
         } else if let Some(latest) = places::latest(&workspace.sessions) {
             let latest = latest.id.clone();
             workspace.select(latest, window, cx);
+        }
+        if let Some(elsewhere) = elsewhere {
+            workspace.await_session(elsewhere, window, cx);
         }
         workspace
     }
@@ -650,10 +657,9 @@ impl Workspace {
                 let selected = self.selected() == Some(&info.id);
                 let before = self.sessions.iter().find(|known| known.id == info.id);
                 // Only what changes is news, and whoever is looking at the
-                // session sees what it does. The icon tells of this computer
-                // only, for now.
+                // session sees what it does.
                 let news = match before {
-                    Some(before) if here && self.looks_at(window) != Some(&info.id) => {
+                    Some(before) if self.looks_at(window) != Some(&info.id) => {
                         notices(&Known::from(before), &info)
                     }
                     _ => Vec::new(),
@@ -941,7 +947,7 @@ impl Workspace {
 
     /// Folds the list to the marks of its places, or unfolds it.
     pub(crate) fn toggle_list(&mut self, cx: &mut Context<Self>) {
-        self.panel.folded = !self.panel.folded;
+        self.panel.toggle();
         self.panel.keep(cx);
         cx.notify();
     }

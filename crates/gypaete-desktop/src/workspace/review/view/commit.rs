@@ -4,7 +4,7 @@
 
 use gpui::{
     AnyElement, ClickEvent, Context, Entity, Focusable as _, Subscription, Task, Window, div,
-    prelude::*, px,
+    prelude::*,
 };
 use gypaete_client::CommitChanges;
 
@@ -16,6 +16,7 @@ use crate::drawn::Named as _;
 use crate::places;
 use crate::status;
 use crate::text_box::{TextBox, TextBoxEvent};
+use crate::zoom::px;
 
 const HINT: &str = "What these changes do";
 

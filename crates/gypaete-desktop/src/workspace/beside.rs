@@ -7,7 +7,7 @@
 
 use gpui::{
     AnyElement, ClickEvent, Context, Div, DragMoveEvent, EmptyView, FocusHandle, Pixels, Stateful,
-    Window, div, prelude::*, px,
+    Window, div, prelude::*,
 };
 
 use super::look::{DIVIDER_WIDTH, Ground, Look, TEXT_SIZE, Tip, gold_count, touched};
@@ -16,11 +16,11 @@ use super::{End, Workspace};
 use crate::drawn::{Drawn, Named as _};
 use crate::marks::{self, PanelSign};
 use crate::voices::Voices;
-use crate::zoom;
+use crate::zoom::{self, px};
 
 /// The least the terminals keep, and the least the side has.
-const TERMINALS: Pixels = px(360.);
-const SIDE: Pixels = px(340.);
+const TERMINALS: Pixels = gpui::px(360.);
+const SIDE: Pixels = gpui::px(340.);
 /// What the side has of the room when nobody chose.
 const SHARE: f32 = 0.5;
 
@@ -59,7 +59,8 @@ pub(crate) struct Beside {
     spread: bool,
     /// The keys are for the side, and not for the terminal next to them.
     pub(super) has_keys: bool,
-    /// What there is for both, as of the last frame.
+    /// What there is for both, as of the last frame and without zoom: what
+    /// is compared from one frame to the next changes with the zoom too.
     room: Pixels,
 }
 
@@ -90,8 +91,12 @@ impl Beside {
         self.extent() != Extent::Beside
     }
 
-    /// How wide the side is.
+    /// How wide the side is on the screen.
     pub(super) fn width(&self) -> Pixels {
+        (self.unzoomed() * zoom::factor()).round()
+    }
+
+    fn unzoomed(&self) -> Pixels {
         if self.is_whole() {
             return self.room;
         }
@@ -104,7 +109,7 @@ impl Beside {
         if self.is_whole() {
             return;
         }
-        let width = width.clamp(SIDE, self.room - TERMINALS);
+        let width = zoom::without(width).clamp(SIDE, self.room - TERMINALS);
         self.share = Some(width / self.room);
     }
 }
@@ -198,7 +203,7 @@ impl Workspace {
     ) {
         let was_whole = self.is_side_whole();
         let was_alone = self.beside.extent() == Extent::Alone;
-        self.beside.room = room;
+        self.beside.room = zoom::without(room);
         // A question opens by itself only where it covers no terminal.
         if was_alone != (self.beside.extent() == Extent::Alone) {
             cx.defer_in(window, |this, window, cx| this.show_selection(window, cx));
@@ -237,33 +242,31 @@ impl Workspace {
     }
 
     /// The page of what is on the side.
-    pub(super) fn side_page(
-        &self,
-        look: Look,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    pub(super) fn side_page(&self, look: Look, cx: &mut Context<Self>) -> Option<AnyElement> {
         let page = match self.side()? {
             Side::Changes => self.review_page(look, cx),
-            Side::Questions => Some(self.questions_page(look, window, cx)),
+            Side::Questions => Some(self.questions_page(look, cx)),
             Side::Sheet => self.sheet_page(look, cx),
         }?;
-        // What it says is read, and follows the zoom.
-        let zoomed = div().size_full().text_size(zoom::read(TEXT_SIZE));
-        Some(zoomed.child(page).into_any_element())
+        Some(
+            div()
+                .size_full()
+                .text_size(TEXT_SIZE)
+                .child(page)
+                .into_any_element(),
+        )
     }
 
     /// The same to the right of the terminals, when that is where it is.
     pub(super) fn side_beside(
         &self,
         look: Look,
-        window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
         if self.is_side_whole() {
             return None;
         }
-        let page = self.side_page(look, window, cx)?;
+        let page = self.side_page(look, cx)?;
         let colors = look.colors;
         let edge = div()
             .id("side-edge")

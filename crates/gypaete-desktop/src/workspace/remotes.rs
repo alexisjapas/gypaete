@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use gpui::{AnyElement, ClickEvent, Context, SharedString, Task, Window, div, prelude::*, px};
+use gpui::{AnyElement, ClickEvent, Context, SharedString, Task, Window, div, prelude::*};
 use gypaete_client::{ClientError, RemoteBranch, WorktreeInfo};
 
 use super::look::{Look, Tip, button, small, small_said};
@@ -15,6 +15,7 @@ use crate::drawn::Named as _;
 use crate::places::Place;
 use crate::theme::Words as _;
 use crate::voices::Voices;
+use crate::zoom::px;
 use crate::{describe, settings, status};
 
 /// How long what a remote said is good for.

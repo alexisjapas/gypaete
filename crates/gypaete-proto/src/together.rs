@@ -1,6 +1,7 @@
 //! Worktrees that are merged at once (ADR 0044).
 
 use crate::message::{SessionId, StartSession, start_from_wire, start_to_wire};
+use crate::review::{Review, review_from_wire, review_to_wire};
 use crate::{ProtocolError, wire};
 
 /// A worktree to merge, by its name, at the commit the user knows of.
@@ -103,6 +104,8 @@ pub struct Together {
     pub agent: Option<SessionId>,
     /// How many commits that agent made.
     pub repairs: u64,
+    /// Where the review of them is, when they are reviewed (ADR 0058).
+    pub review: Option<Review>,
 }
 
 /// How far that is.
@@ -117,6 +120,9 @@ pub enum TogetherStep {
     /// The tests failed, in this way. An agent can be asked to repair.
     Failed(String),
     Repairing,
+    /// The tests succeeded, and an agent that did not write what was
+    /// repaired reads it.
+    Reviewing,
     /// The tests succeeded, and the user has to agree: for this reason, or
     /// for what an agent repaired when there is none.
     Passed(String),
@@ -149,6 +155,9 @@ pub struct MergedTogether {
     /// For each whose agent resolved a conflict, a sentence that names the
     /// files.
     pub resolved: Vec<String>,
+    /// The names of those that would have been merged without the user, by
+    /// the rule that is tried without being followed (ADR 0058).
+    pub would_go: Vec<String>,
 }
 
 fn candidates_to_wire(candidates: &[Candidate]) -> Vec<wire::Candidate> {
@@ -286,6 +295,7 @@ pub(crate) fn together_to_wire(together: &Together) -> wire::Together {
         TogetherStep::Merging => (Step::Merging, ""),
         TogetherStep::Failed(how) => (Step::Failed, how.as_str()),
         TogetherStep::Repairing => (Step::Repairing, ""),
+        TogetherStep::Reviewing => (Step::Reviewing, ""),
         TogetherStep::Passed(why) => (Step::Passed, why.as_str()),
         TogetherStep::Stopped(why) => (Step::Stopped, why.as_str()),
     };
@@ -307,6 +317,7 @@ pub(crate) fn together_to_wire(together: &Together) -> wire::Together {
         tests: session(&together.tests),
         agent: session(&together.agent),
         repairs: together.repairs,
+        review: together.review.as_ref().map(review_to_wire),
     }
 }
 
@@ -319,6 +330,7 @@ pub(crate) fn together_from_wire(together: wire::Together) -> Together {
         Step::Merging => TogetherStep::Merging,
         Step::Failed => TogetherStep::Failed(words),
         Step::Repairing => TogetherStep::Repairing,
+        Step::Reviewing => TogetherStep::Reviewing,
         Step::Passed => TogetherStep::Passed(words),
         Step::Stopped => TogetherStep::Stopped(words),
     };
@@ -336,6 +348,7 @@ pub(crate) fn together_from_wire(together: wire::Together) -> Together {
         tests: session(together.tests),
         agent: session(together.agent),
         repairs: together.repairs,
+        review: together.review.map(review_from_wire),
     }
 }
 
@@ -347,6 +360,7 @@ pub(crate) fn merged_to_wire(merged: &MergedTogether) -> wire::MergedTogether {
         left: merged.left.clone(),
         round: merged.round,
         resolved: merged.resolved.clone(),
+        would_go: merged.would_go.clone(),
     }
 }
 
@@ -358,5 +372,6 @@ pub(crate) fn merged_from_wire(merged: wire::MergedTogether) -> MergedTogether {
         left: merged.left,
         round: merged.round,
         resolved: merged.resolved,
+        would_go: merged.would_go,
     }
 }

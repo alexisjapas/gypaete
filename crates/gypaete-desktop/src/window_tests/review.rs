@@ -16,7 +16,7 @@ fn changes<R>(harness: &mut Harness, look: impl FnOnce(&Changes) -> R) -> Option
 }
 
 /// Draws frames until the changes that are shown satisfy `done`.
-fn wait_for_changes(harness: &mut Harness, what: &str, done: impl Fn(&Changes) -> bool) {
+pub(super) fn wait_for_changes(harness: &mut Harness, what: &str, done: impl Fn(&Changes) -> bool) {
     let deadline = Instant::now() + TIMEOUT;
     loop {
         harness.draw();
@@ -33,7 +33,7 @@ fn wait_for_changes(harness: &mut Harness, what: &str, done: impl Fn(&Changes) -
 
 /// Opens the changes of the place that is shown, with all the room: the keys
 /// are for them then.
-fn open_whole(harness: &mut Harness) {
+pub(super) fn open_whole(harness: &mut Harness) {
     harness.press("ctrl-shift-d");
     harness.draw();
     harness.press("ctrl-shift-f");
@@ -42,7 +42,7 @@ fn open_whole(harness: &mut Harness) {
 }
 
 /// Whether all there is to read of what is not folded is there.
-fn all_is_read(changes: &Changes) -> bool {
+pub(super) fn all_is_read(changes: &Changes) -> bool {
     !changes.rows().is_empty()
         && !changes
             .rows()
@@ -79,7 +79,7 @@ impl List {
 
 /// A worktree `fix` with one tab, whose branch changed files in every way,
 /// and that holds what is not committed.
-fn a_worktree_with_changes(harness: &mut Harness) -> (PathBuf, PathBuf, SessionId) {
+pub(super) fn a_worktree_with_changes(harness: &mut Harness) -> (PathBuf, PathBuf, SessionId) {
     let (app, path, session) = a_worktree_with_a_tab(harness);
     let work = PathBuf::from(path);
     write(&app, "src/list.rs", LIBRARY);
@@ -932,7 +932,7 @@ fn the_changes_follow_the_zoom() {
     harness.press("n n n n");
     harness.draw();
     let line = harness.part("change-line:3:4");
-    let tabs = harness.part("new-tab");
+    let tab = harness.part("new-tab");
     // 110, 125, 150, 175, 200.
     harness.press("ctrl-+ ctrl-+ ctrl-+ ctrl-+ ctrl-+");
     harness.draw();
@@ -940,7 +940,8 @@ fn the_changes_follow_the_zoom() {
     let zoomed = harness.part("change-line:3:4");
     assert_eq!(zoomed.size.height, line.size.height * 2.);
     assert!(zoomed.origin.y > line.origin.y, "the lines above grew too");
-    assert_eq!(harness.part("new-tab"), tabs, "the rest keeps its size");
+    let larger = harness.part("new-tab").size;
+    assert_eq!(larger.width, tab.size.width * 2., "so does the rest");
     harness.press("ctrl-0");
     harness.draw();
     assert_eq!(harness.part("change-line:3:4"), line);

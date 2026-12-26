@@ -15,7 +15,7 @@
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 
-use gpui::{ClickEvent, Context, Div, SharedString, Stateful, div, prelude::*, px};
+use gpui::{ClickEvent, Context, Div, SharedString, Stateful, div, prelude::*};
 use gypaete_client::SessionInfo;
 
 use super::look::{Look, Tip, small};
@@ -25,6 +25,7 @@ use crate::marks::MARK;
 use crate::places::{self, Place};
 use crate::status::Mark;
 use crate::theme::TEXT_FONT;
+use crate::zoom::px;
 
 /// What the list folds, and what the user folded or unfolded.
 #[derive(Debug, Default)]

@@ -2,9 +2,7 @@
 //! said between the tabs and the terminal, where it covers nothing and takes
 //! no key. Nothing is prevented, and nothing has to be answered.
 
-use gpui::{
-    AnyElement, ClickEvent, Context, FontWeight, SharedString, Window, div, prelude::*, px,
-};
+use gpui::{AnyElement, ClickEvent, Context, FontWeight, SharedString, Window, div, prelude::*};
 use gypaete_client::{AgentInfo, SessionId, SessionInfo};
 
 use super::Workspace;
@@ -12,13 +10,15 @@ use super::look::{Look, button, small};
 use crate::drawn::Named as _;
 use crate::places::Place;
 use crate::status;
+use crate::zoom::px;
 
-/// Whether an agent runs in a session. One that was typed in a terminal is
-/// not known: the program of the session is a shell.
+/// Whether an agent that can write runs in a session: a reviewer cannot, its
+/// tools that write are denied. One that was typed in a terminal is not
+/// known: the program of the session is a shell.
 fn runs_an_agent(session: &SessionInfo, agents: &[AgentInfo]) -> bool {
     let name = status::agent(session);
     let is_one = !session.agent.is_empty() || agents.iter().any(|agent| agent.name == name);
-    is_one && !session.stopped && session.exit.is_none()
+    is_one && !session.is_reviewer() && !session.stopped && session.exit.is_none()
 }
 
 /// The agents that run in the same folder as that of `session`: in the same
@@ -128,7 +128,7 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use gypaete_client::{Exit, Status};
+    use gypaete_client::{Exit, SessionReview, Status};
     use gypaete_term::GridSize;
 
     use super::*;
@@ -207,6 +207,11 @@ mod tests {
             exit: Some(Exit { code: Some(0) }),
             ..second.clone()
         };
+        let mut reviewer = second.clone();
+        reviewer.review = Some(SessionReview::Reviewer);
+        assert_eq!(said(&[first.clone(), reviewer.clone()]), None);
+        assert_eq!(said(&[reviewer, first.clone()]), None);
+
         let shell = session("2", "/bin/bash", "");
         let elsewhere = session("2", "claude", "fix");
         for other in [stopped, ended, shell.clone(), elsewhere] {

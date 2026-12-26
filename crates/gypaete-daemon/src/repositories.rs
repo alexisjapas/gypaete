@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 
-use gypaete_git::{Checkout, Git, GitError, Worktree};
+use gypaete_git::{Against, Checkout, Git, GitError, Worktree};
 use gypaete_proto::{
     Card, Comparison, ErrorCode, ErrorReply, InWorktree, PointAnswer, Readiness, RepositoryInfo,
     Review, ReviewStep, SessionId, SessionInfo, Status, Together, WorktreeInfo,
@@ -24,13 +24,15 @@ use gypaete_proto::{
 use serde_json::{Value, json};
 
 use crate::combine::{self, Answers};
+use crate::dry_run;
 use crate::files;
 use crate::in_the_way::Trying;
 use crate::launcher::Report;
 use crate::names;
 use crate::ready::{Mark, Marks};
 use crate::remotes::Remotes;
-use crate::reviews::{self, Kept, Next};
+use crate::reviews::{self, Kept, Next, Since};
+use crate::together::Merge;
 
 const FILE_NAME: &str = "repositories.json";
 
@@ -1091,20 +1093,12 @@ impl Repositories {
         };
         let before = said_before.and_then(|mark| mark.review).filter(|_| wants);
         let next = wants.then(|| {
-            // Whether its author changed anything since the last review, but
-            // for what came from the main working tree.
-            let changed = before.as_ref().is_none_or(|before| {
-                before.review.head != worktree.head
-                    && self
-                        .git
-                        .commits_after(
-                            &worktree.path,
-                            &worktree.head,
-                            &[&before.review.head, &main.head],
-                        )
-                        .map_or(true, |made| made.iter().any(|one| one.parents.len() < 2))
-            });
-            reviews::next(before.as_ref(), &reviewing.answers, changed)
+            let done = before
+                .as_ref()
+                .map(|before| self.done_since(worktree, before.read_last(), &main.head))
+                .unwrap_or_default();
+            let base = main.branch.as_deref().unwrap_or("the main branch");
+            reviews::next(before.as_ref(), &reviewing.answers, done, base)
         });
         let (kept, plan) = match next {
             None => (None, None),
@@ -1120,6 +1114,7 @@ impl Repositories {
                 round,
                 since,
                 earlier,
+                resolution,
             }) => {
                 let kept = Kept {
                     review: Review {
@@ -1135,6 +1130,7 @@ impl Repositories {
                     since,
                     earlier,
                     agreed: None,
+                    resolution: resolution.map(|resolution| *resolution),
                 };
                 let plan = self.plan(&known, main, worktree, &name);
                 (Some(kept), Some(plan))
@@ -1164,6 +1160,40 @@ impl Repositories {
         })
     }
 
+    /// What the author of a worktree did since the commit `read`: what it
+    /// changed, and what it resolved by hand while it took the main working
+    /// tree in (ADR 0058). What git cannot tell is taken for a change.
+    fn done_since(&self, worktree: &Worktree, read: &str, main: &str) -> Since {
+        if read == worktree.head {
+            return Since::default();
+        }
+        let unknown = Since {
+            changed: true,
+            ..Since::default()
+        };
+        let path = &worktree.path;
+        let Ok(made) = self.git.commits_after(path, &worktree.head, &[read, main]) else {
+            return unknown;
+        };
+        let mut done = Since::default();
+        for one in made {
+            if one.parents.len() < 2 {
+                done.changed = true;
+                continue;
+            }
+            let Ok(files) = self.git.resolved_in(path, &one.commit) else {
+                return unknown;
+            };
+            if !files.is_empty() {
+                done.merges.push(one.commit);
+                done.files.extend(files);
+            }
+        }
+        done.files.sort_unstable();
+        done.files.dedup();
+        done
+    }
+
     /// What a reviewer of the worktree `name` is to be told, besides what was
     /// asked and what is kept of earlier reviews.
     fn plan(&self, known: &Known, main: &Worktree, worktree: &Worktree, name: &str) -> Plan {
@@ -1191,6 +1221,40 @@ impl Repositories {
             commits,
             rules,
         }
+    }
+
+    /// What a reviewer is to be told of what an agent repaired in the folder
+    /// of a merge, and what that agent did since the commit `read` of the
+    /// last review. `None` when the repository has its work not reviewed.
+    pub(crate) fn plan_of_repair(
+        &self,
+        merge: &Merge,
+        read: Option<&str>,
+    ) -> Option<(Plan, Since)> {
+        let known = self.resolve(&merge.repository, None).ok()?;
+        if !known.review {
+            return None;
+        }
+        let commits = self
+            .git
+            .commit_messages(&merge.folder, &merge.tested, &[&merge.combined])
+            .unwrap_or_default();
+        let plan = Plan {
+            repository: known.name.clone(),
+            worktree: gypaete_proto::local::MERGING_FOLDER.to_owned(),
+            branch: String::new(),
+            base_branch: merge.branch.clone(),
+            head: merge.tested.clone(),
+            base: merge.combined.clone(),
+            main_head: merge.combined.clone(),
+            commits,
+            rules: std::fs::read_to_string(merge.root.join(REVIEW_RULES)).ok(),
+        };
+        let done = Since {
+            changed: read.is_none_or(|read| read != merge.tested),
+            ..Since::default()
+        };
+        Some((plan, done))
     }
 
     /// Keeps where the review of the worktree at `path`, said to be ready at
@@ -1316,6 +1380,74 @@ impl Repositories {
             error.message.push_str(". Nothing was merged");
             error
         })
+    }
+
+    /// Notes that the user merged a worktree at `head` into the main branch,
+    /// which was at `main`, and whether the rule that is tried would have let
+    /// it go without them (ADR 0058), which is returned. Nothing depends on
+    /// it: what goes wrong is only logged.
+    pub(crate) fn note_merged(
+        &self,
+        repository: &str,
+        worktree: &Worktree,
+        main: &str,
+        head: &str,
+        checked: bool,
+    ) -> bool {
+        let noted = self.try_to_note_merged(repository, worktree, main, head, checked);
+        noted.unwrap_or_else(|error| {
+            log::warn!("a merge was not noted for the dry run: {}", error.message);
+            false
+        })
+    }
+
+    fn try_to_note_merged(
+        &self,
+        repository: &str,
+        worktree: &Worktree,
+        main: &str,
+        head: &str,
+        checked: bool,
+    ) -> Result<bool, ErrorReply> {
+        let path = &worktree.path;
+        let base = self.git.common_ancestor(path, main, head);
+        let base = (base.map_err(git_error)?)
+            .ok_or_else(|| failed("it has no commit in common with the main branch"))?;
+        let changes = self
+            .git
+            .changes(path, &base, Against::Commit(head), usize::MAX)
+            .map_err(git_error)?;
+        let marks = self.marks()?;
+        let mark = marks
+            .iter()
+            .find(|mark| mark.path == *path && mark.head == head);
+        let review = mark
+            .and_then(|mark| mark.review.as_ref())
+            .map(|kept| &kept.review);
+        // What only came from the main branch was read there.
+        let unread = match review {
+            Some(review) if review.head != head => {
+                let since = self.git.commit_messages(path, head, &[&review.head, main]);
+                !since.map_err(git_error)?.is_empty()
+            }
+            _ => false,
+        };
+        let kept_back = dry_run::needs_the_user(&changes, review, unread);
+        let would_go = kept_back.is_none();
+        let merged = dry_run::Merged {
+            at_unix_ms: crate::registry::now_ms(),
+            repository,
+            worktree: &name_of(1, worktree),
+            base: &base,
+            head,
+            checked,
+            files: changes.files.len() as u64 + changes.left_out,
+            reviews: review.map_or(0, |review| review.round),
+            points_open: review.map_or(0, Review::points_open),
+            kept_back,
+        };
+        dry_run::keep(&self.data_dir, &merged)?;
+        Ok(would_go)
     }
 
     /// Deletes a worktree, unless there is a session in it that was not
@@ -1467,7 +1599,9 @@ impl Repositories {
             }
         }
         if let Some(head) = merge {
-            self.merge(usable(&listed[0])?, worktree, head)?;
+            let main = usable(&listed[0])?;
+            self.merge(main, worktree, head)?;
+            self.note_merged(&known.name, worktree, &main.head, head, false);
         }
         // From here on it is merged, if it was to be: whoever asked is not
         // to think that nothing was done.

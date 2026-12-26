@@ -17,6 +17,7 @@ mod asked;
 mod changes;
 mod combine;
 mod connection;
+mod dry_run;
 mod environment;
 mod files;
 mod handovers;

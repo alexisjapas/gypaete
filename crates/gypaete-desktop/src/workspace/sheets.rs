@@ -11,8 +11,7 @@ use std::collections::HashSet;
 
 use gpui::{
     AnyElement, App, ClickEvent, ClipboardItem, Context, FocusHandle, KeyDownEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, SharedString, Window, div, prelude::*, px,
-    relative,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, SharedString, Window, div, prelude::*, relative,
 };
 use gypaete_client::{Document, SessionId, Sheet};
 
@@ -25,7 +24,7 @@ use crate::drawn::Named as _;
 use crate::marks::{self, PanelSign};
 use crate::prose::{self, Block, Selectable};
 use crate::theme::TITLE_FONT;
-use crate::zoom;
+use crate::zoom::px;
 
 pub(super) struct Sheets {
     /// The sheet on the side, until it is closed or another agent is looked
@@ -403,7 +402,7 @@ impl Workspace {
                     .min_w_0()
                     .truncate()
                     .font_family(TITLE_FONT)
-                    .text_size(zoom::read(px(17.)))
+                    .text_size(px(17.))
                     .child(SharedString::from(format!("{name} explains"))),
             )
             .children(steps)
@@ -493,7 +492,7 @@ impl Workspace {
                                 .pt(px(2.))
                                 .pb(px(8.))
                                 .font_family(TITLE_FONT)
-                                .text_size(zoom::read(px(21.)))
+                                .text_size(px(21.))
                                 .line_height(relative(1.25))
                                 .child(SharedString::from(sheet.title.clone())),
                         )

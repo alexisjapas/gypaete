@@ -2,7 +2,7 @@
 //! message in its terminal (ADR 0032): only while it is at rest, and they
 //! are let go of only once it is seen to have started on them.
 
-use gpui::{AnyElement, ClickEvent, Context, SharedString, Task, div, prelude::*, px};
+use gpui::{AnyElement, ClickEvent, Context, SharedString, Task, div, prelude::*};
 use gypaete_client::{SessionId, SessionInfo, Status};
 
 use super::super::Workspace;
@@ -10,6 +10,7 @@ use super::super::look::{Look, Tip, button, mark_color, small};
 use crate::comments::{self, Comment};
 use crate::drawn::Named as _;
 use crate::places::{self, Place};
+use crate::zoom::px;
 use crate::{describe, status};
 
 /// Comments that were handed to an agent.
