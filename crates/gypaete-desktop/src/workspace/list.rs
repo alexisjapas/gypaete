@@ -247,6 +247,9 @@ impl Workspace {
         if let Some(words) = self.in_the_way_on_the_line(place, tabs) {
             return Some(words);
         }
+        if let Some(words) = self.mains_in_words(place, tabs) {
+            return Some(words);
+        }
         let readiness = self
             .worktree(place)
             .and_then(|known| known.readiness.as_ref());
@@ -653,12 +656,16 @@ impl Workspace {
                     SMALL_TEXT_SIZE,
                 ) + px(18. + 9.)
             });
+            let join = self.words_of_join(&place).map_or(Pixels::ZERO, |words| {
+                small(&Voices::ours(words)) + px(16. + 9.)
+            });
             (name + distance).max(badge)
                 + count
                 + tie
                 + plus
                 + end
                 + together
+                + join
                 + px(16. + 20. + 16. + 9.)
         });
         lines.fold(brand.max(footer), Pixels::max) + AROUND_WORDS
@@ -849,6 +856,7 @@ impl Workspace {
             cx,
         );
         let together = self.group_button(index, place, selected, look, cx);
+        let join = self.join_button(index, place, selected, look, cx);
         let thread_of_place = self.thread_of(place);
         let lit = self.is_lit(place);
         let bold = selected || waiting;
@@ -959,6 +967,7 @@ impl Workspace {
             .children(on)
             .children(end)
             .children(together)
+            .children(join)
             .children(noted)
             // A terminal outside of the repositories is opened from its
             // line, on its computer.

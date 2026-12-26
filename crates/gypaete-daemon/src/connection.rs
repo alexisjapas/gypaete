@@ -174,8 +174,13 @@ fn serve_client(mut stream: UnixStream, id: u64, events: &SyncSender<Event>, ide
             elsewhere = Some(computer.clone());
             continue;
         }
-        if elsewhere.is_some() {
+        if let Some(computer) = &elsewhere {
             from_elsewhere(&mut message.request);
+            if matches!(message.request, ClientRequest::ListMains { follow: true })
+                && events.send(Event::FollowedBy(computer.clone())).is_err()
+            {
+                return;
+            }
         }
         let event = Event::ClientRequest {
             client: id,
@@ -198,7 +203,9 @@ fn serve_client(mut stream: UnixStream, id: u64, events: &SyncSender<Event>, ide
 fn from_elsewhere(request: &mut ClientRequest) {
     match request {
         ClientRequest::CreateSession(create) => create.env.clear(),
-        ClientRequest::StartSession { start, .. } => start.env.clear(),
+        ClientRequest::StartSession { start, .. } | ClientRequest::JoinMain { start, .. } => {
+            start.env.clear();
+        }
         ClientRequest::ListAgents { path } => path.clear(),
         _ => {}
     }

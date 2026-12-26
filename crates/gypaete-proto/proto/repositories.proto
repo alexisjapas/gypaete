@@ -7,6 +7,7 @@ package gypaete;
 import "forge.proto";
 import "merging.proto";
 import "proposals.proto";
+import "sessions.proto";
 import "together.proto";
 
 // A git repository the daemon was told about: it can create worktrees of
@@ -64,10 +65,14 @@ message Worktree {
   // The pull request of its branch, as of the last time the forge was asked
   // (`PullRequestRequest`). Absent when it has none, and when the forge was
   // not asked since the daemon started.
-  PullRequest pull_request = 13;
+  PullRequest pull_request = 14;
   // The work of the worktrees of its repository is merged by pull request, as
   // its user chose (ADR 0065): `MergeWorktree` has the forge do it.
-  bool by_pull_request = 14;
+  bool by_pull_request = 15;
+  // For the main working tree: where the main branch of the same repository
+  // is on each paired computer that has something it lacks (ADR 0053).
+  // Empty for the others.
+  repeated OtherMain mains = 13;
   // Set for the folder where several worktrees are put together, and tested,
   // before they are merged: it is not the work of anyone. At most one in a
   // repository.
@@ -86,6 +91,59 @@ message RemoteBranch {
   // Why the remotes of the repository could not be asked the last time they
   // were; empty when they answered, or were not asked yet.
   string trouble = 5;
+}
+
+// The main branch of a repository on a paired computer, as of the last time
+// it was fetched, for one that has commits this one lacks, or that could not
+// be followed.
+message OtherMain {
+  // The name this computer gave the other one.
+  string computer = 1;
+  // How many commits the main branch here has that it lacks, and the other
+  // way. Both main branches parted when neither is zero.
+  uint64 ahead = 2;
+  uint64 behind = 3;
+  // Why it could not be fetched, or why the main branch here was not brought
+  // forward to it; empty when nothing went wrong.
+  string trouble = 4;
+}
+
+// Asks where the main branch of every repository is: what a paired computer
+// follows (ADR 0053).
+message ListMains {
+  // From now on, send `mains_changed` whenever one moves.
+  bool follow = 1;
+}
+
+// The branch that the main working tree of a repository has checked out.
+message MainBranch {
+  // The name of the repository on this daemon.
+  string repository = 1;
+  // Where its main working tree is.
+  string path = 2;
+  // Empty when it is on no branch.
+  string branch = 3;
+  // Empty while it has no commit.
+  string head = 4;
+  // As in `Repository`.
+  repeated string first_commits = 5;
+}
+
+message MainList {
+  repeated MainBranch mains = 1;
+}
+
+// Brings the main branch of a paired computer into the one here (ADR 0053):
+// forward when that loses nothing, else with a merge commit, tested first by
+// the script of the repository when it has one. An agent is started on it
+// when the two conflict.
+message JoinMain {
+  // As in `ListChanges`.
+  string repository = 1;
+  // The name this computer gave the other one.
+  string computer = 2;
+  // What the tests, or the agent, are started with.
+  StartSession start = 3;
 }
 
 // Makes a repository known. Asking again for one that is known changes

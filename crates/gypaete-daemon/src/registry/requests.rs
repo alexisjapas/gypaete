@@ -376,6 +376,12 @@ impl Registry {
             } => {
                 self.fetch(request, repository, unless_within_seconds);
             }
+            ClientRequest::ListMains { follow } => self.list_mains(request, follow),
+            ClientRequest::JoinMain {
+                repository,
+                computer,
+                start,
+            } => self.join_main(request, repository, computer, start),
             ClientRequest::ReadChange(read) => {
                 self.work(request, Work::Reads, move |all| {
                     all.read_change(&read).map(ServerReply::ChangedLines)

@@ -476,6 +476,10 @@ pub struct WorktreeInfo {
     /// repository that were closed since, and waits for the user there (ADR
     /// 0061). Empty for the others, and from a daemon of before.
     pub proposals: Vec<Proposal>,
+    /// For the main working tree: the main branch of each paired computer
+    /// that has commits it lacks, or that could not be followed (ADR 0053).
+    /// Empty for the others, and from a daemon of before.
+    pub mains: Vec<OtherMain>,
     /// The pull request of its branch, as of the last time the forge was
     /// asked. `None` when it has none, and when the forge was not asked.
     pub pull_request: Option<PullRequest>,
@@ -483,6 +487,45 @@ pub struct WorktreeInfo {
     /// as its user chose (ADR 0065): [`ClientRequest::MergeWorktree`] has the
     /// forge do it.
     pub by_pull_request: bool,
+}
+
+/// The main branch of the same repository on a paired computer, as of the
+/// last time it was fetched (ADR 0053).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OtherMain {
+    /// The name this computer gave the other one.
+    pub computer: String,
+    /// How many commits the main branch here has that it lacks.
+    pub ahead: u64,
+    /// How many commits it has that the main branch here lacks.
+    pub behind: u64,
+    /// Why it could not be fetched, or why the main branch here was not
+    /// brought forward to it; empty when nothing went wrong.
+    pub trouble: String,
+}
+
+impl OtherMain {
+    /// Whether each of the two has commits the other lacks: they are joined
+    /// on request only.
+    pub fn has_parted(&self) -> bool {
+        self.ahead > 0 && self.behind > 0
+    }
+}
+
+/// The branch that the main working tree of a repository has checked out:
+/// what a paired computer follows (ADR 0053).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MainBranch {
+    /// The name of the repository on the daemon that tells it.
+    pub repository: String,
+    /// Where its main working tree is.
+    pub path: String,
+    /// Empty when it is on no branch.
+    pub branch: String,
+    /// The commit it has; empty while it has none.
+    pub head: String,
+    /// [`RepositoryInfo::first_commits`].
+    pub first_commits: Vec<String>,
 }
 
 /// The branch of a remote that has the name of a local one, as of the last
@@ -876,6 +919,25 @@ pub enum ClientRequest {
         /// goes wrong, and can be asked for a password.
         unless_within_seconds: u64,
     },
+    /// Asks where the main branch of every repository is (ADR 0053).
+    /// Answered with [`ServerReply::Mains`].
+    ListMains {
+        /// Sends [`ServerEvent::MainsChanged`] from now on.
+        follow: bool,
+    },
+    /// Brings the main branch of a paired computer into the one here (ADR
+    /// 0053): forward when that loses nothing, else with a merge commit,
+    /// tested first when the repository has tests. An agent is started on
+    /// it when the two conflict. Answered with [`ServerReply::Note`], what
+    /// was done in words for the user, with [`ServerReply::Ok`] when the
+    /// two are being tested apart, as worktrees merged together are, or with
+    /// the [`ServerReply::Session`] of that agent.
+    JoinMain {
+        repository: String,
+        computer: String,
+        /// What the tests, or the agent, are started with.
+        start: StartSession,
+    },
     /// Asks for the lines of one of those files. Answered with
     /// [`ServerReply::ChangedLines`].
     ReadChange(ReadChange),
@@ -1087,8 +1149,10 @@ pub enum ServerReply {
     /// same order.
     Agents(Vec<AgentInfo>),
     ProposedName(String),
-    /// What the agent that starts a turn is told with what it was asked.
+    /// What the agent that starts a turn is told with what it was asked, or
+    /// what became of a [`ClientRequest::JoinMain`].
     Note(String),
+    Mains(Vec<MainBranch>),
     Comparison(Comparison),
     Changes(WorktreeChanges),
     ChangedLines(ChangedLines),
@@ -1142,6 +1206,9 @@ pub enum ServerEvent {
     /// An agent said something new of the limits of its account: a list
     /// that was asked for is out of date.
     UsageChanged,
+    /// A main branch moved, or a repository came or went: where all of them
+    /// are now. Only for a client that follows them.
+    MainsChanged(Vec<MainBranch>),
     /// The daemon was asked to stop every session and to stop, and does it
     /// next. A client that starts a daemon when it finds none must not do
     /// it when this one hangs up.
@@ -1571,6 +1638,21 @@ impl WireMessage for ClientMessage {
             ),
             ClientRequest::StopDaemon => (None, Body::StopDaemon(wire::StopDaemon {})),
             ClientRequest::Quit => (None, Body::Quit(wire::Quit {})),
+            ClientRequest::ListMains { follow } => {
+                (None, Body::ListMains(wire::ListMains { follow: *follow }))
+            }
+            ClientRequest::JoinMain {
+                repository,
+                computer,
+                start,
+            } => (
+                None,
+                Body::JoinMain(wire::JoinMain {
+                    repository: repository.clone(),
+                    computer: computer.clone(),
+                    start: Some(start_to_wire(start)),
+                }),
+            ),
             ClientRequest::ComesFrom { computer } => (
                 None,
                 Body::ComesFrom(wire::ComesFrom {
@@ -1816,6 +1898,14 @@ impl WireMessage for ClientMessage {
             },
             Some(Body::StopDaemon(wire::StopDaemon {})) => ClientRequest::StopDaemon,
             Some(Body::Quit(wire::Quit {})) => ClientRequest::Quit,
+            Some(Body::ListMains(list)) => ClientRequest::ListMains {
+                follow: list.follow,
+            },
+            Some(Body::JoinMain(join)) => ClientRequest::JoinMain {
+                repository: join.repository,
+                computer: join.computer,
+                start: start_from_wire(join.start.unwrap_or_default())?,
+            },
             Some(Body::ComesFrom(from)) => ClientRequest::ComesFrom {
                 computer: from.computer,
             },
@@ -1870,6 +1960,7 @@ impl WireMessage for ServerMessage {
                         Body::ProposedName(wire::ProposedName { name: name.clone() })
                     }
                     ServerReply::Note(text) => Body::Note(wire::Note { text: text.clone() }),
+                    ServerReply::Mains(mains) => Body::Mains(mains_to_wire(mains)),
                     ServerReply::Comparison(comparison) => Body::Comparison(wire::Comparison {
                         branch: comparison.branch.clone(),
                         base: comparison.base.clone(),
@@ -1958,6 +2049,16 @@ impl WireMessage for ServerMessage {
                                     .as_ref()
                                     .map(pull_request_to_wire),
                                 by_pull_request: worktree.by_pull_request,
+                                mains: worktree
+                                    .mains
+                                    .iter()
+                                    .map(|main| wire::OtherMain {
+                                        computer: main.computer.clone(),
+                                        ahead: main.ahead,
+                                        behind: main.behind,
+                                        trouble: main.trouble.clone(),
+                                    })
+                                    .collect(),
                             })
                             .collect(),
                     }),
@@ -2017,6 +2118,7 @@ impl WireMessage for ServerMessage {
                         Body::MergedTogether(merged_to_wire(merged))
                     }
                     ServerEvent::UsageChanged => Body::UsageChanged(wire::UsageChanged {}),
+                    ServerEvent::MainsChanged(mains) => Body::MainsChanged(mains_to_wire(mains)),
                     ServerEvent::Quitting => Body::Quitting(wire::Quitting {}),
                 },
             ),
@@ -2068,6 +2170,7 @@ impl WireMessage for ServerMessage {
             )),
             Some(Body::ProposedName(proposed)) => reply(ServerReply::ProposedName(proposed.name)),
             Some(Body::Note(note)) => reply(ServerReply::Note(note.text)),
+            Some(Body::Mains(list)) => reply(ServerReply::Mains(mains_from_wire(list))),
             Some(Body::Comparison(comparison)) => reply(ServerReply::Comparison(Comparison {
                 branch: comparison.branch,
                 base: comparison.base,
@@ -2147,6 +2250,16 @@ impl WireMessage for ServerMessage {
                             .collect(),
                         pull_request: worktree.pull_request.map(pull_request_from_wire),
                         by_pull_request: worktree.by_pull_request,
+                        mains: worktree
+                            .mains
+                            .into_iter()
+                            .map(|main| OtherMain {
+                                computer: main.computer,
+                                ahead: main.ahead,
+                                behind: main.behind,
+                                trouble: main.trouble,
+                            })
+                            .collect(),
                     })
                     .collect(),
             )),
@@ -2198,6 +2311,9 @@ impl WireMessage for ServerMessage {
                 ServerMessage::Event(ServerEvent::MergedTogether(merged_from_wire(merged)))
             }
             Some(Body::UsageChanged(_)) => ServerMessage::Event(ServerEvent::UsageChanged),
+            Some(Body::MainsChanged(list)) => {
+                ServerMessage::Event(ServerEvent::MainsChanged(mains_from_wire(list)))
+            }
             Some(Body::Quitting(_)) => ServerMessage::Event(ServerEvent::Quitting),
             None => ServerMessage::Unknown,
         })
@@ -2487,6 +2603,34 @@ fn repository_to_wire(repository: &RepositoryInfo) -> wire::Repository {
         first_commits: repository.first_commits.clone(),
         pull_requests: repository.pull_requests,
     }
+}
+
+fn mains_to_wire(mains: &[MainBranch]) -> wire::MainList {
+    wire::MainList {
+        mains: mains
+            .iter()
+            .map(|main| wire::MainBranch {
+                repository: main.repository.clone(),
+                path: main.path.clone(),
+                branch: main.branch.clone(),
+                head: main.head.clone(),
+                first_commits: main.first_commits.clone(),
+            })
+            .collect(),
+    }
+}
+
+fn mains_from_wire(list: wire::MainList) -> Vec<MainBranch> {
+    list.mains
+        .into_iter()
+        .map(|main| MainBranch {
+            repository: main.repository,
+            path: main.path,
+            branch: main.branch,
+            head: main.head,
+            first_commits: main.first_commits,
+        })
+        .collect()
 }
 
 fn repository_from_wire(repository: wire::Repository) -> RepositoryInfo {
@@ -2798,6 +2942,19 @@ mod tests {
             host_is_another_build: true,
             ..session(id)
         }
+    }
+
+    fn mains() -> Vec<MainBranch> {
+        vec![
+            MainBranch {
+                repository: "gypaete".to_owned(),
+                path: "/home/someone/Code/gypaete".to_owned(),
+                branch: "main".to_owned(),
+                head: "1090fda".to_owned(),
+                first_commits: vec!["aa01".to_owned()],
+            },
+            MainBranch::default(),
+        ]
     }
 
     fn repository() -> RepositoryInfo {
@@ -3207,6 +3364,13 @@ mod tests {
             },
             ClientRequest::StopDaemon,
             ClientRequest::Quit,
+            ClientRequest::ListMains { follow: true },
+            ClientRequest::ListMains { follow: false },
+            ClientRequest::JoinMain {
+                repository: "gypaete".to_owned(),
+                computer: "desktop".to_owned(),
+                start: start(),
+            },
             ClientRequest::ComesFrom {
                 computer: "desktop".to_owned(),
             },
@@ -3414,6 +3578,8 @@ mod tests {
             ServerReply::Repositories(Vec::new()),
             ServerReply::ProposedName("marmot".to_owned()),
             ServerReply::Note("It was dismissed.".to_owned()),
+            ServerReply::Mains(mains()),
+            ServerReply::Mains(Vec::new()),
             ServerReply::Lines(some_lines()),
             ServerReply::Questions(questions::tests::list()),
             ServerReply::Number(12),
@@ -3497,6 +3663,12 @@ mod tests {
                     }],
                     pull_request: None,
                     by_pull_request: false,
+                    mains: vec![OtherMain {
+                        computer: "desktop".to_owned(),
+                        ahead: 2,
+                        behind: 3,
+                        trouble: "desktop does not answer".to_owned(),
+                    }],
                 },
                 WorktreeInfo {
                     repository: "gypaete".to_owned(),
@@ -3554,6 +3726,7 @@ mod tests {
                     proposals: Vec::new(),
                     pull_request: None,
                     by_pull_request: false,
+                    mains: Vec::new(),
                 },
             ]),
             ServerReply::Worktrees(Vec::new()),
@@ -3691,6 +3864,7 @@ mod tests {
                 ServerEvent::AgentsChanged,
                 ServerEvent::QuestionsChanged,
                 ServerEvent::UsageChanged,
+                ServerEvent::MainsChanged(mains()),
                 ServerEvent::MergedTogether(MergedTogether {
                     repository: "gypaete".to_owned(),
                     base: "main".to_owned(),

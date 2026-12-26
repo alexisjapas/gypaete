@@ -48,6 +48,7 @@ impl TestDir {
             // Nothing here goes to GitHub.
             forge: Arc::new(GhCli::new("/nowhere/gh")),
             data_dir: self.0.path().join("data"),
+            others: None,
         })
         .expect("the daemon starts")
     }
@@ -604,6 +605,7 @@ fn a_client_is_told_which_of_its_program_and_the_daemon_replaced_the_other() {
         // Nothing here goes to GitHub.
         forge: Arc::new(GhCli::new("/nowhere/gh")),
         data_dir: directory.0.path().join("data"),
+        others: None,
     };
 
     let daemon = Daemon::start(config(&old)).expect("the daemon starts");

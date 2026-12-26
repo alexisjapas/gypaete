@@ -3,10 +3,11 @@
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::process::Command;
 use std::time::Duration;
 
 use crate::cli::{GitCli, refusal, said, unexpected};
-use crate::run::{NotRun, within};
+use crate::run::{self, NotRun};
 use crate::{Git as _, GitError};
 
 /// How long the remotes of a repository are given to say what they have. A
@@ -160,15 +161,23 @@ impl GitCli {
                 .env("GIT_ASKPASS", "true")
                 .env("SSH_ASKPASS_REQUIRE", "never");
         }
-        let fetched = within(FETCH, command, b"", MOST_WORDS).map_err(|error| match error {
-            NotRun::Missing => GitError::Missing,
-            NotRun::Io(error) => GitError::Run(error),
-            NotRun::NoAnswer { after } => GitError::NoAnswer { after },
-        })?;
-        if !fetched.status.success() {
-            return Err(GitError::Refused(said(&fetched.words)));
-        }
+        within(FETCH, command)?;
         Ok(self.published(directory)? != before)
+    }
+}
+
+/// Runs a git that waits for another machine, and ends it when that takes
+/// too long.
+pub(crate) fn within(limit: Duration, command: Command) -> Result<(), GitError> {
+    let ran = run::within(limit, command, b"", MOST_WORDS).map_err(|error| match error {
+        NotRun::Missing => GitError::Missing,
+        NotRun::Io(error) => GitError::Run(error),
+        NotRun::NoAnswer { after } => GitError::NoAnswer { after },
+    })?;
+    if ran.status.success() {
+        Ok(())
+    } else {
+        Err(GitError::Refused(said(&ran.words)))
     }
 }
 

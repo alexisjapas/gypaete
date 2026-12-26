@@ -74,6 +74,15 @@ pub(crate) enum Action {
         remote: String,
         commits: u64,
     },
+    /// Joins the main branch a paired computer has into the one of a main
+    /// working tree, or brings that one forward to it.
+    JoinMain {
+        place: Place,
+        /// The name its computer gives the other one.
+        computer: String,
+        /// Each has commits the other lacks.
+        parted: bool,
+    },
     /// Asks the remotes of the repository of a place what they have.
     Fetch(Place),
     /// Asks for a branch of a repository, and for what to start in its
@@ -208,6 +217,12 @@ impl Action {
             Self::Pull {
                 remote, commits, ..
             } => format!("Pull {} from {remote}", commits_in_words(*commits)),
+            Self::JoinMain {
+                computer,
+                parted: true,
+                ..
+            } => format!("Join with {computer}"),
+            Self::JoinMain { computer, .. } => format!("Bring forward to {computer}"),
             Self::Fetch(_) => "Fetch".to_owned(),
             Self::NewTask { .. } => "New task in a worktree".to_owned(),
             Self::MarkReady { ready: true, .. } => "Mark as ready to merge".to_owned(),
@@ -258,6 +273,14 @@ impl Action {
                 remote, commits, ..
             } => Voices::ours(format!("Pull {} from ", commits_in_words(*commits)))
                 .and_theirs(remote),
+            Self::JoinMain {
+                computer, parted, ..
+            } => Voices::ours(if *parted {
+                "Join with "
+            } else {
+                "Bring forward to "
+            })
+            .and_theirs(computer),
             _ => Voices::ours(self.label()),
         }
     }
@@ -289,6 +312,7 @@ impl Action {
             | Self::ShowChanges(_)
             | Self::Push { .. }
             | Self::Pull { .. }
+            | Self::JoinMain { .. }
             | Self::Fetch(_)
             | Self::MarkReady { .. }
             | Self::MergeWithoutWaiting(_)
@@ -491,6 +515,19 @@ fn with_the_remote(worktree: &WorktreeInfo) -> Vec<Action> {
     actions
 }
 
+/// What brings a main branch and those of the paired computers together,
+/// where they do not follow each other by themselves (ADR 0053).
+fn with_the_other_mains(worktree: &WorktreeInfo) -> Vec<Action> {
+    let apart = worktree.mains.iter().filter(|other| other.behind > 0);
+    apart
+        .map(|other| Action::JoinMain {
+            place: Place::of_worktree(worktree),
+            computer: other.computer.clone(),
+            parted: other.has_parted(),
+        })
+        .collect()
+}
+
 /// Everything that can be done from the line of a worktree: a tab there,
 /// what changed in it and, for one that is attached to its repository, whether its work is
 /// ready to be merged, another name for its branch and its removal. The main working tree is not one that is
@@ -512,6 +549,7 @@ pub(crate) fn of_worktree(worktree: &WorktreeInfo, agents: &[AgentInfo]) -> Vec<
     if !worktree.missing {
         actions.push(Action::ShowChanges(place.clone()));
         actions.extend(with_the_remote(worktree));
+        actions.extend(with_the_other_mains(worktree));
     }
     if place.is_attached() {
         // On no branch, there is none to merge or to rename.
@@ -845,6 +883,19 @@ mod tests {
         assert_eq!(offered("fix", false, 0, 0), ["Push the branch to origin"]);
         assert_eq!(offered("fix", true, 2, 0), ["Push 2 commits to origin"]);
         assert_eq!(offered("fix", true, 0, 1), ["Pull 1 commit from origin"]);
+        let parted = WorktreeInfo {
+            mains: vec![gypaete_client::OtherMain {
+                computer: "desktop".to_owned(),
+                ahead: 1,
+                behind: 1,
+                trouble: String::new(),
+            }],
+            ..WorktreeInfo::default()
+        };
+        assert_eq!(
+            labels(&with_the_other_mains(&parted)),
+            ["Join with desktop"]
+        );
         // What was done on both sides is first brought together by hand.
         assert!(offered("fix", true, 1, 1).is_empty());
         assert_eq!(offered("", true, 0, 0), ["Fetch"]);

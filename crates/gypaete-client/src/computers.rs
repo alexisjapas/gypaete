@@ -6,7 +6,7 @@
 //! It never starts the daemon of another computer: the link there does.
 
 use std::ffi::OsStr;
-use std::io::{self, BufRead, BufReader, Write as _};
+use std::io::{self, BufRead, BufReader, Read as _, Write as _};
 use std::mem::MaybeUninit;
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::net::UnixStream;
@@ -112,6 +112,39 @@ pub fn ask_link(
     match answer.get("error").and_then(serde_json::Value::as_str) {
         Some(why) => Err(io::Error::other(why.to_owned())),
         None => Ok(Some(answer)),
+    }
+}
+
+/// Asks the link of `directory` for the repository `repository` of the
+/// paired computer `computer`, as a `git fetch` does (ADR 0053). What is
+/// written to the connection that is returned goes to the `git upload-pack`
+/// of that computer, and what it answers is read there. An error is in the
+/// words of the link.
+pub fn fetch_through_link(
+    directory: &RuntimeDir,
+    computer: &str,
+    repository: &str,
+) -> io::Result<UnixStream> {
+    let stream = UnixStream::connect(directory.link_socket())
+        .map_err(|_| io::Error::other("no link runs, which reaches the other computers"))?;
+    let request = serde_json::json!({
+        "link": LINK_VERSION, "ask": "git", "name": computer, "repository": repository,
+    });
+    let mut both = &stream;
+    writeln!(both, "{request}")?;
+    // To the end of the line and no further: the rest is for git.
+    let mut line = Vec::new();
+    let mut byte = [0];
+    while line.last() != Some(&b'\n') {
+        if both.read(&mut byte)? == 0 {
+            return Err(io::Error::other("the link hung up"));
+        }
+        line.push(byte[0]);
+    }
+    let answer: serde_json::Value = serde_json::from_slice(&line).map_err(io::Error::other)?;
+    match answer.get("error").and_then(serde_json::Value::as_str) {
+        Some(why) => Err(io::Error::other(why.to_owned())),
+        None => Ok(stream),
     }
 }
 

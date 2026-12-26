@@ -25,8 +25,10 @@ mod forge;
 mod handovers;
 mod in_the_way;
 mod launcher;
+mod mains;
 mod messages;
 mod names;
+mod others;
 mod pictures;
 mod proposals;
 mod questions;
@@ -67,7 +69,8 @@ use crate::repositories::Repositories;
 
 pub use crate::launcher::{HostLauncher, Launch, ProcessLauncher, Report, ThreadLauncher};
 // What a `DaemonConfig` is made of, for those who start a daemon.
-pub use gypaete_git::{Forge, GhCli, Git, GitCli};
+pub use crate::others::{Following, FromComputer, OtherComputers, PairedComputer};
+pub use gypaete_git::{Forge, GhCli, Git, GitCli, Source};
 pub use gypaete_proto::local::{DATA_DIR_VARIABLE, data_dir_from_env};
 
 /// How this program names itself in a handshake.
@@ -104,6 +107,9 @@ pub struct DaemonConfig {
     /// user: the list of repositories, and the worktrees it creates. Unlike
     /// the runtime directory, it survives a reboot.
     pub data_dir: PathBuf,
+    /// The paired computers, whose main branches are followed (ADR 0053).
+    /// `None` for a daemon that follows none.
+    pub others: Option<Arc<dyn OtherComputers>>,
 }
 
 impl std::fmt::Debug for dyn HostLauncher {
@@ -283,6 +289,7 @@ impl Daemon {
             questions: Questions::open(&config.data_dir, directory.path(), events.clone()),
             agents: Agents::new(config.data_dir.clone()),
             repositories,
+            others: config.others,
             events: events.clone(),
             stop_asked: ask_to_stop.clone(),
         });

@@ -64,6 +64,9 @@ impl Workspace {
             }
             Action::Push { place, .. } => self.exchange(place, Exchange::Push, window, cx),
             Action::Pull { place, .. } => self.exchange(place, Exchange::Pull, window, cx),
+            Action::JoinMain {
+                place, computer, ..
+            } => self.join_main(place, computer, window, cx),
             Action::Fetch(place) => self.exchange(place, Exchange::Fetch, window, cx),
             Action::NewTask { repository } => self.ask_for_task(Some(repository), window, cx),
             Action::MarkReady {

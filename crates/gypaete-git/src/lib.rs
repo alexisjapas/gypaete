@@ -20,6 +20,7 @@ mod combine;
 mod commit;
 mod forge;
 mod gh;
+mod other;
 mod porcelain;
 mod remote;
 mod run;
@@ -38,6 +39,7 @@ pub use crate::forge::{
     PullRequest, PullRequestReview, PullRequestState, Words,
 };
 pub use crate::gh::GhCli;
+pub use crate::other::{Source, serve_branch};
 pub use crate::remote::Published;
 
 /// The oldest git this crate works with: the first one that merges two commits
@@ -353,6 +355,36 @@ pub trait Git: Send + Sync + fmt::Debug + 'static {
     /// Unless the user is there to answer (`attended`), nothing that would
     /// ask for a password on the screen is allowed to.
     fn fetch(&self, directory: &Path, attended: bool) -> Result<bool, GitError>;
+
+    /// Fetches the branch `branch` of the same repository on another
+    /// computer into the reference `into`, whatever that one had. Nothing
+    /// else changes: no branch, no tag, no file. Answers with the commit it
+    /// has now.
+    fn fetch_from(
+        &self,
+        directory: &Path,
+        from: &Source,
+        branch: &str,
+        into: &str,
+    ) -> Result<String, GitError> {
+        let _ = (directory, from, branch, into);
+        Err(GitError::Refused("this git cannot fetch".to_owned()))
+    }
+
+    /// The references under `under`, such as `refs/gypaete/`, each with its
+    /// commit.
+    fn references(&self, directory: &Path, under: &str) -> Result<Vec<(String, String)>, GitError> {
+        let _ = (directory, under);
+        Ok(Vec::new())
+    }
+
+    /// Has the reference `name` name `commit`, which the repository has.
+    fn set_reference(&self, directory: &Path, name: &str, commit: &str) -> Result<(), GitError> {
+        let _ = (directory, name, commit);
+        Err(GitError::Refused(
+            "this git cannot write references".to_owned(),
+        ))
+    }
 
     /// Commits the files at `paths` in the working tree at `path`, as they
     /// are on the disk, with `message`: new ones, changed ones and deleted

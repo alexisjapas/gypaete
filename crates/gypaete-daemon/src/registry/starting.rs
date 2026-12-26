@@ -20,6 +20,7 @@ use gypaete_term::{EmulatorConfig, Palette};
 use crate::connection::{HostLink, HostReader, connect_host};
 use crate::environment::About;
 use crate::launcher::{HostLauncher, Launch, Report};
+use crate::others::Refresher;
 use crate::records::Record;
 use crate::repositories::{Pending, Repositories};
 
@@ -134,6 +135,7 @@ impl Registry {
             link: self.next_link(),
             launcher: Arc::clone(&self.launcher),
             repositories: Arc::clone(&self.repositories),
+            refresher: self.mains.refresher(),
             program: self.program.clone(),
         };
         self.launch(request, pending, starting)
@@ -240,6 +242,7 @@ impl Registry {
             link: self.next_link(),
             launcher: Arc::clone(&self.launcher),
             repositories: Arc::clone(&self.repositories),
+            refresher: self.mains.refresher(),
             program: self.program.clone(),
         };
         self.resuming.push((id.clone(), vec![request]));
@@ -395,6 +398,9 @@ pub(super) struct Starting {
     pub(super) link: u64,
     pub(super) launcher: Arc<dyn HostLauncher>,
     pub(super) repositories: Arc<Repositories>,
+    /// Has the main branches of the other computers asked for again, before
+    /// a worktree is made from the ones here.
+    pub(super) refresher: Refresher,
     /// The `gypaete` program.
     pub(super) program: PathBuf,
 }
@@ -425,6 +431,7 @@ impl Starting {
             link,
             launcher,
             repositories,
+            refresher,
             program,
         } = self;
         let failed = |message: String| ErrorReply::new(ErrorCode::Failed, message);
@@ -469,6 +476,9 @@ impl Starting {
         // is created if need be, or wherever its directory happens to be.
         let place = match &worktree {
             Some(wanted) => {
+                if wanted.base.is_empty() {
+                    refresher.wait();
+                }
                 let entered = if fresh {
                     repositories.enter_new(wanted, &directory)?
                 } else {

@@ -51,6 +51,10 @@ Repositories and worktrees:
                             Have the work of its worktrees merged by pull
                             request on GitHub, through the gh program, or on
                             this machine, as by default
+  repo join <name> <computer>
+                            Join the main branch it has on a paired computer
+                            into the one here, once both have commits the
+                            other lacks: tested first, if it has tests
   worktree list [<repository>]
                             List the worktrees of one repository, or of all
   worktree remove [options] <worktree>...
@@ -197,6 +201,11 @@ pub(crate) enum Command {
     RepoPullRequests {
         repository: String,
         on: bool,
+    },
+    RepoJoin {
+        repository: String,
+        /// The paired computer whose main branch is joined.
+        computer: String,
     },
     WorktreeList {
         /// Empty for every repository.
@@ -554,12 +563,24 @@ fn parse_repo(args: Vec<String>) -> Result<Command, String> {
             .map(|(repository, on)| Command::RepoReview { repository, on }),
         Some("pull-requests") => on_or_off("repo pull-requests", &rest)
             .map(|(repository, on)| Command::RepoPullRequests { repository, on }),
+        Some("join") => match rest.as_slice() {
+            [repository, computer]
+                if !repository.starts_with('-') && !computer.starts_with('-') =>
+            {
+                Ok(Command::RepoJoin {
+                    repository: repository.clone(),
+                    computer: computer.clone(),
+                })
+            }
+            _ => Err("repo join expects a repository, then a paired computer".to_owned()),
+        },
         Some(other) => Err(format!(
-            "repo has no command {other:?}: it has add, list, remove, review and pull-requests"
+            "repo has no command {other:?}: it has add, list, remove, review, pull-requests and \
+             join"
         )),
-        None => {
-            Err("repo expects a command: add, list, remove, review or pull-requests".to_owned())
-        }
+        None => Err(
+            "repo expects a command: add, list, remove, review, pull-requests or join".to_owned(),
+        ),
     }
 }
 
@@ -1219,6 +1240,14 @@ mod tests {
                 on: true,
             })
         );
+        assert_eq!(
+            parse_words(&["repo", "join", "gypaete", "desktop"]),
+            Ok(Command::RepoJoin {
+                repository: "gypaete".to_owned(),
+                computer: "desktop".to_owned(),
+            })
+        );
+        assert!(parse_words(&["repo", "join", "gypaete"]).is_err());
     }
 
     #[test]
@@ -1249,11 +1278,11 @@ mod tests {
             (&["new", "-w"], "-w expects a value"),
             (
                 &["repo"],
-                "repo expects a command: add, list, remove, review or pull-requests",
+                "repo expects a command: add, list, remove, review, pull-requests or join",
             ),
             (
                 &["repo", "forget"],
-                "repo has no command \"forget\": it has add, list, remove, review and pull-requests",
+                "repo has no command \"forget\": it has add, list, remove, review, pull-requests and join",
             ),
             (
                 &["repo", "add", "a", "b"],

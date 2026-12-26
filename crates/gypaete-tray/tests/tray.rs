@@ -464,6 +464,7 @@ impl Desktop {
             // Nothing here goes to GitHub.
             forge: Arc::new(GhCli::new("/nowhere/gh")),
             data_dir: self.root.join("data"),
+            others: None,
         })
         .expect("the daemon starts")
     }
@@ -800,6 +801,7 @@ impl Tower {
                 git: Arc::new(GitCli::default().env("GIT_CONFIG_GLOBAL", "/dev/null")),
                 forge: Arc::new(GhCli::new("/nowhere/gh")),
                 data_dir: self.data_dir.clone(),
+                others: None,
             })
             .expect("the daemon of the other computer starts"),
         );

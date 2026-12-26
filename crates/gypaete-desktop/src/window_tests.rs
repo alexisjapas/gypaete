@@ -53,6 +53,7 @@ use crate::workspace::{
 use crate::zoom;
 
 mod gallery;
+mod mains;
 mod readme;
 
 /// The line of what is in no repository, in the list.
@@ -895,6 +896,7 @@ fn daemon_config(connector: &Connector) -> DaemonConfig {
         // writes this program.
         forge: Arc::new(GhCli::new(fake_gh(connector))),
         data_dir: connector.runtime_dir.path().join("data"),
+        others: None,
     }
 }
 

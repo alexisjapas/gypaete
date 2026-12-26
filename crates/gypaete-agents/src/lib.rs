@@ -500,6 +500,37 @@ impl Agent {
         )
     }
 
+    /// What an agent is asked in a worktree of its own when the main branch
+    /// of another computer conflicts with the one here, for both to be
+    /// joined: `reference` is what was fetched of it, and `files` are those
+    /// that conflict. `program` is the `gypaete` program.
+    pub fn asked_to_join(
+        base: &str,
+        computer: &str,
+        reference: &str,
+        files: &[String],
+        program: &Path,
+    ) -> String {
+        let ready = format!("{} ready", shell_word(&program.to_string_lossy()));
+        format!(
+            "The user works on this repository on two computers, and each merged work into its own \
+             {base} while they were apart. Join the two: this worktree starts from the {base} of \
+             this computer, and `{reference}` is the {base} of the computer called {computer}, \
+             which was fetched. Run `git merge {reference}` here. It conflicts in:\n{}\n\nRead \
+             what each side did, with `git log` and `git diff`, and resolve the conflicts so that \
+             the work of both is kept: when both cannot be, ask the user. Do not rebase: these \
+             commits are on a main branch already. Then run the tests of the repository, commit \
+             the merge, and run `{ready} \"<what was joined, in one line>\"` from this worktree. \
+             If it refuses, do what it says and run it again. Then end your turn with what the \
+             user has to know. Do not merge into {base} yourself, and push nothing.",
+            files
+                .iter()
+                .map(|file| format!("- {file}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
+    }
+
     /// What an agent is asked when the agent of another session, in the
     /// worktree `from` or in the main working tree, passes a request of the
     /// user on to it: the line that asks, and what goes with it. The words of
@@ -801,6 +832,19 @@ mod tests {
         }
         assert!(asked("").contains("is not known any more"));
         assert!(Agent::asked_to_write_the_check(".gypaete/check").contains("`.gypaete/check`"));
+
+        let files = ["a.rs".to_owned(), "b.rs".to_owned()];
+        let reference = "refs/gypaete/desk/main";
+        let told =
+            Agent::asked_to_join("main", "desk", reference, &files, Path::new("/bin/gypaete"));
+        for part in [
+            "the computer called desk",
+            "`git merge refs/gypaete/desk/main`",
+            "\n- a.rs\n- b.rs\n",
+            "/bin/gypaete ready",
+        ] {
+            assert!(told.contains(part), "{part:?} is not in {told:?}");
+        }
     }
 
     #[test]

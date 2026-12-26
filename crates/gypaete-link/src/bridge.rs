@@ -111,7 +111,7 @@ impl Daemon {
         }
     }
 
-    async fn connect(&self) -> Result<UnixStream, String> {
+    pub(crate) async fn connect(&self) -> Result<UnixStream, String> {
         let socket = self.directory.daemon_socket();
         if let Some(stream) = self.running().await? {
             return Ok(stream);

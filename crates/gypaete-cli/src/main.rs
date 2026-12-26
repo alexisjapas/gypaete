@@ -10,6 +10,8 @@ mod card;
 mod computer;
 mod elsewhere;
 mod environment;
+mod git_remote;
+mod others;
 mod reload;
 mod render;
 mod tell;
@@ -26,8 +28,9 @@ use std::time::Duration;
 use gypaete_agents::{Agent, review};
 use gypaete_client::{
     AgentEventKind, Card, Client, ClientEvent, Comparison, CreateSession, Document, InWorktree,
-    PointAnswer, Proposal, Readiness, SessionId, SessionInfo, StartSession, Status, Together,
-    TogetherStep, Update, UpdateStep, WorktreeInfo, build_of, daemon_program, replace_daemon,
+    JoinedMain, OtherMain, PointAnswer, Proposal, Readiness, SessionId, SessionInfo, StartSession,
+    Status, Together, TogetherStep, Update, UpdateStep, WorktreeInfo, build_of, daemon_program,
+    replace_daemon,
 };
 use gypaete_daemon::{Daemon, DaemonConfig, DaemonError, GhCli, GitCli, ProcessLauncher, Report};
 use gypaete_host::HostConfig;
@@ -62,6 +65,9 @@ const MESSAGE_INPUT_BYTES: u64 = 1024 * 1024;
 
 fn main() -> ExitCode {
     logger::init();
+    if git_remote::is_asked(std::env::args_os().next().as_ref()) {
+        return git_remote::run(&std::env::args_os().skip(1).collect::<Vec<_>>());
+    }
     let args = match computer::take(std::env::args_os().skip(1).collect()) {
         Ok(computer::Arguments::Gypaete(args)) => args,
         Ok(computer::Arguments::Link(args)) => return computer::link(args),
@@ -238,6 +244,27 @@ fn run(command: Command) -> Result<ExitCode, String> {
                 "Its worktrees are merged by pull request, on GitHub."
             } else {
                 "Its worktrees are merged on this machine."
+            });
+        }
+        Command::RepoJoin {
+            repository,
+            computer,
+        } => {
+            let client = connect()?;
+            let start = StartSession {
+                env: own_env(),
+                ..StartSession::default()
+            };
+            let joined = client.join_main(&repository, &computer, start);
+            print(&match joined.map_err(explain)? {
+                JoinedMain::Said(done) => done,
+                JoinedMain::UnderTest => "Both are put together apart, and the main branch goes \
+                                          forward by itself once the tests passed."
+                    .to_owned(),
+                JoinedMain::ToAgent(session) => format!(
+                    "The two conflict: the agent of session {} resolves it in the worktree {}.",
+                    session.id, session.worktree
+                ),
             });
         }
         Command::ReadyHelp => print(card::HELP.trim_end()),
@@ -703,6 +730,7 @@ fn daemon(replace: bool) -> Result<ExitCode, String> {
     let program = std::env::current_exe()
         .map_err(|error| format!("cannot tell where this program is: {error}"))?;
     let directory = RuntimeDir::from_env();
+    let own = program.clone();
     let config = DaemonConfig {
         runtime_dir: directory.clone(),
         launcher: Arc::new(ProcessLauncher {
@@ -712,6 +740,10 @@ fn daemon(replace: bool) -> Result<ExitCode, String> {
         git: Arc::new(GitCli::default()),
         forge: Arc::new(GhCli::default()),
         data_dir: gypaete_daemon::data_dir_from_env(),
+        others: Some(Arc::new(others::ThroughTheLink {
+            directory: directory.clone(),
+            program: own,
+        })),
     };
     let started = if replace {
         Daemon::replace(config)
@@ -1246,11 +1278,15 @@ fn worktree_table(worktrees: &[WorktreeInfo], sessions: &[SessionInfo], home: &s
                 .map(together_in_words)
                 .or_else(|| worktree.update.as_ref().and_then(update_in_words))
                 .or_else(|| worktree.readiness.as_ref().map(readiness_in_words))
+                .or_else(|| parted_in_words(&worktree.mains))
                 .unwrap_or_default(),
         ]
     }));
     if worktrees.iter().any(|worktree| {
-        worktree.readiness.is_some() || worktree.update.is_some() || worktree.together.is_some()
+        worktree.readiness.is_some()
+            || worktree.update.is_some()
+            || worktree.together.is_some()
+            || parted_in_words(&worktree.mains).is_some()
     }) {
         columns(&rows)
     } else {
@@ -1295,6 +1331,22 @@ fn update_in_words(update: &Update) -> Option<String> {
         UpdateStep::Kept(why) => format!("not merged with the others: {why}"),
         UpdateStep::Unknown => return None,
     })
+}
+
+/// The paired computers whose main branch parted from the one here, for the
+/// main working tree.
+fn parted_in_words(mains: &[OtherMain]) -> Option<String> {
+    let parted: Vec<String> = mains
+        .iter()
+        .filter(|other| other.has_parted())
+        .map(|other| {
+            format!(
+                "parted: {} here, {} on {}",
+                other.ahead, other.behind, other.computer
+            )
+        })
+        .collect();
+    (!parted.is_empty()).then(|| parted.join(", "))
 }
 
 fn readiness_in_words(readiness: &Readiness) -> String {

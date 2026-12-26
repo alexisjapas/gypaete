@@ -5,6 +5,7 @@ mod closing;
 mod forge;
 mod handovers;
 mod hosts;
+mod mains;
 mod proposals;
 mod questions;
 mod requests;
@@ -23,17 +24,19 @@ use std::time::{Duration, Instant};
 
 use gypaete_proto::local::RuntimeDir;
 use gypaete_proto::{
-    AgentEvent, ClientMessage, ErrorCode, ErrorReply, HostMessage, HostRequest, ServerEvent,
-    ServerMessage, ServerReply, SessionId, SessionInfo, WorktreeInfo,
+    AgentEvent, ClientMessage, ErrorCode, ErrorReply, HostMessage, HostRequest, MainBranch,
+    ServerEvent, ServerMessage, ServerReply, SessionId, SessionInfo, StartSession, WorktreeInfo,
 };
 
 use crate::agents::Agents;
 use crate::asked::Asked;
+use crate::combine::Joining;
 use crate::connection::{ClientLink, HostLink};
 use crate::forge::ToTell;
 use crate::handovers::Handovers;
 use crate::launcher::HostLauncher;
 use crate::messages::Messages;
+use crate::others::{OtherComputers, PairedComputer};
 use crate::proposals::Proposals;
 use crate::questions::Questions;
 use crate::records::{Record, Records};
@@ -42,6 +45,7 @@ use crate::updates::Updates;
 use crate::usage::Usages;
 use forge::HeldFailure;
 
+use self::mains::Mains;
 use self::proposals::Proposed;
 pub(crate) use self::reviews::ReviewDone;
 use self::reviews::Reviews;
@@ -83,6 +87,30 @@ pub(crate) enum Event {
     /// A thread added or forgot a repository, or made or removed a
     /// worktree: whoever lists them is to be told.
     WorktreesChanged,
+    /// The paired computers, or something of them, changed; `None` when no
+    /// link runs.
+    Computers(Option<Vec<PairedComputer>>),
+    /// The daemon of this paired computer asked for the main branches here.
+    FollowedBy(String),
+    /// A thread looked at the main branches here; `None` when it could not.
+    Mains(Option<Vec<MainBranch>>),
+    /// Something is to be said otherwise of the main branches of the paired
+    /// computers.
+    OtherMains,
+    /// The main branch of a repository was brought forward to the one of a
+    /// paired computer.
+    BroughtForward {
+        repository: String,
+    },
+    /// A thread joined the main branch of a paired computer to the one of a
+    /// repository, as far as it goes by itself.
+    Joined {
+        request: Request,
+        repository: String,
+        computer: String,
+        start: StartSession,
+        joining: Result<Joining, ErrorReply>,
+    },
     /// A thread listed the worktrees of a repository, for the line of those
     /// to update there.
     Listed {
@@ -171,6 +199,8 @@ struct Client {
     link: ClientLink,
     /// Wants to hear about sessions that appear, change and go away.
     subscribed: bool,
+    /// Wants to hear where the main branches are when one moves.
+    follows: bool,
     /// The sessions it is attached to, with its subscription at each host.
     attached: HashMap<SessionId, u64>,
 }
@@ -270,6 +300,8 @@ pub(crate) struct Registry {
     updates: Updates,
     /// The worktrees that are merged at once.
     merges: Merges,
+    /// The main branches here, and the computers that are followed.
+    mains: Mains,
     /// The reviews of worktrees that are ready (ADR 0058).
     reviews: Reviews,
     /// The failures of pull requests that are to be written to agents.
@@ -308,6 +340,7 @@ pub(crate) struct Parts {
     pub(crate) questions: Questions,
     pub(crate) repositories: Repositories,
     pub(crate) agents: Agents,
+    pub(crate) others: Option<Arc<dyn OtherComputers>>,
     pub(crate) events: SyncSender<Event>,
     pub(crate) stop_asked: SyncSender<()>,
 }
@@ -323,6 +356,7 @@ impl Registry {
             questions,
             repositories,
             agents,
+            others,
             events,
             stop_asked,
         } = parts;
@@ -360,6 +394,7 @@ impl Registry {
             messages,
             updates: Updates::default(),
             merges,
+            mains: Mains::new(others),
             reviews,
             failures: Vec::new(),
             asked,
@@ -419,12 +454,14 @@ impl Registry {
 
     pub(crate) fn run(mut self, inbox: &Inbox<Event>) {
         self.take_merges_up();
+        self.watch_computers();
         while let Ok(event) = inbox.recv() {
             match event {
                 Event::ClientConnected(link) => {
                     let client = Client {
                         link,
                         subscribed: false,
+                        follows: false,
                         attached: HashMap::new(),
                     };
                     self.clients.insert(client.link.id, client);
@@ -521,18 +558,26 @@ impl Registry {
                         // What a client is shown can be the first sign that
                         // a main working tree moved on, by git alone.
                         to_look_at = self.updates.seen_by_a_client(worktrees);
+                        self.mains_as_shown(worktrees);
                     }
                     self.reply(request, reply);
                     for repository in to_look_at {
                         self.list_to_update(repository, Listing::Changed);
                     }
                 }
-                Event::WorktreesChanged => {
-                    self.announce(&ServerEvent::WorktreesChanged, Vec::new());
-                    for repository in self.updates.repositories() {
-                        self.list_to_update(repository, Listing::Changed);
-                    }
-                }
+                Event::WorktreesChanged => self.worktrees_changed(),
+                Event::Computers(computers) => self.take_computers(computers),
+                Event::FollowedBy(computer) => self.followed_by(&computer),
+                Event::Mains(mains) => self.take_mains(mains),
+                Event::OtherMains => self.announce(&ServerEvent::WorktreesChanged, Vec::new()),
+                Event::BroughtForward { repository } => self.brought_forward(repository),
+                Event::Joined {
+                    request,
+                    repository,
+                    computer,
+                    start,
+                    joining,
+                } => self.take_joined(request, &repository, &computer, start, joining),
                 Event::Listed {
                     repository,
                     ticket,
@@ -626,6 +671,14 @@ impl Registry {
         for written in written {
             written.wait(deadline);
         }
+    }
+
+    fn worktrees_changed(&mut self) {
+        self.announce(&ServerEvent::WorktreesChanged, Vec::new());
+        for repository in self.updates.repositories() {
+            self.list_to_update(repository, Listing::Changed);
+        }
+        self.mains_may_have_moved();
     }
 
     fn is_current(&self, session: &SessionId, link: u64) -> bool {
