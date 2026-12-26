@@ -18,6 +18,7 @@ mod git;
 mod lines;
 mod link;
 mod nearby;
+mod page;
 mod pairing;
 mod squeeze;
 mod watch;
@@ -339,6 +340,9 @@ fn pair(words: &[&str]) -> Result<ExitCode, String> {
             return Ok(ExitCode::SUCCESS);
         } else if let Some(why) = text(&message, "ended") {
             println!("Not paired: {why}.");
+            if let Some(help) = text(&message, "help") {
+                println!("{help}.");
+            }
             return Ok(ExitCode::FAILURE);
         }
     }

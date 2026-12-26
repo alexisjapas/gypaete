@@ -605,11 +605,19 @@ terminal.
 
 Pair them once, in the window or in a terminal. In the window, a click on the
 line under the list, "No computer paired" at first, opens the page
-"Computers". On one computer, "Pair a computer" shows for two minutes a line
-to copy; on the other, "Pair with a computer" lists the computers of the same
-network that wait to be paired: choose it, or paste the line. Both then show
-six digits. If they are the same on both screens, say so on both; anything
-else, or two minutes that pass, ends it and nothing is kept. In a terminal,
+"Computers". Open it on both: on the same network, each lists the other within
+some seconds. Click "Pair" on one: the other shows by itself that it is asked,
+and both show six digits. If they are the same on both screens, say so on both;
+anything else, or two minutes that pass, ends it and nothing is kept. Refuse a
+request that you did not make: a computer chooses the name it shows, only the
+digits tell.
+
+A computer is seen only while its page is shown and it is *Open*. A computer
+that you refused cannot ask again until you open the page again, and after three
+requests without a yes none can.
+
+Without a network in common, "Not on the same network?" shows for two minutes a
+line to paste on the other computer, in the same place. In a terminal,
 `gypaete pair` shows the line, `gypaete pair with gypaete-pair:…` on the other
 joins it, and `yes` on both says that the digits are the same. `--name desktop`
 chooses what this computer calls the other; by default, its host name.
@@ -629,8 +637,17 @@ A paired computer can do everything you can do here, its terminals included:
 pair only computers that are yours. A path given to another computer is the
 whole path there. Nothing goes through the Internet: the two computers must
 reach each other directly, on the same network, on UDP port 7393, which the
-firewall of each has to let through. On NixOS:
-`networking.firewall.allowedUDPPorts = [ 7393 ];`.
+firewall of each has to let through:
+
+- on NixOS, `networking.firewall.allowedUDPPorts = [ 7393 ];`;
+- with ufw, `sudo ufw allow 7393/udp`;
+- with firewalld, `sudo firewall-cmd --permanent --add-port=7393/udp`, then
+  `sudo firewall-cmd --reload`.
+
+A firewall that closes this port often lets through the one by which computers
+find each other: the other computer is then in the list, and does not answer. Gypaete says so,
+with the lines above. When only one of the two lets nothing in, pairing still
+works if you click on that one.
 
 Once they are paired, the window of each shows the other too:
 

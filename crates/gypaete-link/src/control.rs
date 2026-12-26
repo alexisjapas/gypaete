@@ -89,7 +89,7 @@ async fn handle(link: Arc<Link>, stream: UnixStream) {
             link.reload();
             let _ = lines::write(&mut write, &json!({"ok": true})).await;
         }
-        Some("pair" | "join") if link.book.borrow().offline => {
+        Some("pair" | "join" | "request") if link.book.borrow().offline => {
             let ended = "this computer is offline: it pairs once it is open or closed again";
             let _ = lines::write(&mut write, &json!({ "ended": ended })).await;
         }
@@ -103,6 +103,22 @@ async fn handle(link: Arc<Link>, stream: UnixStream) {
                 let _ = lines::write(&mut write, &json!({"ended": "no line was given"})).await;
             }
         },
+        // The page "Computers" of a window (ADR 0067): this computer is seen
+        // for as long as the connection is open.
+        Some("show") => crate::page::show(link, read, write).await,
+        Some("request") => {
+            let key = text(&request, "key").and_then(|key| key.parse().ok());
+            match key {
+                Some(key) => {
+                    let addresses = crate::pairing::addresses(&request);
+                    crate::pairing::request(link, read, write, key, addresses, name).await;
+                }
+                None => {
+                    let why = "say which computer to ask, with key";
+                    let _ = lines::write(&mut write, &json!({ "ended": why })).await;
+                }
+            }
+        }
         // What the window changes (ADR 0062): what the command line writes
         // in the book itself.
         Some("accept") => {

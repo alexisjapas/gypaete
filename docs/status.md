@@ -40,9 +40,9 @@ the [user guide](guide.md).
 | Comments on the lines of these changes, sent to an agent of the worktree at once | 3 | Implemented for Claude Code, tried in tests; the real one took such a message whole |
 | Push, pull and fetch from the window, and how far a branch is from its remote | 3 | Implemented, tried in tests only |
 | Commit from the window of what is not committed in a working tree, all of it, with a message of the user, refused while an agent there is not at rest | 3 | Implemented, tried in tests only |
-| Two computers of one user: `gypaete-link`, pairing in a terminal by six digits shown on both, forgetting a computer, accepting turned off, and `gypaete --computer <name>` | 4 | Implemented without the window; tried in tests and by hand with two computers on one, on the loopback interface. Finding them by mDNS is not tried |
+| Two computers of one user: `gypaete-link`, pairing in a terminal by six digits shown on both, forgetting a computer, accepting turned off, and `gypaete --computer <name>` | 4 | Implemented without the window; tried in tests and by hand with two computers on one, on the loopback interface, and between two computers of the owner |
 | The other computer in the window: one connection to each, a repository of both shown once, its worktrees labelled with its name and grayed while it does not answer, the arrow beside the "+", what waits there in the panel, and whether this computer is open and to how many it is connected | 4 | Implemented, tried in tests only, with a second daemon and a stand-in for the link |
-| The page "Computers", opened by the indicator: this computer open, closed or offline, a computer disconnected and connected again, pairing in both directions with the computers of the local network that wait to be paired, forgetting a computer after a question, a link of another build said and restarted | 4 | Implemented; tried with two links on one computer, in a window test and by hand, not between two computers. What was not tried is said below |
+| The page "Computers", opened by the indicator: this computer open, closed or offline, a computer disconnected and connected again, pairing with a click on a computer of the local network whose page is shown too, or by a line of text, forgetting a computer after a question, a link of another build said and restarted | 4 | Implemented; tried with two links on one computer, in a window test and by hand, not between two computers. What was not tried is said below |
 | Main branches of two computers that follow each other by git over the link, and "Join" when they parted | 4 | Implemented; tried in tests with two links and two daemons on one computer, not between two computers |
 | The icon of the notification area counts and tells for every paired computer | 4 | Implemented; tried in tests, and by hand with two links on one computer, not between two computers |
 | Relays, QR pairing, Android client | 4 | Planned |
@@ -134,13 +134,35 @@ The X11 backend is compiled in but has not been tried.
   again at once after closing it found the port still held by the
   connections of the endpoint closed a moment before, which is fixed. Through the socket of the
   link, as the window asks it, a pairing refused on either side keeps
-  nothing. The list of the local network was tried by hand between two links
-  on one computer: one that waits is listed within five seconds, and stays
-  listed about fifteen seconds after it stopped waiting. Not tried: choosing
-  in that list by a click, joining from the page, and "Restart the link".
+  nothing. Not tried: joining from the page with a line, and
+  "Restart the link".
   Replacing a link of another build was tried through `gypaete daemon
   restart`. The autostart entry was tried in a test whose
   directories are laid out as the user's, not in a real session.
+- **A computer behind its firewall** was tried by hand on 2026-12-26 with two
+  links on one computer, each in a network namespace of its own, joined by a
+  virtual cable, with a firewall that lets mDNS in and may close UDP port
+  7393. Each is listed on the other after about five seconds. Paired from the
+  one whose port is closed, they pair; asked of that one, the pairing ends
+  after 15 seconds and says that its firewall probably closes the port, and
+  how to open it. A paired computer that is heard and does not answer says the
+  same. Not tried: two real computers, ufw and firewalld.
+- **Pairing from the list of the page** was tried on 2026-12-26 in tests of the
+  link, on 127.0.0.1 and without mDNS: a computer whose page is shown is
+  asked and pairs, one yes keeps nothing, the port closes once the page is
+  left, a second computer is told to wait, one that was refused is turned
+  away, everyone is after three requests until the page is opened again, a
+  late yes says nothing of the next request, a page that is left refuses, and
+  a request without a line neither gets in where a line is shown nor uses it
+  up. In window tests, a request is shown on the page, refused and accepted,
+  and a click on a computer of the list asks it, with a stand-in for the link.
+  By hand, with mDNS, between the two network namespaces said above: each
+  lists the other after five seconds, and pairs; one whose page is left stays
+  listed some twenty seconds; clicked on both while the firewall of one lets
+  nothing in, they pair; a link of the build before is listed while it shows
+  its line and joined, and does not list this one. Not tried: two real
+  computers, their router or their Wi-Fi, which may keep mDNS from one to the
+  other, and two windows at once.
 - **Main branches that follow each other** were tried in tests only. With two
   links and two daemons on one computer, each with directories of its own and
   a port of 127.0.0.1: a commit on either reaches the other, only the main

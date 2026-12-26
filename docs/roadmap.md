@@ -424,9 +424,11 @@ have the command line alone first.
 3. **The icon of every computer, and pairing from the window.**
    Built: the page "Computers", opened by the indicator, where this computer
    is open, closed or offline, a computer is disconnected and connected
-   again or forgotten after a question, and pairing is done in both
-   directions, with the computers of the local network that wait to be
-   paired ([ADR-0062](adr/0062-the-computers-are-kept-on-a-page-of-the-window.md)).
+   again or forgotten after a question
+   ([ADR-0062](adr/0062-the-computers-are-kept-on-a-page-of-the-window.md)), and
+   where the computers of the local network that show the same page are listed
+   and paired with a click
+   ([ADR-0067](adr/0067-two-computers-see-each-other-while-their-page-computers-is-shown.md)).
    Built too: the icon counts and tells for every computer, tried in tests
    and between two links on one computer, not yet between two real ones.
 4. **Another network**: the choice of a relay, and the QR code of a phone, which

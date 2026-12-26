@@ -8,10 +8,14 @@
 //! each computer keep the key of the other. A refusal on either, a code
 //! that differs, or two minutes that pass, end it, and nothing is kept.
 //!
+//! On a local network, a computer whose page "Computers" is shown is asked
+//! without a line and with nothing asked for there first (ADR 0067, see
+//! `page`): the rest is the same, less the secret.
+//!
 //! What the two ends say to each other, as lines of JSON on one stream:
 //!
 //! - the end that joins: its name, the hash of its number, the secret of
-//!   the line, and where it accepts connections;
+//!   the line if it was given one, and where it accepts connections;
 //! - the end that was asked: `refused` and why, or its name, its number,
 //!   and where it accepts connections;
 //! - the end that joins: its number;
@@ -25,7 +29,7 @@ use std::time::Duration;
 
 use gypaete_proto::local::is_computer_name;
 use iroh::endpoint::{Connection, RecvStream, SendStream};
-use iroh::{EndpointAddr, TransportAddr};
+use iroh::{EndpointAddr, PublicKey, TransportAddr};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncReadExt, AsyncWrite, BufReader};
 use tokio::sync::{mpsc, oneshot};
@@ -34,7 +38,9 @@ use tokio::time::Instant;
 use crate::book::{Computer, now};
 use crate::code::{self, Code, Line, Nonce, Secret};
 use crate::lines::{self, text};
-use crate::link::{Link, PAIR_ALPN, close, code as close_code};
+use crate::link::{Link, PAGE_ALPN, PAIR_ALPN, close, code as close_code};
+use crate::nearby;
+use crate::page::{Turn, hear_user};
 
 /// How long pairing waits for the other computer and for the user.
 pub(crate) const PATIENCE: Duration = Duration::from_secs(120);
@@ -43,9 +49,19 @@ pub(crate) const PATIENCE: Duration = Duration::from_secs(120);
 /// it too.
 const KEPT_PATIENCE: Duration = Duration::from_secs(10);
 
+/// How long the other end is given for its number, which no user is asked for.
+const NUMBER_PATIENCE: Duration = Duration::from_secs(10);
+
+/// How long a connection to the other computer is tried.
+const REACH_PATIENCE: Duration = Duration::from_secs(15);
+
+/// How long a computer that asks another one, which asks it at the same
+/// time, still waits for the answer to its own request.
+const BOTH_PATIENCE: Duration = Duration::from_secs(1);
+
 /// How long a pairing waits. The tests of a debug build shorten it with
 /// `GYPAETE_LINK_PAIRING_SECONDS`, which can never make it longer.
-fn patience() -> Duration {
+pub(crate) fn patience() -> Duration {
     #[cfg(debug_assertions)]
     if let Some(seconds) = std::env::var("GYPAETE_LINK_PAIRING_SECONDS")
         .ok()
@@ -81,11 +97,30 @@ enum Event {
 }
 
 /// What came of a pairing that both users agreed to.
-struct Paired {
+pub(crate) struct Paired {
     /// What the other computer is called here.
     name: String,
     /// Whether the other said that it kept this one.
     confirmed: bool,
+}
+
+/// Why nothing came of a pairing.
+pub(crate) struct NotPaired {
+    why: String,
+    /// What the user can do about it, when there is something.
+    help: Option<String>,
+}
+
+impl From<String> for NotPaired {
+    fn from(why: String) -> Self {
+        Self { why, help: None }
+    }
+}
+
+impl From<&str> for NotPaired {
+    fn from(why: &str) -> Self {
+        why.to_owned().into()
+    }
 }
 
 /// Something the other end said, or the user typed, shown as it is only
@@ -107,7 +142,7 @@ fn offered_name(message: &Value) -> String {
         .to_owned()
 }
 
-fn addresses(message: &Value) -> Vec<SocketAddr> {
+pub(crate) fn addresses(message: &Value) -> Vec<SocketAddr> {
     message
         .get("addresses")
         .and_then(Value::as_array)
@@ -123,21 +158,34 @@ fn bytes<const N: usize>(message: &Value, field: &str) -> Option<[u8; N]> {
 }
 
 /// The stream two ends pair on.
-struct Peer {
+pub(crate) struct Peer {
     send: SendStream,
     recv: BufReader<RecvStream>,
     connection: Connection,
 }
 
 impl Peer {
-    async fn say(&mut self, message: &Value) -> Result<(), String> {
+    pub(crate) fn new(send: SendStream, recv: RecvStream, connection: Connection) -> Self {
+        Self {
+            send,
+            recv: BufReader::new(recv),
+            connection,
+        }
+    }
+
+    /// The key of the other end, from the handshake.
+    pub(crate) fn key(&self) -> PublicKey {
+        self.connection.remote_id()
+    }
+
+    pub(crate) async fn say(&mut self, message: &Value) -> Result<(), String> {
         match lines::write(&mut self.send, message).await {
             Ok(()) => Ok(()),
             Err(_) => Err(self.lost()),
         }
     }
 
-    async fn hear(&mut self) -> Result<Value, String> {
+    pub(crate) async fn hear(&mut self) -> Result<Value, String> {
         match lines::read(&mut self.recv).await {
             Ok(Some(message)) => Ok(message),
             _ => Err(self.lost()),
@@ -155,7 +203,7 @@ impl Peer {
     /// What is sent but not yet read there is dropped when the connection
     /// closes, a "no" included: each end finishes what it says only once it
     /// has heard what it needs, so its end of the stream comes after that.
-    async fn end(mut self) {
+    pub(crate) async fn end(mut self) {
         let _ = self.send.finish();
         let drained = async {
             let mut buffer = [0; 1024];
@@ -241,6 +289,11 @@ async fn keep(
     })
     .await
     .map_err(|error| error.to_string())??;
+    // It is not told again that it is near as long as nothing of it changes.
+    let near = crate::link::lock(&link.pairable).get(&key).cloned();
+    if let Some(near) = near {
+        crate::link::lock(&link.nearby).insert(key, near.addresses);
+    }
     link.reload();
     log::info!("paired with {name}");
     let _ = tokio::task::spawn_blocking(crate::autostart::add).await;
@@ -362,21 +415,75 @@ pub(crate) async fn ask<R, W>(
             let _ = reply.send(yes);
         }
         ended = &mut outcome => {
-            return say_outcome(&mut to_user, ended.unwrap_or_else(|_| Err("pairing ended".to_owned()))).await;
+            return say_outcome(&mut to_user, ended.unwrap_or_else(|_| Err("pairing ended".to_owned())).map_err(NotPaired::from), None).await;
         }
     }
     let ended = outcome
         .await
         .unwrap_or_else(|_| Err("pairing ended".to_owned()));
-    say_outcome(&mut to_user, ended).await;
+    say_outcome(&mut to_user, ended.map_err(NotPaired::from), None).await;
 }
 
-async fn say_outcome<W: AsyncWrite + Unpin>(to_user: &mut W, outcome: Result<Paired, String>) {
-    let message = match outcome {
+/// Tells what came of a pairing, and of which request when it is one that
+/// came to the page.
+pub(crate) async fn say_outcome<W: AsyncWrite + Unpin>(
+    to_user: &mut W,
+    outcome: Result<Paired, NotPaired>,
+    request: Option<u64>,
+) {
+    let mut message = match outcome {
         Ok(Paired { name, confirmed }) => json!({"paired": name, "confirmed": confirmed}),
-        Err(why) => json!({"ended": format!("{why}, and nothing was kept")}),
+        Err(NotPaired { why, help }) => {
+            json!({"ended": format!("{why}, and nothing was kept"), "help": help})
+        }
     };
+    message["request"] = json!(request);
     tell(to_user, message).await;
+}
+
+/// The end that was asked gives its number, hears the one of the other and
+/// checks that it is the one that end committed to: the code both show.
+async fn exchange(link: &Arc<Link>, peer: &mut Peer, hello: &Value) -> Result<Code, String> {
+    let commitment = bytes::<32>(hello, "commit").ok_or("the other computer said no number")?;
+    let nonce: Nonce = code::nonce()?;
+    let endpoint = link.endpoint().await?;
+    let ours = link.accepting_addresses(&endpoint);
+    peer.say(&json!({
+        "name": link.host_name,
+        "nonce": code::hex(&nonce),
+        "addresses": ours.iter().map(ToString::to_string).collect::<Vec<_>>(),
+    }))
+    .await?;
+    let said = tokio::time::timeout(NUMBER_PATIENCE, peer.hear())
+        .await
+        .map_err(|_| "the other computer said no number")??;
+    let theirs: Nonce = bytes(&said, "nonce").ok_or("the other computer said no number")?;
+    if code::commitment(&theirs) != commitment {
+        let why = "the other computer did not keep to the number it gave: someone may \
+                   be between the two computers";
+        let _ = peer.say(&json!({ "refused": why })).await;
+        return Err(why.to_owned());
+    }
+    Ok(code::digits(&link.public(), &peer.key(), &nonce, &theirs))
+}
+
+/// The end that was asked without a line, once the other said `hello`: shows
+/// the code, and keeps the other computer once both users said yes.
+pub(crate) async fn as_asked<W: AsyncWrite + Unpin>(
+    link: &Arc<Link>,
+    peer: &mut Peer,
+    hello: &Value,
+    wanted: Option<String>,
+    user: impl Future<Output = bool>,
+    to_user: &mut W,
+    request: Option<u64>,
+) -> Result<Paired, String> {
+    let code = exchange(link, peer, hello).await?;
+    let from = offered_name(hello);
+    let shown = json!({"code": code.to_string(), "from": from, "request": request});
+    tell(to_user, shown).await;
+    agree(peer, user).await?;
+    keep(link, peer, from, wanted, addresses(hello)).await
 }
 
 /// Another computer that comes to be paired with this one, which asked for
@@ -397,11 +504,7 @@ pub(crate) async fn asked(link: Arc<Link>, connection: Connection) {
     let Ok((send, recv)) = connection.accept_bi().await else {
         return;
     };
-    let mut peer = Peer {
-        send,
-        recv: BufReader::new(recv),
-        connection,
-    };
+    let mut peer = Peer::new(send, recv, connection);
     let hello = match tokio::time::timeout_at(deadline, peer.hear()).await {
         Ok(Ok(hello)) => hello,
         _ => return,
@@ -428,9 +531,9 @@ pub(crate) async fn asked(link: Arc<Link>, connection: Connection) {
         }
         return;
     }
-    let Some(commitment) = bytes::<32>(&hello, "commit") else {
+    if bytes::<32>(&hello, "commit").is_none() {
         return peer.end().await;
-    };
+    }
     // From here on this attempt is the one: no other is let in.
     let taken = crate::link::lock(&link.window)
         .as_mut()
@@ -445,29 +548,7 @@ pub(crate) async fn asked(link: Arc<Link>, connection: Connection) {
     let (answer, answered) = oneshot::channel();
     let (outcome, told) = oneshot::channel();
     let result = tokio::time::timeout_at(deadline, async {
-        let nonce: Nonce = code::nonce()?;
-        let endpoint = link.endpoint().await?;
-        let ours = link.accepting_addresses(&endpoint);
-        peer.say(&json!({
-            "name": link.host_name,
-            "nonce": code::hex(&nonce),
-            "addresses": ours.iter().map(ToString::to_string).collect::<Vec<_>>(),
-        }))
-        .await?;
-        let said = peer.hear().await?;
-        let theirs: Nonce = bytes(&said, "nonce").ok_or("the other computer said no number")?;
-        if code::commitment(&theirs) != commitment {
-            let why = "the other computer did not keep to the number it gave: someone may \
-                       be between the two computers";
-            let _ = peer.say(&json!({ "refused": why })).await;
-            return Err(why.to_owned());
-        }
-        let code = code::digits(
-            &link.public(),
-            &peer.connection.remote_id(),
-            &nonce,
-            &theirs,
-        );
+        let code = exchange(&link, &mut peer, &hello).await?;
         events
             .send(Event::Code {
                 code,
@@ -497,6 +578,101 @@ pub(crate) async fn asked(link: Arc<Link>, connection: Connection) {
     let _ = outcome.send(result);
 }
 
+/// Why the computer of `key` does not answer, as far as can be told from
+/// here.
+fn silent(link: &Link, key: &PublicKey) -> NotPaired {
+    let Some(port) = nearby::heard_port(link, key) else {
+        return "the other computer does not answer: it may be on another network, or its \
+                firewall may let nothing in"
+            .into();
+    };
+    let name = crate::link::lock(&link.pairable)
+        .get(key)
+        .map_or_else(|| "the other computer".to_owned(), |near| near.name.clone());
+    NotPaired {
+        why: nearby::behind_a_firewall(&name, port),
+        help: Some(format!(
+            "{}. Pairing may also work the other way round, asked from {name}",
+            nearby::opening(port)
+        )),
+    }
+}
+
+/// Connects to the computer of `key` to pair with it, and says who this one
+/// is, with the secret of the line if there is one: the stream, what the
+/// other answered, and the number of this end.
+async fn reach(
+    link: &Arc<Link>,
+    key: PublicKey,
+    addresses: Vec<SocketAddr>,
+    secret: Option<&Secret>,
+) -> Result<(Peer, Value, Nonce), NotPaired> {
+    let endpoint = link.endpoint().await?;
+    let target = EndpointAddr::from_parts(key, addresses.into_iter().map(TransportAddr::Ip));
+    let protocol = if secret.is_some() {
+        PAIR_ALPN
+    } else {
+        PAGE_ALPN
+    };
+    let connecting = endpoint.connect(target, protocol);
+    let connection = match tokio::time::timeout(REACH_PATIENCE, connecting).await {
+        Ok(Ok(connection)) => connection,
+        Ok(Err(error)) => {
+            return Err(format!("the other computer cannot be reached: {error}").into());
+        }
+        Err(_) => return Err(silent(link, &key)),
+    };
+    let (send, recv) = connection.open_bi().await.map_err(|_| lost(&connection))?;
+    let mut peer = Peer::new(send, recv, connection);
+    let nonce: Nonce = code::nonce()?;
+    let ours = link.accepting_addresses(&endpoint);
+    let mut hello = json!({
+        "name": link.host_name,
+        "commit": code::hex(&code::commitment(&nonce)),
+        "addresses": ours.iter().map(ToString::to_string).collect::<Vec<_>>(),
+    });
+    if let Some(secret) = secret {
+        hello["secret"] = json!(code::hex(secret));
+    }
+    peer.say(&hello).await?;
+    let answer = tokio::time::timeout(NUMBER_PATIENCE, peer.hear())
+        .await
+        .map_err(|_| "the other computer said no number")??;
+    if let Some(why) = text(&answer, "refused") {
+        return Err(printable(why).into());
+    }
+    Ok((peer, answer, nonce))
+}
+
+/// The end that asked, once the other answered: shows the code, and keeps
+/// the other computer, reached at `known` if it says no better, once both
+/// users said yes.
+async fn as_joining<W: AsyncWrite + Unpin>(
+    link: &Arc<Link>,
+    (mut peer, answer, nonce): (Peer, Value, Nonce),
+    known: Vec<SocketAddr>,
+    wanted: Option<String>,
+    user: impl Future<Output = bool>,
+    to_user: &mut W,
+) -> Result<Paired, NotPaired> {
+    let theirs: Nonce = bytes(&answer, "nonce").ok_or("the other computer said no number")?;
+    peer.say(&json!({"nonce": code::hex(&nonce)})).await?;
+    let code = code::digits(&peer.key(), &link.public(), &theirs, &nonce);
+    let from = offered_name(&answer);
+    tell(to_user, json!({"code": code.to_string(), "from": from})).await;
+    let kept = async {
+        agree(&mut peer, user).await?;
+        let mut addresses = addresses(&answer);
+        if addresses.is_empty() {
+            addresses = known;
+        }
+        keep(link, &mut peer, from, wanted, addresses).await
+    }
+    .await;
+    peer.end().await;
+    kept.map_err(NotPaired::from)
+}
+
 /// Pairing this computer with the one that shows `line`.
 pub(crate) async fn join<R, W>(
     link: Arc<Link>,
@@ -508,80 +684,121 @@ pub(crate) async fn join<R, W>(
     R: AsyncBufRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    if crate::link::lock(&link.window).is_some() || link.pairing_busy.send_replace(true) {
-        return tell(
-            &mut to_user,
-            json!({"ended": "this computer is already being paired"}),
-        )
-        .await;
-    }
-    let _closing = Closing(&link);
+    let Some(_turn) = Turn::take(&link) else {
+        return already(&mut to_user).await;
+    };
     let deadline = Instant::now() + patience();
     let outcome = tokio::time::timeout_at(deadline, async {
         if line.key == link.public() {
-            return Err("this is the line of this computer itself".to_owned());
+            return Err(NotPaired::from("this is the line of this computer itself"));
         }
-        let endpoint = link.endpoint().await?;
-        let target = EndpointAddr::from_parts(
-            line.key,
-            line.addresses.iter().copied().map(TransportAddr::Ip),
-        );
-        let connection = match tokio::time::timeout(
-            Duration::from_secs(15),
-            endpoint.connect(target, PAIR_ALPN),
-        )
-        .await
-        {
-            Ok(Ok(connection)) => connection,
-            Ok(Err(error)) => return Err(format!("the other computer cannot be reached: {error}")),
-            Err(_) => {
-                return Err(
-                    "the other computer does not answer: it may be on another network, \
-                            or its firewall may let nothing in"
-                        .to_owned(),
-                );
-            }
-        };
-        let (send, recv) = connection.open_bi().await.map_err(|_| lost(&connection))?;
-        let mut peer = Peer {
-            send,
-            recv: BufReader::new(recv),
-            connection,
-        };
-        let nonce: Nonce = code::nonce()?;
-        let ours = link.accepting_addresses(&endpoint);
-        peer.say(&json!({
-            "name": link.host_name,
-            "commit": code::hex(&code::commitment(&nonce)),
-            "secret": code::hex(&line.secret),
-            "addresses": ours.iter().map(ToString::to_string).collect::<Vec<_>>(),
-        }))
-        .await?;
-        let hello = peer.hear().await?;
-        if let Some(why) = text(&hello, "refused") {
-            return Err(printable(why));
-        }
-        let theirs: Nonce = bytes(&hello, "nonce").ok_or("the other computer said no number")?;
-        peer.say(&json!({"nonce": code::hex(&nonce)})).await?;
-        let code = code::digits(&line.key, &link.public(), &theirs, &nonce);
-        tell(
-            &mut to_user,
-            json!({"code": code.to_string(), "from": offered_name(&hello)}),
-        )
-        .await;
-        let kept = async {
-            agree(&mut peer, user_says(&mut from_user)).await?;
-            let mut addresses = addresses(&hello);
-            if addresses.is_empty() {
-                addresses = line.addresses.clone();
-            }
-            keep(&link, &mut peer, offered_name(&hello), name, addresses).await
-        }
-        .await;
-        peer.end().await;
-        kept
+        let known = line.addresses.clone();
+        let reached = reach(&link, line.key, known.clone(), Some(&line.secret)).await?;
+        let user = user_says(&mut from_user);
+        as_joining(&link, reached, known, name, user, &mut to_user).await
     })
     .await
-    .unwrap_or_else(|_| Err("the two minutes passed".to_owned()));
-    say_outcome(&mut to_user, outcome).await;
+    .unwrap_or_else(|_| Err("the two minutes passed".into()));
+    say_outcome(&mut to_user, outcome, None).await;
+}
+
+async fn already<W: AsyncWrite + Unpin>(to_user: &mut W) {
+    tell(
+        to_user,
+        json!({"ended": "this computer is already being paired"}),
+    )
+    .await;
+}
+
+/// This computer no longer asks another one.
+struct Asked<'a>(&'a Link);
+
+impl Drop for Asked<'_> {
+    fn drop(&mut self) {
+        *crate::link::lock(&self.0.asking) = None;
+    }
+}
+
+/// Asks the computer of `key`, whose page "Computers" is shown, to pair with
+/// this one (ADR 0067). It is reached where it is heard on the local
+/// network, and at `addresses`.
+///
+/// When that one asks this one at the same time, as when the firewall of one
+/// lets nothing in and the user then clicks there, the two requests are one:
+/// the one that gets through, or that of the lower key when both do.
+pub(crate) async fn request<R, W>(
+    link: Arc<Link>,
+    from_user: R,
+    mut to_user: W,
+    key: PublicKey,
+    mut addresses: Vec<SocketAddr>,
+    name: Option<String>,
+) where
+    R: AsyncBufRead + Send + Unpin + 'static,
+    W: AsyncWrite + Unpin,
+{
+    let Some(_turn) = Turn::take(&link) else {
+        return already(&mut to_user).await;
+    };
+    if key == link.public() {
+        let ended = json!({"ended": "this is this computer itself"});
+        return tell(&mut to_user, ended).await;
+    }
+    if let Some(near) = crate::link::lock(&link.pairable).get(&key) {
+        addresses.extend(&near.addresses);
+    }
+    if addresses.is_empty() {
+        let ended = "the other computer is no longer seen on this network";
+        return tell(&mut to_user, json!({ "ended": ended })).await;
+    }
+    let deadline = Instant::now() + patience();
+    let mut said = hear_user(from_user);
+    let (sender, mut theirs) = mpsc::channel(1);
+    *crate::link::lock(&link.asking) = Some((key, sender));
+    let asking = Asked(&link);
+    let met = {
+        let ours = reach(&link, key, addresses.clone(), None);
+        tokio::pin!(ours);
+        tokio::select! {
+            reached = &mut ours => reached.map(Met::Ours),
+            Some((peer, hello)) = theirs.recv() => {
+                let first = link.public() < key;
+                let ours = async { if first { ours.await.ok() } else { None } };
+                match tokio::time::timeout(BOTH_PATIENCE, ours).await {
+                    Ok(Some(reached)) => Ok(Met::Ours(reached)),
+                    _ => Ok(Met::Theirs(peer, hello)),
+                }
+            }
+            // The user left before any code: they are the one who closed it.
+            _ = said.recv() => return,
+        }
+    };
+    drop(asking);
+    let user = async {
+        let said = said.recv().await;
+        said.is_some_and(|said| said.get("answer").and_then(Value::as_bool) == Some(true))
+    };
+    let outcome = tokio::time::timeout_at(deadline, async {
+        match met? {
+            Met::Ours(reached) => {
+                as_joining(&link, reached, addresses, name, user, &mut to_user).await
+            }
+            Met::Theirs(mut peer, hello) => {
+                let kept = as_asked(&link, &mut peer, &hello, name, user, &mut to_user, None).await;
+                peer.end().await;
+                kept.map_err(NotPaired::from)
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| Err("the two minutes passed".into()));
+    say_outcome(&mut to_user, outcome, None).await;
+}
+
+/// How two computers that pair without a line met.
+enum Met {
+    /// The other one answered the request of this one.
+    Ours((Peer, Value, Nonce)),
+    /// It asked at the same time, and its request is the one that goes on.
+    Theirs(Peer, Value),
 }

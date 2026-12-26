@@ -896,7 +896,7 @@ fn a_pairing_refused_in_the_window_keeps_nothing() {
     asked.answer(true).expect("yes on the laptop");
     for told in [&asked_told, &joining_told] {
         let ended = next(told);
-        assert!(matches!(ended, PairingNews::Ended(_)), "{ended:?}");
+        assert!(matches!(ended, PairingNews::Ended { .. }), "{ended:?}");
     }
     assert!(!laptop.book().contains("\"key\""), "{}", laptop.book());
     assert!(!desktop.book().contains("\"key\""), "{}", desktop.book());
@@ -1302,4 +1302,268 @@ fn nothing_is_pushed_into_another_computer() {
     let said = String::from_utf8_lossy(&pushed.stderr);
     assert!(said.contains("nothing is pushed"), "{said}");
     assert_eq!(git(&there.app, &["branch", "--list", "mine"]), "");
+}
+
+/// Something asked of the link of a computer as a window asks it: lines of
+/// JSON, both ways, until it is dropped.
+struct Asked {
+    stream: UnixStream,
+    said: BufReader<UnixStream>,
+}
+
+impl Asked {
+    fn of(computer: &Computer, mut request: serde_json::Value) -> Asked {
+        computer.start(None);
+        let stream = UnixStream::connect(computer.runtime().link_socket()).expect("the link");
+        stream.set_read_timeout(Some(PATIENCE)).expect("a limit");
+        let said = BufReader::new(stream.try_clone().expect("the same stream"));
+        request["link"] = serde_json::json!(1);
+        let mut asked = Asked { stream, said };
+        asked.say(&request);
+        asked
+    }
+
+    /// The page "Computers" of `computer`, shown until this is dropped.
+    fn page(computer: &Computer) -> Asked {
+        let page = Self::of(computer, serde_json::json!({"ask": "show"}));
+        wait_for_status(computer, "the port is open", |status| {
+            status["accepting"] == true && status["spent"] == false
+        });
+        page
+    }
+
+    /// `computer` asks `other` to pair, as with a click on it in the list:
+    /// what mDNS would tell of it is given instead.
+    fn request(computer: &Computer, other: &Computer) -> Asked {
+        let key = status(other)["key"].clone();
+        let address = format!("127.0.0.1:{}", other.port);
+        let request = serde_json::json!({"ask": "request", "key": key, "addresses": [address]});
+        Self::of(computer, request)
+    }
+
+    fn say(&mut self, message: &serde_json::Value) {
+        writeln!(self.stream, "{message}").expect("the link listens");
+    }
+
+    fn next(&mut self) -> serde_json::Value {
+        let mut line = String::new();
+        self.said
+            .read_line(&mut line)
+            .expect("the link says something");
+        serde_json::from_str(&line).expect("a line of JSON")
+    }
+
+    /// Why it ended without a pairing.
+    fn ended(&mut self) -> String {
+        let said = self.next();
+        let why = said["ended"].as_str();
+        why.unwrap_or_else(|| panic!("it goes on: {said}"))
+            .to_owned()
+    }
+}
+
+impl Drop for Asked {
+    fn drop(&mut self) {
+        let _ = self.stream.shutdown(std::net::Shutdown::Both);
+    }
+}
+
+fn status(computer: &Computer) -> serde_json::Value {
+    computer.start(None);
+    gypaete_client::ask_link(&computer.runtime(), serde_json::json!({"ask": "status"}))
+        .expect("asked")
+        .expect("a link runs")
+}
+
+fn wait_for_status(computer: &Computer, what: &str, done: impl Fn(&serde_json::Value) -> bool) {
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        let now = status(computer);
+        if done(&now) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "never: {what}: {now}");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// A computer whose page is shown is asked without a line, and nothing is
+/// asked for there first (ADR 0067). Once the page is left, its port closes.
+#[test]
+fn a_computer_whose_page_is_shown_is_asked_to_pair_without_a_line() {
+    let laptop = Computer::new("page", "laptop");
+    let desktop = Computer::new("page", "desktop");
+    assert_eq!(status(&desktop)["accepting"], false);
+    let page = Asked::page(&desktop);
+    drop(page);
+    wait_for_status(&desktop, "the port is closed", |status| {
+        status["accepting"] == false
+    });
+
+    let mut page = Asked::page(&desktop);
+    let mut request = Asked::request(&laptop, &desktop);
+    let (there, here) = (page.next(), request.next());
+    assert!(there["code"].is_string(), "{there}");
+    assert_eq!(there["code"], here["code"]);
+    page.say(&serde_json::json!({"request": there["request"], "answer": true}));
+    assert!(!desktop.book().contains("\"key\""), "one yes keeps nothing");
+    request.say(&serde_json::json!({"answer": true}));
+    let (there, here) = (page.next(), request.next());
+    assert_eq!(there["confirmed"], true, "{there}");
+    assert_eq!(here["confirmed"], true, "{here}");
+    drop(page);
+    let name = |said: &serde_json::Value| said["paired"].as_str().expect("a name").to_owned();
+    laptop.connect_to(&name(&here)).expect("one way");
+    desktop.connect_to(&name(&there)).expect("and the other");
+}
+
+/// What a stranger can do to a computer whose page is shown: ask, a few
+/// times, one at a time. A yes that comes late says nothing of the next
+/// request.
+#[test]
+fn a_page_turns_away_who_was_refused_and_everyone_after_three_requests() {
+    let laptop = Computer::new("bother", "laptop");
+    let tower = Computer::new("bother", "tower");
+    let desktop = Computer::new("bother", "desktop");
+    let mut page = Asked::page(&desktop);
+
+    let mut first = Asked::request(&laptop, &desktop);
+    let shown = page.next();
+    first.next();
+    // Another one meanwhile is told to wait, and is not shown.
+    let busy = Asked::request(&tower, &desktop).ended();
+    assert!(busy.contains("being paired already"), "{busy}");
+    page.say(&serde_json::json!({"request": shown["request"], "answer": false}));
+    first.say(&serde_json::json!({"answer": true}));
+    let refused = first.ended();
+    assert!(
+        refused.contains("refused on the other computer"),
+        "{refused}"
+    );
+    page.ended();
+    let again = Asked::request(&laptop, &desktop).ended();
+    assert!(again.contains("takes no request now"), "{again}");
+
+    // Another one that was not refused, with a late yes to the first.
+    page.say(&serde_json::json!({"request": shown["request"], "answer": true}));
+    let mut second = Asked::request(&tower, &desktop);
+    let shown = page.next();
+    assert_eq!(shown["request"], 2, "{shown}");
+    second.next();
+    page.say(&serde_json::json!({"request": 1, "answer": true}));
+    page.say(&serde_json::json!({"answer": true}));
+    second.say(&serde_json::json!({"answer": true}));
+    thread::sleep(Duration::from_millis(300));
+    assert!(!desktop.book().contains("\"key\""), "{}", desktop.book());
+    assert!(!tower.book().contains("\"key\""), "{}", tower.book());
+    drop(second);
+
+    // Nobody said no to it here: it may ask again, and it is the third.
+    page.say(&serde_json::json!({"request": 2, "answer": false}));
+    page.ended();
+    drop(page);
+    let mut page = Asked::page(&desktop);
+    for _ in 0..3 {
+        let mut request = Asked::request(&tower, &desktop);
+        page.next();
+        request.next();
+        request.say(&serde_json::json!({"answer": false}));
+        page.ended();
+        request.ended();
+    }
+    wait_for_status(&desktop, "it is no longer seen", |status| {
+        status["spent"] == true && status["accepting"] == false
+    });
+    drop(page);
+    let mut page = Asked::page(&desktop);
+    let _request = Asked::request(&laptop, &desktop);
+    let shown = page.next();
+    assert!(shown["code"].is_string(), "heard again: {shown}");
+}
+
+/// A page that is left refuses the request it showed, and a closed or an
+/// offline computer is not asked.
+#[test]
+fn a_page_that_is_left_or_closed_keeps_nothing() {
+    let laptop = Computer::new("left", "laptop");
+    let desktop = Computer::new("left", "desktop");
+    let mut page = Asked::page(&desktop);
+    let mut request = Asked::request(&laptop, &desktop);
+    page.next();
+    request.next();
+    request.say(&serde_json::json!({"answer": true}));
+    drop(page);
+    let refused = request.ended();
+    assert!(
+        refused.contains("refused on the other computer"),
+        "{refused}"
+    );
+    assert!(!laptop.book().contains("\"key\""), "{}", laptop.book());
+    assert!(!desktop.book().contains("\"key\""), "{}", desktop.book());
+
+    let _page = Asked::page(&desktop);
+    for command in [["accept", "off"], ["offline", "on"]] {
+        let done = desktop.run(&[&["computer"], &command[..]].concat());
+        assert!(done.status.success(), "{done:?}");
+        wait_for_status(&desktop, "nobody comes in", |status| {
+            status["accepting"] == false && status["seen"] == false
+        });
+    }
+}
+
+/// A request without a line does not get in where a line is shown, and does
+/// not use it up.
+#[test]
+fn a_line_is_not_used_up_by_a_request_without_one() {
+    let laptop = Computer::new("line-kept", "laptop");
+    let desktop = Computer::new("line-kept", "desktop");
+    let mut asked = desktop.pair(&[]);
+    let line = asked.line();
+    let refused = Asked::request(&laptop, &desktop).ended();
+    assert!(refused.contains("takes no request now"), "{refused}");
+    let mut joining = laptop.pair(&["with", &line]);
+    assert_eq!(asked.code(), joining.code());
+    asked.answer("no");
+    joining.answer("no");
+}
+
+/// Two computers on which the user clicks at the same time pair once.
+#[test]
+fn two_computers_that_ask_each_other_at_once_pair() {
+    let laptop = Computer::new("both", "laptop");
+    let desktop = Computer::new("both", "desktop");
+    let _pages = (Asked::page(&laptop), Asked::page(&desktop));
+    let mut here = Asked::request(&laptop, &desktop);
+    let mut there = Asked::request(&desktop, &laptop);
+    let mut pages = _pages;
+    // One of the two may have been shown on the page already when the other
+    // was asked: it then goes on there.
+    let first = here.next();
+    let (code, on_page) = match there.next() {
+        said if said["code"].is_string() => (said["code"].clone(), None),
+        _ => {
+            let shown = pages.1.next();
+            (shown["code"].clone(), Some(shown["request"].clone()))
+        }
+    };
+    if first["code"].is_string() {
+        assert_eq!(first["code"], code);
+        here.say(&serde_json::json!({"answer": true}));
+        match on_page {
+            None => there.say(&serde_json::json!({"answer": true})),
+            Some(number) => pages
+                .1
+                .say(&serde_json::json!({"request": number, "answer": true})),
+        }
+        assert!(here.next()["paired"].is_string());
+    } else {
+        // The desktop was first, and is shown on the page of the laptop.
+        let shown = pages.0.next();
+        assert_eq!(shown["code"], code);
+        there.say(&serde_json::json!({"answer": true}));
+        pages
+            .0
+            .say(&serde_json::json!({"request": shown["request"], "answer": true}));
+        assert!(there.next()["paired"].is_string());
+    }
 }

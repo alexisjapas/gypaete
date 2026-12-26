@@ -20,13 +20,14 @@ use iroh::endpoint::{
 use iroh::{Endpoint, EndpointAddr, PublicKey, SecretKey, TransportAddr};
 use serde_json::{Value, json};
 use tokio::net::{UnixListener, UnixStream};
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 
 use crate::book::{Book, Computer, Files, now};
 use crate::bridge::{self, Daemon};
-use crate::code::Line;
 use crate::git::GIT_ALPN;
-use crate::pairing::Window;
+use crate::nearby::Near;
+use crate::page::Pages;
+use crate::pairing::{Peer, Window};
 
 /// The protocol of two links: the client protocol, carried.
 pub(crate) const LINK_ALPN: &[u8] = b"gypaete/link/1";
@@ -35,9 +36,18 @@ pub(crate) const LINK_ALPN: &[u8] = b"gypaete/link/1";
 const SQUEEZED_LINK_ALPN: &[u8] = b"gypaete/link/2";
 /// What this computer answers to, in the order it chooses when several are
 /// offered.
-const ANSWERED: [&[u8]; 4] = [SQUEEZED_LINK_ALPN, LINK_ALPN, GIT_ALPN, PAIR_ALPN];
+const ANSWERED: [&[u8]; 5] = [
+    SQUEEZED_LINK_ALPN,
+    LINK_ALPN,
+    GIT_ALPN,
+    PAIR_ALPN,
+    PAGE_ALPN,
+];
 /// The protocol of two links that are being paired.
 pub(crate) const PAIR_ALPN: &[u8] = b"gypaete/pair/1";
+/// The same without a line, asked of a computer whose page "Computers" is
+/// shown (ADR 0067).
+pub(crate) const PAGE_ALPN: &[u8] = b"gypaete/pair/2";
 
 /// How long a computer is given to answer when it is dialed.
 const DIAL_PATIENCE: Duration = Duration::from_secs(10);
@@ -62,6 +72,8 @@ pub(crate) mod close {
     pub(crate) const DISCONNECTED: u32 = 6;
     /// This computer went offline (ADR 0062).
     pub(crate) const OFFLINE: u32 = 7;
+    /// No page "Computers" takes the request here (ADR 0067).
+    pub(crate) const NOT_SHOWN: u32 = 8;
 }
 
 pub(crate) fn code(code: u32) -> VarInt {
@@ -96,6 +108,9 @@ struct Bound {
     addresses: Vec<SocketAddr>,
 }
 
+/// The computer that is asked to pair, and what takes its request in.
+type Asking = (PublicKey, mpsc::Sender<(Peer, Value)>);
+
 pub(crate) struct Link {
     pub(crate) runtime: RuntimeDir,
     pub(crate) files: Files,
@@ -114,6 +129,12 @@ pub(crate) struct Link {
     /// Whether two computers are talking to be paired: the endpoint is not
     /// bound again under them meanwhile.
     pub(crate) pairing_busy: watch::Sender<bool>,
+    /// The pages "Computers" that are shown: this computer is seen, and can
+    /// be asked to pair, meanwhile.
+    pub(crate) pages: watch::Sender<Pages>,
+    /// The computer that this one asks to pair, until it answers, and where
+    /// to hand its own request over if it asks at the same time.
+    pub(crate) asking: Mutex<Option<Asking>>,
     endpoint: watch::Sender<Option<(Bound, Endpoint)>>,
     /// Why the port could not be bound, when it could not.
     bind_error: Mutex<Option<String>>,
@@ -127,9 +148,8 @@ pub(crate) struct Link {
     refusals: Mutex<HashMap<PublicKey, String>>,
     /// Where the paired computers heard on the local network say they are.
     pub(crate) nearby: Mutex<HashMap<PublicKey, Vec<SocketAddr>>>,
-    /// The computers heard on the local network that wait to be paired,
-    /// with the name they offer and the line they show (ADR 0062).
-    pub(crate) pairable: Mutex<HashMap<PublicKey, (String, Line)>>,
+    /// The computers heard on the local network that can be asked to pair.
+    pub(crate) pairable: Mutex<HashMap<PublicKey, Near>>,
     /// What this computer announces on the local network while it waits to
     /// be paired.
     announcing: Mutex<Option<String>>,
@@ -166,6 +186,8 @@ impl Link {
             window: Mutex::new(None),
             pairing_open: watch::Sender::new(false),
             pairing_busy: watch::Sender::new(false),
+            pages: watch::Sender::default(),
+            asking: Mutex::new(None),
             endpoint: watch::Sender::new(None),
             bind_error: Mutex::new(None),
             outgoing: Mutex::new(HashMap::new()),
@@ -262,12 +284,16 @@ impl Link {
         if book.offline {
             return None;
         }
-        let accepting =
-            (book.accepting && !book.computers.is_empty()) || *self.pairing_open.borrow();
+        let pages = self.pages.borrow();
+        let paired = !book.computers.is_empty();
+        let asked = *self.pairing_open.borrow();
+        let accepting = (book.accepting && (paired || pages.listen())) || asked;
+        // Paired with none, it has nobody to listen for but on its page.
+        let listens = paired || asked || !pages.are_left();
         let port = if accepting { book.port } else { 0 };
         Some(Bound {
             accepting,
-            local_network: book.local_network,
+            local_network: book.local_network && listens,
             addresses: book.bind_addresses(port),
         })
     }
@@ -277,6 +303,7 @@ impl Link {
         let mut book = self.book.subscribe();
         let mut open = self.pairing_open.subscribe();
         let mut busy = self.pairing_busy.subscribe();
+        let mut pages = self.pages.subscribe();
         let mut stopping = self.stopping.subscribe();
         loop {
             let wanted = self.wanted();
@@ -341,18 +368,17 @@ impl Link {
                         Err(why) => log::warn!("{why}"),
                     }
                 }
-                if let Some((_, endpoint)) = &endpoint
-                    && let Some(what) = lock(&self.announcing).as_deref()
-                {
-                    announce_on(endpoint, Some(what));
-                }
                 self.endpoint.send_replace(endpoint);
+                if self.announcement().is_some() {
+                    self.announce_again();
+                }
                 self.bump();
             }
             tokio::select! {
                 _ = book.changed() => {}
                 _ = open.changed() => {}
                 _ = busy.changed() => {}
+                _ = pages.changed() => {}
                 _ = stopping.wait_for(|stop| *stop) => return,
             }
         }
@@ -388,18 +414,48 @@ impl Link {
     /// key and addresses, or nothing more: while it waits to be paired, the
     /// line it shows (ADR 0062).
     pub(crate) fn announce(&self, what: Option<String>) {
-        if what.is_none() && lock(&self.announcing).is_none() {
-            return;
+        let before = std::mem::replace(&mut *lock(&self.announcing), what);
+        if before != *lock(&self.announcing) {
+            self.announce_again();
         }
+    }
+
+    /// What this computer announces now: the line it shows or, while its
+    /// page is shown, its name.
+    fn announcement(&self) -> Option<String> {
+        let line = lock(&self.announcing).clone();
+        line.or_else(|| {
+            self.is_seen()
+                .then(|| crate::nearby::page_shown(&self.host_name))
+        })
+    }
+
+    /// Whether this computer lets others in, as its user chose.
+    pub(crate) fn is_open(&self) -> bool {
+        let book = self.book.borrow();
+        book.accepting && !book.offline
+    }
+
+    /// Whether the others can see this computer and ask it to pair.
+    fn is_seen(&self) -> bool {
+        self.is_open() && self.pages.borrow().listen()
+    }
+
+    /// A page was opened or left, or takes no more requests.
+    pub(crate) fn pages_changed(&self) {
+        self.announce_again();
+        self.bump();
+    }
+
+    fn announce_again(&self) {
         let endpoint = self
             .endpoint
             .borrow()
             .as_ref()
             .map(|(_, endpoint)| endpoint.clone());
         if let Some(endpoint) = endpoint {
-            announce_on(&endpoint, what.as_deref());
+            announce_on(&endpoint, self.announcement().as_deref());
         }
-        *lock(&self.announcing) = what;
     }
 
     async fn bind(&self, bound: &Bound) -> Result<Endpoint, String> {
@@ -409,6 +465,7 @@ impl Link {
             .hooks(Gate {
                 book: self.book.subscribe(),
                 pairing: self.pairing_open.subscribe(),
+                pages: self.pages.subscribe(),
             });
         for address in &bound.addresses {
             builder = builder
@@ -492,6 +549,7 @@ impl Link {
                     LINK_ALPN | SQUEEZED_LINK_ALPN => link.serve(connection).await,
                     GIT_ALPN => link.serve_git(connection).await,
                     PAIR_ALPN => crate::pairing::asked(link, connection).await,
+                    PAGE_ALPN => crate::page::asked(link, connection).await,
                     _ => connection.close(code(close::NOT_PAIRED), b"unknown protocol"),
                 }
             });
@@ -842,6 +900,13 @@ impl Link {
                 if let Some(refused) = lock(&self.refusals).get(key) {
                     return Err(format!("{refused}, and it does not answer since"));
                 }
+                if let Some(port) = crate::nearby::heard_port(self, key) {
+                    return Err(format!(
+                        "{}. {}",
+                        crate::nearby::behind_a_firewall(&computer.name, port),
+                        crate::nearby::opening(port)
+                    ));
+                }
                 return Err(format!(
                     "{} does not answer: it may be off, on another network, or not accepting \
                      connections",
@@ -864,12 +929,15 @@ impl Link {
             let mut pairable: Vec<_> = lock(&self.pairable)
                 .iter()
                 .filter(|(key, _)| book.computer(key).is_none())
-                .map(|(_, (name, line))| (name.clone(), line.to_string()))
+                .map(|(key, near)| {
+                    let line = near.line(*key).map(|line| line.to_string());
+                    (near.name.clone(), key.to_string(), line)
+                })
                 .collect();
             pairable.sort();
             pairable
                 .into_iter()
-                .map(|(name, line)| json!({"name": name, "line": line}))
+                .map(|(name, key, line)| json!({"name": name, "key": key, "line": line}))
                 .collect()
         };
         let connections = lock(&self.connections);
@@ -915,7 +983,10 @@ impl Link {
             "computers": computers,
             "build": self.build,
             "name": self.host_name,
+            "key": self.public().to_string(),
             "pairable": pairable,
+            "seen": accepting && book.local_network && self.is_seen(),
+            "spent": self.pages.borrow().are_spent(),
             "software": crate::SOFTWARE,
         });
         if let Some(why) = lock(&self.book_error).clone() {
@@ -970,6 +1041,10 @@ pub(crate) fn refused(name: &str, reason: &ConnectionError) -> String {
                 close::DISCONNECTED => format!("{name} disconnected this computer"),
                 close::OFFLINE => format!("{name} is offline"),
                 close::STOPPING => format!("the link of {name} stopped"),
+                close::NOT_PAIRING => format!("{name} does not wait to be paired"),
+                close::NOT_SHOWN => {
+                    format!("{name} takes no request now: open its page \"Computers\" again")
+                }
                 _ => format!("{name} closed the connection"),
             }
         }
@@ -1003,6 +1078,7 @@ pub(crate) fn is_squeezed(connection: &Connection) -> bool {
 struct Gate {
     book: watch::Receiver<Book>,
     pairing: watch::Receiver<bool>,
+    pages: watch::Receiver<Pages>,
 }
 
 impl EndpointHooks for Gate {
@@ -1027,6 +1103,9 @@ impl EndpointHooks for Gate {
                         .is_some()
             }
             PAIR_ALPN => *self.pairing.borrow(),
+            PAGE_ALPN => {
+                self.book.borrow().accepting && self.pages.borrow().hear(&connection.remote_id())
+            }
             _ => false,
         };
         if allowed {
@@ -1039,6 +1118,9 @@ impl EndpointHooks for Gate {
             } else if connection.alpn() == PAIR_ALPN {
                 log::info!("refused a computer that came to pair: this one is not pairing");
                 (close::NOT_PAIRING, b"not pairing")
+            } else if connection.alpn() == PAGE_ALPN {
+                log::info!("refused a computer that asked to pair: no page takes it");
+                (close::NOT_SHOWN, b"not shown")
             } else {
                 log::info!("refused a computer it does not know");
                 (close::NOT_PAIRED, b"not paired")
@@ -1102,7 +1184,7 @@ mod tests {
         assert_eq!(squeezed(&ANSWERED, beside(LINK_ALPN)).await, (true, true));
         // One of them is of a build before this one: the computer that is
         // dialed, then the one that dials.
-        let before = [LINK_ALPN, GIT_ALPN, PAIR_ALPN];
+        let before = [LINK_ALPN, GIT_ALPN, PAIR_ALPN, PAGE_ALPN];
         assert_eq!(squeezed(&before, beside(LINK_ALPN)).await, (false, false));
         assert_eq!(
             squeezed(&ANSWERED, ConnectOptions::new()).await,
