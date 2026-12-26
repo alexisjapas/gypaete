@@ -4,6 +4,7 @@ syntax = "proto3";
 
 package gypaete;
 
+import "review.proto";
 import "sessions.proto";
 
 // Worktrees of a repository that are merged at once (ADR 0044). They are put
@@ -127,6 +128,9 @@ message Together {
     STEP_PASSED = 5;
     // Nothing goes on, and `words` says why. It can only be given up.
     STEP_STOPPED = 6;
+    // The tests succeeded, and an agent that did not write what was repaired
+    // reads it before the user is asked (ADR 0058).
+    STEP_REVIEWING = 7;
   }
   message Member {
     // The worktree, and its branch.
@@ -149,6 +153,8 @@ message Together {
   // How many commits that agent made, which the user did not have in front of
   // them.
   uint64 repairs = 7;
+  // Where the review of what it repaired is, when there is one.
+  Review review = 8;
 }
 
 // Sent to the clients that subscribed: worktrees were merged at once.
