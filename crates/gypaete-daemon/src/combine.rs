@@ -342,6 +342,7 @@ impl Repositories {
     ) -> Result<Merge, ErrorReply> {
         let _changing = self.changing();
         let known = self.resolve(repository, None)?;
+        by_pull_request(&known)?;
         let listed = self.listed(&known.path)?;
         let main = usable(&listed[0])?;
         has_check(&known.path)?;
@@ -836,6 +837,18 @@ impl Repositories {
         files.dedup();
         Ok(files)
     }
+}
+
+/// Refuses a repository whose worktrees are merged by pull request: it is
+/// tested on the forge, and each is merged there (ADR 0065).
+pub(crate) fn by_pull_request(known: &Known) -> Result<(), ErrorReply> {
+    if known.pull_requests {
+        return Err(failed(format!(
+            "the worktrees of {} are merged one by one, by pull request",
+            known.name
+        )));
+    }
+    Ok(())
 }
 
 /// Whether the repository whose main working tree is at `main` has the script

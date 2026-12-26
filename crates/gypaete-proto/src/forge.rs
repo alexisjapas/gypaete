@@ -22,8 +22,42 @@ pub enum PullRequestRequest {
     TellCheck { job: String },
     /// The same, with what people say, by [`Discussion::id`].
     TellDiscussions { ids: Vec<String> },
+    /// What is to be shown to the user before they have one opened. Answered
+    /// with [`crate::ServerReply::PullRequestDraft`].
+    Prepare,
     /// From a newer client.
     Unknown,
+}
+
+/// A pull request that could be opened for a worktree.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PullRequestDraft {
+    /// The commit that would be sent, for [`OpenPullRequest::head`].
+    pub head: String,
+    /// What the agent of the worktree said of its work.
+    pub title: String,
+    pub text: String,
+    /// The branch it would go into.
+    pub base: String,
+    /// How many commits of that branch are not on the forge yet, and would go
+    /// with it.
+    pub besides: u64,
+    /// What the repository is called there, such as `owner/name`.
+    pub repository: String,
+    pub audience: Audience,
+}
+
+/// Who can read what is sent to a forge.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Audience {
+    /// The daemon cannot tell, or is newer.
+    #[default]
+    Unknown,
+    Everyone,
+    /// Everyone in the company it belongs to.
+    Company,
+    /// Those who were given access.
+    Members,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -57,6 +91,10 @@ pub struct PullRequest {
     pub can_be_merged: bool,
     /// Empty once it is merged or closed.
     pub checks: Vec<Check>,
+    /// How many times the agent was told by itself that a check failed.
+    pub told: u32,
+    /// It was told of this commit, by itself or by the user.
+    pub told_of_head: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -173,6 +211,7 @@ pub(crate) fn request_to_wire(
                 ids: ids.clone(),
             }))
         }
+        PullRequestRequest::Prepare => Some(Body::Prepare(wire::PreparePullRequest {})),
         PullRequestRequest::Unknown => None,
     };
     wire::PullRequestRequest {
@@ -199,6 +238,7 @@ pub(crate) fn request_from_wire(
         Some(Body::ReadDiscussions(_)) => PullRequestRequest::ReadDiscussions,
         Some(Body::TellCheck(tell)) => PullRequestRequest::TellCheck { job: tell.job },
         Some(Body::TellDiscussions(tell)) => PullRequestRequest::TellDiscussions { ids: tell.ids },
+        Some(Body::Prepare(_)) => PullRequestRequest::Prepare,
         None => PullRequestRequest::Unknown,
     };
     (request.repository, request.name, body)
@@ -230,6 +270,8 @@ pub(crate) fn pull_request_to_wire(pull_request: &PullRequest) -> wire::PullRequ
         conflicts: pull_request.conflicts,
         can_be_merged: pull_request.can_be_merged,
         checks: pull_request.checks.iter().map(check_to_wire).collect(),
+        told: pull_request.told,
+        told_of_head: pull_request.told_of_head,
     }
 }
 
@@ -261,6 +303,45 @@ pub(crate) fn pull_request_from_wire(pull_request: wire::PullRequest) -> PullReq
             .into_iter()
             .map(check_from_wire)
             .collect(),
+        told: pull_request.told,
+        told_of_head: pull_request.told_of_head,
+    }
+}
+
+pub(crate) fn draft_to_wire(draft: &PullRequestDraft) -> wire::PullRequestDraft {
+    use wire::pull_request_draft::Audience as WireAudience;
+    let audience = match draft.audience {
+        Audience::Unknown => WireAudience::Unspecified,
+        Audience::Everyone => WireAudience::Everyone,
+        Audience::Company => WireAudience::Company,
+        Audience::Members => WireAudience::Members,
+    };
+    wire::PullRequestDraft {
+        head: draft.head.clone(),
+        title: draft.title.clone(),
+        text: draft.text.clone(),
+        base: draft.base.clone(),
+        besides: draft.besides,
+        repository: draft.repository.clone(),
+        audience: audience.into(),
+    }
+}
+
+pub(crate) fn draft_from_wire(draft: wire::PullRequestDraft) -> PullRequestDraft {
+    use wire::pull_request_draft::Audience as WireAudience;
+    PullRequestDraft {
+        audience: match draft.audience() {
+            WireAudience::Unspecified => Audience::Unknown,
+            WireAudience::Everyone => Audience::Everyone,
+            WireAudience::Company => Audience::Company,
+            WireAudience::Members => Audience::Members,
+        },
+        head: draft.head,
+        title: draft.title,
+        text: draft.text,
+        base: draft.base,
+        besides: draft.besides,
+        repository: draft.repository,
     }
 }
 

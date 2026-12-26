@@ -156,6 +156,9 @@ message ClientMessage {
     ListUsage list_usage = 91;
     // The pull request of a worktree.
     PullRequestRequest pull_request = 110;
+    // Reply: `Ok`. Refused, with what to do, when the forge cannot be asked
+    // or has no such repository.
+    SetPullRequests set_pull_requests = 111;
     // Which paired computer the connection comes from: the first message
     // after the handshake, from the link that carries it (ADR 0050), and
     // read nowhere else. No reply.
@@ -208,5 +211,6 @@ message ServerMessage {
     PullRequestFound pull_request = 110;
     CheckLog check_log = 111;
     DiscussionList discussions = 112;
+    PullRequestDraft pull_request_draft = 113;
   }
 }

@@ -1,57 +1,43 @@
 //! The pull requests of the worktrees, on the forge their repository is
-//! shared on (ADR 0009).
+//! shared on (ADR 0009), for the repositories that chose them (ADR 0065).
 //!
-//! The forge is only asked when a client asks. What it answered last is kept
-//! in memory, for the worktrees to be listed with it: the next daemon knows
-//! nothing until it asks. As all that runs a program, it is called from a
-//! thread of its own.
+//! The forge is asked when a client asks, and with the remotes. What is kept
+//! of its answers is in [`crate::followed`]. As all that runs a program, it
+//! is called from a thread of its own.
 
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::path::Path;
 
-use gypaete_agents::pull_request::{end_of, told_of_discussions, told_of_failure};
+use gypaete_agents::pull_request::{Failure, end_of, told_of_discussions, told_of_failures};
 use gypaete_git::{
-    CheckOutcome as ForgeOutcome, PullRequest as Told, PullRequestReview as Review,
-    PullRequestState as State,
+    Audience as ForgeAudience, CheckOutcome as ForgeOutcome, PullRequest as Told,
+    PullRequestReview as Review, PullRequestState as State,
 };
 use gypaete_git::{Forge, ForgeError, NewPullRequest, Published, Worktree};
 use gypaete_proto::{
-    Check, CheckLog, CheckOutcome, Decision, Discussion, DiscussionWords, ErrorCode, ErrorReply,
-    OpenPullRequest, PullRequest, PullRequestState, SessionId,
+    Audience, Card, Check, CheckLog, CheckOutcome, Decision, Discussion, DiscussionWords,
+    ErrorCode, ErrorReply, OpenPullRequest, PullRequest, PullRequestDraft, PullRequestState,
+    SessionId, SessionInfo, WorktreeInfo,
 };
 
+use crate::followed::{ToldFailure, is_open};
 use crate::launcher::Report;
-use crate::repositories::{Known, Repositories, called, failed, git_error, invalid};
+use crate::repositories::{Known, Repositories, called, failed, git_error, invalid, name_of};
+use crate::reviews;
+use crate::updates::agent_of;
 
 /// The longest end of a log a client is given, in bytes.
 const LONGEST_LOG: usize = 256 << 10;
 
-/// What the forge answered last, by worktree, with the branch that was asked
-/// about: another one may be checked out since.
+/// How many logs an agent is given at once, when several checks failed.
+const MOST_LOGS: usize = 3;
+
+/// What the thread that owns the state of the daemon knows, for the agents
+/// that are to be told by themselves that a check failed.
 #[derive(Debug, Default)]
-pub(crate) struct PullRequests(Mutex<HashMap<PathBuf, (String, PullRequest)>>);
-
-impl PullRequests {
-    pub(crate) fn of(&self, worktree: &Worktree) -> Option<PullRequest> {
-        let known = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let (branch, pull_request) = known.get(&worktree.path)?;
-        (worktree.branch.as_ref() == Some(branch)).then(|| pull_request.clone())
-    }
-
-    /// Notes what was answered, and says whether it is other than before.
-    fn note(&self, path: &Path, branch: &str, found: Option<&PullRequest>) -> bool {
-        let mut known = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let found = found.map(|found| (branch.to_owned(), found.clone()));
-        if known.get(path) == found.as_ref() {
-            return false;
-        }
-        match found {
-            Some(found) => known.insert(path.to_owned(), found),
-            None => known.remove(path),
-        };
-        true
-    }
+pub(crate) struct Following {
+    pub(crate) sessions: Vec<SessionInfo>,
+    /// The failures that wait for an agent to be at rest.
+    pub(crate) held: Vec<ToldFailure>,
 }
 
 /// A worktree, on a branch that can have a pull request.
@@ -59,6 +45,9 @@ struct Work {
     known: Known,
     /// The branch the main working tree has checked out: where the work goes.
     base: Option<String>,
+    /// The commit the remote has there, and the one that is there here.
+    base_there: Option<String>,
+    main_head: String,
     worktree: Worktree,
     branch: String,
     /// Where the branch is pushed, when that can be told.
@@ -90,6 +79,8 @@ pub(crate) struct ToTell {
     /// What is asked of it, and what others wrote.
     pub(crate) words: String,
     pub(crate) besides: String,
+    /// The failure it is about, if it is one.
+    pub(crate) failure: Option<ToldFailure>,
 }
 
 impl Repositories {
@@ -102,19 +93,12 @@ impl Repositories {
             )));
         }
         let listed = self.listed(&known.path)?;
-        let worktree = called(&listed, &known.name, name)?.clone();
-        let Some(branch) = worktree.branch.clone() else {
-            return Err(failed(format!(
-                "{name} is on no branch: there is none to open a pull request for"
-            )));
-        };
+        let worktree = called(&listed, &known.name, name)?;
         let published = self.git.published(&known.path).map_err(git_error)?;
-        Ok(Work {
-            base: listed[0].branch.clone(),
-            published: published.into_iter().find(|there| there.branch == branch),
-            known,
-            worktree,
-            branch,
+        work_in(&known, &listed[0], worktree, &published).ok_or_else(|| {
+            failed(format!(
+                "{name} is on no branch: there is none to open a pull request for"
+            ))
         })
     }
 
@@ -147,7 +131,336 @@ impl Repositories {
         let news = self
             .pull_requests
             .note(&work.worktree.path, &work.branch, found.as_ref());
+        let found = found.map(|found| (self.pull_requests).described(&work.worktree.path, found));
         Ok((found, news))
+    }
+
+    /// Asks the forge again about a worktree that has a pull request, after
+    /// something was done to it here. Answers whether there is anything new:
+    /// a forge that does not answer has none.
+    pub(crate) fn refresh_pull_request(&self, repository: &str, name: &str) -> bool {
+        let refresh = || -> Result<bool, ErrorReply> {
+            let work = self.work(repository, name)?;
+            if !work.known.pull_requests || !self.pull_requests.has_one(&work.worktree.path) {
+                return Ok(false);
+            }
+            Ok(self.find_pull_request(&work)?.1)
+        };
+        // The main working tree has none.
+        !name.is_empty()
+            && refresh().unwrap_or_else(|error| {
+                log::info!("{name}: {}", error.message);
+                false
+            })
+    }
+
+    /// Has the work of the worktrees of a repository merged by pull request,
+    /// or on this machine. The forge is asked first: what is missing is said
+    /// then, and not when a pull request is wanted.
+    pub(crate) fn set_pull_requests(&self, repository: &str, on: bool) -> Result<(), ErrorReply> {
+        let known = self.resolve(repository, None)?;
+        if on {
+            let there = self.forge.repository(&known.path).map_err(forge_error)?;
+            if !there.merge_commits {
+                return Err(failed(format!(
+                    "{} only takes pull requests that are squashed or rebased, and Gypaete merges \
+                     with a merge commit: allow those in the settings of the repository on \
+                     GitHub",
+                    there.name
+                )));
+            }
+        }
+        self.choose_pull_requests(&known.name, on)?;
+        if on {
+            // What is there already is shown at once.
+            let (_, _, done) = self.follow_pull_requests(&known, &Following::default());
+            if let Err(error) = done {
+                log::info!("{}: {}", known.name, error.message);
+            }
+        }
+        Ok(())
+    }
+
+    /// Asks the forge about the worktrees of a repository that are ready or
+    /// have a pull request. Answers whether there is anything new, what
+    /// agents are to be told by themselves, and what went wrong: the forge
+    /// is then not asked about the others.
+    pub(crate) fn follow_pull_requests(
+        &self,
+        known: &Known,
+        following: &Following,
+    ) -> (bool, Vec<ToTell>, Result<(), ErrorReply>) {
+        let (mut news, mut to_tell) = (false, Vec::new());
+        let done = self.follow_each(known, following, &mut news, &mut to_tell);
+        (news, to_tell, done)
+    }
+
+    fn follow_each(
+        &self,
+        known: &Known,
+        following: &Following,
+        news: &mut bool,
+        to_tell: &mut Vec<ToTell>,
+    ) -> Result<(), ErrorReply> {
+        let listed = self.listed(&known.path)?;
+        let marks = self.marks()?;
+        let published = self.git.published(&known.path).map_err(git_error)?;
+        for worktree in &listed[1..] {
+            let is_ready = marks
+                .iter()
+                .any(|mark| mark.path == worktree.path && mark.head == worktree.head);
+            if worktree.prunable || !(is_ready || self.pull_requests.has_one(&worktree.path)) {
+                continue;
+            }
+            let Some(work) = work_in(known, &listed[0], worktree, &published) else {
+                continue;
+            };
+            let (found, changed) = self.find_pull_request(&work)?;
+            *news |= changed;
+            let Some(found) = found else {
+                continue;
+            };
+            let path = &worktree.path;
+            let held = |one: &ToldFailure| one.path == *path && one.head == found.head;
+            if !self.pull_requests.is_to_be_told(path, &found) || following.held.iter().any(held) {
+                continue;
+            }
+            // Nothing is read for nobody: it is looked at again with the next
+            // fetch, when an agent may be there.
+            let name = name_of(1, worktree);
+            let there = WorktreeInfo {
+                repository: known.name.clone(),
+                name: name.clone(),
+                ..WorktreeInfo::default()
+            };
+            if agent_of(&there, None, &following.sessions).is_none() {
+                continue;
+            }
+            to_tell.push(self.failures_of(&work, &name, &found));
+        }
+        Ok(())
+    }
+
+    /// Everything that failed on a commit, with the logs of the first ones.
+    fn failures_of(&self, work: &Work, name: &str, pull_request: &PullRequest) -> ToTell {
+        let failed: Vec<&Check> = pull_request
+            .checks
+            .iter()
+            .filter(|check| check.outcome == CheckOutcome::Failed)
+            .collect();
+        let failures: Vec<Failure<'_>> = failed
+            .iter()
+            .enumerate()
+            .map(|(index, check)| {
+                let has_log = index < MOST_LOGS && !check.job.is_empty();
+                let log = has_log.then(|| self.forge.failed_log(&work.known.path, &check.job));
+                let log = log.and_then(|log| {
+                    log.inspect_err(|error| log::info!("{}: {}", check.name, Report(error)))
+                        .ok()
+                });
+                Failure { check, log }
+            })
+            .collect();
+        let told = told_of_failures(pull_request, &failures);
+        self.to_tell(
+            work,
+            name,
+            told,
+            Some(told_failure(work, pull_request, false)),
+        )
+    }
+
+    /// Pushes what the agent of a worktree committed since it was told by
+    /// itself that a check failed, once it says that it is ready again and
+    /// no review is in the way. The user agreed to it when they opened the
+    /// pull request (ADR 0065). Answers whether there is anything new.
+    pub(crate) fn push_correction(&self, path: &Path) -> Result<bool, ErrorReply> {
+        let Some(place) = self.locate(path) else {
+            return Ok(false);
+        };
+        if place.worktree.is_empty() || !self.pull_requests.may_await_a_correction(&place.path) {
+            return Ok(false);
+        }
+        let work = self.work(&place.repository, &place.worktree)?;
+        let (Some(there), true) = (&work.published, work.known.pull_requests) else {
+            return Ok(false);
+        };
+        let head = &work.worktree.head;
+        let is_ready = self.marks()?.iter().any(|mark| {
+            mark.path == work.worktree.path
+                && mark.head == *head
+                && (mark.review.as_ref()).is_none_or(|kept| reviews::ended_well(&kept.review))
+        });
+        if !is_ready || there.commit.as_ref() == Some(head) {
+            return Ok(false);
+        }
+        // As it is now: it may have been merged, closed or pushed to since.
+        let (Some(found), _) = self.find_pull_request(&work)? else {
+            return Ok(false);
+        };
+        let awaits = (self.pull_requests).awaits_a_correction(
+            &work.worktree.path,
+            found.number,
+            &found.head,
+        );
+        if !is_open(&found) || !awaits {
+            return Ok(false);
+        }
+        self.git.push(&work.known.path, there).map_err(git_error)?;
+        log::info!(
+            "{} was pushed to pull request {}, as a correction",
+            work.branch,
+            found.number
+        );
+        self.refresh_pull_request(&place.repository, &place.worktree);
+        Ok(true)
+    }
+
+    /// Has the forge merge the pull request of a worktree, which brings the
+    /// commit `head`, and brings the main working tree forward to it.
+    /// Whatever can be known to prevent the second is looked for before the
+    /// first.
+    pub(crate) fn merge_pull_request(
+        &self,
+        known: &Known,
+        main: &Worktree,
+        worktree: &Worktree,
+        head: &str,
+    ) -> Result<(), ErrorReply> {
+        let published = self.git.published(&known.path).map_err(git_error)?;
+        let name = name_of(1, worktree);
+        let Some(work) = work_in(known, main, worktree, &published) else {
+            return Err(failed(format!(
+                "{name} is on no branch: it has no pull request"
+            )));
+        };
+        let (found, _) = self.has_one(&work)?;
+        let number = found.number;
+        if worktree.head != head || found.head != head {
+            return Err(failed(format!(
+                "pull request {number} does not bring what {name} has now: push it, and look at \
+                 it again"
+            )));
+        }
+        if work.base.as_ref() != Some(&found.base) {
+            return Err(failed(format!(
+                "pull request {number} goes into {}, which the main working tree does not have \
+                 checked out",
+                found.base
+            )));
+        }
+        let base = |published: &[Published]| -> Result<String, ErrorReply> {
+            published
+                .iter()
+                .find(|there| there.branch == found.base)
+                .and_then(|there| there.commit.clone())
+                .ok_or_else(|| failed(format!("{} is not on the remote", found.base)))
+        };
+        let missing = |from: &str, of: &str| {
+            self.git
+                .commits_missing_from(&known.path, from, of)
+                .map_err(git_error)
+        };
+        let before = base(&published)?;
+        if missing(&before, &main.head)? > 0 && missing(head, &main.head)? > 0 {
+            return Err(failed(format!(
+                "the main working tree has commits that neither GitHub nor pull request {number} \
+                 has: push {} first",
+                found.base
+            )));
+        }
+        // One that GitHub merged already is only to be taken in.
+        if found.state != PullRequestState::Merged {
+            if let Some(why) = in_the_way_of(&found) {
+                return Err(failed(format!(
+                    "pull request {number} cannot be merged: {why}"
+                )));
+            }
+            self.forge
+                .merge(&known.path, number, head)
+                .map_err(forge_error)?;
+            let (now, _) = self.has_one(&work)?;
+            if now.state != PullRequestState::Merged {
+                return Err(failed(format!(
+                    "GitHub took pull request {number} in, and has not merged it yet, as in a \
+                     queue: {name} stays until it is"
+                )));
+            }
+        }
+        let taken_in = || -> Result<(), ErrorReply> {
+            self.git.fetch(&known.path, true).map_err(git_error)?;
+            let now = base(&self.git.published(&known.path).map_err(git_error)?)?;
+            if missing(&now, head)? > 0 {
+                return Err(failed(format!(
+                    "{} does not have it on the remote yet",
+                    found.base
+                )));
+            }
+            self.git.fast_forward(&main.path, &now).map_err(git_error)
+        };
+        taken_in().map_err(|mut error| {
+            error.message = format!(
+                "GitHub merged it, but the main working tree was not brought forward: {}. {name} \
+                 was left as it is",
+                error.message
+            );
+            error
+        })
+    }
+
+    /// What is to be shown to the user before a pull request is opened.
+    pub(crate) fn prepare_pull_request(
+        &self,
+        repository: &str,
+        name: &str,
+    ) -> Result<PullRequestDraft, ErrorReply> {
+        let work = self.work(repository, name)?;
+        let (base, there) = self.goes_into(&work)?;
+        let on_forge = (self.forge.repository(&work.known.path)).map_err(forge_error)?;
+        let mark = self
+            .marks()?
+            .into_iter()
+            .find(|mark| mark.path == work.worktree.path && mark.head == work.worktree.head);
+        let (title, text) = mark.map_or_else(
+            || (work.branch.clone(), String::new()),
+            |mark| (mark.summary, in_markdown(&mark.card)),
+        );
+        Ok(PullRequestDraft {
+            head: work.worktree.head.clone(),
+            title,
+            text,
+            besides: self
+                .git
+                .commits_missing_from(&work.known.path, &there, &work.main_head)
+                .map_err(git_error)?,
+            base,
+            repository: on_forge.name,
+            audience: match on_forge.audience {
+                ForgeAudience::Unknown => Audience::Unknown,
+                ForgeAudience::Everyone => Audience::Everyone,
+                ForgeAudience::Company => Audience::Company,
+                ForgeAudience::Members => Audience::Members,
+            },
+        })
+    }
+
+    /// The branch that a pull request would go into, and the commit the
+    /// remote has there.
+    fn goes_into(&self, work: &Work) -> Result<(String, String), ErrorReply> {
+        let Some(base) = &work.base else {
+            return Err(failed(format!(
+                "the main working tree of {} is on no branch: there is none for the pull request \
+                 to go into",
+                work.known.name
+            )));
+        };
+        let Some(there) = &work.base_there else {
+            return Err(failed(format!(
+                "{base} is not on the remote of {} yet: push it first",
+                work.known.name
+            )));
+        };
+        Ok((base.clone(), there.clone()))
     }
 
     /// Sends the branch of a worktree to its remote, and opens a pull request
@@ -170,13 +483,7 @@ impl Repositories {
                 "{name} has another commit than the one that was agreed to: look at it again"
             )));
         }
-        let Some(base) = &work.base else {
-            return Err(failed(format!(
-                "the main working tree of {} is on no branch: there is none for the pull request \
-                 to go into",
-                work.known.name
-            )));
-        };
+        let (base, _) = self.goes_into(&work)?;
         let Some(there) = &work.published else {
             return Err(failed(format!(
                 "nothing says which remote of {} the branch {} goes to",
@@ -199,7 +506,7 @@ impl Repositories {
         }
         let new = NewPullRequest {
             head: &work.branch,
-            base,
+            base: &base,
             title,
             text: open.text.trim(),
             draft: open.draft,
@@ -214,6 +521,7 @@ impl Repositories {
         })?;
         // It is there, whether it can be read now or not.
         let read = self.read_pull_request(repository, name);
+        self.pull_requests.opened(&work.worktree.path, number);
         if let Ok((Some(found), _)) = read
             && found.number == number
         {
@@ -228,7 +536,7 @@ impl Repositories {
                 PullRequestState::Open
             },
             head: open.head.clone(),
-            base: base.clone(),
+            base,
             ..PullRequest::default()
         };
         self.pull_requests
@@ -342,7 +650,13 @@ impl Repositories {
             return Err(failed(format!("{} has not failed", check.name)));
         }
         let log = self.log_of(&work, job)?;
-        Ok(self.to_tell(&work, name, told_of_failure(&pull_request, check, &log)))
+        let failure = Failure {
+            check,
+            log: Some(log),
+        };
+        let told = told_of_failures(&pull_request, &[failure]);
+        let failure = told_failure(&work, &pull_request, true);
+        Ok(self.to_tell(&work, name, told, Some(failure)))
     }
 
     /// What it is to be told of what people say, by the names of the
@@ -363,10 +677,17 @@ impl Repositories {
                 "what was chosen is no longer said there: read it again",
             ));
         }
-        Ok(self.to_tell(&work, name, told_of_discussions(&pull_request, &chosen)))
+        let told = told_of_discussions(&pull_request, &chosen);
+        Ok(self.to_tell(&work, name, told, None))
     }
 
-    fn to_tell(&self, work: &Work, name: &str, (words, besides): (String, String)) -> ToTell {
+    fn to_tell(
+        &self,
+        work: &Work,
+        name: &str,
+        (words, besides): (String, String),
+        failure: Option<ToldFailure>,
+    ) -> ToTell {
         // Whatever was committed since, its author is the same.
         let said_ready = self.marks().ok().and_then(|marks| {
             let mark = marks
@@ -380,8 +701,78 @@ impl Repositories {
             said_ready,
             words,
             besides,
+            failure,
         }
     }
+}
+
+/// A worktree with its branch and where that goes; nothing when it is on
+/// none.
+fn work_in(
+    known: &Known,
+    main: &Worktree,
+    worktree: &Worktree,
+    published: &[Published],
+) -> Option<Work> {
+    let branch = worktree.branch.clone()?;
+    let of = |branch: &str| published.iter().find(|there| there.branch == branch);
+    let base = main.branch.clone();
+    Some(Work {
+        base_there: base
+            .as_deref()
+            .and_then(of)
+            .and_then(|there| there.commit.clone()),
+        base,
+        main_head: main.head.clone(),
+        published: of(&branch).cloned(),
+        known: known.clone(),
+        worktree: worktree.clone(),
+        branch,
+    })
+}
+
+fn told_failure(work: &Work, pull_request: &PullRequest, by_hand: bool) -> ToldFailure {
+    ToldFailure {
+        path: work.worktree.path.clone(),
+        number: pull_request.number,
+        head: pull_request.head.clone(),
+        by_hand,
+    }
+}
+
+/// What keeps a pull request from being merged, as far as the forge said.
+fn in_the_way_of(pull_request: &PullRequest) -> Option<&'static str> {
+    let has = |outcome| {
+        let mut checks = pull_request.checks.iter();
+        checks.any(|check| check.outcome == outcome)
+    };
+    match pull_request.state {
+        PullRequestState::Closed => Some("it was closed on GitHub"),
+        PullRequestState::Draft => Some("it is a draft"),
+        _ if pull_request.conflicts => Some("it conflicts with the branch it goes into"),
+        _ if pull_request.can_be_merged => None,
+        _ if pull_request.decision == Decision::ChangesAsked => Some("somebody asked for changes"),
+        _ if has(CheckOutcome::Failed) => Some("a check failed"),
+        _ if has(CheckOutcome::Running) => Some("its checks are not over"),
+        _ if pull_request.decision == Decision::Awaited => Some("it has to be approved first"),
+        _ => Some("GitHub does not say yet that nothing is in its way: ask again in a moment"),
+    }
+}
+
+/// The card of an agent, as the text of a pull request.
+fn in_markdown(card: &Card) -> String {
+    let parts = [
+        ("", &card.for_you),
+        ("## How to see it\n\n", &card.how_to_see),
+        ("## What could go wrong\n\n", &card.could_go_wrong),
+        ("## Not done\n\n", &card.not_done),
+    ];
+    let parts: Vec<String> = parts
+        .into_iter()
+        .filter(|(_, words)| !words.trim().is_empty())
+        .map(|(heading, words)| format!("{heading}{}", words.trim()))
+        .collect();
+    parts.join("\n\n")
 }
 
 /// The pull request of a worktree: the one that is open, or else the last
@@ -433,6 +824,9 @@ fn described(told: Told, checks: Vec<gypaete_git::Check>) -> PullRequest {
                 job: check.job,
             })
             .collect(),
+        // Whoever keeps it says so.
+        told: 0,
+        told_of_head: false,
     }
 }
 
@@ -448,14 +842,17 @@ mod tests {
         Work {
             known: Known {
                 name: "app".to_owned(),
-                path: PathBuf::from("/app"),
+                path: Path::new("/app").to_owned(),
                 order: Vec::new(),
                 review: true,
+                pull_requests: true,
                 first_commits: Vec::new(),
             },
             base: Some("main".to_owned()),
+            base_there: None,
+            main_head: String::new(),
             worktree: Worktree {
-                path: PathBuf::from("/trees/fix"),
+                path: Path::new("/trees/fix").to_owned(),
                 head: head.to_owned(),
                 branch: Some("fix".to_owned()),
                 bare: false,
@@ -492,19 +889,40 @@ mod tests {
     }
 
     #[test]
-    fn what_is_known_is_that_of_the_branch_that_is_checked_out() {
-        let known = PullRequests::default();
-        let mut worktree = work("b2", None).worktree;
-        let one = PullRequest {
-            number: 1,
+    fn what_keeps_it_from_being_merged_is_said() {
+        let mut one = PullRequest {
+            state: PullRequestState::Open,
+            can_be_merged: true,
             ..PullRequest::default()
         };
-        assert!(known.note(&worktree.path, "fix", Some(&one)));
-        assert!(!known.note(&worktree.path, "fix", Some(&one)));
-        assert_eq!(known.of(&worktree), Some(one));
-        worktree.branch = Some("other".to_owned());
-        assert_eq!(known.of(&worktree), None);
-        assert!(known.note(&worktree.path, "other", None));
-        assert!(!known.note(&worktree.path, "other", None));
+        assert_eq!(in_the_way_of(&one), None);
+        // Nothing that GitHub requires: it says itself that it can go.
+        one.checks.push(Check {
+            outcome: CheckOutcome::Failed,
+            ..Check::default()
+        });
+        assert_eq!(in_the_way_of(&one), None);
+        one.can_be_merged = false;
+        assert_eq!(in_the_way_of(&one), Some("a check failed"));
+        one.decision = Decision::ChangesAsked;
+        assert_eq!(in_the_way_of(&one), Some("somebody asked for changes"));
+        one.state = PullRequestState::Closed;
+        assert_eq!(in_the_way_of(&one), Some("it was closed on GitHub"));
+        let unsaid = in_the_way_of(&PullRequest::default());
+        assert!(unsaid.is_some_and(|why| why.contains("does not say yet")));
+    }
+
+    #[test]
+    fn a_card_is_the_text_of_the_pull_request() {
+        let card = Card {
+            for_you: "The bones turn.\n".to_owned(),
+            not_done: "- The teeth.".to_owned(),
+            ..Card::default()
+        };
+        assert_eq!(
+            in_markdown(&card),
+            "The bones turn.\n\n## Not done\n\n- The teeth."
+        );
+        assert_eq!(in_markdown(&Card::default()), "");
     }
 }

@@ -29,8 +29,8 @@ use std::time::Duration;
 
 use gypaete_proto::handshake::{self, Protocol};
 use gypaete_proto::{
-    ClientMessage, ClientRequest, ErrorReply, ProtocolError, QuestionRequest, Receiver, Sender,
-    ServerEvent, ServerMessage, ServerReply,
+    ClientMessage, ClientRequest, ErrorReply, ProtocolError, PullRequestRequest, QuestionRequest,
+    Receiver, Sender, ServerEvent, ServerMessage, ServerReply,
 };
 use gypaete_term::Palette;
 use parking_lot::Mutex;
@@ -41,16 +41,17 @@ pub use gypaete_proto::local::{
     MERGING_FOLDER, RUNTIME_DIR_VARIABLE, RuntimeDir, build_of, data_dir_from_env,
 };
 pub use gypaete_proto::{
-    AgentChoice, AgentEvent, AgentEventKind, AgentInfo, AgentModel, Ask, Asked, Candidate, Card,
-    ChangedFile, ChangedLine, ChangedLines, ChangedScene, Combination, CombinedMember,
-    CommitChanges, Comparison, Conflict, CreateSession, Document, ErrorCode, Exit, FileChange,
-    FileExtent, FollowUp, Handover, HandoverStep, InWorktree, LineChange, MergeTogether,
-    MergedTogether, NamedTest, Outcome, Pictures, PicturesStep, Point, PointAnswer, Proposal,
-    Query, QueryAnswer, Question, QuestionChange, QuestionList, QuestionStep, ReadChange,
-    ReadPicture, Readiness, RemoteBranch, RepositoryInfo, Review, ReviewNews, ReviewStep,
-    ReviewedTests, SessionId, SessionInfo, SessionReview, Sheet, StartSession, Status, Tell,
-    Together, TogetherMember, TogetherRequest, TogetherStep, Update, UpdateStep, Usage, UsageLimit,
-    Verdict, WorktreeChanges, WorktreeInfo,
+    AgentChoice, AgentEvent, AgentEventKind, AgentInfo, AgentModel, Ask, Asked, Audience,
+    Candidate, Card, ChangedFile, ChangedLine, ChangedLines, ChangedScene, Check, CheckLog,
+    CheckOutcome, Combination, CombinedMember, CommitChanges, Comparison, Conflict, CreateSession,
+    Decision, Discussion, DiscussionWords, Document, ErrorCode, Exit, FileChange, FileExtent,
+    FollowUp, Handover, HandoverStep, InWorktree, LineChange, MergeTogether, MergedTogether,
+    NamedTest, OpenPullRequest, Outcome, Pictures, PicturesStep, Point, PointAnswer, Proposal,
+    PullRequest, PullRequestDraft, PullRequestState, Query, QueryAnswer, Question, QuestionChange,
+    QuestionList, QuestionStep, ReadChange, ReadPicture, Readiness, RemoteBranch, RepositoryInfo,
+    Review, ReviewNews, ReviewStep, ReviewedTests, SessionId, SessionInfo, SessionReview, Sheet,
+    StartSession, Status, Tell, Together, TogetherMember, TogetherRequest, TogetherStep, Update,
+    UpdateStep, Usage, UsageLimit, Verdict, WorktreeChanges, WorktreeInfo,
 };
 
 pub use crate::computers::{
@@ -448,6 +449,118 @@ impl Client {
             repository: repository.to_owned(),
             on,
         })
+    }
+
+    /// Has the work of the worktrees of a repository merged by pull request,
+    /// on the forge it is shared on (ADR 0065), or on this machine. Refused,
+    /// with what to do, when the forge cannot be asked.
+    pub fn set_pull_requests(&self, repository: &str, on: bool) -> Result<(), ClientError> {
+        self.inner.request_ok(ClientRequest::SetPullRequests {
+            repository: repository.to_owned(),
+            on,
+        })
+    }
+
+    fn about_pull_request(
+        &self,
+        repository: &str,
+        name: &str,
+        request: PullRequestRequest,
+    ) -> Result<ServerReply, ClientError> {
+        self.inner.request(ClientRequest::PullRequest {
+            repository: repository.to_owned(),
+            name: name.to_owned(),
+            request,
+        })
+    }
+
+    /// Asks the forge for the pull request of a worktree. What the forge said
+    /// last goes with the listing of the worktrees, which asks nobody.
+    pub fn read_pull_request(
+        &self,
+        repository: &str,
+        name: &str,
+    ) -> Result<Option<PullRequest>, ClientError> {
+        match self.about_pull_request(repository, name, PullRequestRequest::Read)? {
+            ServerReply::PullRequest(found) => Ok(found.map(|found| *found)),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// What is to be shown to the user before [`Self::open_pull_request`].
+    pub fn prepare_pull_request(
+        &self,
+        repository: &str,
+        name: &str,
+    ) -> Result<PullRequestDraft, ClientError> {
+        match self.about_pull_request(repository, name, PullRequestRequest::Prepare)? {
+            ServerReply::PullRequestDraft(draft) => Ok(*draft),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// Sends the branch of a worktree to its remote, and opens a pull request
+    /// for it.
+    pub fn open_pull_request(
+        &self,
+        repository: &str,
+        name: &str,
+        open: OpenPullRequest,
+    ) -> Result<(), ClientError> {
+        match self.about_pull_request(repository, name, PullRequestRequest::Open(open))? {
+            ServerReply::PullRequest(_) => Ok(()),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// What a check that failed printed, by its [`Check::job`].
+    pub fn read_check_log(
+        &self,
+        repository: &str,
+        name: &str,
+        job: &str,
+    ) -> Result<CheckLog, ClientError> {
+        let job = job.to_owned();
+        match self.about_pull_request(repository, name, PullRequestRequest::ReadLog { job })? {
+            ServerReply::CheckLog(log) => Ok(log),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// What people say of the pull request of a worktree.
+    pub fn read_discussions(
+        &self,
+        repository: &str,
+        name: &str,
+    ) -> Result<Vec<Discussion>, ClientError> {
+        match self.about_pull_request(repository, name, PullRequestRequest::ReadDiscussions)? {
+            ServerReply::Discussions(discussions) => Ok(discussions),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// Has the agent of a worktree told that a check failed, by its
+    /// [`Check::job`], once it is at rest.
+    pub fn tell_check(&self, repository: &str, name: &str, job: &str) -> Result<(), ClientError> {
+        let job = job.to_owned();
+        match self.about_pull_request(repository, name, PullRequestRequest::TellCheck { job })? {
+            ServerReply::Ok => Ok(()),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// The same with what people say, by [`Discussion::id`].
+    pub fn tell_discussions(
+        &self,
+        repository: &str,
+        name: &str,
+        ids: Vec<String>,
+    ) -> Result<(), ClientError> {
+        let tell = PullRequestRequest::TellDiscussions { ids };
+        match self.about_pull_request(repository, name, tell)? {
+            ServerReply::Ok => Ok(()),
+            other => Err(unexpected(other)),
+        }
     }
 
     /// Says what the reviewer that runs in `session` found. Returns what

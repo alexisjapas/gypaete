@@ -879,6 +879,7 @@ mod tests {
             path: String::new(),
             first_commits: commits.iter().map(|commit| (*commit).to_owned()).collect(),
             review: true,
+            pull_requests: false,
         }
     }
 

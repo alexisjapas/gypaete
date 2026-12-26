@@ -47,6 +47,10 @@ Repositories and worktrees:
   repo review <name> on|off Have the work of its worktrees reviewed by an
                             agent that did not write it when it is ready,
                             as by default, or not
+  repo pull-requests <name> on|off
+                            Have the work of its worktrees merged by pull
+                            request on GitHub, through the gh program, or on
+                            this machine, as by default
   worktree list [<repository>]
                             List the worktrees of one repository, or of all
   worktree remove [options] <worktree>...
@@ -187,6 +191,10 @@ pub(crate) enum Command {
     RepoList,
     RepoRemove(Vec<String>),
     RepoReview {
+        repository: String,
+        on: bool,
+    },
+    RepoPullRequests {
         repository: String,
         on: bool,
     },
@@ -500,6 +508,16 @@ fn parse_new(args: Vec<String>) -> Result<New, String> {
     Ok(new)
 }
 
+/// A repository, and whether something is on there.
+fn on_or_off(command: &str, rest: &[String]) -> Result<(String, bool), String> {
+    match rest {
+        [repository, on] if !repository.starts_with('-') && matches!(on.as_str(), "on" | "off") => {
+            Ok((repository.clone(), on == "on"))
+        }
+        _ => Err(format!("{command} expects a repository, then on or off")),
+    }
+}
+
 fn parse_repo(args: Vec<String>) -> Result<Command, String> {
     let mut args = args.into_iter();
     let action = args.next();
@@ -532,21 +550,16 @@ fn parse_repo(args: Vec<String>) -> Result<Command, String> {
             }
             Ok(Command::RepoRemove(rest))
         }
-        Some("review") => match rest.as_slice() {
-            [repository, on]
-                if !repository.starts_with('-') && matches!(on.as_str(), "on" | "off") =>
-            {
-                Ok(Command::RepoReview {
-                    repository: repository.clone(),
-                    on: on == "on",
-                })
-            }
-            _ => Err("repo review expects a repository, then on or off".to_owned()),
-        },
+        Some("review") => on_or_off("repo review", &rest)
+            .map(|(repository, on)| Command::RepoReview { repository, on }),
+        Some("pull-requests") => on_or_off("repo pull-requests", &rest)
+            .map(|(repository, on)| Command::RepoPullRequests { repository, on }),
         Some(other) => Err(format!(
-            "repo has no command {other:?}: it has add, list, remove and review"
+            "repo has no command {other:?}: it has add, list, remove, review and pull-requests"
         )),
-        None => Err("repo expects a command: add, list, remove or review".to_owned()),
+        None => {
+            Err("repo expects a command: add, list, remove, review or pull-requests".to_owned())
+        }
     }
 }
 
@@ -1199,6 +1212,13 @@ mod tests {
             })
         );
         assert!(parse_words(&["repo", "review", "gypaete"]).is_err());
+        assert_eq!(
+            parse_words(&["repo", "pull-requests", "gypaete", "on"]),
+            Ok(Command::RepoPullRequests {
+                repository: "gypaete".to_owned(),
+                on: true,
+            })
+        );
     }
 
     #[test]
@@ -1229,11 +1249,11 @@ mod tests {
             (&["new", "-w"], "-w expects a value"),
             (
                 &["repo"],
-                "repo expects a command: add, list, remove or review",
+                "repo expects a command: add, list, remove, review or pull-requests",
             ),
             (
                 &["repo", "forget"],
-                "repo has no command \"forget\": it has add, list, remove and review",
+                "repo has no command \"forget\": it has add, list, remove, review and pull-requests",
             ),
             (
                 &["repo", "add", "a", "b"],

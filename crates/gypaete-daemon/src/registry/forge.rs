@@ -4,15 +4,26 @@
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::sync::Arc;
 use std::thread;
+use std::time::Duration;
 
-use gypaete_proto::{ErrorCode, ErrorReply, PullRequestRequest, ServerReply, WorktreeInfo};
+use gypaete_proto::{
+    ErrorCode, ErrorReply, PullRequestRequest, ServerEvent, ServerReply, SessionId, WorktreeInfo,
+};
 
-use crate::forge::ToTell;
+use crate::followed::ToldFailure;
+use crate::forge::{Following, ToTell};
 use crate::messages::Topic;
 use crate::updates::agent_of;
 
 use super::requests::Work;
 use super::{Event, Registry, Request};
+
+/// A failure that an agent is told of once it is at rest.
+pub(super) struct HeldFailure {
+    session: SessionId,
+    topic: Topic,
+    failure: ToldFailure,
+}
 
 impl Registry {
     pub(super) fn about_pull_request(
@@ -53,6 +64,10 @@ impl Registry {
             PullRequestRequest::TellCheck { .. } | PullRequestRequest::TellDiscussions { .. } => {
                 self.look_up_what_to_tell(request, repository, name, asked);
             }
+            PullRequestRequest::Prepare => self.work(request, Work::Reads, move |all| {
+                all.prepare_pull_request(&repository, &name)
+                    .map(|draft| ServerReply::PullRequestDraft(Box::new(draft)))
+            }),
             PullRequestRequest::Unknown => self.fail(
                 request,
                 ErrorCode::Unsupported,
@@ -84,7 +99,7 @@ impl Registry {
                     _ => return,
                 };
                 let _ = events.send(Event::ToTell {
-                    request,
+                    request: Some(request),
                     to_tell: Box::new(to_tell),
                 });
             });
@@ -94,16 +109,54 @@ impl Registry {
         }
     }
 
+    /// Asks the remotes, and the forge with them for the repositories that
+    /// chose pull requests (ADR 0065).
+    pub(super) fn fetch(&mut self, request: Request, repository: String, unless_within: u64) {
+        let messages = &self.messages;
+        self.failures
+            .retain(|held| messages.holds(&held.session, held.topic));
+        let following = Following {
+            sessions: self.listed(),
+            held: self
+                .failures
+                .iter()
+                .map(|held| held.failure.clone())
+                .collect(),
+        };
+        let events = self.events.clone();
+        self.work(request, Work::Reads, move |all| {
+            let age = Duration::from_secs(unless_within);
+            let fetched = all.fetch(&repository, (!age.is_zero()).then_some(age), &following);
+            // Some can have answered when another did not.
+            if fetched.news {
+                let _ = events.send(Event::WorktreesChanged);
+            }
+            for to_tell in fetched.to_tell {
+                let _ = events.send(Event::ToTell {
+                    request: None,
+                    to_tell: Box::new(Ok(to_tell)),
+                });
+            }
+            fetched.done.map(|()| ServerReply::Ok)
+        });
+    }
+
     /// Holds it for the agent of the worktree, until that one is at rest.
+    /// What nobody asked for is told to nobody when there is no agent: it is
+    /// found again with the next fetch.
     pub(super) fn tell_of_pull_request(
         &mut self,
-        request: Request,
+        request: Option<Request>,
         to_tell: Result<ToTell, ErrorReply>,
     ) {
-        let to_tell = match to_tell {
-            Ok(to_tell) => to_tell,
-            Err(error) => return self.reply(request, ServerReply::Error(error)),
-        };
+        let held = to_tell.and_then(|to_tell| self.hold_for_its_agent(to_tell));
+        if let Some(request) = request {
+            let reply = held.map_or_else(ServerReply::Error, |()| ServerReply::Ok);
+            self.reply(request, reply);
+        }
+    }
+
+    fn hold_for_its_agent(&mut self, to_tell: ToTell) -> Result<(), ErrorReply> {
         let worktree = WorktreeInfo {
             repository: to_tell.repository,
             name: to_tell.worktree,
@@ -115,8 +168,7 @@ impl Registry {
                 "no agent in {} can be told: start Claude Code there first",
                 worktree.name
             );
-            self.fail(request, ErrorCode::Failed, why);
-            return;
+            return Err(ErrorReply::new(ErrorCode::Failed, why));
         };
         // The same thing sent twice before the agent is at rest is told once.
         let mut hasher = DefaultHasher::new();
@@ -124,6 +176,30 @@ impl Registry {
         let topic = Topic::PullRequest(hasher.finish());
         self.messages
             .post_with(&agent, topic, &to_tell.words, &to_tell.besides);
-        self.reply(request, ServerReply::Ok);
+        if let Some(failure) = to_tell.failure {
+            self.failures
+                .retain(|held| held.session != agent || held.topic != topic);
+            self.failures.push(HeldFailure {
+                session: agent,
+                topic,
+                failure,
+            });
+        }
+        Ok(())
+    }
+
+    /// This was written to an agent. When it is a failure, it is not told of
+    /// it again.
+    pub(super) fn told_of_pull_request(&mut self, session: &SessionId, topic: Topic) {
+        let Some(index) = self
+            .failures
+            .iter()
+            .position(|held| held.session == *session && held.topic == topic)
+        else {
+            return;
+        };
+        let held = self.failures.swap_remove(index);
+        self.repositories.pull_requests.told(&held.failure);
+        self.announce(&ServerEvent::WorktreesChanged, Vec::new());
     }
 }

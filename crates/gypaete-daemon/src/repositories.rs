@@ -25,7 +25,7 @@ use serde_json::{Value, json};
 
 use crate::combine::{self, Answers};
 use crate::files;
-use crate::forge::PullRequests;
+use crate::followed::PullRequests;
 use crate::in_the_way::Trying;
 use crate::launcher::Report;
 use crate::names;
@@ -214,6 +214,8 @@ pub(crate) struct Known {
     pub(crate) order: Vec<String>,
     /// The work of its worktrees is reviewed when it is ready (ADR 0058).
     pub(crate) review: bool,
+    /// It is merged by pull request (ADR 0065).
+    pub(crate) pull_requests: bool,
     /// The commits without a parent its main branch goes back to, which
     /// tell it on another computer (ADR 0052). Asked of git once, when it
     /// is added or, for one added before they were kept, when it is next
@@ -227,6 +229,7 @@ impl Known {
             name: self.name.clone(),
             path: self.path.to_string_lossy().into_owned(),
             review: self.review,
+            pull_requests: self.pull_requests,
             first_commits: self.first_commits.clone(),
         }
     }
@@ -266,7 +269,7 @@ impl Repositories {
             forge,
             ready: Marks::new(data_dir.clone()),
             remotes: Remotes::default(),
-            pull_requests: PullRequests::default(),
+            pull_requests: PullRequests::open(&data_dir),
             answers: Arc::default(),
             trying: Arc::default(),
             drawing: Arc::default(),
@@ -369,6 +372,7 @@ impl Repositories {
                 path: main.path.clone(),
                 order: Vec::new(),
                 review: true,
+                pull_requests: false,
                 first_commits,
             };
             let info = added.info();
@@ -448,6 +452,16 @@ impl Repositories {
         self.change(|known| {
             let found = known.iter_mut().find(|known| known.name == name);
             found.ok_or_else(|| no_repository(&name))?.review = on;
+            Ok(())
+        })
+    }
+
+    /// Keeps whether the work of the worktrees of a repository is merged by
+    /// pull request.
+    pub(crate) fn choose_pull_requests(&self, name: &str, on: bool) -> Result<(), ErrorReply> {
+        self.change(|known| {
+            let found = known.iter_mut().find(|known| known.name == name);
+            found.ok_or_else(|| no_repository(name))?.pull_requests = on;
             Ok(())
         })
     }
@@ -697,6 +711,7 @@ impl Repositories {
                             reviewed: known.review,
                             proposals: Vec::new(),
                             pull_request: self.pull_requests.of(worktree),
+                            by_pull_request: known.pull_requests,
                         }
                     });
                     let mut described: Vec<WorktreeInfo> = described.collect();
@@ -1474,7 +1489,12 @@ impl Repositories {
             }
         }
         if let Some(head) = merge {
-            self.merge(usable(&listed[0])?, worktree, head)?;
+            let main = usable(&listed[0])?;
+            if known.pull_requests {
+                self.merge_pull_request(&known, main, worktree, head)?;
+            } else {
+                self.merge(main, worktree, head)?;
+            }
         }
         // From here on it is merged, if it was to be: whoever asked is not
         // to think that nothing was done.
@@ -1534,6 +1554,7 @@ impl Repositories {
             })?;
         // It is gone whether this is written or not, and another worktree
         // in the same place would start from a commit of its own.
+        self.pull_requests.forget(&worktree.path);
         if let Err(error) = self.ready.forget(&worktree.path) {
             log::warn!("{}", error.message);
         }
@@ -1658,6 +1679,7 @@ fn parse(text: &str) -> Result<Vec<Known>, String> {
                     .collect(),
                 // On unless it was turned off.
                 review: entry.get("review").and_then(Value::as_bool) != Some(false),
+                pull_requests: entry.get("pull_requests").and_then(Value::as_bool) == Some(true),
                 // Not there in what was written before they were kept.
                 first_commits: entry
                     .get("first_commits")
@@ -1680,6 +1702,7 @@ fn render(known: &[Known]) -> String {
                 "path": known.path.to_string_lossy(),
                 "worktrees": known.order,
                 "review": known.review,
+                "pull_requests": known.pull_requests,
                 "first_commits": known.first_commits,
             })
         })
@@ -1711,7 +1734,7 @@ pub(crate) fn usable(main: &Worktree) -> Result<&Worktree, ErrorReply> {
 
 /// What a worktree is called: the name of its directory, and nothing for
 /// the main working tree, which git lists first.
-fn name_of(index: usize, worktree: &Worktree) -> String {
+pub(crate) fn name_of(index: usize, worktree: &Worktree) -> String {
     if index == 0 {
         return String::new();
     }
@@ -1890,6 +1913,7 @@ mod tests {
             path: PathBuf::from(path),
             order: Vec::new(),
             review: true,
+            pull_requests: false,
             first_commits: Vec::new(),
         }
     }

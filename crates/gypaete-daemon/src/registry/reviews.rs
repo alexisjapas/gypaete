@@ -183,13 +183,36 @@ impl Reviews {
     }
 }
 
+/// Has what corrects a failed check pushed to the pull request of a worktree,
+/// if that is what it now has and its review allows it (ADR 0065). It goes
+/// to the network: on a thread of its own, which nobody waits for.
+fn push_correction(
+    repositories: &Arc<Repositories>,
+    events: &mpsc::SyncSender<Event>,
+    path: PathBuf,
+) {
+    let (repositories, events) = (Arc::clone(repositories), events.clone());
+    let push = move || match repositories.push_correction(&path) {
+        Ok(false) => {}
+        Ok(true) => drop(events.send(Event::WorktreesChanged)),
+        Err(error) => log::warn!("{} was not pushed: {}", path.display(), error.message),
+    };
+    let spawned = thread::Builder::new()
+        .name("gypaete-git".to_owned())
+        .spawn(push);
+    if let Err(error) = spawned {
+        log::warn!("a correction was not pushed: {error}");
+    }
+}
+
 /// Does what the thread that keeps the reviews is given.
-fn keep(repositories: &Repositories, events: &mpsc::SyncSender<Event>, job: Job) {
+fn keep(repositories: &Arc<Repositories>, events: &mpsc::SyncSender<Event>, job: Job) {
     match job {
         Job::Keep { path, ready, kept } => {
             if let Err(error) = repositories.keep_review(&path, &ready, &kept) {
                 log::warn!("{}", error.message);
             }
+            push_correction(repositories, events, path);
             let _ = events.send(Event::WorktreesChanged);
         }
         Job::Take {
@@ -206,6 +229,7 @@ fn keep(repositories: &Repositories, events: &mpsc::SyncSender<Event>, job: Job)
             if let Err(error) = repositories.keep_review(&path, &ready, &kept) {
                 log::warn!("{}", error.message);
             }
+            let reviewed = path.clone();
             let done = ReviewDone::Taken {
                 request,
                 path,
@@ -213,6 +237,7 @@ fn keep(repositories: &Repositories, events: &mpsc::SyncSender<Event>, job: Job)
                 kept: Box::new(kept),
             };
             let _ = events.send(Event::Review(Box::new(done)));
+            push_correction(repositories, events, reviewed);
             let _ = events.send(Event::WorktreesChanged);
         }
     }
@@ -263,6 +288,7 @@ impl Registry {
                 let _ = events.send(Event::Review(Box::new(readied)));
                 if done {
                     let _ = events.send(Event::WorktreesChanged);
+                    push_correction(&repositories, &events, PathBuf::from(&directory));
                     // Its pictures are drawn as soon as it is ready, whether a
                     // window lists it or not (ADR 0059).
                     repositories.draw_when_ready(&directory);
@@ -747,7 +773,8 @@ impl Registry {
             .ok()
             .and_then(|known| (known.into_iter()).find(|known| known.name == repository));
         let checked = match &known {
-            Some(known) => crate::combine::has_check(Path::new(&known.path)),
+            Some(known) => crate::combine::by_pull_request(known)
+                .and_then(|()| crate::combine::has_check(Path::new(&known.path))),
             None => Err(ErrorReply {
                 code: ErrorCode::NotFound,
                 message: format!("there is no repository {repository}"),

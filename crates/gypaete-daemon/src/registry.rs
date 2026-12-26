@@ -40,6 +40,7 @@ use crate::records::{Record, Records};
 use crate::repositories::{Pending, Relocated, Repositories, Running};
 use crate::updates::Updates;
 use crate::usage::Usages;
+use forge::HeldFailure;
 
 use self::proposals::Proposed;
 pub(crate) use self::reviews::ReviewDone;
@@ -102,9 +103,10 @@ pub(crate) enum Event {
     AgentsChanged,
     /// A thread did something for the review of a worktree (ADR 0058).
     Review(Box<ReviewDone>),
-    /// A thread asked the forge what the agent of a worktree is to be told.
+    /// A thread asked the forge what the agent of a worktree is to be told:
+    /// for a request, or because a check failed.
     ToTell {
-        request: Request,
+        request: Option<Request>,
         to_tell: Box<Result<ToTell, ErrorReply>>,
     },
     /// A thread looked up what a proposal is to be checked with.
@@ -270,6 +272,8 @@ pub(crate) struct Registry {
     merges: Merges,
     /// The reviews of worktrees that are ready (ADR 0058).
     reviews: Reviews,
+    /// The failures of pull requests that are to be written to agents.
+    failures: Vec<HeldFailure>,
     /// What the users asked in the sessions of worktrees, for their
     /// reviewers.
     asked: Asked,
@@ -357,6 +361,7 @@ impl Registry {
             updates: Updates::default(),
             merges,
             reviews,
+            failures: Vec::new(),
             asked,
             next_ticket: Arc::new(AtomicU64::new(1)),
             quitting: None,

@@ -31,10 +31,50 @@ message PullRequestRequest {
     TellCheck tell_check = 14;
     // The same, with what people say.
     TellDiscussions tell_discussions = 15;
+    // What is to be shown to the user before they have one opened: nothing
+    // is sent. Reply: `PullRequestDraft`.
+    PreparePullRequest prepare = 16;
   }
 }
 
 message ReadPullRequest {}
+
+message PreparePullRequest {}
+
+// Has the work of the worktrees of a repository merged by pull request, on
+// the forge it is shared on, or on this machine (ADR 0065).
+message SetPullRequests {
+  // The repository: its name, or an absolute path anywhere inside it.
+  string repository = 1;
+  bool on = 2;
+}
+
+// A pull request that could be opened for a worktree.
+message PullRequestDraft {
+  // Who can read what is sent there.
+  enum Audience {
+    // The daemon cannot tell.
+    AUDIENCE_UNSPECIFIED = 0;
+    AUDIENCE_EVERYONE = 1;
+    // Everyone in the company it belongs to.
+    AUDIENCE_COMPANY = 2;
+    // Those who were given access.
+    AUDIENCE_MEMBERS = 3;
+  }
+  // The commit that would be sent, for `OpenPullRequest.head`.
+  string head = 1;
+  // What the agent of the worktree said of its work.
+  string title = 2;
+  string text = 3;
+  // The branch it would go into.
+  string base = 4;
+  // How many commits of that branch are not on the forge yet, and would go
+  // with it.
+  uint64 besides = 5;
+  // What the repository is called there, such as `owner/name`.
+  string repository = 6;
+  Audience audience = 7;
+}
 
 message OpenPullRequest {
   // The commit the user agreed to send: the one the worktree was listed
@@ -104,6 +144,10 @@ message PullRequest {
   bool can_be_merged = 9;
   // Empty once it is merged or closed.
   repeated Check checks = 10;
+  // How many times the agent was told by itself that a check failed.
+  uint32 told = 11;
+  // It was told of this commit, by itself or by the user.
+  bool told_of_head = 12;
 }
 
 // Something that is run on what a pull request brings.

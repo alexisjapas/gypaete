@@ -231,6 +231,15 @@ fn run(command: Command) -> Result<ExitCode, String> {
                 "Its worktrees are not reviewed any more."
             });
         }
+        Command::RepoPullRequests { repository, on } => {
+            let client = connect()?;
+            client.set_pull_requests(&repository, on).map_err(explain)?;
+            print(if on {
+                "Its worktrees are merged by pull request, on GitHub."
+            } else {
+                "Its worktrees are merged on this machine."
+            });
+        }
         Command::ReadyHelp => print(card::HELP.trim_end()),
         Command::ReviewedHelp => print(review::VERDICT_HELP.trim_end()),
         Command::Reviewed => {

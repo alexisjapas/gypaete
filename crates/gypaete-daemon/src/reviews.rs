@@ -139,17 +139,21 @@ pub(crate) fn next(before: Option<&Kept>, answers: &[PointAnswer], changed: bool
 }
 
 /// Whether a worktree that the user agreed to merge once reviewed goes now,
-/// by itself (ADR 0064): its review of the commit that is `ready` is over,
-/// nothing blocks, it does all that was asked, and no test was removed or
-/// turned off. The check is run on the merge, as on any other.
+/// by itself (ADR 0064): its review of the commit that is `ready` ended well.
+/// The check is run on the merge, as on any other.
 pub(crate) fn goes_once_reviewed(review: &Review, ready: &str) -> bool {
+    !ready.is_empty() && review.once_reviewed == ready && ended_well(review)
+}
+
+/// Whether a review is over and leaves nothing for the user to decide:
+/// nothing blocks, the work does all that was asked, and no test was removed
+/// or turned off.
+pub(crate) fn ended_well(review: &Review) -> bool {
     let Some(verdict) = &review.verdict else {
         return false;
     };
     let tests = &verdict.tests;
     review.step == ReviewStep::Over
-        && !ready.is_empty()
-        && review.once_reviewed == ready
         && verdict.outcome == Outcome::Clear
         && verdict.blocking().next().is_none()
         && verdict.asked == Asked::Yes

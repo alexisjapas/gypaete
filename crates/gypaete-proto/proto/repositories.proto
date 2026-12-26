@@ -23,6 +23,8 @@ message Repository {
   // one of them is the same repository (ADR 0052). Empty while it has no
   // commit, and from a daemon that does not tell them.
   repeated string first_commits = 4;
+  // The work of its worktrees is merged by pull request (ADR 0065).
+  bool pull_requests = 5;
 }
 
 // One working tree of a repository, as git describes it.
@@ -63,6 +65,9 @@ message Worktree {
   // (`PullRequestRequest`). Absent when it has none, and when the forge was
   // not asked since the daemon started.
   PullRequest pull_request = 13;
+  // The work of the worktrees of its repository is merged by pull request, as
+  // its user chose (ADR 0065): `MergeWorktree` has the forge do it.
+  bool by_pull_request = 14;
   // Set for the folder where several worktrees are put together, and tested,
   // before they are merged: it is not the work of anyone. At most one in a
   // repository.

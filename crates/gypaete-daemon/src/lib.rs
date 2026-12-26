@@ -19,6 +19,7 @@ mod combine;
 mod connection;
 mod environment;
 mod files;
+mod followed;
 mod forge;
 mod handovers;
 mod in_the_way;

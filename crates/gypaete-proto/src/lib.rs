@@ -46,8 +46,8 @@ pub use changes::{
     ReadChange, WorktreeChanges,
 };
 pub use forge::{
-    Check, CheckLog, CheckOutcome, Decision, Discussion, DiscussionWords, OpenPullRequest,
-    PullRequest, PullRequestRequest, PullRequestState,
+    Audience, Check, CheckLog, CheckOutcome, Decision, Discussion, DiscussionWords,
+    OpenPullRequest, PullRequest, PullRequestDraft, PullRequestRequest, PullRequestState,
 };
 pub use frame::{Frame, FrameError};
 pub use framing::{MAX_MESSAGE_BYTES, ProtocolError, Receiver, Sender, WireMessage};
