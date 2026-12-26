@@ -351,7 +351,18 @@ impl Workspace {
                 } else {
                     ""
                 };
+                // Of what is merged, it is said first, by itself.
+                let without_answer = if end == End::Ready {
+                    self.merged_without_answer(&[place])
+                } else {
+                    None
+                };
+                let (title, asks) = match without_answer {
+                    Some(_) => (WITHOUT_ANSWER.to_owned(), String::new()),
+                    None => (question.title, asks),
+                };
                 Question {
+                    title,
                     text: format!("{stops}{asks}{}", question.text),
                     first,
                     ..question
@@ -566,9 +577,22 @@ impl Workspace {
             }
             _ => None,
         };
+        let without_answer = match said {
+            Said::Ending {
+                repository,
+                worktree,
+                ..
+            } => {
+                let place = Place::new(repository, worktree);
+                let is_merged = self.end_of(&place) == Some(End::Ready);
+                (is_merged.then(|| self.without_answer_shown(&[place], look, cx))).flatten()
+            }
+            _ => None,
+        };
         Self::dialog_content(
             question.title,
             asked(look)
+                .children(without_answer)
                 .children(
                     question
                         .first
@@ -627,6 +651,10 @@ impl Workspace {
             )
     }
 }
+
+/// What asks about a merge while its agent waits for an answer: nothing is
+/// done well before it is.
+const WITHOUT_ANSWER: &str = "Merge without your answer?";
 
 /// As wide as what is asked can be.
 const DIALOG_WIDTH: Px = Px(460.);
@@ -919,7 +947,7 @@ mod tests {
                 branch: branch.to_owned(),
                 base: base.to_owned(),
                 ahead,
-                review: 0,
+                ..Comparison::default()
             })
         };
         assert_eq!(

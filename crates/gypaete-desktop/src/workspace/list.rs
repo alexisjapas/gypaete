@@ -20,7 +20,7 @@ use crate::drawn::Named as _;
 use crate::marks::{self, Eye, MARK, SMALL_EYE, WORDMARK};
 use crate::menu::{self, Action, Runs};
 use crate::places::{self, Line, Place, Row};
-use crate::status::{self, Mark};
+use crate::status::{self, Mark, READY_BUT_ANSWERED};
 use crate::theme::{Colors, TEXT_FONT, TITLE_FONT, Theme, Words};
 use crate::voices::Voices;
 use crate::zoom::{Px, px};
@@ -220,8 +220,12 @@ impl Workspace {
             let badge = status::of_place(tabs.iter().copied());
             return Some(removed_in_words(badge.as_ref().map(|badge| &*badge.text)));
         }
-        if let Some(asks) = status::asking(tabs, &self.questions_of(place)) {
+        let ready = self.end_of(place) == Some(End::Ready) && !self.is_being_merged(place);
+        if let Some(asks) = status::asking(tabs, &self.questions_of(place), ready) {
             return Some(asks);
+        }
+        if ready && let Some(answered) = self.unanswered_in(place).first() {
+            return Some(Voices::ours(READY_BUT_ANSWERED).then_theirs(&answered.title));
         }
         // One that is merged with others, or that could be if it were not for
         // one of them.
@@ -266,6 +270,8 @@ impl Workspace {
         match self.end_of(place) {
             Some(End::Removed) => Some(Mark::Done),
             _ if !self.questions_of(place).is_empty() => Some(Mark::Waiting),
+            // Not that of what is done: its agent may have more to do.
+            Some(End::Ready) if !self.unanswered_in(place).is_empty() => Some(Mark::Over),
             Some(_) => Some(Mark::Done),
             None => status::mark_of_place(tabs),
         }

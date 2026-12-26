@@ -63,7 +63,7 @@ pub use crate::computers::{
 };
 pub use crate::notices::{
     Known, Notice, Subject, asks, notices, notices_missed, place_label, program_name,
-    worktree_label,
+    waits_for_an_answer, worktree_label,
 };
 pub use crate::report::{report, report_usage, report_with_note};
 pub use crate::settings::{animations_in, settings_file};

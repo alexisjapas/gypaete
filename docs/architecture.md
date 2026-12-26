@@ -1532,6 +1532,11 @@ command line, and from the window for what is said at the end:
   turn of the session ends, the daemon reads again the files of its open
   questions; one that changed is marked, and the `Stop` hook of Claude Code
   answers with it, which makes the turn go on.
+  A worktree whose agent has not had its answer is never merged without the
+  user: a merge carries the numbers of the questions they knew of, and
+  `that_stops` finds any other, before the tests, after them and in each round
+  of a set ([ADR-0068](adr/0068-a-worktree-that-waits-for-an-answer-never-goes-by-itself.md),
+  proposed).
   `gypaete follow` adds a point to follow. `questions.rs` keeps them, with the
   last hundred of a project that are over: a change is answered once it is on
   disk, by a thread that only writes them, and is undone and refused when it

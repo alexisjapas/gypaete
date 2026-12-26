@@ -58,6 +58,10 @@ pub struct MergeTogether {
     /// Those that conflict, at the commits the user saw: they are merged
     /// after, once their agents resolved it, within the bounds of ADR 0056.
     pub then: Vec<Candidate>,
+    /// The questions asked from any of these that the user knows they have
+    /// not answered: they agreed to merge all the same. Another one stops
+    /// the merge.
+    pub unanswered: Vec<u64>,
 }
 
 /// Which worktrees can be merged at once.
@@ -191,6 +195,7 @@ pub(crate) fn request_to_wire(
             delete_branches: merge.delete_branches,
             start: Some(start_to_wire(&merge.start)),
             then: candidates_to_wire(&merge.then),
+            unanswered: merge.unanswered.clone(),
         })),
         TogetherRequest::Cancel => Some(Body::Cancel(wire::CancelTogether {})),
         TogetherRequest::Repair(start) => Some(Body::Repair(start_to_wire(start))),
@@ -231,6 +236,7 @@ pub(crate) fn request_from_wire(
             delete_branches: merge.delete_branches,
             start: start_from_wire(merge.start.unwrap_or_default())?,
             then: candidates_from_wire(merge.then),
+            unanswered: merge.unanswered,
         }),
         Some(Body::Cancel(_)) => TogetherRequest::Cancel,
         Some(Body::Repair(start)) => TogetherRequest::Repair(start_from_wire(start)?),

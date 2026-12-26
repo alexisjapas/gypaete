@@ -29,6 +29,10 @@ impl Workspace {
         {
             return;
         }
+        let asks = self.session(&notice.session).is_some_and(|session| {
+            client::waits_for_an_answer(session, &self.questions.list.questions)
+        });
+        let notice = if asks { notice.but_waits() } else { notice };
         // The notice says by itself which computer it is of.
         let repository = bare(&place.repository);
         let label = client::place_label(repository, &place.worktree, self.worktree(place));

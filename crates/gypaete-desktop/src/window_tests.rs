@@ -2878,7 +2878,7 @@ fn repositories_and_worktrees_are_managed_from_the_window() {
             branch: "old".to_owned(),
             base: "main".to_owned(),
             ahead,
-            review: 0,
+            ..Comparison::default()
         }),
     };
     let removal = |ending: &[SessionId]| ahead(ending, 0);

@@ -18,8 +18,9 @@ use gypaete_agents::{Agent, Combined};
 use gypaete_host::HostConfig;
 use gypaete_proto::{
     Candidate, Combination, Comparison, CreateSession, ErrorCode, ErrorReply, Frame, HostRequest,
-    InWorktree, MergeTogether, MergedTogether, PointAnswer, ReadLines, Review, ReviewStep,
-    ServerEvent, ServerReply, SessionId, StartSession, Status, TogetherRequest, WorktreeInfo,
+    InWorktree, MergeTogether, MergedTogether, PointAnswer, Question, ReadLines, Review,
+    ReviewStep, ServerEvent, ServerReply, SessionId, StartSession, Status, TogetherRequest,
+    WorktreeInfo,
 };
 use gypaete_term::pty::Command;
 use gypaete_term::{LineText, Snapshot};
@@ -361,6 +362,7 @@ impl Registry {
                     head: candidate.head,
                 })
                 .collect(),
+            unanswered: std::mem::take(&mut asked.unanswered),
             ..Carry::default()
         };
         if let Err(why) = self.put_together(request, repository, asked, carry) {
@@ -406,6 +408,27 @@ impl Registry {
         if let Some(why) = in_the_way {
             return Err(why);
         }
+        // Neither goes one that waits for an answer, unless the user knew.
+        let stops = asked.worktrees.iter().find_map(|candidate| {
+            let name = &candidate.name;
+            let known = &carry.unanswered;
+            (self.questions.that_stops(repository, name, known, None))
+                .map(|question| (name, question))
+        });
+        if let Some((name, question)) = stops {
+            return Err(format!(
+                "{name} asks you something, and has not had your answer: {}",
+                question.title
+            ));
+        }
+        let asked_from = Some(self.questions.next_number());
+        // What an agent that repaired another merge asked is not about this
+        // one, though its folder has the same name.
+        let folder = gypaete_proto::local::MERGING_FOLDER;
+        let before = self.questions.unanswered(repository, folder);
+        let before: Vec<u64> = before.iter().map(|question| question.id).collect();
+        let mut carry = carry;
+        carry.unanswered.extend(before);
         for reviewer in reviewers {
             if !asked.close.contains(&reviewer) {
                 asked.close.push(reviewer);
@@ -416,7 +439,13 @@ impl Registry {
             request,
             merge: all
                 .put_together(&of, &asked.worktrees, asked.close, asked.delete_branches)
-                .map(|merge| Box::new(Merge { carry, ..merge })),
+                .map(|merge| {
+                    Box::new(Merge {
+                        carry,
+                        asked_from,
+                        ..merge
+                    })
+                }),
             start: asked.start,
         })?;
         self.merges.begun.push(repository.to_owned());
@@ -468,6 +497,9 @@ impl Registry {
     }
 
     fn agree(&mut self, request: Request, repository: &str, head: &str) {
+        // What was asked until now stops it no more.
+        let next_question = self.questions.next_number();
+        let unanswered = self.unanswered_in_the_merge(repository);
         let known = self.merges.of(repository);
         // The user does not have to wait for the review of a repair.
         let can_be = |one: &&mut UnderWay| {
@@ -481,6 +513,8 @@ impl Registry {
         };
         one.merge.step = Step::Merging;
         one.merge.ask.clear();
+        one.merge.asked_from = Some(next_question);
+        one.merge.carry.unanswered.extend(unanswered);
         let folder = one.merge.folder.clone();
         if let Some(kept) = &mut one.merge.review
             && !kept.review.is_over()
@@ -769,6 +803,7 @@ impl Registry {
                         round: carry.round,
                         resolved: Vec::new(),
                         asked_to_fix: carry.asked_to_fix.clone(),
+                        unanswered: carry.unanswered.clone(),
                     },
                     close: one.merge.close.clone(),
                     delete_branches: one.merge.delete_branches,
@@ -982,9 +1017,10 @@ impl Registry {
     }
 
     fn remove_merged(&mut self, repository: &str) {
-        self.go_on(repository, |all, events, merge| {
+        let asked = self.asked_in_the_merge(repository);
+        self.go_on(repository, move |all, events, merge| {
             // Before what is known of them goes with them.
-            let would_go = all.note_merged_together(merge);
+            let would_go = all.note_merged_together(merge, &asked);
             Done::Removed {
                 left: all.remove_merged(
                     merge,
@@ -994,6 +1030,73 @@ impl Registry {
                 would_go,
             }
         });
+    }
+
+    // ---------------------------------------------------------- Questions
+
+    /// The worktrees of the merge under way in a repository, by their names,
+    /// with the folder where they are put together. The main branch of
+    /// another computer asks nothing.
+    fn worktrees_of_the_merge(&self, repository: &str) -> Option<(&Merge, Vec<&str>)> {
+        let mut all = self.merges.under_way.iter();
+        let merge = &all.find(|one| one.merge.repository == repository)?.merge;
+        let members = merge.members.iter();
+        let names = members
+            .filter(|member| member.computer.is_empty())
+            .map(|member| member.about.name.as_str())
+            .chain([gypaete_proto::local::MERGING_FOLDER])
+            .collect();
+        Some((merge, names))
+    }
+
+    /// Why the user is asked before a merge moves the main branch: something
+    /// was asked from one of its worktrees since they agreed.
+    fn asked_meanwhile(&self, repository: &str) -> Option<String> {
+        let (merge, names) = self.worktrees_of_the_merge(repository)?;
+        names.into_iter().find_map(|name| {
+            let known = &merge.carry.unanswered;
+            let question =
+                (self.questions).that_stops(repository, name, known, merge.asked_from)?;
+            let who = match name {
+                gypaete_proto::local::MERGING_FOLDER => "the agent that repaired",
+                name => name,
+            };
+            Some(format!(
+                "{who} asked you something meanwhile: {}",
+                question.title
+            ))
+        })
+    }
+
+    /// The questions that are not answered in the worktrees of a merge.
+    fn unanswered_in_the_merge(&self, repository: &str) -> Vec<u64> {
+        let of = self.worktrees_of_the_merge(repository);
+        let names = of.map(|(_, names)| names).unwrap_or_default();
+        let ids = names.into_iter().flat_map(|name| {
+            let questions = self.questions.unanswered(repository, name).into_iter();
+            questions.map(|question| question.id)
+        });
+        ids.collect()
+    }
+
+    /// The worktrees of a merge where something was asked that was not
+    /// answered when the user agreed, or since.
+    fn asked_in_the_merge(&self, repository: &str) -> Vec<String> {
+        let Some((merge, names)) = self.worktrees_of_the_merge(repository) else {
+            return Vec::new();
+        };
+        let known = &merge.carry.unanswered;
+        names
+            .into_iter()
+            .filter(|name| {
+                (self.questions).has_asked(repository, name, known)
+                    || (self
+                        .questions
+                        .that_stops(repository, name, &[], merge.asked_from))
+                    .is_some()
+            })
+            .map(str::to_owned)
+            .collect()
     }
 
     // ----------------------------------------------------------- Sessions
@@ -1181,10 +1284,16 @@ impl Registry {
     }
 
     fn tests_ended(&mut self, repository: &str, code: Option<u32>) {
+        // It was not there when the user agreed: they are asked again rather
+        // than main brought forward.
+        let asked = self.asked_meanwhile(repository);
         let Some(one) = self.merges.of(repository) else {
             return;
         };
         if code == Some(0) {
+            if let Some(asked) = asked.filter(|_| one.merge.ask.is_empty()) {
+                one.merge.ask = asked;
+            }
             one.merge.step = Step::Merging;
             self.bring_forward(repository, false);
             return;
@@ -1515,6 +1624,20 @@ impl Registry {
                 // it does until then would not be merged.
                 (Some(_), _) if self.is_at_work(repository, &agreed.name) => return,
                 (Some(worktree), Some(readiness)) if readiness.is_ready() => {
+                    let known = &carried.carry.unanswered;
+                    let stops = (self.questions).that_stops(repository, &agreed.name, known, None);
+                    if let Some(question) = stops {
+                        // The answer is on its way: its agent goes on with it.
+                        if self.is_being_given(question) {
+                            return;
+                        }
+                        let why = format!(
+                            "its agent asked you something since you agreed: {}",
+                            question.title
+                        );
+                        stopped.push((agreed.name.clone(), worktree.head.clone(), why));
+                        continue;
+                    }
                     let path = Path::new(&worktree.path);
                     match self.review_for_a_set(path, &worktree.head, &agreed.head) {
                         ForASet::Goes => ready.push((agreed.clone(), worktree.head.clone())),
@@ -1554,6 +1677,16 @@ impl Registry {
         if begun.is_err() {
             self.end_the_set(repository);
         }
+    }
+
+    /// Whether the answer to a question is held for an agent that runs, or
+    /// was just written to it.
+    fn is_being_given(&self, question: &Question) -> bool {
+        !question.is_open()
+            && !question.step.is_over()
+            && (question.to.as_ref())
+                .and_then(|to| self.sessions.get(to))
+                .is_some_and(|session| session.info.exit.is_none())
     }
 
     /// Whether an agent works in a worktree, or waits for the user there.
@@ -1648,12 +1781,14 @@ impl Registry {
             delete_branches: carried.delete_branches,
             start,
             then: Vec::new(),
+            unanswered: Vec::new(),
         };
         let carry = Carry {
             then,
             round: carried.carry.round + 1,
             resolved,
             asked_to_fix: carried.carry.asked_to_fix.clone(),
+            unanswered: carried.carry.unanswered.clone(),
         };
         let request = self.merges.own_request();
         if let Err(why) = self.put_together(request, repository, asked, carry) {

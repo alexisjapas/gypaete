@@ -12,13 +12,14 @@ use gpui::{
 use gypaete_client::SessionId;
 
 use super::beside::Side;
-use super::look::{Dragged, Ground, HEADING_SIZE, Look, TERMINALS, plus, small};
+use super::look::{Dragged, Ground, HEADING_SIZE, Look, TERMINALS, Tip, plus, small};
 use super::panes::DraggedTab;
 use super::{End, Selection, Workspace};
 use crate::drawn::Named as _;
 use crate::marks::{self, EDGE, MARK};
+use crate::places::Place;
 use crate::split::{Layout, Room, Zone};
-use crate::status::{self, Mark};
+use crate::status::{self, Mark, READY_BUT_ANSWERED, READY_BUT_WAITS};
 use crate::theme::{TITLE_FONT, Words};
 use crate::voices::Voices;
 use crate::zoom::{Px, px};
@@ -109,6 +110,20 @@ impl Workspace {
         changes.into_iter().chain(sheet).chain(questions).collect()
     }
 
+    /// What is said of a worktree that is ready while its agent has not had
+    /// an answer, with the question.
+    fn ready_but(&self, place: &Place, end: End) -> Option<(&'static str, u64)> {
+        if end != End::Ready {
+            return None;
+        }
+        let unanswered = self.unanswered_in(place);
+        let open = unanswered.iter().find(|question| question.is_open());
+        match open {
+            Some(question) => Some((READY_BUT_WAITS, question.id)),
+            None => Some((READY_BUT_ANSWERED, unanswered.first()?.id)),
+        }
+    }
+
     /// What is above the terminal: where the tabs are, the tabs of that
     /// place, and what opens another. It is there before a session is, so
     /// that the terminal has its size from the start.
@@ -179,15 +194,34 @@ impl Workspace {
             .when(
                 attached && !narrow && self.merge_at(place).is_none(),
                 |heading| {
+                    let asks = end.and_then(|end| self.ready_but(place, end));
+                    let word = asks.map_or(end.map_or("worktree", End::word), |(word, _)| word);
+                    let color = match asks {
+                        Some(_) => colors.gold_text,
+                        None => colors.title_on_stone,
+                    };
                     heading.child(
-                        small(end.map_or("worktree", End::word))
+                        small(word)
                             .ours()
+                            .id("state-of-shown")
+                            .named(&self.drawn, || "state-of-shown".to_owned())
+                            .relative()
                             .flex_shrink_0()
                             .px(px(8.))
                             .rounded_full()
                             .border_1()
-                            .border_color(colors.title_on_stone)
-                            .text_color(colors.title_on_stone),
+                            .border_color(color)
+                            .text_color(color)
+                            .when_some(asks, |word, (_, question)| {
+                                word.bg(colors.wash)
+                                    .cursor_pointer()
+                                    .tooltip(Tip::of("Show the question".to_owned(), look))
+                                    .on_click(cx.listener(
+                                        move |this, _: &ClickEvent, window, cx| {
+                                            this.go_to_question(question, window, cx);
+                                        },
+                                    ))
+                            }),
                     )
                 },
             )

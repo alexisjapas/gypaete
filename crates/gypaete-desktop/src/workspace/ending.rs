@@ -255,11 +255,10 @@ impl Workspace {
         let reads = self
             .review_of(&place)
             .is_some_and(|review| review.step == ReviewStep::Running);
-        if reads {
-            offered.push(Action::MergeOnceReviewed {
-                on: !self.merges_once_reviewed(&place),
-                place,
-            });
+        // One that asks something is not merged by itself.
+        let agreed = self.merges_once_reviewed(&place);
+        if reads && (agreed || self.waits_for_an_answer(&place).is_none()) {
+            offered.push(Action::MergeOnceReviewed { on: !agreed, place });
         }
         let at = (actions.iter())
             .position(|action| matches!(action, Action::MarkReady { .. }))
@@ -293,7 +292,7 @@ impl Workspace {
                 "A second agent reads it before it goes to GitHub. You are told when it is done; \
                  the menu shows the pull request without waiting",
             )
-        } else if self.merges_once_reviewed(place) {
+        } else if self.merges_once_reviewed(place) && self.waits_for_an_answer(place).is_none() {
             (
                 MERGES_ONCE_REVIEWED,
                 "A second agent reads it. It is merged by itself once that ends well, \
@@ -370,6 +369,9 @@ impl Workspace {
         } else if end == End::Ready {
             Some(match self.pull_step(place) {
                 Some(step) => (step.label(), step.tip()),
+                None if self.waits_for_an_answer(place).is_some() => {
+                    (MERGE, "Its agent has not had your answer: merge it without")
+                }
                 None => (MERGE, "Ready: merge it and remove this worktree"),
             })
         } else {

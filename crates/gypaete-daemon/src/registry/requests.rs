@@ -269,6 +269,7 @@ impl Registry {
                         repository: &repository,
                         name: &name,
                         merge: None,
+                        asked: false,
                         was_merged: false,
                         force,
                         close: Closing::These(&close),
@@ -300,11 +301,13 @@ impl Registry {
                 }
                 let events = self.events.clone();
                 let next_ticket = Arc::clone(&self.next_ticket);
+                let asked = !self.questions.unanswered(&repository, &name).is_empty();
                 self.work(request, Work::Merges, move |all| {
                     let removal = Removal {
                         repository: &repository,
                         name: &name,
                         merge: Some(&head),
+                        asked,
                         was_merged: false,
                         force: false,
                         close: Closing::These(&close),

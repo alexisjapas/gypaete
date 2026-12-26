@@ -73,12 +73,17 @@ pub(crate) fn keep(data_dir: &Path, merged: &Merged<'_>) -> Result<(), ErrorRepl
 
 /// Why a change needs the user, by the rule that is tried. `None` when it
 /// would go without them. `unread` is whether something was committed since
-/// its reviewer read it.
+/// its reviewer read it, and `asked` whether its agent asked something that
+/// was not answered.
 pub(crate) fn needs_the_user(
     changes: &Changes,
     review: Option<&Review>,
     unread: bool,
+    asked: bool,
 ) -> Option<String> {
+    if asked {
+        return Some("its agent asked something that was not answered".to_owned());
+    }
     needs_them_for_its_files(changes).or_else(|| {
         let Some(review) = review else {
             return Some("it was not reviewed".to_owned());
@@ -221,7 +226,7 @@ mod tests {
     }
 
     fn why(files: &[Change]) -> String {
-        needs_the_user(&changes(files), Some(&clear()), false).unwrap_or_default()
+        needs_the_user(&changes(files), Some(&clear()), false, false).unwrap_or_default()
     }
 
     #[test]
@@ -274,20 +279,22 @@ mod tests {
     #[test]
     fn it_has_to_be_reviewed_and_found_clear() {
         let docs = changes(&[file("docs/guide.md", 1, 0)]);
-        assert_eq!(needs_the_user(&docs, Some(&clear()), false), None);
-        assert!(needs_the_user(&docs, Some(&clear()), true).is_some());
-        assert!(needs_the_user(&docs, None, false).is_some());
+        assert_eq!(needs_the_user(&docs, Some(&clear()), false, false), None);
+        assert!(needs_the_user(&docs, Some(&clear()), true, false).is_some());
+        let asked = needs_the_user(&docs, Some(&clear()), false, true);
+        assert!(asked.is_some_and(|why| why.contains("not answered")));
+        assert!(needs_the_user(&docs, None, false, false).is_some());
         let mut review = clear();
         review.step = ReviewStep::Void("it ended".to_owned());
-        assert!(needs_the_user(&docs, Some(&review), false).is_some());
+        assert!(needs_the_user(&docs, Some(&review), false, false).is_some());
         let mut review = clear();
         let point = Point {
             blocking: true,
             ..Point::default()
         };
         review.verdict.as_mut().expect("it has one").points = vec![point];
-        assert!(needs_the_user(&docs, Some(&review), false).is_some());
+        assert!(needs_the_user(&docs, Some(&review), false, false).is_some());
         review.verdict = None;
-        assert!(needs_the_user(&docs, Some(&review), false).is_some());
+        assert!(needs_the_user(&docs, Some(&review), false, false).is_some());
     }
 }

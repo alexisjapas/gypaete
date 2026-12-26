@@ -57,6 +57,9 @@ pub(crate) struct Merge {
     pub(crate) carry: Carry,
     /// The review of what an agent repaired (ADR 0058).
     pub(crate) review: Option<Reviewed>,
+    /// The number of the first question that can have been asked since the
+    /// user agreed. `None` for a merge that an older Gypaete began.
+    pub(crate) asked_from: Option<u64>,
 }
 
 /// What goes on after a merge, when the user agreed to more than it: those
@@ -74,6 +77,9 @@ pub(crate) struct Carry {
     /// The worktrees whose agent was asked to repair what failed the check:
     /// it is asked once.
     pub(crate) asked_to_fix: Vec<String>,
+    /// The questions that the user knew they had not answered when they
+    /// agreed: these stop nothing.
+    pub(crate) unanswered: Vec<u64>,
 }
 
 /// A worktree, and the commit the user agreed to.
@@ -285,6 +291,7 @@ fn render<'a>(
                 "failure": merge.failure,
                 "carry": render_carry(&merge.carry),
                 "review": merge.review.as_ref().map(reviews::to_json),
+                "asked_from": merge.asked_from,
             })
         })
         .collect();
@@ -314,6 +321,7 @@ fn render_carry(carry: &Carry) -> Value {
         "round": carry.round,
         "resolved": carry.resolved,
         "asked_to_fix": carry.asked_to_fix,
+        "unanswered": carry.unanswered,
     })
 }
 
@@ -378,6 +386,11 @@ fn carry_of(entry: &Value) -> Result<Carry, String> {
         round: u32::try_from(count_of(carry, "round")).unwrap_or(u32::MAX),
         resolved: texts_of(carry, "resolved"),
         asked_to_fix: texts_of(carry, "asked_to_fix"),
+        unanswered: (carry.get("unanswered").and_then(Value::as_array))
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_u64)
+            .collect(),
     })
 }
 
@@ -446,6 +459,7 @@ fn merge(entry: &Value) -> Result<Merge, String> {
             .filter(|review| review.is_object())
             .map(reviews::from_json)
             .transpose()?,
+        asked_from: entry.get("asked_from").and_then(Value::as_u64),
     })
 }
 
@@ -501,12 +515,14 @@ mod tests {
                 round: 1,
                 resolved: vec!["fix: its agent resolved src/tabs.rs".to_owned()],
                 asked_to_fix: vec!["tarn".to_owned()],
+                unanswered: vec![27],
             },
             review: Some(Reviewed {
                 author: Some(SessionId::new("5")),
                 since: "aa".to_owned(),
                 ..Reviewed::default()
             }),
+            asked_from: Some(28),
         };
         let carried = Carried {
             repository: "app".to_owned(),

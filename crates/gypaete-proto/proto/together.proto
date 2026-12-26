@@ -77,6 +77,9 @@ message MergeTogether {
   // resolved it, they are merged too if they keep to what ADR 0056 allows
   // and the check passes. Empty when the user did not tick it.
   repeated Candidate then = 5;
+  // The questions asked from all of these that the user knows they have not
+  // answered. One that is not named is not known to them: it stops the merge.
+  repeated uint64 unanswered = 6;
 }
 
 message CancelTogether {}

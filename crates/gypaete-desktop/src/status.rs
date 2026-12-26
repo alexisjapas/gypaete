@@ -134,15 +134,32 @@ pub(crate) fn proposes(tab: &SessionInfo) -> Option<String> {
     }
 }
 
+/// What is said of a worktree whose work was said to be ready while its agent
+/// asks something: ready alone would be taken for nothing left to do.
+pub(crate) const READY_BUT_WAITS: &str = "ready, but waits for your answer";
+
+/// The same once the user answered, until its agent has the answer: it may
+/// have more to do then.
+pub(crate) const READY_BUT_ANSWERED: &str = "ready, but your answer is on its way";
+
 /// What the line of a place says of the questions that are open there, the
 /// oldest first, unless an agent waits: it cannot go on without the user.
-pub(crate) fn asking(tabs: &[&SessionInfo], questions: &[&Question]) -> Option<Voices> {
+/// `ready` is whether the work there is ready to be merged.
+pub(crate) fn asking(
+    tabs: &[&SessionInfo],
+    questions: &[&Question],
+    ready: bool,
+) -> Option<Voices> {
     let first = questions.first()?;
     if tabs.iter().any(|tab| mark(tab) == Mark::Waiting) {
         return None;
     }
     let works = tabs.iter().any(|tab| mark(tab) == Mark::Working);
-    let asks = if works { "working, asks" } else { "asks" };
+    let asks = match (works, ready) {
+        (true, _) => "working, asks",
+        (false, true) => READY_BUT_WAITS,
+        (false, false) => "asks",
+    };
     let more = match (questions.len(), first.queries.len()) {
         (1, 0 | 1) => String::new(),
         (1, asked) => format!(", {asked} questions"),
