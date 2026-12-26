@@ -576,13 +576,14 @@ fn ready_in_words(ready: &Comparison) -> String {
         &ready.base
     };
     let round = ready.review;
+    let waits = still_asked(&ready.unanswered);
     let ready = format!(
         "{} is ready: {} to merge into {base}. The user merges it from the window of Gypaete, \
          which then removes the worktree: leave both to them.",
         ready.branch,
         commits(ready.ahead)
     );
-    match round {
+    let told = match round {
         0 => ready,
         1 => format!(
             "{ready} Another agent reviews it now, in a tab of its own: end your turn with what \
@@ -592,7 +593,31 @@ fn ready_in_words(ready: &Comparison) -> String {
             "{ready} Its reviewer reads it again now (review {round} of {}): end your turn.",
             review::MOST_ROUNDS
         ),
-    }
+    };
+    told + &waits
+}
+
+/// What an agent is told of its questions that still wait for the user, as it
+/// says that its work is ready. It is not refused: what is ready may not
+/// depend on them.
+fn still_asked(questions: &[u64]) -> String {
+    let which: Vec<String> = questions.iter().map(ToString::to_string).collect();
+    let (which, they, them) = match &which[..] {
+        [] => return String::new(),
+        [one] => (format!("question {one}"), "it waits", "it"),
+        [others @ .., last] => (
+            format!("questions {} and {last}", others.join(", ")),
+            "they wait",
+            "them",
+        ),
+    };
+    format!(
+        " But the user has not answered your {which}: as long as {they}, the window says so \
+         beside this worktree, and does not merge it by itself. If any of this work depends on \
+         the answer, run `gypaete ready --undo`, and say that it is ready once you have it. If \
+         you do not need the answer any more, take {them} back with `gypaete ask --withdraw \
+         <number> \"<why>\"`."
+    )
 }
 
 fn commits(count: u64) -> String {
@@ -1942,7 +1967,7 @@ app         wren      wren    -         /data/wren   to update after ibex
             branch: "fix".to_owned(),
             base: "main".to_owned(),
             ahead: 1,
-            review: 0,
+            ..Comparison::default()
         };
         assert_eq!(
             ready_in_words(&ready),
@@ -1955,6 +1980,15 @@ app         wren      wren    -         /data/wren   to update after ibex
             ready_in_words(&ready)
                 .starts_with("fix is ready: 2 commits to merge into the main working tree. ")
         );
+        assert!(!ready_in_words(&ready).contains("answer"));
+        ready.unanswered = vec![27];
+        let words = ready_in_words(&ready);
+        assert!(words.starts_with("fix is ready: "), "{words}");
+        assert!(words.contains("not answered your question 27:"), "{words}");
+        assert!(words.contains("ready --undo"), "{words}");
+        ready.unanswered = vec![27, 31, 32];
+        let words = ready_in_words(&ready);
+        assert!(words.contains("your questions 27, 31 and 32:"), "{words}");
     }
 
     #[test]

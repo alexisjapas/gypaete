@@ -181,8 +181,13 @@ impl Workspace {
         } else {
             None
         };
-        let note = (step != Step::Follow && self.review_at_work(place))
-            .then(|| "A second agent is still reading it".to_owned());
+        let note = if step == Step::Follow {
+            None
+        } else if self.waits_for_an_answer(place).is_some() {
+            Some("Its agent has not had your answer".to_owned())
+        } else {
+            (self.review_at_work(place)).then(|| "A second agent is still reading it".to_owned())
+        };
         Some(HeldPull {
             pull_request: known.pull_request.clone(),
             head: known.head.clone(),

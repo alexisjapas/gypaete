@@ -249,6 +249,15 @@ terminal can be started too.
   the two branches moves; the menu of the line does the same by hand. Claude
   Code and Codex are told of it when they start in a worktree; what your
   `AGENTS.md` or `CLAUDE.md` says about committing and merging comes first.
+- **Ready, but it asked you something.** While its agent has not had your
+  answer, the line, the bar above the terminal and the notification say
+  "ready, but waits for your answer"; a click on those words above the terminal
+  shows the question. Such a worktree never goes by itself: not with others
+  unless you tick it, and not with "Merge once reviewed". You can still merge
+  it, and the question of the merge then says first what you did not answer. It
+  is as before once you answered and the agent has it, once you put the question
+  away, or once the agent takes it back. `gypaete ready` tells the agent that
+  its question is still open.
 - **Reviewed by another agent.** When Claude Code says that its worktree is
   ready, a second Claude Code reads the change in a "Reviewer" tab of that
   worktree, on Opus. It was not shown the conversation of the first: it is
@@ -394,6 +403,10 @@ terminal can be started too.
   left out says what it conflicts with ("ready to merge · conflicts with
   zoom"), the main branch or all of them together, and says so also when no
   two go. Unticking a box in the question chooses again among the others.
+- **One that waits for your answer** is in the question too, unticked, with what
+  it asks; tick it to merge it all the same. When an agent asks something while
+  the tests run, the merge stops once they passed and says who asked what:
+  "Merge" goes on. It does not stop when the agent already has your answer.
 - **When they all conflict.** When no two go together, the button says "Merge
   3 one after the other": the first that goes with the main branch is merged,
   then the agents of the others resolve their conflicts and each goes once the

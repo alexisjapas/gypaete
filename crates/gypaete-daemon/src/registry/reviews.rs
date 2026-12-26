@@ -79,6 +79,8 @@ pub(crate) enum ReviewDone {
     Readied {
         request: Request,
         summary: String,
+        /// The questions of its agent that wait for the user.
+        unanswered: Vec<u64>,
         readied: Box<Result<Readied, ErrorReply>>,
     },
     /// What a reviewer found was checked with git, and kept.
@@ -289,6 +291,9 @@ impl Registry {
             answers,
             now_unix_ms: now_ms(),
         };
+        let unanswered = (session.as_ref())
+            .map(|session| self.questions.open_of(session))
+            .unwrap_or_default();
         let events = self.events.clone();
         let repositories = Arc::clone(&self.repositories);
         let spawned = thread::Builder::new()
@@ -300,6 +305,7 @@ impl Registry {
                 let readied = ReviewDone::Readied {
                     request,
                     summary,
+                    unanswered,
                     readied: Box::new(readied),
                 };
                 let _ = events.send(Event::Review(Box::new(readied)));
@@ -322,9 +328,13 @@ impl Registry {
             ReviewDone::Readied {
                 request,
                 summary,
+                unanswered,
                 readied,
             } => match *readied {
-                Ok(readied) => self.readied(request, &summary, readied),
+                Ok(mut readied) => {
+                    readied.comparison.unanswered = unanswered;
+                    self.readied(request, &summary, readied);
+                }
                 Err(error) => self.reply(request, ServerReply::Error(error)),
             },
             ReviewDone::Taken {
@@ -906,6 +916,16 @@ impl Registry {
             self.reply(request, ServerReply::Error(error));
             return;
         }
+        let asked = self.questions.unanswered(&repository, &worktree.name);
+        if let Some(question) = asked.first() {
+            let why = format!(
+                "{} asks you something, and has not had your answer ({}): it is not merged by \
+                 itself before that",
+                worktree.name, question.title
+            );
+            self.fail(request, ErrorCode::Failed, why);
+            return;
+        }
         let found = (self.reviews.live.iter_mut())
             .find(|(_, live)| !worktree.head.is_empty() && live.ready == worktree.head);
         let Some((path, live)) = found else {
@@ -983,6 +1003,17 @@ impl Registry {
         let Some(agreed) = agreed.filter(|_| goes) else {
             return;
         };
+        // Asked since they agreed: the merge is theirs to ask for again.
+        let asked = (self.questions).unanswered(&agreed.repository, &agreed.worktree);
+        if let Some(question) = asked.first() {
+            log::info!(
+                "{} of {} is not merged once reviewed: question {} is not answered",
+                agreed.worktree,
+                agreed.repository,
+                question.id
+            );
+            return;
+        }
         let close: Vec<SessionId> = (self.listed().into_iter())
             .filter(|session| {
                 session.repository == agreed.repository && session.worktree == agreed.worktree
@@ -1004,6 +1035,7 @@ impl Registry {
             delete_branches: true,
             start,
             then: Vec::new(),
+            unanswered: Vec::new(),
         };
         self.begin(request, &agreed.repository, merge);
     }

@@ -13,8 +13,8 @@ use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui::{
-    App, Bounds, ClipboardItem, Context, Entity, FocusHandle, Focusable, KeyDownEvent,
-    ListAlignment, ListState, Pixels, Subscription, Window, prelude::*,
+    App, Bounds, ClickEvent, ClipboardItem, Context, Entity, FocusHandle, Focusable, KeyDownEvent,
+    ListAlignment, ListState, Pixels, SharedString, Subscription, Window, div, prelude::*,
 };
 use gypaete_client::{
     self as client, ClientError, Document, FollowUp, QueryAnswer, Question, QuestionChange,
@@ -22,14 +22,16 @@ use gypaete_client::{
 };
 
 use super::beside::{Extent, Side};
-use super::look::Look;
+use super::look::{Look, Tip};
 use super::{Said, Workspace};
 use crate::computers::{self, Daemons};
 use crate::drafts::{self, Drafts};
+use crate::drawn::Named as _;
 use crate::places::{self, Place};
 use crate::prose::{self, Block, Words};
 use crate::status::Mark;
 use crate::text_box::{Inks, TextBox, TextBoxEvent};
+use crate::zoom::px;
 use crate::{describe, status, zoom};
 
 /// How far beyond the page the blocks of a document are laid out.
@@ -229,18 +231,6 @@ pub(super) fn left_open(count: usize) -> String {
     }
 }
 
-/// The same, of several worktrees that go at once.
-pub(super) fn left_open_by_several(count: usize) -> String {
-    match count {
-        0 => String::new(),
-        1 => "One of them asks you something that you have not answered: it waits for you all the same. "
-            .to_owned(),
-        _ => format!(
-            "They ask you {count} things that you have not answered: they wait for you all the same. "
-        ),
-    }
-}
-
 /// What the user can do so that an agent is given their answer.
 enum Way<'a> {
     /// The agent that asked is there.
@@ -365,6 +355,7 @@ impl Workspace {
         for question in &news {
             self.tell_of_question(question, window, cx);
         }
+        self.hold_what_asks(&news, cx);
         let shown = self.questions.panel;
         self.attend(window, cx);
         // The keys go back to the terminal when the panel goes.
@@ -440,6 +431,119 @@ impl Workspace {
                     && question.worktree == place.worktree
             })
             .collect()
+    }
+
+    /// The questions of a place whose agent has not had its answer, the
+    /// oldest first: those that wait for the user, and those whose answer is
+    /// on its way.
+    pub(super) fn unanswered_in(&self, place: &Place) -> Vec<&Question> {
+        self.pending()
+            .filter(|question| {
+                question.repository == place.repository && question.worktree == place.worktree
+            })
+            .collect()
+    }
+
+    /// Why a worktree that is ready does not go by itself: its agent asked
+    /// something, and has not had the answer.
+    pub(super) fn waits_for_an_answer(&self, place: &Place) -> Option<&'static str> {
+        let unanswered = self.unanswered_in(place);
+        if unanswered.iter().any(|question| question.is_open()) {
+            Some("it waits for your answer")
+        } else {
+            (!unanswered.is_empty()).then_some("your answer is on its way")
+        }
+    }
+
+    /// What is said first when worktrees are about to be merged while the
+    /// agents there have not had an answer, with the question that a click
+    /// leads to. Nothing when they had them all.
+    pub(super) fn merged_without_answer(&self, places: &[Place]) -> Option<(u64, String)> {
+        let asking: Vec<(&Place, Vec<&Question>)> = places
+            .iter()
+            .map(|place| (place, self.unanswered_in(place)))
+            .filter(|(_, questions)| !questions.is_empty())
+            .collect();
+        let all = || asking.iter().flat_map(|(_, questions)| questions);
+        let open = all().find(|question| question.is_open());
+        let first = open.or_else(|| all().next())?;
+        let name = |place: &Place| places::name(place, self.worktree(place));
+        let words = match &asking[..] {
+            [(place, questions)] => {
+                let who = if places.len() == 1 {
+                    "Its agent".to_owned()
+                } else {
+                    format!("The agent of {}", name(place))
+                };
+                match (open.is_some(), questions.len()) {
+                    (true, 1) => format!(
+                        "{who} waits for your answer, and it would be merged without it: {}",
+                        first.title
+                    ),
+                    (true, count) => format!(
+                        "{who} waits for your answer to {count} questions, and it would be \
+                         merged without them. The first: {}",
+                        first.title
+                    ),
+                    (false, _) => format!(
+                        "{who} has not had your answer yet, and it would be merged without \
+                         what it changes: {}",
+                        first.title
+                    ),
+                }
+            }
+            several => {
+                let names: Vec<String> = several.iter().map(|(place, _)| name(place)).collect();
+                format!(
+                    "{} of them wait for your answer, and would be merged without it: {}",
+                    several.len(),
+                    names.join(", ")
+                )
+            }
+        };
+        Some((first.id, words))
+    }
+
+    /// That, in gold, above the rest of what is asked. A click leaves the
+    /// merge for the question.
+    pub(super) fn without_answer_shown(
+        &self,
+        places: &[Place],
+        look: Look,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        let (id, words) = self.merged_without_answer(places)?;
+        let colors = look.colors;
+        Some(
+            div()
+                .id("without-answer")
+                .named(&self.drawn, || "without-answer".to_owned())
+                .relative()
+                .flex()
+                .items_start()
+                .gap(px(10.))
+                .px(px(10.))
+                .py(px(8.))
+                .rounded(px(5.))
+                .bg(colors.wash)
+                .border_1()
+                .border_color(colors.wash_line)
+                .text_color(colors.gold_text)
+                .cursor_pointer()
+                .hover(move |style| style.border_color(colors.gold))
+                .tooltip(Tip::of("Show the question".to_owned(), look))
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.dismiss(window, cx);
+                    this.go_to_question(id, window, cx);
+                }))
+                .child(div().flex_shrink_0().pt(px(1.)).child(self.mark(
+                    Mark::Waiting,
+                    colors.gold,
+                    look,
+                )))
+                .child(div().flex_1().min_w_0().child(SharedString::from(words))),
+        )
     }
 
     /// How many wait for the user: the agents that cannot go on, and the
@@ -706,7 +810,7 @@ impl Workspace {
 
     /// Goes to a question of the list: to its agent, beside which it opens,
     /// or, without one, beside what is shown.
-    fn go_to_question(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn go_to_question(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         let session = self
             .questions
             .question(id)

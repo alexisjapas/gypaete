@@ -129,6 +129,34 @@ impl Notice {
         }
         format!("{title} {what}")
     }
+
+    /// The same when something that was asked there waits for the user
+    /// ([`waits_for_an_answer`]): what is done or reviewed is not to be taken
+    /// for something that only has to be merged.
+    pub fn but_waits(mut self) -> Self {
+        self.what = match (&self.subject, self.what) {
+            (Subject::Status(_), IS_DONE) => "is done, but waits for your answer",
+            (Subject::Review(_), _) => "was reviewed, but waits for your answer",
+            (_, what) => what,
+        };
+        self
+    }
+}
+
+const IS_DONE: &str = "is done";
+
+/// Whether one of these questions is open and was asked by the agent of a
+/// session, or by another one of its worktree, be it closed since.
+pub fn waits_for_an_answer<'a>(
+    session: &SessionInfo,
+    questions: impl IntoIterator<Item = &'a Question>,
+) -> bool {
+    questions.into_iter().any(|question| {
+        let is_there = !session.worktree.is_empty()
+            && question.worktree == session.worktree
+            && question.repository == session.repository;
+        question.is_open() && (is_there || question.session.as_ref() == Some(&session.id))
+    })
 }
 
 /// What to tell the user of a session that went from `before` to `after`:
@@ -197,7 +225,7 @@ fn news(
     if !held && status_is_news(before) {
         let what = match after.status {
             Status::Waiting => "is waiting for you",
-            _ => "is done",
+            _ => IS_DONE,
         };
         news.push(notice(
             Subject::Status(after.status_unix_ms),
@@ -282,7 +310,7 @@ pub fn place_label(repository: &str, name: &str, worktree: Option<&WorktreeInfo>
 
 #[cfg(test)]
 mod tests {
-    use gypaete_proto::{Exit, Proposal};
+    use gypaete_proto::{Exit, Proposal, QuestionStep};
     use gypaete_term::GridSize;
 
     use super::*;
@@ -511,6 +539,52 @@ mod tests {
         assert_eq!(notice.title("app › main"), "claude in app › main asks you");
         assert_eq!(notice.body, "Which color?");
         assert!(notice.subject.is_current(&stopped));
+    }
+
+    #[test]
+    fn what_is_done_says_that_it_waits_for_an_answer() {
+        let here = |id: &str, worktree: &str| SessionInfo {
+            id: SessionId::new(id),
+            repository: "app".to_owned(),
+            worktree: worktree.to_owned(),
+            ..session(Status::Done, "Ready.")
+        };
+        let question = |step| Question {
+            session: Some(SessionId::new("3")),
+            repository: "app".to_owned(),
+            worktree: "fix".to_owned(),
+            step,
+            ..Question::default()
+        };
+        let open = [question(QuestionStep::Open)];
+        assert!(waits_for_an_answer(&here("3", "fix"), &open));
+        // The session that asked was closed.
+        assert!(waits_for_an_answer(&here("4", "fix"), &open));
+        assert!(!waits_for_an_answer(&here("4", "other"), &open));
+        let answered = [question(QuestionStep::Taken)];
+        assert!(!waits_for_an_answer(&here("3", "fix"), &answered));
+        // The main working tree is where several agents have nothing to do
+        // with each other.
+        let in_main = [Question {
+            worktree: String::new(),
+            ..question(QuestionStep::Open)
+        }];
+        assert!(!waits_for_an_answer(&here("4", ""), &in_main));
+
+        let told = |after: &SessionInfo| {
+            let news = notices(&Known::from(&session(Status::Working, "")), after);
+            let first = news.into_iter().next().expect("news");
+            first.but_waits().title("app › fix")
+        };
+        assert_eq!(
+            told(&here("3", "fix")),
+            "claude in app › fix is done, but waits for your answer"
+        );
+        // One that cannot go on says so already.
+        assert_eq!(
+            told(&session(Status::Waiting, "")),
+            "claude in app › fix is waiting for you"
+        );
     }
 
     #[test]

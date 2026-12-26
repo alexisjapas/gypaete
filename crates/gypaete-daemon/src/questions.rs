@@ -194,6 +194,67 @@ impl Questions {
             .unwrap_or(0)
     }
 
+    /// The number that the next question has.
+    pub(crate) fn next_number(&self) -> u64 {
+        self.all.next
+    }
+
+    /// The questions of the agent of `session` that wait for the user.
+    pub(crate) fn open_of(&self, session: &SessionId) -> Vec<u64> {
+        let all = self.all.questions.iter().map(|kept| &kept.question);
+        all.filter(|question| question.is_open() && question.session.as_ref() == Some(session))
+            .map(|question| question.id)
+            .collect()
+    }
+
+    /// The questions asked from a worktree whose agent has not had its
+    /// answer, the oldest first. Its session can be closed.
+    pub(crate) fn unanswered(&self, repository: &str, worktree: &str) -> Vec<&Question> {
+        self.asked_from(repository, worktree)
+            .filter(|question| !question.step.is_over())
+            .collect()
+    }
+
+    /// The first question that keeps a worktree from being merged by itself:
+    /// its agent has not had the answer, and it is not among those `known` to
+    /// the user, who agreed all the same.
+    pub(crate) fn that_stops(
+        &self,
+        repository: &str,
+        worktree: &str,
+        known: &[u64],
+    ) -> Option<&Question> {
+        self.asked_from(repository, worktree)
+            .find(|question| !question.step.is_over() && !known.contains(&question.id))
+    }
+
+    /// Whether the user had something to answer from a worktree: one of the
+    /// questions `known`, or one from the number `since` on that was not
+    /// taken back without them.
+    pub(crate) fn had_to_answer(
+        &self,
+        repository: &str,
+        worktree: &str,
+        known: &[u64],
+        since: Option<u64>,
+    ) -> bool {
+        self.asked_from(repository, worktree).any(|question| {
+            let is_void = matches!(
+                question.step,
+                QuestionStep::PutAway | QuestionStep::Withdrawn(_) | QuestionStep::Replaced(_)
+            );
+            let is_new = since.is_some_and(|since| question.id >= since);
+            known.contains(&question.id) || is_new && !is_void
+        })
+    }
+
+    fn asked_from(&self, repository: &str, worktree: &str) -> impl Iterator<Item = &Question> {
+        let all = self.all.questions.iter().map(|kept| &kept.question);
+        all.filter(move |question| {
+            question.repository == repository && question.worktree == worktree
+        })
+    }
+
     // ----------------------------------------------------------- Changes
 
     /// Takes in what the agent of `from` asks. `request` is answered once it

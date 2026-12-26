@@ -163,4 +163,7 @@ message Comparison {
   // In the answer to `MarkReady`: which review of the task a reviewer begins
   // on it (ADR 0058), 0 for none.
   uint32 review = 4;
+  // In the answer to `MarkReady`: the questions of the session that said it
+  // which the user has not answered.
+  repeated uint64 unanswered = 5;
 }

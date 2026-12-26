@@ -157,6 +157,9 @@ pub(crate) struct Removal<'a> {
     /// Merge it first, into what the main working tree has checked out, if
     /// it is ready and this is the commit it has.
     pub(crate) merge: Option<&'a str>,
+    /// Its agent asked something that the user did not answer: they merge it
+    /// all the same.
+    pub(crate) asked: bool,
     /// It was merged with others: as when it is to be merged, it stays while an
     /// agent works there.
     pub(crate) was_merged: bool,
@@ -166,6 +169,15 @@ pub(crate) struct Removal<'a> {
     pub(crate) close: Closing<'a>,
     /// Delete its branch too, once it is gone and if it is merged.
     pub(crate) delete_branch: bool,
+}
+
+/// How a worktree was merged, for the dry run (ADR 0058).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct How {
+    /// The check of the repository ran on what was merged.
+    pub(crate) checked: bool,
+    /// Something its agent asked was not answered.
+    pub(crate) asked: bool,
 }
 
 /// Which sessions of a worktree are closed for it to be removed.
@@ -1043,7 +1055,7 @@ impl Repositories {
             branch: worktree.branch.clone().unwrap_or_default(),
             base: main.branch.clone().unwrap_or_default(),
             ahead,
-            review: 0,
+            ..Comparison::default()
         })
     }
 
@@ -1183,6 +1195,8 @@ impl Repositories {
                 review: plan
                     .as_ref()
                     .map_or(0, |_| kept.as_ref().map_or(0, |kept| kept.review.round)),
+                // Told by who knows of the questions.
+                unanswered: Vec::new(),
             },
             path: worktree.path.clone(),
             head: worktree.head.clone(),
@@ -1423,9 +1437,9 @@ impl Repositories {
         worktree: &Worktree,
         main: &str,
         head: &str,
-        checked: bool,
+        how: How,
     ) -> bool {
-        let noted = self.try_to_note_merged(repository, worktree, main, head, checked);
+        let noted = self.try_to_note_merged(repository, worktree, main, head, how);
         noted.unwrap_or_else(|error| {
             log::warn!("a merge was not noted for the dry run: {}", error.message);
             false
@@ -1438,7 +1452,7 @@ impl Repositories {
         worktree: &Worktree,
         main: &str,
         head: &str,
-        checked: bool,
+        how: How,
     ) -> Result<bool, ErrorReply> {
         let path = &worktree.path;
         let base = self.git.common_ancestor(path, main, head);
@@ -1463,7 +1477,7 @@ impl Repositories {
             }
             _ => false,
         };
-        let kept_back = dry_run::needs_the_user(&changes, review, unread);
+        let kept_back = dry_run::needs_the_user(&changes, review, unread, how.asked);
         let would_go = kept_back.is_none();
         let merged = dry_run::Merged {
             at_unix_ms: crate::registry::now_ms(),
@@ -1471,7 +1485,7 @@ impl Repositories {
             worktree: &name_of(1, worktree),
             base: &base,
             head,
-            checked,
+            checked: how.checked,
             files: changes.files.len() as u64 + changes.left_out,
             reviews: review.map_or(0, |review| review.round),
             points_open: review.map_or(0, Review::points_open),
@@ -1506,6 +1520,7 @@ impl Repositories {
             repository,
             name,
             merge,
+            asked,
             was_merged,
             force,
             close,
@@ -1636,7 +1651,11 @@ impl Repositories {
             } else {
                 self.merge(main, worktree, head)?;
             }
-            self.note_merged(&known.name, worktree, &main.head, head, false);
+            let how = How {
+                checked: false,
+                asked,
+            };
+            self.note_merged(&known.name, worktree, &main.head, head, how);
         }
         // From here on it is merged, if it was to be: whoever asked is not
         // to think that nothing was done.
@@ -2332,6 +2351,7 @@ mod tests {
             force,
             close: Closing::These(close),
             delete_branch: false,
+            asked: false,
         }
     }
 

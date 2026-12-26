@@ -25,10 +25,10 @@ use gypaete_proto::{
     FileExtent, HandoverStep, InWorktree, Input, LineChange, MainBranch, MergeTogether,
     MergedTogether, OpenPullRequest, OtherMain, Outcome, Point, Proposal, PullRequest,
     PullRequestDraft, PullRequestRequest, PullRequestState, Query, QueryAnswer, Question,
-    QuestionRequest, QuestionStep, ReadChange, ReadLines, Readiness, Receiver, RemoteBranch,
-    RepositoryInfo, Resize, ReviewStep, Sender, ServerEvent, ServerMessage, ServerReply, SessionId,
-    SessionInfo, SessionReview, StartSession, Status, Together, TogetherRequest, TogetherStep,
-    UpdateStep, Usage, UsageLimit, Verdict, WorktreeInfo,
+    QuestionChange, QuestionRequest, QuestionStep, ReadChange, ReadLines, Readiness, Receiver,
+    RemoteBranch, RepositoryInfo, Resize, ReviewStep, Sender, ServerEvent, ServerMessage,
+    ServerReply, SessionId, SessionInfo, SessionReview, StartSession, Status, Together,
+    TogetherRequest, TogetherStep, UpdateStep, Usage, UsageLimit, Verdict, WorktreeInfo,
 };
 use gypaete_term::{GridSize, Modes, Snapshot};
 
@@ -3809,6 +3809,7 @@ fn a_worktree_is_compared_with_the_main_working_tree() {
             base: "main".to_owned(),
             ahead,
             review: 0,
+            unanswered: Vec::new(),
         })
     };
     let commit = ["commit", "--quiet", "--allow-empty", "--message", "work"];
@@ -3897,6 +3898,7 @@ fn a_worktree_is_ready_to_be_merged_until_something_moves() {
             base: "main".to_owned(),
             ahead: 1,
             review: 0,
+            unanswered: Vec::new(),
         })
     );
     watcher.event(|event| *event == ServerEvent::WorktreesChanged);
@@ -5992,6 +5994,174 @@ fn a_question_is_answered_after_the_daemon_was_started_again() {
     assert_eq!(client.expect_error(unknown).code, ErrorCode::NotFound);
 }
 
+/// Asks the user something from a session.
+fn ask_from(client: &mut TestClient, session: &SessionId, title: &str) -> u64 {
+    let ask = QuestionRequest::Ask {
+        session: session.clone(),
+        ask: Ask {
+            title: title.to_owned(),
+            queries: vec![Query {
+                text: "Which one?".to_owned(),
+                choices: vec!["Red".to_owned(), "Blue".to_owned()],
+                ..Query::default()
+            }],
+            ..Ask::default()
+        },
+    };
+    match client.request(ClientRequest::Questions(ask)) {
+        ServerReply::Number(id) => id,
+        other => panic!("it has no number: {other:?}"),
+    }
+}
+
+impl Group {
+    /// Asks something from a worktree, in a session that is closed since.
+    fn ask(&mut self, name: &str, title: &str) -> u64 {
+        let session = self
+            .client
+            .create_in_worktree(branch("app", name), "exec cat")
+            .expect("the session starts")
+            .id;
+        let id = ask_from(&mut self.client, &session, title);
+        self.client.expect_ok(ClientRequest::CloseSession(session));
+        id
+    }
+
+    fn merge_knowing(&self, names: &[&str], unanswered: &[u64]) -> ClientRequest {
+        Self::asked(TogetherRequest::Merge(MergeTogether {
+            worktrees: self.candidates(names),
+            delete_branches: true,
+            start: start(),
+            unanswered: unanswered.to_vec(),
+            ..MergeTogether::default()
+        }))
+    }
+
+    fn put_away(&mut self, id: u64) {
+        self.client
+            .expect_ok(ClientRequest::Questions(QuestionRequest::Change {
+                id,
+                change: QuestionChange::PutAway,
+            }));
+    }
+}
+
+#[test]
+fn a_worktree_with_a_question_open_goes_with_others_only_if_the_user_knew() {
+    let mut group = Group::new(&["a", "b"], "exit 0");
+    let main = group.head("");
+    let id = group.ask("b", "Which color?");
+    let request = group.merge(&["a", "b"]);
+    let refusal = group.client.expect_error(request).message;
+    assert!(refusal.contains("b asks you something"), "{refusal}");
+    assert!(refusal.contains("Which color?"), "{refusal}");
+    assert_eq!((group.head(""), group.told()), (main, None));
+    // They ticked it on purpose.
+    let request = group.merge_knowing(&["a", "b"], &[id]);
+    group.client.expect_ok(request);
+    let merged = group.wait_for_the_merge();
+    assert_eq!(merged.names, ["a", "b"]);
+    assert_eq!(group.names(), [""]);
+    // Which the dry run does not take for one that needed nobody.
+    let noted = std::fs::read_to_string(group.directory.data_dir().join("dry-run.jsonl"));
+    let noted = noted.expect("they are noted");
+    let of = |name: &str| {
+        let is_it = |line: &&str| line.contains(&format!(r#""worktree":"{name}""#));
+        noted.lines().find(is_it).expect("it is noted")
+    };
+    assert!(of("b").contains("asked something that was not answered"));
+    assert!(!of("a").contains("asked something that was not answered"));
+}
+
+#[test]
+fn what_is_asked_while_the_tests_run_has_the_user_asked_before_main_moves() {
+    let mut group = Group::new(&["a", "b"], WAITS);
+    let main = group.head("");
+    let request = group.merge(&["a", "b"]);
+    group.client.expect_ok(request);
+    group.wait_for(&TogetherStep::Testing);
+    group.ask("b", "Which color?");
+    group.let_go("go");
+    let why = "b asked you something meanwhile: Which color?";
+    group.wait_for(&TogetherStep::Passed(why.to_owned()));
+    assert_eq!(group.head(""), main);
+    // They merge it all the same, and are not asked twice when it is tested
+    // again.
+    git(
+        &group.app,
+        &["commit", "--quiet", "--allow-empty", "--message", "other"],
+    );
+    let agree = TogetherRequest::Agree {
+        head: group.head(FOLDER),
+    };
+    group.client.expect_ok(Group::asked(agree));
+    assert_eq!(group.wait_for_the_merge().names, ["a", "b"]);
+}
+
+#[test]
+fn a_question_that_is_put_away_meanwhile_holds_nothing_back() {
+    let mut group = Group::new(&["a", "b"], WAITS);
+    let request = group.merge(&["a", "b"]);
+    group.client.expect_ok(request);
+    group.wait_for(&TogetherStep::Testing);
+    let id = group.ask("b", "Which color?");
+    group.put_away(id);
+    group.let_go("go");
+    assert_eq!(group.wait_for_the_merge().names, ["a", "b"]);
+}
+
+#[test]
+fn a_question_answered_before_the_tests_end_holds_nothing_back() {
+    let mut group = Group::new(&["a", "b"], WAITS);
+    let request = group.merge(&["a", "b"]);
+    group.client.expect_ok(request);
+    group.wait_for(&TogetherStep::Testing);
+    let session = group
+        .client
+        .create_in_worktree(branch("app", "b"), "exec cat")
+        .expect("the session starts")
+        .id;
+    let id = ask_from(&mut group.client, &session, "Which color?");
+    let answered = QuestionRequest::AnsweredInTerminal {
+        session: session.clone(),
+        id,
+        answer: "Red".to_owned(),
+    };
+    group.client.expect_ok(ClientRequest::Questions(answered));
+    group.client.expect_ok(ClientRequest::CloseSession(session));
+    group.let_go("go");
+    assert_eq!(group.wait_for_the_merge().names, ["a", "b"]);
+}
+
+#[test]
+fn an_agent_that_says_ready_is_told_of_its_question_that_waits() {
+    let mut group = Group::new(&["a"], "exit 0");
+    let session = group
+        .client
+        .create_in_worktree(branch("app", "a"), "exec cat")
+        .expect("the session starts")
+        .id;
+    let path = group.directory.worktree("app", "a");
+    let ready = |group: &mut Group| {
+        let reply = group.client.request(ClientRequest::MarkReady {
+            directory: text(&path),
+            summary: String::new(),
+            session: Some(session.clone()),
+            answers: Vec::new(),
+            card: Card::default(),
+        });
+        match reply {
+            // It is said, and not refused.
+            ServerReply::Comparison(comparison) => comparison.unanswered,
+            other => panic!("expected a comparison, got {other:?}"),
+        }
+    };
+    let id = ask_from(&mut group.client, &session, "Which color?");
+    assert_eq!(ready(&mut group), [id]);
+    group.put_away(id);
+    assert_eq!(ready(&mut group), [0; 0]);
+}
+
 #[test]
 fn what_agents_say_of_their_limits_is_kept_for_their_account() {
     let directory = TestDir::new();
@@ -6145,6 +6315,7 @@ fn a_set_goes_on_by_itself_through_its_conflicts_within_bounds() {
             delete_branches: true,
             start: start(),
             then: vec![candidate("b"), candidate("c")],
+            unanswered: Vec::new(),
         }),
     });
     let merged_event = |client: &mut TestClient| {
@@ -6314,6 +6485,7 @@ fn the_agent_of_a_set_of_one_whose_check_fails_is_asked_once() {
             delete_branches: true,
             start: start(),
             then: vec![candidate("b")],
+            unanswered: Vec::new(),
         }),
     });
     wait_until("b", "in one merge commit");
@@ -6518,6 +6690,7 @@ impl Conflicting {
                 delete_branches: true,
                 start: start(),
                 then: candidates(then),
+                unanswered: Vec::new(),
             }),
         };
         self.client.expect_ok(request);
@@ -6657,6 +6830,53 @@ fn a_set_waits_for_the_agent_that_resolved_to_end_its_turn() {
         git(&trial.app, &["log", "--format=%s", "-1"]),
         "Merge branch 'b'"
     );
+}
+
+#[test]
+fn what_its_agent_asked_as_it_resolved_keeps_a_worktree_from_going_by_itself() {
+    let mut trial = Conflicting::new(&["a", "b"], "#!/bin/sh\nexit 0\n");
+    trial.merge(&["a"], &["b"]);
+    assert_eq!(trial.merged().round, 0);
+    trial.wait_until_asked("b", "in one merge commit");
+    let session = trial.session("b");
+    trial.resolve("b", "a\nb\n");
+    ask_from(&mut trial.client, &session, "Which color?");
+    trial.end_turn("b");
+    let why = "its agent asked you something since you agreed: Which color?";
+    let kept = UpdateStep::Kept(why.to_owned());
+    wait_for_update(&mut trial.client, "b", Some(&kept));
+    assert_eq!(trial.names(), ["", "b"]);
+}
+
+#[test]
+fn an_answer_on_its_way_to_its_agent_is_waited_for_by_a_set() {
+    let mut trial = Conflicting::new(&["a", "b"], "#!/bin/sh\nexit 0\n");
+    trial.merge(&["a"], &["b"]);
+    assert_eq!(trial.merged().round, 0);
+    trial.wait_until_asked("b", "in one merge commit");
+    let session = trial.session("b");
+    trial.resolve("b", "a\nb\n");
+    let id = ask_from(&mut trial.client, &session, "Which color?");
+    trial
+        .client
+        .expect_ok(ClientRequest::Questions(QuestionRequest::Answer {
+            id,
+            answers: vec![QueryAnswer {
+                choice: Some(0),
+                note: String::new(),
+            }],
+            to: Some(session.clone()),
+        }));
+    trial.end_turn("b");
+    wait_for_question(&mut trial.client, id, &QuestionStep::Written);
+    let update = trial.update("b");
+    assert!(!matches!(update, Some(UpdateStep::Kept(_))), "{update:?}");
+    assert_eq!(trial.names(), ["", "b"]);
+    // It has its answer, and nothing to change for it.
+    trial.turn(&session, AgentEventKind::TurnStarted, Status::Working);
+    trial.end_turn("b");
+    let merged = trial.merged();
+    assert_eq!((merged.names, merged.round), (vec!["b".to_owned()], 1));
 }
 
 #[test]
@@ -7545,6 +7765,40 @@ fn what_the_user_agreed_to_ahead_is_merged_once_its_review_ends_well() {
     }));
     assert!(refusal.message.contains("merge it"), "{}", refusal.message);
 
+    // Nor is one merged by itself that asks something: neither agreed to, nor
+    // merged when it asks after they agreed.
+    let (reviewer, asks) = ready(&mut client, "asks");
+    let author = (client.list().into_iter())
+        .find(|session| session.worktree == "asks" && !session.is_reviewer())
+        .expect("its author is there")
+        .id;
+    let once = || {
+        together(TogetherRequest::OnceReviewed {
+            worktree: asks.clone(),
+            start: start(),
+        })
+    };
+    let first = ask_from(&mut client, &author, "Which color?");
+    let refusal = client.expect_error(once());
+    assert!(
+        refusal.message.contains("asks you something"),
+        "{}",
+        refusal.message
+    );
+    client.expect_ok(ClientRequest::Questions(QuestionRequest::Change {
+        id: first,
+        change: QuestionChange::PutAway,
+    }));
+    client.expect_ok(once());
+    ask_from(&mut client, &author, "Which size?");
+    let reply = client.request(ClientRequest::Reviewed {
+        session: reviewer,
+        verdict: verdict(false),
+    });
+    assert!(matches!(&reply, ServerReply::Note(_)), "{reply:?}");
+    not_agreed_to(&mut client, "asks");
+    assert!(directory.worktree("app", "asks").is_dir());
+
     // A review that ends well merges it, through the check.
     let (reviewer, fix) = ready(&mut client, "fix");
     client.expect_ok(together(TogetherRequest::OnceReviewed {
@@ -7562,7 +7816,7 @@ fn what_the_user_agreed_to_ahead_is_merged_once_its_review_ends_well() {
     };
     assert_eq!(merged.names, vec!["fix".to_owned()]);
     assert!(app.join("fix").is_file());
-    assert!(!app.join("late").exists());
+    assert!(!app.join("late").exists() && !app.join("asks").exists());
 }
 
 /// What stands in for `gh`: what GitHub would answer is in files beside it,

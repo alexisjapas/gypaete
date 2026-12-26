@@ -20,7 +20,7 @@ use gypaete_proto::{
 use crate::files;
 use crate::mains::reference;
 use crate::repositories::{
-    Closing, Known, Removal, Repositories, Running, called, failed, git_error, usable,
+    Closing, How, Known, Removal, Repositories, Running, called, failed, git_error, usable,
 };
 use crate::together::{Agreed, Carry, Member, Merge, Step};
 
@@ -433,6 +433,7 @@ impl Repositories {
             failure: String::new(),
             carry: Carry::default(),
             review: None,
+            asked_from: None,
         })
     }
 
@@ -609,8 +610,10 @@ impl Repositories {
     }
 
     /// Notes, for each worktree that was merged, whether it would have gone
-    /// without the user (ADR 0058). Returns the names of those.
-    pub(crate) fn note_merged_together(&self, merge: &Merge) -> Vec<String> {
+    /// without the user (ADR 0058). Returns the names of those. `asked` is
+    /// those whose agent asked something that was not answered when the user
+    /// agreed, or since.
+    pub(crate) fn note_merged_together(&self, merge: &Merge, asked: &[String]) -> Vec<String> {
         let known = self.resolve(&merge.repository, None);
         let Ok(listed) = known.and_then(|known| self.listed(&known.path)) else {
             return Vec::new();
@@ -622,7 +625,11 @@ impl Repositories {
             let Ok(worktree) = called(&listed, &merge.repository, name) else {
                 continue;
             };
-            if self.note_merged(&merge.repository, worktree, &merge.base, &member.head, true) {
+            let how = How {
+                checked: true,
+                asked: asked.contains(name),
+            };
+            if self.note_merged(&merge.repository, worktree, &merge.base, &member.head, how) {
                 would_go.push(name.clone());
             }
         }
@@ -666,6 +673,7 @@ impl Repositories {
                 repository: &merge.repository,
                 name,
                 merge: None,
+                asked: false,
                 was_merged: true,
                 force: false,
                 close: Closing::These(&merge.close),
@@ -699,6 +707,7 @@ impl Repositories {
             repository,
             name: MERGING_FOLDER,
             merge: None,
+            asked: false,
             was_merged: false,
             force: true,
             close: Closing::All,
@@ -738,7 +747,7 @@ impl Repositories {
             branch: String::new(),
             base: merge.branch.clone(),
             ahead: commits,
-            review: 0,
+            ..Comparison::default()
         };
         Ok((Repaired { head, commits }, comparison))
     }

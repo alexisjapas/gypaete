@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use gypaete_client::{Ask, Asked, Outcome, Query, TogetherStep, Verdict};
+use gypaete_client::{Ask, Asked, Outcome, Query, QuestionChange, TogetherStep, Verdict};
 
 use super::*;
 use crate::status::Mark;
@@ -600,7 +600,7 @@ fn a_question_is_shown_before_what_a_worktree_conflicts_with() {
         replaces: None,
     };
     bench.client.ask(&session.id, ask).expect("it is asked");
-    says(&mut bench, "asks · Which name?");
+    says(&mut bench, "ready, but waits for your answer · Which name?");
     let (mark, _) = bench.harness.act_for(|window| window.told_of(&route));
     assert_eq!(mark, Some(Mark::Waiting));
     // It still goes with nobody, and the others with each other.
@@ -980,4 +980,194 @@ fn a_worktree_that_is_ready_says_whose_way_its_merge_is_in() {
         !window.worktrees.iter().any(|known| known.name == BLINKS)
     });
     assert!(bench.app.join("tray").exists());
+}
+
+impl Bench {
+    /// Asks something from a worktree, in a session that is left there.
+    fn ask(&mut self, name: &str, title: &str) -> u64 {
+        let session = self
+            .client
+            .create_session(CreateSession {
+                program: "cat".to_owned(),
+                cwd: "/".to_owned(),
+                env: vec![("PATH".to_owned(), std::env::var("PATH").expect("a PATH"))],
+                worktree: Some(InWorktree {
+                    repository: "app".to_owned(),
+                    branch: name.to_owned(),
+                    base: String::new(),
+                }),
+                ..CreateSession::default()
+            })
+            .expect("the session starts");
+        let ask = Ask {
+            title: title.to_owned(),
+            queries: vec![Query {
+                choices: vec!["This one".to_owned(), "That one".to_owned()],
+                ..Query::default()
+            }],
+            ..Ask::default()
+        };
+        let id = self.client.ask(&session.id, ask).expect("it is asked");
+        self.harness.wait_for_window("it is known", |window| {
+            let mut questions = window.known_questions().questions.iter();
+            questions.any(|question| question.id == id)
+        });
+        id
+    }
+
+    fn put_away(&mut self, id: u64) {
+        self.client
+            .change_question(id, QuestionChange::PutAway)
+            .expect("it is put away");
+        self.harness.wait_for_window("it is over", |window| {
+            let questions = &window.known_questions().questions;
+            !questions
+                .iter()
+                .any(|known| known.id == id && known.is_open())
+        });
+    }
+
+    fn is_drawn(&mut self, part: &str) -> bool {
+        self.harness.draw();
+        self.harness
+            .act_for(|window| window.drawn.at(part).is_some())
+    }
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn what_waits_for_an_answer_goes_with_others_only_when_it_is_ticked() {
+    let mut bench = Bench::empty(Some("exit 0"));
+    bench.make("bones", "bones", "the bones are drawn");
+    bench.make("tabs", "tabs", "the tabs have a color");
+    bench.make("wheel", "wheel", "the wheel scrolls");
+    bench.show_the_button();
+    let first = bench.ask("wheel", "How fast does it scroll?");
+    bench.harness.click_on(&place("app", ""));
+    bench.harness.click_on("together:app");
+    bench
+        .harness
+        .wait_for_window("it can be agreed to", |window| {
+            window.said.is_some() && window.can_agree()
+        });
+    // It is shown, and not ticked.
+    let rows = bench.picks().rows;
+    assert_eq!(rows.len(), 3);
+    assert_eq!(bench.wanted(), ["bones", "tabs"]);
+    assert!(!bench.is_drawn("without-answer"));
+    bench.in_both_themes("together_waits_for_an_answer");
+
+    // Ticked on purpose, what is passed over is said first.
+    bench.harness.click_on("pick:wheel");
+    assert_eq!(bench.wanted(), ["bones", "tabs", "wheel"]);
+    assert!(bench.is_drawn("without-answer"));
+    bench.in_both_themes("together_without_an_answer");
+
+    // One that asks while this is shown is unticked, and ticked again once
+    // nothing is asked; the other stays as the user left it.
+    let second = bench.ask("tabs", "Which color?");
+    assert_eq!(bench.wanted(), ["bones", "wheel"]);
+    bench.put_away(second);
+    assert_eq!(bench.wanted(), ["bones", "tabs", "wheel"]);
+
+    bench
+        .harness
+        .wait_for_window("it can be agreed to", |window| {
+            window.said.is_some() && window.can_agree()
+        });
+    bench.harness.press("enter");
+    bench.harness.wait_for_window("they are merged", |window| {
+        let mut left = window.worktrees.iter();
+        !left.any(|known| ["bones", "tabs", "wheel"].contains(&known.name.as_str()))
+    });
+    assert!(bench.app.join("wheel").is_file());
+    // It still waits, where the user finds it.
+    let still = bench.harness.act_for(|window| {
+        let mut questions = window.known_questions().questions.iter();
+        questions.any(|question| question.id == first && question.is_open())
+    });
+    assert!(still);
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_worktree_that_waits_for_an_answer_says_so_where_it_is_merged() {
+    let mut bench = Bench::empty(None);
+    bench.make("wheel", "wheel", "the wheel scrolls");
+    let wheel = Place::new("app", "wheel");
+    bench.harness.click_on(&place("app", "wheel"));
+    bench.in_both_themes("ready_header");
+    let id = bench.ask("wheel", "How fast does it scroll?");
+    bench.harness.click_on(&place("app", "wheel"));
+    let told = |bench: &mut Bench| bench.harness.act_for(|window| window.told_of(&wheel));
+    assert_eq!(
+        told(&mut bench),
+        (
+            Some(Mark::Waiting),
+            Some("ready, but waits for your answer · How fast does it scroll?".to_owned())
+        )
+    );
+    bench.in_both_themes("ready_but_waits");
+    // The header leads to the question.
+    bench.harness.click_on("state-of-shown");
+    bench.harness.draw();
+    let shown = |bench: &mut Bench| bench.harness.act_for(Workspace::question_shown);
+    assert_eq!(shown(&mut bench), Some(id));
+
+    // The merge says it first, and leads there too.
+    let merge = format!("end:{}", place("app", "wheel"));
+    bench.harness.click_on(&merge);
+    bench.harness.wait_for_window("it is asked", |window| {
+        matches!(window.said, Some(Said::Ending { .. }))
+    });
+    assert!(bench.is_drawn("without-answer"));
+    bench.in_both_themes("merge_without_an_answer");
+    bench.harness.click_on("without-answer");
+    assert!(bench.harness.act_for(|window| window.said.is_none()));
+    assert_eq!(shown(&mut bench), Some(id));
+
+    // Once nothing is asked, it is as it was.
+    bench.put_away(id);
+    let (mark, words) = told(&mut bench);
+    assert_eq!(mark, Some(Mark::Done));
+    assert_eq!(
+        words.as_deref(),
+        Some("in nobody's way · the wheel scrolls")
+    );
+    bench.harness.click_on(&merge);
+    bench.harness.wait_for_window("it is asked", |window| {
+        matches!(window.said, Some(Said::Ending { .. }))
+    });
+    assert!(!bench.is_drawn("without-answer"));
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_merge_stops_for_what_is_asked_while_its_tests_run() {
+    let check = "while [ ! -e $OUT/go ]; do sleep 0.01; done";
+    let mut bench = Bench::empty(Some(check));
+    bench.make("bones", "bones", "the bones are drawn");
+    bench.make("tabs", "tabs", "the tabs have a color");
+    bench.show_the_button();
+    bench.merge();
+    bench.wait_for("the tests run", |step| *step == TogetherStep::Testing);
+    let id = bench.ask("tabs", "Which color?");
+    bench.let_go();
+    let why = "tabs asked you something meanwhile: Which color?";
+    bench.wait_for("it stops", |step| {
+        *step == TogetherStep::Passed(why.to_owned())
+    });
+    assert!(!bench.app.join("tabs").exists());
+    bench.harness.click_on(&place("app", FOLDER));
+    assert!(bench.is_drawn("without-answer"));
+    bench.in_both_themes("together_asked_meanwhile");
+    bench.harness.click_on("without-answer");
+    let shown = bench.harness.act_for(Workspace::question_shown);
+    assert_eq!(shown, Some(id));
+    bench.harness.click_on(&place("app", FOLDER));
+    bench.harness.click_on("next-step");
+    bench.harness.wait_for_window("they are merged", |window| {
+        !window.worktrees.iter().any(|known| known.name == "bones")
+    });
+    assert!(bench.app.join("tabs").is_file());
 }

@@ -12,15 +12,14 @@ use gpui::{
 };
 use gypaete_client::{
     Candidate, Client, ClientError, Combination, Conflict, MergeTogether, MergedTogether, Outcome,
-    ReviewStep, SessionId, SessionInfo, StartSession, Together, TogetherMember, TogetherRequest,
-    TogetherStep, WorktreeInfo,
+    Question, ReviewStep, SessionId, SessionInfo, StartSession, Together, TogetherMember,
+    TogetherRequest, TogetherStep, WorktreeInfo,
 };
 
 use super::list::{tie, tree_line};
 use super::look::{
     Look, Tip, asked, button, main_button, small, small_said, tick_box, under_the_pointer,
 };
-use super::questions::{left_open, left_open_by_several};
 use super::{End, Said, Selection, Workspace};
 use crate::describe;
 use crate::drawn::Named as _;
@@ -88,6 +87,9 @@ pub(crate) struct Pick {
     pub(crate) head: String,
     /// The user has not unticked it.
     pub(crate) wanted: bool,
+    /// Gypaete unticked it, for what its agent asks. The user can tick it all
+    /// the same.
+    pub(crate) held: bool,
 }
 
 /// What becomes of one of them if the user agrees.
@@ -445,6 +447,62 @@ impl Workspace {
         review::holds_back(review, self.review_at_work(place))
     }
 
+    /// Why a worktree is not ticked at first: its agent has not had an
+    /// answer, or its review says so.
+    fn held_back(&self, place: &Place) -> Option<&'static str> {
+        (self.waits_for_an_answer(place)).or_else(|| self.held_by_its_review(place))
+    }
+
+    /// Unticks the worktrees that ask something new, in the question about
+    /// several, and ticks those again that were unticked for what is not
+    /// asked any more.
+    pub(super) fn hold_what_asks(&mut self, news: &[Question], cx: &mut Context<Self>) {
+        let Some(Said::Together(picks)) = &self.said else {
+            return;
+        };
+        let changes: Vec<(usize, bool)> = (picks.rows.iter().enumerate())
+            .filter_map(|(at, pick)| {
+                let place = Place::new(&picks.repository, &pick.name);
+                let is_there = |question: &&Question| {
+                    question.repository == place.repository && question.worktree == place.worktree
+                };
+                if news.iter().any(|question| is_there(&question)) {
+                    pick.wanted.then_some((at, false))
+                } else {
+                    let is_free =
+                        self.held_back(&place).is_none() && self.kept_aside(&place).is_none();
+                    (pick.held && is_free).then_some((at, true))
+                }
+            })
+            .collect();
+        if changes.is_empty() {
+            return;
+        }
+        if let Some(Said::Together(picks)) = &mut self.said {
+            for (at, wanted) in changes {
+                picks.rows[at].wanted = wanted;
+                picks.rows[at].held = !wanted;
+            }
+        }
+        self.try_picks(cx);
+        cx.notify();
+    }
+
+    /// The questions of these worktrees whose agents have not had an answer:
+    /// what the user agrees to pass over.
+    fn passed_over<'a>(
+        &self,
+        repository: &str,
+        names: impl Iterator<Item = &'a String>,
+    ) -> Vec<u64> {
+        let of = |name: &String| {
+            let unanswered = self.unanswered_in(&Place::new(repository, name));
+            let ids: Vec<u64> = unanswered.iter().map(|question| question.id).collect();
+            ids
+        };
+        names.flat_map(of).collect()
+    }
+
     /// The worktrees of a repository that were said to be ready and are not
     /// merged, in the order of the list. One that is only late is among them:
     /// what is tested is the result. Those that are merged by pull request are
@@ -472,7 +530,12 @@ impl Workspace {
         }
         let candidates: Vec<Candidate> = self
             .said_ready(repository)
-            .filter(|worktree| self.kept_aside(&Place::of_worktree(worktree)).is_none())
+            .filter(|worktree| {
+                // One that waits for an answer goes with others only if the
+                // user ticks it.
+                let place = Place::of_worktree(worktree);
+                self.kept_aside(&place).is_none() && self.waits_for_an_answer(&place).is_none()
+            })
             .map(|worktree| Candidate {
                 name: worktree.name.clone(),
                 head: worktree.head.clone(),
@@ -858,13 +921,14 @@ impl Workspace {
             return;
         }
         self.groups.lit = None;
-        let rows = self.said_ready(repository).map(|worktree| Pick {
-            name: worktree.name.clone(),
-            head: worktree.head.clone(),
-            wanted: self.kept_aside(&Place::of_worktree(worktree)).is_none()
-                && self
-                    .held_by_its_review(&Place::of_worktree(worktree))
-                    .is_none(),
+        let rows = self.said_ready(repository).map(|worktree| {
+            let place = Place::of_worktree(worktree);
+            Pick {
+                name: worktree.name.clone(),
+                head: worktree.head.clone(),
+                wanted: self.kept_aside(&place).is_none() && self.held_back(&place).is_none(),
+                held: self.waits_for_an_answer(&place).is_some(),
+            }
         });
         let mut picks = Picks {
             repository: repository.to_owned(),
@@ -995,12 +1059,14 @@ impl Workspace {
     ) {
         let (mut close, inactive) = self.inside(&repository, &name);
         close.extend(inactive);
+        let unanswered = self.passed_over(&repository, [&name].into_iter());
         let merge = TogetherRequest::Merge(MergeTogether {
             worktrees: vec![Candidate { name, head }],
             close,
             delete_branches,
             start: start(),
             then: Vec::new(),
+            unanswered,
         });
         self.groups.awaited = Some((repository.clone(), self.place.clone()));
         self.ask_of_the_merge(repository, "It was not merged", merge, window, cx);
@@ -1061,7 +1127,10 @@ impl Workspace {
         }
         if let Some(Said::Together(picks)) = &mut self.said {
             match picks.rows.get_mut(at) {
-                Some(pick) => pick.wanted = !pick.wanted,
+                Some(pick) => {
+                    pick.wanted = !pick.wanted;
+                    pick.held = false;
+                }
                 None => picks.delete_branches = !picks.delete_branches,
             }
         }
@@ -1154,6 +1223,8 @@ impl Workspace {
                 active
             })
             .collect();
+        let agreed = going.iter().chain(then.iter()).map(|pick| &pick.name);
+        let unanswered = self.passed_over(&repository, agreed);
         let worktrees = going
             .iter()
             .map(|pick| Candidate {
@@ -1172,6 +1243,7 @@ impl Workspace {
                     head: pick.head.clone(),
                 })
                 .collect(),
+            unanswered,
         });
         self.groups.awaited = Some((repository.clone(), self.place.clone()));
         self.ask_of_the_merge(repository, "They were not merged", merge, window, cx);
@@ -1462,15 +1534,13 @@ impl Workspace {
             let mut active = active.iter().filter_map(|id| self.session(id));
             active.any(|session| status::mark(session) == Mark::Program)
         });
-        let asks = self.open_questions_where(|known| {
-            known.repository == picks.repository
-                && going.iter().any(|pick| pick.name == known.worktree)
-        });
-        let asks = if going.len() == 1 {
-            left_open(asks)
-        } else {
-            left_open_by_several(asks)
-        };
+        // Nothing is merged when the script is to be written.
+        let agreed = going.iter().copied().chain(self.to_carry_on(picks));
+        let agreed: Vec<Place> = agreed
+            .filter(|_| has_check)
+            .map(|pick| Place::new(&picks.repository, &pick.name))
+            .collect();
+        let without_answer = self.without_answer_shown(&agreed, look, cx);
         let ends = match (runs, going.len() == 1) {
             (false, _) => "",
             (true, true) => " What runs in its terminals is ended.",
@@ -1546,8 +1616,6 @@ impl Workspace {
             )
         };
 
-        let text = if has_check { asks + &text } else { text };
-
         let rows = picks.rows.iter().enumerate().map(|(at, pick)| {
             let fate = self.fate(picks, pick);
             let place = Place::new(&picks.repository, &pick.name);
@@ -1562,9 +1630,18 @@ impl Workspace {
             let more = match &fate {
                 Fate::Out(why) => why.clone(),
                 Fate::Stays => self
-                    .held_by_its_review(&place)
+                    .held_back(&place)
                     .map_or_else(String::new, |why| format!("Not ticked: {why}")),
                 Fate::Goes => String::new(),
+            };
+            // What it asks, whatever its box is.
+            let asks = self.unanswered_in(&place);
+            let asks = asks.first().map(|question| question.title.clone());
+            let more = match (asks, more.is_empty()) {
+                (None, _) => more,
+                (Some(title), true) => format!("Without your answer: {title}"),
+                (Some(title), false) if fate == Fate::Stays => format!("{more} · {title}"),
+                (Some(_), false) => more,
             };
             let is_out = matches!(fate, Fate::Out(_));
             // As its review in words says it (ADR 0059).
@@ -1691,6 +1768,7 @@ impl Workspace {
         Self::dialog_content(
             title,
             asked(look)
+                .children(without_answer)
                 .child(div().child(SharedString::from(first)))
                 .child(
                     // As many as there are, without the buttons going away.
@@ -1754,6 +1832,16 @@ impl Workspace {
             merge.step,
             TogetherStep::Unknown | TogetherStep::Testing | TogetherStep::Merging
         );
+        // Where the user can merge, whatever else it waits for them for.
+        let can_be = matches!(
+            merge.step,
+            TogetherStep::Passed(_) | TogetherStep::Reviewing
+        );
+        let members: Vec<Place> = (merge.members.iter())
+            .filter(|_| can_be)
+            .map(|member| Place::new(&repository, &member.name))
+            .collect();
+        let without_answer = self.without_answer_shown(&members, look, cx);
         Some(
             div()
                 .flex_shrink_0()
@@ -1789,6 +1877,7 @@ impl Workspace {
                         .child(Self::brought(merge, look))
                         .child(self.steps(merge, look))
                 })
+                .children(without_answer)
                 .children(self.found_of_the_repair(merge, look))
                 .into_any_element(),
         )
@@ -2081,6 +2170,7 @@ mod tests {
             name: name.to_owned(),
             head: String::new(),
             wanted: true,
+            held: false,
         };
         let mut picks = Picks {
             rows: vec![pick("a"), pick("b")],

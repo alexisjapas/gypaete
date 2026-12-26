@@ -764,12 +764,16 @@ fn the_list_tells_who_asks_from_who_is_ready_and_from_a_turn_that_is_over() {
         (Mark::Waiting, "asks · Merge together, 2 questions"),
         (
             Mark::Waiting,
-            "asks · ADR-0043: what waits for you is kept in one panel",
+            "ready, but waits for your answer · ADR-0043: what waits for you is kept in one \
+             panel",
         ),
         (Mark::Waiting, "working, asks · Merge together, and 1 more"),
-        // It wrote the same file as asks-ready, in other words: the daemon
-        // says so, whether a button is there or not (ADR 0063).
-        (Mark::Done, "ready to merge · conflicts with asks-ready"),
+        // It wrote the same file as asks-ready, in other words. That one
+        // waits for an answer, so that this one goes first.
+        (
+            Mark::Done,
+            "in the way of asks-ready · the tabs have a color",
+        ),
         (
             Mark::Over,
             "turn over · The wheel scrolls, the speed is to be seen.",

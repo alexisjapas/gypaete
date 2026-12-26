@@ -657,6 +657,9 @@ pub struct Comparison {
     /// In the answer to [`ClientRequest::MarkReady`]: which review of the
     /// task a reviewer begins on it (ADR 0058), 0 for none.
     pub review: u32,
+    /// In that answer too: the questions of the session that said it which
+    /// the user has not answered.
+    pub unanswered: Vec<u64>,
 }
 
 /// The worktree a new session starts in: the one a branch has, created if
@@ -1966,6 +1969,7 @@ impl WireMessage for ServerMessage {
                         base: comparison.base.clone(),
                         ahead: comparison.ahead,
                         review: comparison.review,
+                        unanswered: comparison.unanswered.clone(),
                     }),
                     ServerReply::Changes(changes) => Body::Changes(changes_to_wire(changes)),
                     ServerReply::ChangedLines(lines) => Body::ChangedLines(lines_to_wire(lines)),
@@ -2176,6 +2180,7 @@ impl WireMessage for ServerMessage {
                 base: comparison.base,
                 ahead: comparison.ahead,
                 review: comparison.review,
+                unanswered: comparison.unanswered,
             })),
             Some(Body::Changes(changes)) => reply(ServerReply::Changes(changes_from_wire(changes))),
             Some(Body::ChangedLines(lines)) => {
@@ -3287,6 +3292,7 @@ mod tests {
                     name: "wren".to_owned(),
                     head: "aa01".to_owned(),
                 }],
+                unanswered: vec![27, 31],
             })),
             together(TogetherRequest::Cancel),
             together(TogetherRequest::Repair(start())),
@@ -3594,6 +3600,7 @@ mod tests {
                 base: "main".to_owned(),
                 ahead: 3,
                 review: 0,
+                unanswered: vec![27],
             }),
             ServerReply::Changes(WorktreeChanges::default()),
             ServerReply::Changes(WorktreeChanges {

@@ -24,7 +24,7 @@ use gypaete_client::{
     Client, ClientError, ClientEvent, LinkStatus, Notice, OwnProgram, Question, QuestionList,
     RUNTIME_DIR_VARIABLE, RuntimeDir, SessionId, SessionInfo, Subject, WindowLink, WindowRequest,
     WindowWord, animations_in, daemon_program, is_window_socket, settings_file,
-    wait_for_starting_daemon, watch_link, window_program, window_sockets,
+    wait_for_starting_daemon, waits_for_an_answer, watch_link, window_program, window_sockets,
 };
 
 use self::others::{Others, Reached};
@@ -557,6 +557,11 @@ impl Tray {
             client: daemon.client.clone(),
             repository: session.repository.clone(),
             worktree: session.worktree.clone(),
+        };
+        let notice = if waits_for_an_answer(session, &daemon.questions) {
+            notice.but_waits()
+        } else {
+            notice
         };
         self.notifications.show(notice, place);
     }

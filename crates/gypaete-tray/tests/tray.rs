@@ -1672,10 +1672,12 @@ fn what_an_agent_asks_is_told_until_it_is_answered() {
     let color = ask("Which color?");
     let shown = notifications.shown(asks, "Which color?");
 
-    // The end of the turn is told beside it, and does not take it back.
+    // The end of the turn is told beside it, says that it is not all there
+    // is, and does not take it back.
     desktop.report(&session, event(AgentEventKind::TurnStarted));
     desktop.report(&session, event(AgentEventKind::TurnEnded));
-    let done = notifications.shown(DONE, "");
+    let but_waits = format!("{DONE}, but waits for your answer");
+    let done = notifications.shown(&but_waits, "");
     client
         .change_question(color, QuestionChange::PutAway)
         .expect("put it away");
@@ -1722,7 +1724,7 @@ fn what_an_agent_asks_is_told_until_it_is_answered() {
     window.looks_at(None);
     desktop.report(&session, event(AgentEventKind::TurnStarted));
     desktop.report(&session, event(AgentEventKind::TurnEnded));
-    notifications.shown(DONE, "");
+    notifications.shown(&but_waits, "");
     notifications.nothing();
 }
 
