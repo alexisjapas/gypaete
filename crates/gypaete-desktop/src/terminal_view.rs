@@ -19,7 +19,8 @@ use gpui::{
     font, prelude::*,
 };
 use gypaete_client::{
-    ClientError, CreateSession, RemoteEvent, RemoteTerminal, SessionId, SessionInfo, StartSession,
+    ClientError, CreateSession, Holding, RemoteEvent, RemoteTerminal, SessionId, SessionInfo,
+    StartSession,
 };
 use gypaete_term::input::{self, Key, Modifiers, MouseAction, Wheel};
 use gypaete_term::{GridSize, Modes, Snapshot};
@@ -49,6 +50,10 @@ const FONT_CANDIDATES: &[&str] = &[
 const FONT_SIZE: Pixels = gpui::px(14.);
 /// Space between the edge of the view and the grid.
 pub(crate) const PADDING: Px = Px(12.);
+/// The height of the line that says, at the bottom of the view, that its
+/// session is used from another window.
+pub(crate) const AWAY_LINE: Px = Px(26.);
+const AWAY: &str = "Has the size of another window. Click or type to use it here.";
 
 /// Delay between two characters typed by `--bench-typing`: long enough for
 /// each one to get its own frame, even on a 30 Hz display.
@@ -110,6 +115,21 @@ pub(crate) struct TerminalView {
     bench_task: Option<Task<()>>,
     /// What was typed while the session was being opened, sent once it is.
     typed_ahead: Vec<u8>,
+    /// The user acted in this view since it was last without its terminal:
+    /// the session takes the size of the view once it is there.
+    takes: bool,
+    /// What the view had of the size of its session when its connection was
+    /// lost.
+    held: Holding,
+    /// The session has the size of another window, as of the last frame: it
+    /// is shown whole, and a click only takes it back (ADR 0068).
+    pub(crate) away: bool,
+    /// The session is drawn whole, whatever its size: while it is that of
+    /// another window, and until the first screen in the size of this one.
+    whole: bool,
+    /// The button that took the session back and was not released yet.
+    /// Nobody else hears of it.
+    taking: Option<MouseButton>,
     /// The size of the grid that fits in the view, once it was laid out.
     grid: Option<(GridSize, (u16, u16))>,
     /// Reused from frame to frame: refilled in place by the terminal.
@@ -165,6 +185,13 @@ impl TerminalView {
             bench_typing,
             bench_task: None,
             typed_ahead: Vec::new(),
+            // What the view starts is for whoever asked for it here. A
+            // session that runs is only taken if the user opens it.
+            takes: !matches!(open, Open::Attach(_)),
+            held: Holding::default(),
+            away: false,
+            whole: false,
+            taking: None,
             grid: None,
             snapshot: Snapshot {
                 // Until the first frame, so the window does not flash black.
@@ -220,6 +247,10 @@ impl TerminalView {
         cx: &mut Context<Self>,
     ) {
         self.daemons = daemons;
+        self.held = self
+            .terminal()
+            .map(RemoteTerminal::holding)
+            .unwrap_or_default();
         if let Some(session) = self.session().cloned() {
             self.open(Open::Attach(session), window, cx);
         }
@@ -362,6 +393,10 @@ impl TerminalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let held = std::mem::take(&mut self.held);
+        if !std::mem::take(&mut self.takes) {
+            terminal.resume(held);
+        }
         if let Some((grid, cell_pixels)) = self.grid {
             terminal.resize(grid, cell_pixels);
         }
@@ -410,6 +445,31 @@ impl TerminalView {
         })
     }
 
+    /// The user acts in this view: from here on its session has the size of
+    /// the view, if it had that of another window. Returns whether it had.
+    pub(crate) fn take(&mut self) -> bool {
+        match &self.state {
+            State::Attached(terminal) => terminal.take(),
+            State::Unstarted(_) | State::Opening => {
+                self.takes = true;
+                false
+            }
+            State::Failed(_) => false,
+        }
+    }
+
+    /// The size its session has when it is used from here.
+    #[cfg(test)]
+    pub(crate) fn room(&self) -> Option<GridSize> {
+        self.grid.map(|(grid, _)| grid.at_least_min())
+    }
+
+    /// Whether to draw all of a screen of this size, where `room` fits.
+    pub(crate) fn draws_whole(&mut self, screen: GridSize, room: GridSize) -> bool {
+        self.whole = self.away || (self.whole && screen != room.at_least_min());
+        self.whole
+    }
+
     fn terminal(&self) -> Option<&RemoteTerminal> {
         match &self.state {
             State::Attached(terminal) => Some(terminal),
@@ -447,6 +507,8 @@ impl TerminalView {
     }
 
     fn send_input(&mut self, bytes: Vec<u8>) {
+        // The size first: what is typed is for a program that has it.
+        self.take();
         match &self.state {
             State::Attached(terminal) => {
                 terminal.send_input(bytes);
@@ -612,6 +674,13 @@ impl TerminalView {
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus_handle, cx);
+        // The click that takes the session back only does that: what was
+        // under the pointer is about to move.
+        if self.take() || self.away {
+            self.taking = Some(event.button);
+            cx.notify();
+            return;
+        }
         if self.keeps_mouse(event.modifiers) {
             match event.button {
                 MouseButton::Left => {
@@ -629,6 +698,13 @@ impl TerminalView {
     }
 
     fn on_mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .taking
+            .take_if(|button| *button == event.button)
+            .is_some()
+        {
+            return;
+        }
         if self.is_selecting() && event.button == MouseButton::Left {
             // The press was not for the program: neither is the release,
             // even if the program asked for the mouse in between.
@@ -645,6 +721,11 @@ impl TerminalView {
     }
 
     fn on_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, _: &mut Context<Self>) {
+        // A pointer that passes over a session used elsewhere is not news for
+        // its program.
+        if self.away || self.taking.is_some() {
+            return;
+        }
         // A drag that selects goes on outside of the view: the element that
         // draws the terminal passes it on, wherever the pointer is.
         let Some(layout) = self.layout.filter(|_| !self.is_selecting()) else {
@@ -661,6 +742,7 @@ impl TerminalView {
 
 impl Render for TerminalView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.away = self.terminal().is_some_and(RemoteTerminal::is_taken);
         if let State::Failed(reason) = &self.state {
             // In place of the session, the reason there is none to show.
             let colors = theme::current(cx).colors();
@@ -691,6 +773,7 @@ impl Render for TerminalView {
         }
 
         let mut root = div()
+            .relative()
             .size_full()
             .p(PADDING)
             .bg(to_hsla(self.snapshot.background))
@@ -706,7 +789,26 @@ impl Render for TerminalView {
                 // released all the same: the program must hear about it.
                 .on_mouse_up_out(button, cx.listener(Self::on_mouse_up));
         }
+        let colors = theme::current(cx).colors();
         root.child(TerminalElement::new(cx.entity()))
+            .children(self.away.then(|| {
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom_0()
+                    .h(AWAY_LINE)
+                    .px(PADDING)
+                    .flex()
+                    .items_center()
+                    .bg(colors.raised)
+                    .border_t_1()
+                    .border_color(colors.line)
+                    .text_color(colors.text)
+                    .text_size(px(13.))
+                    .cursor_pointer()
+                    .child(div().min_w_0().truncate().child(AWAY))
+            }))
     }
 }
 

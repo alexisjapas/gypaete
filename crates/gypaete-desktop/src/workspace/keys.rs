@@ -17,6 +17,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.note_an_act();
         // The zoom is for whatever has the keys.
         if let Some(step) = zoom::Step::of(&event.keystroke) {
             zoom::zoom(step, cx);

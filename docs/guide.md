@@ -654,6 +654,12 @@ Once they are paired, the window of each shows the other too:
 - What the agents of every computer ask waits in the same panel, and
   [the icon](#the-icon-of-the-notification-area) tells of it; without the
   icon the window does, while it is open.
+- A session has the size of the window you use it from. Open its tab, come back
+  to the window, click in the terminal or type, and it has the size of the
+  screen in front of you. A window that shows it elsewhere shows all of it
+  meanwhile, in smaller characters if it has less room, and says "Has the size
+  of another window. Click or type to use it here." That first click only
+  takes the session: its program does not hear of it.
 - Closing the tab of a session of another computer ends it there, as here,
   after a question that names the computer.
 - While a computer does not answer, what it has stays, as it was last known,

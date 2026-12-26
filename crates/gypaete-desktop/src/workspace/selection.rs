@@ -1,6 +1,8 @@
 //! Which place is shown, and which of its tabs: choosing them, going from
 //! one to the next, and opening and closing tabs.
 
+use std::time::{Duration, Instant};
+
 use gpui::{App, Context, Window, prelude::*};
 use gypaete_client::{CreateSession, SessionId};
 
@@ -10,6 +12,11 @@ use crate::places::{self, Place};
 use crate::split::Zone;
 use crate::terminal_view::{Open, TerminalView};
 use crate::{describe, status};
+
+/// How long after the last key or button the user still counts as being
+/// there: the time it takes to close a tab, or to merge, and not that of
+/// going to another room.
+const PRESENCE: Duration = Duration::from_secs(20);
 
 /// The index `step` further than `current` among `count`, around the ends.
 /// From nowhere, the first going forward and the last going back.
@@ -81,6 +88,7 @@ impl Workspace {
         self.make_way();
         self.selection = Selection::Session(session);
         self.show_selection(window, cx);
+        self.take_shown(cx);
     }
 
     /// Takes a terminal off the page it shares, to a page of its own just
@@ -189,6 +197,7 @@ impl Workspace {
         self.selection = self.tab_to_show(&place);
         self.place = place;
         self.show_selection(window, cx);
+        self.take_shown(cx);
     }
 
     /// What to show of a place: the tab that was last looked at there, or
@@ -357,16 +366,54 @@ impl Workspace {
         }
     }
 
+    /// The terminals on the screen: that of the tab that is selected, and
+    /// those that share its page.
+    fn on_screen(&self) -> Vec<SessionId> {
+        let mut on_screen: Vec<SessionId> = self.selected().into_iter().cloned().collect();
+        on_screen.extend(self.panes().into_iter().map(|pane| pane.id.clone()));
+        on_screen
+    }
+
+    /// The user acts in this window: the terminals it shows have the size of
+    /// this window from here on, if they had that of another (ADR 0068).
+    pub(super) fn take_shown(&self, cx: &mut Context<Self>) {
+        if self.is_covered() {
+            return;
+        }
+        for session in self.on_screen() {
+            if let Some(shown) = self.views.get(&session) {
+                shown.view.update(cx, |view, cx| {
+                    if view.take() {
+                        cx.notify();
+                    }
+                });
+            }
+        }
+    }
+
+    /// The user pressed a key or a button in this window.
+    pub(super) fn note_an_act(&mut self) {
+        self.acted = Some(Instant::now());
+    }
+
+    /// The user went to another room long ago.
+    #[cfg(test)]
+    pub(crate) fn forget_acts(&mut self) {
+        self.acted = None;
+    }
+
+    /// Whether it is in this window that the user is, rather than at another
+    /// computer: one that is left open there goes on showing sessions.
+    fn has_its_user(&self, window: &Window) -> bool {
+        window.is_window_active() && self.acted.is_some_and(|at| at.elapsed() < PRESENCE)
+    }
+
     /// Makes the window show what is selected: its view, created if this is
     /// the first look at the session, with the focus and the title.
     pub(super) fn show_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.follow();
-        // What is on the screen: the tab that is selected, and those that
-        // share it.
-        let mut on_screen: Vec<SessionId> = self.selected().into_iter().cloned().collect();
-        on_screen.extend(self.panes().into_iter().map(|pane| pane.id.clone()));
         let daemons = self.daemons();
-        for session in on_screen {
+        for session in self.on_screen() {
             // What a computer that does not answer has is shown as it was
             // last known, without its terminal.
             if !self.answers(session.as_str()) {
@@ -393,6 +440,16 @@ impl Workspace {
             );
         }
         self.attend(window, cx);
+        // Another terminal comes on the screen, since the one before it is
+        // gone or what was over it was closed: it is taken if that comes
+        // from the user, and not from what they do at another computer.
+        let shown = self.selected().filter(|_| !self.is_covered()).cloned();
+        if self.last_shown != shown {
+            self.last_shown = shown;
+            if self.has_its_user(window) {
+                self.take_shown(cx);
+            }
+        }
         // What is typed goes to what is shown, unless the window is asking
         // something: the answer has the keys until it is given.
         let asking = self.prompt.is_some()

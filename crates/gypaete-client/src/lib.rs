@@ -12,6 +12,7 @@ pub mod names;
 mod notices;
 mod report;
 mod settings;
+mod sizing;
 mod start;
 mod terminal;
 mod windows;
@@ -67,6 +68,7 @@ pub use crate::notices::{
 };
 pub use crate::report::{report, report_usage, report_with_note};
 pub use crate::settings::{animations_in, settings_file};
+pub use crate::sizing::Holding;
 pub use crate::start::{
     OwnProgram, PROGRAM_VARIABLE, REPLACE_OPTION, daemon_program, replace_daemon, start_daemon,
     start_tray, tray_program, wait_for_starting_daemon, window_program,

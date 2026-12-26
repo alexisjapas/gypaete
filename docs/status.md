@@ -85,6 +85,11 @@ The X11 backend is compiled in but has not been tried.
   attaching to and typing in a session of the other, accepting turned off,
   and a computer forgotten while attached to one of its sessions. Whether
   mDNS alone finds the other was not looked at apart.
+- **The size of a session shown by several windows** was tried in window tests
+  only, with a second client on the same daemon in the place of the other
+  computer: a larger one and a smaller one, taken back by a key, by what is
+  pasted, by a click, by the tab and by the window that has the focus again,
+  and left alone by a window without its user. Not between two computers.
 - **The other computer in the window** was tried in a window test only: a
   second daemon in the test process, behind the socket the link gives each
   computer, and a stand-in for `link.sock` that says what a link says. Its

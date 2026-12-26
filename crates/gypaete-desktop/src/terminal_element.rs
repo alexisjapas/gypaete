@@ -11,12 +11,13 @@ use std::time::Instant;
 use gpui::{
     App, Bounds, DispatchPhase, Element, ElementId, ElementInputHandler, Entity, Font, FontStyle,
     FontWeight, GlobalElementId, Hsla, InspectorElementId, LayoutId, MouseMoveEvent, PaintQuad,
-    Pixels, Point, Rgba, ShapedLine, SharedString, StrikethroughStyle, Style, TextAlign, TextRun,
-    UnderlineStyle, Window, fill, outline, point, relative, size,
+    Pixels, Point, Rgba, ShapedLine, SharedString, Size, StrikethroughStyle, Style, TextAlign,
+    TextRun, UnderlineStyle, Window, fill, outline, point, relative, size,
 };
 use gypaete_term::{Cell, CellFlags, CursorShape, GridSize, Pointed, Rgb, Snapshot};
 
-use crate::terminal_view::{PADDING, TerminalView};
+use crate::terminal_view::{AWAY_LINE, PADDING, TerminalView};
+use crate::theme;
 use crate::zoom::{self, Px, px};
 
 /// Height of a row relative to the font size, for a font that does not
@@ -25,6 +26,10 @@ const FALLBACK_LINE_HEIGHT_FACTOR: f32 = 1.2;
 /// Thickness of beam and underline cursors, and of text decorations.
 const STROKE: Px = Px(1.);
 const CURSOR_STROKE: Px = Px(2.);
+/// What is left around a terminal that has another size than its room.
+const MARGIN: Px = Px(6.);
+/// How gray it is there, over the background of the terminal.
+const AROUND: f32 = 0.16;
 
 /// The attributes that change how a cell's text is shaped or decorated.
 const STYLE_FLAGS: CellFlags = CellFlags::BOLD
@@ -46,6 +51,9 @@ impl TerminalElement {
 pub(crate) struct Frame {
     started: Instant,
     background: Hsla,
+    /// Where the terminal is and what is around it, when it is that of
+    /// another window and has not the size of its room.
+    apart: Option<(Bounds<Pixels>, Hsla)>,
     cell_height: Pixels,
     /// Cell backgrounds that differ from the terminal background.
     rects: Vec<PaintQuad>,
@@ -171,17 +179,44 @@ impl Element for TerminalElement {
 
         // The snapshot is borrowed from the view for the duration of this
         // function and given back at its end.
-        let (snapshot, selected) = self.view.update(cx, |view, cx| {
+        let (snapshot, selected, whole) = self.view.update(cx, |view, cx| {
             view.layout(grid, cell_pixels, window, cx);
             let snapshot = view.take_snapshot();
             let selected = view.selected_rows(&snapshot);
-            (snapshot, selected)
+            let whole = view.draws_whole(snapshot.size, grid);
+            (snapshot, selected, whole)
         });
+        // A session that has the size of another window is shown whole, in
+        // smaller characters if there is less room for it here.
+        let (font_size, cell, drawn) = if whole {
+            let room = size(
+                bounds.size.width,
+                bounds.size.height - (AWAY_LINE - PADDING + MARGIN),
+            );
+            let shrink = shrink_to_fit(cell, snapshot.size, room);
+            let font_size = font_size * shrink;
+            let cell = if shrink < 1. {
+                measure_cell(&font, font_size, window)
+            } else {
+                cell
+            };
+            (font_size, cell, snapshot.size)
+        } else {
+            (font_size, cell, grid)
+        };
 
         let fonts = FontVariants::new(&font);
         let mut frame = Frame {
             started,
             background: to_hsla(snapshot.background),
+            apart: whole.then(|| {
+                let terminal = size(
+                    cell.width * f32::from(drawn.cols),
+                    cell.height * f32::from(drawn.rows),
+                );
+                let around = theme::current(cx).colors().dim.opacity(AROUND);
+                (Bounds::new(bounds.origin, terminal), around)
+            }),
             cell_height: cell.height,
             rects: Vec::new(),
             lines: Vec::new(),
@@ -281,7 +316,7 @@ impl Element for TerminalElement {
             view.layout = Some(GridLayout {
                 origin: bounds.origin,
                 cell,
-                size: grid,
+                size: drawn,
             });
         });
         frame
@@ -315,7 +350,13 @@ impl Element for TerminalElement {
 
         // The room around the grid too: the view that lays it out only knows
         // the background of the frame before, which can be of another theme.
-        window.paint_quad(fill(bounds.dilate(PADDING.on_screen()), frame.background));
+        let room = bounds.dilate(PADDING.on_screen());
+        window.paint_quad(fill(room, frame.background));
+        if let Some((terminal, around)) = frame.apart {
+            window.paint_quad(fill(room, around));
+            let terminal = terminal.dilate(MARGIN.on_screen());
+            window.paint_quad(fill(terminal, frame.background));
+        }
         for rect in frame.rects.drain(..) {
             window.paint_quad(rect);
         }
@@ -614,6 +655,22 @@ fn cell_height(font_height: Pixels, font_size: Pixels) -> Pixels {
     }
 }
 
+/// How much smaller the characters are to be for a grid to fit in `room`,
+/// when those of now are `cell` large: 1 when it fits as it is.
+///
+/// Rows are whole pixels high ([`cell_height`]), so it is the whole pixels
+/// each of them can have that count.
+fn shrink_to_fit(cell: CellSize, grid: GridSize, room: Size<Pixels>) -> f32 {
+    let (cols, rows) = (f32::from(grid.cols), f32::from(grid.rows));
+    if cols == 0. || rows == 0. || cell.width <= px(0.) || cell.height <= px(0.) {
+        return 1.;
+    }
+    let width = room.width / (cell.width * cols);
+    let height = (room.height / rows).floor() / cell.height;
+    // Never nothing: a window can be too small for anything to be read.
+    width.min(height).clamp(0.05, 1.)
+}
+
 /// How many whole cells of `cell` pixels fit in `available`.
 fn cells_that_fit(available: Pixels, cell: Pixels) -> u16 {
     if cell <= px(0.) {
@@ -749,6 +806,27 @@ mod tests {
         // One band, blanks included.
         let spans: Vec<_> = background_spans(&highlighted, dark).collect();
         assert_eq!(spans, [(1, 3, light)]);
+    }
+
+    #[test]
+    fn a_grid_that_is_too_large_is_shrunk_until_it_fits() {
+        let cell = CellSize {
+            width: px(8.),
+            height: px(17.),
+        };
+        let shrink = |cols, rows, width: f32, height: f32| {
+            shrink_to_fit(cell, GridSize::new(cols, rows), size(px(width), px(height)))
+        };
+        // It fits, with or without room left.
+        assert_eq!(shrink(80, 24, 640., 408.), 1.);
+        assert_eq!(shrink(80, 24, 2000., 2000.), 1.);
+        // Too wide, then too high: 10 whole pixels for each row, and not
+        // the 10.6 there are.
+        assert_eq!(shrink(160, 24, 640., 408.), 0.5);
+        assert_eq!(shrink(80, 38, 640., 403.), 10. / 17.);
+        // Nothing to draw yet, and nowhere to draw it.
+        assert_eq!(shrink(0, 0, 640., 408.), 1.);
+        assert!(shrink(80, 24, 640., 0.) > 0.);
     }
 
     #[test]

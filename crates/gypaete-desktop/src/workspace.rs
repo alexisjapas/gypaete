@@ -302,6 +302,10 @@ pub(crate) struct Workspace {
     print_metrics: bool,
     /// `--bench-typing`: the window closes when the typing is done.
     bench: bool,
+    /// When the user last pressed a key or a button in this window.
+    acted: Option<Instant>,
+    /// The tab whose terminal was last on the screen.
+    last_shown: Option<SessionId>,
     failure: Failure,
     events_task: Option<Task<()>>,
     _quit: Subscription,
@@ -436,12 +440,18 @@ impl Workspace {
             metrics,
             print_metrics: options.metrics,
             bench: options.bench_typing.is_some(),
+            acted: None,
+            last_shown: None,
             failure,
             events_task: None,
             _quit: quit,
             _activation: cx.observe_window_activation(window, |this, window, cx| {
                 this.say_what_is_looked_at(window);
                 this.see_sheet(window, cx);
+                // The user comes back to this window.
+                if window.is_window_active() {
+                    this.take_shown(cx);
+                }
             }),
             socket: Weak::new(),
             left: left.clone(),

@@ -812,8 +812,15 @@ print an answer and end. A shell or an agent that a signal ended was not
 left: its session stays, and so does that of an agent that failed, and that
 of one that never ran because its worktree could not be set up, for what was
 said to be read. A session can be watched by several clients
-at once; they share one size, the last one asked for. Each has its own place
-in the history: one that scrolls back does not move the others, and what a
+at once; they share one size, which is that of the client the user acts in
+([ADR-0068](adr/0068-a-session-has-the-size-of-the-window-it-is-used-from.md)).
+The client library knows whose size it is (`sizing.rs`) from what it asked for
+and from what the host says each time the size changes: while it is that of
+another client, `RemoteTerminal::resize` only notes the room there is, and
+`RemoteTerminal::take` asks for it, when the user opens the tab, comes back to
+the window, clicks, types or pastes. The window draws such a session whole
+until then, in smaller characters if it has less room. Each client has its own
+place in the history: one that scrolls back does not move the others, and what a
 client types brings its own view back to the bottom, and no other
 ([ADR-0021](adr/0021-each-client-has-its-own-place-in-the-history.md)).
 
@@ -2266,11 +2273,8 @@ What milestone 1 leaves out, short of what a terminal user would expect:
   lines. A session whose host was started before 2026-12-23 keeps one
   place for all its clients until it ends
   ([ADR-0021](adr/0021-each-client-has-its-own-place-in-the-history.md)).
-- A session shown by several windows has the size the last one asked for, and
-  a window asks only when it opens the session and when its own room changes:
-  typing in it does not take the size back. One with less room cuts the
-  terminal, on the right and at the bottom. What to do instead is proposed in
-  [ADR-0068](adr/0068-a-session-has-the-size-of-the-window-it-is-used-from.md).
+- `gypaete attach` cuts a session that is used from a larger window, on the
+  right and at the bottom, until one types in it.
 - In a session of another computer, a program that records opens the
   microphone of that computer, and not of the one where the window is: the
   dictation of Claude Code does. What to do instead is proposed in

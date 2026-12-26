@@ -73,7 +73,10 @@ size, when the user acts there:
 Not when the program prints, when the pointer only moves, nor when a window
 is connected again by itself after a cut: a laptop left open in another room
 takes nothing back. A window whose session another one took does not ask for
-a size when its room changes, until it is used again.
+a size when its room changes, until it is used again. A tab that comes on the
+screen by itself, since the one before it is gone, is taken only if a key or a
+button was pressed in that window in the last 20 seconds: the user closed the
+one before, rather than someone at the other computer.
 
 The click that takes the session only does that: the program is not told of
 it, since what was under the pointer is about to move. A key goes to the
