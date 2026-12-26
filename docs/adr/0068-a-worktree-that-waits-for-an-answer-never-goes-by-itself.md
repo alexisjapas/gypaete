@@ -1,6 +1,6 @@
 # ADR-0068: A worktree that waits for an answer never goes by itself
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-26
 - Refines: [ADR-0043](0043-what-waits-for-the-user-is-kept-in-one-panel.md),
   [ADR-0044](0044-worktrees-are-merged-together-once-tested-together.md),
@@ -40,9 +40,9 @@ that question.** They can always merge it on purpose.
 - **The daemon decides.** The window sends the numbers of the questions the
   owner knows of. A merge that would pass over another one is refused.
 - **Asked during the tests.** The merge stops once they passed, says who
-  asked what, and waits for "Merge", also when the question was answered
-  since: what was tested may not be what the answer asks for. A question that
-  was put away, withdrawn or replaced does not stop it. The page of the merge
+  asked what, and waits for "Merge". When the agent has had the answer by
+  then, or the question was put away, withdrawn or replaced, the merge goes on
+  without the owner: they chose so on 2026-12-26. The page of the merge
   shows, in gold, what still waits for an answer.
 - **In a later round**, a worktree that asks something new stays, with the
   reason on its line. While an answer is on its way to its agent, the set
@@ -59,6 +59,9 @@ that question.** They can always merge it on purpose.
 
 - The owner is asked once more when an agent asks during the tests, even if
   the question has nothing to do with what is merged. Gypaete cannot tell.
+- When the owner answered during the tests, what is merged is what was tested,
+  from before the answer. What the agent commits for it comes after: its
+  worktree then stays.
 - A question left open for long keeps its worktree out of the sets until it
   is answered, put away, or ticked.
 - A merge that stopped stays stopped when the question is then put away: the
@@ -83,6 +86,10 @@ that question.** They can always merge it on purpose.
   The others would not wait. What was tested is all of them together, so the
   tests would have to run again on another set, without the owner knowing why
   one is missing.
+
+- **Stop also when the question was answered before the tests ended**, which
+  this record recommended at first, as what was tested may not be what the
+  answer asks for. The owner chose to go on: they answered.
 
 ## References
 

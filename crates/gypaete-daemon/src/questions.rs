@@ -215,32 +215,37 @@ impl Questions {
             .collect()
     }
 
-    /// The first question that keeps a worktree from being merged by itself,
-    /// but for those that are `known` to the user: they agreed all the same.
-    /// It is one that is not answered or, from the number `since` on, one
-    /// that is: what its agent does with the answer is not what was agreed
-    /// to.
+    /// The first question that keeps a worktree from being merged by itself:
+    /// its agent has not had the answer, and it is not among those `known` to
+    /// the user, who agreed all the same.
     pub(crate) fn that_stops(
         &self,
         repository: &str,
         worktree: &str,
         known: &[u64],
-        since: Option<u64>,
     ) -> Option<&Question> {
-        self.asked_from(repository, worktree).find(|question| {
-            let is_answered = matches!(
-                question.step,
-                QuestionStep::Taken | QuestionStep::InTerminal(_) | QuestionStep::ByHand
-            );
-            let is_new = since.is_some_and(|since| question.id >= since);
-            !known.contains(&question.id) && (!question.step.is_over() || is_new && is_answered)
-        })
+        self.asked_from(repository, worktree)
+            .find(|question| !question.step.is_over() && !known.contains(&question.id))
     }
 
-    /// Whether one of these questions was asked from a worktree.
-    pub(crate) fn has_asked(&self, repository: &str, worktree: &str, ids: &[u64]) -> bool {
-        self.asked_from(repository, worktree)
-            .any(|question| ids.contains(&question.id))
+    /// Whether the user had something to answer from a worktree: one of the
+    /// questions `known`, or one from the number `since` on that was not
+    /// taken back without them.
+    pub(crate) fn had_to_answer(
+        &self,
+        repository: &str,
+        worktree: &str,
+        known: &[u64],
+        since: Option<u64>,
+    ) -> bool {
+        self.asked_from(repository, worktree).any(|question| {
+            let is_void = matches!(
+                question.step,
+                QuestionStep::PutAway | QuestionStep::Withdrawn(_) | QuestionStep::Replaced(_)
+            );
+            let is_new = since.is_some_and(|since| question.id >= since);
+            known.contains(&question.id) || is_new && !is_void
+        })
     }
 
     fn asked_from(&self, repository: &str, worktree: &str) -> impl Iterator<Item = &Question> {

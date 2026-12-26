@@ -6111,6 +6111,29 @@ fn a_question_that_is_put_away_meanwhile_holds_nothing_back() {
 }
 
 #[test]
+fn a_question_answered_before_the_tests_end_holds_nothing_back() {
+    let mut group = Group::new(&["a", "b"], WAITS);
+    let request = group.merge(&["a", "b"]);
+    group.client.expect_ok(request);
+    group.wait_for(&TogetherStep::Testing);
+    let session = group
+        .client
+        .create_in_worktree(branch("app", "b"), "exec cat")
+        .expect("the session starts")
+        .id;
+    let id = ask_from(&mut group.client, &session, "Which color?");
+    let answered = QuestionRequest::AnsweredInTerminal {
+        session: session.clone(),
+        id,
+        answer: "Red".to_owned(),
+    };
+    group.client.expect_ok(ClientRequest::Questions(answered));
+    group.client.expect_ok(ClientRequest::CloseSession(session));
+    group.let_go("go");
+    assert_eq!(group.wait_for_the_merge().names, ["a", "b"]);
+}
+
+#[test]
 fn an_agent_that_says_ready_is_told_of_its_question_that_waits() {
     let mut group = Group::new(&["a"], "exit 0");
     let session = group

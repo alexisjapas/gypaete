@@ -406,7 +406,7 @@ terminal can be started too.
 - **One that waits for your answer** is in the question too, unticked, with what
   it asks; tick it to merge it all the same. When an agent asks something while
   the tests run, the merge stops once they passed and says who asked what:
-  "Merge" goes on.
+  "Merge" goes on. It does not stop when the agent already has your answer.
 - **When they all conflict.** When no two go together, the button says "Merge
   3 one after the other": the first that goes with the main branch is merged,
   then the agents of the others resolve their conflicts and each goes once the

@@ -412,8 +412,7 @@ impl Registry {
         let stops = asked.worktrees.iter().find_map(|candidate| {
             let name = &candidate.name;
             let known = &carry.unanswered;
-            (self.questions.that_stops(repository, name, known, None))
-                .map(|question| (name, question))
+            (self.questions.that_stops(repository, name, known)).map(|question| (name, question))
         });
         if let Some((name, question)) = stops {
             return Err(format!(
@@ -1050,13 +1049,13 @@ impl Registry {
     }
 
     /// Why the user is asked before a merge moves the main branch: something
-    /// was asked from one of its worktrees since they agreed.
+    /// was asked from one of its worktrees since they agreed, and its agent
+    /// has not had the answer. Once it has, nothing stops (ADR 0068).
     fn asked_meanwhile(&self, repository: &str) -> Option<String> {
         let (merge, names) = self.worktrees_of_the_merge(repository)?;
         names.into_iter().find_map(|name| {
             let known = &merge.carry.unanswered;
-            let question =
-                (self.questions).that_stops(repository, name, known, merge.asked_from)?;
+            let question = (self.questions).that_stops(repository, name, known)?;
             let who = match name {
                 gypaete_proto::local::MERGING_FOLDER => "the agent that repaired",
                 name => name,
@@ -1079,8 +1078,8 @@ impl Registry {
         ids.collect()
     }
 
-    /// The worktrees of a merge where something was asked that was not
-    /// answered when the user agreed, or since.
+    /// The worktrees of a merge where something was not answered when the
+    /// user agreed, or was asked since.
     fn asked_in_the_merge(&self, repository: &str) -> Vec<String> {
         let Some((merge, names)) = self.worktrees_of_the_merge(repository) else {
             return Vec::new();
@@ -1089,11 +1088,8 @@ impl Registry {
         names
             .into_iter()
             .filter(|name| {
-                (self.questions).has_asked(repository, name, known)
-                    || (self
-                        .questions
-                        .that_stops(repository, name, &[], merge.asked_from))
-                    .is_some()
+                let since = merge.asked_from;
+                (self.questions).had_to_answer(repository, name, known, since)
             })
             .map(str::to_owned)
             .collect()
@@ -1625,7 +1621,7 @@ impl Registry {
                 (Some(_), _) if self.is_at_work(repository, &agreed.name) => return,
                 (Some(worktree), Some(readiness)) if readiness.is_ready() => {
                     let known = &carried.carry.unanswered;
-                    let stops = (self.questions).that_stops(repository, &agreed.name, known, None);
+                    let stops = (self.questions).that_stops(repository, &agreed.name, known);
                     if let Some(question) = stops {
                         // The answer is on its way: its agent goes on with it.
                         if self.is_being_given(question) {
