@@ -174,7 +174,10 @@ mod tests {
             check: &check,
             log: Some(log.to_owned()),
         };
-        let (typed, pasted) = sent(told_of_failures(&pull_request(), &[failure.clone()]));
+        let (typed, pasted) = sent(told_of_failures(
+            &pull_request(),
+            std::slice::from_ref(&failure),
+        ));
         assert!(typed.starts_with("A check of pull request 12 failed on GitHub."));
         assert!(typed.ends_with("Gypaete does. "), "{typed}");
         assert!(!typed.contains("ignore") && !typed.contains("rm"));

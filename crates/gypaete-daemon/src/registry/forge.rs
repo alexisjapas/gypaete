@@ -57,10 +57,14 @@ impl Registry {
                 all.read_check_log(&repository, &name, &job)
                     .map(ServerReply::CheckLog)
             }),
-            PullRequestRequest::ReadDiscussions => self.work(request, Work::Reads, move |all| {
-                all.read_discussions(&repository, &name)
-                    .map(ServerReply::Discussions)
-            }),
+            PullRequestRequest::ReadDiscussions => {
+                let events = self.events.clone();
+                self.work(request, Work::Reads, move |all| {
+                    let news = || drop(events.send(Event::WorktreesChanged));
+                    all.read_discussions(&repository, &name, &news)
+                        .map(ServerReply::Discussions)
+                });
+            }
             PullRequestRequest::TellCheck { .. } | PullRequestRequest::TellDiscussions { .. } => {
                 self.look_up_what_to_tell(request, repository, name, asked);
             }
@@ -89,12 +93,13 @@ impl Registry {
         let spawned = thread::Builder::new()
             .name("gypaete-git".to_owned())
             .spawn(move || {
+                let news = || drop(events.send(Event::WorktreesChanged));
                 let to_tell = match asked {
                     PullRequestRequest::TellCheck { job } => {
-                        all.tell_check(&repository, &name, &job)
+                        all.tell_check(&repository, &name, &job, &news)
                     }
                     PullRequestRequest::TellDiscussions { ids } => {
-                        all.tell_discussions(&repository, &name, &ids)
+                        all.tell_discussions(&repository, &name, &ids, &news)
                     }
                     _ => return,
                 };

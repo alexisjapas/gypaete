@@ -115,6 +115,7 @@ impl Repositories {
 
     fn find_pull_request(&self, work: &Work) -> Result<(Option<PullRequest>, bool), ErrorReply> {
         let forge = self.forge.as_ref();
+        let question = self.pull_requests.ask();
         let found = the_one(forge, work).and_then(|told| {
             told.map(|told| {
                 let settled = matches!(told.state, State::Merged | State::Closed);
@@ -128,9 +129,9 @@ impl Repositories {
             .transpose()
         });
         let found = found.map_err(forge_error)?;
-        let news = self
-            .pull_requests
-            .note(&work.worktree.path, &work.branch, found.as_ref());
+        let news =
+            self.pull_requests
+                .note(question, &work.worktree.path, &work.branch, found.as_ref());
         let found = found.map(|found| (self.pull_requests).described(&work.worktree.path, found));
         Ok((found, news))
     }
@@ -334,7 +335,8 @@ impl Repositories {
                 "{name} is on no branch: it has no pull request"
             )));
         };
-        let (found, _) = self.has_one(&work)?;
+        // What changes is told once this is over, however it ends.
+        let found = self.has_one(&work, &|| {})?;
         let number = found.number;
         if worktree.head != head || found.head != head {
             return Err(failed(format!(
@@ -379,7 +381,7 @@ impl Repositories {
             self.forge
                 .merge(&known.path, number, head)
                 .map_err(forge_error)?;
-            let (now, _) = self.has_one(&work)?;
+            let now = self.has_one(&work, &|| {})?;
             if now.state != PullRequestState::Merged {
                 return Err(failed(format!(
                     "GitHub took pull request {number} in, and has not merged it yet, as in a \
@@ -539,8 +541,9 @@ impl Repositories {
             base,
             ..PullRequest::default()
         };
+        let question = self.pull_requests.ask();
         self.pull_requests
-            .note(&work.worktree.path, &work.branch, Some(&opened));
+            .note(question, &work.worktree.path, &work.branch, Some(&opened));
         Ok(opened)
     }
 
@@ -576,9 +579,10 @@ impl Repositories {
         &self,
         repository: &str,
         name: &str,
+        news: &dyn Fn(),
     ) -> Result<Vec<Discussion>, ErrorReply> {
         let work = self.work(repository, name)?;
-        let (pull_request, _) = self.has_one(&work)?;
+        let pull_request = self.has_one(&work, news)?;
         self.discussions_of(&work, &pull_request)
     }
 
@@ -612,16 +616,19 @@ impl Repositories {
             .collect())
     }
 
-    /// The pull request of a worktree, which is to have one.
-    fn has_one(&self, work: &Work) -> Result<(PullRequest, bool), ErrorReply> {
-        let (found, news) = self.find_pull_request(work)?;
-        let found = found.ok_or_else(|| {
+    /// The pull request of a worktree, which is to have one. `news` is called
+    /// when it is other than what was known.
+    fn has_one(&self, work: &Work, news: &dyn Fn()) -> Result<PullRequest, ErrorReply> {
+        let (found, changed) = self.find_pull_request(work)?;
+        if changed {
+            news();
+        }
+        found.ok_or_else(|| {
             ErrorReply::new(
                 ErrorCode::NotFound,
                 format!("{} has no pull request", work.branch),
             )
-        })?;
-        Ok((found, news))
+        })
     }
 
     /// What the agent of a worktree is to be told of a check that failed.
@@ -630,9 +637,10 @@ impl Repositories {
         repository: &str,
         name: &str,
         job: &str,
+        news: &dyn Fn(),
     ) -> Result<ToTell, ErrorReply> {
         let work = self.work(repository, name)?;
-        let (pull_request, _) = self.has_one(&work)?;
+        let pull_request = self.has_one(&work, news)?;
         let check = pull_request
             .checks
             .iter()
@@ -666,9 +674,10 @@ impl Repositories {
         repository: &str,
         name: &str,
         ids: &[String],
+        news: &dyn Fn(),
     ) -> Result<ToTell, ErrorReply> {
         let work = self.work(repository, name)?;
-        let (pull_request, _) = self.has_one(&work)?;
+        let pull_request = self.has_one(&work, news)?;
         let mut chosen = self.discussions_of(&work, &pull_request)?;
         chosen.retain(|one| ids.contains(&one.id));
         if chosen.is_empty() || ids.iter().any(|id| chosen.iter().all(|one| one.id != *id)) {

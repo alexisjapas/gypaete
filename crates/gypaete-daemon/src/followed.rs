@@ -9,6 +9,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use gypaete_git::Worktree;
@@ -51,6 +52,9 @@ pub(crate) struct PullRequests {
     /// By worktree, with the branch that was asked about: another one may be
     /// checked out since.
     found: Mutex<HashMap<PathBuf, (String, PullRequest)>>,
+    /// The number of the question whose answer was noted last, by worktree.
+    answered: Mutex<HashMap<PathBuf, u64>>,
+    questions: AtomicU64,
     followed: Mutex<HashMap<PathBuf, Followed>>,
     /// Nothing is written over a file that could not be read: a newer
     /// Gypaete may have made it.
@@ -83,6 +87,8 @@ impl PullRequests {
         followed.retain(|path, _| path.exists());
         Self {
             found: Mutex::default(),
+            answered: Mutex::default(),
+            questions: AtomicU64::default(),
             followed: Mutex::new(followed),
             keeper: readable.then(|| Keeper::new(directory, FILE_NAME)),
         }
@@ -126,9 +132,31 @@ impl PullRequests {
         pull_request
     }
 
+    /// The forge is about to be asked: numbers the question, for its answer to
+    /// be noted with.
+    pub(crate) fn ask(&self) -> u64 {
+        self.questions.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
     /// Notes what was answered, and says whether it is other than before.
-    pub(crate) fn note(&self, path: &Path, branch: &str, found: Option<&PullRequest>) -> bool {
+    /// Several can ask at once: an answer to a question that was asked before
+    /// the one of the last answer is of no use.
+    pub(crate) fn note(
+        &self,
+        question: u64,
+        path: &Path,
+        branch: &str,
+        found: Option<&PullRequest>,
+    ) -> bool {
         let mut known = self.found();
+        {
+            let mut answered = self.answered.lock().unwrap_or_else(PoisonError::into_inner);
+            let last = answered.entry(path.to_owned()).or_default();
+            if question < *last {
+                return false;
+            }
+            *last = question;
+        }
         let found = found.map(|found| (branch.to_owned(), found.clone()));
         if known.get(path) == found.as_ref() {
             return false;
@@ -163,6 +191,10 @@ impl PullRequests {
     /// The worktree is gone.
     pub(crate) fn forget(&self, path: &Path) {
         self.found().remove(path);
+        self.answered
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(path);
         let followed = self.followed.lock().unwrap_or_else(PoisonError::into_inner);
         let is_there = followed.contains_key(path);
         drop(followed);
@@ -328,13 +360,26 @@ mod tests {
             prunable: false,
         };
         let one = failed(1, "b2");
-        assert!(known.note(&worktree.path, "fix", Some(&one)));
-        assert!(!known.note(&worktree.path, "fix", Some(&one)));
+        assert!(known.note(known.ask(), &worktree.path, "fix", Some(&one)));
+        assert!(!known.note(known.ask(), &worktree.path, "fix", Some(&one)));
         assert_eq!(known.of(&worktree), Some(one));
         worktree.branch = Some("other".to_owned());
         assert_eq!(known.of(&worktree), None);
-        assert!(known.note(&worktree.path, "other", None));
-        assert!(!known.note(&worktree.path, "other", None));
+        assert!(known.note(known.ask(), &worktree.path, "other", None));
+        assert!(!known.note(known.ask(), &worktree.path, "other", None));
+    }
+
+    #[test]
+    fn an_answer_that_comes_late_does_not_replace_a_newer_one() {
+        let place = Place::new("late");
+        let known = PullRequests::open(&place.0);
+        let path = Path::new("/trees/fix");
+        let (before, after) = (known.ask(), known.ask());
+        assert!(known.note(after, path, "fix", Some(&failed(1, "b2"))));
+        assert!(!known.note(before, path, "fix", Some(&failed(1, "a1"))));
+        assert!(!known.note(before, path, "fix", None));
+        assert_eq!(known.found()[path].1.head, "b2");
+        assert!(known.note(known.ask(), path, "fix", None));
     }
 
     #[test]

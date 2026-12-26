@@ -7374,6 +7374,16 @@ fn what_failed_and_what_people_say_goes_to_the_agent_of_the_worktree() {
     };
     let ids: Vec<&str> = said.iter().map(|one| one.id.as_str()).collect();
     assert_eq!(ids, ["C1", "T1"]);
+    // Whoever asks first tells the others what changed.
+    shared.client.events.clear();
+    let list = std::fs::read_to_string(shared.beside("list")).expect("the list");
+    shared.github("list", &list.replace("\"One\"", "\"Two\""));
+    let again = shared.ask(PullRequestRequest::ReadDiscussions);
+    shared.client.request(again);
+    shared
+        .client
+        .event(|event| *event == ServerEvent::WorktreesChanged);
+    assert_eq!(shared.listed().expect("it is known").title, "Two");
 
     // A shell is there, and no agent.
     let failure = shared.ask(PullRequestRequest::TellCheck { job: job() });
