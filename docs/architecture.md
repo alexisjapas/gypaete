@@ -568,7 +568,9 @@ client.
   `computers/<name>/daemon.sock`. The first client that connects there makes
   it dial, with the addresses of the list and those heard on the local
   network, for 10 seconds at most; later clients share the connection, one
-  stream each. A client whose connection is lost is hung up on. When the
+  stream each. A dial ends when the endpoint closes under it: the port would
+  be held for as long as it lasts, and whoever dials here refused without a
+  reason. A client whose connection is lost is hung up on. When the
   other computer refused, the client is told why in words, in the reply to
   its `Hello`: that it does not know this computer, that it forgot it, that
   it does not answer. The address that worked is kept first in the list.
@@ -708,8 +710,7 @@ client.
   computers. `JoinMain` merges the other into this one, with a merge commit:
   - with a `.gypaete/check`, apart, as worktrees merged together are
     ([ADR-0044](adr/0044-worktrees-are-merged-together-once-tested-together.md)):
-    the main
-    branch goes forward once the tests passed;
+    the main branch goes forward once the tests passed;
   - without, at once, and it is said that no test ran;
   - when they conflict, Claude Code is started in a worktree
     `join-<computer>`, asked to merge, and to say that it is ready: it is

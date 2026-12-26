@@ -14,7 +14,8 @@ use std::time::Duration;
 
 use gypaete_proto::local::RuntimeDir;
 use iroh::endpoint::{
-    AfterHandshakeOutcome, Connection, ConnectionError, EndpointHooks, Side, VarInt, presets,
+    AfterHandshakeOutcome, ConnectError, ConnectingError, Connection, ConnectionError,
+    EndpointHooks, Side, TransportErrorCode, VarInt, presets,
 };
 use iroh::{Endpoint, EndpointAddr, PublicKey, SecretKey, TransportAddr};
 use serde_json::{Value, json};
@@ -557,11 +558,16 @@ impl Link {
         let link = Arc::clone(self);
         let (key, connection) = (*key, connection.clone());
         if way == Way::Git {
-            // It is over soon, and nothing is told of it.
+            // It is over soon, and nothing is told of it, except to an
+            // endpoint that waits for the port to be free.
             tokio::spawn(async move {
                 connection.closed().await;
                 let id = connection.stable_id();
+                drop(connection);
                 lock(&link.connections).retain(|tracked| tracked.connection.stable_id() != id);
+                if link.endpoint.borrow().is_none() {
+                    link.bump();
+                }
             });
             return;
         }
@@ -806,24 +812,36 @@ impl Link {
                 .copied()
                 .map(TransportAddr::Ip),
         );
-        let connection =
-            match tokio::time::timeout(DIAL_PATIENCE, endpoint.connect(target, protocol)).await {
-                Ok(Ok(connection)) => connection,
-                Ok(Err(error)) => {
-                    log::info!("cannot reach {}: {error}", computer.name);
-                    return Err(format!("{} cannot be reached: {error}", computer.name));
+        // An endpoint that closes waits for the connections being made on it,
+        // and answers whoever dials this computer that it is refused: none
+        // is made any longer than it takes to close it.
+        let dialing = endpoint
+            .closed()
+            .run_until(endpoint.connect(target, protocol));
+        let connection = match tokio::time::timeout(DIAL_PATIENCE, dialing).await {
+            Ok(Some(Ok(connection))) => connection,
+            Ok(None) => {
+                return Err(format!(
+                    "{} was not reached: this computer closed its connections meanwhile",
+                    computer.name
+                ));
+            }
+            Ok(Some(Err(error))) if !is_closing(&error) => {
+                log::info!("cannot reach {}: {error}", computer.name);
+                return Err(format!("{} cannot be reached: {error}", computer.name));
+            }
+            // Nobody is there, or will be in a moment.
+            Ok(Some(Err(_))) | Err(_) => {
+                if let Some(refused) = lock(&self.refusals).get(key) {
+                    return Err(format!("{refused}, and it does not answer since"));
                 }
-                Err(_) => {
-                    if let Some(refused) = lock(&self.refusals).get(key) {
-                        return Err(format!("{refused}, and it does not answer since"));
-                    }
-                    return Err(format!(
-                        "{} does not answer: it may be off, on another network, or not accepting \
+                return Err(format!(
+                    "{} does not answer: it may be off, on another network, or not accepting \
                      connections",
-                        computer.name
-                    ));
-                }
-            };
+                    computer.name
+                ));
+            }
+        };
         log::info!("connected to {}", computer.name);
         lock(&self.refusals).remove(key);
         Ok(connection)
@@ -911,6 +929,24 @@ fn announce_on(endpoint: &Endpoint, what: Option<&str>) {
         Ok(data) => endpoint.set_user_data_for_address_lookup(Some(data)),
         Err(error) => log::warn!("nothing announced on the local network: {error}"),
     }
+}
+
+/// Whether a computer could not be dialed because it is closing: it lets
+/// nobody in any more, and has yet to let go of its port.
+fn is_closing(error: &ConnectError) -> bool {
+    let reason = match error {
+        ConnectError::Connection { source, .. }
+        | ConnectError::Connecting {
+            source: ConnectingError::ConnectionError { source, .. },
+            ..
+        } => source,
+        _ => return false,
+    };
+    matches!(
+        reason,
+        ConnectionError::ConnectionClosed(closed)
+            if closed.error_code == TransportErrorCode::CONNECTION_REFUSED
+    )
 }
 
 /// Why a connection to `name` was closed, in words for the user.

@@ -7403,7 +7403,10 @@ fn a_main_branch_is_not_brought_forward_over_what_is_not_committed() {
     std::fs::write(desktop.join("notes"), "mine\n").expect("write a file");
     let first = commit(&laptop, "notes");
     main_until(&mut two.at_laptop, |main| main.head == first);
-    let main = main_until(&mut two.at_desktop, |main| !main.mains.is_empty());
+    // It is behind first, and then says why it stays so.
+    let main = main_until(&mut two.at_desktop, |main| {
+        main.mains.iter().any(|other| !other.trouble.is_empty())
+    });
     assert_eq!(main.head, before);
     let [other] = main.mains.as_slice() else {
         panic!("one other computer: {:?}", main.mains);

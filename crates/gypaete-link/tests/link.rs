@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use gypaete_client::{Client, ClientEvent, WorktreeInfo, fetch_through_link};
+use gypaete_client::{Client, ClientEvent, OtherMain, WorktreeInfo, fetch_through_link};
 use gypaete_proto::local::RuntimeDir;
 
 const LINK: &str = env!("CARGO_BIN_EXE_gypaete-link");
@@ -1139,7 +1139,7 @@ fn main_branches_follow_each_other_over_the_link() {
     let online = laptop.run(&["computer", "offline", "off"]);
     assert!(online.status.success(), "{online:?}");
     for (at, head, computer) in [(&here, &third, "desktop"), (&there, &other, "laptop")] {
-        let main = at.main_until(|main| !main.mains.is_empty());
+        let main = at.main_until(|main| main.mains.iter().any(OtherMain::has_parted));
         assert_eq!(main.head, *head);
         let [parted] = main.mains.as_slice() else {
             panic!("one other computer: {:?}", main.mains);
