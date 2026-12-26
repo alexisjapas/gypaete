@@ -13,20 +13,22 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use gypaete_daemon::{
-    Daemon, DaemonConfig, DaemonError, Following, FromComputer, GitCli, HostLauncher, Launch,
-    OtherComputers, PairedComputer, Source, ThreadLauncher,
+    Daemon, DaemonConfig, DaemonError, Following, FromComputer, GhCli, GitCli, HostLauncher,
+    Launch, OtherComputers, PairedComputer, Source, ThreadLauncher,
 };
 use gypaete_proto::handshake::{self, Peer, Protocol};
 use gypaete_proto::local::{REPOSITORY_VARIABLE, RuntimeDir, WORKTREE_VARIABLE, build_of};
 use gypaete_proto::{
-    AgentEvent, AgentEventKind, Ask, Asked, Candidate, Card, ChangedFile, ClientMessage,
-    ClientRequest, Combination, CombinedMember, CommitChanges, Comparison, Conflict, CreateSession,
-    Document, ErrorCode, ErrorReply, Exit, FileExtent, HandoverStep, InWorktree, Input, LineChange,
-    MainBranch, MergeTogether, MergedTogether, OtherMain, Outcome, Point, Proposal, Query,
-    QueryAnswer, Question, QuestionRequest, QuestionStep, ReadChange, ReadLines, Readiness,
-    Receiver, RemoteBranch, RepositoryInfo, Resize, ReviewStep, Sender, ServerEvent, ServerMessage,
-    ServerReply, SessionId, SessionInfo, SessionReview, StartSession, Status, Together,
-    TogetherRequest, TogetherStep, UpdateStep, Usage, UsageLimit, Verdict, WorktreeInfo,
+    AgentEvent, AgentEventKind, Ask, Asked, Audience, Candidate, Card, ChangedFile, Check,
+    CheckOutcome, ClientMessage, ClientRequest, Combination, CombinedMember, CommitChanges,
+    Comparison, Conflict, CreateSession, Decision, Document, ErrorCode, ErrorReply, Exit,
+    FileExtent, HandoverStep, InWorktree, Input, LineChange, MainBranch, MergeTogether,
+    MergedTogether, OpenPullRequest, OtherMain, Outcome, Point, Proposal, PullRequest,
+    PullRequestDraft, PullRequestRequest, PullRequestState, Query, QueryAnswer, Question,
+    QuestionRequest, QuestionStep, ReadChange, ReadLines, Readiness, Receiver, RemoteBranch,
+    RepositoryInfo, Resize, ReviewStep, Sender, ServerEvent, ServerMessage, ServerReply, SessionId,
+    SessionInfo, SessionReview, StartSession, Status, Together, TogetherRequest, TogetherStep,
+    UpdateStep, Usage, UsageLimit, Verdict, WorktreeInfo,
 };
 use gypaete_term::{GridSize, Modes, Snapshot};
 
@@ -159,6 +161,9 @@ impl TestDir {
             launcher: Arc::new(StandIns(self.0.path().join("bin"))),
             program: self.program(),
             git: Arc::new(self.git()),
+            // A stand-in, which only some tests write: nothing here goes to
+            // GitHub.
+            forge: Arc::new(GhCli::new(self.fake_gh())),
             data_dir: self.data_dir(),
             others: None,
         }
@@ -215,6 +220,11 @@ impl TestDir {
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CEILING_DIRECTORIES", self.0.path())
+    }
+
+    /// Where a stand-in for `gh` is, once written.
+    fn fake_gh(&self) -> PathBuf {
+        self.0.path().join("bin").join("gh")
     }
 
     fn data_dir(&self) -> PathBuf {
@@ -2433,6 +2443,7 @@ fn repositories_are_added_listed_and_forgotten() {
         name: "app".to_owned(),
         path: text(&app),
         review: true,
+        pull_requests: false,
         first_commits: vec![git(&app, &["rev-parse", "HEAD"])],
     };
     assert_eq!(added, expected);
@@ -3756,6 +3767,7 @@ fn a_repository_that_moved_is_found_again_with_its_worktrees_and_sessions() {
             name: "app".to_owned(),
             path: text(&new),
             review: true,
+            pull_requests: false,
             first_commits: vec![git(&new, &["rev-parse", "HEAD"])],
         })
     );
@@ -7551,6 +7563,757 @@ fn what_the_user_agreed_to_ahead_is_merged_once_its_review_ends_well() {
     assert_eq!(merged.names, vec!["fix".to_owned()]);
     assert!(app.join("fix").is_file());
     assert!(!app.join("late").exists());
+}
+
+/// What stands in for `gh`: what GitHub would answer is in files beside it,
+/// and it adds what it is asked to another. A pull request that is opened is
+/// there from then on.
+const FAKE_GH: &str = r#"#!/bin/sh
+here=$(dirname "$0")
+echo "$*" | head -n 1 >>"$here/asked"
+[ -e "$here/refuses" ] && { cat "$here/refuses" >&2; exit 1; }
+case "$1 $2" in
+"pr list") cat "$here/list" ;;
+"pr checks") cat "$here/checks" ;;
+"repo view") cat "$here/repository" ;;
+"pr merge")
+    # As GitHub does it: a merge commit, there.
+    hub="git --git-dir=$here/../hub.git"
+    fix=$($hub rev-parse fix)
+    [ "$5" = "--match-head-commit=$fix" ] || exit 1
+    tree=$($hub merge-tree --write-tree main fix)
+    merged=$(GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a \
+        $hub commit-tree "$tree" -p main -p fix -m merged)
+    $hub update-ref refs/heads/main "$merged"
+    echo "[{\"number\":7,\"state\":\"MERGED\",\"headRefOid\":\"$fix\",\"baseRefName\":\"main\"}]" >"$here/list"
+    ;;
+"pr create")
+    cat >"$here/text"
+    [ -e "$here/cannot-open" ] && { cat "$here/cannot-open" >&2; exit 1; }
+    head=$(git rev-parse fix)
+    echo "[{\"number\":7,\"state\":\"OPEN\",\"title\":\"One\",\"headRefOid\":\"$head\",
+        \"baseRefName\":\"main\",\"statusCheckRollup\":[{}]}]" >"$here/list"
+    echo https://github.com/someone/app/pull/7
+    ;;
+"run view") printf 'tests\tRun\t2026-12-10T15:46:59.1317675Z it broke\n' ;;
+"api graphql") cat "$here/said" ;;
+*) exit 64 ;;
+esac
+"#;
+
+/// A repository `app` that is shared, with a worktree `fix` that has a commit
+/// of its own, and a stand-in for GitHub.
+struct Shared {
+    directory: TestDir,
+    _daemon: Daemon,
+    client: TestClient,
+    app: PathBuf,
+    fix: PathBuf,
+}
+
+impl Shared {
+    fn new() -> Self {
+        let directory = TestDir::new();
+        let daemon = directory.start();
+        let app = directory.repository("app");
+        let mut client = directory.client();
+        client.add_repository(&app, "").expect("it is added");
+        client.expect_ok(ClientRequest::Subscribe);
+        let hub = text(&directory.0.path().join("hub.git"));
+        git(&app, &["init", "--quiet", "--bare", &hub]);
+        git(&app, &["remote", "add", "origin", &hub]);
+        git(&app, &["push", "--quiet", "origin", "main"]);
+        client
+            .create_in_worktree(branch("app", "fix"), "cat")
+            .expect("its worktree is made");
+        let fix = directory.worktree("app", "fix");
+        git(&fix, &["commit", "--quiet", "--allow-empty", "-m", "fix"]);
+        let shared = Self {
+            directory,
+            _daemon: daemon,
+            client,
+            app,
+            fix,
+        };
+        shared.github("list", "[]");
+        shared.github(
+            "repository",
+            r#"{"nameWithOwner":"someone/app","visibility":"PUBLIC","mergeCommitAllowed":true}"#,
+        );
+        shared.github(
+            "checks",
+            r#"[{"name":"tests","workflow":"CI","bucket":"fail",
+                "link":"https://github.com/someone/app/actions/runs/1/job/23"},
+                {"name":"site","bucket":"pending","link":"https://example.org"}]"#,
+        );
+        shared
+    }
+
+    /// Installs the stand-in, which was missing until then.
+    fn install(&self) {
+        write_program(&self.directory.fake_gh(), FAKE_GH);
+    }
+
+    fn beside(&self, file: &str) -> PathBuf {
+        self.directory.fake_gh().with_file_name(file)
+    }
+
+    /// Has GitHub answer this.
+    fn github(&self, file: &str, answer: &str) {
+        let path = self.beside(file);
+        std::fs::create_dir_all(path.parent().expect("a directory")).expect("create it");
+        std::fs::write(path, answer).expect("write the answer");
+    }
+
+    /// What GitHub was asked since the last time.
+    fn was_asked(&self) -> Vec<String> {
+        let asked = std::fs::read_to_string(self.beside("asked")).unwrap_or_default();
+        let _ = std::fs::remove_file(self.beside("asked"));
+        let words = |line: &str| line.split(' ').take(2).collect::<Vec<_>>().join(" ");
+        asked.lines().map(words).collect()
+    }
+
+    fn ask(&self, request: PullRequestRequest) -> ClientRequest {
+        ClientRequest::PullRequest {
+            repository: "app".to_owned(),
+            name: "fix".to_owned(),
+            request,
+        }
+    }
+
+    fn open(&self, title: &str) -> ClientRequest {
+        self.ask(PullRequestRequest::Open(OpenPullRequest {
+            head: git(&self.fix, &["rev-parse", "HEAD"]),
+            title: title.to_owned(),
+            text: "What it does.".to_owned(),
+            draft: false,
+        }))
+    }
+
+    /// The commit that the branch has on the remote.
+    fn pushed(&self) -> String {
+        let there = git(&self.app, &["ls-remote", "origin", "refs/heads/fix"]);
+        there.split('\t').next().unwrap_or_default().to_owned()
+    }
+
+    fn listed(&mut self) -> Option<PullRequest> {
+        let worktrees = self.client.worktrees("app");
+        worktrees[1].pull_request.clone()
+    }
+}
+
+#[test]
+fn a_pull_request_is_opened_for_a_worktree_and_followed() {
+    let mut shared = Shared::new();
+    let news = |event: &ServerEvent| *event == ServerEvent::WorktreesChanged;
+
+    // Without `gh` nothing is sent, and what to do is said.
+    let refused = shared.client.expect_error(shared.open("One"));
+    assert!(
+        refused.message.contains("https://cli.github.com"),
+        "{refused:?}"
+    );
+    assert_eq!(shared.pushed(), "");
+    shared.install();
+    shared.github("refuses", "HTTP 401: Bad credentials\n");
+    let refused = shared.client.expect_error(shared.open("One"));
+    assert!(refused.message.contains("gh auth login"), "{refused:?}");
+    assert_eq!(shared.pushed(), "");
+    std::fs::remove_file(shared.beside("refuses")).expect("it answers again");
+    let read = shared.ask(PullRequestRequest::Read);
+    assert_eq!(
+        shared.client.request(read.clone()),
+        ServerReply::PullRequest(None)
+    );
+    shared.was_asked();
+
+    // What was not agreed to is not sent either.
+    let refused = shared.client.expect_error(shared.open(" "));
+    assert_eq!(refused.code, ErrorCode::Invalid);
+    let other = shared.ask(PullRequestRequest::Open(OpenPullRequest {
+        head: "16e6af1".to_owned(),
+        title: "One".to_owned(),
+        ..OpenPullRequest::default()
+    }));
+    let refused = shared.client.expect_error(other);
+    assert!(refused.message.contains("another commit"), "{refused:?}");
+    assert_eq!(
+        (shared.pushed(), shared.was_asked()),
+        (String::new(), vec![])
+    );
+
+    let head = git(&shared.fix, &["rev-parse", "HEAD"]);
+    let opened = PullRequest {
+        number: 7,
+        title: "One".to_owned(),
+        state: PullRequestState::Open,
+        head: head.clone(),
+        base: "main".to_owned(),
+        decision: Decision::None,
+        checks: vec![
+            Check {
+                name: "tests".to_owned(),
+                workflow: "CI".to_owned(),
+                outcome: CheckOutcome::Failed,
+                url: "https://github.com/someone/app/actions/runs/1/job/23".to_owned(),
+                job: "23".to_owned(),
+            },
+            Check {
+                name: "site".to_owned(),
+                outcome: CheckOutcome::Running,
+                url: "https://example.org".to_owned(),
+                ..Check::default()
+            },
+        ],
+        ..PullRequest::default()
+    };
+    let reply = shared.client.request(shared.open("One"));
+    assert_eq!(
+        reply,
+        ServerReply::PullRequest(Some(Box::new(opened.clone())))
+    );
+    assert_eq!(shared.pushed(), head);
+    let text = std::fs::read_to_string(shared.beside("text")).expect("its text");
+    assert_eq!(text, "What it does.\n");
+    shared.client.event(news);
+    assert_eq!(shared.listed(), Some(opened));
+    // Listing asks nobody.
+    shared.was_asked();
+    shared.listed();
+    assert!(shared.was_asked().is_empty());
+    let refused = shared.client.expect_error(shared.open("Two"));
+    assert!(refused.message.contains("already"), "{refused:?}");
+    assert_eq!(shared.was_asked(), ["pr list"]);
+
+    // It is told when it changed, and only then.
+    shared.client.events.clear();
+    shared.client.request(read.clone());
+    assert!(!shared.client.events.iter().any(news));
+    let merged = format!(r#"[{{"number":7,"state":"MERGED","headRefOid":"{head}"}}]"#);
+    shared.github("list", &merged);
+    shared.client.request(read.clone());
+    shared.client.event(news);
+    let known = shared.listed().expect("it is known");
+    assert_eq!(known.state, PullRequestState::Merged);
+    assert!(known.checks.is_empty());
+
+    // The one of somebody else, whose branch has the same name.
+    shared.github(
+        "list",
+        r#"[{"number":9,"state":"OPEN","headRefOid":"c3","isCrossRepository":true}]"#,
+    );
+    assert_eq!(shared.client.request(read), ServerReply::PullRequest(None));
+    assert_eq!(shared.listed(), None);
+    let main = ClientRequest::PullRequest {
+        repository: "app".to_owned(),
+        name: String::new(),
+        request: PullRequestRequest::Read,
+    };
+    assert_eq!(shared.client.expect_error(main).code, ErrorCode::Invalid);
+}
+
+#[test]
+fn what_failed_and_what_people_say_goes_to_the_agent_of_the_worktree() {
+    let mut shared = Shared::new();
+    shared.install();
+    shared.client.request(shared.open("One"));
+    shared.github(
+        "said",
+        r#"{"data":{"repository":{"pullRequest":{
+            "comments":{"nodes":[{"id":"C1","body":"Nice.","author":{"login":"bob"}}]},
+            "reviewThreads":{"nodes":[{"id":"T1","path":"README","line":1,"comments":{"nodes":[
+                {"body":"Why?","author":{"login":"ada"},"authorAssociation":"OWNER"}]}}]}}}}}"#,
+    );
+    let job = || "23".to_owned();
+    let log = shared.ask(PullRequestRequest::ReadLog { job: job() });
+    let ServerReply::CheckLog(log) = shared.client.request(log) else {
+        panic!("no log");
+    };
+    assert_eq!((log.text.as_str(), log.cut), ("it broke", false));
+    let nothing = shared.ask(PullRequestRequest::ReadLog { job: String::new() });
+    assert_eq!(shared.client.expect_error(nothing).code, ErrorCode::Invalid);
+    let said = shared.ask(PullRequestRequest::ReadDiscussions);
+    let ServerReply::Discussions(said) = shared.client.request(said) else {
+        panic!("nothing is said");
+    };
+    let ids: Vec<&str> = said.iter().map(|one| one.id.as_str()).collect();
+    assert_eq!(ids, ["C1", "T1"]);
+    // Whoever asks first tells the others what changed.
+    shared.client.events.clear();
+    let list = std::fs::read_to_string(shared.beside("list")).expect("the list");
+    shared.github("list", &list.replace("\"One\"", "\"Two\""));
+    let again = shared.ask(PullRequestRequest::ReadDiscussions);
+    shared.client.request(again);
+    shared
+        .client
+        .event(|event| *event == ServerEvent::WorktreesChanged);
+    assert_eq!(shared.listed().expect("it is known").title, "Two");
+
+    // A shell is there, and no agent.
+    let failure = shared.ask(PullRequestRequest::TellCheck { job: job() });
+    let refused = shared.client.expect_error(failure.clone());
+    assert!(refused.message.contains("no agent in fix"), "{refused:?}");
+
+    let claude = text(&write_program(
+        &shared.directory.0.path().join("bin").join("claude"),
+        FAKE_CLAUDE,
+    ));
+    let agent = shared.client.try_create(CreateSession {
+        program: claude,
+        env: vec![("PATH".to_owned(), std::env::var("PATH").expect("a PATH"))],
+        cwd: "/".to_owned(),
+        size: GridSize::new(80, 8),
+        worktree: Some(branch("app", "fix")),
+        ..CreateSession::default()
+    });
+    let agent = agent.expect("the agent starts").id;
+    shared
+        .client
+        .report(&agent, AgentEvent::new(AgentEventKind::TurnStarted));
+    shared.client.status(&agent, Status::Working);
+    let file = shared.fix.with_file_name("fix.asked");
+    let asked = || std::fs::read_to_string(&file).unwrap_or_default();
+
+    // It waits for the agent to be at rest. Sent twice, it is told once.
+    shared.client.expect_ok(failure.clone());
+    shared.client.expect_ok(failure);
+    let gone = shared.ask(PullRequestRequest::TellCheck {
+        job: "24".to_owned(),
+    });
+    assert_eq!(shared.client.expect_error(gone).code, ErrorCode::NotFound);
+    let gone = shared.ask(PullRequestRequest::TellDiscussions {
+        ids: vec!["T1".to_owned(), "T2".to_owned()],
+    });
+    assert_eq!(shared.client.expect_error(gone).code, ErrorCode::NotFound);
+    let remark = shared.ask(PullRequestRequest::TellDiscussions {
+        ids: vec!["T1".to_owned()],
+    });
+    shared.client.expect_ok(remark);
+    assert_eq!(asked(), "");
+
+    let deadline = Instant::now() + PATIENCE;
+    let wait_for = |what: &str| {
+        while !asked().contains(what) {
+            assert!(Instant::now() < deadline, "it was not told: {:?}", asked());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let ended = || AgentEvent::new(AgentEventKind::TurnEnded);
+    shared.client.report(&agent, ended());
+    wait_for("it broke\x1b[201~\r");
+    // The next one once the agent dealt with the first.
+    shared
+        .client
+        .report(&agent, AgentEvent::new(AgentEventKind::TurnStarted));
+    assert!(!asked().contains("Why?"));
+    shared.client.report(&agent, ended());
+    wait_for("> Why?\x1b[201~\r");
+    let said = asked();
+    assert!(
+        said.starts_with("A check of pull request 7 failed on GitHub. "),
+        "{said:?}"
+    );
+    assert_eq!(said.matches("it broke").count(), 1, "{said:?}");
+    assert!(said.contains("ada, who has rights on the repository, wrote:"));
+    assert!(!said.contains("Nice."), "{said:?}");
+}
+
+impl Shared {
+    fn choose(&self, on: bool) -> ClientRequest {
+        ClientRequest::SetPullRequests {
+            repository: "app".to_owned(),
+            on,
+        }
+    }
+
+    fn fetch(&mut self) {
+        self.client.expect_ok(ClientRequest::FetchRemotes {
+            repository: "app".to_owned(),
+            unless_within_seconds: 0,
+        });
+    }
+
+    fn head(&self) -> String {
+        git(&self.fix, &["rev-parse", "HEAD"])
+    }
+
+    /// Has GitHub say this of pull request 7, whose branch is as it was
+    /// pushed.
+    fn says(&self, state: &str, merge: &str, checks: &str) {
+        let head = self.pushed();
+        self.github(
+            "list",
+            &format!(
+                r#"[{{"number":7,"state":"{state}","headRefOid":"{head}","baseRefName":"main",
+                    "mergeStateStatus":"{merge}","statusCheckRollup":[{{}}]}}]"#
+            ),
+        );
+        self.github("checks", checks);
+    }
+
+    /// Starts an agent in the worktree, which is at rest.
+    fn start_agent(&mut self) -> SessionId {
+        let claude = text(&write_program(
+            &self.directory.0.path().join("bin").join("claude"),
+            FAKE_CLAUDE,
+        ));
+        let agent = self.client.try_create(CreateSession {
+            program: claude,
+            env: vec![("PATH".to_owned(), std::env::var("PATH").expect("a PATH"))],
+            cwd: "/".to_owned(),
+            size: GridSize::new(80, 8),
+            worktree: Some(branch("app", "fix")),
+            ..CreateSession::default()
+        });
+        let agent = agent.expect("the agent starts").id;
+        let started = AgentEvent::new(AgentEventKind::Started);
+        self.client.report(&agent, started);
+        agent
+    }
+
+    fn mark_ready(&mut self, session: Option<&SessionId>) {
+        let reply = self.client.request(ClientRequest::MarkReady {
+            directory: text(&self.fix),
+            summary: "One".to_owned(),
+            session: session.cloned(),
+            answers: Vec::new(),
+            card: Card {
+                for_you: "The bones turn.".to_owned(),
+                ..Card::default()
+            },
+        });
+        assert!(matches!(reply, ServerReply::Comparison(_)), "{reply:?}");
+    }
+
+    /// Waits until the branch was pushed as it is.
+    fn wait_for_the_push(&self) {
+        let deadline = Instant::now() + PATIENCE;
+        while self.pushed() != self.head() {
+            assert!(Instant::now() < deadline, "it was not pushed");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn merge(&self) -> ClientRequest {
+        ClientRequest::MergeWorktree {
+            repository: "app".to_owned(),
+            name: "fix".to_owned(),
+            head: self.head(),
+            close: Vec::new(),
+            delete_branch: true,
+        }
+    }
+}
+
+const FAILED: &str = r#"[{"name":"tests","workflow":"CI","bucket":"fail",
+    "link":"https://github.com/someone/app/actions/runs/1/job/23"}]"#;
+
+#[test]
+fn a_repository_chooses_pull_requests_once_github_can_be_asked() {
+    let mut shared = Shared::new();
+    let chosen = |client: &mut TestClient| {
+        let ServerReply::Repositories(repositories) =
+            client.request(ClientRequest::ListRepositories)
+        else {
+            panic!("no repositories");
+        };
+        repositories[0].pull_requests
+    };
+    let refused = shared.client.expect_error(shared.choose(true));
+    assert!(refused.message.contains("https://cli.github.com"));
+    shared.install();
+    shared.github("repository", r#"{"nameWithOwner":"a/b"}"#);
+    let refused = shared.client.expect_error(shared.choose(true));
+    assert!(refused.message.contains("squashed"), "{refused:?}");
+    assert!(!chosen(&mut shared.client));
+    shared.was_asked();
+
+    // Nothing is asked for a repository that did not choose it.
+    shared.mark_ready(None);
+    shared.fetch();
+    assert!(shared.was_asked().is_empty());
+    shared.github(
+        "repository",
+        r#"{"nameWithOwner":"someone/app","visibility":"PUBLIC","mergeCommitAllowed":true}"#,
+    );
+    shared.client.expect_ok(shared.choose(true));
+    assert!(chosen(&mut shared.client));
+    assert!(shared.client.worktrees("app")[1].by_pull_request);
+    // The worktree that is ready may have one.
+    assert_eq!(shared.was_asked(), ["repo view", "pr list"]);
+    shared.fetch();
+    assert_eq!(shared.was_asked(), ["pr list"]);
+    // Nobody asks more often than the remotes are.
+    shared.client.expect_ok(ClientRequest::FetchRemotes {
+        repository: String::new(),
+        unless_within_seconds: 3600,
+    });
+    assert!(shared.was_asked().is_empty());
+
+    // What the user is shown before anything is sent: what the agent said,
+    // and what goes with it.
+    git(
+        &shared.app,
+        &["commit", "--quiet", "--allow-empty", "-m", "unsent"],
+    );
+    let prepare = shared.ask(PullRequestRequest::Prepare);
+    let ServerReply::PullRequestDraft(draft) = shared.client.request(prepare) else {
+        panic!("no draft");
+    };
+    assert_eq!(
+        *draft,
+        PullRequestDraft {
+            head: shared.head(),
+            title: "One".to_owned(),
+            text: "The bones turn.".to_owned(),
+            base: "main".to_owned(),
+            besides: 1,
+            repository: "someone/app".to_owned(),
+            audience: Audience::Everyone,
+        }
+    );
+    assert_eq!(shared.pushed(), "");
+
+    // They are not merged together, nor on this machine.
+    let close: Vec<SessionId> = (shared.client.list().into_iter())
+        .map(|session| session.id)
+        .collect();
+    let together = shared.client.expect_error(ClientRequest::Together {
+        repository: "app".to_owned(),
+        request: TogetherRequest::Merge(MergeTogether {
+            worktrees: vec![Candidate {
+                name: "fix".to_owned(),
+                head: shared.head(),
+            }],
+            close: close.clone(),
+            ..MergeTogether::default()
+        }),
+    });
+    assert!(together.message.contains("by pull request"), "{together:?}");
+    let ClientRequest::MergeWorktree {
+        repository,
+        name,
+        head,
+        delete_branch,
+        ..
+    } = shared.merge()
+    else {
+        unreachable!()
+    };
+    let refused = shared.client.expect_error(ClientRequest::MergeWorktree {
+        repository,
+        name,
+        head,
+        close,
+        delete_branch,
+    });
+    assert!(
+        refused.message.contains("has no pull request"),
+        "{refused:?}"
+    );
+    shared.client.expect_ok(shared.choose(false));
+    assert!(!chosen(&mut shared.client));
+}
+
+#[test]
+fn a_check_that_failed_goes_to_the_agent_by_itself_and_its_correction_is_pushed() {
+    let mut shared = Shared::new();
+    shared.install();
+    shared.client.expect_ok(ClientRequest::SetReview {
+        repository: "app".to_owned(),
+        on: false,
+    });
+    shared.client.expect_ok(shared.choose(true));
+    shared.client.request(shared.open("One"));
+    let file = shared.fix.with_file_name("fix.asked");
+    let asked = || std::fs::read_to_string(&file).unwrap_or_default();
+    let times = || asked().matches("it broke").count();
+
+    // Nobody can be told: its log is not even read.
+    shared.says("OPEN", "UNSTABLE", FAILED);
+    shared.fetch();
+    assert!(!shared.was_asked().contains(&"run view".to_owned()));
+    let agent = shared.start_agent();
+    // Another check still runs: what failed is told once, with the rest.
+    let running = FAILED.replace(
+        "}]",
+        r#"},{"name":"site","bucket":"pending","link":"https://example.org"}]"#,
+    );
+    shared.says("OPEN", "UNSTABLE", &running);
+    shared.fetch();
+    assert!(!shared.was_asked().contains(&"run view".to_owned()));
+
+    for round in 1..=3 {
+        shared.says("OPEN", "UNSTABLE", FAILED);
+        shared.client.events.clear();
+        shared.fetch();
+        let deadline = Instant::now() + PATIENCE;
+        while shared.listed().is_none_or(|known| known.told < round) {
+            assert!(Instant::now() < deadline, "it was not told: {:?}", asked());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(shared.listed().is_some_and(|known| known.told_of_head));
+        shared.was_asked();
+        shared.fetch();
+        assert!(!shared.was_asked().contains(&"run view".to_owned()));
+        let turn = |kind| AgentEvent::new(kind);
+        shared
+            .client
+            .report(&agent, turn(AgentEventKind::TurnStarted));
+        // What it commits waits for it to say that it is ready.
+        let message = format!("correct {round}");
+        git(
+            &shared.fix,
+            &["commit", "--quiet", "--allow-empty", "-m", &message],
+        );
+        shared.fetch();
+        assert_ne!(shared.pushed(), shared.head());
+        shared.mark_ready(Some(&agent));
+        shared.wait_for_the_push();
+        shared
+            .client
+            .report(&agent, turn(AgentEventKind::TurnEnded));
+    }
+    let deadline = Instant::now() + PATIENCE;
+    while times() < 3 {
+        assert!(Instant::now() < deadline, "it was not told: {:?}", asked());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    // Then it is for the user, who can still send it.
+    shared.says("OPEN", "UNSTABLE", FAILED);
+    shared.was_asked();
+    shared.fetch();
+    assert!(!shared.was_asked().contains(&"run view".to_owned()));
+    let known = shared.listed().expect("it is known");
+    assert_eq!((known.told, known.told_of_head), (3, false));
+    let tell = shared.ask(PullRequestRequest::TellCheck {
+        job: "23".to_owned(),
+    });
+    shared.client.expect_ok(tell);
+    let deadline = Instant::now() + PATIENCE;
+    while times() < 4 {
+        assert!(Instant::now() < deadline, "it was not told: {:?}", asked());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // What it does then is not pushed by itself.
+    git(
+        &shared.fix,
+        &["commit", "--quiet", "--allow-empty", "-m", "a fourth"],
+    );
+    shared.mark_ready(Some(&agent));
+    std::thread::sleep(Duration::from_millis(300));
+    assert_ne!(shared.pushed(), shared.head());
+}
+
+#[test]
+fn github_merges_a_pull_request_and_the_main_working_tree_follows() {
+    let mut shared = Shared::new();
+    shared.install();
+    shared.client.expect_ok(shared.choose(true));
+    // The shell of the worktree is closed with it.
+    let close: Vec<SessionId> = (shared.client.list().into_iter())
+        .map(|session| session.id)
+        .collect();
+    let merge = |shared: &Shared| {
+        let ClientRequest::MergeWorktree {
+            repository,
+            name,
+            head,
+            delete_branch,
+            ..
+        } = shared.merge()
+        else {
+            unreachable!()
+        };
+        ClientRequest::MergeWorktree {
+            repository,
+            name,
+            head,
+            close: close.clone(),
+            delete_branch,
+        }
+    };
+    shared.client.request(shared.open("One"));
+    let before = git(&shared.app, &["rev-parse", "HEAD"]);
+    shared.was_asked();
+
+    let refused = |shared: &mut Shared, why: &str| {
+        let request = merge(shared);
+        let error = shared.client.expect_error(request);
+        assert!(error.message.contains(why), "{error:?}");
+        assert!(!shared.was_asked().contains(&"pr merge".to_owned()));
+        assert!(shared.fix.is_dir());
+    };
+    shared.says("OPEN", "UNSTABLE", FAILED);
+    refused(&mut shared, "a check failed");
+    shared.says("CLOSED", "CLEAN", "[]");
+    refused(&mut shared, "closed on GitHub");
+    // The worktree has more than what GitHub would merge.
+    shared.says("OPEN", "CLEAN", "[]");
+    git(
+        &shared.fix,
+        &["commit", "--quiet", "--allow-empty", "-m", "later"],
+    );
+    refused(&mut shared, "push it");
+    shared.client.expect_ok(ClientRequest::PushBranch {
+        repository: "app".to_owned(),
+        name: "fix".to_owned(),
+    });
+    shared.says("OPEN", "CLEAN", "[]");
+    // The main working tree could not follow: it is known beforehand.
+    git(
+        &shared.app,
+        &["commit", "--quiet", "--allow-empty", "-m", "apart"],
+    );
+    refused(&mut shared, "push main first");
+    git(&shared.app, &["reset", "--quiet", "--hard", &before]);
+
+    let head = shared.head();
+    let request = merge(&shared);
+    shared.client.expect_ok(request);
+    assert!(shared.was_asked().contains(&"pr merge".to_owned()));
+    let parents = git(&shared.app, &["log", "-1", "--format=%P"]);
+    assert_eq!(parents, format!("{before} {head}"));
+    assert!(!shared.fix.exists());
+    assert_eq!(git(&shared.app, &["branch", "--list", "fix"]), "");
+    assert_eq!(shared.client.worktrees("app").len(), 1);
+}
+
+#[test]
+fn a_correction_is_pushed_once_its_review_ended_well() {
+    let mut shared = Shared::new();
+    shared.install();
+    shared.client.expect_ok(shared.choose(true));
+    shared.client.request(shared.open("One"));
+    let agent = shared.start_agent();
+    shared.says("OPEN", "UNSTABLE", FAILED);
+    shared.fetch();
+    let deadline = Instant::now() + PATIENCE;
+    while shared.listed().is_none_or(|known| known.told == 0) {
+        assert!(Instant::now() < deadline, "it was not told");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    std::fs::write(shared.fix.join("wheel"), "scrolls\n").expect("write a file");
+    git(&shared.fix, &["add", "wheel"]);
+    git(&shared.fix, &["commit", "--quiet", "--message", "Scroll"]);
+    shared.client.events.clear();
+    shared.mark_ready(Some(&agent));
+    let added = shared
+        .client
+        .event(|event| matches!(event, ServerEvent::SessionAdded(_)));
+    let ServerEvent::SessionAdded(reviewer) = added else {
+        unreachable!()
+    };
+    assert!(reviewer.is_reviewer());
+    std::thread::sleep(Duration::from_millis(200));
+    assert_ne!(shared.pushed(), shared.head());
+    let reply = shared.client.request(ClientRequest::Reviewed {
+        session: reviewer.id.clone(),
+        verdict: verdict(false),
+    });
+    assert!(matches!(reply, ServerReply::Note(_)), "{reply:?}");
+    shared.wait_for_the_push();
 }
 
 /// The daemon of another test directory, as the link reaches it: without

@@ -447,7 +447,8 @@ impl Workspace {
 
     /// The worktrees of a repository that were said to be ready and are not
     /// merged, in the order of the list. One that is only late is among them:
-    /// what is tested is the result.
+    /// what is tested is the result. Those that are merged by pull request are
+    /// not: GitHub tests them (ADR 0065).
     fn said_ready<'a>(&'a self, repository: &'a str) -> impl Iterator<Item = &'a WorktreeInfo> {
         self.worktrees.iter().filter(move |worktree| {
             let readiness = worktree.readiness.as_ref();
@@ -457,6 +458,7 @@ impl Workspace {
                 && !worktree.missing
                 && !worktree.locked
                 && worktree.together.is_none()
+                && !worktree.by_pull_request
                 && readiness.is_some_and(|readiness| !readiness.is_merged())
         })
     }

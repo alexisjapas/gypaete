@@ -4,7 +4,6 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{self, SyncSender};
 use std::thread;
-use std::time::Duration;
 
 use gypaete_proto::{
     ClientRequest, ErrorCode, ErrorReply, HostRequest, Input, ServerEvent, ServerReply, SessionId,
@@ -361,7 +360,9 @@ impl Registry {
             }
             ClientRequest::PushBranch { repository, name } => {
                 self.work(request, Work::Changes, move |all| {
-                    all.push(&repository, &name).map(|()| ServerReply::Ok)
+                    all.push(&repository, &name)?;
+                    all.refresh_pull_request(&repository, &name);
+                    Ok(ServerReply::Ok)
                 });
             }
             ClientRequest::PullBranch { repository, name } => {
@@ -373,16 +374,7 @@ impl Registry {
                 repository,
                 unless_within_seconds,
             } => {
-                let events = self.events.clone();
-                self.work(request, Work::Reads, move |all| {
-                    let age = Duration::from_secs(unless_within_seconds);
-                    let (news, done) = all.fetch(&repository, (!age.is_zero()).then_some(age));
-                    // Some can have answered when another did not.
-                    if news {
-                        let _ = events.send(Event::WorktreesChanged);
-                    }
-                    done.map(|()| ServerReply::Ok)
-                });
+                self.fetch(request, repository, unless_within_seconds);
             }
             ClientRequest::ListMains { follow } => self.list_mains(request, follow),
             ClientRequest::JoinMain {
@@ -418,10 +410,21 @@ impl Registry {
             ClientRequest::SetReview { repository, on } => {
                 self.set_review(request, repository, on);
             }
+            ClientRequest::SetPullRequests { repository, on } => {
+                self.work(request, Work::Changes, move |all| {
+                    all.set_pull_requests(&repository, on)
+                        .map(|()| ServerReply::Ok)
+                });
+            }
             ClientRequest::Together {
                 repository,
                 request: asked,
             } => self.together(request, repository, asked),
+            ClientRequest::PullRequest {
+                repository,
+                name,
+                request: asked,
+            } => self.about_pull_request(request, repository, name, asked),
             ClientRequest::HandOver {
                 from,
                 to,

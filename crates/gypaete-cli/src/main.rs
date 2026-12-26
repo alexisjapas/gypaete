@@ -32,7 +32,7 @@ use gypaete_client::{
     Status, Together, TogetherStep, Update, UpdateStep, WorktreeInfo, build_of, daemon_program,
     replace_daemon,
 };
-use gypaete_daemon::{Daemon, DaemonConfig, DaemonError, GitCli, ProcessLauncher, Report};
+use gypaete_daemon::{Daemon, DaemonConfig, DaemonError, GhCli, GitCli, ProcessLauncher, Report};
 use gypaete_host::HostConfig;
 use gypaete_proto::local::{
     MERGING_FOLDER, READY_LINE, REPOSITORY_VARIABLE, REVIEWER_VARIABLE, RuntimeDir,
@@ -235,6 +235,15 @@ fn run(command: Command) -> Result<ExitCode, String> {
                 "Its worktrees are reviewed when they are ready."
             } else {
                 "Its worktrees are not reviewed any more."
+            });
+        }
+        Command::RepoPullRequests { repository, on } => {
+            let client = connect()?;
+            client.set_pull_requests(&repository, on).map_err(explain)?;
+            print(if on {
+                "Its worktrees are merged by pull request, on GitHub."
+            } else {
+                "Its worktrees are merged on this machine."
             });
         }
         Command::RepoJoin {
@@ -729,6 +738,7 @@ fn daemon(replace: bool) -> Result<ExitCode, String> {
         }),
         program,
         git: Arc::new(GitCli::default()),
+        forge: Arc::new(GhCli::default()),
         data_dir: gypaete_daemon::data_dir_from_env(),
         others: Some(Arc::new(others::ThroughTheLink {
             directory: directory.clone(),

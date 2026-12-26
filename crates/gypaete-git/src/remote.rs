@@ -2,21 +2,21 @@
 //! they are pushed, and what was there when git last heard of it (ADR 0035).
 
 use std::collections::HashMap;
-use std::io::{self, Read as _};
-use std::os::unix::process::CommandExt as _;
 use std::path::Path;
-use std::process::{Command, Stdio};
-use std::sync::mpsc;
-use std::thread;
+use std::process::Command;
 use std::time::Duration;
 
 use crate::cli::{GitCli, refusal, said, unexpected};
+use crate::run::{self, NotRun};
 use crate::{Git as _, GitError};
 
 /// How long the remotes of a repository are given to say what they have. A
 /// machine that is out of reach can take minutes to be known as such, and
 /// one that hangs never is.
 const FETCH: Duration = Duration::from_secs(120);
+
+/// The most that is kept of what git says of it.
+const MOST_WORDS: usize = 64 << 10;
 
 /// The remote that a branch goes to when nothing says which, as for git.
 const DEFAULT_REMOTE: &str = "origin";
@@ -166,48 +166,18 @@ impl GitCli {
     }
 }
 
-/// Runs a command that waits for another machine, and ends it when that
-/// takes too long.
-pub(crate) fn within(limit: Duration, mut command: Command) -> Result<(), GitError> {
-    let mut child = command
-        // Git leaves the talking to programs it starts: they are to end with
-        // it.
-        .process_group(0)
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|error| match error.kind() {
-            io::ErrorKind::NotFound => GitError::Missing,
-            _ => GitError::Run(error),
-        })?;
-    let (told, words) = mpsc::sync_channel(1);
-    let stderr = child.stderr.take();
-    // It ends with the last program that can write there: git, and what git
-    // started.
-    let reader = thread::Builder::new()
-        .name("gypaete-git-words".to_owned())
-        .spawn(move || {
-            let mut words = Vec::new();
-            if let Some(mut stderr) = stderr {
-                let _ = stderr.read_to_end(&mut words);
-            }
-            let _ = told.send(words);
-        });
-    let words = match reader {
-        Ok(_) => words.recv_timeout(limit).ok(),
-        Err(_) => None,
-    };
-    let Some(words) = words else {
-        if let Some(group) = rustix::process::Pid::from_raw(child.id().cast_signed()) {
-            let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
-        }
-        let _ = child.wait();
-        return Err(GitError::NoAnswer { after: limit });
-    };
-    if child.wait().map_err(GitError::Run)?.success() {
+/// Runs a git that waits for another machine, and ends it when that takes
+/// too long.
+pub(crate) fn within(limit: Duration, command: Command) -> Result<(), GitError> {
+    let ran = run::within(limit, command, b"", MOST_WORDS).map_err(|error| match error {
+        NotRun::Missing => GitError::Missing,
+        NotRun::Io(error) => GitError::Run(error),
+        NotRun::NoAnswer { after } => GitError::NoAnswer { after },
+    })?;
+    if ran.status.success() {
         Ok(())
     } else {
-        Err(GitError::Refused(said(&words)))
+        Err(GitError::Refused(said(&ran.words)))
     }
 }
 
@@ -258,13 +228,5 @@ mod tests {
         let new = [["refs/heads/new", "c1", "", ""]];
         assert_eq!(told(&new, &["mirror"])[0].remote, "mirror");
         assert!(told(&new, &["mirror", "fork"]).is_empty());
-    }
-
-    #[test]
-    fn what_does_not_answer_is_ended() {
-        let mut command = Command::new("sleep");
-        command.arg("60");
-        let ended = within(Duration::from_millis(50), command);
-        assert!(matches!(ended, Err(GitError::NoAnswer { .. })), "{ended:?}");
     }
 }

@@ -5,7 +5,7 @@ use gpui::{
     ClickEvent, Context, Div, MouseButton, MouseDownEvent, SharedString, Stateful, Window,
     deferred, div, prelude::*,
 };
-use gypaete_client::{Comparison, ReviewStep, SessionId};
+use gypaete_client::{Comparison, PullRequestState, ReviewStep, SessionId};
 
 use super::look::{Look, TITLE_SIZE, asked, button, main_button, small, tabs_in_words, tick_box};
 use super::questions::left_open;
@@ -322,7 +322,14 @@ impl Workspace {
                         .map(|branch| (branch, *delete_branch)),
                 );
                 let is_late = readiness.is_some_and(|readiness| !readiness.is_up_to_date());
-                let question = if end == End::Ready && is_late {
+                let by_pull_request = self.pull_request_of(&place).filter(|_| end == End::Ready);
+                let question = if let Some(pull_request) = by_pull_request {
+                    question.on_github(
+                        pull_request.number,
+                        pull_request.state == PullRequestState::Merged,
+                        &pull_request.base,
+                    )
+                } else if end == End::Ready && is_late {
                     question.tested_with_main(base)
                 } else {
                     question
@@ -663,6 +670,26 @@ impl Question {
         self.agree = Some("Check and merge");
         self
     }
+
+    /// Says instead that GitHub merges it, as pull request `number`, into
+    /// `base` (ADR 0065); or that it did, and that this computer takes it in.
+    fn on_github(mut self, number: u64, merged: bool, base: &str) -> Self {
+        let before = "Nothing is pushed. Once it is merged, its folder is removed.";
+        let rest = self.text.strip_prefix(before).unwrap_or(&self.text);
+        self.text = if merged {
+            format!(
+                "GitHub merged it as #{number}. {base} moves here to what GitHub has, and the folder \
+                 of this worktree is removed.{rest}"
+            )
+        } else {
+            format!(
+                "GitHub merges #{number} into {base}, with a merge commit that keeps those of \
+                 its agent, and keeps the branch there. {base} then moves here to what GitHub has, \
+                 and the folder of this worktree is removed.{rest}"
+            )
+        };
+        self
+    }
 }
 
 /// A box of what the window asks.
@@ -796,6 +823,26 @@ fn end_question(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_merge_by_pull_request_says_that_github_makes_it() {
+        let asked = |merged| {
+            end_question(End::Ready, "app › fix", "main", 2, 1, 0, None)
+                .on_github(7, merged, "main")
+                .text
+        };
+        assert_eq!(
+            asked(false),
+            "GitHub merges #7 into main, with a merge commit that keeps those of its agent, and \
+             keeps the branch there. main then moves here to what GitHub has, and the folder of \
+             this worktree is removed. Its tab closes."
+        );
+        assert_eq!(
+            asked(true),
+            "GitHub merged it as #7. main moves here to what GitHub has, and the folder of this \
+             worktree is removed. Its tab closes."
+        );
+    }
 
     #[test]
     fn what_goes_with_a_finished_worktree_is_said_in_words() {

@@ -30,6 +30,7 @@ mod page;
 mod panes;
 mod prompts;
 mod proposals;
+mod pulls;
 mod questions;
 mod remotes;
 mod repositories;

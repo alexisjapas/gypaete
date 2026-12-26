@@ -6,6 +6,7 @@ package gypaete;
 
 import "agents.proto";
 import "changes.proto";
+import "forge.proto";
 import "handovers.proto";
 import "merging.proto";
 import "pictures.proto";
@@ -159,6 +160,11 @@ message ClientMessage {
     // the two are being tested apart, or the `Session` of the agent that was
     // started.
     JoinMain join_main = 93;
+    // The pull request of a worktree.
+    PullRequestRequest pull_request = 110;
+    // Reply: `Ok`. Refused, with what to do, when the forge cannot be asked
+    // or has no such repository.
+    SetPullRequests set_pull_requests = 111;
     // Which paired computer the connection comes from: the first message
     // after the handshake, from the link that carries it (ADR 0050), and
     // read nowhere else. No reply.
@@ -213,5 +219,9 @@ message ServerMessage {
     // The same without being asked, to a client that follows them: all of
     // them again, when one is no longer where it was.
     MainList mains_changed = 93;
+    PullRequestFound pull_request = 110;
+    CheckLog check_log = 111;
+    DiscussionList discussions = 112;
+    PullRequestDraft pull_request_draft = 113;
   }
 }

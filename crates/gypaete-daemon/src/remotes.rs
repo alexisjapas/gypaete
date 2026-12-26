@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use gypaete_git::{GitError, Published, Worktree};
 use gypaete_proto::{ErrorReply, RemoteBranch};
 
+use crate::forge::{Following, ToTell};
 use crate::launcher::Report;
 use crate::repositories::{Known, Repositories, called, failed, git_error};
 
@@ -33,6 +34,15 @@ pub(crate) struct Remotes {
     /// One repository is asked at a time: whoever comes second finds that
     /// it was just done.
     asking: Mutex<()>,
+}
+
+/// What came of asking the remotes.
+pub(crate) struct Fetched {
+    /// There is something that was not known.
+    pub(crate) news: bool,
+    /// What agents are to be told of the pull requests of their worktrees.
+    pub(crate) to_tell: Vec<ToTell>,
+    pub(crate) done: Result<(), ErrorReply>,
 }
 
 impl Remotes {
@@ -170,22 +180,34 @@ impl Repositories {
     /// Asks the remotes of a repository, or of all of them without a name.
     /// With an age, those that were asked since are left alone, and one that
     /// cannot be asked is only noted: nobody is there to be told. Answers
-    /// whether there is anything new, along with what went wrong.
+    /// whether there is anything new, along with what went wrong and what the
+    /// agents of worktrees are to be told.
+    ///
+    /// The forge is asked with them, for the repositories that chose pull
+    /// requests (ADR 0065).
     pub(crate) fn fetch(
         &self,
         repository: &str,
         unless_within: Option<Duration>,
-    ) -> (bool, Result<(), ErrorReply>) {
+        following: &Following,
+    ) -> Fetched {
         let repositories = if repository.is_empty() {
             self.load()
         } else {
             self.resolve(repository, None).map(|known| vec![known])
         };
+        let mut fetched = Fetched {
+            news: false,
+            to_tell: Vec::new(),
+            done: Ok(()),
+        };
         let repositories = match repositories {
             Ok(repositories) => repositories,
-            Err(error) => return (false, Err(error)),
+            Err(error) => {
+                fetched.done = Err(error);
+                return fetched;
+            }
         };
-        let (mut news, mut done) = (false, Ok(()));
         for known in repositories {
             let _asking = self
                 .remotes
@@ -195,23 +217,30 @@ impl Repositories {
             if unless_within.is_some_and(|age| self.remotes.was_asked_within(&known.path, age)) {
                 continue;
             }
-            let trouble = match self.git.fetch(&known.path, unless_within.is_none()) {
-                Ok(changed) => {
-                    news |= changed;
-                    String::new()
-                }
+            let mut asked = self
+                .git
+                .fetch(&known.path, unless_within.is_none())
+                .map(|changed| fetched.news |= changed)
+                .map_err(git_error);
+            if asked.is_ok() && known.pull_requests {
+                let (news, to_tell, done) = self.follow_pull_requests(&known, following);
+                fetched.news |= news;
+                fetched.to_tell.extend(to_tell);
+                asked = done;
+            }
+            let trouble = match asked {
+                Ok(()) => String::new(),
                 Err(error) => {
-                    log::info!("{} was not fetched: {}", known.name, Report(&error));
-                    let error = git_error(error);
+                    log::info!("{} was not fetched: {}", known.name, error.message);
                     let words = error.message.clone();
-                    if unless_within.is_none() && done.is_ok() {
-                        done = Err(error);
+                    if unless_within.is_none() && fetched.done.is_ok() {
+                        fetched.done = Err(error);
                     }
                     words
                 }
             };
-            news |= self.remotes.note(&known.path, trouble);
+            fetched.news |= self.remotes.note(&known.path, trouble);
         }
-        (news, done)
+        fetched
     }
 }
