@@ -426,7 +426,10 @@ have the command line alone first.
    paired ([ADR-0062](adr/0062-the-computers-are-kept-on-a-page-of-the-window.md)).
    Built too: the icon counts and tells for every computer, tried in tests
    and between two links on one computer, not yet between two real ones.
-4. **Another network**: the choice of a relay.
+4. **Another network**: the choice of a relay, and the QR code of a phone, which
+   names it. Proposed in
+   [ADR-0066](adr/0066-another-network-is-reached-through-a-relay-the-user-chooses.md),
+   not decided; nothing is built.
 
 - Android supervision client: session status, the agent's terminal, sending a
   prompt, answering a permission request.
