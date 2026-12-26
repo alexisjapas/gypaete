@@ -18,6 +18,7 @@ mod git;
 mod lines;
 mod link;
 mod nearby;
+mod page;
 mod pairing;
 mod watch;
 

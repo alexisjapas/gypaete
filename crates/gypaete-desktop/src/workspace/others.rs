@@ -93,8 +93,10 @@ pub(crate) struct Others {
     /// The page of the computers is the one in the place of the terminal,
     /// when a page is.
     pub(crate) shown: bool,
-    /// The pairing asked for in this window.
+    /// The pairing asked for in this window, or by another computer.
     pub(crate) pairing: Option<super::computers_page::PairingShown>,
+    /// What has the others see this computer while the page is shown.
+    pub(super) seen: Option<super::computers_page::Seen>,
     /// The session of a computer that does not answer yet, which the user
     /// asked to see: it is shown once it is there, unless they go elsewhere
     /// before.
@@ -297,6 +299,9 @@ impl Workspace {
         let Some(status) = status else {
             // Its connections hang up as it stops: each says so.
             self.others.link = None;
+            if let Some(seen) = &mut self.others.seen {
+                seen.is_over();
+            }
             cx.notify();
             return;
         };
@@ -326,6 +331,8 @@ impl Workspace {
         // they told.
         let gone: Vec<Other> = std::mem::replace(&mut self.others.computers, computers);
         self.others.link = Some(status);
+        // Asked of the link that runs now, as the window is drawn.
+        self.others.seen.take_if(|seen| seen.over);
         for other in gone {
             self.forget_computer(&other.computer, window, cx);
         }

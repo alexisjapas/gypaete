@@ -3,11 +3,11 @@
 //! A computer that accepts announces itself under its key; every computer
 //! listens, so that it finds the others where they are now. What is heard of
 //! a computer that is not paired is ignored, and not even logged, unless it
-//! waits to be paired: its name and the line it shows are then kept, for
-//! "Pair with a computer" to list it (ADR 0062).
+//! can be: its page "Computers" is shown (ADR 0067), or it shows a line (ADR
+//! 0062). It is then kept, for the page of this one to list it.
 //!
-//! Not tried yet: the tests run with `local_network` off, so that nothing
-//! is sent beyond the computer they run on.
+//! The tests run with `local_network` off, so that nothing is sent beyond the
+//! computer they run on.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -29,6 +29,27 @@ const SERVICE: &str = "gypaete";
 /// asks every 0.7 s by default; a computer that comes on the network is
 /// found later this way, and the network carries less.
 const CADENCE: Duration = Duration::from_secs(5);
+
+/// A computer of the local network that can be asked to pair.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Near {
+    pub(crate) name: String,
+    pub(crate) addresses: Vec<SocketAddr>,
+    /// The secret of the line it shows; none when its page is shown, where
+    /// it is asked without one.
+    pub(crate) secret: Option<Secret>,
+}
+
+impl Near {
+    /// The line it shows, if it shows one.
+    pub(crate) fn line(&self, key: PublicKey) -> Option<Line> {
+        Some(Line {
+            key,
+            addresses: self.addresses.clone(),
+            secret: self.secret?,
+        })
+    }
+}
 
 /// Listens on the local network for as long as the returned task is not
 /// aborted, and announces this computer there if it accepts.
@@ -62,33 +83,33 @@ fn heard(link: &Link, event: DiscoveryEvent) {
         DiscoveryEvent::Discovered { endpoint_info, .. } => {
             let key = endpoint_info.endpoint_id;
             let addresses: Vec<SocketAddr> = endpoint_info.ip_addrs().copied().collect();
+            // Kept for a paired computer too: it may be forgotten, and is not
+            // told again as long as nothing of it changes.
+            let can_be_asked = endpoint_info
+                .user_data()
+                .and_then(|data| pairable(data.as_ref()))
+                .filter(|_| key != link.public());
+            let changed = match can_be_asked {
+                Some((name, secret)) => {
+                    let near = Near {
+                        name,
+                        addresses: addresses.clone(),
+                        secret,
+                    };
+                    let before = lock(&link.pairable).insert(key, near.clone());
+                    before.as_ref() != Some(&near)
+                }
+                None => lock(&link.pairable).remove(&key).is_some(),
+            };
+            if changed {
+                link.bump();
+            }
             let Some(name) = link
                 .book
                 .borrow()
                 .computer(&key)
                 .map(|computer| computer.name.clone())
             else {
-                // A computer that waits to be paired, or no longer does.
-                let waits = endpoint_info
-                    .user_data()
-                    .and_then(|data| waiting(data.as_ref()))
-                    .filter(|_| key != link.public());
-                let changed = match waits {
-                    Some((name, secret)) => {
-                        let line = Line {
-                            key,
-                            addresses,
-                            secret,
-                        };
-                        let entry = (name, line);
-                        let before = lock(&link.pairable).insert(key, entry.clone());
-                        before.as_ref() != Some(&entry)
-                    }
-                    None => lock(&link.pairable).remove(&key).is_some(),
-                };
-                if changed {
-                    link.bump();
-                }
                 return;
             };
             let before = lock(&link.nearby).insert(key, addresses.clone());
@@ -116,7 +137,7 @@ pub(crate) fn heard_port(link: &Link, key: &PublicKey) -> Option<u16> {
     paired.or_else(|| {
         lock(&link.pairable)
             .get(key)
-            .and_then(|(_, line)| port(&line.addresses))
+            .and_then(|near| port(&near.addresses))
     })
 }
 
@@ -148,10 +169,25 @@ pub(crate) fn waiting_to_be_paired(secret: &Secret, name: &str) -> String {
     format!("{WAITING}{}:{name}", hex(secret))
 }
 
-/// The name and the secret a computer that waits to be paired announces.
-fn waiting(announced: &str) -> Option<(String, Secret)> {
-    let (secret, name) = announced.strip_prefix(WAITING)?.split_once(':')?;
-    let secret = unhex(secret)?.try_into().ok()?;
+/// What a computer whose page "Computers" is shown announces, after its key
+/// and addresses: the name it offers. A build that does not know it ignores
+/// it.
+const PAGE: &str = "gypaete-page:";
+
+/// What this computer announces while its page is shown.
+pub(crate) fn page_shown(name: &str) -> String {
+    format!("{PAGE}{name}")
+}
+
+/// The name a computer that can be asked to pair announces, and the secret
+/// of its line if it shows one.
+fn pairable(announced: &str) -> Option<(String, Option<Secret>)> {
+    let (secret, name) = if let Some(name) = announced.strip_prefix(PAGE) {
+        (None, name)
+    } else {
+        let (secret, name) = announced.strip_prefix(WAITING)?.split_once(':')?;
+        (Some(unhex(secret)?.try_into().ok()?), name)
+    };
     let name = if is_computer_name(name) {
         name.to_owned()
     } else {
@@ -169,13 +205,21 @@ mod tests {
         let secret = [7; 16];
         let announced = waiting_to_be_paired(&secret, "laptop");
         assert!(announced.len() <= 245, "it fits in what mDNS carries");
-        assert_eq!(waiting(&announced), Some(("laptop".to_owned(), secret)));
+        let secret = Some(secret);
+        assert_eq!(pairable(&announced), Some(("laptop".to_owned(), secret)));
         assert_eq!(
-            waiting(&announced.replace("laptop", "../etc")),
+            pairable(&announced.replace("laptop", "../etc")),
             Some(("computer".to_owned(), secret))
         );
-        assert_eq!(waiting(""), None);
-        assert_eq!(waiting("gypaete-pairing:00:laptop"), None);
+        assert_eq!(pairable(""), None);
+        assert_eq!(pairable("gypaete-pairing:00:laptop"), None);
+
+        let announced = page_shown("laptop");
+        assert_eq!(pairable(&announced), Some(("laptop".to_owned(), None)));
+        assert_eq!(
+            pairable(&announced.replace("laptop", "../etc")),
+            Some(("computer".to_owned(), None))
+        );
     }
 
     #[test]

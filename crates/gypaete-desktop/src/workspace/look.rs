@@ -521,6 +521,7 @@ impl Render for Workspace {
         self.note_what_is_read(window);
         self.say_what_is_looked_at(window);
         self.note_what_is_reviewed(window, cx);
+        self.be_seen_on_the_page(window, cx);
         self.try_groups(cx);
         self.look_at_folds();
         // Let go of where it goes nowhere: it is no longer over anything.

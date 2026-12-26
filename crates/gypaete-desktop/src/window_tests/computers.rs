@@ -619,6 +619,11 @@ fn a_computer_is_paired_closed_and_forgotten_from_the_page_of_the_computers() {
     harness.wait_for_window("the page is shown", Workspace::computers_are_shown);
     harness.picture("computers-none");
 
+    harness.click_on("pair-by-line");
+    harness.wait_for_window("a line can be shown or pasted", |window| {
+        window.drawn.at("pair-computer").is_some()
+    });
+    harness.picture("computers-by-line");
     harness.click_on("pair-computer");
     harness.wait_for_window("the line is shown", |window| {
         matches!(
@@ -767,7 +772,7 @@ fn a_computer_is_paired_closed_and_forgotten_from_the_page_of_the_computers() {
             .is_some_and(|link| link.connected() == 0)
     });
     harness.picture("computers-offline");
-    let pairs = harness.act_for(|window| window.drawn.at("pair-computer").is_some());
+    let pairs = harness.act_for(|window| window.drawn.at("pair-by-line").is_some());
     assert!(!pairs, "offline, it does not pair");
     harness.click_on("presence:Open");
     harness.wait_for_window("this computer is open again", |window| {
@@ -803,4 +808,168 @@ fn a_computer_is_paired_closed_and_forgotten_from_the_page_of_the_computers() {
         window.others.computers.is_empty()
     });
     assert!(!laptop.book().contains("\"key\""), "{}", laptop.book());
+}
+
+/// Another computer asks to be paired while the page is shown: it is shown
+/// there, by itself, and refused or accepted (ADR 0067).
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_computer_that_asks_to_pair_is_shown_on_the_page() {
+    use crate::workspace::PairingStep;
+
+    let mut harness = Harness::start("cat");
+    harness.resize(1160., 720.);
+    let here = harness.connector.runtime_dir.path().to_path_buf();
+    let (laptop_port, desktop_port) = ports();
+    // Apart from those of the other test, which may run at the same time.
+    let (laptop_port, desktop_port) = (laptop_port + 2_000, desktop_port + 2_000);
+    let laptop = RealLink::start(&here.join("laptop"), &here, laptop_port);
+    let desktop = RealLink::start(
+        &here.join("desktop"),
+        &here.join("desktop/run"),
+        desktop_port,
+    );
+    harness.wait_for_window("the link is followed", |window| {
+        window.others.link.is_some()
+    });
+    let accepting = |window: &Workspace| {
+        let link = window.others.link.as_ref();
+        link.is_some_and(|link| link.accepting)
+    };
+    assert!(!harness.act_for(accepting), "nobody can ask yet");
+    harness.click_on("indicator");
+    harness.wait_for_window("this computer can be asked", accepting);
+
+    let laptop_dir = RuntimeDir::new(&laptop.runtime);
+    let status = gypaete_client::ask_link(&laptop_dir, serde_json::json!({"ask": "status"}))
+        .expect("asked")
+        .expect("a link runs");
+    let request = serde_json::json!({
+        "link": 1, "ask": "request", "key": status["key"],
+        "addresses": [format!("127.0.0.1:{laptop_port}")],
+    });
+    let ask = || {
+        let mut stream = std::os::unix::net::UnixStream::connect(desktop.runtime.join("link.sock"))
+            .expect("the link of the desktop");
+        writeln!(stream, "{request}").expect("asked");
+        let mut line = String::new();
+        let mut said = BufReader::new(stream.try_clone().expect("the same stream"));
+        said.read_line(&mut line).expect("it says something");
+        let said_first: serde_json::Value = serde_json::from_str(&line).expect("JSON");
+        (stream, said, said_first)
+    };
+    let step = |window: &Workspace| {
+        let pairing = window.others.pairing.as_ref();
+        pairing.map(|pairing| pairing.step.clone())
+    };
+
+    // While a line is being pasted, which is there again after a no.
+    harness.click_on("pair-by-line");
+    let (_stream, _said, first) = ask();
+    harness.wait_for_window("the request is shown", |window| {
+        matches!(step(window), Some(PairingStep::Code { .. }))
+    });
+    harness.picture("computers-asked");
+    let Some(PairingStep::Code { code, .. }) = harness.act_for(step) else {
+        unreachable!();
+    };
+    assert_eq!(first["code"], code, "both show the same code");
+    harness.click_on("code-differs");
+    harness.wait_for_window("the line can be pasted again", |window| {
+        matches!(step(window), Some(PairingStep::ByLine))
+    });
+    assert!(!laptop.book().contains("\"key\""), "{}", laptop.book());
+    harness.click_on("pairing-cancel");
+
+    // Left and opened again, the page hears it again.
+    harness.press("escape");
+    harness.wait_for_window("nobody can ask any more", |window| !accepting(window));
+    harness.click_on("indicator");
+    harness.wait_for_window("this computer can be asked again", accepting);
+    let (mut stream, mut said, _) = ask();
+    harness.wait_for_window("the request is shown", |window| {
+        matches!(step(window), Some(PairingStep::Code { .. }))
+    });
+    harness.click_on("code-same");
+    writeln!(stream, "{}", serde_json::json!({"answer": true})).expect("yes there");
+    harness.wait_for_window("it is paired", |window| {
+        matches!(step(window), Some(PairingStep::Paired(_))) && window.others.computers.len() == 1
+    });
+    let mut line = String::new();
+    said.read_line(&mut line).expect("it says how it ended");
+    assert!(line.contains("\"confirmed\":true"), "{line}");
+    harness.click_on("pairing-cancel");
+}
+
+/// A computer of the local network is listed by itself, and a click asks it
+/// to pair, by its key. One behind its firewall is said to be, with what
+/// opens it. The link is a stand-in: the tests hear no network.
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_computer_that_is_seen_is_asked_with_a_click() {
+    use crate::workspace::PairingStep;
+
+    let mut harness = Harness::start("cat");
+    harness.resize(1160., 720.);
+    let status = serde_json::json!({
+        "accepting": true, "computers": [], "name": "laptop", "seen": true,
+        "build": gypaete_client::build_of(&gypaete_client::link_program()),
+        "pairable": [{"name": "tower", "key": "the key of tower", "line": null}],
+    });
+    let answer = serde_json::json!({
+        "ended": "tower is seen on this network but does not answer: its firewall probably \
+                  closes UDP port 7393, and nothing was kept",
+        "help": "To open the port: on NixOS, networking.firewall.allowedUDPPorts = [ 7393 ]; \
+                 with ufw, sudo ufw allow 7393/udp; with firewalld, sudo firewall-cmd \
+                 --permanent --add-port=7393/udp, then sudo firewall-cmd --reload. Pairing may \
+                 also work the other way round, asked from tower",
+    });
+    let socket = harness.connector.runtime_dir.path().join("link.sock");
+    let listener = UnixListener::bind(socket).expect("listen where the link does");
+    let (heard, asked) = mpsc::channel();
+    std::thread::spawn(move || {
+        // Kept, as the link keeps them for as long as the window does.
+        let mut kept = Vec::new();
+        for stream in listener.incoming() {
+            let mut stream = stream.expect("a connection");
+            let mut line = String::new();
+            let mut reader = BufReader::new(stream.try_clone().expect("the same stream"));
+            reader.read_line(&mut line).expect("what is asked");
+            let Ok(request) = serde_json::from_str::<serde_json::Value>(&line) else {
+                continue;
+            };
+            let _ = match request["ask"].as_str() {
+                Some("watch") => writeln!(stream, "{status}"),
+                Some("request") => writeln!(stream, "{answer}"),
+                _ => Ok(()),
+            };
+            kept.push(stream);
+            if heard.send(request).is_err() {
+                return;
+            }
+        }
+    });
+    harness.wait_for_window("the link is followed", |window| {
+        window.others.link.is_some()
+    });
+    harness.click_on("indicator");
+    harness.wait_for_window("it is listed", |window| {
+        window.drawn.at("pair-with:tower").is_some()
+    });
+    harness.picture("computers-near");
+    harness.click_on("pair-with:tower");
+    harness.wait_for_window("what came of it is shown", |window| {
+        let pairing = window.others.pairing.as_ref();
+        pairing.is_some_and(|pairing| {
+            matches!(&pairing.step, PairingStep::NotPaired { help: Some(_), .. })
+        })
+    });
+    harness.picture("computers-firewall");
+    let asked: Vec<serde_json::Value> = asked.try_iter().collect();
+    let has = |ask: &str| asked.iter().find(|request| request["ask"] == ask);
+    assert!(has("show").is_some(), "it is seen meanwhile: {asked:?}");
+    assert_eq!(
+        has("request").expect("it was asked")["key"],
+        "the key of tower"
+    );
 }

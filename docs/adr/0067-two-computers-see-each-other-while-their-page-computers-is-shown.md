@@ -1,6 +1,6 @@
 # ADR-0067: Two computers of one network see each other while the page "Computers" is shown on both, and a click on one asks the other to pair
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-26
 - Refines: [ADR-0050](0050-other-computers-are-reached-through-a-link-program-over-iroh.md),
   [ADR-0051](0051-two-computers-are-paired-by-a-code-shown-on-both.md),
@@ -125,8 +125,12 @@ lists it as before, during its two minutes. No one is let in who was not.
 - A page left shown keeps the computer seen for as long.
 - Between the two computers one open port is enough to pair, from the one
   that is closed. To reach each other at any time, both have to be open.
-- A computer stays listed about fifteen seconds after its page is left
-  (ADR-0062); it then says that it is not being paired, or does not answer.
+- A computer stays listed some twenty seconds after its page is left; clicked
+  meanwhile, it says that it takes no request, or does not answer.
+- Opening the page starts the link, which was started only by a pairing or
+  for paired computers.
+- Clicked on both at once, or on the second while the first calls in vain, the
+  two computers pair once.
 
 ## Alternatives considered
 

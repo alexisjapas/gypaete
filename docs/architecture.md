@@ -541,7 +541,8 @@ client.
 - **One endpoint.** The link binds one iroh endpoint, without relay and
   without address lookup on the Internet. It accepts on UDP port 7393 of
   every interface (`port` and `bind` in `computers.json` change that) while
-  a computer is paired and accepting is on, or while a pairing waits.
+  a computer is paired and accepting is on, while the page "Computers" is
+  shown and accepting is on, or while a pairing waits.
   Otherwise it binds a port the system chooses, on which nothing can be
   asked of it, only to dial. A change of the list binds it again, except
   while a pairing runs. Each connection holds the socket of the endpoint:
@@ -557,7 +558,8 @@ client.
 - **The gate.** After the handshake of QUIC, and before any byte reaches the
   link, a connection for `gypaete/link/1` whose key is not in the list, or
   is marked `disconnected` there, is closed with a code that says which, and
-  one for `gypaete/pair/1` when no pairing waits. The list is read again for each connection, and when it
+  one for `gypaete/pair/1` when no pairing waits, or for `gypaete/pair/2` when
+  no page takes it. The list is read again for each connection, and when it
   changes the connections of a computer that left it are closed at once,
   with a code that tells the other computer that it was forgotten, and so
   are those of a computer that is disconnected, with its own code. A
@@ -589,17 +591,19 @@ client.
   link listens there by mDNS under the service `gypaete`, and announces
   itself under its key while it accepts. It asks the network every 5
   seconds at least, not every 0.7 as swarm-discovery would. What it hears of
-  a paired computer is used when it dials and said in its status. While a
-  pairing waits, the announcement carries as user data
-  `gypaete-pairing:<secret>:<host name>`, and the status lists as `pairable`
-  the computers that are not paired and announce so, each with the line made
-  of its key, its addresses and that secret: choosing one joins it with that
-  line. An announcement that ends is not heard: the computer stays listed
-  until the lookup lets it expire, about fifteen seconds later. The rest is
-  ignored. Tried by hand between two links on one computer; the tests turn
-  the local network off, so that nothing is sent beyond the computer they
-  run on.
-- **Pairing**, with the line of ADR-0051 only for now: `gypaete pair` opens
+  a paired computer is used when it dials and said in its status. One that
+  is paired with none listens only while its page is shown or it waits to be
+  paired. The announcement carries as user data `gypaete-page:<host name>`
+  while the page is shown, or `gypaete-pairing:<secret>:<host name>` while a
+  line is, and the status lists as `pairable` the computers that are not
+  paired and announce either: the first are asked by their key, the others
+  joined with the line made of their key, their addresses and that secret. An
+  announcement that ends is not heard: the computer stays listed until the
+  lookup lets it expire, some twenty seconds later. The rest is ignored. A
+  computer that is heard and does not answer is said to be probably behind its
+  firewall. The tests turn the local network off, so that nothing is sent
+  beyond the computer they run on.
+- **Pairing by a line** ([ADR-0051](adr/0051-two-computers-are-paired-by-a-code-shown-on-both.md)): `gypaete pair` opens
   the endpoint for two minutes and shows `gypaete-pair:<key>@<addresses>#<secret>`,
   the secret being 16 random bytes. `gypaete pair with <line>` dials the key
   at those addresses. The joining end sends the secret and the SHA-256 of a
@@ -610,14 +614,26 @@ client.
   a second try; one attempt is taken at a time. Each end keeps the other
   only once both said yes, under the name the user gave or the host name of
   the other.
+- **Pairing from the page**
+  ([ADR-0067](adr/0067-two-computers-see-each-other-while-their-page-computers-is-shown.md)).
+  A window that shows the page "Computers" holds `show` open on `link.sock`;
+  hanging up ends it. The link then takes requests over `gypaete/pair/2`,
+  which is the exchange above without a secret, one at a time, and tells the
+  window of each under a number, which its answer repeats: a late yes says
+  nothing of the next one. A key that was refused, and every key after three
+  requests without a yes, is turned away by the gate until a page is opened
+  again; after three, the computer also stops announcing itself. `request`
+  asks the computer of a key. When two computers ask each other at once, one
+  request goes on: the one that gets through, or that of the lower key.
 - **Its control socket**, `link.sock`, takes `status`, `watch`, `reload`,
-  `pair`, `join`, `accept`, `offline`, `disconnect`, `connect`, `forget` and
+  `pair`, `join`, `show`, `request`, `accept`, `offline`, `disconnect`, `connect`, `forget` and
   `stop`. `accept`, `offline`, `disconnect`, `connect` and `forget` change
   `computers.json` as `gypaete computer` does, and are answered once the
   link read it again. `watch` answers with the status, again each time it
   changes: the name of this computer, the build and the version of the
   link, whether it is offline, whether it wants to accept and whether it
-  does, on which addresses, why it cannot, the computers that wait to be paired, and for
+  does, on which addresses, why it cannot, whether the others see it, the
+  computers that can be asked to pair, and for
   each paired computer whether it is connected each way, heard on the local
   network, disconnected, or refused, which is what the window shows.
 - **Replaced with the daemon.** The link says its build as the daemon does
