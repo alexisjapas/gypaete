@@ -817,7 +817,7 @@ fn a_tour_of_what_is_used_of_the_subscription() {
     show_under_the_pointer(&mut harness, "tip-usage", "usage-claude");
 }
 
-fn zoom_to(harness: &mut Harness, percent: u16) {
+pub(super) fn zoom_to(harness: &mut Harness, percent: u16) {
     harness.act(|_, _, cx| {
         settings::change(|settings| settings.zoom = zoom::Zoom::percent(percent), cx);
         cx.refresh_windows();

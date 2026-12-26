@@ -14,8 +14,8 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use gpui::{
-    AnyElement, App, Bounds, FontWeight, Hsla, Pixels, SharedString, canvas, div, fill, point,
-    prelude::*, size,
+    AnyElement, App, Bounds, FontWeight, Hsla, Pixels, Point, SharedString, canvas, div, fill,
+    point, prelude::*,
 };
 use gypaete_term::Rgb;
 
@@ -250,17 +250,10 @@ impl Workspace {
             move |bounds, _, _| room.set(bounds),
             move |bounds, (), window, _| {
                 let ground = point(bounds.left(), bounds.bottom() - GROUND);
+                let scale = window.scale_factor();
                 for dot in picture {
-                    let Dot {
-                        left,
-                        top,
-                        wide,
-                        high,
-                        paint,
-                    } = dot;
-                    let at = ground + point(px(left as f32), px(top as f32));
-                    let bounds = Bounds::new(at, size(px(wide as f32), px(high as f32)));
-                    window.paint_quad(fill(bounds, color_of(paint, theme, &colors)));
+                    let color = color_of(dot.paint, theme, &colors);
+                    window.paint_quad(fill(on_screen(dot, ground, scale), color));
                 }
             },
         );
@@ -274,15 +267,28 @@ impl Workspace {
     }
 }
 
+/// Where a part of the picture is on the screen, to the pixel: two that touch
+/// each other end and begin at the same one, whatever the zoom is.
+fn on_screen(dot: Dot, ground: Point<Pixels>, scale: f32) -> Bounds<Pixels> {
+    let at = |left: i32, top: i32| {
+        let place = ground + point(zoom::exactly(left as f32), zoom::exactly(top as f32));
+        place.map(|length| (length * scale).round() / scale)
+    };
+    Bounds::from_corners(
+        at(dot.left, dot.top),
+        at(dot.left + dot.wide, dot.top + dot.high),
+    )
+}
+
 /// A line on its way down: what it was, in the color of what is chosen.
 fn falling_line(line: Fallen, words: &Words, mark: AnyElement, look: Look) -> AnyElement {
     let colors = look.colors;
     let line = div()
         .absolute()
-        .left(px(line.left as f32))
-        .top(px(line.top as f32))
-        .w(px(line.wide as f32))
-        .h(px(line.high as f32))
+        .left(zoom::exactly(line.left as f32))
+        .top(zoom::exactly(line.top as f32))
+        .w(zoom::exactly(line.wide as f32))
+        .h(zoom::exactly(line.high as f32))
         .overflow_hidden()
         .flex()
         .rounded(px(if look.folded { 4. } else { 6. }))
@@ -354,4 +360,37 @@ fn color_of(paint: Paint, theme: Theme, colors: &Colors) -> Hsla {
         Paint::BoneShade => 0xd8_c4_a0,
         Paint::Mouth => 0x8d_3a_4a,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_touches_in_the_picture_touches_on_the_screen() {
+        let dot = |left, top| Dot {
+            left,
+            top,
+            wide: 1,
+            high: 1,
+            paint: Paint::Bone,
+        };
+        let ground = point(gpui::px(12.), gpui::px(503.));
+        for percent in [50, 67, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300] {
+            for scale in [1., 1.25, 1.5, 2.] {
+                for index in -40..40 {
+                    let one = zoom::at(percent, || on_screen(dot(index, index), ground, scale));
+                    let next = zoom::at(percent, || {
+                        on_screen(dot(index + 1, index + 1), ground, scale)
+                    });
+                    let apart = next.origin - one.bottom_right();
+                    let most = apart.x.abs().max(apart.y.abs());
+                    assert!(most < gpui::px(0.001), "{percent}% at {scale}: {apart:?}");
+                }
+            }
+        }
+        let twice = zoom::at(200, || on_screen(dot(3, -5), ground, 1.));
+        assert_eq!(twice.origin, point(gpui::px(18.), gpui::px(493.)));
+        assert_eq!(twice.size, gpui::size(gpui::px(2.), gpui::px(2.)));
+    }
 }

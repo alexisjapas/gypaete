@@ -43,6 +43,13 @@ pub(crate) fn px(size: f32) -> Pixels {
     })
 }
 
+/// A length on the screen of what has this length without zoom, however small
+/// it is. It is for a place, and for the parts of a drawing, which touch each
+/// other: with [`px`], a part of one pixel would stay so, and leave a gap.
+pub(crate) fn exactly(length: f32) -> Pixels {
+    gpui::px(length * factor())
+}
+
 /// What a size measured on the screen would be without zoom.
 pub(crate) fn without(size: Pixels) -> Pixels {
     size / factor()
@@ -301,6 +308,15 @@ impl Measured {
     }
 }
 
+/// What `asked` gives with this zoom.
+#[cfg(test)]
+pub(crate) fn at<T>(percent: u16, asked: impl FnOnce() -> T) -> T {
+    FACTOR.set(Zoom::percent(percent).factor());
+    let given = asked();
+    FACTOR.set(1.);
+    given
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -340,14 +356,6 @@ mod tests {
         assert_eq!(step("ctrl-shift--"), None);
         assert_eq!(step("+"), None);
         assert_eq!(step("ctrl-alt-+"), None);
-    }
-
-    /// What `asked` gives with this zoom.
-    fn at<T>(percent: u16, asked: impl FnOnce() -> T) -> T {
-        FACTOR.set(Zoom::percent(percent).factor());
-        let given = asked();
-        FACTOR.set(1.);
-        given
     }
 
     #[test]
