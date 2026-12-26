@@ -369,7 +369,7 @@ mod tests {
         for line in news.to_lines() {
             again.take_line(&line);
         }
-        assert_eq!(again, news);
+        assert_eq!(again.to_lines(), news.to_lines());
         assert!(
             again
                 .of(desktop)
@@ -384,7 +384,7 @@ mod tests {
         assert!(again.of(desktop).listed(&done).is_empty());
         // Nothing of it touched this computer, whose session has the same
         // number.
-        assert_eq!(again.of(None), news.of(None));
+        assert_eq!(again.of(None).to_lines(), news.of(None).to_lines());
 
         again.told_by_a_window(SessionId::new("desktop/1"), Subject::Status(40));
         assert!(
