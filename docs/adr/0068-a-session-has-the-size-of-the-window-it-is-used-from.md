@@ -92,11 +92,12 @@ use it here."
 
 1. The two rules above, in the client library and the window. The protocol,
    the daemon and the hosts do not change, so it works at once with the
-   sessions that run, as soon as each window is of the new build.
+   sessions that run, as soon as each window is of the new build. Built on
+   2026-12-26.
 2. What crosses the link is compressed by `gypaete-link`, one stream per
    client, flushed after each message, under a second name of its protocol
    offered beside the first. The client protocol does not change, and nothing
-   is compressed on one computer.
+   is compressed on one computer. Built on 2026-12-26.
 3. The line says where: "Used on laptop". The daemon has to tell which client
    gave the size, which needs a field in the protocol.
 
@@ -114,9 +115,16 @@ use it here."
   key. Gypaete is for one user.
 - The phone follows the same rule: while one types there, the terminal is as
   narrow as the phone, and a click on the computer takes it back.
-- Compressing costs processor time on both computers, which is to be measured
-  against [performance.md](../performance.md) in step 2, with a key typed
-  through the link.
+- Compressing costs processor time on both computers: at worst 0.18 ms for a
+  message, and nothing that shows in the time a key takes
+  ([measured](../performance.md#what-crosses-the-link) with step 2). The
+  answer of the table took 109 kB of the network, and the prompt 72 kB.
+- The length of what is compressed says a little of what is in it, to someone
+  who listens on the network and can also have a text of theirs shown in the
+  same terminal. Nothing else of it is readable, as before. Accepted, for
+  computers of one user.
+- Both links have to be of the new build for anything to be compressed: the
+  one that runs is replaced from the page "Computers".
 
 ## Alternatives considered
 

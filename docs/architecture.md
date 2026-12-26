@@ -557,7 +557,7 @@ client.
   nobody, and refuses to pair. The choice of accepting is kept for when it
   is left, which binds the endpoint again.
 - **The gate.** After the handshake of QUIC, and before any byte reaches the
-  link, a connection for `gypaete/link/1` whose key is not in the list, or
+  link, a connection for `gypaete/link/1` or `gypaete/link/2` whose key is not in the list, or
   is marked `disconnected` there, is closed with a code that says which, and
   one for `gypaete/pair/1` when no pairing waits. The list is read again for each connection, and when it
   changes the connections of a computer that left it are closed at once,
@@ -689,7 +689,14 @@ client.
   there, with a button that replaces it. A computer that is disconnected,
   or all of them while this one is offline, are not tried, and say so; one
   connected again, or all of them once offline is left, are tried at once.
-- **Git.** A second protocol, `gypaete/git/1`, behind the same gate as
+- **Compression.** `gypaete/link/2` is `gypaete/link/1` with its bytes
+  compressed (`squeeze.rs`): a stream of deflate for each direction of each
+  client, flushed after all that is written, so that nothing waits. Whoever
+  dials offers both names, and the other takes the second if it knows it:
+  with a link of a build before, nothing is compressed and all works. The
+  client protocol is the same, and nothing is compressed on one computer
+  ([ADR-0068](adr/0068-a-session-has-the-size-of-the-window-it-is-used-from.md)).
+- **Git.** Another protocol, `gypaete/git/1`, behind the same gate as
   `gypaete/link/1`. It is described
   [below](#main-branches-of-two-computers).
 - **Not built yet**: trying again when the network of this computer changes,

@@ -2860,6 +2860,7 @@ dependencies = [
 name = "gypaete-link"
 version = "0.0.0"
 dependencies = [
+ "flate2",
  "getrandom 0.3.4",
  "gypaete-client",
  "gypaete-git",

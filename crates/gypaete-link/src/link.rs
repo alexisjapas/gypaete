@@ -14,8 +14,8 @@ use std::time::Duration;
 
 use gypaete_proto::local::RuntimeDir;
 use iroh::endpoint::{
-    AfterHandshakeOutcome, ConnectError, ConnectingError, Connection, ConnectionError,
-    EndpointHooks, Side, TransportErrorCode, VarInt, presets,
+    AfterHandshakeOutcome, ConnectError, ConnectOptions, ConnectingError, Connection,
+    ConnectionError, EndpointHooks, Side, TransportErrorCode, VarInt, presets,
 };
 use iroh::{Endpoint, EndpointAddr, PublicKey, SecretKey, TransportAddr};
 use serde_json::{Value, json};
@@ -30,6 +30,12 @@ use crate::pairing::Window;
 
 /// The protocol of two links: the client protocol, carried.
 pub(crate) const LINK_ALPN: &[u8] = b"gypaete/link/1";
+/// The same, compressed (ADR 0068). A computer that knows it answers with it
+/// when it is offered, and both go on without it when one does not.
+const SQUEEZED_LINK_ALPN: &[u8] = b"gypaete/link/2";
+/// What this computer answers to, in the order it chooses when several are
+/// offered.
+const ANSWERED: [&[u8]; 4] = [SQUEEZED_LINK_ALPN, LINK_ALPN, GIT_ALPN, PAIR_ALPN];
 /// The protocol of two links that are being paired.
 pub(crate) const PAIR_ALPN: &[u8] = b"gypaete/pair/1";
 
@@ -410,8 +416,7 @@ impl Link {
                 .map_err(|error| format!("cannot bind {address}: {error}"))?;
         }
         if bound.accepting {
-            let protocols = [LINK_ALPN, GIT_ALPN, PAIR_ALPN];
-            builder = builder.alpns(protocols.map(<[u8]>::to_vec).to_vec());
+            builder = builder.alpns(ANSWERED.map(<[u8]>::to_vec).to_vec());
         }
         builder.bind().await.map_err(|error| {
             let port = bound.addresses.first().map_or(0, SocketAddr::port);
@@ -484,7 +489,7 @@ impl Link {
                     }
                 };
                 match connection.alpn() {
-                    LINK_ALPN => link.serve(connection).await,
+                    LINK_ALPN | SQUEEZED_LINK_ALPN => link.serve(connection).await,
                     GIT_ALPN => link.serve_git(connection).await,
                     PAIR_ALPN => crate::pairing::asked(link, connection).await,
                     _ => connection.close(code(close::NOT_PAIRED), b"unknown protocol"),
@@ -514,6 +519,7 @@ impl Link {
                 computer.name.clone(),
                 send,
                 recv,
+                is_squeezed(&connection),
                 self.daemon.clone(),
             ));
         }
@@ -815,9 +821,10 @@ impl Link {
         // An endpoint that closes waits for the connections being made on it,
         // and answers whoever dials this computer that it is refused: none
         // is made any longer than it takes to close it.
-        let dialing = endpoint
-            .closed()
-            .run_until(endpoint.connect(target, protocol));
+        let dialing = endpoint.closed().run_until(async {
+            let connecting = endpoint.connect_with_opts(target, protocol, beside(protocol));
+            Ok::<_, ConnectError>(connecting.await?.await?)
+        });
         let connection = match tokio::time::timeout(DIAL_PATIENCE, dialing).await {
             Ok(Some(Ok(connection))) => connection,
             Ok(None) => {
@@ -972,6 +979,23 @@ pub(crate) fn refused(name: &str, reason: &ConnectionError) -> String {
     }
 }
 
+/// What is offered beside a protocol to the computer that is dialed, which
+/// chooses.
+fn beside(protocol: &[u8]) -> ConnectOptions {
+    let offered = if protocol == LINK_ALPN {
+        vec![SQUEEZED_LINK_ALPN.to_vec()]
+    } else {
+        Vec::new()
+    };
+    ConnectOptions::new().with_additional_alpns(offered)
+}
+
+/// Whether the computers at both ends of a connection compress what they
+/// send of the client protocol.
+pub(crate) fn is_squeezed(connection: &Connection) -> bool {
+    connection.alpn() == SQUEEZED_LINK_ALPN
+}
+
 /// Lets in, after the handshake, only the computers of the book, and those
 /// that come to be paired while it is asked for. Nothing of theirs reaches
 /// the link before.
@@ -987,14 +1011,14 @@ impl EndpointHooks for Gate {
             // Dialed by this computer, to a key it chose.
             return AfterHandshakeOutcome::accept();
         }
-        let disconnected = matches!(connection.alpn(), LINK_ALPN | GIT_ALPN)
+        let disconnected = matches!(connection.alpn(), LINK_ALPN | SQUEEZED_LINK_ALPN | GIT_ALPN)
             && self
                 .book
                 .borrow()
                 .computer(&connection.remote_id())
                 .is_some_and(|computer| computer.disconnected);
         let allowed = match connection.alpn() {
-            LINK_ALPN | GIT_ALPN => {
+            LINK_ALPN | SQUEEZED_LINK_ALPN | GIT_ALPN => {
                 !disconnected
                     && self
                         .book
@@ -1024,5 +1048,65 @@ impl EndpointHooks for Gate {
                 reason: reason.to_vec(),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn endpoint(answers: &[&[u8]]) -> Endpoint {
+        Endpoint::builder(presets::Minimal)
+            .clear_ip_transports()
+            .bind_addr("127.0.0.1:0")
+            .expect("an address")
+            .alpns(answers.iter().map(|alpn| alpn.to_vec()).collect())
+            .bind()
+            .await
+            .expect("an endpoint")
+    }
+
+    /// Whether both ends compress, once one that answers to `answers` was
+    /// dialed with `options`.
+    async fn squeezed(answers: &[&[u8]], options: ConnectOptions) -> (bool, bool) {
+        let (here, there) = (endpoint(&[]).await, endpoint(answers).await);
+        let address = EndpointAddr::from_parts(
+            there.id(),
+            there.bound_sockets().into_iter().map(TransportAddr::Ip),
+        );
+        let answering = tokio::spawn({
+            let there = there.clone();
+            async move {
+                let incoming = there.accept().await.expect("somebody dials");
+                let connection = incoming.await.expect("they connect");
+                let squeezed = is_squeezed(&connection);
+                connection.closed().await;
+                squeezed
+            }
+        });
+        let connecting = here
+            .connect_with_opts(address, LINK_ALPN, options)
+            .await
+            .expect("an address to dial");
+        let connection = connecting.await.expect("connected");
+        let dialed = is_squeezed(&connection);
+        connection.close(code(0), b"done");
+        let answered = answering.await.expect("it answered");
+        here.close().await;
+        there.close().await;
+        (dialed, answered)
+    }
+
+    #[tokio::test]
+    async fn two_computers_compress_when_both_know_how() {
+        assert_eq!(squeezed(&ANSWERED, beside(LINK_ALPN)).await, (true, true));
+        // One of them is of a build before this one: the computer that is
+        // dialed, then the one that dials.
+        let before = [LINK_ALPN, GIT_ALPN, PAIR_ALPN];
+        assert_eq!(squeezed(&before, beside(LINK_ALPN)).await, (false, false));
+        assert_eq!(
+            squeezed(&ANSWERED, ConnectOptions::new()).await,
+            (false, false)
+        );
     }
 }

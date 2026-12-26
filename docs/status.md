@@ -90,6 +90,10 @@ The X11 backend is compiled in but has not been tried.
   computer: a larger one and a smaller one, taken back by a key, by what is
   pasted, by a click, by the tab and by the window that has the focus again,
   and left alone by a window without its user. Not between two computers.
+- **The compression of what crosses the link** was tried with two links and two
+  daemons on one computer: a real Claude Code that was recorded, and a link of
+  the build before on either side, with which nothing is compressed. Not
+  between two computers.
 - **The other computer in the window** was tried in a window test only: a
   second daemon in the test process, behind the socket the link gives each
   computer, and a stand-in for `link.sock` that says what a link says. Its

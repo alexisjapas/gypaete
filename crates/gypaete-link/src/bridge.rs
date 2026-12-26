@@ -1,7 +1,9 @@
 //! The bytes of the client protocol, carried between the socket of a
 //! daemon and a stream of another computer (ADR 0050).
 //!
-//! They are carried as they are, but for two things the link says itself:
+//! They are compressed on the way, when both computers know how
+//! ([`crate::squeeze`]), and nothing else is done to them, but for two
+//! things the link says itself:
 //! which paired computer a connection comes from, to the daemon of this
 //! computer, after the `Hello` of the client and before anything else; and
 //! why a connection cannot be carried, to a client of this computer, in
@@ -19,6 +21,8 @@ use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio::net::UnixStream;
 
 use crate::SOFTWARE;
+use crate::link::is_squeezed;
+use crate::squeeze::{AT_ONCE, Reader, Writer};
 
 /// The longest `Hello` that is carried. One is a few dozen bytes.
 const LONGEST_HELLO: usize = 4096;
@@ -128,13 +132,16 @@ impl Daemon {
 }
 
 /// Carries a stream that another computer opened to the daemon of this
-/// one. `computer` is the name this computer gave it.
+/// one. `computer` is the name this computer gave it, and `squeezed` whether
+/// both compress what they send.
 pub(crate) async fn carry_in(
     computer: String,
-    mut send: SendStream,
-    mut recv: RecvStream,
+    send: SendStream,
+    recv: RecvStream,
+    squeezed: bool,
     daemon: Daemon,
 ) {
+    let (mut send, mut recv) = (Writer::new(send, squeezed), Reader::new(recv, squeezed));
     let Ok(hello) = hello(&mut recv).await else {
         return;
     };
@@ -142,7 +149,7 @@ pub(crate) async fn carry_in(
         tokio::select! {
             joined = daemon.once_it_runs() => joined,
             // The client is gone, or its computer.
-            _ = send.stopped() => return,
+            _ = send.inner().stopped() => return,
         }
     } else {
         daemon.connect().await
@@ -151,10 +158,10 @@ pub(crate) async fn carry_in(
         Ok(local) => local,
         Err(why) => {
             log::warn!("a client of {computer} was refused: {why}");
-            let _ = send.write_all(&refusal(SOFTWARE, &why)).await;
-            let _ = send.finish();
+            let _ = send.write(&refusal(SOFTWARE, &why)).await;
+            let _ = send.inner().finish();
             // The words are sent before the stream is let go of.
-            let _ = send.stopped().await;
+            let _ = send.inner().stopped().await;
             return;
         }
     };
@@ -186,11 +193,13 @@ pub(crate) async fn carry_out(
             .map_or_else(|| otherwise.to_owned(), |reason| closed(&reason))
     };
     let opened = async {
-        let (mut send, mut recv) = connection
+        let (send, recv) = connection
             .open_bi()
             .await
             .map_err(|error| why(&error.to_string()))?;
-        send.write_all(&hello)
+        let squeezed = is_squeezed(&connection);
+        let (mut send, mut recv) = (Writer::new(send, squeezed), Reader::new(recv, squeezed));
+        send.write(&hello)
             .await
             .map_err(|_| why("the connection was lost"))?;
         // Until the other end answers, a connection that is closed under
@@ -205,7 +214,7 @@ pub(crate) async fn carry_out(
                 reason = connection.closed() => return Err(closed(&reason)),
                 said = local_read.read(&mut more) => match said {
                     Ok(said) if said > 0 => send
-                        .write_all(&more[..said])
+                        .write(&more[..said])
                         .await
                         .map_err(|_| why("the connection was lost"))?,
                     _ => return Err("the client left".to_owned()),
@@ -213,11 +222,11 @@ pub(crate) async fn carry_out(
             }
         };
         match read {
-            Ok(Some(read)) => {
+            Ok(read) if read > 0 => {
                 first.truncate(read);
                 Ok((send, recv, first))
             }
-            Ok(None) | Err(_) => Err(why("the other computer hung up")),
+            Ok(_) | Err(_) => Err(why("the other computer hung up")),
         }
     }
     .await;
@@ -256,18 +265,26 @@ pub(crate) async fn refuse(local: UnixStream, why: &str) {
 async fn join<R, W>(
     mut local_read: R,
     mut local_write: W,
-    mut send: SendStream,
-    mut recv: RecvStream,
+    mut send: Writer<SendStream>,
+    mut recv: Reader<RecvStream>,
 ) where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
     let up = async {
-        let _ = tokio::io::copy(&mut local_read, &mut send).await;
-        let _ = send.finish();
+        let mut bytes = vec![0; AT_ONCE];
+        while let Ok(read) = local_read.read(&mut bytes).await
+            && read > 0
+            && send.write(&bytes[..read]).await.is_ok()
+        {}
+        let _ = send.inner().finish();
     };
     let down = async {
-        let _ = tokio::io::copy(&mut recv, &mut local_write).await;
+        let mut bytes = vec![0; AT_ONCE];
+        while let Ok(read) = recv.read(&mut bytes).await
+            && read > 0
+            && local_write.write_all(&bytes[..read]).await.is_ok()
+        {}
         let _ = local_write.shutdown().await;
     };
     tokio::select! {

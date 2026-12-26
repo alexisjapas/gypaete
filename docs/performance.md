@@ -596,12 +596,30 @@ had the same bytes.
 The answer was 3.5 kB of text, for which Claude Code printed 85 kB. It printed
 42 kB while its prompt was typed, and 241 kB for its animation.
 
-The messages to the client, compressed after the fact as one stream of zlib at
-level 1 that is flushed after each message, were 7 times smaller for the
-random characters, 8 for the document, 10 for the answer, 34 for the prompt
-and 32 for the animation. Nothing compresses them today, and what it would
-cost in time was not measured. Neither was any of this between two computers:
-a slower network answers later, and is asked for fewer frames.
+None of this was measured between two computers: a slower network answers
+later, and is asked for fewer frames.
+
+The table is that of a link that carries the bytes as they are, as it did
+until that day and still does with a computer whose link is older. Compressed
+(`squeeze.rs`), with the same recordings:
+
+| | On the network before | Compressed | |
+|---|---|---|---|
+| An agent that answers, shown | 644 kB | 109 kB | 5.9 times less |
+| 114 characters typed in Claude Code | 1,114 kB | 72 kB | 16 times |
+| What Claude Code animates when it starts | 6,986 kB | 280 kB | 25 times |
+| Lines of 200 random characters without end, 10 s | 72.8 MB | 15.5 MB | 4.7 times |
+
+What it costs, on the messages of these recordings, one after the other on one
+core: at worst 0.18 ms to compress a message and to read it back, for one of
+120 kB, and less than 0.01 ms on average while one types or an agent answers.
+
+A key echoed by `cat` through both links, from the client that sends it to
+the screen that shows it, 250 keys each time, a pair of links that compress and
+a pair that do not running at the same time, four times: p50 of 0.44, 0.50,
+0.50 and 0.52 ms compressed, and of 0.44, 0.50, 0.50 and 0.53 ms not. The p99
+were between 0.58 and 1.13 ms, on either side. That key took 357 bytes of the
+network, and 1,434 without.
 
 ## Not measured yet
 
