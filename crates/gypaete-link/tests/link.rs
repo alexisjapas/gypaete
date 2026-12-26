@@ -896,7 +896,7 @@ fn a_pairing_refused_in_the_window_keeps_nothing() {
     asked.answer(true).expect("yes on the laptop");
     for told in [&asked_told, &joining_told] {
         let ended = next(told);
-        assert!(matches!(ended, PairingNews::Ended(_)), "{ended:?}");
+        assert!(matches!(ended, PairingNews::Ended { .. }), "{ended:?}");
     }
     assert!(!laptop.book().contains("\"key\""), "{}", laptop.book());
     assert!(!desktop.book().contains("\"key\""), "{}", desktop.book());

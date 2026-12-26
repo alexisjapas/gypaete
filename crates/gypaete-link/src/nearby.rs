@@ -13,7 +13,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use iroh::Endpoint;
+use iroh::{Endpoint, PublicKey};
 use iroh_mdns_address_lookup::{DiscoveryEvent, MdnsAddressLookup};
 use n0_future::StreamExt as _;
 
@@ -108,6 +108,37 @@ fn heard(link: &Link, event: DiscoveryEvent) {
     }
 }
 
+/// The port on which a computer heard on the local network just now says
+/// that it is reached, if it is heard.
+pub(crate) fn heard_port(link: &Link, key: &PublicKey) -> Option<u16> {
+    let port = |addresses: &[SocketAddr]| addresses.first().map(SocketAddr::port);
+    let paired = lock(&link.nearby).get(key).and_then(|there| port(there));
+    paired.or_else(|| {
+        lock(&link.pairable)
+            .get(key)
+            .and_then(|(_, line)| port(&line.addresses))
+    })
+}
+
+/// Why a computer that is heard on the local network does not answer. mDNS
+/// has a port of its own, which firewalls often let through while they close
+/// `port`.
+pub(crate) fn behind_a_firewall(name: &str, port: u16) -> String {
+    format!(
+        "{name} is seen on this network but does not answer: its firewall probably closes UDP \
+         port {port}"
+    )
+}
+
+/// How the firewall of a computer lets the others reach `port`.
+pub(crate) fn opening(port: u16) -> String {
+    format!(
+        "To open the port: on NixOS, networking.firewall.allowedUDPPorts = [ {port} ]; with \
+         ufw, sudo ufw allow {port}/udp; with firewalld, sudo firewall-cmd --permanent \
+         --add-port={port}/udp, then sudo firewall-cmd --reload"
+    )
+}
+
 /// What a computer that waits to be paired announces, after its key and
 /// addresses: the secret of the line it shows, and the name it offers.
 const WAITING: &str = "gypaete-pairing:";
@@ -145,5 +176,16 @@ mod tests {
         );
         assert_eq!(waiting(""), None);
         assert_eq!(waiting("gypaete-pairing:00:laptop"), None);
+    }
+
+    #[test]
+    fn a_computer_seen_that_does_not_answer_is_said_to_close_its_port() {
+        let why = behind_a_firewall("laptop", 4000);
+        assert!(why.starts_with("laptop is seen"), "{why}");
+        assert!(why.contains("UDP port 4000"), "{why}");
+        let how = opening(4000);
+        assert!(how.contains("allowedUDPPorts = [ 4000 ]"), "{how}");
+        assert!(how.contains("ufw allow 4000/udp"), "{how}");
+        assert!(how.contains("--add-port=4000/udp"), "{how}");
     }
 }

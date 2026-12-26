@@ -835,6 +835,13 @@ impl Link {
                 if let Some(refused) = lock(&self.refusals).get(key) {
                     return Err(format!("{refused}, and it does not answer since"));
                 }
+                if let Some(port) = crate::nearby::heard_port(self, key) {
+                    return Err(format!(
+                        "{}. {}",
+                        crate::nearby::behind_a_firewall(&computer.name, port),
+                        crate::nearby::opening(port)
+                    ));
+                }
                 return Err(format!(
                     "{} does not answer: it may be off, on another network, or not accepting \
                      connections",

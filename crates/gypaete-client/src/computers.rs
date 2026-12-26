@@ -460,8 +460,9 @@ pub enum PairingNews {
     /// Both said yes: the other computer is called `name` here. Whether it
     /// said that it kept this one too.
     Paired { name: String, confirmed: bool },
-    /// It ended without a pairing, for this reason; nothing was kept.
-    Ended(String),
+    /// It ended without a pairing, for the reason `why`; nothing was kept.
+    /// `help` is what the user can do about it, when there is something.
+    Ended { why: String, help: Option<String> },
 }
 
 /// A pairing under way, asked of the link of this computer. Dropping it
@@ -525,13 +526,17 @@ impl Pairing {
                     let Some(news) = PairingNews::from_json(&said) else {
                         continue;
                     };
-                    let over = matches!(news, PairingNews::Paired { .. } | PairingNews::Ended(_));
+                    let over =
+                        matches!(news, PairingNews::Paired { .. } | PairingNews::Ended { .. });
                     told(news);
                     if over {
                         return;
                     }
                 }
-                told(PairingNews::Ended("the link hung up".to_owned()));
+                told(PairingNews::Ended {
+                    why: "the link hung up".to_owned(),
+                    help: None,
+                });
             })
             .map_err(|error| failed(error.to_string()))?;
         Ok(Self { stream })
@@ -553,7 +558,10 @@ impl Drop for Pairing {
 impl PairingNews {
     fn from_json(said: &serde_json::Value) -> Option<Self> {
         if let Some(why) = text(said, "error").or_else(|| text(said, "ended")) {
-            return Some(Self::Ended(why));
+            return Some(Self::Ended {
+                why,
+                help: text(said, "help"),
+            });
         }
         if let Some(line) = text(said, "line") {
             let seconds = said.get("seconds").and_then(serde_json::Value::as_u64);

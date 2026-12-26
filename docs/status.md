@@ -132,6 +132,15 @@ The X11 backend is compiled in but has not been tried.
   Replacing a link of another build was tried through `gypaete daemon
   restart`. The autostart entry was tried in a test whose
   directories are laid out as the user's, not in a real session.
+- **A computer behind its firewall** was tried by hand on 2026-12-26 with two
+  links on one computer, each in a network namespace of its own, joined by a
+  virtual cable, with a firewall that lets mDNS in and may close UDP port
+  7393. Each is listed on the other after about five seconds. Paired from the
+  one whose port is closed, they pair; asked of that one, the pairing ends
+  after 15 seconds and says that its firewall probably closes the port, and
+  how to open it. A paired computer that is heard and does not answer says the
+  same. Not tried: two real computers, ufw, firewalld, and how the words look
+  in the window.
 - **Main branches that follow each other** were tried in tests only. With two
   links and two daemons on one computer, each with directories of its own and
   a port of 127.0.0.1: a commit on either reaches the other, only the main

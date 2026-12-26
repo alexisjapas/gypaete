@@ -60,8 +60,10 @@ pub(crate) enum Step {
         from: String,
         answered: bool,
     },
-    /// It ended: paired, under this name here, or why not.
-    Over(Result<String, String>),
+    /// It ended: the other computer is paired, under this name here.
+    Paired(String),
+    /// It ended without a pairing: why, and what can be done about it.
+    NotPaired { why: String, help: Option<String> },
 }
 
 impl Workspace {
@@ -161,7 +163,10 @@ impl Workspace {
                         pairing.handle = Some(handle);
                     }
                 }
-                Err(error) => this.pairing_said(PairingNews::Ended(describe(&error)), window, cx),
+                Err(error) => {
+                    let why = describe(&error);
+                    this.pairing_said(PairingNews::Ended { why, help: None }, window, cx);
+                }
             });
             if alive.is_err() {
                 return;
@@ -198,10 +203,10 @@ impl Workspace {
                 from,
                 answered: false,
             },
-            PairingNews::Paired { name, .. } => Step::Over(Ok(name)),
-            PairingNews::Ended(why) => Step::Over(Err(why)),
+            PairingNews::Paired { name, .. } => Step::Paired(name),
+            PairingNews::Ended { why, help } => Step::NotPaired { why, help },
         };
-        if matches!(pairing.step, Step::Over(_)) {
+        if matches!(pairing.step, Step::Paired(_) | Step::NotPaired { .. }) {
             pairing.handle = None;
         }
         // The user compares the codes on both screens: this one shows it,
@@ -229,7 +234,10 @@ impl Workspace {
         match told {
             Some(Ok(())) => *answered = true,
             Some(Err(error)) => {
-                pairing.step = Step::Over(Err(format!("the link was not told: {error}")));
+                pairing.step = Step::NotPaired {
+                    why: format!("the link was not told: {error}"),
+                    help: None,
+                };
                 pairing.handle = None;
             }
             None => {}
@@ -760,13 +768,17 @@ impl Workspace {
                         );
                 }
             }
-            Step::Over(Ok(name)) => {
+            Step::Paired(name) => {
                 content = content.child(said(format!("Paired with {name}.")));
                 buttons = buttons.child(cancel("Close"));
             }
-            Step::Over(Err(why)) => {
-                content =
-                    content.child(said(format!("Not paired: {why}.")).text_color(colors.failed));
+            Step::NotPaired { why, help } => {
+                content = content
+                    .child(said(format!("Not paired: {why}.")).text_color(colors.failed))
+                    .children(
+                        help.as_ref()
+                            .map(|help| small(format!("{help}.")).text_color(colors.dim).ours()),
+                    );
                 buttons = buttons.child(cancel("Close"));
             }
         }

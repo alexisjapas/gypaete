@@ -597,8 +597,16 @@ A paired computer can do everything you can do here, its terminals included:
 pair only computers that are yours. A path given to another computer is the
 whole path there. Nothing goes through the Internet: the two computers must
 reach each other directly, on the same network, on UDP port 7393, which the
-firewall of each has to let through. On NixOS:
-`networking.firewall.allowedUDPPorts = [ 7393 ];`.
+firewall of each has to let through:
+
+- on NixOS, `networking.firewall.allowedUDPPorts = [ 7393 ];`;
+- with ufw, `sudo ufw allow 7393/udp`;
+- with firewalld, `sudo firewall-cmd --permanent --add-port=7393/udp`, then
+  `sudo firewall-cmd --reload`.
+
+A firewall that closes this port often lets through the one by which computers
+find each other: the other computer is then in the list, and does not answer.
+Gypaete says so, with the lines above.
 
 Once they are paired, the window of each shows the other too:
 

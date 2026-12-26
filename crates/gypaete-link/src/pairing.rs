@@ -35,6 +35,7 @@ use crate::book::{Computer, now};
 use crate::code::{self, Code, Line, Nonce, Secret};
 use crate::lines::{self, text};
 use crate::link::{Link, PAIR_ALPN, close, code as close_code};
+use crate::nearby;
 
 /// How long pairing waits for the other computer and for the user.
 pub(crate) const PATIENCE: Duration = Duration::from_secs(120);
@@ -86,6 +87,25 @@ struct Paired {
     name: String,
     /// Whether the other said that it kept this one.
     confirmed: bool,
+}
+
+/// Why nothing came of a pairing.
+struct NotPaired {
+    why: String,
+    /// What the user can do about it, when there is something.
+    help: Option<String>,
+}
+
+impl From<String> for NotPaired {
+    fn from(why: String) -> Self {
+        Self { why, help: None }
+    }
+}
+
+impl From<&str> for NotPaired {
+    fn from(why: &str) -> Self {
+        why.to_owned().into()
+    }
 }
 
 /// Something the other end said, or the user typed, shown as it is only
@@ -362,19 +382,21 @@ pub(crate) async fn ask<R, W>(
             let _ = reply.send(yes);
         }
         ended = &mut outcome => {
-            return say_outcome(&mut to_user, ended.unwrap_or_else(|_| Err("pairing ended".to_owned()))).await;
+            return say_outcome(&mut to_user, ended.unwrap_or_else(|_| Err("pairing ended".to_owned())).map_err(NotPaired::from)).await;
         }
     }
     let ended = outcome
         .await
         .unwrap_or_else(|_| Err("pairing ended".to_owned()));
-    say_outcome(&mut to_user, ended).await;
+    say_outcome(&mut to_user, ended.map_err(NotPaired::from)).await;
 }
 
-async fn say_outcome<W: AsyncWrite + Unpin>(to_user: &mut W, outcome: Result<Paired, String>) {
+async fn say_outcome<W: AsyncWrite + Unpin>(to_user: &mut W, outcome: Result<Paired, NotPaired>) {
     let message = match outcome {
         Ok(Paired { name, confirmed }) => json!({"paired": name, "confirmed": confirmed}),
-        Err(why) => json!({"ended": format!("{why}, and nothing was kept")}),
+        Err(NotPaired { why, help }) => {
+            json!({"ended": format!("{why}, and nothing was kept"), "help": help})
+        }
     };
     tell(to_user, message).await;
 }
@@ -497,6 +519,26 @@ pub(crate) async fn asked(link: Arc<Link>, connection: Connection) {
     let _ = outcome.send(result);
 }
 
+/// Why the computer that shows `line` does not answer, as far as can be told
+/// from here.
+fn silent(link: &Link, line: &Line) -> NotPaired {
+    let Some(port) = nearby::heard_port(link, &line.key) else {
+        return "the other computer does not answer: it may be on another network, or its \
+                firewall may let nothing in"
+            .into();
+    };
+    let name = crate::link::lock(&link.pairable)
+        .get(&line.key)
+        .map_or_else(|| "the other computer".to_owned(), |(name, _)| name.clone());
+    NotPaired {
+        why: nearby::behind_a_firewall(&name, port),
+        help: Some(format!(
+            "{}. Pairing may also work the other way round, asked from {name}",
+            nearby::opening(port)
+        )),
+    }
+}
+
 /// Pairing this computer with the one that shows `line`.
 pub(crate) async fn join<R, W>(
     link: Arc<Link>,
@@ -519,7 +561,7 @@ pub(crate) async fn join<R, W>(
     let deadline = Instant::now() + patience();
     let outcome = tokio::time::timeout_at(deadline, async {
         if line.key == link.public() {
-            return Err("this is the line of this computer itself".to_owned());
+            return Err(NotPaired::from("this is the line of this computer itself"));
         }
         let endpoint = link.endpoint().await?;
         let target = EndpointAddr::from_parts(
@@ -533,14 +575,10 @@ pub(crate) async fn join<R, W>(
         .await
         {
             Ok(Ok(connection)) => connection,
-            Ok(Err(error)) => return Err(format!("the other computer cannot be reached: {error}")),
-            Err(_) => {
-                return Err(
-                    "the other computer does not answer: it may be on another network, \
-                            or its firewall may let nothing in"
-                        .to_owned(),
-                );
+            Ok(Err(error)) => {
+                return Err(format!("the other computer cannot be reached: {error}").into());
             }
+            Err(_) => return Err(silent(&link, &line)),
         };
         let (send, recv) = connection.open_bi().await.map_err(|_| lost(&connection))?;
         let mut peer = Peer {
@@ -559,7 +597,7 @@ pub(crate) async fn join<R, W>(
         .await?;
         let hello = peer.hear().await?;
         if let Some(why) = text(&hello, "refused") {
-            return Err(printable(why));
+            return Err(printable(why).into());
         }
         let theirs: Nonce = bytes(&hello, "nonce").ok_or("the other computer said no number")?;
         peer.say(&json!({"nonce": code::hex(&nonce)})).await?;
@@ -579,9 +617,9 @@ pub(crate) async fn join<R, W>(
         }
         .await;
         peer.end().await;
-        kept
+        kept.map_err(NotPaired::from)
     })
     .await
-    .unwrap_or_else(|_| Err("the two minutes passed".to_owned()));
+    .unwrap_or_else(|_| Err("the two minutes passed".into()));
     say_outcome(&mut to_user, outcome).await;
 }

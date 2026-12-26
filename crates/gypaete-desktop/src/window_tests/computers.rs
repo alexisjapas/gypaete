@@ -673,7 +673,7 @@ fn a_computer_is_paired_closed_and_forgotten_from_the_page_of_the_computers() {
     harness.wait_for_window("it is paired", |window| {
         matches!(
             window.others.pairing.as_ref().map(|pairing| &pairing.step),
-            Some(PairingStep::Over(Ok(_)))
+            Some(PairingStep::Paired(_))
         )
     });
     assert!(joining.wait().expect("the desktop ends").success());
