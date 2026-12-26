@@ -1,4 +1,4 @@
-//! Git, as the rest of Gypaete sees it (ADR 0009).
+//! Git and GitHub, as the rest of Gypaete sees them (ADR 0009).
 //!
 //! [`Git`] is what callers depend on. [`GitCli`] is the one implementation:
 //! it runs the user's own `git` program, so that configuration, hooks,
@@ -6,6 +6,9 @@
 //! they do in their terminal. It reads git's machine-readable output and
 //! never the sentences git writes for people, which change with the locale
 //! and the version: those are only passed on, as git's own words.
+//!
+//! [`Forge`] is the same for the place where a repository is shared and its
+//! pull requests are, and [`GhCli`], which runs the user's `gh`, for GitHub.
 //!
 //! Every call runs a process and waits for it. Callers that must not wait,
 //! such as the thread that owns the state of the daemon, call from another
@@ -15,9 +18,12 @@ mod changes;
 mod cli;
 mod combine;
 mod commit;
+mod forge;
+mod gh;
 mod other;
 mod porcelain;
 mod remote;
+mod run;
 
 use std::fmt;
 use std::io;
@@ -28,6 +34,11 @@ pub use crate::changes::{
     Against, Change, ChangeKind, Changes, Extent, Line, LineKind, Lines, Part,
 };
 pub use crate::cli::GitCli;
+pub use crate::forge::{
+    Audience, Check, CheckOutcome, Discussion, Forge, ForgeError, ForgeRepository, NewPullRequest,
+    PullRequest, PullRequestReview, PullRequestState, Words,
+};
+pub use crate::gh::GhCli;
 pub use crate::other::{Source, serve_branch};
 pub use crate::remote::Published;
 

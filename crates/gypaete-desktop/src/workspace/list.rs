@@ -215,7 +215,7 @@ pub(crate) fn name_width(waits: bool) -> Pixels {
 
 impl Workspace {
     /// What the line of a place says under its name.
-    pub(super) fn words_of_place(&self, place: &Place, tabs: &[&SessionInfo]) -> Option<Voices> {
+    pub(crate) fn words_of_place(&self, place: &Place, tabs: &[&SessionInfo]) -> Option<Voices> {
         if self.end_of(place) == Some(End::Removed) {
             let badge = status::of_place(tabs.iter().copied());
             return Some(removed_in_words(badge.as_ref().map(|badge| &*badge.text)));
@@ -240,6 +240,9 @@ impl Workspace {
             && let Some(update) = self.update_in_words(place)
         {
             return Some(update);
+        }
+        if let Some(words) = self.pull_request_in_words(place, tabs) {
+            return Some(words);
         }
         if let Some(words) = self.in_the_way_on_the_line(place, tabs) {
             return Some(words);
@@ -747,7 +750,9 @@ impl Workspace {
         }
         let missing = self.is_missing(&Place::new(&name, ""));
         let agents = self.agents_of(&name);
-        let actions = menu::of_repository(&name, missing, self.is_reviewed(&name), agents);
+        let (reviewed, by_pull_request) =
+            (self.is_reviewed(&name), self.pull_requests_in_menu(&name));
+        let actions = menu::of_repository(&name, missing, reviewed, by_pull_request, agents);
         let new = menu::new_worktree(&name, agents);
         // On the other computers that have it, from the arrow beside.
         let elsewhere: Vec<Action> = self
@@ -756,7 +761,7 @@ impl Workspace {
             .filter(|there| *there != name && !self.others.is_away(there))
             .flat_map(|there| {
                 let agents = self.agents_of(&there);
-                menu::of_repository(&there, false, true, agents)
+                menu::of_repository(&there, false, true, None, agents)
                     .into_iter()
                     .filter(|action| matches!(action, Action::NewWorktree { .. }))
                     .collect::<Vec<_>>()

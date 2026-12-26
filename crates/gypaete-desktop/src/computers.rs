@@ -10,8 +10,9 @@
 pub(crate) use gypaete_client::names::{Computer, bare, computer_of, number_in};
 use gypaete_client::names::{mark_in, marks, split};
 use gypaete_client::{
-    AgentInfo, ChangedLines, Client, ClientError, CommitChanges, Comparison, CreateSession,
-    Document, JoinedMain, QueryAnswer, QuestionChange, QuestionList, ReadChange, ReadPicture,
+    AgentInfo, ChangedLines, CheckLog, Client, ClientError, CommitChanges, Comparison,
+    CreateSession, Discussion, Document, JoinedMain, OpenPullRequest, PullRequest,
+    PullRequestDraft, QueryAnswer, QuestionChange, QuestionList, ReadChange, ReadPicture,
     RemoteEvent, RemoteTerminal, RepositoryInfo, SessionId, SessionInfo, StartSession,
     WorktreeChanges, WorktreeInfo,
 };
@@ -306,6 +307,78 @@ impl Daemons {
     pub(crate) fn set_review(&self, repository: &str, on: bool) -> Result<(), ClientError> {
         let (client, repository) = self.of_name(repository)?;
         client.set_review(repository, on)
+    }
+
+    pub(crate) fn set_pull_requests(&self, repository: &str, on: bool) -> Result<(), ClientError> {
+        let (client, repository) = self.of_name(repository)?;
+        client.set_pull_requests(repository, on)
+    }
+
+    pub(crate) fn read_pull_request(
+        &self,
+        repository: &str,
+        name: &str,
+    ) -> Result<Option<PullRequest>, ClientError> {
+        let (client, repository) = self.of_name(repository)?;
+        client.read_pull_request(repository, name)
+    }
+
+    pub(crate) fn prepare_pull_request(
+        &self,
+        repository: &str,
+        name: &str,
+    ) -> Result<PullRequestDraft, ClientError> {
+        let (client, repository) = self.of_name(repository)?;
+        client.prepare_pull_request(repository, name)
+    }
+
+    pub(crate) fn open_pull_request(
+        &self,
+        repository: &str,
+        name: &str,
+        open: OpenPullRequest,
+    ) -> Result<(), ClientError> {
+        let (client, repository) = self.of_name(repository)?;
+        client.open_pull_request(repository, name, open)
+    }
+
+    pub(crate) fn read_check_log(
+        &self,
+        repository: &str,
+        name: &str,
+        job: &str,
+    ) -> Result<CheckLog, ClientError> {
+        let (client, repository) = self.of_name(repository)?;
+        client.read_check_log(repository, name, job)
+    }
+
+    pub(crate) fn read_discussions(
+        &self,
+        repository: &str,
+        name: &str,
+    ) -> Result<Vec<Discussion>, ClientError> {
+        let (client, repository) = self.of_name(repository)?;
+        client.read_discussions(repository, name)
+    }
+
+    pub(crate) fn tell_check(
+        &self,
+        repository: &str,
+        name: &str,
+        job: &str,
+    ) -> Result<(), ClientError> {
+        let (client, repository) = self.of_name(repository)?;
+        client.tell_check(repository, name, job)
+    }
+
+    pub(crate) fn tell_discussions(
+        &self,
+        repository: &str,
+        name: &str,
+        ids: Vec<String>,
+    ) -> Result<(), ClientError> {
+        let (client, repository) = self.of_name(repository)?;
+        client.tell_discussions(repository, name, ids)
     }
 
     pub(crate) fn fetch_remotes(&self, repository: &str) -> Result<(), ClientError> {

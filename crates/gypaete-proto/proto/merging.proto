@@ -132,6 +132,11 @@ message LeaveWorktree {
 // waits there, for what `RemoveWorktree` is refused for without `force`, and
 // when git refuses, as for changes of the main working tree that are in the
 // way. The branch stays, unless it was asked for too.
+//
+// Where the repository chose it (`SetPullRequests`), the forge merges the pull
+// request of the worktree, with a merge commit, and the main working tree is
+// brought forward to it. Refused then, with nothing merged, when something is
+// in its way there, or when it does not bring that commit.
 message MergeWorktree {
   // The repository: its name, or an absolute path anywhere inside it.
   string repository = 1;

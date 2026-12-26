@@ -449,6 +449,7 @@ mod tests {
             path: PathBuf::from("/code").join(name),
             order: Vec::new(),
             review: true,
+            pull_requests: false,
             first_commits: first.iter().map(|&commit| commit.to_owned()).collect(),
         }
     }

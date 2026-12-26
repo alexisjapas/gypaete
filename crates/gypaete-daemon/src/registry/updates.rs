@@ -136,6 +136,7 @@ impl Registry {
             }
             match advance.written {
                 Some(Topic::Review) => {}
+                Some(topic @ Topic::PullRequest(_)) => self.told_of_pull_request(&id, topic),
                 Some(Topic::Update) => self.updates.written(&id),
                 Some(Topic::Repair) => {}
                 Some(Topic::Dismissed) => self.proposals.told(&id),

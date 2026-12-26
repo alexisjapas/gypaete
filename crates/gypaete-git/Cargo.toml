@@ -1,6 +1,6 @@
 [package]
 name = "gypaete-git"
-description = "Git for Gypaete, through the user's own git program: repositories and their worktrees"
+description = "Git and GitHub for Gypaete, through the user's own git and gh programs: repositories, their worktrees and their pull requests"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -13,4 +13,5 @@ workspace = true
 
 [dependencies]
 rustix = { workspace = true, features = ["process"] }
+serde_json.workspace = true
 thiserror.workspace = true

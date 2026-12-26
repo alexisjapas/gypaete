@@ -12,7 +12,7 @@ use gypaete_client::Readiness;
 use super::super::super::look::{
     HEADING_SIZE, Look, SMALL_TEXT_SIZE, TITLE_SIZE, Tip, button, chip, small,
 };
-use super::{ReviewEvent, ReviewView};
+use super::{HeldPull, ReviewEvent, ReviewView};
 use crate::drawn::Named as _;
 use crate::marks::{Voucher, voucher};
 use crate::review::{self, Facts, GOOD_TO_KNOW, Page, ToLookAt, Who};
@@ -20,7 +20,8 @@ use crate::text_box::{TextBox, TextBoxEvent};
 use crate::theme::{TITLE_FONT, Words as _};
 use crate::zoom::px;
 
-/// The faces of the review of a worktree that is ready.
+/// The faces of the review of a worktree that is ready, or that has a pull
+/// request.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Face {
     /// What it does, in words, and who says it.
@@ -28,6 +29,8 @@ pub(crate) enum Face {
     Words,
     /// The changes, line by line (ADR 0032).
     Code,
+    /// Its pull request, or what opening one would send (ADR 0065).
+    PullRequest,
 }
 
 /// What the window knows that the page is made of, as of this frame.
@@ -44,6 +47,9 @@ pub(crate) struct Held {
     pub(in crate::workspace) told: Option<(Vec<String>, String)>,
     /// Who what is asked here goes to, or why nothing can go now.
     pub(in crate::workspace) to: Result<String, String>,
+    /// What merges it, or what comes in the place of that where its
+    /// repository is merged by pull request: what the button says, and why.
+    pub(in crate::workspace) next: (&'static str, &'static str),
 }
 
 /// The page in words, and what is written in it.
@@ -79,25 +85,40 @@ impl Words {
 }
 
 impl ReviewView {
-    /// Takes what the window knows of the worktree when it is ready, or
-    /// lets go of it when it is not: the page has its code alone then.
-    pub(in crate::workspace) fn hold_words(&mut self, held: Option<Held>) {
-        if held.is_none() {
-            self.words.face = Face::Code;
-        } else if self.words.held.is_none() {
-            // It became ready: its words come first.
-            self.words.face = Face::Words;
-        }
+    /// Takes what the window knows of the worktree: its review when it is
+    /// ready, and its pull request where it has one or can have one. Where
+    /// there is neither, the page has its code alone.
+    pub(in crate::workspace) fn hold(&mut self, held: Option<Held>, pull: Option<HeldPull>) {
+        let became_ready = self.words.held.is_none() && held.is_some();
         self.words.held = held;
+        self.hold_pull(pull);
+        let (words, pull) = (self.words.held.is_some(), self.pull.held.is_some());
+        if pull && std::mem::take(&mut self.pull.wanted) {
+            self.words.face = Face::PullRequest;
+        }
+        self.words.face = match self.words.face {
+            Face::PullRequest if pull => Face::PullRequest,
+            // Its words come first.
+            _ if became_ready => Face::Words,
+            Face::Words if words => Face::Words,
+            Face::PullRequest if words => Face::Words,
+            Face::PullRequest | Face::Words | Face::Code => Face::Code,
+        };
     }
 
-    /// The face that is shown, when it has two.
+    /// The face that is shown, when it has several.
     pub(crate) fn face(&self) -> Option<Face> {
-        self.words.held.as_ref().map(|_| self.words.face)
+        let has_several = self.words.held.is_some() || self.pull.held.is_some();
+        has_several.then_some(self.words.face)
     }
 
     pub(crate) fn show_face(&mut self, face: Face, cx: &mut Context<Self>) {
-        if self.words.held.is_some() && self.words.face != face {
+        let is_there = match face {
+            Face::Words => self.words.held.is_some(),
+            Face::PullRequest => self.pull.held.is_some(),
+            Face::Code => self.face().is_some(),
+        };
+        if is_there && self.words.face != face {
             self.words.face = face;
             cx.notify();
         }
@@ -152,7 +173,7 @@ impl ReviewView {
         }
     }
 
-    /// The two faces, above them.
+    /// The faces there are, above them.
     pub(super) fn faces(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let shown = self.face()?;
         let look = self.look;
@@ -172,8 +193,14 @@ impl ReviewView {
                 .flex()
                 .items_center()
                 .gap(px(4.))
-                .child(face(Face::Words, "In words", "in-words"))
-                .child(face(Face::Code, "The code", "the-code")),
+                .children(
+                    (self.words.held.is_some()).then(|| face(Face::Words, "In words", "in-words")),
+                )
+                .child(face(Face::Code, "The code", "the-code"))
+                .children(
+                    (self.pull.held.is_some())
+                        .then(|| face(Face::PullRequest, "GitHub", "on-github")),
+                ),
         )
     }
 
@@ -525,14 +552,12 @@ impl ReviewView {
     fn words_footer(&self, held: &Held, cx: &mut Context<Self>) -> Div {
         let look = self.look;
         let colors = look.colors;
-        let merge = button("words-merge", "Merge", true, look)
+        let (words, tip) = held.next;
+        let merge = button("words-merge", words, true, look)
             .named(&self.drawn, || "words-merge".to_owned())
             .relative()
             .py(px(2.))
-            .tooltip(Tip::of(
-                "Asks to merge it into main, as Merge on its line does".to_owned(),
-                look,
-            ))
+            .tooltip(Tip::of(tip.to_owned(), look))
             .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(ReviewEvent::Merge)));
         let field = self.words.ask.clone().map(|ask| {
             div()

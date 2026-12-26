@@ -2,6 +2,7 @@
 
 mod agents;
 mod closing;
+mod forge;
 mod handovers;
 mod hosts;
 mod mains;
@@ -31,6 +32,7 @@ use crate::agents::Agents;
 use crate::asked::Asked;
 use crate::combine::Joining;
 use crate::connection::{ClientLink, HostLink};
+use crate::forge::ToTell;
 use crate::handovers::Handovers;
 use crate::launcher::HostLauncher;
 use crate::messages::Messages;
@@ -41,6 +43,7 @@ use crate::records::{Record, Records};
 use crate::repositories::{Pending, Relocated, Repositories, Running};
 use crate::updates::Updates;
 use crate::usage::Usages;
+use forge::HeldFailure;
 
 use self::mains::Mains;
 use self::proposals::Proposed;
@@ -128,6 +131,12 @@ pub(crate) enum Event {
     AgentsChanged,
     /// A thread did something for the review of a worktree (ADR 0058).
     Review(Box<ReviewDone>),
+    /// A thread asked the forge what the agent of a worktree is to be told:
+    /// for a request, or because a check failed.
+    ToTell {
+        request: Option<Request>,
+        to_tell: Box<Result<ToTell, ErrorReply>>,
+    },
     /// A thread looked up what a proposal is to be checked with.
     Proposed(Box<Proposed>),
     /// A thread asks what runs, before it removes a worktree.
@@ -295,6 +304,8 @@ pub(crate) struct Registry {
     mains: Mains,
     /// The reviews of worktrees that are ready (ADR 0058).
     reviews: Reviews,
+    /// The failures of pull requests that are to be written to agents.
+    failures: Vec<HeldFailure>,
     /// What the users asked in the sessions of worktrees, for their
     /// reviewers.
     asked: Asked,
@@ -385,6 +396,7 @@ impl Registry {
             merges,
             mains: Mains::new(others),
             reviews,
+            failures: Vec::new(),
             asked,
             next_ticket: Arc::new(AtomicU64::new(1)),
             quitting: None,
@@ -575,6 +587,9 @@ impl Registry {
                 Event::Together { repository, done } => self.take_together(&repository, done),
                 Event::AgentsChanged => {
                     self.announce(&ServerEvent::AgentsChanged, Vec::new());
+                }
+                Event::ToTell { request, to_tell } => {
+                    self.tell_of_pull_request(request, *to_tell);
                 }
                 Event::Proposed(proposed) => self.take_proposal(*proposed),
                 Event::Review(done) => self.take_review(*done),

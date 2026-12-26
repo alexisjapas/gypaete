@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 
-use gypaete_git::{Against, Checkout, Git, GitError, Worktree};
+use gypaete_git::{Against, Checkout, Forge, Git, GitError, Worktree};
 use gypaete_proto::{
     Card, Comparison, ErrorCode, ErrorReply, InWorktree, PointAnswer, Readiness, RepositoryInfo,
     Review, ReviewStep, SessionId, SessionInfo, Status, Together, WorktreeInfo,
@@ -26,6 +26,7 @@ use serde_json::{Value, json};
 use crate::combine::{self, Answers};
 use crate::dry_run;
 use crate::files;
+use crate::followed::PullRequests;
 use crate::in_the_way::Trying;
 use crate::launcher::Report;
 use crate::mains::Mains;
@@ -216,6 +217,8 @@ pub(crate) struct Known {
     pub(crate) order: Vec<String>,
     /// The work of its worktrees is reviewed when it is ready (ADR 0058).
     pub(crate) review: bool,
+    /// It is merged by pull request (ADR 0065).
+    pub(crate) pull_requests: bool,
     /// The commits without a parent its main branch goes back to, which
     /// tell it on another computer (ADR 0052). Asked of git once, when it
     /// is added or, for one added before they were kept, when it is next
@@ -229,6 +232,7 @@ impl Known {
             name: self.name.clone(),
             path: self.path.to_string_lossy().into_owned(),
             review: self.review,
+            pull_requests: self.pull_requests,
             first_commits: self.first_commits.clone(),
         }
     }
@@ -237,12 +241,15 @@ impl Known {
 #[derive(Debug)]
 pub(crate) struct Repositories {
     pub(crate) git: Arc<dyn Git>,
+    pub(crate) forge: Arc<dyn Forge>,
     /// What the daemon keeps from one run to the next.
     data_dir: PathBuf,
     /// The worktrees that were said to be ready to be merged.
     ready: Marks,
     /// When the remotes were asked last, and what came of it.
     pub(crate) remotes: Remotes,
+    /// What the forge last said of the pull requests of the worktrees.
+    pub(crate) pull_requests: PullRequests,
     /// What is known of the main branches of the paired computers.
     pub(crate) mains: Mains,
     /// Which commits go together, as far as git was asked.
@@ -257,15 +264,17 @@ pub(crate) struct Repositories {
 }
 
 impl Repositories {
-    pub(crate) fn new(git: Arc<dyn Git>, data_dir: PathBuf) -> Self {
+    pub(crate) fn new(git: Arc<dyn Git>, forge: Arc<dyn Forge>, data_dir: PathBuf) -> Self {
         // Git is given the paths of worktrees from their repository, and
         // programs are started in them: whatever the directory was given
         // as, it is one place.
         let data_dir = std::path::absolute(&data_dir).unwrap_or(data_dir);
         Self {
             git,
+            forge,
             ready: Marks::new(data_dir.clone()),
             remotes: Remotes::default(),
+            pull_requests: PullRequests::open(&data_dir),
             mains: Mains::default(),
             answers: Arc::default(),
             trying: Arc::default(),
@@ -369,6 +378,7 @@ impl Repositories {
                 path: main.path.clone(),
                 order: Vec::new(),
                 review: true,
+                pull_requests: false,
                 first_commits,
             };
             let info = added.info();
@@ -448,6 +458,16 @@ impl Repositories {
         self.change(|known| {
             let found = known.iter_mut().find(|known| known.name == name);
             found.ok_or_else(|| no_repository(&name))?.review = on;
+            Ok(())
+        })
+    }
+
+    /// Keeps whether the work of the worktrees of a repository is merged by
+    /// pull request.
+    pub(crate) fn choose_pull_requests(&self, name: &str, on: bool) -> Result<(), ErrorReply> {
+        self.change(|known| {
+            let found = known.iter_mut().find(|known| known.name == name);
+            found.ok_or_else(|| no_repository(name))?.pull_requests = on;
             Ok(())
         })
     }
@@ -696,6 +716,8 @@ impl Repositories {
                                 .then(Together::default),
                             reviewed: known.review,
                             proposals: Vec::new(),
+                            pull_request: self.pull_requests.of(worktree),
+                            by_pull_request: known.pull_requests,
                             mains: if index == 0 {
                                 self.other_mains(&known, worktree)
                             } else {
@@ -1609,7 +1631,11 @@ impl Repositories {
         }
         if let Some(head) = merge {
             let main = usable(&listed[0])?;
-            self.merge(main, worktree, head)?;
+            if known.pull_requests {
+                self.merge_pull_request(&known, main, worktree, head)?;
+            } else {
+                self.merge(main, worktree, head)?;
+            }
             self.note_merged(&known.name, worktree, &main.head, head, false);
         }
         // From here on it is merged, if it was to be: whoever asked is not
@@ -1670,6 +1696,7 @@ impl Repositories {
             })?;
         // It is gone whether this is written or not, and another worktree
         // in the same place would start from a commit of its own.
+        self.pull_requests.forget(&worktree.path);
         if let Err(error) = self.ready.forget(&worktree.path) {
             log::warn!("{}", error.message);
         }
@@ -1794,6 +1821,7 @@ fn parse(text: &str) -> Result<Vec<Known>, String> {
                     .collect(),
                 // On unless it was turned off.
                 review: entry.get("review").and_then(Value::as_bool) != Some(false),
+                pull_requests: entry.get("pull_requests").and_then(Value::as_bool) == Some(true),
                 // Not there in what was written before they were kept.
                 first_commits: entry
                     .get("first_commits")
@@ -1816,6 +1844,7 @@ fn render(known: &[Known]) -> String {
                 "path": known.path.to_string_lossy(),
                 "worktrees": known.order,
                 "review": known.review,
+                "pull_requests": known.pull_requests,
                 "first_commits": known.first_commits,
             })
         })
@@ -1847,7 +1876,7 @@ pub(crate) fn usable(main: &Worktree) -> Result<&Worktree, ErrorReply> {
 
 /// What a worktree is called: the name of its directory, and nothing for
 /// the main working tree, which git lists first.
-fn name_of(index: usize, worktree: &Worktree) -> String {
+pub(crate) fn name_of(index: usize, worktree: &Worktree) -> String {
     if index == 0 {
         return String::new();
     }
@@ -2015,12 +2044,18 @@ mod tests {
 
     use super::*;
 
+    /// Nothing here asks it anything.
+    fn no_forge() -> Arc<dyn Forge> {
+        Arc::new(gypaete_git::GhCli::new("/nowhere/gh"))
+    }
+
     fn known(name: &str, path: &str) -> Known {
         Known {
             name: name.to_owned(),
             path: PathBuf::from(path),
             order: Vec::new(),
             review: true,
+            pull_requests: false,
             first_commits: Vec::new(),
         }
     }
@@ -2310,7 +2345,11 @@ mod tests {
             branches: Some(vec![names[0].clone()]),
             ..FakeGit::default()
         });
-        let repositories = Repositories::new(Arc::clone(&git) as Arc<dyn Git>, directory.clone());
+        let repositories = Repositories::new(
+            Arc::clone(&git) as Arc<dyn Git>,
+            no_forge(),
+            directory.clone(),
+        );
         repositories
             .add("/code/app", "")
             .expect("the repository is added");
@@ -2334,7 +2373,11 @@ mod tests {
 
         // Every name is taken: it is said, and nothing is made.
         let all_taken = Arc::new(FakeGit::default());
-        let full = Repositories::new(Arc::clone(&all_taken) as Arc<dyn Git>, directory.clone());
+        let full = Repositories::new(
+            Arc::clone(&all_taken) as Arc<dyn Git>,
+            no_forge(),
+            directory.clone(),
+        );
         let refused = full
             .enter_from(&unnamed, Path::new("/"), false, 7)
             .expect_err("no name is left");
@@ -2380,8 +2423,11 @@ mod tests {
     fn sessions_are_only_closed_for_a_worktree_that_can_be_removed() {
         let directory = std::env::temp_dir().join(format!("gyp-c-{}", std::process::id()));
         let removed = |git: &Arc<FakeGit>, close: &[SessionId], force: bool| {
-            let repositories =
-                Repositories::new(Arc::clone(git) as Arc<dyn Git>, directory.clone());
+            let repositories = Repositories::new(
+                Arc::clone(git) as Arc<dyn Git>,
+                no_forge(),
+                directory.clone(),
+            );
             repositories
                 .add("/code/app", "")
                 .expect("the repository is known");
@@ -2470,7 +2516,11 @@ mod tests {
     fn a_worktree_is_not_removed_under_a_session_that_runs_or_may_be_starting() {
         let directory = std::env::temp_dir().join(format!("gyp-r-{}", std::process::id()));
         let git = Arc::new(FakeGit::default());
-        let repositories = Repositories::new(Arc::clone(&git) as Arc<dyn Git>, directory.clone());
+        let repositories = Repositories::new(
+            Arc::clone(&git) as Arc<dyn Git>,
+            no_forge(),
+            directory.clone(),
+        );
         repositories
             .add("/code/app", "")
             .expect("the repository is added");

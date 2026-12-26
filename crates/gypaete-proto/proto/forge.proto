@@ -1,0 +1,208 @@
+// Pull requests: the work of a worktree on the forge its repository is
+// shared on, what is run on it there and what people say of it (ADR 0009).
+
+syntax = "proto3";
+
+package gypaete;
+
+// About the pull request of a worktree. Each asks the forge, which takes a
+// moment, but for what it says otherwise. Refused, with what to do, when the
+// program that talks to the forge is missing or nobody signed in with it.
+message PullRequestRequest {
+  // The repository: its name, or an absolute path anywhere inside it.
+  string repository = 1;
+  // The name of the worktree.
+  string name = 2;
+  oneof body {
+    // How it goes. The worktree is listed with it from then on, and the
+    // clients that subscribed are told when it changed. Reply:
+    // `PullRequestFound`.
+    ReadPullRequest read = 10;
+    // Send the branch of the worktree to its remote, as `PushBranch` does,
+    // and open a pull request for it. Reply: `PullRequestFound`.
+    OpenPullRequest open = 11;
+    // What a check that failed printed. Reply: `CheckLog`.
+    ReadCheckLog read_log = 12;
+    // What people say of it. Reply: `DiscussionList`.
+    ReadDiscussions read_discussions = 13;
+    // Have the agent of the worktree told that a check failed, with the end
+    // of its log. It is written in its terminal once it is at rest. Reply:
+    // `Ok` once the daemon holds it, refused when no agent there can be told.
+    TellCheck tell_check = 14;
+    // The same, with what people say.
+    TellDiscussions tell_discussions = 15;
+    // What is to be shown to the user before they have one opened: nothing
+    // is sent. Reply: `PullRequestDraft`.
+    PreparePullRequest prepare = 16;
+  }
+}
+
+message ReadPullRequest {}
+
+message PreparePullRequest {}
+
+// Has the work of the worktrees of a repository merged by pull request, on
+// the forge it is shared on, or on this machine (ADR 0065).
+message SetPullRequests {
+  // The repository: its name, or an absolute path anywhere inside it.
+  string repository = 1;
+  bool on = 2;
+}
+
+// A pull request that could be opened for a worktree.
+message PullRequestDraft {
+  // Who can read what is sent there.
+  enum Audience {
+    // The daemon cannot tell.
+    AUDIENCE_UNSPECIFIED = 0;
+    AUDIENCE_EVERYONE = 1;
+    // Everyone in the company it belongs to.
+    AUDIENCE_COMPANY = 2;
+    // Those who were given access.
+    AUDIENCE_MEMBERS = 3;
+  }
+  // The commit that would be sent, for `OpenPullRequest.head`.
+  string head = 1;
+  // What the agent of the worktree said of its work.
+  string title = 2;
+  string text = 3;
+  // The branch it would go into.
+  string base = 4;
+  // How many commits of that branch are not on the forge yet, and would go
+  // with it.
+  uint64 besides = 5;
+  // What the repository is called there, such as `owner/name`.
+  string repository = 6;
+  Audience audience = 7;
+}
+
+message OpenPullRequest {
+  // The commit the user agreed to send: the one the worktree was listed
+  // with. Refused when it has another one.
+  string head = 1;
+  string title = 2;
+  // What it says of itself, in Markdown. Can be empty.
+  string text = 3;
+  // Others see that it is not to be merged yet.
+  bool draft = 4;
+}
+
+message ReadCheckLog {
+  // `Check.job`.
+  string job = 1;
+}
+
+message ReadDiscussions {}
+
+message TellCheck {
+  // `Check.job`.
+  string job = 1;
+}
+
+message TellDiscussions {
+  // `Discussion.id` of each that is told. Refused when one is not there.
+  repeated string ids = 1;
+}
+
+message PullRequestFound {
+  // Absent when the branch of the worktree has none.
+  PullRequest pull_request = 1;
+}
+
+message PullRequest {
+  enum State {
+    STATE_UNSPECIFIED = 0;
+    STATE_DRAFT = 1;
+    STATE_OPEN = 2;
+    STATE_MERGED = 3;
+    // Closed without having been merged.
+    STATE_CLOSED = 4;
+  }
+  // What the people who review it decided.
+  enum Decision {
+    // Nothing, and nobody has to.
+    DECISION_UNSPECIFIED = 0;
+    // It has to be approved, and is not yet.
+    DECISION_AWAITED = 1;
+    DECISION_APPROVED = 2;
+    DECISION_CHANGES_ASKED = 3;
+  }
+  uint64 number = 1;
+  // Where a browser shows it.
+  string url = 2;
+  string title = 3;
+  State state = 4;
+  // The commit it brings, as the forge has it: the worktree can have others
+  // that were not pushed.
+  string head = 5;
+  // The branch it goes into.
+  string base = 6;
+  Decision decision = 7;
+  // It conflicts with that branch.
+  bool conflicts = 8;
+  // The forge finds nothing in the way of its merge.
+  bool can_be_merged = 9;
+  // Empty once it is merged or closed.
+  repeated Check checks = 10;
+  // How many times the agent was told by itself that a check failed.
+  uint32 told = 11;
+  // It was told of this commit, by itself or by the user.
+  bool told_of_head = 12;
+}
+
+// Something that is run on what a pull request brings.
+message Check {
+  enum Outcome {
+    OUTCOME_UNSPECIFIED = 0;
+    // It runs, or waits for its turn.
+    OUTCOME_RUNNING = 1;
+    OUTCOME_PASSED = 2;
+    OUTCOME_FAILED = 3;
+    OUTCOME_SKIPPED = 4;
+    OUTCOME_CANCELLED = 5;
+  }
+  string name = 1;
+  // What it is a part of. Empty for one that is run by another service.
+  string workflow = 2;
+  Outcome outcome = 3;
+  // Where a browser shows it.
+  string url = 4;
+  // What its log is asked for with. Empty when the forge has none.
+  string job = 5;
+}
+
+message CheckLog {
+  // The end of it, up to the failure.
+  string text = 1;
+  // There was more before.
+  bool cut = 2;
+}
+
+message DiscussionList {
+  // Those about the whole first, then those about its lines.
+  repeated Discussion discussions = 1;
+}
+
+// Something people say of a pull request, with the answers to it.
+message Discussion {
+  message Words {
+    // The account of who wrote them; empty for one that is gone.
+    string author = 1;
+    // The forge says that they have rights on the repository. Anyone can
+    // write on a public one: what they ask is not what its owner asks.
+    bool has_rights = 2;
+    // In Markdown.
+    string text = 3;
+  }
+  string id = 1;
+  // Where a browser shows it.
+  string url = 2;
+  // The file it is about; empty when it is about the whole.
+  string file = 3;
+  // The line there. 0 when it is about none, or about one that is gone.
+  uint64 line = 4;
+  // Somebody said that it is settled.
+  bool resolved = 5;
+  // The first words, then the answers.
+  repeated Words words = 6;
+}

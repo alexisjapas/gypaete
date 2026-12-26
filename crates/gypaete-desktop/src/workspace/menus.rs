@@ -120,6 +120,10 @@ impl Workspace {
                 self.disconnect_other_computer(name, disconnected, window, cx);
             }
             Action::SetReview { repository, on } => self.set_review(repository, on, window, cx),
+            Action::ShowPullRequest(place) => self.show_pull_request(&place, window, cx),
+            Action::SetPullRequests { repository, on } => {
+                self.set_pull_requests(repository, on, window, cx);
+            }
         }
     }
 

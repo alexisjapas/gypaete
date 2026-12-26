@@ -517,6 +517,7 @@ mod tests {
             name: name.to_owned(),
             path: format!("/code/{name}"),
             review: true,
+            pull_requests: false,
             first_commits: Vec::new(),
         }
     }

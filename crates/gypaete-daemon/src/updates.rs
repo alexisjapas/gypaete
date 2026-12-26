@@ -645,7 +645,7 @@ fn is_in(session: &SessionInfo, repository: &str, worktree: &str) -> bool {
 /// The session whose agent is to be asked for a worktree: the one that was
 /// chosen, the one that said it was ready, or else the last one that was
 /// created there, rather one that runs.
-fn agent_of(
+pub(crate) fn agent_of(
     worktree: &WorktreeInfo,
     chosen: Option<&SessionId>,
     sessions: &[SessionInfo],

@@ -40,6 +40,10 @@ pub(crate) enum Topic {
     /// The blocking points that the reviewer of its worktree found (ADR
     /// 0058).
     Review,
+    /// Something of the pull request of its worktree that the user sends it: a
+    /// check that failed, or what people say. The number tells one from
+    /// another.
+    PullRequest(u64),
 }
 
 impl Topic {
@@ -49,7 +53,9 @@ impl Topic {
     fn waits_for_the_end(self) -> bool {
         match self {
             Topic::Update | Topic::Repair | Topic::Review => true,
-            Topic::Handover(_) | Topic::Answer(_) | Topic::Dismissed => false,
+            Topic::Handover(_) | Topic::Answer(_) | Topic::Dismissed | Topic::PullRequest(_) => {
+                false
+            }
         }
     }
 }
@@ -215,7 +221,8 @@ impl Messages {
             | Topic::Handover(_)
             | Topic::Repair
             | Topic::Dismissed
-            | Topic::Review => true,
+            | Topic::Review
+            | Topic::PullRequest(_) => true,
         });
     }
 

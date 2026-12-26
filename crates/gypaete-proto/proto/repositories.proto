@@ -4,6 +4,7 @@ syntax = "proto3";
 
 package gypaete;
 
+import "forge.proto";
 import "merging.proto";
 import "proposals.proto";
 import "sessions.proto";
@@ -23,6 +24,8 @@ message Repository {
   // one of them is the same repository (ADR 0052). Empty while it has no
   // commit, and from a daemon that does not tell them.
   repeated string first_commits = 4;
+  // The work of its worktrees is merged by pull request (ADR 0065).
+  bool pull_requests = 5;
 }
 
 // One working tree of a repository, as git describes it.
@@ -59,6 +62,13 @@ message Worktree {
   // repository that were closed since, and waits for the user there (ADR
   // 0061). Empty for the others.
   repeated Proposal proposals = 12;
+  // The pull request of its branch, as of the last time the forge was asked
+  // (`PullRequestRequest`). Absent when it has none, and when the forge was
+  // not asked since the daemon started.
+  PullRequest pull_request = 14;
+  // The work of the worktrees of its repository is merged by pull request, as
+  // its user chose (ADR 0065): `MergeWorktree` has the forge do it.
+  bool by_pull_request = 15;
   // For the main working tree: where the main branch of the same repository
   // is on each paired computer that has something it lacks (ADR 0053).
   // Empty for the others.

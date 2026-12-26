@@ -46,7 +46,7 @@ the [user guide](guide.md).
 | Main branches of two computers that follow each other by git over the link, and "Join" when they parted | 4 | Implemented; tried in tests with two links and two daemons on one computer, not between two computers |
 | The icon of the notification area counts and tells for every paired computer | 4 | Implemented; tried in tests, and by hand with two links on one computer, not between two computers |
 | Relays, QR pairing, Android client | 4 | Planned |
-| GitHub pull requests and CI status | 6 | Planned |
+| GitHub pull requests, where a repository chose them: opened from the window, followed on the line with their checks, logs and comments, a failure told to the agent by itself and its correction pushed, a comment sent on request, merged by GitHub | 6 | Implemented. Tried in tests, of the daemon and of the window, with a stand-in for `gh`; reading was tried once with `gh` 2.108.0 on a public repository. Opening, pushing to and merging a pull request on GitHub itself were not tried |
 | macOS, push notifications, Windows, structured (ACP) mode, minimal editor, plugins | 7 | Planned |
 
 ## How far it was tried

@@ -10,6 +10,7 @@
 
 mod computers;
 mod folds;
+mod pulls;
 mod questions;
 mod review;
 mod reviewer;
@@ -33,7 +34,7 @@ use gypaete_client::{
     Proposal, RuntimeDir, SessionId, Status, Subject, WindowLink, WindowRequest, WindowSocket,
     WindowWord, window_sockets,
 };
-use gypaete_daemon::{Daemon, DaemonConfig, GitCli, HostLauncher, Launch, ThreadLauncher};
+use gypaete_daemon::{Daemon, DaemonConfig, GhCli, GitCli, HostLauncher, Launch, ThreadLauncher};
 use gypaete_term::{Modes, Palette, Rgb, Snapshot};
 
 use crate::Failure;
@@ -854,6 +855,11 @@ fn write_program(path: &std::path::Path, script: &str) {
         .expect("make it a program");
 }
 
+/// What stands in for `gh`, where a test wrote it.
+fn fake_gh(connector: &Connector) -> std::path::PathBuf {
+    connector.runtime_dir.path().join("github").join("gh")
+}
+
 /// Starts hosts as [`ThreadLauncher`] does, where an agent that the daemon
 /// starts by itself, by its name alone, is the one of the test: never that
 /// of whoever runs it.
@@ -886,6 +892,9 @@ fn daemon_config(connector: &Connector) -> DaemonConfig {
                 .env("GIT_CONFIG_GLOBAL", "/dev/null")
                 .env("GIT_CONFIG_NOSYSTEM", "1"),
         ),
+        // Nothing here goes to GitHub: a test that needs an answer of it
+        // writes this program.
+        forge: Arc::new(GhCli::new(fake_gh(connector))),
         data_dir: connector.runtime_dir.path().join("data"),
         others: None,
     }
@@ -2770,7 +2779,7 @@ fn repositories_and_worktrees_are_managed_from_the_window() {
     let offered = harness
         .window
         .update(&mut harness.cx, |window, _, _| {
-            menu::of_repository("app", false, true, &window.agents)
+            menu::of_repository("app", false, true, None, &window.agents)
         })
         .expect("window is open");
     let task = Action::NewTask {

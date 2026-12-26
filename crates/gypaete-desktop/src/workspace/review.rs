@@ -15,10 +15,11 @@ use gypaete_client::SessionInfo;
 
 use self::fix::Told;
 use self::send::Sent;
-pub(crate) use self::view::Face;
+pub(crate) use self::view::{Face, HeldPull};
 use self::view::{ReviewEvent, ReviewView};
 use super::beside::Side;
 use super::look::{Look, Tip, button, mark_color, small, small_said};
+use super::remotes::Exchange;
 use super::{End, Workspace};
 use crate::comments::Comment;
 use crate::drawn::Named as _;
@@ -147,6 +148,9 @@ impl Workspace {
                         ReviewEvent::Merge => {
                             let place = this.place.clone();
                             this.ask_to_end(&place, window, cx);
+                        }
+                        ReviewEvent::Push => {
+                            this.exchange(this.place.clone(), Exchange::Push, window, cx);
                         }
                     });
                 self.reviews.last = Some((view, place, subscription));
@@ -290,10 +294,12 @@ impl Workspace {
         let beside = &self.beside;
         let hindrance = self.commit_hindrance();
         let held = self.held_words();
+        let pull = self.held_pull(&self.place);
+        let shows_pull = view.read(cx).face() == Some(Face::PullRequest);
         view.update(cx, |view, _| {
             view.fit(look, beside.width(), beside.extent());
             view.hold_commits(hindrance);
-            view.hold_words(held);
+            view.hold(held, pull);
         });
         Some(
             div()
@@ -303,7 +309,8 @@ impl Workspace {
                 .children(self.last_words(look, cx))
                 .child(div().flex_1().min_h_0().child(view))
                 .children(self.comments_bar(look, cx))
-                .children(self.remote_bar(look, cx))
+                // What is pushed and fetched is on the page of a pull request.
+                .when(!shows_pull, |page| page.children(self.remote_bar(look, cx)))
                 .into_any_element(),
         )
     }
