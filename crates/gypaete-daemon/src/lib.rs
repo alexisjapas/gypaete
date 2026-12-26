@@ -69,7 +69,7 @@ use crate::repositories::Repositories;
 
 pub use crate::launcher::{HostLauncher, Launch, ProcessLauncher, Report, ThreadLauncher};
 // What a `DaemonConfig` is made of, for those who start a daemon.
-pub use crate::others::{Following, FromComputer, OtherComputers, PairedComputer};
+pub use crate::others::{Following, FromComputer, OtherComputers, PairedComputer, Reaching};
 pub use gypaete_git::{Forge, GhCli, Git, GitCli, Source};
 pub use gypaete_proto::local::{DATA_DIR_VARIABLE, data_dir_from_env};
 

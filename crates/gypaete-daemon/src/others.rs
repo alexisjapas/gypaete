@@ -1,5 +1,8 @@
 //! The paired computers, as the daemon follows them (ADR 0053): one thread
 //! for each, which waits to be told that something moved, there or here.
+//! A daemon that does not run there is not started, since the user may have
+//! stopped it: it is waited for, on a thread beside, as long as the computer
+//! can be reached.
 //!
 //! How they are reached is not known here: it goes through the link, which
 //! only a client of it knows.
@@ -38,6 +41,21 @@ pub enum FromComputer {
     Gone,
 }
 
+/// A connection through which the daemon of another computer is waited for.
+pub trait Reaching: Send + Sync {
+    /// Returns once its daemon answers. When none runs there, none is
+    /// started: this waits for one, until the way there is lost or this is
+    /// given up. `told` is called with what that daemon tells from the
+    /// moment [`Following::mains`] is first asked. Asked once.
+    fn wait(
+        &self,
+        told: Box<dyn Fn(FromComputer) + Send + Sync>,
+    ) -> Result<Box<dyn Following>, String>;
+
+    /// Has [`Reaching::wait`] end at once, and hangs up on what came of it.
+    fn give_up(&self);
+}
+
 /// A connection to the daemon of another computer. Dropping it hangs up.
 pub trait Following: Send {
     /// Asks where its main branches are.
@@ -51,13 +69,9 @@ pub trait OtherComputers: Send + Sync {
     /// link runs.
     fn watch(&self, told: Box<dyn Fn(Option<Vec<PairedComputer>>) + Send>);
 
-    /// Connects to the daemon of a computer. `told` is called with what it
-    /// tells from the moment [`Following::mains`] is first asked.
-    fn follow(
-        &self,
-        computer: &str,
-        told: Box<dyn Fn(FromComputer) + Send + Sync>,
-    ) -> Result<Box<dyn Following>, String>;
+    /// Begins to connect to the daemon of a computer, without waiting for
+    /// that computer.
+    fn reach(&self, computer: &str) -> Result<Arc<dyn Reaching>, String>;
 
     /// Where git fetches a repository of a computer from.
     fn source(&self, computer: &str, repository: &str) -> Result<Source, String>;
@@ -77,6 +91,10 @@ pub(crate) enum Word {
     Moved,
     /// Ask it again: whoever waits is hung up on once that is done.
     Refresh(SyncSender<()>),
+    /// The user wants no connection with it for now, or no link runs.
+    Closed,
+    /// The connection of this number is there, or could not be.
+    Reached(u64, Result<Box<dyn Following>, String>),
     /// The connection of this number told something.
     Told(u64, FromComputer),
     Stop,
@@ -124,7 +142,11 @@ pub(crate) fn start(
         events,
         words: words.clone(),
         number: 0,
+        reaching: None,
+        again: false,
+        closed: false,
         following: None,
+        answered: false,
         theirs: Vec::new(),
     };
     thread::Builder::new()
@@ -143,9 +165,23 @@ struct Follower {
     words: Sender<Word>,
     /// Numbers the connections, to tell what an earlier one still says.
     number: u64,
+    /// The connection that is not there yet, which a thread waits for.
+    reaching: Option<Arc<dyn Reaching>>,
+    /// Something said meanwhile that it can be reached.
+    again: bool,
+    /// It is not to be reached until it is said that it may answer.
+    closed: bool,
     following: Option<Box<dyn Following>>,
+    /// It told its main branches through this connection.
+    answered: bool,
     /// Where its main branches are, as it last told.
     theirs: Vec<MainBranch>,
+}
+
+impl Drop for Follower {
+    fn drop(&mut self) {
+        self.give_up();
+    }
 }
 
 /// What a batch of words comes to.
@@ -153,6 +189,8 @@ struct Follower {
 struct Batch {
     stop: bool,
     reach: bool,
+    /// It is connected since, and was not asked yet.
+    ask: bool,
     look: bool,
     /// It told something meanwhile.
     told: bool,
@@ -170,11 +208,14 @@ impl Follower {
             if batch.stop {
                 return;
             }
-            if batch.reach || (!batch.waiting.is_empty() && self.following.is_some()) {
+            if batch.reach || batch.ask || !batch.waiting.is_empty() {
                 self.ask(words, &mut batch);
             }
             if batch.stop {
                 return;
+            }
+            if batch.reach && self.following.is_none() {
+                self.reach();
             }
             if batch.look && self.following.is_some() {
                 self.look();
@@ -191,21 +232,49 @@ impl Follower {
 
     fn take(&mut self, word: Word, batch: &mut Batch) {
         match word {
-            Word::Reach => batch.reach = true,
+            Word::Reach => {
+                self.closed = false;
+                batch.reach = true;
+            }
+            Word::Closed => {
+                self.closed = true;
+                batch.reach = false;
+                self.give_up();
+            }
             Word::Moved => batch.look = true,
             Word::Refresh(done) => batch.waiting.push(done),
-            Word::Told(number, _) if number != self.number => {}
+            Word::Reached(number, _) | Word::Told(number, _) if number != self.number => {}
+            Word::Reached(_, reached) => {
+                self.reaching = None;
+                let again = std::mem::take(&mut self.again);
+                match reached {
+                    Ok(following) => {
+                        log::info!("the main branches of {} are followed", self.computer);
+                        self.following = Some(following);
+                        self.answered = false;
+                        batch.ask = true;
+                    }
+                    Err(error) => {
+                        log::info!("{} is not followed: {error}", self.computer);
+                        batch.reach |= again;
+                    }
+                }
+            }
             Word::Told(_, FromComputer::Mains(mains)) => {
                 self.theirs = mains;
                 batch.look = true;
                 batch.told = true;
             }
-            Word::Told(_, FromComputer::Gone) => self.lose(),
+            Word::Told(_, FromComputer::Gone) => batch.reach |= self.lose(),
             Word::Stop => batch.stop = true,
         }
     }
 
-    fn lose(&mut self) {
+    /// The connection is over. Whether to reach that computer again now: its
+    /// daemon may only have stopped, and is then waited for. One that never
+    /// told anything would be lost again at once, again and again.
+    fn lose(&mut self) -> bool {
+        let had_answered = std::mem::take(&mut self.answered);
         if self.following.take().is_some() {
             log::info!(
                 "the main branches of {} are not followed now",
@@ -215,24 +284,15 @@ impl Follower {
         if self.repositories.mains.gone(&self.computer) {
             let _ = self.events.send(Event::OtherMains);
         }
+        had_answered && !self.closed
     }
 
-    /// Asks where its main branches are, through a new connection when there
-    /// is none, or when the one there is does not answer any more.
+    /// Asks where its main branches are, if it is connected.
     fn ask(&mut self, words: &Receiver<Word>, batch: &mut Batch) {
-        let mut connected = false;
-        loop {
-            if self.following.is_none() {
-                if !batch.reach || std::mem::replace(&mut connected, true) {
-                    return;
-                }
-                self.connect();
-            }
-            let Some(following) = &self.following else {
-                return;
-            };
+        while let Some(following) = &self.following {
             match following.mains() {
                 Ok(mains) => {
+                    self.answered = true;
                     // What it told before it answered is older than the
                     // answer, and cannot be told from what came after: it
                     // is asked again then.
@@ -249,24 +309,53 @@ impl Follower {
                 }
                 Err(error) => {
                     log::info!("{} does not tell its main branches: {error}", self.computer);
-                    self.lose();
+                    batch.reach |= self.lose();
                 }
             }
         }
     }
 
-    fn connect(&mut self) {
+    /// Connects to it on a thread of its own, which can have to wait for as
+    /// long as no daemon runs there: this one goes on being told things.
+    fn reach(&mut self) {
+        if self.reaching.is_some() {
+            self.again = true;
+            return;
+        }
+        let reaching = match self.others.reach(&self.computer) {
+            Ok(reaching) => reaching,
+            Err(error) => {
+                log::info!("{} is not followed: {error}", self.computer);
+                return;
+            }
+        };
         self.number += 1;
         let (number, words) = (self.number, self.words.clone());
-        let told = move |said| {
-            let _ = words.send(Word::Told(number, said));
-        };
-        match self.others.follow(&self.computer, Box::new(told)) {
-            Ok(following) => {
-                log::info!("the main branches of {} are followed", self.computer);
-                self.following = Some(following);
-            }
-            Err(error) => log::info!("{} is not followed: {error}", self.computer),
+        let waiting = Arc::clone(&reaching);
+        let spawned = thread::Builder::new()
+            .name("gypaete-other-reach".to_owned())
+            .spawn(move || {
+                let tell = words.clone();
+                let told = move |said| {
+                    let _ = tell.send(Word::Told(number, said));
+                };
+                let reached = waiting.wait(Box::new(told));
+                // When nobody follows it any more, this hangs up.
+                let _ = words.send(Word::Reached(number, reached));
+            });
+        match spawned {
+            Ok(_) => self.reaching = Some(reaching),
+            Err(error) => log::error!("failed to start a thread to reach a computer: {error}"),
+        }
+    }
+
+    /// Waits for its daemon no longer.
+    fn give_up(&mut self) {
+        self.again = false;
+        if let Some(reaching) = self.reaching.take() {
+            // What it comes to is not waited for any more.
+            self.number += 1;
+            reaching.give_up();
         }
     }
 
@@ -301,5 +390,206 @@ impl Follower {
         if news {
             let _ = self.events.send(Event::OtherMains);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+    use std::sync::Mutex;
+
+    use gypaete_git::{GhCli, GitCli};
+
+    use super::*;
+
+    /// The longest a test waits for something that comes at once.
+    const PATIENCE: Duration = Duration::from_secs(20);
+
+    type Reply = Result<Box<dyn Following>, String>;
+
+    /// One attempt to connect, as the test sees it.
+    struct Attempt {
+        /// Its daemon runs, or the way there is lost; dropped, it is lost.
+        comes: Sender<Reply>,
+        told: Box<dyn Fn(FromComputer) + Send + Sync>,
+        /// Hung up on once the thread that waited has ended its wait.
+        over: Receiver<()>,
+    }
+
+    /// Computers whose daemons do not run until the test says so.
+    struct Stopped(Mutex<Sender<Attempt>>);
+
+    struct Wait {
+        attempts: Mutex<Sender<Attempt>>,
+        given_up: Sender<Reply>,
+        comes: Mutex<Receiver<Reply>>,
+    }
+
+    impl OtherComputers for Stopped {
+        fn watch(&self, _: Box<dyn Fn(Option<Vec<PairedComputer>>) + Send>) {}
+
+        fn reach(&self, _: &str) -> Result<Arc<dyn Reaching>, String> {
+            let (given_up, comes) = mpsc::channel();
+            let attempts = self.0.lock().expect("not poisoned").clone();
+            Ok(Arc::new(Wait {
+                attempts: Mutex::new(attempts),
+                given_up,
+                comes: Mutex::new(comes),
+            }))
+        }
+
+        fn source(&self, _: &str, _: &str) -> Result<Source, String> {
+            Err("nothing is fetched here".to_owned())
+        }
+    }
+
+    impl Reaching for Wait {
+        fn wait(&self, told: Box<dyn Fn(FromComputer) + Send + Sync>) -> Reply {
+            let (_waits, over) = mpsc::channel();
+            let comes = self.given_up.clone();
+            let attempt = Attempt { comes, told, over };
+            let attempts = self.attempts.lock().expect("not poisoned").clone();
+            attempts.send(attempt).expect("the test goes on");
+            let comes = self.comes.lock().expect("not poisoned");
+            comes.recv().expect("this holds a sender")
+        }
+
+        fn give_up(&self) {
+            let _ = self.given_up.send(Err("given up".to_owned()));
+        }
+    }
+
+    /// A daemon that runs, and tells that it has no main branch, or that it
+    /// cannot tell.
+    struct Runs {
+        tells: bool,
+        asked: Sender<()>,
+    }
+
+    impl Following for Runs {
+        fn mains(&self) -> Result<Vec<MainBranch>, String> {
+            let _ = self.asked.send(());
+            let answers = self.tells.then(Vec::new);
+            answers.ok_or_else(|| "it is too old".to_owned())
+        }
+    }
+
+    struct Bench {
+        words: Sender<Word>,
+        attempts: Receiver<Attempt>,
+        _events: Receiver<Event>,
+    }
+
+    impl Bench {
+        /// Follows a computer whose daemon is stopped.
+        fn new() -> Self {
+            let (tell, attempts) = mpsc::channel();
+            let (events, _events) = mpsc::sync_channel(64);
+            // No repository is known there: git is never run.
+            let nowhere = Path::new("/nowhere").to_owned();
+            let git = Arc::new(GitCli::default());
+            let repositories = Repositories::new(git, Arc::new(GhCli::new("/nowhere/gh")), nowhere);
+            let others = Arc::new(Stopped(Mutex::new(tell)));
+            let words = start("desktop".to_owned(), others, Arc::new(repositories), events);
+            Self {
+                words: words.expect("a thread"),
+                attempts,
+                _events,
+            }
+        }
+
+        fn say(&self, word: Word) {
+            self.words.send(word).expect("it is followed");
+        }
+
+        fn attempt(&self) -> Attempt {
+            let attempt = self.attempts.recv_timeout(PATIENCE);
+            attempt.expect("it is reached")
+        }
+
+        /// Returns once all that was said before was dealt with. Whether
+        /// this took less than a new worktree waits at most.
+        fn refresh(&self) -> bool {
+            let begun = Instant::now();
+            Refresher(vec![self.words.clone()]).wait();
+            begun.elapsed() < REFRESH
+        }
+    }
+
+    impl Attempt {
+        /// Its daemon runs. Returns once it was asked.
+        fn runs(&self, tells: bool) {
+            let (asked, was_asked) = mpsc::channel();
+            let daemon = Runs { tells, asked };
+            self.comes.send(Ok(Box::new(daemon))).expect("it waits");
+            was_asked.recv_timeout(PATIENCE).expect("it is asked");
+        }
+
+        fn is_over(&self) {
+            let over = self.over.recv_timeout(PATIENCE);
+            assert_eq!(over, Err(RecvTimeoutError::Disconnected));
+        }
+    }
+
+    #[test]
+    fn a_new_worktree_does_not_wait_for_a_computer_whose_daemon_is_stopped() {
+        let bench = Bench::new();
+        bench.say(Word::Reach);
+        let attempt = bench.attempt();
+        assert!(bench.refresh());
+        assert!(attempt.over.try_recv() == Err(mpsc::TryRecvError::Empty));
+
+        // It is followed once its daemon runs, without another attempt.
+        attempt.runs(true);
+        assert!(bench.refresh());
+        assert!(bench.attempts.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_daemon_that_is_waited_for_is_given_up_with_its_follower_or_its_computer() {
+        let bench = Bench::new();
+        bench.say(Word::Reach);
+        let first = bench.attempt();
+        // Disconnected, or offline.
+        bench.say(Word::Closed);
+        first.is_over();
+        assert!(bench.refresh());
+        assert!(bench.attempts.try_recv().is_err(), "not reached again");
+
+        // Connected again, then forgotten.
+        bench.say(Word::Reach);
+        let second = bench.attempt();
+        bench.say(Word::Stop);
+        second.is_over();
+    }
+
+    #[test]
+    fn a_daemon_that_stops_is_waited_for_again() {
+        let bench = Bench::new();
+        bench.say(Word::Reach);
+        let first = bench.attempt();
+        first.runs(true);
+        (first.told)(FromComputer::Gone);
+        let second = bench.attempt();
+
+        // The way there is lost meanwhile: nothing is tried until something
+        // says that it may answer.
+        second.comes.send(Err("lost".to_owned())).expect("it waits");
+        second.is_over();
+        assert!(bench.refresh());
+        assert!(bench.attempts.try_recv().is_err());
+        bench.say(Word::Reach);
+        bench.attempt();
+    }
+
+    #[test]
+    fn a_daemon_that_never_told_its_main_branches_is_not_reached_again_and_again() {
+        let bench = Bench::new();
+        bench.say(Word::Reach);
+        let first = bench.attempt();
+        first.runs(false);
+        (first.told)(FromComputer::Gone);
+        assert!(bench.refresh());
+        assert!(bench.attempts.try_recv().is_err());
     }
 }

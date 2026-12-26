@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use gypaete_daemon::{Following, FromComputer, OtherComputers, PairedComputer, Source};
+use gypaete_daemon::{OtherComputers, PairedComputer, Reaching, Source};
 
 use super::*;
 
@@ -22,11 +22,7 @@ impl OtherComputers for Away {
         }]));
     }
 
-    fn follow(
-        &self,
-        _: &str,
-        _: Box<dyn Fn(FromComputer) + Send + Sync>,
-    ) -> Result<Box<dyn Following>, String> {
+    fn reach(&self, _: &str) -> Result<Arc<dyn Reaching>, String> {
         Err("it is away".to_owned())
     }
 

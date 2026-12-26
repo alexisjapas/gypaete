@@ -99,8 +99,11 @@ async fn answer(
 /// Where the repository of that name is on this computer, and its main
 /// branch, as the daemon says.
 async fn place(daemon: &Daemon, repository: String) -> Result<(PathBuf, String), String> {
-    // Started when none runs.
-    drop(daemon.connect().await?);
+    // None is started for it: the user may have stopped it since the other
+    // computer heard that there is something to fetch.
+    if daemon.running().await?.is_none() {
+        return Err("no daemon runs there".to_owned());
+    }
     let socket = daemon.directory.daemon_socket();
     let asked = tokio::task::spawn_blocking(move || {
         let client = Client::connect(&socket, SOFTWARE, |_| {})?;

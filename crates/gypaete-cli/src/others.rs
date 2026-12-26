@@ -1,11 +1,13 @@
 //! How the daemon reaches the paired computers, whose main branches it
 //! follows (ADR 0053): as any client of this computer does, through the
-//! link. It starts none: it follows them while one runs.
+//! link. It starts nothing, neither a link here nor a daemon there: it
+//! follows them while both run.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
-use gypaete_client::{Client, ClientEvent, LinkStatus, MainBranch, link_program, watch_link};
-use gypaete_daemon::{Following, FromComputer, OtherComputers, PairedComputer, Source};
+use gypaete_client::{Client, ClientEvent, LinkStatus, MainBranch, Waiting, watch_link};
+use gypaete_daemon::{Following, FromComputer, OtherComputers, PairedComputer, Reaching, Source};
 use gypaete_proto::local::RuntimeDir;
 
 use crate::{SOFTWARE, explain, git_remote};
@@ -27,6 +29,27 @@ impl Following for Connected {
                 explain(error)
             }
         })
+    }
+}
+
+struct Reached(Waiting);
+
+impl Reaching for Reached {
+    fn wait(
+        &self,
+        told: Box<dyn Fn(FromComputer) + Send + Sync>,
+    ) -> Result<Box<dyn Following>, String> {
+        let on_event = move |event| match event {
+            ClientEvent::MainsChanged(mains) => told(FromComputer::Mains(mains)),
+            ClientEvent::Disconnected => told(FromComputer::Gone),
+            _ => {}
+        };
+        let client = self.0.wait(SOFTWARE, on_event).map_err(explain)?;
+        Ok(Box::new(Connected(client)))
+    }
+
+    fn give_up(&self) {
+        self.0.give_up();
     }
 }
 
@@ -52,20 +75,13 @@ impl OtherComputers for ThroughTheLink {
         }
     }
 
-    fn follow(
-        &self,
-        computer: &str,
-        told: Box<dyn Fn(FromComputer) + Send + Sync>,
-    ) -> Result<Box<dyn Following>, String> {
-        let on_event = move |event| match event {
-            ClientEvent::MainsChanged(mains) => told(FromComputer::Mains(mains)),
-            ClientEvent::Disconnected => told(FromComputer::Gone),
-            _ => {}
-        };
-        let program = link_program();
-        Client::connect_to_computer(&self.directory, computer, &program, SOFTWARE, on_event)
-            .map(|client| Box::new(Connected(client)) as Box<dyn Following>)
-            .map_err(explain)
+    fn reach(&self, computer: &str) -> Result<Arc<dyn Reaching>, String> {
+        let socket = self
+            .directory
+            .computer_socket(computer)
+            .ok_or_else(|| format!("{computer:?} cannot name a computer"))?;
+        let waiting = Waiting::on(&socket).map_err(explain)?;
+        Ok(Arc::new(Reached(waiting)))
     }
 
     fn source(&self, computer: &str, repository: &str) -> Result<Source, String> {

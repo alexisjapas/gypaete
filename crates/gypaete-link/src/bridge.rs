@@ -74,7 +74,7 @@ pub(crate) struct Daemon {
 
 impl Daemon {
     /// The daemon that runs; `None` when none does.
-    async fn running(&self) -> Result<Option<UnixStream>, String> {
+    pub(crate) async fn running(&self) -> Result<Option<UnixStream>, String> {
         match UnixStream::connect(self.directory.daemon_socket()).await {
             Ok(stream) => Ok(Some(stream)),
             Err(error)
