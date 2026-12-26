@@ -34,8 +34,8 @@ pub use crate::changes::{
 };
 pub use crate::cli::GitCli;
 pub use crate::forge::{
-    Check, CheckOutcome, Discussion, Forge, ForgeError, NewPullRequest, PullRequest,
-    PullRequestReview, PullRequestState, Words,
+    Audience, Check, CheckOutcome, Discussion, Forge, ForgeError, ForgeRepository, NewPullRequest,
+    PullRequest, PullRequestReview, PullRequestState, Words,
 };
 pub use crate::gh::GhCli;
 pub use crate::remote::Published;

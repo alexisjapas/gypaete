@@ -12,8 +12,8 @@ use serde_json::Value;
 
 use crate::cli::{REPOSITORY_VARIABLES, said};
 use crate::forge::{
-    Check, CheckOutcome, Discussion, Forge, ForgeError, NewPullRequest, PullRequest,
-    PullRequestReview, PullRequestState, Words,
+    Audience, Check, CheckOutcome, Discussion, Forge, ForgeError, ForgeRepository, NewPullRequest,
+    PullRequest, PullRequestReview, PullRequestState, Words,
 };
 use crate::run::{NotRun, Ran, within};
 
@@ -149,6 +149,26 @@ fn unexpected(args: &[&str], answer: &[u8]) -> ForgeError {
 }
 
 impl Forge for GhCli {
+    fn repository(&self, directory: &Path) -> Result<ForgeRepository, ForgeError> {
+        let args = [
+            "repo",
+            "view",
+            "--json",
+            "nameWithOwner,visibility,mergeCommitAllowed",
+        ];
+        let answer = self.json(directory, &args)?;
+        Ok(ForgeRepository {
+            name: text(&answer, "nameWithOwner"),
+            audience: match answer["visibility"].as_str() {
+                Some("PUBLIC") => Audience::Everyone,
+                Some("INTERNAL") => Audience::Company,
+                Some("PRIVATE") => Audience::Members,
+                _ => Audience::Unknown,
+            },
+            merge_commits: answer["mergeCommitAllowed"].as_bool() == Some(true),
+        })
+    }
+
     fn pull_requests(
         &self,
         directory: &Path,
@@ -204,6 +224,15 @@ impl Forge for GhCli {
             .rev()
             .find_map(|line| line.trim().rsplit_once("/pull/")?.1.parse().ok())
             .ok_or_else(|| unexpected(&args, &answer))
+    }
+
+    fn merge(&self, directory: &Path, number: u64, head: &str) -> Result<(), ForgeError> {
+        let number = number.to_string();
+        let head = format!("--match-head-commit={head}");
+        // Never past what the repository asks for: neither `--admin` nor
+        // `--auto`.
+        let args = ["pr", "merge", &number, "--merge", &head];
+        self.gh(directory, &args, b"", MOST_ANSWER).map(drop)
     }
 
     fn failed_log(&self, directory: &Path, job: &str) -> Result<String, ForgeError> {

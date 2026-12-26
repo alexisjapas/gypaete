@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use gypaete_git::{CheckOutcome, Forge, ForgeError, GhCli, NewPullRequest};
+use gypaete_git::{Audience, CheckOutcome, Forge, ForgeError, GhCli, NewPullRequest};
 
 /// A stand-in for `gh`, in a directory that goes away with the test. It
 /// writes down what it is run with, and does what the test says.
@@ -169,4 +169,39 @@ fn what_keeps_gh_from_answering_is_said_with_what_to_do() {
         gone.expect_err("nothing there").to_string(),
         "GitHub refused: /nowhere is no longer there"
     );
+}
+
+#[test]
+fn the_repository_is_told_with_who_can_read_it() {
+    let told = |answer: &str| {
+        let fixture = Fixture::new(&format!("echo '{answer}'"));
+        fixture.gh.repository(&fixture.root).expect("read")
+    };
+    let public =
+        told(r#"{"nameWithOwner":"ada/app","visibility":"PUBLIC","mergeCommitAllowed":true}"#);
+    assert_eq!(public.name, "ada/app");
+    assert_eq!(public.audience, Audience::Everyone);
+    assert!(public.merge_commits);
+    let private = told(r#"{"nameWithOwner":"ada/app","visibility":"PRIVATE"}"#);
+    assert_eq!(private.audience, Audience::Members);
+    assert!(!private.merge_commits);
+    assert_eq!(
+        told(r#"{"visibility":"SECRET"}"#).audience,
+        Audience::Unknown
+    );
+}
+
+#[test]
+fn only_the_commit_that_was_agreed_to_is_merged() {
+    let fixture = Fixture::new("");
+    let merged = fixture.gh.merge(&fixture.root, 7, "16e6af1");
+    merged.expect("merged");
+    let run = fixture.was_run_with();
+    assert_eq!(
+        run[..5],
+        ["pr", "merge", "7", "--merge", "--match-head-commit=16e6af1"]
+    );
+    // Neither past the rules of the repository, nor later by itself, nor with
+    // the branch.
+    assert_eq!(run.len(), 7, "{run:?}");
 }

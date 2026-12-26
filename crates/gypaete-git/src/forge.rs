@@ -124,6 +124,29 @@ pub struct NewPullRequest<'a> {
     pub draft: bool,
 }
 
+/// A repository as the forge has it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ForgeRepository {
+    /// Such as `owner/name`.
+    pub name: String,
+    pub audience: Audience,
+    /// Pull requests can be merged there with a merge commit.
+    pub merge_commits: bool,
+}
+
+/// Who can read a repository.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Audience {
+    /// In words this version does not know.
+    #[default]
+    Unknown,
+    Everyone,
+    /// Everyone in the company it belongs to.
+    Company,
+    /// Those who were given access.
+    Members,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum ForgeError {
     /// The program that talks to the forge was not found.
@@ -153,6 +176,9 @@ pub enum ForgeError {
 ///
 /// Every call goes to the network and waits for it.
 pub trait Forge: Send + Sync + fmt::Debug + 'static {
+    /// The repository that the pull requests go to.
+    fn repository(&self, directory: &Path) -> Result<ForgeRepository, ForgeError>;
+
     /// The last pull requests of a branch that has this name, there or in a
     /// fork, whatever became of them: the newest first.
     fn pull_requests(&self, directory: &Path, branch: &str)
@@ -164,6 +190,11 @@ pub trait Forge: Send + Sync + fmt::Debug + 'static {
 
     /// Opens a pull request, and answers with its number.
     fn open(&self, directory: &Path, new: NewPullRequest<'_>) -> Result<u64, ForgeError>;
+
+    /// Merges a pull request with a merge commit, if it still brings the
+    /// commit `head`. The forge can take it in without having merged it, as in
+    /// a queue: its state tells.
+    fn merge(&self, directory: &Path, number: u64, head: &str) -> Result<(), ForgeError>;
 
     /// What a [job](Check::job) that failed printed, up to its failure, and
     /// no more than about the end of it.
