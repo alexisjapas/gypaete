@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use gpui::{
     Bounds, ClickEvent, Context, Div, DragMoveEvent, FontWeight, MouseButton, MouseDownEvent,
-    Pixels, Point, SharedString, Window, div, prelude::*, px, relative,
+    Pixels, Point, SharedString, Window, div, prelude::*, relative,
 };
 use gypaete_client::SessionId;
 
@@ -21,15 +21,16 @@ use crate::split::{Layout, Room, Zone};
 use crate::status::{self, Mark};
 use crate::theme::{TITLE_FONT, Words};
 use crate::voices::Voices;
+use crate::zoom::{Px, px};
 use crate::{menu, places};
 
 /// Tabs that have less room than this next to the list keep it for
 /// themselves: what the list says already is not said again above them.
-const NARROW_TABS: Pixels = px(480.);
+const NARROW_TABS: Px = Px(480.);
 
 /// The widest a tab gets: the title a program sets can be long.
-pub(super) const TAB_WIDTH: Pixels = px(210.);
-const TAB_RADIUS: Pixels = px(6.);
+pub(super) const TAB_WIDTH: Px = Px(210.);
+const TAB_RADIUS: Px = Px(6.);
 
 /// The room on both sides of what is written on a tab.
 fn beside_name(narrow: bool) -> Pixels {
@@ -164,7 +165,7 @@ impl Workspace {
                         .min_w_0()
                         .truncate()
                         .font_family(TITLE_FONT)
-                        .text_size(if look.compact { HEADING_SIZE } else { px(19.) })
+                        .text_size(if look.compact { HEADING_SIZE } else { Px(19.) })
                         // Without the word, its color says that it is a
                         // worktree.
                         .when(narrow && attached, |name| {

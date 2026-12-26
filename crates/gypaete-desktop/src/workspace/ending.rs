@@ -1,7 +1,7 @@
 //! How a worktree comes to its end: ready to be merged, merged, or removed
 //! with git itself, and how it goes then, with its tabs.
 
-use gpui::{ClickEvent, Context, Div, ElementId, Stateful, Window, div, prelude::*, px};
+use gpui::{ClickEvent, Context, Div, ElementId, Stateful, Window, div, prelude::*};
 use gypaete_client::{AgentInfo, Review, ReviewStep, SessionId, SessionInfo, WorktreeInfo};
 
 use super::look::{
@@ -16,6 +16,7 @@ use crate::places::{self, Place};
 use crate::review;
 use crate::status::{self, Mark};
 use crate::theme::Words;
+use crate::zoom::px;
 
 /// How a worktree came to its end.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -2,17 +2,19 @@
 //! which is told by its shape as much as by its color, the sign of the
 //! theme, the eye, and the name of the window.
 
+use std::cell::RefCell;
 use std::f32::consts::{PI, TAU};
 use std::sync::Arc;
 
 use gpui::{
     Bounds, Hsla, Image, ImageFormat, IntoElement, LineCap, PathBuilder, PathStyle, Pixels, Point,
-    Rgba, Size, StrokeOptions, Window, canvas, point, prelude::*, px, size,
+    Rgba, Size, StrokeOptions, Window, canvas, point, prelude::*, size,
 };
 use gypaete_eye::{GLOBE, IRIS, LIDS, Lid, Open, PUPIL, ease};
 
 use crate::status::Mark;
 use crate::theme::Theme;
+use crate::zoom::{Px, px};
 
 /// The eye of Gypaete, as in the notification area: the same drawings.
 pub(crate) use gypaete_eye::Eye;
@@ -29,7 +31,7 @@ struct Pen<'a> {
 
 impl Pen<'_> {
     fn at(&self, x: f32, y: f32) -> Point<Pixels> {
-        self.origin + point(px(x * self.unit), px(y * self.unit))
+        self.origin + point(gpui::px(x * self.unit), gpui::px(y * self.unit))
     }
 
     fn line(&mut self, width: f32, color: Hsla, draw: impl FnOnce(&Self, &mut PathBuilder)) {
@@ -58,7 +60,7 @@ impl Pen<'_> {
     }
 
     fn circle(&self, path: &mut PathBuilder, (x, y): (f32, f32), radius: f32) {
-        let radii = point(px(radius * self.unit), px(radius * self.unit));
+        let radii = point(gpui::px(radius * self.unit), gpui::px(radius * self.unit));
         let (left, right) = (self.at(x - radius, y), self.at(x + radius, y));
         path.move_to(left);
         path.arc_to(radii, px(0.), false, true, right);
@@ -68,16 +70,17 @@ impl Pen<'_> {
 }
 
 /// A square of `side` in which `draw` draws.
-fn drawing(side: Pixels, draw: impl FnOnce(&mut Pen<'_>) + 'static) -> impl IntoElement {
+fn drawing(side: impl Into<Pixels>, draw: impl FnOnce(&mut Pen<'_>) + 'static) -> impl IntoElement {
     drawing_of(side, SIDE, draw)
 }
 
 /// The same, for a drawing given in this many units.
 fn drawing_of(
-    side: Pixels,
+    side: impl Into<Pixels>,
     units: f32,
     draw: impl FnOnce(&mut Pen<'_>) + 'static,
 ) -> impl IntoElement {
+    let side = side.into();
     canvas(
         |_, _, _| {},
         move |bounds: Bounds<Pixels>, (), window, _| {
@@ -93,7 +96,7 @@ fn drawing_of(
 }
 
 /// How wide the edge of the tab of an agent is.
-pub(crate) const EDGE: Pixels = px(4.);
+pub(crate) const EDGE: Px = Px(4.);
 
 /// The edge on the left of the tab of an agent, in its colors from the top to
 /// the bottom, for what is `relative` and rounded by `radius` inside of its
@@ -156,7 +159,9 @@ fn draw_lids(pen: &mut Pen<'_>, color: Hsla, turn: f32) {
     const INSIDE: f32 = 10.31;
     const ENDS: [f32; 2] = [172., 332.];
     let (angle, pupil) = lids_at(turn);
-    let radii = |pen: &Pen<'_>, radius: f32| point(px(radius * pen.unit), px(radius * pen.unit));
+    let radii = |pen: &Pen<'_>, radius: f32| {
+        point(gpui::px(radius * pen.unit), gpui::px(radius * pen.unit))
+    };
     pen.fill(color, |pen, path| {
         for lid in [0., PI] {
             let [from, to] = ENDS.map(|end| {
@@ -226,7 +231,7 @@ fn draw_still_lids(pen: &mut Pen<'_>, color: Hsla, lids: StillLids) {
             return;
         }
         let half = (radius * radius - (cut - middle).powi(2)).sqrt();
-        let radii = point(px(radius * pen.unit), px(radius * pen.unit));
+        let radii = point(gpui::px(radius * pen.unit), gpui::px(radius * pen.unit));
         path.move_to(pen.at(8. - half, cut));
         path.arc_to(radii, px(0.), cut < middle, false, pen.at(8. + half, cut));
         path.close();
@@ -234,17 +239,17 @@ fn draw_still_lids(pen: &mut Pen<'_>, color: Hsla, lids: StillLids) {
 }
 
 /// The mark of what works, as large as `side`: for what takes a while.
-pub(crate) fn lids(side: Pixels, color: Hsla, turn: f32) -> impl IntoElement {
+pub(crate) fn lids(side: impl Into<Pixels>, color: Hsla, turn: f32) -> impl IntoElement {
     drawing(side, move |pen| draw_lids(pen, color, turn))
 }
 
 /// The side of the mark of a session, where there is room for its words.
-pub(crate) const MARK: Pixels = px(SIDE);
+pub(crate) const MARK: Px = Px(SIDE);
 
 /// The mark of the state of a session. `pupil` is for the one that waits,
 /// and `turn` for the one that moves: how far it is, from 0 to 1.
 pub(crate) fn mark(
-    side: Pixels,
+    side: impl Into<Pixels>,
     mark: Mark,
     color: Hsla,
     pupil: Hsla,
@@ -357,7 +362,7 @@ pub(crate) enum Voucher {
 }
 
 /// The mark of who stands behind what is said, of `side`.
-pub(crate) fn voucher(voucher: Voucher, side: Pixels, color: Hsla) -> impl IntoElement {
+pub(crate) fn voucher(voucher: Voucher, side: impl Into<Pixels>, color: Hsla) -> impl IntoElement {
     drawing(side, move |pen| match voucher {
         Voucher::Checked => {
             // A round seal with notches, and a tick in it.
@@ -529,7 +534,7 @@ pub(crate) fn sliders(color: Hsla) -> impl IntoElement {
 }
 
 /// The side of the sign of a theme.
-pub(crate) const SIGN: Pixels = px(20.);
+pub(crate) const SIGN: Px = Px(20.);
 
 /// The sign of a theme: a sun that is the eye of the bird, among blades, or
 /// a Roman crescent, horns up, that holds a pupil narrowed to a slit.
@@ -561,7 +566,8 @@ pub(crate) fn sign(theme: Theme, color: Hsla) -> impl IntoElement {
         }
         Theme::Dark => {
             pen.fill(color, |pen, path| {
-                let radii = |radius: f32| point(px(radius * pen.unit), px(radius * pen.unit));
+                let radii =
+                    |radius: f32| point(gpui::px(radius * pen.unit), gpui::px(radius * pen.unit));
                 let [left, right] = [1., 15.].map(|x| pen.at(x, 6.2));
                 path.move_to(right);
                 path.arc_to(radii(7.18), px(0.), true, true, left);
@@ -627,7 +633,7 @@ pub(crate) fn moving_eye(eye: Eye, pose: Pose) -> Option<impl IntoElement> {
                         pen.at(x, y)
                     }
                 };
-                let radius = px(lid.outside * pen.unit);
+                let radius = gpui::px(lid.outside * pen.unit);
                 let [from, to] = lid.ends;
                 path.move_to(at(from));
                 path.arc_to(point(radius, radius), px(0.), false, true, at(to));
@@ -641,17 +647,59 @@ pub(crate) fn moving_eye(eye: Eye, pose: Pose) -> Option<impl IntoElement> {
 
 /// The side of the eye next to the name of the window, and that of the one
 /// on a page that shows no terminal.
-pub(crate) const SMALL_EYE: Pixels = px(32.);
-pub(crate) const LARGE_EYE: Pixels = px(96.);
+pub(crate) const SMALL_EYE: Px = Px(32.);
+pub(crate) const LARGE_EYE: Px = Px(96.);
 
 /// The name of the window, in the capitals of the font of titles, whose A
 /// has no bar. How large the drawing is, and the drawing in the color of
 /// each theme.
-pub(crate) const WORDMARK: Size<Pixels> = size(px(104.9), px(17.));
+pub(crate) const WORDMARK: Size<Px> = size(Px(104.9), Px(17.));
+
+/// A drawing as large as it is shown. GPUI turns one into pixels at the size
+/// it says it has: it is made to say the one it has with the zoom, once for
+/// each zoom, as an image is known by its content.
+struct Drawing {
+    /// The drawing, without the words that say its size.
+    around: [String; 2],
+    size: Size<Px>,
+    last: RefCell<Option<(Size<Pixels>, Arc<Image>)>>,
+}
+
+impl Drawing {
+    /// The one that says its size with `said`, to be shown at `size`.
+    fn new(drawing: &str, said: &str, size: Size<Px>) -> Self {
+        let (before, after) = drawing.split_once(said).unwrap_or((drawing, ""));
+        Self {
+            around: [before.to_owned(), after.to_owned()],
+            size,
+            last: RefCell::default(),
+        }
+    }
+
+    fn image(&self) -> Arc<Image> {
+        let size = self.size.map(Px::on_screen);
+        let mut last = self.last.borrow_mut();
+        if let Some((_, image)) = last.as_ref().filter(|(of, _)| *of == size) {
+            return image.clone();
+        }
+        let [before, after] = &self.around;
+        let said = size_in_words(size);
+        let drawing = format!("{before}{said}{after}").into_bytes();
+        let image = Arc::new(Image::from_bytes(ImageFormat::Svg, drawing));
+        *last = Some((size, image.clone()));
+        image
+    }
+}
+
+/// How a drawing says its size.
+fn size_in_words(size: Size<Pixels>) -> String {
+    let Size { width, height } = size.map(Pixels::as_f32);
+    format!(r#"width="{width}" height="{height}""#)
+}
 
 pub(crate) struct Wordmark {
-    light: Arc<Image>,
-    dark: Arc<Image>,
+    light: Drawing,
+    dark: Drawing,
 }
 
 impl Wordmark {
@@ -660,7 +708,8 @@ impl Wordmark {
             let color = u32::from(Rgba::from(theme.colors().text)) >> 8;
             let drawing =
                 include_str!("wordmark.svg").replacen("currentColor", &format!("#{color:06x}"), 1);
-            Arc::new(Image::from_bytes(ImageFormat::Svg, drawing.into_bytes()))
+            let said = size_in_words(WORDMARK.map(|side| gpui::px(side.0)));
+            Drawing::new(&drawing, &said, WORDMARK)
         };
         Self {
             light: drawn(Theme::Light),
@@ -670,15 +719,15 @@ impl Wordmark {
 
     pub(crate) fn of(&self, theme: Theme) -> Arc<Image> {
         match theme {
-            Theme::Light => self.light.clone(),
-            Theme::Dark => self.dark.clone(),
+            Theme::Light => self.light.image(),
+            Theme::Dark => self.dark.image(),
         }
     }
 }
 
 /// The drawings of the eye, for the sizes the window has them at. An image
-/// is known by its content: they are made once.
-pub(crate) struct Eyes([(Arc<Image>, Arc<Image>); 5]);
+/// is known by its content: they are made once for each zoom.
+pub(crate) struct Eyes([(Drawing, Drawing); 5]);
 
 impl Eyes {
     pub(crate) fn new() -> Self {
@@ -691,30 +740,21 @@ impl Eyes {
             include_str!("../../gypaete-tray/icons/gypaete-eye-asleep.svg"),
         ];
         Self(drawings.map(|drawing| {
-            // GPUI turns a drawing into pixels at the size it says it has:
-            // it is made to say the one it is shown at.
-            let sized = |side: Pixels| {
-                let side = side.as_f32();
-                let drawing = drawing.replacen(
-                    r#"width="64" height="64""#,
-                    &format!(r#"width="{side}" height="{side}""#),
-                    1,
-                );
-                Arc::new(Image::from_bytes(ImageFormat::Svg, drawing.into_bytes()))
-            };
+            let sized =
+                |side: Px| Drawing::new(drawing, r#"width="64" height="64""#, size(side, side));
             (sized(SMALL_EYE), sized(LARGE_EYE))
         }))
     }
 
     pub(crate) fn small(&self, eye: Eye) -> Arc<Image> {
-        self.find(eye).0.clone()
+        self.find(eye).0.image()
     }
 
     pub(crate) fn large(&self, eye: Eye) -> Arc<Image> {
-        self.find(eye).1.clone()
+        self.find(eye).1.image()
     }
 
-    fn find(&self, eye: Eye) -> &(Arc<Image>, Arc<Image>) {
+    fn find(&self, eye: Eye) -> &(Drawing, Drawing) {
         let [awake, working, busy, attention, asleep] = &self.0;
         match eye {
             Eye::Awake => awake,
@@ -761,7 +801,7 @@ mod tests {
     fn the_name_is_as_large_as_it_is_said_to_be() {
         let Size { width, height } = WORDMARK;
         let drawing = include_str!("wordmark.svg");
-        let said = format!(r#"width="{}" height="{}""#, width.as_f32(), height.as_f32());
+        let said = format!(r#"width="{}" height="{}""#, width.0, height.0);
         assert!(drawing.contains(&said), "{said}");
         // Its color is that of the theme.
         let wordmark = Wordmark::new();

@@ -8,7 +8,7 @@
 use gpui::{
     AnyElement, App, ClickEvent, Context, CursorStyle, Decorations, Div, MouseButton,
     MouseDownEvent, MouseMoveEvent, Pixels, ResizeEdge, Size, Tiling, Window, WindowControls, div,
-    prelude::*, px,
+    prelude::*,
 };
 #[cfg(target_os = "linux")]
 use gpui::{
@@ -22,11 +22,12 @@ use super::look::{Look, Tip, touched};
 use crate::drawn::Named as _;
 use crate::marks::{self, WindowSign};
 use crate::settings::{Frame, Settings};
+use crate::zoom::{Px, px};
 
 /// How near its edge the pointer gives the window another size, and how
 /// near a corner it does it both ways.
-const EDGE: Pixels = px(5.);
-const CORNER: Pixels = px(14.);
+const EDGE: Px = Px(5.);
+const CORNER: Px = Px(14.);
 /// How far the pointer goes with the button down before the window follows:
 /// a hand that clicks is not still.
 const FOLLOWS_AFTER: f32 = 4.;
@@ -118,7 +119,7 @@ fn keeps_the_size(compositor: &str, desktop: Option<&str>) -> bool {
 /// has changed by the time it comes.
 #[cfg(target_os = "linux")]
 fn have_the_desktop_measure_again(cx: &mut App) {
-    let one_pixel = Bounds::new(point(px(0.), px(0.)), size(px(1.), px(1.)));
+    let one_pixel = Bounds::new(point(px(0.), px(0.)), size(gpui::px(1.), gpui::px(1.)));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(one_pixel)),
         titlebar: None,

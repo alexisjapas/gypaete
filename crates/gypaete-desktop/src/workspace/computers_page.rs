@@ -8,7 +8,7 @@
 
 use gpui::{
     AnyElement, ClickEvent, ClipboardItem, Context, Div, Entity, MouseButton, MouseDownEvent,
-    SharedString, Subscription, Task, Window, div, prelude::*, px,
+    SharedString, Subscription, Task, Window, div, prelude::*,
 };
 use gypaete_client::{
     Pairing, PairingNews, ask_link, link_is_running, link_program, replace_link, start_link,
@@ -24,6 +24,7 @@ use crate::drawn::Named as _;
 use crate::menu::Action;
 use crate::text_box::{TextBox, TextBoxEvent};
 use crate::theme::{PAGE_TITLE_SIZE, TITLE_FONT, Words};
+use crate::zoom::px;
 
 /// What the line the other computer shows starts with, when it is copied
 /// with the command that types it in a terminal.

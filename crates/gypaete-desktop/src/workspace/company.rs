@@ -2,9 +2,7 @@
 //! said between the tabs and the terminal, where it covers nothing and takes
 //! no key. Nothing is prevented, and nothing has to be answered.
 
-use gpui::{
-    AnyElement, ClickEvent, Context, FontWeight, SharedString, Window, div, prelude::*, px,
-};
+use gpui::{AnyElement, ClickEvent, Context, FontWeight, SharedString, Window, div, prelude::*};
 use gypaete_client::{AgentInfo, SessionId, SessionInfo};
 
 use super::Workspace;
@@ -12,6 +10,7 @@ use super::look::{Look, button, small};
 use crate::drawn::Named as _;
 use crate::places::Place;
 use crate::status;
+use crate::zoom::px;
 
 /// Whether an agent that can write runs in a session: a reviewer cannot, its
 /// tools that write are denied. One that was typed in a terminal is not

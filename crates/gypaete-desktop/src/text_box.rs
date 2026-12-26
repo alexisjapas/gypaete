@@ -11,8 +11,10 @@ use gpui::{
     EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, Hsla,
     InspectorElementId, KeyDownEvent, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
     Pixels, Point, SharedString, Style, TextAlign, TextRun, TextStyle, UTF16Selection,
-    UnderlineStyle, Window, WrappedLine, div, fill, point, prelude::*, px, relative, size,
+    UnderlineStyle, Window, WrappedLine, div, fill, point, prelude::*, relative, size,
 };
+
+use crate::zoom::{Px, px};
 
 /// What is written, and where typing goes in it. Places in it are in bytes,
 /// between two characters.
@@ -473,7 +475,7 @@ impl EntityInputHandler for TextBox {
         let at = drawn.position(self.text.within_units(&range).start);
         Some(Bounds::new(
             drawn.origin + at,
-            size(CURSOR_WIDTH, drawn.line_height),
+            size(CURSOR_WIDTH.on_screen(), drawn.line_height),
         ))
     }
 
@@ -489,7 +491,7 @@ impl EntityInputHandler for TextBox {
     }
 }
 
-const CURSOR_WIDTH: Pixels = px(2.);
+const CURSOR_WIDTH: Px = Px(2.);
 
 /// The lines of a text as they are drawn, each on as many rows as it takes.
 struct DrawnText {
@@ -713,7 +715,10 @@ impl Element for Written {
             let at = text
                 .as_ref()
                 .map_or(Point::default(), |text| drawn.position(text.cursor));
-            let cursor = Bounds::new(drawn.origin + at, size(CURSOR_WIDTH, drawn.line_height));
+            let cursor = Bounds::new(
+                drawn.origin + at,
+                size(CURSOR_WIDTH.on_screen(), drawn.line_height),
+            );
             window.paint_quad(fill(cursor, inks.cursor));
         }
         if text.is_none() {

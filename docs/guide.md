@@ -68,10 +68,12 @@ by side.
 | Ctrl+Shift+D | Shows the changes of the working tree |
 | Ctrl+Shift+Q | Shows or hides the question of the agent on the screen; else all that waits for you |
 | Ctrl+Shift+C, Ctrl+Shift+V | Copy, paste |
-| Ctrl+plus, Ctrl+minus, Ctrl+0 | Larger, smaller, back to the size of before: the terminals and what is read beside them |
+| Ctrl+plus, Ctrl+minus, Ctrl+0 | Larger, smaller, back to the size of before: the whole window |
 
-- **The zoom** makes the terminals larger or smaller, and the changes, the
-  sheets and the questions; the list, the tabs and the buttons keep their size.
+- **The zoom** makes the whole window larger or smaller: the terminals, the
+  list, the tabs, the buttons, the menus and what is read beside the terminals.
+  When the zoom leaves too little room for the words of the list, it is folded
+  until there is room again.
   It goes from 50% to 300%, by the steps of a browser, and is one for every
   window. The next window opens with it. Ctrl+= and Ctrl+Shift+= are Ctrl+plus
   too, for the layouts that have plus under Shift, and so are the plus and the

@@ -792,7 +792,7 @@ impl Harness {
                 let view = view.read(cx);
                 let layout = view.layout.expect("a frame was drawn");
                 (
-                    measure_cell(&view.font, view.font_size * zoom::factor(window), window),
+                    measure_cell(&view.font, view.font_size * zoom::factor(), window),
                     layout.origin,
                 )
             })
@@ -6197,6 +6197,59 @@ fn remove_a_worktree(harness: &mut Harness, name: &str) {
     harness.act(|window, w, cx| window.choose(remove, w, cx));
     harness.draw();
     harness.press("enter");
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn the_bird_is_whole_at_every_zoom() {
+    let mut harness = Harness::start("printf one; cat");
+    harness.resize(1000., 600.);
+    harness.wait_until("the first session", |snapshot| {
+        snapshot.row_text(0) == "one"
+    });
+    harness.act(|window, _, _| window.leave_nothing_to_chance(1, 1));
+    let app = add_a_repository(&mut harness, "app");
+    add_a_worktree(&mut harness, &app, "old");
+    remove_a_worktree(&mut harness, "old");
+    harness.wait_for_window("its line falls", |window| {
+        window.has_bones() && window.worktrees.len() == 1
+    });
+
+    // One moment of it, at several zooms: there is as much of the bird in
+    // each as its size says. With gaps between its parts, there is less.
+    let bird = |harness: &mut Harness, percent: u16| {
+        gallery::zoom_to(harness, percent);
+        let image = harness.picture(&format!("bones_at_{percent}"));
+        // Its wings, its breast and its legs.
+        let colors =
+            [0x45_3b_4a, 0x2f_26_34, 0xea_c5_92, 0xcf_7a_3d, 0xe3_9a_58].map(Rgb::from_hex);
+        let is_of_it = |pixel: &&image::Rgba<u8>| {
+            let [red, green, blue, _] = pixel.0;
+            colors.iter().any(|of| {
+                let far = [
+                    red.abs_diff(of.r),
+                    green.abs_diff(of.g),
+                    blue.abs_diff(of.b),
+                ];
+                far.iter().all(|far| *far <= 1)
+            })
+        };
+        image.pixels().filter(is_of_it).count() as f32
+    };
+    let mut whole = 0.;
+    for _ in 0..60 {
+        harness.cx.advance_clock(Duration::from_millis(250));
+        whole = bird(&mut harness, 100);
+        if whole > 400. {
+            break;
+        }
+    }
+    assert!(whole > 400., "the bird is there: {whole}");
+    for percent in [110, 150, 200] {
+        let zoom = f32::from(percent) / 100.;
+        let share = bird(&mut harness, percent) / (whole * zoom * zoom);
+        assert!((0.93..1.07).contains(&share), "{share} at {percent}%");
+    }
 }
 
 #[test]

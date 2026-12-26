@@ -19,18 +19,19 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 
-use gpui::{App, FontFeatures, Global, Hsla, Pixels, Styled, px};
+use gpui::{App, FontFeatures, Global, Hsla, Styled};
 use gypaete_marble::Stone;
 use gypaete_term::{Palette, Rgb};
 
 use crate::terminal_element::to_hsla;
+use crate::zoom::Px;
 
 /// The font of everything that is not a terminal.
 pub(crate) const TEXT_FONT: &str = "Alegreya Sans";
 /// The font of titles: the capitals of Roman inscriptions.
 pub(crate) const TITLE_FONT: &str = "Marcellus";
 /// How large the title of a page is: what is shown where there is no terminal.
-pub(crate) const PAGE_TITLE_SIZE: Pixels = px(26.);
+pub(crate) const PAGE_TITLE_SIZE: Px = Px(26.);
 
 /// The words of the application itself are in small capitals: its buttons,
 /// its menus, the names of its parts and the few words that say a state. A

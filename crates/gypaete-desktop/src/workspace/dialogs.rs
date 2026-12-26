@@ -2,8 +2,8 @@
 //! what cannot be done, and what is about to be removed, merged or closed.
 
 use gpui::{
-    ClickEvent, Context, Div, MouseButton, MouseDownEvent, Pixels, SharedString, Stateful, Window,
-    deferred, div, prelude::*, px,
+    ClickEvent, Context, Div, MouseButton, MouseDownEvent, SharedString, Stateful, Window,
+    deferred, div, prelude::*,
 };
 use gypaete_client::{Comparison, ReviewStep, SessionId};
 
@@ -17,6 +17,7 @@ use crate::places::Place;
 use crate::status::{self, Mark};
 use crate::theme::TITLE_FONT;
 use crate::voices::Voices;
+use crate::zoom::{Px, px};
 
 /// What the window says or asks, over everything else, until it is answered:
 /// with a key, or with a click.
@@ -596,14 +597,17 @@ impl Workspace {
                 div()
                     .truncate()
                     .font_family(TITLE_FONT)
-                    .text_size(if look.compact { px(17.) } else { TITLE_SIZE })
+                    .text_size(if look.compact { Px(17.) } else { TITLE_SIZE })
                     .child(SharedString::from(title)),
             )
             .child(content)
             .child(
                 div()
                     .flex()
+                    // Zoomed, they may not have the room to be side by side.
+                    .flex_wrap()
                     .items_center()
+                    .justify_end()
                     .gap(px(8.))
                     .child(
                         small(keys)
@@ -618,7 +622,7 @@ impl Workspace {
 }
 
 /// As wide as what is asked can be.
-const DIALOG_WIDTH: Pixels = px(460.);
+const DIALOG_WIDTH: Px = Px(460.);
 
 /// What the window asks, or says, once it is put in words.
 struct Question {

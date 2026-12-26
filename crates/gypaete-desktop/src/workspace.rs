@@ -941,7 +941,7 @@ impl Workspace {
 
     /// Folds the list to the marks of its places, or unfolds it.
     pub(crate) fn toggle_list(&mut self, cx: &mut Context<Self>) {
-        self.panel.folded = !self.panel.folded;
+        self.panel.toggle();
         self.panel.keep(cx);
         cx.notify();
     }

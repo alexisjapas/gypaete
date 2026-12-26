@@ -397,9 +397,10 @@ impl Layout {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{point, px, size};
+    use gpui::{point, size};
 
     use super::*;
+    use crate::zoom::px;
 
     fn id(name: &str) -> SessionId {
         SessionId::new(name)
