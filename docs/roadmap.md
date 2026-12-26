@@ -422,7 +422,8 @@ have the command line alone first.
    again or forgotten after a question, and pairing is done in both
    directions, with the computers of the local network that wait to be
    paired ([ADR-0062](adr/0062-the-computers-are-kept-on-a-page-of-the-window.md)).
-   The icon of every computer is not built.
+   Built too: the icon counts and tells for every computer, tried in tests
+   and between two links on one computer, not yet between two real ones.
 4. **Another network**: the choice of a relay.
 
 - Android supervision client: session status, the agent's terminal, sending a

@@ -2912,6 +2912,7 @@ dependencies = [
  "log",
  "resvg",
  "rustix",
+ "serde_json",
  "zbus 5.19.0",
 ]
 

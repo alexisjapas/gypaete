@@ -42,7 +42,8 @@ the [user guide](guide.md).
 | Two computers of one user: `gypaete-link`, pairing in a terminal by six digits shown on both, forgetting a computer, accepting turned off, and `gypaete --computer <name>` | 4 | Implemented without the window; tried in tests and by hand with two computers on one, on the loopback interface. Finding them by mDNS is not tried |
 | The other computer in the window: one connection to each, a repository of both shown once, its worktrees labelled with its name and grayed while it does not answer, the arrow beside the "+", what waits there in the panel, and whether this computer is open and to how many it is connected | 4 | Implemented, tried in tests only, with a second daemon and a stand-in for the link |
 | The page "Computers", opened by the indicator: this computer open, closed or offline, a computer disconnected and connected again, pairing in both directions with the computers of the local network that wait to be paired, forgetting a computer after a question, a link of another build said and restarted | 4 | Implemented; tried with two links on one computer, in a window test and by hand, not between two computers. What was not tried is said below |
-| The icon for the other computer, main branches that follow each other, relays, QR pairing, Android client | 4 | Planned |
+| The icon of the notification area counts and tells for every paired computer | 4 | Implemented; tried in tests, and by hand with two links on one computer, not between two computers |
+| Main branches that follow each other, relays, QR pairing, Android client | 4 | Planned |
 | GitHub pull requests and CI status | 6 | Planned |
 | macOS, push notifications, Windows, structured (ACP) mode, minimal editor, plugins | 7 | Planned |
 
@@ -93,6 +94,21 @@ The X11 backend is compiled in but has not been tried.
   reached again once the link said it heard it. The other ways of trying
   again, when it connects to this one or on a click, are not tried, nor the
   window with the real link, nor between two computers.
+- **The icon for every computer** was tried on 2026-12-26 in tests of the
+  real icon on a session bus of its own, with a second daemon where the link
+  gives its socket and a stand-in for `link.sock`: what it counts, the line
+  of a session that waits there, notifications that name the computer, taken
+  back once they are of no use, a click that opens the window on that
+  session, a computer that takes the connection and never answers while this
+  one goes on being told of, one lost and found again without a word told
+  twice, across a restart of the icon too, and one forgotten. A window test
+  shows a session of another computer once that one answers, and has the
+  window tell of it without an icon. By hand, with the real icon and two
+  real links on 127.0.0.1: the other computer counted, its daemon replaced,
+  stopped without the icon starting it again, and started again; its link
+  stopped and run again; this computer offline and back. Not tried: a
+  notification through two real links, two real computers, one that sleeps
+  and wakes up, and a panel.
 - **The page "Computers"** was tried in a window test with two real links,
   each with directories of its own and a port of 127.0.0.1: the page opened
   from the indicator, a pairing asked there and joined by the other link from

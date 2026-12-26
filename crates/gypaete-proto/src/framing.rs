@@ -175,6 +175,7 @@ mod tests {
             min_version: 1,
             max_version: 3,
             software: "test 1.0".to_owned(),
+            waits_for_daemon: false,
         }
     }
 

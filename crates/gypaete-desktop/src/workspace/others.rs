@@ -15,44 +15,15 @@ use std::collections::HashMap;
 
 use gpui::{AppContext as _, Context, Task, Window};
 use gypaete_client::{
-    AgentInfo, Client, ClientError, ClientEvent, ComputerStatus, LinkStatus, QuestionList,
-    RepositoryInfo, SessionInfo, WorktreeInfo, link_is_running, link_program, start_link,
-    watch_link,
+    AgentInfo, Client, ClientError, ClientEvent, ComputerStatus, LinkStatus, Listing,
+    PairedComputer, QuestionList, RepositoryInfo, SessionId, SessionInfo, WorktreeInfo,
+    link_is_running, link_program, reach_computer, start_link, watch_link,
 };
 
 use super::Workspace;
 use super::connection::SOFTWARE;
-use crate::computers::{Computer, Daemons, bare, computer_of, marks};
+use crate::computers::{Computer, Daemons, bare, computer_of};
 use crate::{describe, places, theme};
-
-/// What a question asked of a daemon, which can be asked again before it
-/// answered.
-#[derive(Clone, Copy, Debug, Default)]
-pub(super) struct Listing {
-    /// It is being asked.
-    busy: bool,
-    /// It changed since it was asked.
-    again: bool,
-}
-
-impl Listing {
-    /// Whether to ask now. When it is being asked already, it is asked
-    /// again once there is an answer.
-    fn begins(&mut self) -> bool {
-        if self.busy {
-            self.again = true;
-            return false;
-        }
-        self.busy = true;
-        true
-    }
-
-    /// The answer is there: whether to ask again.
-    fn ends(&mut self) -> bool {
-        self.busy = false;
-        std::mem::take(&mut self.again)
-    }
-}
 
 /// A paired computer, as far as the window knows it.
 pub(crate) struct Other {
@@ -124,6 +95,10 @@ pub(crate) struct Others {
     pub(crate) shown: bool,
     /// The pairing asked for in this window.
     pub(crate) pairing: Option<super::computers_page::PairingShown>,
+    /// The session of a computer that does not answer yet, which the user
+    /// asked to see: it is shown once it is there, unless they go elsewhere
+    /// before.
+    pub(super) awaited: Option<SessionId>,
 }
 
 impl Others {
@@ -216,23 +191,13 @@ pub(super) struct Reached {
 /// Connects to the daemon of another computer through the link, and asks
 /// what it has. This waits for the computer: not on the UI thread.
 fn reach(connector: &super::Connector, computer: Computer) -> Result<Reached, ClientError> {
-    let name = computer.name().unwrap_or_default().to_owned();
-    let socket = connector
-        .runtime_dir
-        .computer_socket(&name)
-        .ok_or_else(|| ClientError::NoSuchComputer(name.clone()))?;
     let (sender, events) = async_channel::unbounded();
-    let client = Client::connect(&socket, SOFTWARE, move |event| {
+    let on_event = move |event| {
         // Fails only when the window is gone.
         let _ = sender.try_send(event);
-    })?;
-    // In this order, as for this computer: what changes in between is told
-    // twice rather than not at all.
-    client.subscribe()?;
-    let mut sessions = client.list_sessions()?;
-    for session in &mut sessions {
-        computer.name_session(session);
-    }
+    };
+    let (client, sessions) =
+        reach_computer(&connector.runtime_dir, &computer, SOFTWARE, false, on_event)?;
     let daemons = Daemons::new(None, vec![(computer.clone(), Some(client.clone()))]);
     let (worktrees, repositories) = daemons.list(&computer).unwrap_or_default();
     let questions = daemons.list_questions(&computer).unwrap_or_default();
@@ -335,36 +300,26 @@ impl Workspace {
             cx.notify();
             return;
         };
-        // Left offline: every computer can be reached again.
-        let back_online =
-            self.others.link.as_ref().is_some_and(|link| link.offline) && !status.offline;
-        let names: Vec<&str> = status.computers.iter().map(|c| c.name.as_str()).collect();
-        let marks = marks(names.iter().copied());
         let mut computers = Vec::new();
         let mut to_reach = Vec::new();
-        for (told, (name, mark)) in status.computers.iter().zip(marks) {
-            let computer = Computer::paired(name, mark);
-            let known = self.others.computers.iter().position(|other| {
-                other.computer.name() == Some(name) && other.computer == computer
-            });
-            let other = match known {
+        for paired in status.paired_since(self.others.link.as_ref()) {
+            let PairedComputer {
+                computer,
+                status: told,
+                worth_trying,
+            } = paired;
+            let mut known = self.others.computers.iter();
+            let other = match known.position(|other| other.computer == computer) {
                 Some(at) => {
                     let mut other = self.others.computers.remove(at);
-                    // What tells that it can be reached now.
-                    let heard = told.nearby && !other.status.nearby;
-                    let came = told.connections_in > 0 && other.status.connections_in == 0;
-                    let connected_again = other.status.disconnected && !told.disconnected;
-                    if (heard || came || connected_again || back_online) && !other.answers() {
-                        to_reach.push(computer.clone());
-                    }
-                    other.status = told.clone();
+                    other.status = told;
                     other
                 }
-                None => {
-                    to_reach.push(computer.clone());
-                    Other::new(computer, told.clone())
-                }
+                None => Other::new(computer.clone(), told),
             };
+            if worth_trying && !other.answers() {
+                to_reach.push(computer);
+            }
             computers.push(other);
         }
         // Those that were forgotten, or are named otherwise, go with what
@@ -392,22 +347,16 @@ impl Workspace {
             return;
         };
         // Not tried: the link would refuse at once (ADR 0062).
-        let offline = self.others.link.as_ref().is_some_and(|link| link.offline);
+        let link = self.others.link.as_ref();
+        let not_tried = link.and_then(|link| link.why_not_tried(&name));
         let Some(other) = self.others.of_mut(&name) else {
             return;
         };
         if other.answers() || other.connecting {
             return;
         }
-        if offline || other.status.disconnected {
-            other.trouble = Some(
-                if offline {
-                    "Offline"
-                } else {
-                    "Disconnected here"
-                }
-                .to_owned(),
-            );
+        if let Some(why) = not_tried {
+            other.trouble = Some(why.to_owned());
             cx.notify();
             return;
         }
@@ -441,6 +390,22 @@ impl Workspace {
             let computer = self.computer_of(name);
             self.reach(computer, window, cx);
         }
+    }
+
+    /// The user asked to see a session of another computer, from the icon:
+    /// when it is not known yet, its computer is tried, and it is shown once
+    /// that one answers.
+    pub(super) fn await_session(
+        &mut self,
+        session: SessionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if computer_of(session.as_str()).is_none() || self.session(&session).is_some() {
+            return;
+        }
+        self.reach_again(session.as_str(), window, cx);
+        self.others.awaited = Some(session);
     }
 
     /// Takes in what a computer that answered has.
@@ -484,6 +449,13 @@ impl Workspace {
         self.take_worktrees(&computer, worktrees, repositories, window, cx);
         self.reconnect_views(&computer, window, cx);
         self.gather_questions(window, cx);
+        let awaited = &mut self.others.awaited;
+        if let Some(session) =
+            awaited.take_if(|awaited| computer_of(awaited.as_str()) == Some(&name))
+        {
+            self.select(session.clone(), window, cx);
+            self.open_question_of(&session, window, cx);
+        }
         let other = self.others.of_mut(&name);
         if let Some(other) = other {
             other.events = Some(cx.spawn_in(window, async move |this, cx| {

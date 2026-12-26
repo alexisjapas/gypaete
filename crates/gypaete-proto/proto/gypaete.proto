@@ -48,6 +48,11 @@ message Hello {
   uint32 max_version = 3;
   // Name and version of the program, for logs and error messages only.
   string software = 4;
+  // The sender wants the daemon that runs, or the next one, and none started
+  // for it. For whoever carries the connection to a daemon elsewhere and
+  // would start one there: it waits for one to run instead. A daemon, and a
+  // carrier older than this, do not look at it.
+  bool waits_for_daemon = 5;
 }
 
 // Answer to `Hello`. After a refusal the connection is closed.
