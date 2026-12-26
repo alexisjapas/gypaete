@@ -567,6 +567,42 @@ Dialing again when the Wi-Fi is back, as
 asks, would have shown the screen about 3 s after it, as after the cut of
 66 s: that was not tried.
 
+## What crosses the link
+
+Taken on 2026-12-26 on the desktop computer of the owner (AMD Ryzen 7
+7800X3D), for
+[ADR-0068](adr/0068-a-session-has-the-size-of-the-window-it-is-used-from.md).
+Two links and two daemons on one computer, paired, in a network namespace of
+their own that has nothing but its loopback interface; release builds. The
+client was a throwaway program on the client library, on a grid of 200 by 50:
+it asked for the next frame as a window does, 60 times a second at most.
+"On the network" is what the loopback interface counted, headers of every
+layer included, both ways.
+
+The agent is a real Claude Code 2.1.358 in full screen, recorded once with
+`script` on a grid of the same size, and replayed at its own pace: each case
+had the same bytes.
+
+| | Frames | On the socket, to the client | On the network | Packets |
+|---|---|---|---|---|
+| A shell where nothing happens, 40 s | 0 | 0 | 6.2 kB | 63 |
+| An agent that answers, not shown, 18.5 s | 0 | 2.2 kB | 8.1 kB | 57 |
+| The same, shown | 100 | 599 kB | 644 kB | 486 |
+| 114 characters typed in Claude Code, 16 s | 130 | 1,052 kB | 1,114 kB | 615 |
+| What Claude Code animates when it starts, 21 s | 121 | 6,778 kB | 6,986 kB | 1,080 |
+| Lines of 200 random characters without end, 10 s | 598 | 70.8 MB | 72.8 MB | 9,252 |
+| A long document printed without end, 10 s | 598 | 22.4 MB | 23.1 MB | 4,178 |
+
+The answer was 3.5 kB of text, for which Claude Code printed 85 kB. It printed
+42 kB while its prompt was typed, and 241 kB for its animation.
+
+The messages to the client, compressed after the fact as one stream of zlib at
+level 1 that is flushed after each message, were 7 times smaller for the
+random characters, 8 for the document, 10 for the answer, 34 for the prompt
+and 32 for the animation. Nothing compresses them today, and what it would
+cost in time was not measured. Neither was any of this between two computers:
+a slower network answers later, and is asked for fewer frames.
+
 ## Not measured yet
 
 - End-to-end latency, from the key press to the photons.

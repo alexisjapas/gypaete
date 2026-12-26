@@ -2214,6 +2214,18 @@ What milestone 1 leaves out, short of what a terminal user would expect:
   lines. A session whose host was started before 2026-12-23 keeps one
   place for all its clients until it ends
   ([ADR-0021](adr/0021-each-client-has-its-own-place-in-the-history.md)).
+- A session shown by several windows has the size the last one asked for, and
+  a window asks only when it opens the session and when its own room changes:
+  typing in it does not take the size back. One with less room cuts the
+  terminal, on the right and at the bottom. What to do instead is proposed in
+  [ADR-0068](adr/0068-a-session-has-the-size-of-the-window-it-is-used-from.md).
+- In a session of another computer, a program that records opens the
+  microphone of that computer, and not of the one where the window is: the
+  dictation of Claude Code does. What to do instead is proposed in
+  [ADR-0069](adr/0069-gypaete-writes-what-is-said-to-the-window.md). The same
+  goes for a program that reads the clipboard by itself, as Claude Code does
+  for a picture. Text that is pasted comes from the computer of the window; a
+  file that is dropped on a terminal does nothing, on any computer.
 - A program that asked its terminal for its colors is told when the theme
   changes if it turned mode 2031 on, as Claude Code does. Another keeps
   those it chose for a dark background on a light one until it is started
