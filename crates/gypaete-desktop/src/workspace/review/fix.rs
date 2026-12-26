@@ -86,6 +86,7 @@ impl Workspace {
             waved: self.reviews.waved.get(place).cloned().unwrap_or_default(),
             told,
             to: self.author_here().map(|tab| status::label(tab).to_owned()),
+            next: self.next_step(place),
         })
     }
 

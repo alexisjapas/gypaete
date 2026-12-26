@@ -160,6 +160,15 @@ pub(crate) enum Action {
     },
     /// Forgets a paired computer, after a question (ADR 0051).
     ForgetComputer(String),
+    /// Shows the pull request of a worktree, or what opening one would send
+    /// (ADR 0065).
+    ShowPullRequest(Place),
+    /// Has the work of the worktrees of a repository merged by pull request
+    /// (ADR 0065), or on this computer.
+    SetPullRequests {
+        repository: String,
+        on: bool,
+    },
     /// Has the work of the worktrees of a repository reviewed when it is
     /// ready, by an agent that did not write it (ADR 0058), or not.
     SetReview {
@@ -224,6 +233,9 @@ impl Action {
                 ..
             } => "Connect".to_owned(),
             Self::ForgetComputer(_) => "Forget computer".to_owned(),
+            Self::ShowPullRequest(_) => "Show pull request".to_owned(),
+            Self::SetPullRequests { on: true, .. } => "Merge by pull request".to_owned(),
+            Self::SetPullRequests { on: false, .. } => "Merge without a pull request".to_owned(),
             Self::SetReview { on: true, .. } => "Review the work that is ready".to_owned(),
             Self::SetReview { on: false, .. } => "Stop reviewing the work that is ready".to_owned(),
         }
@@ -290,6 +302,8 @@ impl Action {
             | Self::BringBack(_)
             | Self::FindRepository { .. }
             | Self::DisconnectComputer { .. }
+            | Self::ShowPullRequest(_)
+            | Self::SetPullRequests { .. }
             | Self::SetReview { .. } => false,
             Self::CloseSession(_)
             | Self::ClosePage(_)
@@ -354,11 +368,13 @@ pub(crate) fn new_worktree(repository: &str, agents: &[AgentInfo]) -> Action {
 /// worktree with each agent that is offered or with a terminal, a task on
 /// a branch that is asked for, and forgetting the repository. Nothing is
 /// started in one that is `missing` from where it was: it is found again,
-/// or forgotten.
+/// or forgotten. Whether it is merged `by_pull_request` is offered where it
+/// can be told.
 pub(crate) fn of_repository(
     repository: &str,
     missing: bool,
     reviewed: bool,
+    by_pull_request: Option<bool>,
     agents: &[AgentInfo],
 ) -> Vec<Action> {
     let repository = repository.to_owned();
@@ -389,6 +405,12 @@ pub(crate) fn of_repository(
         repository: repository.clone(),
         on: !reviewed,
     });
+    if let Some(on) = by_pull_request {
+        actions.push(Action::SetPullRequests {
+            repository: repository.clone(),
+            on: !on,
+        });
+    }
     actions.push(Action::ForgetRepository { repository });
     actions
 }
@@ -650,7 +672,7 @@ mod tests {
         );
         assert_eq!(lines(&of_worktree(&fix, &[])), ["Rename branch"]);
         assert_eq!(
-            lines(&of_repository("app", false, true, &agents())),
+            lines(&of_repository("app", false, true, None, &agents())),
             ["Stop reviewing the work that is ready"]
         );
     }
@@ -697,22 +719,24 @@ mod tests {
         };
         let agents = agents();
         assert_eq!(
-            labels(&of_repository("app", false, true, &agents)),
+            labels(&of_repository("app", false, true, Some(false), &agents)),
             [
                 "New worktree with Claude Code",
                 "New worktree with Mistral Vibe",
                 "New worktree with a terminal",
                 "New task in a worktree",
                 "Stop reviewing the work that is ready",
+                "Merge by pull request",
                 "Forget repository"
             ]
         );
         assert_eq!(
-            labels(&of_repository("app", false, false, &[])),
+            labels(&of_repository("app", false, false, Some(true), &[])),
             [
                 "New worktree with a terminal",
                 "New task in a worktree",
                 "Review the work that is ready",
+                "Merge without a pull request",
                 "Forget repository"
             ]
         );
@@ -843,7 +867,7 @@ mod tests {
             ..main.clone()
         };
         assert_eq!(
-            labels(&of_repository("app", true, true, &agents())),
+            labels(&of_repository("app", true, true, Some(true), &agents())),
             ["Find its new location", "Forget repository"]
         );
         assert_eq!(

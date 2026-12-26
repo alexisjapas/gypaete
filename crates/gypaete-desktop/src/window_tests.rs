@@ -10,6 +10,7 @@
 
 mod computers;
 mod folds;
+mod pulls;
 mod questions;
 mod review;
 mod reviewer;
@@ -853,6 +854,11 @@ fn write_program(path: &std::path::Path, script: &str) {
         .expect("make it a program");
 }
 
+/// What stands in for `gh`, where a test wrote it.
+fn fake_gh(connector: &Connector) -> std::path::PathBuf {
+    connector.runtime_dir.path().join("github").join("gh")
+}
+
 /// What the daemon of a test is started with.
 fn daemon_config(connector: &Connector) -> DaemonConfig {
     DaemonConfig {
@@ -870,8 +876,9 @@ fn daemon_config(connector: &Connector) -> DaemonConfig {
                 .env("GIT_CONFIG_GLOBAL", "/dev/null")
                 .env("GIT_CONFIG_NOSYSTEM", "1"),
         ),
-        // Nothing here goes to GitHub.
-        forge: Arc::new(GhCli::new("/nowhere/gh")),
+        // Nothing here goes to GitHub: a test that needs an answer of it
+        // writes this program.
+        forge: Arc::new(GhCli::new(fake_gh(connector))),
         data_dir: connector.runtime_dir.path().join("data"),
     }
 }
@@ -2755,7 +2762,7 @@ fn repositories_and_worktrees_are_managed_from_the_window() {
     let offered = harness
         .window
         .update(&mut harness.cx, |window, _, _| {
-            menu::of_repository("app", false, true, &window.agents)
+            menu::of_repository("app", false, true, None, &window.agents)
         })
         .expect("window is open");
     let task = Action::NewTask {

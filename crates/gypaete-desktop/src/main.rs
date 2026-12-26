@@ -23,6 +23,7 @@ mod pages;
 mod panel;
 mod places;
 mod prose;
+mod pull_request;
 mod review;
 mod settings;
 mod spine;

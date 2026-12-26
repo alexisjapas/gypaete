@@ -87,7 +87,7 @@ impl Workspace {
             self.select(session, window, cx);
             return;
         }
-        if self.end_of(place).is_none() {
+        if self.end_of(place).is_none() || self.goes_by_pull_request(place, window, cx) {
             return;
         }
         let ending = Said::Ending {
@@ -144,7 +144,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match self.end_of(&Place::new(&repository, &worktree)) {
-            Some(End::Ready) if !self.is_up_to_date(&Place::new(&repository, &worktree)) => {
+            Some(End::Ready)
+                if !self.is_up_to_date(&Place::new(&repository, &worktree))
+                    // GitHub puts it with what it has.
+                    && !self.merges_by_pull_request(&repository) =>
+            {
                 self.merge_with_main(repository, worktree, head, delete_branch, window, cx);
             }
             Some(End::Ready) => {
@@ -220,7 +224,8 @@ impl Workspace {
 
     /// What the menu of the line of a worktree offers: what
     /// [`menu::of_worktree`] says and, while "Merge" waits for its review
-    /// (ADR 0064), to merge without waiting and to merge once reviewed.
+    /// (ADR 0064), to merge without waiting and to merge once reviewed. One
+    /// that is merged by pull request has that to show instead (ADR 0065).
     pub(crate) fn actions_of_worktree(
         &self,
         worktree: &WorktreeInfo,
@@ -228,6 +233,15 @@ impl Workspace {
     ) -> Vec<Action> {
         let mut actions = menu::of_worktree(worktree, agents);
         let place = Place::of_worktree(worktree);
+        if worktree.by_pull_request {
+            if self.held_pull(&place).is_some() {
+                let at = (actions.iter())
+                    .position(|action| matches!(action, Action::MarkReady { .. }))
+                    .unwrap_or(actions.len());
+                actions.insert(at, Action::ShowPullRequest(place));
+            }
+            return actions;
+        }
         let waits = self.end_of(&place) == Some(End::Ready)
             && self.review_at_work(&place)
             && !self.is_being_merged(&place)
@@ -272,7 +286,13 @@ impl Workspace {
         let reviewer = self
             .review_of(place)
             .and_then(|review| review.session.clone());
-        let (words, tip) = if self.merges_once_reviewed(place) {
+        let (words, tip) = if self.pull_step(place).is_some() {
+            (
+                BEING_REVIEWED,
+                "A second agent reads it before it goes to GitHub. You are told when it is done; \
+                 the menu shows the pull request without waiting",
+            )
+        } else if self.merges_once_reviewed(place) {
             (
                 MERGES_ONCE_REVIEWED,
                 "A second agent reads it. It is merged by itself once that ends well, \
@@ -347,7 +367,10 @@ impl Workspace {
                 .named(&self.drawn, || format!("{part} being reviewed"));
             return Some(self.being_reviewed(mark, place, selected, look, cx));
         } else if end == End::Ready {
-            Some((MERGE, "Ready: merge it and remove this worktree"))
+            Some(match self.pull_step(place) {
+                Some(step) => (step.label(), step.tip()),
+                None => (MERGE, "Ready: merge it and remove this worktree"),
+            })
         } else {
             None
         };

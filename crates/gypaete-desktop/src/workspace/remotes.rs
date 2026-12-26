@@ -143,6 +143,11 @@ impl Workspace {
         .detach();
     }
 
+    /// Whether something was asked of the remote of a place, and is not done.
+    pub(super) fn is_exchanging_at(&self, place: &Place) -> bool {
+        self.exchange_of(place).is_some()
+    }
+
     /// Whether something the user asked of a remote is not done yet.
     #[cfg(test)]
     pub(crate) fn is_exchanging(&self) -> bool {

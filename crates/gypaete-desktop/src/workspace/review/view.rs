@@ -9,8 +9,10 @@
 
 mod commit;
 mod pictures;
+mod pull;
 mod words;
 
+pub(crate) use pull::HeldPull;
 pub(crate) use words::{Face, Held};
 pub(in crate::workspace) use words::{mark, said};
 
@@ -90,6 +92,8 @@ pub(crate) enum ReviewEvent {
     Ask(String),
     /// The worktree is to be merged.
     Merge,
+    /// What was committed since is to go to its pull request.
+    Push,
 }
 
 /// A comment that is being written.
@@ -127,6 +131,8 @@ pub(crate) struct ReviewView {
     commit: commit::Commit,
     /// The review in words, when the worktree is ready (ADR 0059).
     words: words::Words,
+    /// The pull request, where its repository is merged by them (ADR 0065).
+    pull: pull::Pull,
     rows: ListState,
     /// The zoom its rows were measured with.
     zoom: zoom::Measured,
@@ -177,6 +183,7 @@ impl ReviewView {
             writing: None,
             commit: commit::Commit::default(),
             words: words::Words::default(),
+            pull: pull::Pull::default(),
             rows: ListState::new(0, ListAlignment::Top, BEYOND),
             zoom: zoom::Measured::default(),
             files: UniformListScrollHandle::new(),
@@ -490,7 +497,8 @@ impl ReviewView {
 
     /// What has the keys: the comment that is being written, if one is.
     pub(in crate::workspace) fn focus(&self, cx: &App) -> FocusHandle {
-        match (&self.writing, self.commit.typed_into()) {
+        let typed_into = self.commit.typed_into().or_else(|| self.pull.typed_into());
+        match (&self.writing, typed_into) {
             (Some(writing), _) => writing.text.focus_handle(cx),
             (None, Some(message)) => message.focus_handle(cx),
             (None, None) => self.focus_handle.clone(),
@@ -651,8 +659,8 @@ impl ReviewView {
         }
         let held = event.keystroke.modifiers;
         let key = event.keystroke.key.as_str();
-        // The words have no cursor: the keys are those of the code.
-        if self.face() == Some(Face::Words) {
+        // The other faces have no cursor: the keys are those of the code.
+        if self.face().is_some_and(|face| face != Face::Code) {
             if key == "escape" && !held.modified() {
                 cx.emit(ReviewEvent::Left);
                 cx.stop_propagation();
@@ -730,17 +738,35 @@ impl ReviewView {
         let look = self.look;
         let colors = look.colors;
         let (files, added, removed) = self.changes.totals();
-        let refresh = button("refresh-changes", "Refresh", false, look)
+        let shows_pull = self.shows_pull();
+        let (words, tip) = if !shows_pull {
+            (
+                "Refresh",
+                "Compare again. It is done each time an agent here ends its turn. (R)",
+            )
+        } else if self.asks_about_pull() {
+            ("Asking GitHub…", "GitHub is being asked")
+        } else {
+            (
+                "Refresh",
+                "Ask GitHub again. It is done every five minutes while this window is open, \
+                 unless the settings say otherwise",
+            )
+        };
+        let refresh = button("refresh-changes", words, false, look)
             .named(&self.drawn, || "refresh-changes".to_owned())
             .relative()
             .py(px(2.))
-            .tooltip(Tip::of(
-                "Compare again. It is done each time an agent here ends its turn. (R)".to_owned(),
-                look,
-            ))
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.refresh(cx)));
+            .tooltip(Tip::of(tip.to_owned(), look))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                if this.shows_pull() {
+                    this.refresh_pull(cx);
+                } else {
+                    this.refresh(cx);
+                }
+            }));
         let faces = self.faces(cx);
-        let in_words = self.face() == Some(Face::Words);
+        let in_words = self.face().is_some_and(|face| face != Face::Code);
         div()
             .flex_shrink_0()
             .h(px(40.))
@@ -768,7 +794,7 @@ impl ReviewView {
                     )
                 },
             ))
-            .when(!in_words, |header| header.child(refresh))
+            .when(!in_words || shows_pull, |header| header.child(refresh))
             .child(self.signs(cx))
     }
 
@@ -1447,7 +1473,7 @@ fn cursor_mark(color: Hsla) -> impl IntoElement {
 
 impl Render for ReviewView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let in_words = self.face() == Some(Face::Words);
+        let in_words = self.face().is_some_and(|face| face != Face::Code);
         if !in_words {
             self.read(cx);
         }
@@ -1487,6 +1513,10 @@ impl Render for ReviewView {
         });
         let nothing = if in_words { None } else { self.nothing() };
         let content = match nothing {
+            _ if self.shows_pull() => {
+                self.prepare_pull(window, cx);
+                self.pull_page(cx)
+            }
             _ if in_words => {
                 self.prepare_words(window, cx);
                 self.words(super::super::questions::now_unix_ms(), cx)
