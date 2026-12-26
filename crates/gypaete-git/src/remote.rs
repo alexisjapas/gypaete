@@ -168,7 +168,7 @@ impl GitCli {
 
 /// Runs a command that waits for another machine, and ends it when that
 /// takes too long.
-fn within(limit: Duration, mut command: Command) -> Result<(), GitError> {
+pub(crate) fn within(limit: Duration, mut command: Command) -> Result<(), GitError> {
     let mut child = command
         // Git leaves the talking to programs it starts: they are to end with
         // it.

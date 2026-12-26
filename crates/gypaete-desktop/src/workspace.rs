@@ -21,6 +21,7 @@ mod in_the_way;
 mod keys;
 mod list;
 mod look;
+mod mains;
 mod menus;
 mod notifications;
 mod order;
@@ -206,6 +207,8 @@ pub(crate) struct Workspace {
     folds: Folds,
     /// What goes on with the remotes.
     remotes: Remotes,
+    /// The places whose main branch is being joined with another one.
+    joining: Vec<Place>,
     /// The other computers, and what their daemons tell.
     pub(crate) others: Others,
     /// The place whose tabs are shown.
@@ -387,6 +390,7 @@ impl Workspace {
             groups: Groups::default(),
             folds: Folds::default(),
             remotes: Remotes::default(),
+            joining: Vec::new(),
             others: Others::default(),
             place: Place::default(),
             looked_at: left.looked_at.clone(),
@@ -640,6 +644,8 @@ impl Workspace {
             // The limits of the accounts are those of this computer.
             ClientEvent::UsageChanged if here => self.list_usage(window, cx),
             ClientEvent::UsageChanged => {}
+            // Followed by the daemons, and never asked for here.
+            ClientEvent::MainsChanged(_) => {}
             ClientEvent::MergedTogether(merged) => {
                 if here {
                     self.were_merged(&merged, cx);

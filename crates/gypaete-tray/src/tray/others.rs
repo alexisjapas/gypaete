@@ -274,6 +274,7 @@ impl Tray {
             ClientEvent::WorktreesChanged
             | ClientEvent::AgentsChanged
             | ClientEvent::UsageChanged
+            | ClientEvent::MainsChanged(_)
             | ClientEvent::MergedTogether(_)
             // That computer stops everything, and this one goes on.
             | ClientEvent::Quitting => {}

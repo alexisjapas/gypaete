@@ -8,8 +8,9 @@ finished when its exit criterion is met, not when its list is ticked.
 milestone 3, the first step of the review by an agent that did not write the
 change exists, tried once with the real Claude Code, and so does the first
 step of the review in words, tried in tests; their other steps are left. Of
-milestone 4, the link between two computers, the other computer in the window
-and pairing from the window exist, tried on one computer; not yet between two.
+milestone 4, the link between two computers, the other computer in the window,
+pairing from the window and main branches that follow each other exist, tried on
+one computer; not yet between two.
 
 | # | Milestone | Exit criterion |
 |---|---|---|
@@ -418,6 +419,8 @@ have the command line alone first.
    as for this one: the owner chose it on 2026-12-25.
 2. **Main branches that follow each other by git over the link**, and are
    joined on request, by "Join", when both moved while apart.
+   Built, and tried with two links and two daemons on one computer, not yet
+   between two real computers.
 3. **The icon of every computer, and pairing from the window.**
    Built: the page "Computers", opened by the indicator, where this computer
    is open, closed or offline, a computer is disconnected and connected

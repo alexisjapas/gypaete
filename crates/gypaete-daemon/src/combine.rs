@@ -18,6 +18,7 @@ use gypaete_proto::{
 };
 
 use crate::files;
+use crate::mains::reference;
 use crate::repositories::{
     Closing, Known, Removal, Repositories, Running, called, failed, git_error, usable,
 };
@@ -375,8 +376,23 @@ impl Repositories {
                     commits: ready.ahead,
                 },
                 head: worktree.head.clone(),
+                computer: String::new(),
             });
         }
+        self.set_apart(&known, main, branch, members, close, delete_branches)
+    }
+
+    /// Puts commits together in the folder apart, onto what the main working
+    /// tree has. Whoever calls holds [`Self::changing`].
+    fn set_apart(
+        &self,
+        known: &Known,
+        main: &Worktree,
+        branch: &str,
+        members: Vec<Member>,
+        close: Vec<SessionId>,
+        delete_branches: bool,
+    ) -> Result<Merge, ErrorReply> {
         let folder = self.merging_folder(&known.name);
         if folder.exists() {
             return Err(failed(format!(
@@ -386,7 +402,7 @@ impl Repositories {
             )));
         }
 
-        let combined = self.chain(&known, &main.head, &members)?;
+        let combined = self.chain(known, &main.head, &members)?;
         self.git
             .in_the_way(&main.path, &combined)
             .map_err(git_error)?;
@@ -397,10 +413,10 @@ impl Repositories {
             .add_worktree(&known.path, &folder, Checkout::Detached(&combined))
             .map_err(git_error)?;
         Ok(Merge {
-            repository: known.name,
-            root: known.path,
+            repository: known.name.clone(),
+            root: known.path.clone(),
             folder,
-            branch: branch.clone(),
+            branch: branch.to_owned(),
             base: main.head.clone(),
             members,
             tested: combined.clone(),
@@ -444,7 +460,7 @@ impl Repositories {
                     )));
                 }
             };
-            let message = format!("Merge branch '{}'", member.about.branch);
+            let message = member.message();
             together = self
                 .git
                 .commit_merge(
@@ -623,7 +639,12 @@ impl Repositories {
         end: impl Fn(Vec<SessionId>) -> Option<()>,
     ) -> Vec<String> {
         let mut left = Vec::new();
-        for member in &merge.members {
+        // The main branch of another computer is no worktree to remove.
+        let worktrees = merge
+            .members
+            .iter()
+            .filter(|member| member.computer.is_empty());
+        for member in worktrees {
             let name = &member.about.name;
             match self.head_of(&merge.repository, name) {
                 // The user removed it meanwhile.
@@ -745,6 +766,115 @@ impl Repositories {
             .ok()
             .map(|worktree| worktree.head.clone()))
     }
+}
+
+/// What joining the main branch of another computer comes to (ADR 0053).
+#[derive(Debug)]
+pub(crate) enum Joining {
+    /// The one here has all of it.
+    Nothing,
+    /// The one here had nothing it lacks, and was brought forward to it.
+    Forward,
+    /// Both are merged, and nothing says how the repository is tested.
+    Untested,
+    /// Both are put together apart, to be tested first.
+    Apart(Box<Merge>),
+    /// They conflict in these files: an agent is to resolve it.
+    Conflict {
+        /// The name of the repository, and its main branch.
+        repository: String,
+        branch: String,
+        reference: String,
+        files: Vec<String>,
+    },
+}
+
+impl Repositories {
+    /// Merges the main branch of a paired computer, as it was last fetched,
+    /// into the one here.
+    pub(crate) fn join(&self, repository: &str, computer: &str) -> Result<Joining, ErrorReply> {
+        let known = self.resolve(repository, None)?;
+        let listed = self.listed(&known.path)?;
+        let main = usable(&listed[0])?;
+        let Some(branch) = &main.branch else {
+            return Err(failed(format!(
+                "{} is on no branch: there is none to merge into",
+                main.path.display()
+            )));
+        };
+        let reference = reference(computer, branch);
+        let there = self
+            .git
+            .references(&known.path, &reference)
+            .map_err(git_error)?;
+        let Some((_, there)) = there.into_iter().find(|(name, _)| *name == reference) else {
+            return Err(failed(format!(
+                "nothing was fetched yet of {branch} of {computer}"
+            )));
+        };
+        let missing = |commit: &str, from: &str| {
+            self.git
+                .commits_missing_from(&known.path, from, commit)
+                .map_err(git_error)
+        };
+        let commits = missing(&there, &main.head)?;
+        if commits == 0 {
+            return Ok(Joining::Nothing);
+        }
+        if missing(&main.head, &there)? == 0 {
+            self.go_forward(&known, main, &there)?;
+            self.mains.settled(computer, &known.path);
+            return Ok(Joining::Forward);
+        }
+        let combined = self
+            .git
+            .combine(&known.path, &main.head, &there)
+            .map_err(git_error)?;
+        if let Combined::Conflict { files } = combined {
+            let agents = join_branch(computer);
+            if listed
+                .iter()
+                .any(|worktree| worktree.branch.as_ref() == Some(&agents))
+            {
+                return Err(failed(format!(
+                    "they conflict, and the worktree {agents} is there to resolve it already"
+                )));
+            }
+            return Ok(Joining::Conflict {
+                repository: known.name,
+                branch: branch.clone(),
+                reference,
+                files,
+            });
+        }
+        let member = Member {
+            about: TogetherMember {
+                name: format!("{branch} of {computer}"),
+                branch: branch.clone(),
+                summary: format!("what was merged on {computer}"),
+                commits,
+            },
+            head: there,
+            computer: computer.to_owned(),
+        };
+        // A script that is there and cannot be run is said, not left out.
+        if known.path.join(CHECK_SCRIPT).exists() {
+            has_check(&known.path)?;
+            let _changing = self.changing();
+            return self
+                .set_apart(&known, main, branch, vec![member], Vec::new(), false)
+                .map(|merge| Joining::Apart(Box::new(merge)));
+        }
+        let joined = self.chain(&known, &main.head, &[member])?;
+        self.go_forward(&known, main, &joined)?;
+        Ok(Joining::Untested)
+    }
+}
+
+/// The branch, and the worktree, where an agent joins the main branch of a
+/// computer.
+pub(crate) fn join_branch(computer: &str) -> String {
+    format!("join-{computer}")
 }
 
 /// What a worktree whose agent resolved its conflicts with the main branch

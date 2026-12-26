@@ -32,6 +32,7 @@ use gypaete_term::pty::Command;
 
 use crate::launcher::Launch;
 use crate::messages::Topic;
+use crate::others::Refresher;
 use crate::repositories::{Plan, Readied, Repositories, Reviewing};
 use crate::reviews::{self, Agreed, Kept};
 use crate::together::Merge;
@@ -499,6 +500,8 @@ impl Registry {
             link: self.next_link(),
             launcher: Arc::clone(&self.launcher),
             repositories: Arc::clone(&self.repositories),
+            // It runs where something is already.
+            refresher: Refresher::default(),
             program: self.program.clone(),
         };
         let pending = crate::repositories::Pending {

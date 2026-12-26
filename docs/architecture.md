@@ -339,7 +339,8 @@ creates it readable by its owner only.
 | `tray.memory` | What an icon that starts again leaves to the program it becomes, for a moment: what it had told, and the notifications it shows. |
 | `windows/<process>-<n>.sock` | The socket of a window that is open, on which the icon asks it to hide or to show a session, and the window says which one is looked at. The window removes it when it closes, and the icon removes that of a window that crashed. |
 | `icons/` | The drawings of the icon, which the notification area is told to look for there. Written by the icon when it starts. |
-| `link.sock` | The socket on which `gypaete pair`, `gypaete computer` and the window ask the link to pair, to accept or not, to forget a computer, to say what it is connected to, and to stop. One line of JSON a request. |
+| `link.sock` | The socket on which `gypaete pair`, `gypaete computer` and the window ask the link to pair, to accept or not, to forget a computer, to say what it is connected to, and to stop. The git of the daemon fetches through it from a paired computer. One line of JSON a request. |
+| `git/git-remote-gypaete` | A link to the `gypaete` program, made by the daemon: the helper by which git fetches from a paired computer. |
 | `link.lock` | Locked by the link for as long as it runs, which is what makes it one per directory. Holds its process identifier. |
 | `link.starting` | Locked by a link while it starts, so that a client waiting for one knows when it is ready. |
 | `link.log` | What a link started by a client logs. Put aside as `link.log.old` like the log of the daemon. It names computers, never their keys. |
@@ -423,9 +424,11 @@ There is one protocol, defined in `gypaete-proto`, and two transports:
   ([ADR-0052](adr/0052-what-a-client-keeps-of-a-daemon-is-named-by-its-computer.md));
   the computers are paired by a code shown on both
   ([ADR-0051](adr/0051-two-computers-are-paired-by-a-code-shown-on-both.md));
-  and each merges into its own main branch
-  ([ADR-0053](adr/0053-each-computer-merges-into-its-own-main-branch.md)),
-  the two following each other over the link, which is planned. The phone is planned too.
+  and each merges into its own main branch, the two following each other
+  over the link
+  ([ADR-0053](adr/0053-each-computer-merges-into-its-own-main-branch.md),
+  [Main branches of two computers](#main-branches-of-two-computers)). The
+  phone is planned.
 
 The messages are the same on both. A feature that works locally works remotely
 without extra code, and remote access cannot become a second-class path that
@@ -576,7 +579,9 @@ client.
   `computers/<name>/daemon.sock`. The first client that connects there makes
   it dial, with the addresses of the list and those heard on the local
   network, for 10 seconds at most; later clients share the connection, one
-  stream each. A client whose connection is lost is hung up on. When the
+  stream each. A dial ends when the endpoint closes under it: the port would
+  be held for as long as it lasts, and whoever dials here refused without a
+  reason. A client whose connection is lost is hung up on. When the
   other computer refused, the client is told why in words, in the reply to
   its `Hello`: that it does not know this computer, that it forgot it, that
   it does not answer. The address that worked is kept first in the list.
@@ -650,10 +655,12 @@ client.
   keeps its lines as they were, and is tried again only when the link hears
   it on the local network, when it connects to this one, when it is
   connected again after it was disconnected, when the link starts again, or
-  when the user clicks on something of it. What waits on every computer is
-  in one panel. The window tells of the other computers too when no icon
-  does. Opened on a session of another computer, as the icon does, it shows
-  that session once its computer answers.
+  when the user clicks on something of it. The main working tree of the
+  other computer has a line of its own once the two main branches parted.
+  What waits on every computer is in one panel. The window tells of the
+  other computers too when no icon does. Opened on a session of another
+  computer, as the icon does, it shows that session once its computer
+  answers.
 - **In the icon.** `gypaete-tray` holds a connection per paired computer in
   the same way: the names, how a computer is reached and what makes it worth
   trying again are in `gypaete-client`, for the window and the icon. It
@@ -680,8 +687,68 @@ client.
   there, with a button that replaces it. A computer that is disconnected,
   or all of them while this one is offline, are not tried, and say so; one
   connected again, or all of them once offline is left, are tried at once.
+- **Git.** A second protocol, `gypaete/git/1`, behind the same gate as
+  `gypaete/link/1`. It is described
+  [below](#main-branches-of-two-computers).
 - **Not built yet**: trying again when the network of this computer changes,
   which ADR-0050 describes.
+
+### Main branches of two computers
+
+**Exists today**, tried between two links and two daemons on one computer
+([ADR-0053](adr/0053-each-computer-merges-into-its-own-main-branch.md)).
+
+- **What is followed.** The branch the main working tree of a repository has
+  checked out, by the one of the same name in the same repository of each
+  paired computer. The same repository is one with a first commit in common,
+  the one of the same name first, as in the window. Where the two have
+  different branches checked out, neither follows the other.
+- **How a daemon hears of it.** It follows `watch` on `link.sock`, and waits
+  by inotify for the socket when no link runs. For each paired computer that
+  can be reached, one thread holds a connection to its daemon through
+  `computers/<name>/daemon.sock` and asks for `ListMains`, once with
+  `follow`: from then on that daemon sends `MainsChanged` when one of its
+  main branches moved. Both therefore keep a connection while they are
+  together, window or not. Nothing asks from time to time: over 20 seconds
+  with nothing to do, neither of two connected daemons ran at all. What git
+  does in a main working tree by itself, a commit typed there for example, is
+  noticed the next time worktrees are listed.
+- **The fetch.** The daemon runs `git fetch` for that one branch, into
+  `refs/gypaete/<computer>/<branch>`. The address is
+  `gypaete::<computer>/<repository>`, which git gives to the helper
+  `git-remote-gypaete`: a link to the `gypaete` program, in `git/` of the
+  runtime directory, on the `PATH` of that fetch only. The helper asks
+  `link.sock` for `git` and carries the bytes.
+- **What is served.** The link of the other computer asks its daemon for the
+  repositories it knows, and runs `git upload-pack` in the one of that name:
+  a name, never a path. It shows the branch the main working tree has checked
+  out and no other, in the version of the protocol that gives only what is
+  shown. There is no way to push: the link runs nothing else, and the helper
+  refuses.
+- **Forward.** When the main branch here has nothing the other lacks, it is
+  brought forward by `git merge --ff-only`, and the worktrees it made late
+  are asked to take it in, as after a merge. When git refuses, for a file
+  that is not committed and in the way, the line of the main working tree
+  says why, with "Bring forward" to try again.
+- **A new worktree** made from the main branch waits for the other computers
+  that answer to be asked, for 2 seconds at most.
+- **Parted.** When each has commits the other lacks, `WorktreeInfo.mains`
+  says how many, and the line of the main working tree says it on both
+  computers. `JoinMain` merges the other into this one, with a merge commit:
+  - with a `.gypaete/check`, apart, as worktrees merged together are
+    ([ADR-0044](adr/0044-worktrees-are-merged-together-once-tested-together.md)):
+    the main branch goes forward once the tests passed;
+  - without, at once, and it is said that no test ran;
+  - when they conflict, Claude Code is started in a worktree
+    `join-<computer>`, asked to merge, and to say that it is ready: it is
+    then merged as any worktree.
+  The other computer follows by a fast-forward.
+- **Limits.** A computer that is closed or disconnected lets nobody fetch
+  from it. A main branch that is moved back by hand is brought forward again
+  by the other one. A computer with a Gypaete that does not know `ListMains`
+  is not followed, which only the log of the daemon says. What was fetched
+  from a computer that is forgotten stays under `refs/gypaete/`, and is not
+  used.
 
 ## Sessions and survival
 
@@ -2008,7 +2075,9 @@ power, leaves what the stop before wrote, or nothing.
   same six digits on both and said yes on both
   ([ADR-0051](adr/0051-two-computers-are-paired-by-a-code-shown-on-both.md)).
   A paired computer can do what a client of this one can, its terminals
-  included. The key of this computer and the list of the others are files of
+  included. Git, which it fetches with, is given the checked out branch of the
+  main working trees of the repositories the daemon knows, and can write
+  nothing here. The key of this computer and the list of the others are files of
   the data directory, which the link refuses to use when other users could
   read the key or change the list. Forgetting a computer closes its
   connections at once. With accepting turned off a computer lets nobody in,
@@ -2050,7 +2119,7 @@ power, leaves what the stop before wrote, or nothing.
 | `gypaete-marble` | The marble of the desktop application, as pixels. No UI dependency. | Exists today |
 | `gypaete-eye` | The eye that the window and the icon show: its shape, and how it blinks. No dependency. | Exists today |
 | `gypaete-tray` | Binary `gypaete-tray`: the icon of the notification area, with its drawings. | Exists today, on Linux |
-| `gypaete-link` | Binary `gypaete-link`: the link to the other computers of the user, over iroh, and their pairing. The only crate with iroh and tokio. | Exists today, on Linux |
+| `gypaete-link` | Binary `gypaete-link`: the link to the other computers of the user, over iroh, their pairing, and the `git upload-pack` they fetch from. The only crate with iroh and tokio. | Exists today, on Linux |
 | `gypaete-agents` | Agent adapters: how to start an agent so that it reports its status, and what its reports mean. | Exists today, for Claude Code |
 | `gypaete-git` | Git and GitHub layer: the `git` program behind a trait. | Exists today, for worktrees; the rest in milestones 3 and 6 |
 

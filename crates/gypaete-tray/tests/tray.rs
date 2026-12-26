@@ -462,6 +462,7 @@ impl Desktop {
                     .env("GIT_CONFIG_NOSYSTEM", "1"),
             ),
             data_dir: self.root.join("data"),
+            others: None,
         })
         .expect("the daemon starts")
     }
@@ -797,6 +798,7 @@ impl Tower {
                 program: self.program.clone(),
                 git: Arc::new(GitCli::default().env("GIT_CONFIG_GLOBAL", "/dev/null")),
                 data_dir: self.data_dir.clone(),
+                others: None,
             })
             .expect("the daemon of the other computer starts"),
         );

@@ -14,7 +14,7 @@ use std::path::Path;
 
 use gpui::Pixels;
 
-use gypaete_client::{SessionId, SessionInfo, WorktreeInfo, worktree_label};
+use gypaete_client::{OtherMain, SessionId, SessionInfo, WorktreeInfo, worktree_label};
 
 use crate::computers;
 use crate::zoom::px;
@@ -304,7 +304,7 @@ pub(crate) fn rows(sessions: &[SessionInfo], worktrees: &[WorktreeInfo]) -> Vec<
 /// the window gives them to the one this computer gives. Its worktrees come
 /// under those of this computer, as `worktrees` has them; its main working
 /// tree is that of this computer, and its own is shown only for what runs
-/// there. What is in no repository on another computer has its line under
+/// there, or once the two main branches parted (ADR 0053). What is in no repository on another computer has its line under
 /// that of this one.
 pub(crate) fn rows_with(
     sessions: &[SessionInfo],
@@ -327,7 +327,11 @@ pub(crate) fn rows_with(
         let place = Place::of_worktree(worktree);
         let name = shown_as(same, &worktree.repository);
         let elsewhere = name != worktree.repository;
-        if elsewhere && !place.is_attached() && !sessions.iter().any(|session| place.holds(session))
+        let parted = worktree.mains.iter().any(OtherMain::has_parted);
+        if elsewhere
+            && !place.is_attached()
+            && !parted
+            && !sessions.iter().any(|session| place.holds(session))
         {
             continue;
         }
@@ -999,6 +1003,31 @@ pub(crate) mod tests {
                 line("app", "", Some(0), true),
             ]
         );
+    }
+
+    #[test]
+    fn the_main_working_tree_of_another_computer_is_shown_once_they_parted() {
+        let main = |repository: &str, ahead| WorktreeInfo {
+            repository: repository.to_owned(),
+            path: format!("/{repository}"),
+            mains: vec![OtherMain {
+                computer: "laptop".to_owned(),
+                ahead,
+                behind: 1,
+                trouble: String::new(),
+            }],
+            ..WorktreeInfo::default()
+        };
+        let same = HashMap::from([("desktop/app".to_owned(), "app".to_owned())]);
+        let shown = |ahead| {
+            let worktrees = [main("app", ahead), main("desktop/app", ahead)];
+            let rows = rows_with(&[], &worktrees, &same);
+            let there = Place::new("desktop/app", "");
+            rows.iter()
+                .any(|row| matches!(row, Row::Worktree(line) if line.place == there))
+        };
+        assert!(shown(2));
+        assert!(!shown(0), "it is only late: it follows by itself");
     }
 
     #[test]

@@ -11,9 +11,9 @@ pub(crate) use gypaete_client::names::{Computer, bare, computer_of, number_in};
 use gypaete_client::names::{mark_in, marks, split};
 use gypaete_client::{
     AgentInfo, ChangedLines, Client, ClientError, CommitChanges, Comparison, CreateSession,
-    Document, QueryAnswer, QuestionChange, QuestionList, ReadChange, ReadPicture, RemoteEvent,
-    RemoteTerminal, RepositoryInfo, SessionId, SessionInfo, StartSession, WorktreeChanges,
-    WorktreeInfo,
+    Document, JoinedMain, QueryAnswer, QuestionChange, QuestionList, ReadChange, ReadPicture,
+    RemoteEvent, RemoteTerminal, RepositoryInfo, SessionId, SessionInfo, StartSession,
+    WorktreeChanges, WorktreeInfo,
 };
 
 /// Why nothing can be asked of a computer.
@@ -144,6 +144,27 @@ impl Daemons {
         let mut info = client.start_session(&id, start)?;
         computer.name_session(&mut info);
         Ok(info)
+    }
+
+    /// Joins the main branch a paired computer has of a repository into the
+    /// one of the computer of that repository (ADR 0053): `with` is the name
+    /// that computer gives it.
+    pub(crate) fn join_main(
+        &self,
+        repository: &str,
+        with: &str,
+        mut start: StartSession,
+    ) -> Result<JoinedMain, ClientError> {
+        let computer = self.computer(computer_of(repository));
+        if !computer.is_here() {
+            start.env.clear();
+        }
+        let (client, repository) = self.of_name(repository)?;
+        let mut joined = client.join_main(repository, with, start)?;
+        if let JoinedMain::ToAgent(session) = &mut joined {
+            computer.name_session(session);
+        }
+        Ok(joined)
     }
 
     pub(crate) fn close_session(&self, session: &SessionId) -> Result<(), ClientError> {

@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use gypaete_client::{Client, ClientEvent};
+use gypaete_client::{Client, ClientEvent, OtherMain, WorktreeInfo, fetch_through_link};
 use gypaete_proto::local::RuntimeDir;
 
 const LINK: &str = env!("CARGO_BIN_EXE_gypaete-link");
@@ -1064,4 +1064,242 @@ fn an_offline_computer_has_no_connection_and_binds_nothing() {
     }
     laptop.connect_to("desktop").expect("let in again");
     desktop.connect_to("laptop").expect("reaches it again");
+}
+
+/// Runs git in a directory without the configuration of whoever runs the
+/// tests, and returns what it printed.
+fn git(directory: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(directory)
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_AUTHOR_NAME", "Test")
+        .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
+        .env("GIT_COMMITTER_NAME", "Test")
+        .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
+        .output()
+        .expect("run git");
+    assert!(
+        output.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).trim().to_owned()
+}
+
+fn commit(directory: &Path, file: &str) -> String {
+    fs::write(directory.join(file), format!("{file}\n")).expect("write a file");
+    git(directory, &["add", file]);
+    git(directory, &["commit", "--quiet", "--message", file]);
+    git(directory, &["rev-parse", "HEAD"])
+}
+
+/// A client of the daemon of a computer, which knows the repository `app`
+/// there, and is told when its worktrees changed.
+struct AtHome {
+    client: Client,
+    changed: mpsc::Receiver<()>,
+    app: PathBuf,
+}
+
+impl AtHome {
+    fn new(computer: &Computer) -> Self {
+        let app = computer.root.join("app");
+        // The daemon is started with the directories of that computer.
+        let started = computer
+            .command_of(&gypaete(), &["list"])
+            .output()
+            .expect("run gypaete");
+        assert!(started.status.success(), "{started:?}");
+        let (tell, changed) = mpsc::channel();
+        let socket = computer.runtime().daemon_socket();
+        let client = Client::connect(&socket, "gypaete-link tests", move |event| {
+            if event == ClientEvent::WorktreesChanged {
+                let _ = tell.send(());
+            }
+        })
+        .expect("the daemon answers");
+        client.subscribe().expect("subscribed");
+        client
+            .add_repository(&app.to_string_lossy(), "")
+            .expect("added");
+        Self {
+            client,
+            changed,
+            app,
+        }
+    }
+
+    /// Lists the worktrees until the main one is as wanted.
+    fn main_until(&self, wanted: impl Fn(&WorktreeInfo) -> bool) -> WorktreeInfo {
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            let main = self
+                .client
+                .list_worktrees("app")
+                .expect("listed")
+                .swap_remove(0);
+            if wanted(&main) {
+                return main;
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            self.changed
+                .recv_timeout(left)
+                .unwrap_or_else(|_| panic!("it stayed as it was: {main:?}"));
+        }
+    }
+}
+
+/// Two computers that are paired, each with a clone of the repository `app`
+/// that its daemon knows.
+fn two_with_a_repository(test: &str) -> (Computer, Computer) {
+    let laptop = Computer::new(test, "laptop");
+    let desktop = Computer::new(test, "desktop");
+    let app = laptop.root.join("app");
+    fs::create_dir_all(&app).expect("create the repository");
+    git(&app, &["init", "--quiet", "--initial-branch", "main"]);
+    commit(&app, "README");
+    git(
+        &desktop.root,
+        &["clone", "--quiet", &app.to_string_lossy(), "app"],
+    );
+    pair(&laptop, "laptop", &desktop, "desktop");
+    (laptop, desktop)
+}
+
+#[test]
+fn main_branches_follow_each_other_over_the_link() {
+    let (laptop, desktop) = two_with_a_repository("mains");
+    let (here, there) = (AtHome::new(&laptop), AtHome::new(&desktop));
+
+    let first = commit(&here.app, "first");
+    here.main_until(|main| main.head == first);
+    there.main_until(|main| main.head == first);
+    assert!(there.app.join("first").exists(), "the files came too");
+    git(&there.app, &["branch", "secret"]);
+    let second = commit(&there.app, "second");
+    there.main_until(|main| main.head == second);
+    here.main_until(|main| main.head == second);
+    assert_eq!(
+        git(&here.app, &["for-each-ref", "--format=%(refname)"]),
+        "refs/gypaete/desktop/main\nrefs/heads/main"
+    );
+
+    // Apart, each one goes its way. Together again, both say so, and
+    // neither moves.
+    let offline = laptop.run(&["computer", "offline", "on"]);
+    assert!(offline.status.success(), "{offline:?}");
+    let third = commit(&here.app, "third");
+    let other = commit(&there.app, "other");
+    here.main_until(|main| main.head == third);
+    there.main_until(|main| main.head == other);
+    let online = laptop.run(&["computer", "offline", "off"]);
+    assert!(online.status.success(), "{online:?}");
+    for (at, head, computer) in [(&here, &third, "desktop"), (&there, &other, "laptop")] {
+        let main = at.main_until(|main| main.mains.iter().any(OtherMain::has_parted));
+        assert_eq!(main.head, *head);
+        let [parted] = main.mains.as_slice() else {
+            panic!("one other computer: {:?}", main.mains);
+        };
+        assert_eq!(parted.computer, computer);
+        assert!(parted.has_parted(), "{parted:?}");
+        assert_eq!((parted.ahead, parted.behind), (1, 1));
+    }
+
+    // Joined on one, as the user asks it; the other follows.
+    git(&here.app, &["config", "user.name", "Test"]);
+    git(&here.app, &["config", "user.email", "test@example.invalid"]);
+    let joined = laptop
+        .command_of(&gypaete(), &["repo", "join", "app", "desktop"])
+        .output()
+        .expect("run gypaete");
+    assert!(joined.status.success(), "{joined:?}");
+    let head = git(&here.app, &["rev-parse", "HEAD"]);
+    assert_eq!(
+        git(&here.app, &["rev-parse", "HEAD^1", "HEAD^2"]),
+        format!("{third}\n{other}")
+    );
+    let main = there.main_until(|main| main.head == head && main.mains.is_empty());
+    assert_eq!(main.mains, []);
+    here.main_until(|main| main.mains.is_empty());
+}
+
+#[test]
+fn only_a_repository_the_daemon_knows_is_served_and_only_to_a_paired_computer() {
+    let (laptop, desktop) = two_with_a_repository("serve");
+    let _there = AtHome::new(&desktop);
+    laptop.start(None);
+    let private = desktop.root.join("private");
+    fs::create_dir_all(&private).expect("create the repository");
+    git(&private, &["init", "--quiet", "--initial-branch", "main"]);
+    commit(&private, "secret");
+
+    let fetch = |repository: &str| {
+        fetch_through_link(&laptop.runtime(), "desktop", repository)
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    };
+    fetch("app").expect("a repository it knows");
+    for unknown in [
+        "private",
+        &private.to_string_lossy(),
+        "../private",
+        "",
+        "--help",
+    ] {
+        let refused = fetch(unknown).expect_err("it is not known");
+        assert!(refused.contains("no repository is called"), "{refused}");
+    }
+    let stranger = fetch_through_link(&laptop.runtime(), "tablet", "app");
+    let stranger = stranger.expect_err("no such computer").to_string();
+    assert!(stranger.contains("no computer called tablet"), "{stranger}");
+
+    // One that is being served is hung up on with its computer.
+    let serving = fetch_through_link(&laptop.runtime(), "desktop", "app").expect("served");
+    let off = desktop.run(&["computer", "disconnect", "laptop"]);
+    assert!(off.status.success(), "{off:?}");
+    let mut rest = Vec::new();
+    serving
+        .set_read_timeout(Some(PATIENCE))
+        .expect("set a timeout");
+    std::io::Read::read_to_end(&mut &serving, &mut rest).expect("it ends");
+    let refused = fetch("app").expect_err("it is disconnected");
+    assert!(refused.contains("disconnected"), "{refused}");
+}
+
+#[test]
+fn nothing_is_pushed_into_another_computer() {
+    let (laptop, desktop) = two_with_a_repository("push");
+    let there = AtHome::new(&desktop);
+    laptop.start(None);
+    let head = git(&there.app, &["rev-parse", "main"]);
+    let app = laptop.root.join("app");
+    commit(&app, "mine");
+    let helper = laptop.root.join("helper");
+    fs::create_dir_all(&helper).expect("create a directory");
+    std::os::unix::fs::symlink(gypaete(), helper.join("git-remote-gypaete")).expect("a link");
+    let path = std::env::var("PATH").expect("a PATH");
+    let run = |args: &[&str]| {
+        laptop
+            .command_of(
+                Path::new("git"),
+                &[&["-C", &app.to_string_lossy()], args].concat(),
+            )
+            .env("PATH", format!("{}:{path}", helper.display()))
+            .output()
+            .expect("run git")
+    };
+    let read = run(&["ls-remote", "gypaete::desktop/app"]);
+    assert_eq!(
+        String::from_utf8_lossy(&read.stdout),
+        format!("{head}\tHEAD\n{head}\trefs/heads/main\n"),
+        "{read:?}"
+    );
+    let pushed = run(&["push", "gypaete::desktop/app", "main:refs/heads/mine"]);
+    assert!(!pushed.status.success());
+    let said = String::from_utf8_lossy(&pushed.stderr);
+    assert!(said.contains("nothing is pushed"), "{said}");
+    assert_eq!(git(&there.app, &["branch", "--list", "mine"]), "");
 }

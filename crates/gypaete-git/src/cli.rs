@@ -8,13 +8,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::{
     Against, Change, Changes, Checkout, Combined, Git, GitError, Lines, MINIMUM_VERSION, Made,
-    MergeCommit, Part, Published, Worktree, porcelain,
+    MergeCommit, Part, Published, Source, Worktree, porcelain,
 };
 
 /// Variables that point git at a repository. Whoever started the daemon may
 /// have had them set, as a git hook does: git must look at the directory it
 /// is given, not at theirs.
-const REPOSITORY_VARIABLES: [&str; 8] = [
+pub(crate) const REPOSITORY_VARIABLES: [&str; 8] = [
     "GIT_DIR",
     "GIT_WORK_TREE",
     "GIT_INDEX_FILE",
@@ -363,6 +363,24 @@ impl Git for GitCli {
 
     fn fetch(&self, directory: &Path, attended: bool) -> Result<bool, GitError> {
         self.fetch_remotes(directory, attended)
+    }
+
+    fn fetch_from(
+        &self,
+        directory: &Path,
+        from: &Source,
+        branch: &str,
+        into: &str,
+    ) -> Result<String, GitError> {
+        self.fetch_one(directory, from, branch, into)
+    }
+
+    fn references(&self, directory: &Path, under: &str) -> Result<Vec<(String, String)>, GitError> {
+        self.list_references(directory, under)
+    }
+
+    fn set_reference(&self, directory: &Path, name: &str, commit: &str) -> Result<(), GitError> {
+        self.write_reference(directory, name, commit)
     }
 
     fn commit(&self, path: &Path, paths: &[&Path], message: &str) -> Result<(), GitError> {

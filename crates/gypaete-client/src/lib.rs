@@ -45,18 +45,19 @@ pub use gypaete_proto::{
     AgentChoice, AgentEvent, AgentEventKind, AgentInfo, AgentModel, Ask, Asked, Candidate, Card,
     ChangedFile, ChangedLine, ChangedLines, ChangedScene, Combination, CombinedMember,
     CommitChanges, Comparison, Conflict, CreateSession, Document, ErrorCode, Exit, FileChange,
-    FileExtent, FollowUp, Handover, HandoverStep, InWorktree, LineChange, MergeTogether,
-    MergedTogether, NamedTest, Outcome, Pictures, PicturesStep, Point, PointAnswer, Proposal,
-    Query, QueryAnswer, Question, QuestionChange, QuestionList, QuestionStep, ReadChange,
-    ReadPicture, Readiness, RemoteBranch, RepositoryInfo, Review, ReviewNews, ReviewStep,
-    ReviewedTests, SessionId, SessionInfo, SessionReview, Sheet, StartSession, Status, Tell,
-    Together, TogetherMember, TogetherRequest, TogetherStep, Update, UpdateStep, Usage, UsageLimit,
-    Verdict, WorktreeChanges, WorktreeInfo,
+    FileExtent, FollowUp, Handover, HandoverStep, InWorktree, LineChange, MainBranch,
+    MergeTogether, MergedTogether, NamedTest, OtherMain, Outcome, Pictures, PicturesStep, Point,
+    PointAnswer, Proposal, Query, QueryAnswer, Question, QuestionChange, QuestionList,
+    QuestionStep, ReadChange, ReadPicture, Readiness, RemoteBranch, RepositoryInfo, Review,
+    ReviewNews, ReviewStep, ReviewedTests, SessionId, SessionInfo, SessionReview, Sheet,
+    StartSession, Status, Tell, Together, TogetherMember, TogetherRequest, TogetherStep, Update,
+    UpdateStep, Usage, UsageLimit, Verdict, WorktreeChanges, WorktreeInfo,
 };
 
 pub use crate::computers::{
     ComputerStatus, LinkStatus, Listing, Pairable, PairedComputer, Pairing, PairingNews, ask_link,
-    link_is_running, link_program, reach_computer, replace_link, start_link, watch_link,
+    fetch_through_link, link_is_running, link_program, reach_computer, replace_link, start_link,
+    watch_link,
 };
 pub use crate::notices::{
     Known, Notice, Subject, asks, notices, notices_missed, place_label, program_name,
@@ -132,6 +133,18 @@ impl ClientError {
     }
 }
 
+/// What came of [`Client::join_main`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum JoinedMain {
+    /// What was done, in words for the user.
+    Said(String),
+    /// The two are put together apart, and the main branch moves by itself
+    /// once the tests passed there.
+    UnderTest,
+    /// The two conflict, and the agent of this session is to resolve it.
+    ToAgent(Box<SessionInfo>),
+}
+
 /// Something the daemon reported without being asked.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ClientEvent {
@@ -164,6 +177,9 @@ pub enum ClientEvent {
     /// longer what [`Client::list_usage`] answered. Only after
     /// [`Client::subscribe`].
     UsageChanged,
+    /// A main branch moved: where all of them are now. Only after
+    /// [`Client::list_mains`] was asked to follow them.
+    MainsChanged(Vec<MainBranch>),
     /// The daemon was asked to stop every session and to stop, and does it
     /// next: [`ClientEvent::Disconnected`] follows. Whoever starts a daemon
     /// when it finds none must not do it then. Only after
@@ -657,6 +673,38 @@ impl Client {
             repository: repository.to_owned(),
             unless_within_seconds: unless_within.map_or(0, |age| age.as_secs().max(1)),
         })
+    }
+
+    /// Where the main branch of every repository of the daemon is (ADR
+    /// 0053). With `follow`, [`ClientEvent::MainsChanged`] tells when one
+    /// moves, from then on.
+    pub fn list_mains(&self, follow: bool) -> Result<Vec<MainBranch>, ClientError> {
+        match self.inner.request(ClientRequest::ListMains { follow })? {
+            ServerReply::Mains(mains) => Ok(mains),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// Brings the main branch that the paired computer called `computer` has
+    /// of a repository into the one of the daemon (ADR 0053). An agent is
+    /// started when the two conflict.
+    pub fn join_main(
+        &self,
+        repository: &str,
+        computer: &str,
+        start: StartSession,
+    ) -> Result<JoinedMain, ClientError> {
+        let request = ClientRequest::JoinMain {
+            repository: repository.to_owned(),
+            computer: computer.to_owned(),
+            start,
+        };
+        match self.inner.request(request)? {
+            ServerReply::Note(done) => Ok(JoinedMain::Said(done)),
+            ServerReply::Ok => Ok(JoinedMain::UnderTest),
+            ServerReply::Session(session) => Ok(JoinedMain::ToAgent(session)),
+            other => Err(unexpected(other)),
+        }
     }
 
     /// The lines of a file [`Self::list_changes`] told of, or as many as the
@@ -1257,6 +1305,9 @@ impl Inner {
             ServerEvent::AgentsChanged => (self.on_event)(ClientEvent::AgentsChanged),
             ServerEvent::QuestionsChanged => (self.on_event)(ClientEvent::QuestionsChanged),
             ServerEvent::UsageChanged => (self.on_event)(ClientEvent::UsageChanged),
+            ServerEvent::MainsChanged(mains) => {
+                (self.on_event)(ClientEvent::MainsChanged(mains));
+            }
             ServerEvent::MergedTogether(merged) => {
                 (self.on_event)(ClientEvent::MergedTogether(merged));
             }

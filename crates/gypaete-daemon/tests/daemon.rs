@@ -13,7 +13,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use gypaete_daemon::{
-    Daemon, DaemonConfig, DaemonError, GitCli, HostLauncher, Launch, ThreadLauncher,
+    Daemon, DaemonConfig, DaemonError, Following, FromComputer, GitCli, HostLauncher, Launch,
+    OtherComputers, PairedComputer, Source, ThreadLauncher,
 };
 use gypaete_proto::handshake::{self, Peer, Protocol};
 use gypaete_proto::local::{REPOSITORY_VARIABLE, RuntimeDir, WORKTREE_VARIABLE, build_of};
@@ -21,11 +22,11 @@ use gypaete_proto::{
     AgentEvent, AgentEventKind, Ask, Asked, Candidate, Card, ChangedFile, ClientMessage,
     ClientRequest, Combination, CombinedMember, CommitChanges, Comparison, Conflict, CreateSession,
     Document, ErrorCode, ErrorReply, Exit, FileExtent, HandoverStep, InWorktree, Input, LineChange,
-    MergeTogether, MergedTogether, Outcome, Point, Proposal, Query, QueryAnswer, Question,
-    QuestionRequest, QuestionStep, ReadChange, ReadLines, Readiness, Receiver, RemoteBranch,
-    RepositoryInfo, Resize, ReviewStep, Sender, ServerEvent, ServerMessage, ServerReply, SessionId,
-    SessionInfo, SessionReview, StartSession, Status, Together, TogetherRequest, TogetherStep,
-    UpdateStep, Usage, UsageLimit, Verdict, WorktreeInfo,
+    MainBranch, MergeTogether, MergedTogether, OtherMain, Outcome, Point, Proposal, Query,
+    QueryAnswer, Question, QuestionRequest, QuestionStep, ReadChange, ReadLines, Readiness,
+    Receiver, RemoteBranch, RepositoryInfo, Resize, ReviewStep, Sender, ServerEvent, ServerMessage,
+    ServerReply, SessionId, SessionInfo, SessionReview, StartSession, Status, Together,
+    TogetherRequest, TogetherStep, UpdateStep, Usage, UsageLimit, Verdict, WorktreeInfo,
 };
 use gypaete_term::{GridSize, Modes, Snapshot};
 
@@ -159,6 +160,7 @@ impl TestDir {
             program: self.program(),
             git: Arc::new(self.git()),
             data_dir: self.data_dir(),
+            others: None,
         }
     }
 
@@ -7549,4 +7551,577 @@ fn what_the_user_agreed_to_ahead_is_merged_once_its_review_ends_well() {
     assert_eq!(merged.names, vec!["fix".to_owned()]);
     assert!(app.join("fix").is_file());
     assert!(!app.join("late").exists());
+}
+
+/// The daemon of another test directory, as the link reaches it: without
+/// one, and with git from its files.
+struct OtherDaemon {
+    /// What it is called here, and what this one is called there.
+    name: &'static str,
+    called: &'static str,
+    socket: PathBuf,
+    /// Where its repositories are.
+    root: PathBuf,
+    /// Told of it, once something watches.
+    told: Mutex<Option<Told>>,
+    /// The connections to it, for a test to cut them.
+    connections: Mutex<Vec<UnixStream>>,
+}
+
+type Told = Box<dyn Fn(Option<Vec<PairedComputer>>) + Send>;
+
+impl OtherDaemon {
+    fn new(name: &'static str, called: &'static str, directory: &TestDir) -> Arc<Self> {
+        Arc::new(Self {
+            name,
+            called,
+            socket: directory.0.daemon_socket(),
+            root: directory.0.path().to_owned(),
+            told: Mutex::new(None),
+            connections: Mutex::new(Vec::new()),
+        })
+    }
+
+    /// The link hears it on the network, or no longer does.
+    fn heard(&self, heard: bool) {
+        let told = self.told.lock().expect("not poisoned");
+        told.as_ref().expect("it is watched")(Some(vec![PairedComputer {
+            name: self.name.to_owned(),
+            heard,
+            ..PairedComputer::default()
+        }]));
+    }
+
+    /// Cuts the connections to it, as when it leaves the network.
+    fn leave(&self) {
+        self.heard(false);
+        for connection in self.connections.lock().expect("not poisoned").drain(..) {
+            let _ = connection.shutdown(std::net::Shutdown::Both);
+        }
+    }
+}
+
+struct FollowingDaemon {
+    connection: UnixStream,
+    requests: Mutex<Sender<UnixStream, ClientMessage>>,
+    replies: Mutex<mpsc::Receiver<Vec<MainBranch>>>,
+}
+
+impl Following for FollowingDaemon {
+    fn mains(&self) -> Result<Vec<MainBranch>, String> {
+        let request = ClientRequest::ListMains { follow: true };
+        self.requests
+            .lock()
+            .expect("not poisoned")
+            .send(&ClientMessage { id: 1, request })
+            .map_err(|error| error.to_string())?;
+        let replies = self.replies.lock().expect("not poisoned");
+        replies.recv().map_err(|error| error.to_string())
+    }
+}
+
+impl Drop for FollowingDaemon {
+    fn drop(&mut self) {
+        let _ = self.connection.shutdown(std::net::Shutdown::Both);
+    }
+}
+
+impl OtherComputers for OtherDaemon {
+    fn watch(&self, told: Told) {
+        *self.told.lock().expect("not poisoned") = Some(told);
+        self.heard(true);
+    }
+
+    fn follow(
+        &self,
+        computer: &str,
+        told: Box<dyn Fn(FromComputer) + Send + Sync>,
+    ) -> Result<Box<dyn Following>, String> {
+        assert_eq!(computer, self.name);
+        let mut stream = UnixStream::connect(&self.socket).map_err(|error| error.to_string())?;
+        handshake::connect(&mut stream, Protocol::Client, "test link")
+            .map_err(|error| error.to_string())?;
+        let reading = stream.try_clone().expect("clone the socket");
+        let kept = stream.try_clone().expect("clone the socket");
+        let connection = stream.try_clone().expect("clone the socket");
+        self.connections.lock().expect("not poisoned").push(kept);
+        let mut requests = Sender::new(stream);
+        requests
+            .send(&ClientMessage {
+                id: 0,
+                request: ClientRequest::ComesFrom {
+                    computer: self.called.to_owned(),
+                },
+            })
+            .map_err(|error| error.to_string())?;
+        let (answer, replies) = mpsc::channel();
+        thread::spawn(move || {
+            let mut messages = Receiver::<_, ServerMessage>::new(BufReader::new(reading));
+            while let Ok(message) = messages.receive() {
+                match message {
+                    ServerMessage::Reply {
+                        reply: ServerReply::Mains(mains),
+                        ..
+                    } => {
+                        let _ = answer.send(mains);
+                    }
+                    ServerMessage::Event(ServerEvent::MainsChanged(mains)) => {
+                        told(FromComputer::Mains(mains));
+                    }
+                    other => panic!("not what was asked for: {other:?}"),
+                }
+            }
+            drop(answer);
+            told(FromComputer::Gone);
+        });
+        Ok(Box::new(FollowingDaemon {
+            connection,
+            requests: Mutex::new(requests),
+            replies: Mutex::new(replies),
+        }))
+    }
+
+    fn source(&self, computer: &str, repository: &str) -> Result<Source, String> {
+        assert_eq!(computer, self.name);
+        Ok(Source {
+            url: text(&self.root.join(repository)),
+            env: Vec::new(),
+        })
+    }
+}
+
+/// Two computers with a clone each of the repository `app`, whose daemons
+/// follow each other.
+struct TwoComputers {
+    laptop: TestDir,
+    desktop: TestDir,
+    /// How each reaches the other.
+    to_desktop: Arc<OtherDaemon>,
+    to_laptop: Arc<OtherDaemon>,
+    /// A client of each, which subscribed.
+    at_laptop: TestClient,
+    at_desktop: TestClient,
+    _daemons: [Daemon; 2],
+}
+
+impl TwoComputers {
+    fn new() -> Self {
+        let (laptop, desktop) = (TestDir::new(), TestDir::new());
+        let app = laptop.repository("app");
+        std::fs::create_dir_all(desktop.0.path()).expect("create the directory");
+        git(desktop.0.path(), &["clone", "--quiet", &text(&app), "app"]);
+        // The merge commit of a join is one of the user.
+        for app in [&app, &desktop.0.path().join("app")] {
+            git(app, &["config", "user.name", "Test"]);
+            git(app, &["config", "user.email", "test@example.invalid"]);
+        }
+        let to_desktop = OtherDaemon::new("desktop", "laptop", &desktop);
+        let to_laptop = OtherDaemon::new("laptop", "desktop", &laptop);
+        let start = |directory: &TestDir, other: &Arc<OtherDaemon>| {
+            Daemon::start(DaemonConfig {
+                others: Some(Arc::clone(other) as Arc<dyn OtherComputers>),
+                ..directory.config()
+            })
+            .expect("the daemon starts")
+        };
+        let daemons = [start(&laptop, &to_desktop), start(&desktop, &to_laptop)];
+        let client = |directory: &TestDir| {
+            let mut client = directory.client();
+            client.expect_ok(ClientRequest::Subscribe);
+            let path = directory.0.path().join("app");
+            client.add_repository(&path, "").expect("added");
+            client
+        };
+        Self {
+            at_laptop: client(&laptop),
+            at_desktop: client(&desktop),
+            laptop,
+            desktop,
+            to_desktop,
+            to_laptop,
+            _daemons: daemons,
+        }
+    }
+
+    fn apart(&self) {
+        self.to_desktop.leave();
+        self.to_laptop.leave();
+    }
+
+    fn together(&self) {
+        self.to_desktop.heard(true);
+        self.to_laptop.heard(true);
+    }
+}
+
+/// Commits a file in a directory, with git alone. Returns the commit.
+fn commit(directory: &Path, file: &str) -> String {
+    std::fs::write(directory.join(file), format!("{file}\n")).expect("write a file");
+    git(directory, &["add", file]);
+    git(directory, &["commit", "--quiet", "--message", file]);
+    git(directory, &["rev-parse", "HEAD"])
+}
+
+/// Lists the worktrees of `app` until its main one is as wanted.
+fn main_until(client: &mut TestClient, wanted: impl Fn(&WorktreeInfo) -> bool) -> WorktreeInfo {
+    loop {
+        // What happens during the listing has it listed again.
+        client.events.clear();
+        let main = client.worktrees("app").swap_remove(0);
+        if wanted(&main) {
+            return main;
+        }
+        client.event(|event| *event == ServerEvent::WorktreesChanged);
+    }
+}
+
+#[test]
+fn main_branches_follow_each_other_while_the_computers_are_together() {
+    let mut two = TwoComputers::new();
+    let laptop = two.laptop.0.path().join("app");
+    let desktop = two.desktop.0.path().join("app");
+
+    // A commit made by git alone is seen when the worktrees are listed.
+    let first = commit(&laptop, "first");
+    main_until(&mut two.at_laptop, |main| main.head == first);
+    let main = main_until(&mut two.at_desktop, |main| main.head == first);
+    assert_eq!(main.mains, []);
+    assert!(desktop.join("first").exists(), "the files came too");
+    assert_eq!(
+        git(&desktop, &["rev-parse", "refs/gypaete/laptop/main"]),
+        first
+    );
+
+    // And the other way. Only the main branch goes: neither the branches
+    // that are being worked on nor the tags are published.
+    git(&desktop, &["branch", "secret"]);
+    git(&desktop, &["tag", "mine"]);
+    let second = commit(&desktop, "second");
+    main_until(&mut two.at_desktop, |main| main.head == second);
+    main_until(&mut two.at_laptop, |main| main.head == second);
+    let references = git(&laptop, &["for-each-ref", "--format=%(refname)"]);
+    assert_eq!(references, "refs/gypaete/desktop/main\nrefs/heads/main");
+
+    // What happened while they were apart comes when they meet again.
+    two.apart();
+    let third = commit(&laptop, "third");
+    main_until(&mut two.at_laptop, |main| main.head == third);
+    assert_eq!(git(&desktop, &["rev-parse", "main"]), second);
+    two.together();
+    main_until(&mut two.at_desktop, |main| main.head == third);
+}
+
+#[test]
+fn main_branches_that_parted_stay_where_they_are_and_are_told() {
+    let mut two = TwoComputers::new();
+    let laptop = two.laptop.0.path().join("app");
+    let desktop = two.desktop.0.path().join("app");
+    let shared = commit(&laptop, "shared");
+    main_until(&mut two.at_laptop, |main| main.head == shared);
+    main_until(&mut two.at_desktop, |main| main.head == shared);
+
+    two.apart();
+    let here = commit(&laptop, "here");
+    commit(&desktop, "there");
+    let there = commit(&desktop, "more");
+    main_until(&mut two.at_laptop, |main| main.head == here);
+    main_until(&mut two.at_desktop, |main| main.head == there);
+    two.together();
+    let parted = |computer: &str, ahead, behind| OtherMain {
+        computer: computer.to_owned(),
+        ahead,
+        behind,
+        trouble: String::new(),
+    };
+    let main = main_until(&mut two.at_laptop, |main| !main.mains.is_empty());
+    assert_eq!(
+        (main.head, main.mains),
+        (here, vec![parted("desktop", 1, 2)])
+    );
+    let main = main_until(&mut two.at_desktop, |main| !main.mains.is_empty());
+    assert_eq!(
+        (main.head, main.mains),
+        (there, vec![parted("laptop", 2, 1)])
+    );
+
+    // Once one has all of the other, nothing is parted any more.
+    git(
+        &laptop,
+        &["merge", "--quiet", "--no-edit", "refs/gypaete/desktop/main"],
+    );
+    let joined = git(&laptop, &["rev-parse", "HEAD"]);
+    let main = main_until(&mut two.at_laptop, |main| main.head == joined);
+    assert_eq!(main.mains, []);
+    let main = main_until(&mut two.at_desktop, |main| main.head == joined);
+    assert_eq!(main.mains, []);
+}
+
+#[test]
+fn a_main_branch_is_not_brought_forward_over_what_is_not_committed() {
+    let mut two = TwoComputers::new();
+    let laptop = two.laptop.0.path().join("app");
+    let desktop = two.desktop.0.path().join("app");
+    let before = git(&desktop, &["rev-parse", "main"]);
+    std::fs::write(desktop.join("notes"), "mine\n").expect("write a file");
+    let first = commit(&laptop, "notes");
+    main_until(&mut two.at_laptop, |main| main.head == first);
+    // It is behind first, and then says why it stays so.
+    let main = main_until(&mut two.at_desktop, |main| {
+        main.mains.iter().any(|other| !other.trouble.is_empty())
+    });
+    assert_eq!(main.head, before);
+    let [other] = main.mains.as_slice() else {
+        panic!("one other computer: {:?}", main.mains);
+    };
+    assert_eq!((other.ahead, other.behind), (0, 1));
+    assert!(other.trouble.contains("notes"), "{other:?}");
+    let kept = std::fs::read_to_string(desktop.join("notes")).expect("read the file");
+    assert_eq!(kept, "mine\n");
+
+    // Out of the way, it goes forward the next time something happens.
+    std::fs::remove_file(desktop.join("notes")).expect("remove the file");
+    let second = commit(&laptop, "second");
+    main_until(&mut two.at_laptop, |main| main.head == second);
+    let main = main_until(&mut two.at_desktop, |main| main.head == second);
+    assert_eq!(main.mains, []);
+}
+
+#[test]
+fn a_main_branch_follows_only_the_same_branch_of_the_same_repository() {
+    let mut two = TwoComputers::new();
+    let laptop = two.laptop.0.path().join("app");
+    let desktop = two.desktop.0.path().join("app");
+    let first = commit(&laptop, "first");
+    main_until(&mut two.at_laptop, |main| main.head == first);
+    main_until(&mut two.at_desktop, |main| main.head == first);
+
+    // Another branch is checked out there: it is left alone.
+    git(&desktop, &["checkout", "--quiet", "-b", "other"]);
+    main_until(&mut two.at_desktop, |main| main.branch == "other");
+    let second = commit(&laptop, "second");
+    main_until(&mut two.at_laptop, |main| main.head == second);
+    // A repository that only one of them has comes in after it.
+    let site = two.laptop.repository("site");
+    two.at_laptop.add_repository(&site, "").expect("added");
+    let mains = |client: &mut TestClient| match client
+        .request(ClientRequest::ListMains { follow: false })
+    {
+        ServerReply::Mains(mains) => mains,
+        other => panic!("expected the main branches, got {other:?}"),
+    };
+    assert_eq!(mains(&mut two.at_laptop).len(), 2);
+    assert_eq!(
+        git(&desktop, &["rev-parse", "main", "other"]),
+        format!("{first}\n{first}")
+    );
+
+    // Back on it, it follows again.
+    git(&desktop, &["checkout", "--quiet", "main"]);
+    let main = main_until(&mut two.at_desktop, |main| main.head == second);
+    assert_eq!(main.branch, "main");
+}
+
+#[test]
+fn worktrees_a_followed_main_branch_makes_late_are_asked_to_take_it_in() {
+    let mut two = TwoComputers::new();
+    let laptop = two.laptop.0.path().join("app");
+    let first = commit(&laptop, "first");
+    main_until(&mut two.at_laptop, |main| main.head == first);
+    main_until(&mut two.at_desktop, |main| main.head == first);
+
+    let claude = text(&write_program(
+        &two.desktop.0.path().join("bin").join("claude"),
+        FAKE_CLAUDE,
+    ));
+    let client = &mut two.at_desktop;
+    let session = client
+        .try_create(CreateSession {
+            program: claude,
+            env: vec![("PATH".to_owned(), std::env::var("PATH").expect("a PATH"))],
+            cwd: "/".to_owned(),
+            size: GridSize::new(80, 8),
+            worktree: Some(branch("app", "late")),
+            ..CreateSession::default()
+        })
+        .expect("the agent starts");
+    let path = two.desktop.worktree("app", "late");
+    commit(&path, "first-of-late");
+    // It changes the same file as what comes: it cannot be merged as it is.
+    std::fs::write(path.join("README"), "late\n").expect("write a file");
+    git(&path, &["commit", "--quiet", "--all", "--message", "late"]);
+    client.report(&session.id, AgentEvent::new(AgentEventKind::Started));
+    client.status(&session.id, Status::Idle);
+    let ready = client.request(ClientRequest::MarkReady {
+        directory: text(&path),
+        summary: String::new(),
+        session: Some(session.id.clone()),
+        answers: Vec::new(),
+        card: Card::default(),
+    });
+    assert!(matches!(ready, ServerReply::Comparison(_)), "{ready:?}");
+
+    std::fs::write(laptop.join("README"), "two\n").expect("write a file");
+    git(&laptop, &["commit", "--quiet", "--all", "--message", "two"]);
+    let two_ = git(&laptop, &["rev-parse", "HEAD"]);
+    main_until(&mut two.at_laptop, |main| main.head == two_);
+    wait_for_update(&mut two.at_desktop, "late", Some(&UpdateStep::Asked));
+}
+
+impl TwoComputers {
+    /// Has each main branch get a commit of its own while the computers are
+    /// apart, and tells once both say that they parted. Each commit writes
+    /// its text to the file that is given.
+    fn part(&mut self, here: (&str, &str), there: (&str, &str)) {
+        self.apart();
+        for (client, directory, (file, words)) in [
+            (&mut self.at_laptop, &self.laptop, here),
+            (&mut self.at_desktop, &self.desktop, there),
+        ] {
+            let app = directory.0.path().join("app");
+            std::fs::write(app.join(file), words).expect("write a file");
+            git(&app, &["add", file]);
+            git(&app, &["commit", "--quiet", "--message", words]);
+            let head = git(&app, &["rev-parse", "HEAD"]);
+            main_until(client, |main| main.head == head);
+        }
+        self.together();
+        for client in [&mut self.at_laptop, &mut self.at_desktop] {
+            main_until(client, |main| {
+                main.mains.first().is_some_and(OtherMain::has_parted)
+            });
+        }
+    }
+
+    fn join(&mut self, env: Vec<(String, String)>) -> ServerReply {
+        self.at_laptop.request(ClientRequest::JoinMain {
+            repository: "app".to_owned(),
+            computer: "desktop".to_owned(),
+            start: StartSession { env, ..start() },
+        })
+    }
+}
+
+fn said(reply: ServerReply) -> String {
+    match reply {
+        ServerReply::Note(said) => said,
+        other => panic!("expected what was done, got {other:?}"),
+    }
+}
+
+#[test]
+fn main_branches_that_parted_are_joined_on_request_and_the_other_follows() {
+    let mut two = TwoComputers::new();
+    let laptop = two.laptop.0.path().join("app");
+    let nothing = two.at_laptop.expect_error(ClientRequest::JoinMain {
+        repository: "app".to_owned(),
+        computer: "tablet".to_owned(),
+        start: start(),
+    });
+    assert!(
+        nothing.message.contains("nothing was fetched"),
+        "{nothing:?}"
+    );
+
+    two.part(("here", "here"), ("there", "there"));
+    let done = said(two.join(Vec::new()));
+    assert!(done.contains("No test ran"), "{done}");
+    let joined = git(&laptop, &["rev-parse", "HEAD"]);
+    assert_eq!(
+        git(&laptop, &["log", "-1", "--format=%s"]),
+        "Merge branch 'main' of desktop"
+    );
+    for file in ["here", "there"] {
+        assert!(laptop.join(file).exists(), "{file}");
+    }
+    for client in [&mut two.at_laptop, &mut two.at_desktop] {
+        let main = main_until(client, |main| main.head == joined);
+        assert_eq!(main.mains, []);
+    }
+    let again = said(two.join(Vec::new()));
+    assert!(again.contains("nothing to join"), "{again}");
+}
+
+#[test]
+fn joined_main_branches_are_tested_before_main_moves() {
+    let mut two = TwoComputers::new();
+    let laptop = two.laptop.0.path().join("app");
+    // Tested without what the other one adds, it fails.
+    write_program(
+        &laptop.join(".gypaete/check"),
+        "#!/bin/sh\ntest -e here && test -e there && test -e go\n",
+    );
+    git(&laptop, &["add", ".gypaete"]);
+    git(&laptop, &["commit", "--quiet", "--message", "check"]);
+    let head = git(&laptop, &["rev-parse", "HEAD"]);
+    main_until(&mut two.at_laptop, |main| main.head == head);
+    main_until(&mut two.at_desktop, |main| main.head == head);
+    two.part(("here", "here"), ("there", "there"));
+    let parted = git(&laptop, &["rev-parse", "HEAD"]);
+
+    assert_eq!(two.join(Vec::new()), ServerReply::Ok);
+    let merge = |client: &mut TestClient| {
+        let mut worktrees = client.worktrees("app").into_iter();
+        worktrees.find_map(|worktree| worktree.together)
+    };
+    let failed = loop {
+        let told = merge(&mut two.at_laptop).expect("it is under way");
+        if matches!(told.step, TogetherStep::Failed(_)) {
+            break told;
+        }
+        two.at_laptop
+            .event(|event| *event == ServerEvent::WorktreesChanged);
+    };
+    assert_eq!(failed.members[0].name, "main of desktop");
+    assert_eq!(failed.members[0].branch, "main of desktop");
+    assert_eq!(git(&laptop, &["rev-parse", "HEAD"]), parted);
+    // Another one waits for it.
+    let twice = two.join(Vec::new());
+    assert!(matches!(twice, ServerReply::Error(_)), "{twice:?}");
+    two.at_laptop.expect_ok(ClientRequest::Together {
+        repository: "app".to_owned(),
+        request: TogetherRequest::Cancel,
+    });
+
+    // With what it lacked, main goes forward, and the other follows.
+    let go = commit(&laptop, "go");
+    main_until(&mut two.at_laptop, |main| main.head == go);
+    assert_eq!(two.join(Vec::new()), ServerReply::Ok);
+    let main = main_until(&mut two.at_laptop, |main| main.head != go);
+    main_until(&mut two.at_desktop, |other| other.head == main.head);
+    let merged = two
+        .at_laptop
+        .event(|event| matches!(event, ServerEvent::MergedTogether(_)));
+    let ServerEvent::MergedTogether(merged) = merged else {
+        unreachable!("one that says what was merged");
+    };
+    assert_eq!(merged.names, ["main of desktop"]);
+    assert_eq!(merged.left, Vec::<String>::new());
+}
+
+#[test]
+fn main_branches_that_conflict_are_handed_to_an_agent() {
+    let mut two = TwoComputers::new();
+    let laptop = two.laptop.0.path().join("app");
+    two.part(("README", "here\n"), ("README", "there\n"));
+    let before = git(&laptop, &["rev-parse", "HEAD"]);
+    two.laptop.fake_agent();
+    let bin = two.laptop.0.path().join("bin");
+    let path = std::env::var("PATH").expect("a PATH");
+    let env = vec![("PATH".to_owned(), format!("{}:{path}", bin.display()))];
+    let session = match two.join(env.clone()) {
+        ServerReply::Session(session) => session,
+        other => panic!("expected the session of an agent, got {other:?}"),
+    };
+    assert_eq!(session.worktree, "join-desktop");
+    assert_eq!(session.agent, "claude");
+    let asked = session.args.join(" ");
+    for part in ["git merge refs/gypaete/desktop/main", "- README"] {
+        assert!(asked.contains(part), "{asked}");
+    }
+    assert_eq!(git(&laptop, &["rev-parse", "HEAD"]), before);
+    let twice = two.join(env);
+    let ServerReply::Error(twice) = twice else {
+        panic!("one agent is enough, got {twice:?}");
+    };
+    assert!(twice.message.contains("join-desktop"), "{twice:?}");
 }

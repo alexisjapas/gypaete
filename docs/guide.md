@@ -609,6 +609,16 @@ Once they are paired, the window of each shows the other too:
 - The "+" of a repository starts a worktree on this computer; the small arrow
   beside it, on another that has the repository too. A worktree is merged on
   its own computer, into the main branch there.
+- The main branches of a repository that both have follow each other while
+  the two are connected: what is merged on one is there on the other a moment
+  later, and nothing goes through a forge. When both merged while they were
+  apart, the line of the main branch says so on each, "parted · 2 here, 3 on
+  desktop", and "Join" merges the other into this one. With a
+  `.gypaete/check`, the tests run first, and the main branch moves once they
+  passed; without, nothing is tested, and it says so. An agent is started
+  when the two conflict. In a terminal: `gypaete repo join <repository>
+  desktop`. A main branch that cannot go forward, because a file that is not
+  committed is in the way, says why, with "Bring forward" to try again.
 - What the agents of every computer ask waits in the same panel, and
   [the icon](#the-icon-of-the-notification-area) tells of it; without the
   icon the window does, while it is open.

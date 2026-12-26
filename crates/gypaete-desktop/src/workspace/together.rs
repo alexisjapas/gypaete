@@ -200,7 +200,7 @@ fn told_of(together: &Together, reviewed: bool) -> (String, String) {
     match &together.step {
         TogetherStep::Unknown | TogetherStep::Testing => (
             match together.members.len() {
-                1 => "1 worktree is being merged".to_owned(),
+                1 => format!("{} is being merged", together.members[0].name),
                 count => format!("{count} worktrees are being merged"),
             },
             format!("{has_not_moved} yet"),
@@ -362,7 +362,7 @@ pub(super) fn under_the_cell(line: &Line, colors: &Colors) -> Option<impl IntoEl
 }
 
 /// What a session that is started for a merge is given.
-fn start() -> StartSession {
+pub(super) fn start() -> StartSession {
     StartSession {
         env: crate::environment::for_a_session(),
         ..StartSession::default()
@@ -417,7 +417,7 @@ impl Workspace {
     }
 
     /// The merge a place is the folder of.
-    pub(super) fn merge_at(&self, place: &Place) -> Option<&Together> {
+    pub(crate) fn merge_at(&self, place: &Place) -> Option<&Together> {
         self.worktree(place)?.together.as_ref()
     }
 
@@ -1394,6 +1394,17 @@ impl Workspace {
             body: body.join(". "),
         };
         self.tell(notice, cx);
+    }
+
+    /// Has the page of the merge that is asked for in a repository shown once
+    /// it is there, unless the user goes elsewhere meanwhile.
+    pub(super) fn await_merge(&mut self, repository: &str) {
+        self.groups.awaited = Some((repository.to_owned(), self.place.clone()));
+    }
+
+    /// No merge comes of what was asked.
+    pub(super) fn no_merge_comes(&mut self) {
+        self.groups.awaited = None;
     }
 
     /// Where a notification about the merges of a repository leads.

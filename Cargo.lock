@@ -2861,6 +2861,7 @@ version = "0.0.0"
 dependencies = [
  "getrandom 0.3.4",
  "gypaete-client",
+ "gypaete-git",
  "gypaete-proto",
  "iroh",
  "iroh-mdns-address-lookup",
