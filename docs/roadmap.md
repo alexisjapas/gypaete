@@ -436,6 +436,14 @@ have the command line alone first.
    [ADR-0066](adr/0066-another-network-is-reached-through-a-relay-the-user-chooses.md),
    not decided; nothing is built.
 
+5. **Dictation on the computer one is at**, into whatever has the keys, on
+   either computer
+   ([ADR-0069](adr/0069-gypaete-writes-what-is-said-to-the-window.md)).
+   Built: `gypaete voice`, which lists models, downloads them, and compares on
+   the voice of the user what they write. Left: the owner says which are good
+   enough, then the key, the sign that it records and the page of the models,
+   in the window.
+
 - Android supervision client: session status, the agent's terminal, sending a
   prompt, answering a permission request.
 - The daemon running on a VPS.

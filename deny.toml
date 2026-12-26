@@ -56,7 +56,7 @@ allow = ["Unlicense"]
 # authorities of Mozilla, which iroh links for relays and the resolution of
 # names; the link uses neither (ADR 0050).
 [[licenses.exceptions]]
-crate = "webpki-roots" # through iroh, in gypaete-link alone
+crate = "webpki-roots" # through iroh in gypaete-link, and ureq in gypaete-voice
 allow = ["CDLA-Permissive-2.0"]
 
 [bans]

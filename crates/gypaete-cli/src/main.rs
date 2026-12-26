@@ -71,6 +71,7 @@ fn main() -> ExitCode {
     let args = match computer::take(std::env::args_os().skip(1).collect()) {
         Ok(computer::Arguments::Gypaete(args)) => args,
         Ok(computer::Arguments::Link(args)) => return computer::link(args),
+        Ok(computer::Arguments::Voice(args)) => return computer::voice(args),
         Err(message) => {
             say(&format!("gypaete: {message}"));
             return ExitCode::from(2);

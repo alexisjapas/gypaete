@@ -1,10 +1,8 @@
 # ADR-0069: Gypaete writes what is said to the window, and no microphone crosses the link
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-26
 - Refines: [ADR-0050](0050-other-computers-are-reached-through-a-link-program-over-iroh.md)
-- Would change: "dictation" among what Gypaete leaves to others, in
-  [product.md](../product.md)
 
 **In short.** The window listens on the computer it is on, turns the voice into
 text there, and puts the text in the terminal, whatever runs in it and wherever
@@ -46,8 +44,9 @@ recommends. VS Code does it too, and says that this works in remote workspaces
 mode of Claude Code does not. Codex has no dictation in its terminal: it was
 removed in March 2026.
 
-**Which recognizers there are**, by what is published, none of which was
-verified here but the first:
+**Which recognizers there are**, by what was published then, none of which was
+verified here but the first. The list that was built since is
+[below](#the-models):
 
 | | Download | Wrong words in French | Speed on the processor of a laptop | Licence |
 |---|---|---|---|---|
@@ -89,17 +88,62 @@ on, which is when the model is downloaded, after its size was said.
 
 **In this order:**
 
-1. The program that recognizes, alone. In a terminal of the laptop, the owner
+1. Built on 2026-12-26: the program that recognizes, alone,
+   `gypaete voice try`. In a terminal of the laptop, the owner
    speaks and reads what each of two or three models wrote, and how long it
    took. It says which one to keep, or that none is good enough. It is apart
    from the window, as the link is, so that it weighs nothing for who does not
    use it.
 2. The dictation of the window: the key, the sign that it records, the
-   text in the terminal, the setting that turns it on, the words of code the
-   user wants known where the model takes such a list.
+   text in the field that has the keys, the page of the menu where a model is
+   downloaded, chosen and removed, the words of code the user wants known
+   where the model takes such a list.
 3. If no model is good enough, this record is taken up again, with the
    microphone carried to Claude Code as the other way, since it is known to
    work.
+
+## The models
+
+Added when the owner accepted this record, on 2026-12-26: they want to choose
+the model, download it from the menu of the window, find the best that exist in
+the list, with what each is the best at, what it weighs and the computer it
+needs, and dictate in any field, such as the answer to a question.
+
+**The list comes with Gypaete** (`crates/gypaete-voice/models.json`): for each
+model, those words, its figures, and the file at a revision of its repository,
+with its size and its SHA-256. What is downloaded is kept only if it is that
+file, to the byte. The list changes with a version of Gypaete, and not by
+itself: nobody else can change what a computer downloads and runs, and nothing
+is asked of the network until a model is wanted.
+
+**`scripts/voice-models` says when it is late.** It reads the catalogue of
+transcribe.cpp, which measures every model its engine runs, French included,
+and says which model none of the list is as right, as light and as fast as,
+and which file is not there any more. Whoever works on Gypaete runs it before a
+version, tries what it names, and changes the list. A new kind of model needs a
+new version of the engine, which is why the list could not go faster than
+Gypaete does.
+
+On that day it had six, of the seventeen of that catalogue that write under
+6.5 wrong words in 100 in French:
+
+| | Best at | Download | Memory | Wrong words in French | Speed, laptop of 2020 |
+|---|---|---|---|---|---|
+| Cohere Transcribe 2 | the fewest wrong words | 1.4 GB | 1.5 GB | 3.7% | 6.4 times the voice |
+| Parakeet Ultra | the balance; takes words beforehand | 486 MB | 0.95 GB | 4.7% | 14 |
+| Qwen3-ASR 1.7B | the words of code; takes words beforehand | 1.3 GB | 1.7 GB | 4.5% | 3.1 |
+| Cohere Transcribe 2 Nano | the fastest and the lightest | 335 MB | 0.45 GB | 4.9% | 23 |
+| GigaAM Multilingual v2 | French for its size | 465 MB | 0.5 GB | 4.4% | 10 |
+| Whisper large v3 turbo | 100 languages; takes words beforehand | 536 MB | 0.7 GB | 5.5% | 1.2 |
+
+The wrong words and the speeds are published, the memory was measured here. The
+first three are those `gypaete voice try` compares when none is named. Left out:
+Voxtral Small, 3.9% for 14 GB; Voxtral Mini, 4.5% but slower than the voice on
+that laptop; and Canary 1B v2, which Parakeet Ultra beats in all.
+
+**The voice goes where one types.** In step 2 the text is put in the field
+that has the keys: a terminal, the answer to a question, a comment, what a new
+agent is asked.
 
 ## Consequences
 
@@ -107,10 +151,13 @@ on, which is when the model is downloaded, after its size was said.
   prefers it at the desk.
 - One dictation for Claude Code, Codex and the shells, on both computers, and
   later on macOS.
-- `product.md` lists dictation among what Orca covers and Gypaete does not.
-  Accepting this record changes that. What Gypaete takes on is a recognizer
-  to keep up to date, and a model of about half a gigabyte on the disk of who
-  turns it on.
+- [product.md](../product.md) listed dictation among what Orca covers and
+  Gypaete does not. It takes it on, with a recognizer and a list of models to
+  keep up to date, and a model of 0.3 to 1.4 GB on the disk of who turns it
+  on.
+- The engine is in C++, in a program of its own. Nix builds it once, apart
+  (`nix/transcribe-cpp.nix`), with a module for each generation of processors
+  and one for graphics cards; cargo alone compiles it, which takes `cmake`.
 - The laptop does the work, on battery as well. How much is seen in step 1.
 - Pictures and files are the same question and are not answered here. Text
   that is pasted comes from the laptop already. A picture does not: Claude

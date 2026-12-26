@@ -75,7 +75,8 @@ worktree. According to its README and docs:
   Orca CLI.
 - It covers a lot more ground: bots triggered from Slack, Linear or GitHub,
   cloud VMs per worktree, an embedded browser with a design mode, computer use,
-  dictation, automations.
+  automations. It dictates too, which Gypaete takes on since 2026-12-26
+  ([ADR-0069](adr/0069-gypaete-writes-what-is-said-to-the-window.md)).
 
 Gypaete takes the core workflow and differs on four points:
 

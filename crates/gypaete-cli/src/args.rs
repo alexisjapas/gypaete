@@ -128,6 +128,10 @@ Repositories and worktrees:
   daemon restart            Replace the daemon by one of this program, as
                             after an upgrade. Its sessions keep running
 
+Voice:
+  voice models              List the models that write what you say
+  voice try                 Speak, and compare what they write
+
 Other computers:
   pair [--name <name>]      Ask for this computer to be paired with
                             another, for two minutes: it shows a line to

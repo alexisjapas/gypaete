@@ -68,6 +68,10 @@
             git
           ];
 
+          # The engine of gypaete-voice (ADR 0069), built apart from our
+          # crates and linked by cargo, which finds it with TRANSCRIBE_DIR.
+          transcribe-cpp = pkgs.callPackage ./nix/transcribe-cpp.nix { cargoLock = ./Cargo.lock; };
+
           # Libraries linked at build time.
           buildInputs = with pkgs; [
             fontconfig
@@ -90,8 +94,8 @@
           runtimeLibraryPath = lib.makeLibraryPath runtimeLibs;
 
           # The Rust sources, the protocol schema gypaete-proto compiles, the
-          # drawings gypaete-tray keeps in its program, and the fonts of the
-          # window.
+          # drawings gypaete-tray keeps in its program, the list of models of
+          # gypaete-voice, and the fonts of the window.
           src = lib.cleanSourceWith {
             src = ./.;
             name = "source";
@@ -100,6 +104,7 @@
               lib.hasSuffix ".proto" path
               || lib.hasSuffix ".svg" path
               || lib.hasSuffix ".ttf" path
+              || lib.hasSuffix "/gypaete-voice/models.json" path
               || craneLib.filterCargoSources path type;
           };
 
@@ -108,6 +113,7 @@
             strictDeps = true;
             pname = "gypaete";
             version = "0.0.0";
+            TRANSCRIBE_DIR = transcribe-cpp;
           };
 
           # Dependencies are built apart from our crates, and again only when
@@ -120,7 +126,7 @@
               doCheck = false;
             }
           );
-          packageArgs = "--locked -p gypaete-cli -p gypaete-desktop -p gypaete-tray -p gypaete-link";
+          packageArgs = "--locked -p gypaete-cli -p gypaete-desktop -p gypaete-tray -p gypaete-link -p gypaete-voice";
 
           # Lints and tests use the development profile, as cargo does in the
           # development shell: it compiles several times faster than release,
@@ -143,10 +149,11 @@
             }
           );
 
-          # The four programs in one package: the desktop application starts
+          # The five programs in one package: the desktop application starts
           # the daemon with the `gypaete` it finds next to itself, the icon of
           # the notification area with the `gypaete-tray` there, and the
           # clients reach the other computers with the `gypaete-link` there.
+          # `gypaete voice` is the `gypaete-voice` there.
           gypaete = craneLib.buildPackage (
             commonArgs
             // {
@@ -187,8 +194,8 @@
             '')
             (pkgs.writeShellScriptBin "run-gypaete" ''
               # `gypaete pair` and `gypaete --computer` run the `gypaete-link`
-              # next to it.
-              cargo build --quiet -p gypaete-link && exec cargo run --quiet -p gypaete-cli -- "$@"
+              # next to it, and `gypaete voice` the `gypaete-voice`.
+              cargo build --quiet -p gypaete-link -p gypaete-voice && exec cargo run --quiet -p gypaete-cli -- "$@"
             '')
           ];
         in
@@ -326,12 +333,15 @@
             ++ project.testInputs
             ++ (with pkgs; [
               cargo-deny
+              # For scripts/voice-models.
+              jq
               # `img2webp`, for the pictures of the README.
               libwebp
               nixfmt
             ]);
 
             LD_LIBRARY_PATH = project.runtimeLibraryPath;
+            inherit (project.commonArgs) TRANSCRIBE_DIR;
 
             # This flake is used as `path:.` (see CONTRIBUTING.md), which
             # copies the whole directory to the Nix store each time it

@@ -54,6 +54,12 @@ pub fn window_program() -> PathBuf {
     sibling("gypaete-desktop")
 }
 
+/// The program that writes what is said: the `gypaete-voice` installed next
+/// to the running program, else whichever is on the `PATH`.
+pub fn voice_program() -> PathBuf {
+    sibling("gypaete-voice")
+}
+
 /// The program called `name` that is installed next to the running one;
 /// failing that its name alone, to be looked for on the `PATH`.
 pub(crate) fn sibling(name: &str) -> PathBuf {

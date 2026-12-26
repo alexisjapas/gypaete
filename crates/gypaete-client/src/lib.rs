@@ -71,7 +71,7 @@ pub use crate::settings::{animations_in, settings_file};
 pub use crate::sizing::Holding;
 pub use crate::start::{
     OwnProgram, PROGRAM_VARIABLE, REPLACE_OPTION, daemon_program, replace_daemon, start_daemon,
-    start_tray, tray_program, wait_for_starting_daemon, window_program,
+    start_tray, tray_program, voice_program, wait_for_starting_daemon, window_program,
 };
 pub use crate::terminal::{LineReader, RemoteEvent, RemoteTerminal};
 pub use crate::windows::{
