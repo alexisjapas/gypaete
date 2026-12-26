@@ -1,6 +1,6 @@
 # ADR-0068: A session has the size of the window it is used from, and the others show it whole
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-26
 - Refines: [ADR-0015](0015-clients-pull-grid-updates.md),
   [ADR-0050](0050-other-computers-are-reached-through-a-link-program-over-iroh.md)
