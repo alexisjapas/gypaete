@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+# Says whether the list of models of gypaete-voice is late (ADR 0069):
+# crates/gypaete-voice/models.json, which comes with the program and does not
+# change by itself.
+#
+#   scripts/voice-models
+#
+# It reads two public places and changes nothing:
+#
+# - huggingface.co, where the models are downloaded from: each file of the
+#   list must still be there, with the same size and the same SHA-256;
+# - the catalogue of transcribe.cpp, the engine, where every model it runs was
+#   measured: the figures of the list must be those. A model is said when none
+#   of the list is at least as right in French, as light and as fast, unless
+#   it writes more wrong words than all of them.
+#
+# To take a model in: add it to models.json with the figures this prints, its
+# revision, its hash and the memory it takes, and try it with `gypaete voice try`. A model that
+# needs a newer engine needs a newer `transcribe-cpp` in Cargo.toml first.
+set -euo pipefail
+
+list=$(dirname "$0")/../crates/gypaete-voice/models.json
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+curl -fsSL https://codeload.github.com/handy-computer/transcribe.cpp/tar.gz/refs/heads/main |
+  tar -xz -C "$work" --strip-components=1 --wildcards '*/catalog/*.json'
+
+# What the list says, for each model of the catalogue that writes French.
+jq -s '
+  [ .[]
+    | select(.downloads and .speed_benchmarks)
+    | . as $model
+    | def wrong($set; $language):
+        [ $model.accuracy_benchmarks[]?
+          | select(.dataset == $set and .language == $language and .metric == "wer") ]
+        | (map(select(.quant == "Q4_K_M")) + map(select(.quant == "Q8_0")))[0].err_pct;
+      def speed:
+        [ $model.speed_benchmarks[]
+          | select(.machine == "ryzen-4750u" and .backend == "cpu"
+                   and .quant == "Q4_K_M" and .sample == "jfk") ][0].xrt_compute;
+      { from: .published_repo,
+        file: (.downloads[] | select(.quant == "Q4_K_M") | .filename),
+        bytes: (.downloads[] | select(.quant == "Q4_K_M") | .size_bytes),
+        licence: .license.display,
+        languages: (.languages | length),
+        wrong_french: wrong("fleurs"; "fr"),
+        wrong_english: wrong("librispeech"; "en"),
+        speed_processor: speed }
+    | select(.wrong_french and .speed_processor)
+    | (.wrong_french, .wrong_english, .speed_processor) |= (. * 10 | round / 10) ]
+' "$work"/catalog/[!_]*.json >"$work/catalogue.json"
+
+late=false
+
+# The files, and the figures, of the models of the list.
+while IFS=$'\t' read -r name from revision file bytes sha256; do
+  there=$(curl -fsSL "https://huggingface.co/api/models/$from/tree/$revision" |
+    jq -r --arg file "$file" '.[] | select(.path == $file) | "\(.size) \(.lfs.oid)"') || there=
+  if [ "$there" != "$bytes $sha256" ]; then
+    echo "$name: the file is not there any more, or is another one (${there:-nothing})"
+    late=true
+  fi
+done < <(jq -r '.models[] | [.name, .from, .revision, .file, .bytes, .sha256] | @tsv' "$list")
+
+changed=$(jq -r --slurpfile all "$work/catalogue.json" '
+  .models[] as $ours
+  | ([$all[0][] | select(.file == $ours.file)][0] // {}) as $theirs
+  | ["bytes", "languages", "wrong_french", "wrong_english", "speed_processor"][]
+  | select($ours[.] != $theirs[.])
+  | "\($ours.name): \(.) is \($ours[.]) in the list, and \($theirs[.]) in the catalogue"
+' "$list")
+if [ -n "$changed" ]; then
+  echo "$changed"
+  late=true
+fi
+
+# Those that would deserve a place.
+better=$(jq -r --slurpfile ours "$list" '
+  $ours[0].models as $ours
+  | [ .[]
+      | . as $it
+      | select($ours | all(.file != $it.file))
+      | select($it.wrong_french <= ($ours | map(.wrong_french) | max))
+      | select($ours | any(.wrong_french <= $it.wrong_french and .bytes <= $it.bytes
+                           and .speed_processor >= $it.speed_processor) | not) ]
+  | sort_by(.wrong_french)[] | tojson
+' "$work/catalogue.json")
+if [ -n "$better" ]; then
+  echo "Not in the list, and matched by none of it:"
+  echo "$better"
+  late=true
+fi
+
+if $late; then
+  exit 1
+fi
+echo "The list is that of $(jq -r .looked_at "$list"), and nothing better was published since."

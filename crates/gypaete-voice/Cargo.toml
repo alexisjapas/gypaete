@@ -1,0 +1,29 @@
+[package]
+name = "gypaete-voice"
+description = "Gypaete voice: writes what is said, on the computer it is said on"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+build = "build.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+gypaete-proto.workspace = true
+
+# The engine (ADR 0069), in C++: the only crate of Gypaete that has it. The
+# development shell and the package bring it built (nix/transcribe-cpp.nix,
+# through TRANSCRIBE_DIR); without them cargo compiles it, which takes cmake.
+transcribe-cpp = { version = "0.6", default-features = false }
+# The models are downloaded over HTTPS, with the cryptography iroh brings
+# already rather than the second one ureq would.
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+
+rustix = { workspace = true, features = ["process"] }
+serde_json.workspace = true
+sha2.workspace = true

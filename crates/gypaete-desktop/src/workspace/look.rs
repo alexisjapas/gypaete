@@ -7,8 +7,8 @@
 
 use gpui::{
     AnyView, App, Bounds, ClickEvent, Context, CursorStyle, Div, DragMoveEvent, ElementId,
-    FontWeight, Hsla, Pixels, Point, SharedString, Stateful, Window, canvas, div, point,
-    prelude::*, relative, size,
+    FontWeight, Hsla, MouseDownEvent, Pixels, Point, SharedString, Stateful, Window, canvas, div,
+    point, prelude::*, relative, size,
 };
 use gypaete_client::SessionInfo;
 
@@ -693,6 +693,9 @@ impl Render for Workspace {
             .font_family(TEXT_FONT)
             .track_focus(&self.focus_handle)
             .capture_key_down(cx.listener(Self::on_key_down))
+            .capture_any_mouse_down(cx.listener(|this, _: &MouseDownEvent, _, _| {
+                this.note_an_act();
+            }))
             .on_drag_move(
                 cx.listener(|this, event: &DragMoveEvent<ListEdge>, window, cx| {
                     let at = event.event.position.x - event.bounds.left();

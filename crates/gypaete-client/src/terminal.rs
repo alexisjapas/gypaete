@@ -11,6 +11,7 @@ use gypaete_proto::{
 use gypaete_term::{GridSize, LineText, Modes, Snapshot};
 use parking_lot::Mutex;
 
+use crate::sizing::{Holding, Sizing};
 use crate::{ClientError, Inner, unexpected};
 
 /// Something that happened to a session one is attached to.
@@ -46,8 +47,7 @@ struct State {
     /// Whether a frame was received at all.
     has_screen: bool,
     info: SessionInfo,
-    /// The last size asked for, to skip asking for it again.
-    requested: Option<Resize>,
+    sizing: Sizing,
 }
 
 pub(crate) struct Shared {
@@ -114,6 +114,10 @@ impl Shared {
             let title =
                 (!info.stopped && state.info.title != info.title).then(|| info.title.clone());
             let exit = info.exit.filter(|_| state.info.exit.is_none());
+            // The size of a stopped session says nothing.
+            if !info.stopped {
+                state.sizing.told(info.size);
+            }
             state.info = info.clone();
             (title, exit, stopped)
         };
@@ -159,8 +163,8 @@ impl RemoteTerminal {
             state: Mutex::new(State {
                 screen: Snapshot::default(),
                 has_screen: false,
+                sizing: Sizing::new(info.size),
                 info,
-                requested: None,
             }),
             in_flight: AtomicBool::new(false),
             on_event,
@@ -231,21 +235,54 @@ impl RemoteTerminal {
         });
     }
 
-    /// Gives the session a new size, unless it is the one this terminal last
-    /// asked for. The size of a session is the last one it was given, by
-    /// whichever client.
+    /// Says how much room this client has for the session, which is given
+    /// that size: at once when it opens the session, and each time the room
+    /// changes. Not while the session has the size of another client, where
+    /// the user acted since: it is then that of [`RemoteTerminal::take`].
     pub fn resize(&self, size: GridSize, cell_pixels: (u16, u16)) {
-        let resize = Resize {
+        let room = Resize {
             size: size.at_least_min(),
             cell_pixels,
         };
-        if self.shared.state.lock().requested.replace(resize) == Some(resize) {
-            return;
+        let asked = self.shared.state.lock().sizing.has_room(room);
+        self.ask_for_size(asked);
+    }
+
+    /// The user acts in this client: the session has its size from here on,
+    /// if another one gave it its own (ADR 0068). To be called before what
+    /// the user typed is sent. Returns whether the session had another size.
+    pub fn take(&self) -> bool {
+        let asked = self.shared.state.lock().sizing.take();
+        self.ask_for_size(asked);
+        asked.is_some()
+    }
+
+    fn ask_for_size(&self, asked: Option<Resize>) {
+        if let Some(resize) = asked {
+            self.shared.client.notify(ClientRequest::Resize {
+                session: self.shared.session.clone(),
+                resize,
+            });
         }
-        self.shared.client.notify(ClientRequest::Resize {
-            session: self.shared.session.clone(),
-            resize,
-        });
+    }
+
+    /// Whether the session has the size another client gave it, which is
+    /// not the one this client has room for.
+    pub fn is_taken(&self) -> bool {
+        self.shared.state.lock().sizing.is_taken()
+    }
+
+    /// What this client has of the size of the session, for a terminal that
+    /// follows it over another connection ([`RemoteTerminal::resume`]).
+    pub fn holding(&self) -> Holding {
+        self.shared.state.lock().sizing.holding()
+    }
+
+    /// Goes on as the terminal that `before` is from, rather than as one the
+    /// user has just opened: it takes the size of the session from nobody.
+    /// To be called before the first [`RemoteTerminal::resize`].
+    pub fn resume(&self, before: Holding) {
+        self.shared.state.lock().sizing.resume(before);
     }
 
     /// Scrolls the view by `lines`: positive moves back into history. The

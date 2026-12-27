@@ -1,14 +1,15 @@
 //! `gypaete --computer <name> <command>`: a command for the daemon of
 //! another computer, which the link carries (ADR 0050), and the commands of
 //! the link itself, `gypaete pair` and `gypaete computer`, which are those
-//! of `gypaete-link`.
+//! of `gypaete-link`. `gypaete voice` is handed over to `gypaete-voice` in
+//! the same way.
 
 use std::ffi::OsString;
 use std::os::unix::process::CommandExt as _;
 use std::process::ExitCode;
 use std::sync::{OnceLock, mpsc};
 
-use gypaete_client::{Client, ClientEvent, link_program};
+use gypaete_client::{Client, ClientEvent, link_program, voice_program};
 use gypaete_proto::local::{RuntimeDir, is_computer_name};
 
 use crate::args::Command;
@@ -23,6 +24,8 @@ pub(crate) enum Arguments {
     Gypaete(Vec<OsString>),
     /// A command of the link.
     Link(Vec<OsString>),
+    /// A command of `gypaete-voice`, without the word `voice`.
+    Voice(Vec<OsString>),
 }
 
 /// Takes `--computer <name>`, or `--computer=<name>`, from the front of the
@@ -56,6 +59,16 @@ pub(crate) fn take(mut args: Vec<OsString>) -> Result<Arguments, String> {
             );
         }
         return Ok(Arguments::Link(args));
+    }
+    if command == Some("voice") {
+        if name.is_some() {
+            return Err(
+                "what is said is written on the computer it is said on: type it without --computer"
+                    .to_owned(),
+            );
+        }
+        args.remove(0);
+        return Ok(Arguments::Voice(args));
     }
     if let Some(name) = name {
         let name = name
@@ -149,9 +162,23 @@ pub(crate) fn stop(name: &str) -> Result<(), String> {
 
 /// Becomes `gypaete-link`, with the same arguments.
 pub(crate) fn link(args: Vec<OsString>) -> ExitCode {
-    let program = link_program();
-    let error = std::process::Command::new(&program).args(args).exec();
-    eprintln!("gypaete: cannot run {}: {error}", program.display());
+    become_program(std::process::Command::new(link_program()).args(args))
+}
+
+/// Becomes `gypaete-voice`, with the arguments that follow `voice`.
+pub(crate) fn voice(args: Vec<OsString>) -> ExitCode {
+    // The drivers of graphics cards that are not there say so each time.
+    become_program(
+        std::process::Command::new(voice_program())
+            .args(args)
+            .env("MESA_LOG", "null"),
+    )
+}
+
+fn become_program(program: &mut std::process::Command) -> ExitCode {
+    let error = program.exec();
+    let program = program.get_program().display();
+    eprintln!("gypaete: cannot run {program}: {error}");
     ExitCode::FAILURE
 }
 
@@ -161,6 +188,15 @@ mod tests {
 
     fn words(args: &[&str]) -> Vec<OsString> {
         args.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn the_voice_is_that_of_this_computer() {
+        let Ok(Arguments::Voice(args)) = take(words(&["voice", "try", "qwen3"])) else {
+            panic!("voice is for its own program");
+        };
+        assert_eq!(args, words(&["try", "qwen3"]));
+        assert!(take(words(&["--computer", "x", "voice", "try"])).is_err());
     }
 
     #[test]

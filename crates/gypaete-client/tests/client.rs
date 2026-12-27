@@ -419,6 +419,56 @@ fn a_resize_reaches_the_program_and_every_client() {
 }
 
 #[test]
+fn a_session_has_the_size_of_the_client_the_user_acts_in() {
+    let directory = TestDir::new();
+    let _daemon = directory.start();
+    let (client, _events) = directory.client();
+    let (other, _other_events) = directory.client();
+    let (large, small) = (GridSize::new(60, 12), GridSize::new(30, 6));
+
+    let session = client
+        .create_session(script("while read -r _; do stty size; done"))
+        .expect("create");
+    let mut desktop = Watched::attach(&client, &session.id);
+    desktop.terminal.resize(large, (9, 18));
+    desktop.screen_until(|screen| screen.size == large);
+
+    // Opened on another computer, it has the size of that one.
+    let mut laptop = Watched::attach(&other, &session.id);
+    laptop.terminal.resize(small, (9, 18));
+    laptop.screen_until(|screen| screen.size == small);
+    desktop.screen_until(|screen| screen.size == small);
+    assert!(desktop.terminal.is_taken());
+    assert!(!laptop.terminal.is_taken());
+
+    // More room here changes nothing by itself. Typing does, and the
+    // program has the new size when it reads what was typed.
+    let larger = GridSize::new(62, 12);
+    desktop.terminal.resize(larger, (9, 18));
+    assert!(desktop.terminal.is_taken());
+    assert!(desktop.terminal.take());
+    desktop.terminal.send_input(b"\r".to_vec());
+    desktop.screen_until(|screen| {
+        screen.size == larger && (0..12).any(|row| screen.row_text(row) == "12 62")
+    });
+    assert!(!desktop.terminal.take(), "it has the size already");
+    laptop.screen_until(|screen| screen.size == larger);
+    assert!(laptop.terminal.is_taken());
+
+    // A client that is connected again goes on as it was: the laptop takes
+    // nothing back until its user acts.
+    let before = laptop.terminal.holding();
+    drop(laptop);
+    let mut laptop = Watched::attach(&other, &session.id);
+    laptop.terminal.resume(before);
+    laptop.terminal.resize(small, (9, 18));
+    laptop.screen_until(|screen| screen.size == larger);
+    assert!(laptop.terminal.is_taken());
+    assert!(laptop.terminal.take());
+    laptop.screen_until(|screen| screen.size == small);
+}
+
+#[test]
 fn scrolling_moves_the_view_and_typing_brings_it_back() {
     let directory = TestDir::new();
     let _daemon = directory.start();

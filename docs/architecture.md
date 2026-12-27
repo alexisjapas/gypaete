@@ -75,7 +75,7 @@ without consequence.
 
 ## Processes
 
-There are four programs. `gypaete` is the command-line client, and also runs
+There are five programs. `gypaete` is the command-line client, and also runs
 the daemon (`gypaete daemon`) and the session hosts (`gypaete host`, which only
 the daemon starts). `gypaete-desktop` is the desktop application.
 `gypaete-tray` is the icon of the notification area, which the desktop
@@ -86,6 +86,9 @@ agent starts, links nothing of a desktop. `gypaete-link` carries the
 connections of the other computers of the user, and is the only program with
 iroh, tokio and a socket on the network
 ([ADR-0050](adr/0050-other-computers-are-reached-through-a-link-program-over-iroh.md)).
+`gypaete-voice` writes what is said, and is the only one with an engine that
+recognizes speech and the only one that opens a microphone
+([ADR-0069](adr/0069-gypaete-writes-what-is-said-to-the-window.md)).
 
 ### Daemon (`gypaete daemon`)
 
@@ -310,6 +313,17 @@ the program.
 - **Link to the other computers** (`gypaete-link`, **exists today**, on
   Linux): see
   [Other computers](#other-computers).
+- **Voice** (`gypaete-voice`, **exists today** as commands of a terminal, on
+  Linux; its place in the window is planned). It speaks to no daemon and to no
+  other computer. `gypaete voice try` runs `pw-record`, or `arecord` where
+  there is none, from the moment its user presses Enter until they press it
+  again, five minutes at most; it asks that program to end, and ends it after
+  a second if it did not. The samples stay in memory until each model wrote
+  them. The models run in the process, by transcribe.cpp, on a graphics card
+  if there is one and on the processor otherwise. The network is used by
+  `gypaete voice download` alone, over HTTPS, for the files of the list that
+  is in the program: one that is not the file of the list, by its size or its
+  SHA-256, is thrown away.
 
 All of them use `gypaete-client`, a Rust library that implements the
 connection, the protocol and the synchronization of state (**exists
@@ -384,6 +398,7 @@ not the runtime directory: `$GYPAETE_DATA_DIR` if set, else
 | `sessions/<runtime directory>/<session>.terminal` | What the terminal of a session held when its host ended on request: its history and its screen, as the bytes that print them again. For the user alone. Removed when the session is closed, and before a new session is given the same number. |
 | `sessions/<runtime directory>/together.json` | The worktrees that are being merged together ([ADR-0044](adr/0044-worktrees-are-merged-together-once-tested-together.md)): the commit of each, where the main branch was, what was put together, which step it is at, and the sessions of the tests and of the agent that repairs, and the review of what it repaired. The next daemon goes on from there. |
 | `together/<repository>/merging..together/` | The folder where they are put together: a worktree on no branch, which is there for as long as the merge lasts. No branch can have that name. |
+| `voice/` | The models that write what is said, each under the name of its file once all of it was checked, and `.part` until then ([ADR-0069](adr/0069-gypaete-writes-what-is-said-to-the-window.md)). |
 | `computer.key` | The secret key of this computer for the link ([ADR-0051](adr/0051-two-computers-are-paired-by-a-code-shown-on-both.md)): 32 bytes, made the first time the link runs, for the user alone. A key that others can read, or that is a link to another file, stops the link. |
 | `computers.json` | The paired computers: for each, its name, its key, when it was paired and last connected, and its last addresses, the last that worked first. Also whether this computer accepts them, its port (7393 by default), the addresses it binds, and whether it uses the local network. Written beside itself and renamed, under the lock `computers.lock`. One that others can change, or that cannot be read, lets nobody in and reaches nobody until it is dealt with. |
 
@@ -558,15 +573,15 @@ client.
   nobody, and refuses to pair. The choice of accepting is kept for when it
   is left, which binds the endpoint again.
 - **The gate.** After the handshake of QUIC, and before any byte reaches the
-  link, a connection for `gypaete/link/1` whose key is not in the list, or
-  is marked `disconnected` there, is closed with a code that says which, and
-  one for `gypaete/pair/1` when no pairing waits, or for `gypaete/pair/2` when
-  no page takes it. The list is read again for each connection, and when it
-  changes the connections of a computer that left it are closed at once,
-  with a code that tells the other computer that it was forgotten, and so
-  are those of a computer that is disconnected, with its own code. A
-  disconnected computer is not dialed either, until it is connected again;
-  pairing it again connects it again.
+  link, a connection for `gypaete/link/1` or `gypaete/link/2` whose key is
+  not in the list, or is marked `disconnected` there, is closed with a code
+  that says which, and one for `gypaete/pair/1` when no pairing waits, or for
+  `gypaete/pair/2` when no page takes it. The list is read again for each
+  connection, and when it changes the connections of a computer that left it
+  are closed at once, with a code that tells the other computer that it was
+  forgotten, and so are those of a computer that is disconnected, with its own
+  code. A disconnected computer is not dialed either, until it is connected
+  again; pairing it again connects it again.
 - **Accepting.** Each stream of a computer that is let in is a client of the
   daemon of this computer, which the link starts when none runs. A client
   whose `Hello` says `waits_for_daemon` has none started: the link waits
@@ -705,7 +720,14 @@ client.
   there, with a button that replaces it. A computer that is disconnected,
   or all of them while this one is offline, are not tried, and say so; one
   connected again, or all of them once offline is left, are tried at once.
-- **Git.** A second protocol, `gypaete/git/1`, behind the same gate as
+- **Compression.** `gypaete/link/2` is `gypaete/link/1` with its bytes
+  compressed (`squeeze.rs`): a stream of deflate for each direction of each
+  client, flushed after all that is written, so that nothing waits. Whoever
+  dials offers both names, and the other takes the second if it knows it:
+  with a link of a build before, nothing is compressed and all works. The
+  client protocol is the same, and nothing is compressed on one computer
+  ([ADR-0068](adr/0068-a-session-has-the-size-of-the-window-it-is-used-from.md)).
+- **Git.** Another protocol, `gypaete/git/1`, behind the same gate as
   `gypaete/link/1`. It is described
   [below](#main-branches-of-two-computers).
 - **Not built yet**: trying again when the network of this computer changes,
@@ -828,8 +850,15 @@ print an answer and end. A shell or an agent that a signal ended was not
 left: its session stays, and so does that of an agent that failed, and that
 of one that never ran because its worktree could not be set up, for what was
 said to be read. A session can be watched by several clients
-at once; they share one size, the last one asked for. Each has its own place
-in the history: one that scrolls back does not move the others, and what a
+at once; they share one size, which is that of the client the user acts in
+([ADR-0068](adr/0068-a-session-has-the-size-of-the-window-it-is-used-from.md)).
+The client library knows whose size it is (`sizing.rs`) from what it asked for
+and from what the host says each time the size changes: while it is that of
+another client, `RemoteTerminal::resize` only notes the room there is, and
+`RemoteTerminal::take` asks for it, when the user opens the tab, comes back to
+the window, clicks, types or pastes. The window draws such a session whole
+until then, in smaller characters if it has less room. Each client has its own
+place in the history: one that scrolls back does not move the others, and what a
 client types brings its own view back to the bottom, and no other
 ([ADR-0021](adr/0021-each-client-has-its-own-place-in-the-history.md)).
 
@@ -2192,6 +2221,7 @@ power, leaves what the stop before wrote, or nothing.
 | `gypaete-eye` | The eye that the window and the icon show: its shape, and how it blinks. No dependency. | Exists today |
 | `gypaete-tray` | Binary `gypaete-tray`: the icon of the notification area, with its drawings. | Exists today, on Linux |
 | `gypaete-link` | Binary `gypaete-link`: the link to the other computers of the user, over iroh, their pairing, and the `git upload-pack` they fetch from. The only crate with iroh and tokio. | Exists today, on Linux |
+| `gypaete-voice` | Binary `gypaete-voice`: writes what is said, with the list of the models it can download. The only crate with an engine that recognizes speech. | Exists today, on Linux, in a terminal |
 | `gypaete-agents` | Agent adapters: how to start an agent so that it reports its status, and what its reports mean. | Exists today, for Claude Code |
 | `gypaete-git` | Git and GitHub layer: the `git` program behind a trait, and `gh` behind another. | Exists today |
 
@@ -2286,6 +2316,16 @@ What milestone 1 leaves out, short of what a terminal user would expect:
   lines. A session whose host was started before 2026-12-23 keeps one
   place for all its clients until it ends
   ([ADR-0021](adr/0021-each-client-has-its-own-place-in-the-history.md)).
+- `gypaete attach` cuts a session that is used from a larger window, on the
+  right and at the bottom, until one types in it.
+- In a session of another computer, a program that records opens the
+  microphone of that computer, and not of the one where the window is: the
+  dictation of Claude Code does. The window is to dictate by itself, which is
+  not built
+  ([ADR-0069](adr/0069-gypaete-writes-what-is-said-to-the-window.md)). The same
+  goes for a program that reads the clipboard by itself, as Claude Code does
+  for a picture. Text that is pasted comes from the computer of the window; a
+  file that is dropped on a terminal does nothing, on any computer.
 - A program that asked its terminal for its colors is told when the theme
   changes if it turned mode 2031 on, as Claude Code does. Another keeps
   those it chose for a dark background on a light one until it is started

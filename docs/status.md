@@ -86,6 +86,26 @@ The X11 backend is compiled in but has not been tried.
   attaching to and typing in a session of the other, accepting turned off,
   and a computer forgotten while attached to one of its sessions. Whether
   mDNS alone finds the other was not looked at apart.
+- **The size of a session shown by several windows** was tried in window tests
+  only, with a second client on the same daemon in the place of the other
+  computer: a larger one and a smaller one, taken back by a key, by what is
+  pasted, by a click, by the tab and by the window that has the focus again,
+  and left alone by a window without its user. Not between two computers.
+- **The compression of what crosses the link** was tried with two links and two
+  daemons on one computer: a real Claude Code that was recorded, and a link of
+  the build before on either side, with which nothing is compressed. Not
+  between two computers.
+- **The voice** (`gypaete voice`) was tried with a synthetic French voice only,
+  through the real `pw-record` and a sound system of its own whose microphone
+  was a file: four sentences with words of code, the six models of the list
+  downloaded with it, on the processor of a desktop computer (Ryzen 7 7800X3D)
+  and on its graphics card (RTX 5070 Ti). Everyday French was written without
+  a fault by the three that were given such a sentence; `worktree`, `commit`
+  or `crate` were not always, and Qwen3, which was told these words, did best.
+  On that processor a sentence of 9 seconds took from 0.2 to 0.5 s with those
+  of Cohere and Parakeet, and 1.1 s with Qwen3. On the card the first sentences took up
+  to 5 s, and the next 0.1 to 0.3. Not tried: a real voice, a laptop, a real
+  microphone, `arecord`.
 - **The other computer in the window** was tried in a window test only: a
   second daemon in the test process, behind the socket the link gives each
   computer, and a stand-in for `link.sock` that says what a link says. Its

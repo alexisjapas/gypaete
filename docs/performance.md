@@ -567,6 +567,60 @@ Dialing again when the Wi-Fi is back, as
 asks, would have shown the screen about 3 s after it, as after the cut of
 66 s: that was not tried.
 
+## What crosses the link
+
+Taken on 2026-12-26 on the desktop computer of the owner (AMD Ryzen 7
+7800X3D), for
+[ADR-0068](adr/0068-a-session-has-the-size-of-the-window-it-is-used-from.md).
+Two links and two daemons on one computer, paired, in a network namespace of
+their own that has nothing but its loopback interface; release builds. The
+client was a throwaway program on the client library, on a grid of 200 by 50:
+it asked for the next frame as a window does, 60 times a second at most.
+"On the network" is what the loopback interface counted, headers of every
+layer included, both ways.
+
+The agent is a real Claude Code 2.1.358 in full screen, recorded once with
+`script` on a grid of the same size, and replayed at its own pace: each case
+had the same bytes.
+
+| | Frames | On the socket, to the client | On the network | Packets |
+|---|---|---|---|---|
+| A shell where nothing happens, 40 s | 0 | 0 | 6.2 kB | 63 |
+| An agent that answers, not shown, 18.5 s | 0 | 2.2 kB | 8.1 kB | 57 |
+| The same, shown | 100 | 599 kB | 644 kB | 486 |
+| 114 characters typed in Claude Code, 16 s | 130 | 1,052 kB | 1,114 kB | 615 |
+| What Claude Code animates when it starts, 21 s | 121 | 6,778 kB | 6,986 kB | 1,080 |
+| Lines of 200 random characters without end, 10 s | 598 | 70.8 MB | 72.8 MB | 9,252 |
+| A long document printed without end, 10 s | 598 | 22.4 MB | 23.1 MB | 4,178 |
+
+The answer was 3.5 kB of text, for which Claude Code printed 85 kB. It printed
+42 kB while its prompt was typed, and 241 kB for its animation.
+
+None of this was measured between two computers: a slower network answers
+later, and is asked for fewer frames.
+
+The table is that of a link that carries the bytes as they are, as it did
+until that day and still does with a computer whose link is older. Compressed
+(`squeeze.rs`), with the same recordings:
+
+| | On the network before | Compressed | |
+|---|---|---|---|
+| An agent that answers, shown | 644 kB | 109 kB | 5.9 times less |
+| 114 characters typed in Claude Code | 1,114 kB | 72 kB | 16 times |
+| What Claude Code animates when it starts | 6,986 kB | 280 kB | 25 times |
+| Lines of 200 random characters without end, 10 s | 72.8 MB | 15.5 MB | 4.7 times |
+
+What it costs, on the messages of these recordings, one after the other on one
+core: at worst 0.18 ms to compress a message and to read it back, for one of
+120 kB, and less than 0.01 ms on average while one types or an agent answers.
+
+A key echoed by `cat` through both links, from the client that sends it to
+the screen that shows it, 250 keys each time, a pair of links that compress and
+a pair that do not running at the same time, four times: p50 of 0.44, 0.50,
+0.50 and 0.52 ms compressed, and of 0.44, 0.50, 0.50 and 0.53 ms not. The p99
+were between 0.58 and 1.13 ms, on either side. That key took 357 bytes of the
+network, and 1,434 without.
+
 ## Not measured yet
 
 - End-to-end latency, from the key press to the photons.

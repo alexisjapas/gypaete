@@ -20,6 +20,7 @@ mod link;
 mod nearby;
 mod page;
 mod pairing;
+mod squeeze;
 mod watch;
 
 use std::fs::File;

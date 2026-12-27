@@ -156,6 +156,9 @@ pub(crate) fn attach(client: &Client, session: &SessionId) -> Result<Ending, Str
                 if let Some(exit) = exited {
                     return Ok(Ending::Exited(exit));
                 }
+                if !is_report(&bytes) && bytes.first() != Some(&DETACH_KEY) {
+                    terminal.take();
+                }
                 match bytes.iter().position(|byte| *byte == DETACH_KEY) {
                     Some(at) => {
                         terminal.send_input(bytes[..at].to_vec());
@@ -177,7 +180,16 @@ pub(crate) fn attach(client: &Client, session: &SessionId) -> Result<Ending, Str
     }
 }
 
-/// Gives the session the size of the outer terminal.
+/// Whether the outer terminal said this by itself, for a program that asked
+/// to be told of the mouse and of the focus: it is not what the user typed.
+fn is_report(bytes: &[u8]) -> bool {
+    [b"\x1b[<", b"\x1b[M", b"\x1b[I", b"\x1b[O"]
+        .iter()
+        .any(|start| bytes.starts_with(*start))
+}
+
+/// Gives the session the size of the outer terminal, unless it is used from
+/// another window.
 fn fit(terminal: &RemoteTerminal) {
     if let Some((size, cell_pixels)) = tty::size() {
         terminal.resize(size, cell_pixels);
@@ -227,5 +239,29 @@ fn read_input(events: Sender<Event>) {
         });
     if let Err(error) = spawned {
         log::error!("cannot read what is typed: {error}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_the_terminal_reports_is_not_typed() {
+        // The pointer moved, a button went down in the older encoding, and
+        // the focus came and went.
+        for report in ["\x1b[<35;10;4M", "\x1b[M !!", "\x1b[I", "\x1b[O"] {
+            assert!(is_report(report.as_bytes()), "{report:?}");
+        }
+        for typed in [
+            "a",
+            "\r",
+            "\x1b",
+            "\x1b[A",
+            "\x1bOP",
+            "\x1b[200~pasted\x1b[201~",
+        ] {
+            assert!(!is_report(typed.as_bytes()), "{typed:?}");
+        }
     }
 }
