@@ -1006,6 +1006,66 @@ fn a_client_that_waits_for_a_daemon_has_none_started() {
     assert!(!desktop.runtime().daemon_socket().exists(), "none started");
 }
 
+/// A daemon that follows the main branches of another computer never starts
+/// the one there: what the user stopped stays so, whatever happens here, and
+/// is followed again once it runs.
+#[test]
+fn following_a_computer_never_starts_its_daemon() {
+    let (laptop, desktop) = two_with_a_repository("follows");
+    let stopped = |times: usize| {
+        let until = Instant::now() + PATIENCE;
+        loop {
+            let socket = desktop.runtime().daemon_socket();
+            assert!(!socket.exists(), "one was started: {}", desktop.log());
+            if desktop.log().matches("waits for a daemon").count() >= times {
+                return;
+            }
+            assert!(Instant::now() < until, "nobody waits: {}", desktop.log());
+            thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let link = |args: &[&str]| {
+        let done = laptop.run(&[&["computer"], args].concat());
+        assert!(done.status.success(), "{done:?}");
+    };
+
+    // The daemon of the desktop never ran.
+    let here = AtHome::new(&laptop);
+    stopped(1);
+    // It runs: each follows the other.
+    let there = AtHome::new(&desktop);
+    let first = commit(&here.app, "first");
+    here.main_until(|main| main.head == first);
+    there.main_until(|main| main.head == first);
+    let second = commit(&there.app, "second");
+    there.main_until(|main| main.head == second);
+    here.main_until(|main| main.head == second);
+
+    // The user stops it, and the desktop is connected to again later.
+    let mut stop = desktop.command_of(&gypaete(), &["daemon", "stop"]);
+    let done = stop.stdin(Stdio::null()).output().expect("run gypaete");
+    assert!(done.status.success(), "{done:?}");
+    stopped(2);
+    link(&["disconnect", "desktop"]);
+    link(&["connect", "desktop"]);
+    stopped(3);
+    // Nor does git, which fetches as the laptop does when it was told of
+    // something just before.
+    let refused = fetch_through_link(&laptop.runtime(), "desktop", "app");
+    let refused = refused.expect_err("nothing runs there").to_string();
+    assert!(refused.contains("no daemon runs"), "{refused}");
+    stopped(3);
+
+    // What was made on both sides meanwhile comes once it runs again.
+    let third = commit(&here.app, "third");
+    here.main_until(|main| main.head == third);
+    let there = AtHome::new(&desktop);
+    there.main_until(|main| main.head == third);
+    let fourth = commit(&there.app, "fourth");
+    there.main_until(|main| main.head == fourth);
+    here.main_until(|main| main.head == fourth);
+}
+
 /// Offline, a computer has no connection either way and binds nothing; it
 /// pairs once it is left (ADR 0062).
 #[test]

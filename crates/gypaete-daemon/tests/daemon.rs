@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use gypaete_daemon::{
     Daemon, DaemonConfig, DaemonError, Following, FromComputer, GhCli, GitCli, HostLauncher,
-    Launch, OtherComputers, PairedComputer, Source, ThreadLauncher,
+    Launch, OtherComputers, PairedComputer, Reaching, Source, ThreadLauncher,
 };
 use gypaete_proto::handshake::{self, Peer, Protocol};
 use gypaete_proto::local::{REPOSITORY_VARIABLE, RuntimeDir, WORKTREE_VARIABLE, build_of};
@@ -8581,8 +8581,9 @@ struct OtherDaemon {
     root: PathBuf,
     /// Told of it, once something watches.
     told: Mutex<Option<Told>>,
-    /// The connections to it, for a test to cut them.
-    connections: Mutex<Vec<UnixStream>>,
+    /// The connections to it, for a test to cut them; `None` while it is
+    /// away.
+    connections: Mutex<Option<Vec<UnixStream>>>,
 }
 
 type Told = Box<dyn Fn(Option<Vec<PairedComputer>>) + Send>;
@@ -8595,12 +8596,16 @@ impl OtherDaemon {
             socket: directory.0.daemon_socket(),
             root: directory.0.path().to_owned(),
             told: Mutex::new(None),
-            connections: Mutex::new(Vec::new()),
+            connections: Mutex::new(Some(Vec::new())),
         })
     }
 
     /// The link hears it on the network, or no longer does.
     fn heard(&self, heard: bool) {
+        if heard {
+            let mut connections = self.connections.lock().expect("not poisoned");
+            connections.get_or_insert_default();
+        }
         let told = self.told.lock().expect("not poisoned");
         told.as_ref().expect("it is watched")(Some(vec![PairedComputer {
             name: self.name.to_owned(),
@@ -8612,7 +8617,8 @@ impl OtherDaemon {
     /// Cuts the connections to it, as when it leaves the network.
     fn leave(&self) {
         self.heard(false);
-        for connection in self.connections.lock().expect("not poisoned").drain(..) {
+        let cut = self.connections.lock().expect("not poisoned").take();
+        for connection in cut.into_iter().flatten() {
             let _ = connection.shutdown(std::net::Shutdown::Both);
         }
     }
@@ -8649,19 +8655,46 @@ impl OtherComputers for OtherDaemon {
         self.heard(true);
     }
 
-    fn follow(
+    fn reach(&self, computer: &str) -> Result<Arc<dyn Reaching>, String> {
+        assert_eq!(computer, self.name);
+        let mut connections = self.connections.lock().expect("not poisoned");
+        let connections = connections.as_mut().ok_or("it does not answer")?;
+        let stream = UnixStream::connect(&self.socket).map_err(|error| error.to_string())?;
+        connections.push(stream.try_clone().expect("clone the socket"));
+        Ok(Arc::new(ReachingDaemon {
+            stream,
+            called: self.called,
+        }))
+    }
+
+    fn source(&self, computer: &str, repository: &str) -> Result<Source, String> {
+        assert_eq!(computer, self.name);
+        Ok(Source {
+            url: text(&self.root.join(repository)),
+            env: Vec::new(),
+        })
+    }
+}
+
+struct ReachingDaemon {
+    stream: UnixStream,
+    called: &'static str,
+}
+
+impl Reaching for ReachingDaemon {
+    fn give_up(&self) {
+        let _ = self.stream.shutdown(std::net::Shutdown::Both);
+    }
+
+    fn wait(
         &self,
-        computer: &str,
         told: Box<dyn Fn(FromComputer) + Send + Sync>,
     ) -> Result<Box<dyn Following>, String> {
-        assert_eq!(computer, self.name);
-        let mut stream = UnixStream::connect(&self.socket).map_err(|error| error.to_string())?;
+        let mut stream = self.stream.try_clone().expect("clone the socket");
         handshake::connect(&mut stream, Protocol::Client, "test link")
             .map_err(|error| error.to_string())?;
         let reading = stream.try_clone().expect("clone the socket");
-        let kept = stream.try_clone().expect("clone the socket");
         let connection = stream.try_clone().expect("clone the socket");
-        self.connections.lock().expect("not poisoned").push(kept);
         let mut requests = Sender::new(stream);
         requests
             .send(&ClientMessage {
@@ -8696,14 +8729,6 @@ impl OtherComputers for OtherDaemon {
             requests: Mutex::new(requests),
             replies: Mutex::new(replies),
         }))
-    }
-
-    fn source(&self, computer: &str, repository: &str) -> Result<Source, String> {
-        assert_eq!(computer, self.name);
-        Ok(Source {
-            url: text(&self.root.join(repository)),
-            env: Vec::new(),
-        })
     }
 }
 

@@ -78,6 +78,7 @@ impl Registry {
             // No link runs: each connection says that it is gone, and what
             // comes next is as heard for the first time.
             for follower in self.mains.followers.values_mut() {
+                let _ = follower.words.send(Word::Closed);
                 follower.computer = PairedComputer {
                     name: std::mem::take(&mut follower.computer.name),
                     closed: true,
@@ -112,7 +113,9 @@ impl Registry {
             let may_answer = before.closed
                 || (now.heard && !before.heard)
                 || now.connections_in > before.connections_in;
-            if may_answer && !now.closed {
+            if now.closed {
+                let _ = follower.words.send(Word::Closed);
+            } else if may_answer {
                 let _ = follower.words.send(Word::Reach);
             }
             return;

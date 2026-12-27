@@ -586,8 +586,11 @@ client.
   daemon of this computer, which the link starts when none runs. A client
   whose `Hello` says `waits_for_daemon` has none started: the link waits
   until one runs, which the kernel tells it, or until the client leaves. The
-  icon asks for that, since it is always there: it would bring back at once
-  what "Stop everything" stopped on another computer. A link built before
+  icon asks for that, and so does the daemon that
+  [follows the main branches here](#main-branches-of-two-computers), since
+  both are always there: they would bring back what "Stop everything" stopped
+  on another computer. The window and the commands do have one started. A link
+  built before
   2026-12-26 does not know the field, and still starts a daemon for it. The link
   reads the `Hello` of the client, gives it to the daemon, then the message
   `ComesFrom` with the name of the computer, then joins the two. The daemon
@@ -746,7 +749,12 @@ client.
 - **How a daemon hears of it.** It follows `watch` on `link.sock`, and waits
   by inotify for the socket when no link runs. For each paired computer that
   can be reached, one thread holds a connection to its daemon through
-  `computers/<name>/daemon.sock` and asks for `ListMains`, once with
+  `computers/<name>/daemon.sock`. When no daemon runs there, none is started:
+  another thread waits for one on that connection, until it answers, the way
+  to that computer is lost, or the wait is given up, because the computer was
+  disconnected or forgotten, or this one is offline or its daemon stops. When
+  a daemon that was followed is lost, the next one is waited for in the same
+  way, once. The first thread asks for `ListMains`, once with
   `follow`: from then on that daemon sends `MainsChanged` when one of its
   main branches moved. Both therefore keep a connection while they are
   together, window or not. Nothing asks from time to time: over 20 seconds
@@ -760,8 +768,8 @@ client.
   runtime directory, on the `PATH` of that fetch only. The helper asks
   `link.sock` for `git` and carries the bytes.
 - **What is served.** The link of the other computer asks its daemon for the
-  repositories it knows, and runs `git upload-pack` in the one of that name:
-  a name, never a path. It shows the branch the main working tree has checked
+  repositories it knows, refuses when none runs, and runs `git upload-pack`
+  in the one of that name: a name, never a path. It shows the branch the main working tree has checked
   out and no other, in the version of the protocol that gives only what is
   shown. There is no way to push: the link runs nothing else, and the helper
   refuses.
@@ -771,7 +779,8 @@ client.
   that is not committed and in the way, the line of the main working tree
   says why, with "Bring forward" to try again.
 - **A new worktree** made from the main branch waits for the other computers
-  that answer to be asked, for 2 seconds at most.
+  that are followed to be asked, for 2 seconds at most, and not for one whose
+  daemon is stopped.
 - **Parted.** When each has commits the other lacks, `WorktreeInfo.mains`
   says how many, and the line of the main working tree says it on both
   computers. `JoinMain` merges the other into this one, with a merge commit:

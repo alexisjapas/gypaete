@@ -195,6 +195,55 @@ pub enum ClientEvent {
 
 type EventCallback = Box<dyn Fn(ClientEvent) + Send + Sync>;
 
+/// A connection through which the daemon of another computer is waited for,
+/// as [`Client::connect_waiting`] does, that another thread can give up.
+#[derive(Debug)]
+pub struct Waiting {
+    socket: PathBuf,
+    stream: UnixStream,
+}
+
+impl Waiting {
+    /// Connects to `socket`, which the link of this computer listens on.
+    /// This does not wait for the other computer.
+    pub fn on(socket: &Path) -> Result<Self, ClientError> {
+        Ok(Self {
+            socket: socket.to_owned(),
+            stream: open(socket)?,
+        })
+    }
+
+    /// Returns once a daemon runs there, or when the way to it is lost or
+    /// given up. To be asked once: it is one connection.
+    pub fn wait(
+        &self,
+        software: &str,
+        on_event: impl Fn(ClientEvent) + Send + Sync + 'static,
+    ) -> Result<Client, ClientError> {
+        let stream = self.stream.try_clone();
+        let stream = stream.map_err(|source| cannot_connect(&self.socket, source))?;
+        let greet = handshake::connect_waiting;
+        Client::greet(&self.socket, stream, software, greet, on_event)
+    }
+
+    /// Hangs up: the wait ends at once, and so does the client that came of
+    /// it, if one did.
+    pub fn give_up(&self) {
+        let _ = self.stream.shutdown(Shutdown::Both);
+    }
+}
+
+fn open(socket: &Path) -> Result<UnixStream, ClientError> {
+    UnixStream::connect(socket).map_err(|source| cannot_connect(socket, source))
+}
+
+fn cannot_connect(socket: &Path, source: io::Error) -> ClientError {
+    ClientError::Connect {
+        path: socket.to_owned(),
+        source,
+    }
+}
+
 /// A connection to a daemon. Cloning it gives another handle on the same
 /// connection, which closes when the last handle and the last terminal are
 /// dropped.
@@ -255,7 +304,8 @@ impl Client {
         software: &str,
         on_event: impl Fn(ClientEvent) + Send + Sync + 'static,
     ) -> Result<Client, ClientError> {
-        Self::connect_with(socket, software, handshake::connect, on_event)
+        let stream = open(socket)?;
+        Self::greet(socket, stream, software, handshake::connect, on_event)
     }
 
     /// Connects through `socket` to a daemon elsewhere without having one
@@ -266,20 +316,17 @@ impl Client {
         software: &str,
         on_event: impl Fn(ClientEvent) + Send + Sync + 'static,
     ) -> Result<Client, ClientError> {
-        Self::connect_with(socket, software, handshake::connect_waiting, on_event)
+        Waiting::on(socket)?.wait(software, on_event)
     }
 
-    fn connect_with(
+    fn greet(
         socket: &Path,
+        mut stream: UnixStream,
         software: &str,
         greet: fn(&mut UnixStream, Protocol, &str) -> Result<handshake::Peer, ProtocolError>,
         on_event: impl Fn(ClientEvent) + Send + Sync + 'static,
     ) -> Result<Client, ClientError> {
-        let connect = |source| ClientError::Connect {
-            path: socket.to_owned(),
-            source,
-        };
-        let mut stream = UnixStream::connect(socket).map_err(connect)?;
+        let connect = |source| cannot_connect(socket, source);
         let daemon = greet(&mut stream, Protocol::Client, software)?;
 
         let reading = stream.try_clone().map_err(connect)?;
