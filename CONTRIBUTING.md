@@ -76,6 +76,7 @@ Run these inside the development shell.
 | `cargo test --workspace -- --ignored` | Runs the window tests on your graphics adapter (see below) |
 | `cargo fmt --all` | Formats the code |
 | `cargo clippy --workspace --all-targets -- --deny warnings` | Lints, as CI does |
+| `scripts/compatibility [<commit>]` | Whether the checkout works with the last tag, or with another commit (see [Versions](#versions)) |
 | `cargo deny check` | Licenses, banned crates, sources and security advisories |
 | `nixfmt flake.nix` | Formats the flake |
 | `nix flake check path:.` | Formatting, clippy, all the tests, window tests included, licenses and the package build |
@@ -249,16 +250,57 @@ merges several worktrees at once.
 
 A tag is created when a roadmap milestone is finished, at an intermediate
 state that matters enough to be checked and kept as a reference, or when the
-owner asks for one. Tags are annotated and named `vMAJOR.MINOR.PATCH`. While
-the project is pre-alpha, the major number stays 0, the minor number is the
-last finished milestone of the [roadmap](docs/roadmap.md), and the patch
-number counts the tags made since. The tagged commit carries the same version
-in `Cargo.toml`.
+owner asks for one. Tags are annotated and named `vMAJOR.MINOR.PATCH`. The
+tagged commit carries the same version in `Cargo.toml`.
 
-```sh
-git tag -a v0.1.0 -m "Milestone 1: daemon and sessions"
-git push origin v0.1.0
-```
+### Versions
+
+Gypaete runs on several devices that are not updated at the same moment, and
+the number of a version says whether two of them work together. While the
+major number is 0:
+
+- the **patch** number goes up for a version that works with the devices that
+  are not updated yet, less what is new;
+- the **minor** number goes up when every device has to be updated.
+
+So a version works at least with the one before it, unless the minor number
+changed. It is not the number of a milestone. The number changes when the
+owner decides to make a version, on `main`, never on a branch of work.
+
+Each program says its version and its commit with `--version`, and to the
+others when they connect. The commit is the last one that changed the code
+(`crates`, `Cargo.toml`, `Cargo.lock`): one that only changes documentation
+gives the same. What was not committed is not told. It is `unknown` for a
+package that Nix builds in a worktree, whose `.git` only names a directory Nix
+does not copy, and for a build by cargo outside a checkout. After a commit,
+cargo compiles the four programs again and nothing else: 6 s on 2026-12-31,
+other builds running.
+
+To make a version, in the development shell, on `main`:
+
+1. Run `scripts/compatibility`, which has the programs of the last tag and
+   those of the checkout work together: a client of each with a daemon of the
+   other, a session kept by the daemon of the other, the data directory of one
+   read by the other, two links that pair. It compares the schemas of the
+   protocols first, with `buf`. `scripts/compatibility <commit>` does it with
+   the version at any commit.
+2. Raise the patch number, or the minor number if it failed and what it found
+   is meant: `version` in `Cargo.toml`, then `cargo update --workspace
+   --offline` for `Cargo.lock`.
+3. Run `nix flake check path:.`, commit, tag and push the tag:
+
+   ```sh
+   git tag -a v0.3.0 -m "What is new, in a line"
+   git push origin v0.3.0
+   ```
+
+It is not part of `nix flake check` because of its cost, and because Nix cannot
+read the history of the repository. On 2026-12-31, other builds running, Nix
+took 13 minutes to build a version from six days before, dependencies
+included; that is done once for each version. The rest took between 12 and
+48 s, most of it cargo building the checkout. A command or a request that only
+the later version has is not a failure, as long as the earlier one is said to
+be older.
 
 ### Architecture decisions
 
@@ -291,7 +333,7 @@ status line.
 
 ### Tests
 
-There are six kinds, from the cheapest to the most complete:
+There are seven kinds, from the cheapest to the most complete:
 
 - **Unit tests**, next to the code: escape sequences in, grid out; keys in,
   bytes out.
@@ -321,6 +363,10 @@ There are six kinds, from the cheapest to the most complete:
   of your desktop, read and clicked as the panel of a desktop would. They
   need `dbus-daemon` on the `PATH`, which the development shell provides,
   and run in `nix flake check` and in CI.
+- **Compatibility tests** (`crates/gypaete-cli/tests/compatibility.rs`): the
+  programs of an earlier version with those of the checkout, when
+  `scripts/compatibility` names them. In any other run the programs of the
+  checkout meet themselves.
 
 Rules:
 

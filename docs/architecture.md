@@ -434,13 +434,16 @@ rots.
   the `.proto` files of `crates/gypaete-proto/proto/`, one by subject, of which
   `gypaete.proto` holds the handshake; the rest of the code base sees Rust
   types of our own, not the generated ones. A connection opens with a
-  handshake in which each side names the protocol versions it speaks, because
+  handshake in which each side names itself and its version, as in
+  `gypaete 0.3.0 (09946d5)`, and the protocol versions it speaks, because
   clients and daemons are upgraded independently: a phone application updates
   on its own schedule, and a daemon on a VPS may lag behind the desktop. The
   schema grows by adding fields and messages, which an older peer ignores.
   In its answer the daemon also tells which build of its program it is, and
   which builds it took the place of. A host tells the daemon which build it
-  is the same way.
+  is the same way. A request that the daemon does not know is answered
+  "unsupported"; from another computer, the client library makes of it an
+  error that names that computer and its version.
 - **What a client receives of a terminal**
   ([ADR-0015](adr/0015-clients-pull-grid-updates.md)). Not the bytes the
   program wrote, but the screen: the rows that changed since the last frame
@@ -658,6 +661,13 @@ client.
   there, with a button that replaces it. A computer that is disconnected,
   or all of them while this one is offline, are not tried, and say so; one
   connected again, or all of them once offline is left, are tried at once.
+- **Versions.** The version of another computer is that of its daemon, in the
+  handshake. The page compares it with that of the window, and `gypaete
+  computer list` connects to the daemon of each computer that is connected, for
+  3 seconds at most, to ask it. Nothing is refused for a version: the numbers
+  only tell the user what to update, and what they promise is in
+  [CONTRIBUTING.md](../CONTRIBUTING.md#versions). The build that ADR-0019
+  compares is another thing, for one computer only.
 - **Not built yet**: trying again when the network of this computer changes,
   and the icon, which ADR-0050 and ADR-0051 describe.
 
@@ -2144,6 +2154,14 @@ is meant to be achieved. The measurements and the budgets are in
   skips them, `cargo test -- --ignored` runs them on the graphics card of the
   machine, and `nix flake check` runs them in its build sandbox, on the
   software Vulkan renderer of Mesa (lavapipe) and fonts the flake gives.
+- **Two versions together, exists today:** the programs of an earlier version
+  and those of the checkout, each on either side: a client and a daemon, a
+  session host and the daemon that takes over, the data directory, two links
+  that pair on the loopback interface. `scripts/compatibility` builds the
+  earlier ones and compares the schemas of the protocols; it is run before a
+  version is made, and not by `nix flake check`, which cannot read the history
+  of the repository. The window of one version with the daemon of another is
+  not tried, only what it asks.
 - **Icon of the notification area, exists today:** tests that run the real
   `gypaete-tray` on a session bus the test starts for itself with
   `dbus-daemon`, in front of a stand-in for the notification area, with a
