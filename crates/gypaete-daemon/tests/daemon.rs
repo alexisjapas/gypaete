@@ -2122,6 +2122,7 @@ fn what_an_agent_is_doing_is_told_to_who_asks_for_it() {
     let _daemon = directory.start();
     let mut client = directory.client();
     let mut watcher = directory.client();
+    client.expect_ok(ClientRequest::Subscribe);
     let session = client.create("cat").id;
     let told = |reply| match reply {
         ServerReply::Activity(activity) => activity,
@@ -2150,11 +2151,9 @@ fn what_an_agent_is_doing_is_told_to_who_asks_for_it() {
     let seen = told_now.number;
     let last = told(watcher.request(ClientRequest::NextActivity { seen }));
     assert_eq!(last.doing, [(session.clone(), "Reads 19.rs".to_owned())]);
-    let info = client.list().remove(0);
-    assert_eq!(
-        (info.status, info.status_detail.as_str()),
-        (Status::Working, "")
-    );
+    // It comes from the host, after the answer when the computer is busy.
+    let info = client.status(&session, Status::Working);
+    assert_eq!(info.status_detail, "");
 
     // A session that is no more does nothing.
     let next = watcher.ask(ClientRequest::NextActivity { seen: last.number });
