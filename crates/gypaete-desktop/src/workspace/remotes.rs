@@ -242,7 +242,7 @@ impl Workspace {
             leaks.and_then(|leaks| self.not_looked_at(&place.repository, leaks, cx));
         let stays = (left > 0).then(|| {
             let commits = status::commits_in_words(left);
-            format!("{commits} made meanwhile is not looked at, and stays here: push again")
+            format!("{commits} made meanwhile, not looked at and left here: push again.")
         });
         let words: Vec<String> = not_looked_at.into_iter().chain(stays).collect();
         if words.is_empty() {
@@ -251,7 +251,7 @@ impl Workspace {
         let notice = Notice {
             about: About::Push(place.repository.clone()),
             title: format!("{} was pushed", self.heading_of(place)),
-            body: words.join(". "),
+            body: words.join(" "),
         };
         self.tell(notice, cx);
     }
@@ -285,6 +285,11 @@ impl Workspace {
             self.said = Some(Said::Pushing { place, leaks });
             cx.notify();
         }
+    }
+
+    /// The daemon went away: what was found is of before.
+    pub(super) fn forget_pushes(&mut self) {
+        self.remotes.to_ask.clear();
     }
 
     /// What the window asks about a push is being answered.
