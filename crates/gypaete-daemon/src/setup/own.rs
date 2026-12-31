@@ -204,7 +204,7 @@ impl Repositories {
         if files_of(key).iter().any(is_there) {
             return of_the_project;
         }
-        let kept = self.kept_for(repository, main, key);
+        let (kept, _) = self.kept_for(repository, main, key);
         if kept.iter().any(|whole| whole.name == name) {
             directory(self.data_dir(), repository).join(name_here(name))
         } else {
@@ -213,19 +213,24 @@ impl Repositories {
     }
 
     /// The files of a line that are kept here for the project at `main`, and
-    /// not for another one that had its name or its place.
-    fn kept_for(&self, repository: &str, main: &Path, key: &str) -> Vec<Whole> {
+    /// whether there are some that are for another one, that had its name or
+    /// its place.
+    fn kept_for(&self, repository: &str, main: &Path, key: &str) -> (Vec<Whole>, bool) {
         let kept = kept(self.data_dir(), repository, key);
         if kept.is_empty() {
-            return kept;
+            return (kept, false);
         }
         let whose = whose(self.data_dir(), repository);
         let whose: Vec<&str> = whose.iter().map(String::as_str).collect();
         // It has the commit that the other one began with: it is quicker to
         // tell than what it begins with itself.
-        let trees = self.git.trees(main, &whose, "");
+        let trees = self.offline().trees(main, &whose, "");
         let is_it = trees.is_ok_and(|trees| trees.iter().any(Option::is_some));
-        if is_it { kept } else { Vec::new() }
+        if is_it {
+            (kept, false)
+        } else {
+            (Vec::new(), true)
+        }
     }
 
     /// Adds what is kept here, and what waits in a worktree, to what was
@@ -241,11 +246,16 @@ impl Repositories {
             if facts.has_its_own(key) {
                 continue;
             }
-            let kept = self.kept_for(repository, main, key);
+            let (kept, of_another) = self.kept_for(repository, main, key);
             let worktree = facts.worktree_for(branch);
             let path = worktree.as_deref().and_then(&path_of);
             let written = path.map_or_else(Vec::new, |path| written(&path, key));
-            facts.own.insert(key, Own { kept, written });
+            let own = Own {
+                kept,
+                of_another,
+                written,
+            };
+            facts.own.insert(key, own);
         }
     }
 }
@@ -255,6 +265,9 @@ impl Repositories {
 pub(super) struct Own {
     /// On this computer only.
     pub(super) kept: Vec<Whole>,
+    /// Something is kept there, and is not used: it is for a project that
+    /// began with other commits.
+    pub(super) of_another: bool,
     /// In the worktree that was made for it.
     pub(super) written: Vec<Whole>,
 }

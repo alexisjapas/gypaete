@@ -260,7 +260,12 @@ this computer only, for a project that is not to have them: on
 [its page](#the-window), the line of each, once an agent wrote it in its
 worktree, shows all of it and keeps it out of the project. What the project has
 itself is always used first, and the scripts for the setup and the teardown go
-together: with one of them in the project, neither of yours is used.
+together: with one of them in the project, neither of yours is used. They are
+for the project they were written for, known by its first commits: when its
+history was written again, or for another project, they are not used, and the
+line says so. Another project made from the same template, put in the place of
+the first without forgetting it in Gypaete, begins with the same commit when it
+kept the history, and uses the same files.
 
 The folder `.gypaete/topics` of a repository can say what the project works on,
 one small text file for each topic: what it is for, its stage, its steps.

@@ -143,8 +143,8 @@ pub struct TreeFile {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Remote {
     pub name: String,
-    /// All that a push goes to, as git reads its configuration. They can
-    /// hold a password.
+    /// All that a push goes to, as git reads its configuration; none when
+    /// what is written there is empty. They can hold a password.
     pub addresses: Vec<String>,
 }
 
@@ -517,6 +517,13 @@ pub trait Git: Send + Sync + fmt::Debug + 'static {
     fn clone_shared(&self, from: &Path, to: &Path, git_dir: &Path) -> Result<(), GitError> {
         let _ = (from, to, git_dir);
         Err(GitError::Refused("this git cannot clone".to_owned()))
+    }
+
+    /// The same git, which refuses to read what is not on this computer: in
+    /// a clone that left some of it out, git fetches it when it is read.
+    /// `None` where there is no such git.
+    fn without_network(&self) -> Option<Box<dyn Git>> {
+        None
     }
 
     /// The copies of the repository that `directory` knows. None of them is

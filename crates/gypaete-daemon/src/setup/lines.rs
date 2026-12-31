@@ -162,6 +162,16 @@ fn the_project(facts: &Facts) -> [SetupLine; 7] {
              by whom you let in.",
         ],
     );
+    let mut all = facts.remotes.iter().flatten();
+    if copy.state == State::Missing
+        && let Some(remote) = all.next()
+    {
+        copy.needs = format!(
+            "\u{201c}git remote set-url {}\u{201d} with an address after it, typed in a terminal, \
+             gives it one.",
+            shown(&remote.name)
+        );
+    }
     let away = facts.remotes.iter().flatten().find(|it| is_away(it));
     if let Some(remote) = away.filter(|_| copy.state == State::Unknown && facts.commits != Some(0))
     {
@@ -263,6 +273,14 @@ fn online(facts: &Facts) -> Says {
         let only = "It is only on this computer".to_owned();
         return (State::Missing, only);
     }
+    if remotes.iter().all(|remote| remote.addresses.is_empty()) {
+        let names: Vec<String> = remotes.iter().map(|it| it.name.clone()).collect();
+        let has = if names.len() == 1 { "has" } else { "have" };
+        return (
+            State::Missing,
+            format!("{} {has} no address", named_as_shown(&names)),
+        );
+    }
     let told = |wanted: bool| -> Vec<String> {
         let away = remotes.iter().filter(|remote| is_away(remote));
         let away = away.filter(|remote| facts.sent_to.contains(&remote.name) == wanted);
@@ -278,7 +296,8 @@ fn online(facts: &Facts) -> Says {
         .collect()
     };
     let (sent, not_sent) = (told(true), told(false));
-    let nothing = "nothing shows that it was ever sent to";
+    // A version can have been: git writes down where the branches are.
+    let nothing = "nothing shows that a branch of it was ever sent to";
     match (sent.as_slice(), not_sent.as_slice()) {
         // It can be a disk of the network, or be sent elsewhere from there.
         ([], []) => not_known("its copy is a folder, which can be on this very computer"),

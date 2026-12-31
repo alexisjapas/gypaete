@@ -228,14 +228,14 @@ impl Repositories {
         }
         // What is marked is what is committed, whatever the folder has now.
         let committed = Committed {
-            git: self.git.as_ref(),
+            git: self.offline(),
             at,
             commit: &head,
         };
         let last = facts.version.clone().flatten();
         let since = last.as_ref().map(|last| format!("refs/tags/{}", last.name));
         let subjects = self
-            .git
+            .offline()
             .subjects(at, &head, since.as_deref(), LOOKED_AT)
             .map_err(git_error)?;
         let last_version = last.as_ref().and_then(|last| Version::read(&last.name));
@@ -249,7 +249,7 @@ impl Repositories {
         };
         // Such a name can be typed in a terminal as it is.
         let tagging = match is_plain_version(&name) {
-            true => self.git.can_tag(at, &name).map_err(git_error)?,
+            true => self.offline().can_tag(at, &name).map_err(git_error)?,
             false => Tagging::NotAName,
         };
         let trouble = match tagging {
@@ -280,9 +280,9 @@ impl Repositories {
         }
         let main = remote
             .as_ref()
-            .and_then(|remote| self.git.main_branch(at, &remote.name).ok().flatten());
+            .and_then(|remote| self.offline().main_branch(at, &remote.name).ok().flatten());
         remarks.extend(about_the_branch(&facts, main));
-        if self.git.has_changes(at).map_err(git_error)? {
+        if self.offline().has_changes(at).map_err(git_error)? {
             remarks.push(
                 "The main folder has changes that are not committed: they are not in the version."
                     .to_owned(),
@@ -301,21 +301,11 @@ impl Repositories {
         let agent =
             (!differ.is_empty() && trouble.is_empty()).then(|| to_follow_the_rules(&name, &differ));
 
-        let hook = match &remote {
-            Some(_) => self.git.push_hook(at).map_err(git_error)?,
-            None => None,
-        };
         let (leaves, starts) = match &remote {
             Some(remote) => {
-                let mut leaves = self.what_is_sent(at, &facts, remote, &name);
-                if let Some(hook) = &hook {
-                    leaves.push_str(&format!(
-                        " Before it goes, the pre-push hook that is set up here runs on this \
-                         computer, {}: it can hold it back, or send more by itself.",
-                        shown(hook)
-                    ));
-                }
-                (leaves, what_starts(committed, &name))
+                let leaves = self.what_is_sent(at, &facts, remote, &name);
+                let before = facts.before_a_push();
+                (format!("{leaves}{before}"), what_starts(committed, &name))
             }
             None => (String::new(), String::new()),
         };
@@ -323,7 +313,7 @@ impl Repositories {
             .as_ref()
             .map(|remote| (&remote.name, &remote.addresses));
         let plan = VersionPlan {
-            seen: print_of(&(&head, &name, to, &hook, &starts)),
+            seen: print_of(&(&head, &name, to, &facts.push_hook, &starts)),
             notes: notes(&name, &subjects),
             name,
             names,
@@ -346,9 +336,11 @@ impl Repositories {
 
     /// The remote a tag goes to: the usual one, or the only one there is.
     fn remote_of(&self, facts: &Facts) -> Option<Remote> {
-        let remotes = facts.remotes.as_ref()?;
-        let usual = remotes.iter().find(|remote| remote.name == "origin");
-        let only = remotes.first().filter(|_| remotes.len() == 1);
+        // One without an address leads nowhere.
+        let remotes = facts.remotes.iter().flatten();
+        let mut remotes = remotes.filter(|remote| !remote.addresses.is_empty());
+        let usual = remotes.clone().find(|remote| remote.name == "origin");
+        let only = remotes.next().filter(|_| remotes.next().is_none());
         usual.or(only).cloned()
     }
 
@@ -361,7 +353,9 @@ impl Repositories {
             // What git knows is of one of them.
             None
         } else {
-            self.git.unpublished(at, &facts.head, &remote.name).ok()
+            self.offline()
+                .unpublished(at, &facts.head, &remote.name)
+                .ok()
         };
         let sent = match there {
             Some(0) => format!("{name} goes to {places}, with its text."),
@@ -429,9 +423,14 @@ impl Repositories {
             Some(remote) => {
                 self.git.push_tag(at, &remote.name, name).map_err(|error| {
                     let mut error = git_error(error);
+                    // Git goes on to the next place when one refuses.
+                    let sent = match remote.addresses.len() {
+                        1 => "could not be sent",
+                        _ => "may have reached some of the places it goes to, and not all",
+                    };
                     error.message = format!(
-                        "{name} is marked on this computer, and could not be sent: {}. \u{201c}git \
-                         push {} {name}\u{201d}, in a terminal, tries again",
+                        "{name} is marked on this computer, and {sent}: {}. \u{201c}git push {} \
+                         {name}\u{201d}, in a terminal, tries again",
                         error.message, remote.name
                     );
                     error

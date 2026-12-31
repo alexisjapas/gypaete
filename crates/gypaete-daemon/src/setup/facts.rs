@@ -128,6 +128,9 @@ pub(super) struct Facts {
     /// The names of those that have something of this project, as far as git
     /// knows here.
     pub(super) sent_to: Vec<String>,
+    /// What runs on this computer before a push is sent; `Some(None)` when
+    /// nothing does.
+    pub(super) push_hook: Option<Option<String>>,
     pub(super) licence: Found<String>,
     pub(super) readme: Found<String>,
     pub(super) ignore_file: bool,
@@ -250,6 +253,20 @@ impl Facts {
         self.own.get(key).is_some_and(|own| !own.kept.is_empty())
     }
 
+    /// What is said of what runs before something is sent, after what
+    /// leaves; empty when nothing does.
+    pub(super) fn before_a_push(&self) -> String {
+        match &self.push_hook {
+            Some(None) => String::new(),
+            Some(Some(hook)) => format!(
+                " Before it goes, the pre-push hook that is set up here runs on this computer, \
+                 {}: it can hold it back, or send more by itself.",
+                shown(hook)
+            ),
+            None => " Whether something of this computer runs before it goes is not known.".into(),
+        }
+    }
+
     /// The worktree on a branch of this name, or of this name and a number,
     /// as is given to a second one.
     pub(super) fn worktree_for(&self, branch: &str) -> Option<String> {
@@ -345,6 +362,7 @@ impl Facts {
             commits,
             remotes,
             sent_to,
+            push_hook: told("what runs before a push", git.push_hook(at)),
             licence,
             readme,
             ignore_file: root.file(".gitignore").is_there(),

@@ -1980,6 +1980,9 @@ and again with the rest of the page.
   `pre-push` hook and what starts: nothing is marked when one of them changed.
   Only the tag that is named is pushed, whatever `push.followTags` says; the hook
   of the user or of the project runs, which the page says.
+- **Without the network** is held to where git would fetch by itself: in a clone
+  that left some of the files out, what the page reads is not fetched
+  (`GIT_NO_LAZY_FETCH`, which git has since 2.45), and is not known.
 - **A name that comes from the repository** goes through `shown.rs` before it is
   put among our words: it has a longest length, nothing that cannot be seen, and
   quotes when it is not plain.
