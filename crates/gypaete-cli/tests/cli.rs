@@ -1940,6 +1940,18 @@ fn what_cannot_be_done_with_a_repository_is_said() {
     assert_eq!(sandbox.run(&["list"]), Run::ok("", "No session.\n"));
     assert_eq!(git(&app, &["branch", "--list"]), "* main");
 
+    // At a glance, by its name or from inside it.
+    let project = sandbox.run(&["project", "site"]);
+    assert_eq!(project.code, Some(0), "{project:?}");
+    let lines: Vec<&str> = project.stdout.lines().collect();
+    assert_eq!(lines[0], "site, on main: 1 commit");
+    assert!(lines[1].starts_with("Last commit "), "{project:?}");
+    assert_eq!(sandbox.run_in(&app, &["project"]).stdout, project.stdout);
+    assert_eq!(
+        sandbox.run(&["project", "nothing"]),
+        Run::failed("gypaete: no repository is called nothing\n")
+    );
+
     // Where a new branch starts can be said.
     let first = git(&app, &["rev-parse", "HEAD"]);
     git(

@@ -47,6 +47,9 @@ Repositories and worktrees:
   repo review <name> on|off Have the work of its worktrees reviewed by an
                             agent that did not write it when it is ready,
                             as by default, or not
+  project [<repository>]    Show a repository at a glance: its last commits,
+                            its branches and who works there. Without a
+                            name, the one the current directory is in
   worktree list [<repository>]
                             List the worktrees of one repository, or of all
   worktree remove [options] <worktree>...
@@ -138,8 +141,8 @@ Other computers:
 
 Options:
   --computer <name>         Run the command on a paired computer: list, new,
-                            attach, close, repo, worktree and daemon stop or
-                            restart. Paths are those of that computer
+                            attach, close, repo, project, worktree and daemon
+                            stop or restart. Paths are those of that computer
   -h, --help                Print this help
   -V, --version             Print the version
 
@@ -189,6 +192,10 @@ pub(crate) enum Command {
     RepoReview {
         repository: String,
         on: bool,
+    },
+    Project {
+        /// Empty for the repository the current directory is in.
+        repository: String,
     },
     WorktreeList {
         /// Empty for every repository.
@@ -375,6 +382,15 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command,
             ))
         }
         "repo" => parse_repo(rest),
+        "project" => match rest.as_slice() {
+            [] => Ok(Command::Project {
+                repository: String::new(),
+            }),
+            [repository] if !repository.starts_with('-') => Ok(Command::Project {
+                repository: repository.clone(),
+            }),
+            _ => Err("project expects one repository at most".to_owned()),
+        },
         "worktree" => parse_worktree(rest),
         "ready" => parse_ready(rest),
         "reviewed" => match rest.as_slice() {
@@ -1058,6 +1074,14 @@ mod tests {
             ]))
         );
 
+        for (words, repository) in [(&["project"][..], ""), (&["project", "app"], "app")] {
+            assert_eq!(
+                parse_words(words),
+                Ok(Command::Project {
+                    repository: repository.to_owned()
+                })
+            );
+        }
         assert_eq!(
             parse_words(&["worktree", "list"]),
             Ok(Command::WorktreeList {
@@ -1255,6 +1279,10 @@ mod tests {
             (
                 &["worktree", "add"],
                 "worktree has no command \"add\": it has list and remove",
+            ),
+            (
+                &["project", "a", "b"],
+                "project expects one repository at most",
             ),
             (
                 &["worktree", "list", "a", "b"],
