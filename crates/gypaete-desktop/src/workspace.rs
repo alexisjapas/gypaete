@@ -618,6 +618,17 @@ impl Workspace {
                 || self.page_surface.read(cx).is_complete())
     }
 
+    /// Whether the daemon said of each terminal that shares the screen that
+    /// it has the size it was last drawn with.
+    #[cfg(test)]
+    pub(crate) fn panes_have_their_size(&self, cx: &App) -> bool {
+        self.panes().iter().all(|session| {
+            let shown = self.views.get(&session.id);
+            let drawn = shown.and_then(|shown| shown.view.read(cx).layout.as_ref());
+            drawn.is_some_and(|drawn| drawn.size == session.size)
+        })
+    }
+
     /// Whether something that turns was drawn, and will be again.
     #[cfg(test)]
     pub(crate) fn is_turning(&self) -> bool {
