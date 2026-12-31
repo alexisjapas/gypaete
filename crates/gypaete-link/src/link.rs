@@ -130,6 +130,8 @@ pub(crate) struct Link {
     build: Option<String>,
     /// Counts what changed in what the link says of itself.
     pub(crate) changed: watch::Sender<u64>,
+    /// The computers whose socket is there, for the programs of this one.
+    reachable: watch::Sender<Vec<String>>,
     stopping: watch::Sender<bool>,
 }
 
@@ -169,6 +171,7 @@ impl Link {
                 .ok()
                 .and_then(|program| gypaete_proto::local::build_of(&program)),
             changed: watch::Sender::new(0),
+            reachable: watch::Sender::new(Vec::new()),
             stopping: watch::Sender::new(false),
         });
         link.reload();
@@ -626,6 +629,8 @@ impl Link {
                 }
             }
             self.hang_up_on_strangers();
+            self.reachable
+                .send_replace(listening.keys().cloned().collect());
             if let Some(there) = there.take() {
                 let _ = there.send(());
             }
@@ -633,6 +638,15 @@ impl Link {
                 return;
             }
         }
+    }
+
+    /// Waits for the socket of a computer that was just put in the book, so
+    /// that who is told of it can connect to it at once. Not for long: one
+    /// that cannot be made is said in the log, and the pairing holds.
+    pub(crate) async fn wait_until_reachable(&self, name: &str) {
+        let mut reachable = self.reachable.subscribe();
+        let there = reachable.wait_for(|names| names.iter().any(|n| n == name));
+        let _ = tokio::time::timeout(Duration::from_secs(5), there).await;
     }
 
     fn listen(&self, name: &str) -> Result<UnixListener, String> {
