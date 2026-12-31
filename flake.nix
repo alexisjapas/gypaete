@@ -378,6 +378,8 @@
             ++ project.testInputs
             ++ (with pkgs; [
               cargo-deny
+              # Compares the schemas of the protocols, for scripts/compatibility.
+              buf
               # `img2webp`, for the pictures of the README.
               libwebp
               nixfmt

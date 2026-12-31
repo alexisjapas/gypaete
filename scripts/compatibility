@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# Says whether this checkout works with an earlier version: a client, a
+# daemon, a session host and a link of either with those of the other, and
+# what one keeps in the data directory read by the other. To run before a
+# version is made (see CONTRIBUTING.md), in the development shell.
+#
+#   scripts/compatibility            # with the last tag
+#   scripts/compatibility 09946d5    # with the version at any commit
+#
+# Nix builds the earlier version from what git archives of it, since it
+# cannot fetch from a repository in the SHA-256 format; the same version is
+# built once. The schemas of the protocols are compared too, which covers
+# what the window asks and no test here does.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+previous=${1:-}
+if [ -z "$previous" ]; then
+  tags=(git describe --tags --abbrev=0 --match 'v[0-9]*')
+  previous=$("${tags[@]}" 2>/dev/null) || {
+    echo "compatibility: there is no tag yet: name a commit" >&2
+    exit 2
+  }
+  # The version that is being looked at was tagged already.
+  if [ "$(git rev-parse "$previous^{commit}")" = "$(git rev-parse HEAD)" ]; then
+    previous=$("${tags[@]}" HEAD^)
+  fi
+fi
+commit=$(git rev-parse --verify --quiet "$previous^{commit}") || {
+  echo "compatibility: $previous names no commit" >&2
+  exit 2
+}
+
+sources=$(mktemp -d)
+trap 'rm -rf "$sources"' EXIT
+git archive "$commit" | tar -x -C "$sources"
+
+echo "The protocols, against $previous:"
+schema=0
+(cd crates/gypaete-proto/proto && buf breaking . --against "$sources/crates/gypaete-proto/proto" \
+  --config '{"version":"v2","breaking":{"use":["WIRE"]}}') || schema=$?
+[ "$schema" -ne 0 ] || echo "nothing was changed or removed, only added"
+
+echo "Building $previous:"
+programs=$(nix build "path:$sources#gypaete" --no-link --print-out-paths)
+
+echo "The programs, against $previous:"
+cargo build --workspace
+tests=0
+GYPAETE_COMPATIBILITY_PREVIOUS=$programs/bin \
+  cargo test --workspace --test compatibility -- --nocapture --test-threads=1 || tests=$?
+
+if [ "$schema" -ne 0 ] || [ "$tests" -ne 0 ]; then
+  echo "compatibility: this checkout does not work with $previous as it is." >&2
+  echo "Correct it, or raise the minor number: every device then has to be updated." >&2
+  exit 1
+fi
