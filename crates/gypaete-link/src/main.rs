@@ -475,20 +475,16 @@ fn set_relays(list: &[&str]) -> Result<ExitCode, String> {
 fn list() -> Result<ExitCode, String> {
     let book = files().read()?;
     let status = ask(json!({"ask": "status"}), false)?;
-    let connected = |name: &str| {
-        let computer = status
-            .as_ref()?
-            .get("computers")?
-            .as_array()?
+    let said_of = |name: &str| {
+        let computers = status.as_ref()?.get("computers")?.as_array()?;
+        computers
             .iter()
-            .find(|computer| text(computer, "name") == Some(name))?;
+            .find(|computer| text(computer, "name") == Some(name))
+    };
+    let connected = |name: &str| {
+        let computer = said_of(name)?;
         let count = |way| computer.get(way).and_then(Value::as_u64).unwrap_or(0);
-        let through = match computer.get("through_relay").and_then(Value::as_bool) {
-            Some(true) => ", through a relay",
-            Some(false) => ", directly",
-            None => "",
-        };
-        Some((count("in"), count("out"), through))
+        Some((count("in"), count("out")))
     };
     match &status {
         _ if book.offline => println!(
@@ -536,10 +532,16 @@ fn list() -> Result<ExitCode, String> {
     for computer in &book.computers {
         let now = match connected(&computer.name) {
             _ if computer.disconnected => "disconnected here".to_owned(),
-            Some((0, 0, _)) | None => "-".to_owned(),
-            Some((inward, 0, through)) => format!("it reaches this one ({inward}){through}"),
-            Some((0, _, through)) => format!("reached{through}"),
-            Some((_, _, through)) => format!("both ways{through}"),
+            Some((0, 0)) | None => "-".to_owned(),
+            Some((inward, 0)) => format!("it reaches this one ({inward})"),
+            Some((0, _)) => "reached".to_owned(),
+            Some(_) => "both ways".to_owned(),
+        };
+        let through = said_of(&computer.name).and_then(|said| said.get("through_relay"));
+        let now = match through.and_then(Value::as_bool) {
+            Some(true) => format!("{now}, through a relay"),
+            Some(false) => format!("{now}, directly"),
+            None => now,
         };
         let when = |ms: u64| {
             if ms == 0 {
