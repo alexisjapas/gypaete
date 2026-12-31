@@ -30,7 +30,7 @@ const README_BYTES: usize = 256 << 10;
 
 /// What a README is called, whatever its capitals, the first that is there
 /// being the one that is read.
-const README_NAMES: [&str; 6] = [
+pub(crate) const README_NAMES: [&str; 6] = [
     "readme.md",
     "readme.markdown",
     "readme",

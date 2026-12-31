@@ -409,6 +409,9 @@ impl Registry {
                     all.decisions(&repository).map(ServerReply::Decisions)
                 });
             }
+            ClientRequest::Setup(setup) => {
+                self.work(request, Work::Reads, move |all| all.about_setup(setup));
+            }
             ClientRequest::ReadDecisionDocument(read) => {
                 self.work(request, Work::Reads, move |all| {
                     all.decision_document(&read).map(ServerReply::Document)

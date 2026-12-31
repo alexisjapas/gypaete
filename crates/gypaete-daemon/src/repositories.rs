@@ -31,6 +31,7 @@ use crate::names;
 use crate::ready::{Mark, Marks};
 use crate::remotes::Remotes;
 use crate::reviews::{self, Kept, Next};
+use crate::setup;
 
 const FILE_NAME: &str = "repositories.json";
 
@@ -49,9 +50,9 @@ const UNNAMED: &str = "repository";
 /// Where the setup script of a repository is, from its main working tree.
 pub(crate) const SETUP_SCRIPT: &str = ".gypaete/setup";
 /// And the one that clears what is kept for a worktree outside of it.
-const TEARDOWN_SCRIPT: &str = ".gypaete/teardown";
+pub(crate) const TEARDOWN_SCRIPT: &str = ".gypaete/teardown";
 /// And what its reviewers are told besides (ADR 0058).
-const REVIEW_RULES: &str = ".gypaete/review";
+pub(crate) const REVIEW_RULES: &str = ".gypaete/review";
 
 /// What is known of whoever says that a worktree is ready, for its review.
 #[derive(Clone, Debug, Default)]
@@ -423,7 +424,8 @@ impl Repositories {
         Ok(relocated)
     }
 
-    /// Forgets a repository. Nothing is deleted.
+    /// Forgets a repository. Nothing is deleted: what is kept of it on this
+    /// computer is put aside.
     pub(crate) fn remove(&self, name: &str) -> Result<(), ErrorReply> {
         self.change(|known| {
             let before = known.len();
@@ -431,7 +433,7 @@ impl Repositories {
             if known.len() == before {
                 return Err(no_repository(name));
             }
-            Ok(())
+            setup::put_aside(&self.data_dir, name)
         })
     }
 

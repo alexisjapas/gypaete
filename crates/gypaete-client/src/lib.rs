@@ -30,7 +30,7 @@ use std::time::Duration;
 use gypaete_proto::handshake::{self, Protocol};
 use gypaete_proto::{
     ClientMessage, ClientRequest, ErrorReply, ProtocolError, QuestionRequest, Receiver, Sender,
-    ServerEvent, ServerMessage, ServerReply,
+    ServerEvent, ServerMessage, ServerReply, SetupAbout, SetupRequest,
 };
 use gypaete_term::Palette;
 use parking_lot::Mutex;
@@ -49,9 +49,9 @@ pub use gypaete_proto::{
     Overview, Pictures, PicturesStep, Point, PointAnswer, Proposal, Query, QueryAnswer, Question,
     QuestionChange, QuestionList, QuestionStep, ReadChange, ReadDecisionDocument, ReadPicture,
     Readiness, Readme, RemoteBranch, RepositoryInfo, Review, ReviewNews, ReviewStep, ReviewedTests,
-    SessionId, SessionInfo, SessionReview, Sheet, StartSession, Status, Tell, Together,
-    TogetherMember, TogetherRequest, TogetherStep, TopicFile, TopicFiles, Update, UpdateStep,
-    Usage, UsageLimit, Verdict, WorktreeChanges, WorktreeInfo,
+    SessionId, SessionInfo, SessionReview, Setup, SetupLine, SetupState, Sheet, StartSession,
+    Status, Tell, Together, TogetherMember, TogetherRequest, TogetherStep, TopicFile, TopicFiles,
+    Update, UpdateStep, Usage, UsageLimit, Verdict, WorktreeChanges, WorktreeInfo,
 };
 
 pub use crate::computers::{
@@ -640,6 +640,39 @@ impl Client {
             ServerReply::Document(document) => Ok(document),
             other => Err(unexpected(other)),
         }
+    }
+
+    /// What is set up in a repository, and what could be. It is given by its
+    /// name, or an absolute path inside it. Git is run and files are read:
+    /// not to be called where waiting matters. A daemon older than this
+    /// client does not know of it ([`ClientError::is_unsupported`]).
+    pub fn read_setup(&self, repository: &str) -> Result<Setup, ClientError> {
+        match self.about_setup(repository, SetupAbout::Read)? {
+            ServerReply::Setup(setup) => Ok(setup),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// Says that a line of [`Self::read_setup`] is not for this project, or
+    /// takes it back.
+    pub fn skip_setup(
+        &self,
+        repository: &str,
+        key: &str,
+        skipped: bool,
+    ) -> Result<(), ClientError> {
+        let key = key.to_owned();
+        match self.about_setup(repository, SetupAbout::Skip { key, skipped })? {
+            ServerReply::Ok => Ok(()),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    fn about_setup(&self, repository: &str, about: SetupAbout) -> Result<ServerReply, ClientError> {
+        self.inner.request(ClientRequest::Setup(SetupRequest {
+            repository: repository.to_owned(),
+            about,
+        }))
     }
 
     /// Asks what the agents are doing (ADR 0067), without waiting: it comes as

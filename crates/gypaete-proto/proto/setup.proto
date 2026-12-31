@@ -1,0 +1,63 @@
+// What is set up in a project and what could be: a line for each thing, as the
+// page of the project shows it. Nothing of it has to be there.
+
+syntax = "proto3";
+
+package gypaete;
+
+message SetupRequest {
+  // The repository: its name, or an absolute path anywhere inside it.
+  string repository = 1;
+  oneof body {
+    // Reply: `Setup`.
+    ReadSetup read = 2;
+    // Reply: `Ok`.
+    SkipSetup skip = 3;
+  }
+}
+
+message ReadSetup {}
+
+// The user says that a line is not for this project, or takes it back.
+message SkipSetup {
+  string key = 1;
+  bool skipped = 2;
+}
+
+message Setup {
+  repeated SetupLine lines = 1;
+}
+
+message SetupLine {
+  // What tells it from the others, whatever it is called.
+  string key = 1;
+  // What it is shown under: the lines of a group follow each other.
+  string group = 2;
+  string title = 3;
+  // What those who program call it.
+  string technical = 4;
+  SetupState state = 5;
+  // What was found, in a sentence.
+  string found = 6;
+  // What it is good for.
+  string brings = 7;
+  // What comes with it: files, time, what leaves the computer.
+  repeated string implies = 8;
+  // What only the user can do about it; empty when there is nothing.
+  string needs = 9;
+  // The user said that it is not for this project.
+  bool skipped = 10;
+}
+
+enum SetupState {
+  // It cannot be known, or is not known to whoever reads this.
+  SETUP_STATE_UNKNOWN = 0;
+  SETUP_STATE_IN_PLACE = 1;
+  SETUP_STATE_MISSING = 2;
+  // It is there, and something is wrong with it.
+  SETUP_STATE_TO_CORRECT = 3;
+  // The project has nothing it would be for.
+  SETUP_STATE_NOTHING_TO_DO = 4;
+  // This build of Gypaete cannot do it.
+  SETUP_STATE_NOT_AVAILABLE = 5;
+}

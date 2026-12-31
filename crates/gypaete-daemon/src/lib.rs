@@ -36,6 +36,7 @@ mod registry;
 mod remotes;
 mod repositories;
 mod reviews;
+mod setup;
 mod together;
 mod topics;
 mod updates;

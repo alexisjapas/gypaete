@@ -16,6 +16,7 @@ import "review.proto";
 import "questions.proto";
 import "repositories.proto";
 import "sessions.proto";
+import "setup.proto";
 import "terminal.proto";
 import "together.proto";
 import "usage.proto";
@@ -153,6 +154,9 @@ message ClientMessage {
     ReadDecisions read_decisions = 61;
     // Reply: `Document`.
     ReadDecisionDocument read_decision_document = 62;
+    // What is set up in a repository, and what could be. The reply is that of
+    // what is asked.
+    SetupRequest setup = 65;
     // About what waits for the user. Those of a session, `ask`, `answered`
     // and `follow`, are about this one.
     QuestionRequest questions = 70;
@@ -199,6 +203,7 @@ message ServerMessage {
     Overview overview = 29;
     Lines lines = 60;
     DecisionList decisions = 61;
+    Setup setup = 65;
     QuestionList questions = 70;
     uint64 number = 71;
     Document document = 72;

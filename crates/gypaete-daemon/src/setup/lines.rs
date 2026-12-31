@@ -1,0 +1,673 @@
+//! What the page of a project says of each thing that can be set up. This is
+//! the one place where the state of a line is decided, from what
+//! [`Facts`] found: what cannot be known is said to be unknown, and never to
+//! be missing.
+//!
+//! The words are for a person who does not program; what those who do call
+//! it comes beside.
+
+use gypaete_proto::{SetupLine, SetupState as State};
+
+use super::facts::{AGENTS, Facts, LastVersion};
+use super::look::Found;
+use super::scans::Scan;
+
+/// What tells the lines from each other, in their order. They are kept on the
+/// disk: one that is there keeps its name.
+pub(super) const KEYS: [&str; 18] = [
+    "git",
+    "online",
+    "licence",
+    "readme",
+    "ignored",
+    "dependencies",
+    "versions",
+    "instructions",
+    "shared-instructions",
+    "topics",
+    "topics-mistakes",
+    "prepare",
+    "check",
+    "review",
+    "areas",
+    "pictures",
+    "scan",
+    "history",
+];
+
+const PROJECT: &str = "The project";
+const AGENTS_GROUP: &str = "Its agents";
+const SIDE_BY_SIDE: &str = "Work side by side";
+const SECRETS: &str = "Passwords and keys";
+
+/// The most mistakes that are named.
+const NAMED: usize = 3;
+
+type Says = (State, String);
+
+/// A line that says nothing yet of the project.
+fn line(
+    key: &str,
+    group: &str,
+    title: &str,
+    technical: &str,
+    says: Says,
+    brings: &str,
+    implies: &[&str],
+) -> SetupLine {
+    SetupLine {
+        key: key.to_owned(),
+        group: group.to_owned(),
+        title: title.to_owned(),
+        technical: technical.to_owned(),
+        state: says.0,
+        found: says.1,
+        brings: brings.to_owned(),
+        implies: implies.iter().map(|&words| words.to_owned()).collect(),
+        needs: String::new(),
+        skipped: false,
+    }
+}
+
+fn things(count: u64, one: &str, several: &str) -> String {
+    format!("{count} {}", if count == 1 { one } else { several })
+}
+
+/// Names one after the other: `a, b and c`.
+fn named(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [others @ .., last] => format!("{} and {last}", others.join(", ")),
+    }
+}
+
+fn is_or_are(count: usize) -> &'static str {
+    if count == 1 { "is" } else { "are" }
+}
+
+fn not_known(why: &str) -> Says {
+    (State::Unknown, format!("Not known: {why}"))
+}
+
+/// What there is to say of all lines, in the order of [`KEYS`].
+pub(super) fn lines(facts: &Facts) -> Vec<SetupLine> {
+    let mut lines = Vec::from(the_project(facts));
+    lines.extend(its_agents(facts));
+    lines.extend(side_by_side(facts));
+    lines.extend(secrets(facts));
+    lines
+}
+
+// --------------------------------------------------------------- The project
+
+fn the_project(facts: &Facts) -> [SetupLine; 7] {
+    let mut git = line(
+        "git",
+        PROJECT,
+        "Its history is kept",
+        "git",
+        history_kept(facts),
+        "Each change is kept with why it was made, and can be looked at again or taken back. \
+         Agents work side by side on it.",
+        &["What was once committed stays in the history, also when it is deleted later."],
+    );
+    if git.state == State::Missing {
+        git.needs = "Commit the first files, in a terminal or by asking an agent there: a \
+                     worktree starts from a commit."
+            .to_owned();
+    }
+    [
+        git,
+        line(
+            "online",
+            PROJECT,
+            "A copy online",
+            "git remote",
+            online(facts),
+            "The project outlives this computer, and can be reached from another one.",
+            &[
+                "What is committed leaves this computer, all of the history with it.",
+                "Whoever can see the copy sees all of that. A private one is seen by you alone, \
+                 and by whom you let in.",
+            ],
+        ),
+        line(
+            "licence",
+            PROJECT,
+            "What others may do with it",
+            "LICENSE",
+            licence(facts),
+            "Those who see the project know whether they may use it, change it and share it. \
+             Without one, they may not.",
+            &["One file. What was given to others under it cannot be taken back."],
+        ),
+        line(
+            "readme",
+            PROJECT,
+            "What it is, in a few words",
+            "README",
+            match &facts.readme {
+                Found::There(name) => (State::InPlace, format!("{name} says it")),
+                Found::NotThere => (State::Missing, "No file says it".to_owned()),
+                Found::CannotTell(why) => not_known(why),
+            },
+            "Whoever comes to the project knows what it is and how to begin, you as well in a \
+             year. It is shown on this page.",
+            &["One file, to be kept up to date."],
+        ),
+        line(
+            "ignored",
+            PROJECT,
+            "What is made again stays out",
+            ".gitignore",
+            ignored(facts),
+            "What programs make by themselves, and what is private to this computer, is not \
+             kept in the history by mistake: it stays small, and readable.",
+            &["A few lines in one file. Nothing is deleted from the disk."],
+        ),
+        line(
+            "dependencies",
+            PROJECT,
+            "No known faults in what it uses",
+            "dependency audit",
+            dependencies(facts),
+            "A project is built on the work of others. When a hole is found in one of these \
+             parts, it is good to know it before somebody uses it.",
+            &[
+                "The names and versions of the parts are compared with a public list, over the \
+               network. No file of the project is sent.",
+            ],
+        ),
+        line(
+            "versions",
+            PROJECT,
+            "Versions are marked",
+            "git tags",
+            version(facts),
+            "A version is a moment one can name, go back to and give to others: \u{201c}it \
+             worked in v0.3.0\u{201d}.",
+            &[
+                "A mark in the history, on this computer until it is put online.",
+                "Once online, it can start what the project publishes by itself.",
+            ],
+        ),
+    ]
+}
+
+fn history_kept(facts: &Facts) -> Says {
+    match facts.commits {
+        None => not_known("git could not count the commits"),
+        Some(0) => (
+            State::Missing,
+            "Git is there, and nothing is committed yet".to_owned(),
+        ),
+        Some(count) => {
+            let commits = things(count, "commit", "commits");
+            let on = match facts.branch.as_str() {
+                "" => String::new(),
+                branch => format!(" on {branch}"),
+            };
+            (State::InPlace, format!("{commits}{on}"))
+        }
+    }
+}
+
+fn online(facts: &Facts) -> Says {
+    let Some(remotes) = &facts.remotes else {
+        return not_known("git could not say where its copies are");
+    };
+    if remotes.is_empty() {
+        let only = "It is only on this computer".to_owned();
+        return (State::Missing, only);
+    }
+    let elsewhere: Vec<String> = remotes
+        .iter()
+        .filter_map(|(name, host)| Some(format!("{} ({name})", host.as_ref()?)))
+        .collect();
+    if elsewhere.is_empty() {
+        // It can be a disk of the network, or be sent elsewhere from there.
+        return not_known("its copy is a folder, which can be on this very computer");
+    }
+    (State::InPlace, format!("On {}", named(&elsewhere)))
+}
+
+fn licence(facts: &Facts) -> Says {
+    let is_alone = facts.remotes.as_ref().is_some_and(Vec::is_empty);
+    match &facts.licence {
+        Found::There(name) => (State::InPlace, format!("{name} says it")),
+        Found::CannotTell(why) => not_known(why),
+        Found::NotThere if is_alone => (
+            State::NothingToDo,
+            "No file says it, and nobody else can see the project: it has no copy online"
+                .to_owned(),
+        ),
+        // Whether it is public is known only where its copy is.
+        Found::NotThere => (
+            State::Unknown,
+            "No file says it. It only matters if others can see the project, which is not known \
+             from here"
+                .to_owned(),
+        ),
+    }
+}
+
+fn ignored(facts: &Facts) -> Says {
+    let Some(generated) = &facts.generated else {
+        return not_known("git could not say what is left out");
+    };
+    if !generated.kept.is_empty() {
+        let kept = &generated.kept;
+        let is = is_or_are(kept.len());
+        return (
+            State::ToCorrect,
+            format!(
+                "{} {is} kept in the history, and should not be",
+                named(kept)
+            ),
+        );
+    }
+    if !generated.let_in.is_empty() {
+        let let_in = &generated.let_in;
+        return (
+            State::Missing,
+            format!("Nothing keeps {} out", named(let_in)),
+        );
+    }
+    if !generated.expected.is_empty() {
+        let expected = &generated.expected;
+        let is = is_or_are(expected.len());
+        return (State::InPlace, format!("{} {is} left out", named(expected)));
+    }
+    let file = if facts.ignore_file {
+        "There are rules for it, and Gypaete does not know what this project makes"
+    } else {
+        "Gypaete does not know what this project makes"
+    };
+    (State::Unknown, file.to_owned())
+}
+
+fn dependencies(facts: &Facts) -> Says {
+    let lists: Vec<String> = (facts.uses.iter())
+        .map(|(_, list)| (*list).to_owned())
+        .collect();
+    if lists.is_empty() {
+        let none = "No list of what it uses is at the top of the project";
+        return (State::Unknown, none.to_owned());
+    }
+    (
+        State::Unknown,
+        format!("{} says what it uses, and was not looked at", named(&lists)),
+    )
+}
+
+fn version(facts: &Facts) -> Says {
+    match &facts.version {
+        None => not_known("git could not list the tags"),
+        Some(Some(LastVersion { name, since })) => {
+            let since = match since {
+                0 => "nothing came after it".to_owned(),
+                _ => format!("{} since", things(*since, "commit", "commits")),
+            };
+            (State::InPlace, format!("{name} is the last one, {since}"))
+        }
+        Some(None) if facts.commits == Some(0) => (
+            State::NothingToDo,
+            "There is nothing to mark yet".to_owned(),
+        ),
+        Some(None) => (State::Missing, "None is marked yet".to_owned()),
+    }
+}
+
+// ---------------------------------------------------------------- Its agents
+
+fn its_agents(facts: &Facts) -> [SetupLine; 4] {
+    [
+        line(
+            "instructions",
+            AGENTS_GROUP,
+            "Agents know how to work here",
+            "AGENTS.md, CLAUDE.md",
+            instructions(facts),
+            "An agent begins with what matters here: where things are, how to try them, what \
+             not to do. You do not have to say it again each time.",
+            &["One file that each agent reads as it starts, so a short one is better."],
+        ),
+        line(
+            "shared-instructions",
+            AGENTS_GROUP,
+            "All agents are told the same",
+            "AGENTS.md and CLAUDE.md",
+            shared(facts),
+            "Claude Code reads CLAUDE.md, and most others AGENTS.md. With one that leads to the \
+             other, whichever agent you start knows the same.",
+            &["The text is in AGENTS.md, and CLAUDE.md is one line that leads there."],
+        ),
+        line(
+            "topics",
+            AGENTS_GROUP,
+            "What is worked on is written down",
+            ".gypaete/topics",
+            topics(facts),
+            "This page shows where the project stands, what can start and what waits for \
+             something else, and an agent can be started on a topic.",
+            &[
+                "A small file for each topic, which agents keep up to date as they work.",
+                "They are as public as the project.",
+            ],
+        ),
+        line(
+            "topics-mistakes",
+            AGENTS_GROUP,
+            "The topics can all be read",
+            "gypaete topic check",
+            mistakes(facts),
+            "What this page shows of the topics is right.",
+            &["Only the files of the topics change."],
+        ),
+    ]
+}
+
+fn instructions(facts: &Facts) -> Says {
+    let files = [(AGENTS, &facts.agents), (facts.claude_at, &facts.claude)];
+    let (mut there, mut why) = (Vec::new(), None);
+    let mut are_empty = false;
+    for (name, found) in files {
+        match found {
+            Found::There(text) if text.trim().is_empty() => are_empty = true,
+            Found::There(_) => there.push(name.to_owned()),
+            Found::NotThere => {}
+            Found::CannotTell(reason) => why = Some(format!("{name} {reason}")),
+        }
+    }
+    if !there.is_empty() {
+        let says = if there.len() == 1 { "says" } else { "say" };
+        return (State::InPlace, format!("{} {says} it", named(&there)));
+    }
+    match why {
+        Some(why) => not_known(&why),
+        None if are_empty => (State::Missing, "The file for it is empty".to_owned()),
+        None => (State::Missing, "No file says it".to_owned()),
+    }
+}
+
+/// Whether a text takes in another file of instructions, as Claude Code
+/// reads them: `@` and its path.
+fn takes_in(text: &str, name: &str) -> bool {
+    text.split_whitespace().any(|word| {
+        let path = word.strip_prefix('@');
+        path.is_some_and(|path| path.trim_start_matches("./").trim_start_matches("../") == name)
+    })
+}
+
+fn shared(facts: &Facts) -> Says {
+    let claude_at = facts.claude_at;
+    match (&facts.agents, &facts.claude) {
+        (Found::There(_), Found::There(_)) if facts.one_file => (
+            State::InPlace,
+            format!("{AGENTS} and {claude_at} are one file"),
+        ),
+        (Found::There(_), Found::There(claude)) if takes_in(claude, AGENTS) => {
+            (State::InPlace, format!("{claude_at} leads to {AGENTS}"))
+        }
+        (Found::There(agents), Found::There(claude)) if agents == claude => (
+            State::InPlace,
+            format!("{AGENTS} and {claude_at} say the same, for now"),
+        ),
+        (Found::There(_), Found::There(_)) => (
+            State::Unknown,
+            format!("There are {AGENTS} and {claude_at}, and nothing says that they agree"),
+        ),
+        (Found::CannotTell(why), _) => not_known(&format!("{AGENTS} {why}")),
+        (_, Found::CannotTell(why)) => not_known(&format!("{claude_at} {why}")),
+        (Found::There(_), Found::NotThere) => (
+            State::Missing,
+            format!("Only {AGENTS} is there, which Claude Code does not look for"),
+        ),
+        (Found::NotThere, Found::There(_)) => (
+            State::Missing,
+            format!("Only {claude_at} is there, which other agents do not look for"),
+        ),
+        (Found::NotThere, Found::NotThere) => (
+            State::NothingToDo,
+            "Agents are told nothing here yet".to_owned(),
+        ),
+    }
+}
+
+fn topics(facts: &Facts) -> Says {
+    match &facts.topics {
+        Err(why) => not_known(why),
+        Ok(written) if written.count > 0 => (
+            State::InPlace,
+            things(written.count as u64, "topic", "topics"),
+        ),
+        Ok(_) => {
+            let from = match &facts.plan {
+                Some(plan) => format!(". {plan} says where the project is going"),
+                None => String::new(),
+            };
+            (State::Missing, format!("No topic is written{from}"))
+        }
+    }
+}
+
+fn mistakes(facts: &Facts) -> Says {
+    match &facts.topics {
+        Err(why) => not_known(why),
+        Ok(written) if written.count == 0 => {
+            (State::NothingToDo, "There is no topic to read".to_owned())
+        }
+        Ok(written) if written.problems.is_empty() => {
+            (State::InPlace, "Nothing is to be corrected".to_owned())
+        }
+        Ok(written) => {
+            let problems = &written.problems;
+            let first = problems[..problems.len().min(NAMED)].join("; ");
+            let more = match problems.len().saturating_sub(NAMED) {
+                0 => String::new(),
+                more => format!("; and {more} more"),
+            };
+            (State::ToCorrect, format!("{first}{more}"))
+        }
+    }
+}
+
+// --------------------------------------------------------- Work side by side
+
+fn side_by_side(facts: &Facts) -> [SetupLine; 5] {
+    [
+        line(
+            "prepare",
+            SIDE_BY_SIDE,
+            "A new worktree is ready to work in",
+            ".gypaete/setup",
+            prepare(facts),
+            "A worktree has only what is committed. What is missing, such as a private file or \
+             what has to be installed, is put there before its agent starts.",
+            &["It runs in the terminal of each new worktree, whose agent starts after it."],
+        ),
+        line(
+            "check",
+            SIDE_BY_SIDE,
+            "Work is tried before it is merged",
+            ".gypaete/check",
+            script(&facts.check, ".gypaete/check", "runs", || {
+                let online = match facts.workflows.as_slice() {
+                    [] => String::new(),
+                    files => format!(". What runs online ({}) is not run here", named(files)),
+                };
+                format!("Nothing says how to try it{online}")
+            }),
+            "Worktrees that work alone can fail together. They are put together apart and tried, \
+             and the main branch moves only if all is well.",
+            &[
+                "It runs on this computer before each merge, for as long as the tests of the \
+               project take.",
+            ],
+        ),
+        line(
+            "review",
+            SIDE_BY_SIDE,
+            "The second agent knows what matters",
+            ".gypaete/review",
+            file(
+                &facts.review,
+                ".gypaete/review",
+                "The second agent is told nothing special",
+            ),
+            "An agent that did not write the work reads it before you do. Here it can be told \
+             what to look at the most in this project.",
+            &["One short text, which the second agent reads each time."],
+        ),
+        line(
+            "areas",
+            SIDE_BY_SIDE,
+            "The parts have names you know",
+            ".gypaete/areas",
+            file(
+                &facts.areas,
+                ".gypaete/areas",
+                "The names of the folders are shown instead",
+            ),
+            "A review says \u{201c}touches the window, not the payments\u{201d} rather than the \
+             names of folders.",
+            &["One line for each part, to be changed when the folders are."],
+        ),
+        line(
+            "pictures",
+            SIDE_BY_SIDE,
+            "What changes on the screen is shown",
+            ".gypaete/pictures",
+            pictures(facts),
+            "A review shows what a change does to what one sees, before and after, side by side. \
+             It is for a project that has something to look at.",
+            &[
+                "A script of the project draws them, which takes time and room on the disk for \
+                 each worktree that is ready.",
+            ],
+        ),
+    ]
+}
+
+/// What is said of a script that can be there.
+fn script(found: &Found<bool>, name: &str, runs: &str, without: impl FnOnce() -> String) -> Says {
+    match found {
+        Found::There(true) => (State::InPlace, format!("{name} {runs}")),
+        Found::There(false) => (
+            State::ToCorrect,
+            format!("{name} is there, and is not marked as a program: it cannot run"),
+        ),
+        Found::NotThere => (State::Missing, without()),
+        Found::CannotTell(why) => not_known(&format!("{name} {why}")),
+    }
+}
+
+fn file(found: &Found<bool>, name: &str, without: &str) -> Says {
+    match found {
+        Found::There(_) => (State::InPlace, format!("{name} says it")),
+        Found::NotThere => (State::Missing, without.to_owned()),
+        Found::CannotTell(why) => not_known(&format!("{name} {why}")),
+    }
+}
+
+fn prepare(facts: &Facts) -> Says {
+    let after = match facts.teardown {
+        Found::There(true) => ", and .gypaete/teardown clears after it",
+        _ => "",
+    };
+    if facts.setup != Found::NotThere {
+        let runs = format!("runs in each new one{after}");
+        return script(&facts.setup, ".gypaete/setup", &runs, String::new);
+    }
+    if !facts.only_here.is_empty() {
+        let only = &facts.only_here;
+        let is = is_or_are(only.len());
+        return (
+            State::Missing,
+            format!(
+                "{} {is} only in the main folder: a new worktree has to do without",
+                named(only)
+            ),
+        );
+    }
+    if facts.describes_environment {
+        return (
+            State::InPlace,
+            format!("What .envrc describes is loaded in each new one{after}"),
+        );
+    }
+    if facts.installs {
+        let installs = "What package.json asks for has to be installed in each new one";
+        return (State::Missing, installs.to_owned());
+    }
+    (
+        State::Unknown,
+        "Nothing is run, and nothing shows that something is missing there".to_owned(),
+    )
+}
+
+fn pictures(facts: &Facts) -> Says {
+    let name = ".gypaete/pictures";
+    let drawn = script(&facts.pictures, name, "draws them", || {
+        "Nothing draws them".to_owned()
+    });
+    match (&facts.drawn_from, drawn.0) {
+        (Found::NotThere, State::InPlace) => (
+            State::ToCorrect,
+            format!(
+                "{name} is there, without {name}-from, which says which files are drawn: nothing \
+                 is drawn"
+            ),
+        ),
+        (Found::CannotTell(why), State::InPlace) => not_known(&format!("{name}-from {why}")),
+        _ => drawn,
+    }
+}
+
+// -------------------------------------------------------- Passwords and keys
+
+fn secrets(facts: &Facts) -> [SetupLine; 2] {
+    let usual = match &facts.scan_rules {
+        Found::There(name) => Some(format!("The project has its own rules for it, {name}")),
+        _ => None,
+    };
+    let says = |scan: &Scan, usual: Option<String>| match (scan, usual) {
+        (Some(says), _) => says.clone(),
+        (None, Some(usual)) => (State::InPlace, usual),
+        (None, None) => (
+            State::NotAvailable,
+            "This build of Gypaete cannot look for them yet".to_owned(),
+        ),
+    };
+    [
+        line(
+            "scan",
+            SECRETS,
+            "New ones do not get in",
+            "secret scan of new commits",
+            says(&facts.scans.new_commits, usual),
+            "A password that is committed is in the history for good, and in every copy of it. \
+             It is found before that.",
+            &["A look at each commit, on this computer. Nothing is sent."],
+        ),
+        line(
+            "history",
+            SECRETS,
+            "None got in before",
+            "secret scan of the history",
+            says(&facts.scans.history, None),
+            "What was committed long ago is looked at once, so that the project can be shown to \
+             others without fear.",
+            &[
+                "A look at the whole history, on this computer. Nothing is sent.",
+                "A password that is found has to be changed where it is used: to take it out of \
+                 the history does not make it secret again.",
+            ],
+        ),
+    ]
+}
+
+#[cfg(test)]
+#[path = "lines/tests.rs"]
+mod tests;

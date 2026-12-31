@@ -28,6 +28,7 @@ mod overview;
 mod pictures;
 mod questions;
 mod review;
+mod setup;
 mod together;
 mod usage;
 
@@ -67,6 +68,7 @@ pub use review::{
     Asked, Card, NamedTest, Outcome, Point, PointAnswer, Review, ReviewNews, ReviewStep,
     ReviewedTests, Verdict,
 };
+pub use setup::{Setup, SetupAbout, SetupLine, SetupRequest, SetupState};
 pub use together::{
     Candidate, Combination, CombinedMember, Conflict, MergeTogether, MergedTogether, Together,
     TogetherMember, TogetherRequest, TogetherStep,

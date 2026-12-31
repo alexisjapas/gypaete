@@ -24,6 +24,7 @@ use crate::overview::{Overview, overview_from_wire, overview_to_wire};
 use crate::pictures::{self, Pictures, ReadPicture};
 use crate::questions::{self, Document, QuestionList, QuestionRequest};
 use crate::review::{self, Card, PointAnswer, Review, ReviewNews, Verdict};
+use crate::setup::{self, Setup, SetupRequest};
 use crate::together::{
     Combination, MergedTogether, Together, TogetherRequest, combination_from_wire,
     combination_to_wire, merged_from_wire, merged_to_wire, request_from_wire, request_to_wire,
@@ -900,6 +901,9 @@ pub enum ClientRequest {
     /// Asks for the document of one of those decisions. Answered with
     /// [`ServerReply::Document`].
     ReadDecisionDocument(ReadDecisionDocument),
+    /// About what is set up in a repository, and what could be. How it is
+    /// answered depends on what is asked.
+    Setup(SetupRequest),
     /// Asks what the agents are doing, once it is not what was `seen`: the
     /// number of the last answer, or 0. Answered with
     /// [`ServerReply::Activity`], which can take as long as it takes.
@@ -1102,6 +1106,7 @@ pub enum ServerReply {
     Picture(Vec<u8>),
     Overview(Box<Overview>),
     Decisions(DecisionList),
+    Setup(Setup),
     Activity(Activity),
     Combination(Combination),
     /// The lines from the first one asked for on; none when the terminal
@@ -1423,6 +1428,7 @@ impl WireMessage for ClientMessage {
                     repository: repository.clone(),
                 }),
             ),
+            ClientRequest::Setup(request) => (None, Body::Setup(setup::request_to_wire(request))),
             ClientRequest::ReadDecisionDocument(read) => (
                 None,
                 Body::ReadDecisionDocument(decisions::read_to_wire(read)),
@@ -1733,6 +1739,8 @@ impl WireMessage for ClientMessage {
             Some(Body::ReadDecisionDocument(read)) => {
                 ClientRequest::ReadDecisionDocument(decisions::read_from_wire(read))
             }
+            Some(Body::Setup(request)) => setup::request_from_wire(request)
+                .map_or(ClientRequest::Unknown, ClientRequest::Setup),
             Some(Body::NextActivity(next)) => ClientRequest::NextActivity { seen: next.seen },
             Some(Body::CommitChanges(commit)) => {
                 ClientRequest::CommitChanges(commit_from_wire(commit))
@@ -1882,6 +1890,7 @@ impl WireMessage for ServerMessage {
                     ServerReply::Changes(changes) => Body::Changes(changes_to_wire(changes)),
                     ServerReply::Overview(overview) => Body::Overview(overview_to_wire(overview)),
                     ServerReply::Decisions(list) => Body::Decisions(decisions::list_to_wire(list)),
+                    ServerReply::Setup(told) => Body::Setup(setup::setup_to_wire(told)),
                     ServerReply::Activity(activity) => Body::Activity(activity_to_wire(activity)),
                     ServerReply::ChangedLines(lines) => Body::ChangedLines(lines_to_wire(lines)),
                     ServerReply::Picture(png) => Body::Picture(wire::Picture { png: png.clone() }),
@@ -2066,6 +2075,7 @@ impl WireMessage for ServerMessage {
             Some(Body::Overview(overview)) => reply(ServerReply::Overview(Box::new(
                 overview_from_wire(overview),
             ))),
+            Some(Body::Setup(told)) => reply(ServerReply::Setup(setup::setup_from_wire(told))),
             Some(Body::Decisions(list)) => {
                 reply(ServerReply::Decisions(decisions::list_from_wire(list)))
             }
@@ -2729,6 +2739,7 @@ mod tests {
     use crate::changes::{ChangedFile, ChangedLine, FileChange, FileExtent, LineChange};
     use crate::framing::{Receiver, Sender};
     use crate::overview::{Apart, BranchOverview, Readme, TopicFile, TopicFiles};
+    use crate::setup::{SetupAbout, SetupLine, SetupState};
     use crate::together::{
         Candidate, CombinedMember, Conflict, MergeTogether, TogetherMember, TogetherStep,
     };
@@ -3086,6 +3097,17 @@ mod tests {
                 worktree: "tarn".to_owned(),
                 document: "docs/study.md".to_owned(),
             }),
+            ClientRequest::Setup(SetupRequest {
+                repository: "gypaete".to_owned(),
+                about: SetupAbout::Read,
+            }),
+            ClientRequest::Setup(SetupRequest {
+                repository: "gypaete".to_owned(),
+                about: SetupAbout::Skip {
+                    key: "licence".to_owned(),
+                    skipped: true,
+                },
+            }),
             ClientRequest::NextActivity { seen: 7 },
             ClientRequest::AgentEvent {
                 session: SessionId::new("3"),
@@ -3381,6 +3403,24 @@ mod tests {
                 since_reviewed: 2,
             }),
             ServerReply::Overview(Box::default()),
+            ServerReply::Setup(Setup::default()),
+            ServerReply::Setup(Setup {
+                lines: vec![
+                    SetupLine::default(),
+                    SetupLine {
+                        key: "licence".to_owned(),
+                        group: "The project".to_owned(),
+                        title: "What others may do with it".to_owned(),
+                        technical: "LICENSE".to_owned(),
+                        state: SetupState::ToCorrect,
+                        found: "It is empty".to_owned(),
+                        brings: "Others know.".to_owned(),
+                        implies: vec!["One file".to_owned()],
+                        needs: "Choose one.".to_owned(),
+                        skipped: true,
+                    },
+                ],
+            }),
             ServerReply::Decisions(DecisionList {
                 decisions: vec![
                     crate::Decision::default(),
