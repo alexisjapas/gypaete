@@ -801,3 +801,89 @@ fn a_computer_is_paired_closed_and_forgotten_from_the_page_of_the_computers() {
     });
     assert!(!laptop.book().contains("\"key\""), "{}", laptop.book());
 }
+
+/// Both computers have the repository, and each decision is there once,
+/// whichever of them has it.
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn what_waits_on_both_computers_is_there_once() {
+    let mut harness = Harness::start("printf one; cat");
+    harness.wait_until("the first session", |snapshot| {
+        snapshot.row_text(0) == "one"
+    });
+    let place = harness.connector.runtime_dir.path().to_path_buf();
+    let mine = place.join("app");
+    make_repository(&mine, None);
+    let socket = harness.connector.runtime_dir.daemon_socket();
+    let here = Client::connect(&socket, "test", |_| {}).expect("connect");
+    here.add_repository(&mine.to_string_lossy(), "")
+        .expect("added");
+    let desktop = Desktop::start(&harness);
+    let theirs = place.join("desktop-app");
+    make_repository(&theirs, Some(&mine));
+    let added = desktop
+        .client
+        .add_repository(&theirs.to_string_lossy(), "app");
+    added.expect("added there");
+    harness.wait_for_window("both are one project", |window| {
+        window.answers("desktop/app") && window.others.same.contains_key("desktop/app")
+    });
+
+    let topic = |top: &Path, name: &str, lines: &str| {
+        std::fs::create_dir_all(top.join(".gypaete/topics")).expect("a folder");
+        let text = format!("# Fix\n\n- Stage: idea\n{lines}\nWords.\n");
+        std::fs::write(top.join(format!(".gypaete/topics/{name}.md")), text).expect("written");
+    };
+    // The same on both, one on each, and one in a worktree of the other.
+    let both = "- Decide: Both?\n";
+    topic(&mine, "all", &format!("{both}- Decide: Here?\n"));
+    topic(&theirs, "all", &format!("{both}- Decide: There?\n"));
+    let create = gypaete_client::CreateSession {
+        worktree: Some(gypaete_client::InWorktree {
+            repository: "app".to_owned(),
+            branch: "fix".to_owned(),
+            base: String::new(),
+        }),
+        ..session_to_create(&["sh".to_owned(), "-c".to_owned(), "cat".to_owned()])
+    };
+    desktop
+        .client
+        .create_session(create)
+        .expect("it starts there");
+    let worktrees = desktop.client.list_worktrees("app").expect("listed");
+    let fix = worktrees.iter().find(|known| known.name == "fix");
+    let fix = std::path::PathBuf::from(&fix.expect("it is there").path);
+    topic(&fix, "fix", "- Decide: On a branch there?\n");
+    let look = |harness: &mut Harness| {
+        harness.cx.advance_clock(std::time::Duration::from_secs(61));
+        harness.act(|window, w, cx| window.read_old_decisions(w, cx));
+    };
+    let told = |harness: &mut Harness, expected: &'static [&'static str]| {
+        harness.wait_for_window("what waits is as expected", move |window| {
+            window.decisions_are_read() && window.decisions_told(Some("app")) == expected
+        });
+    };
+    harness.wait_for_window("its worktree is listed", |window| {
+        let mut known = window.worktrees.iter();
+        known.any(|known| known.repository == "desktop/app" && known.name == "fix")
+    });
+    look(&mut harness);
+    told(
+        &mut harness,
+        &["Both?", "Here?", "There?", "On a branch there?"],
+    );
+
+    // Decided on this one, on the branch that works on it, it is not asked
+    // for the other, which has not heard of it.
+    let branches = "- Branch: all\n";
+    topic(&mine, "all", &format!("{branches}{both}- Decide: Here?\n"));
+    git(&mine, &["add", "--all"]);
+    git(&mine, &["commit", "--quiet", "--message", "Ask"]);
+    let tree = place.join("app-all");
+    let add = ["worktree", "add", "--quiet", "-b", "all"];
+    let path = tree.to_string_lossy().into_owned();
+    assert!(git_succeeds(&mine, &[&add[..], &[&path]].concat()));
+    topic(&tree, "all", &format!("{branches}- Decide: Here?\n"));
+    look(&mut harness);
+    told(&mut harness, &["Here?", "There?", "On a branch there?"]);
+}

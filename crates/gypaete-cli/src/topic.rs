@@ -8,8 +8,8 @@ use std::process::ExitCode;
 
 use gypaete_daemon::{Git as _, GitCli};
 use gypaete_topics::{
-    DIRECTORY, Decision, Draft, Entry, Kind, Known, Problem, Roadmap, Stage, State, Topic, Topics,
-    TopicsError, name_of, on, roadmap,
+    DIRECTORY, Decision, Draft, Entry, Kind, Known, LINES_TOLD, Problem, Roadmap, Stage, State,
+    Topic, Topics, TopicsError, name_of, on, roadmap,
 };
 
 use crate::args::{Argument, Arguments, flag};
@@ -513,6 +513,31 @@ impl Here {
             .ok_or_else(|| format!("{shown} is not a file of this repository"))
     }
 
+    /// Why the owner is not shown all that a topic has them decide, as it is
+    /// written here.
+    fn why_not_seen(&self, name: &str, topic: &Topic) -> Vec<String> {
+        let mut why = Vec::new();
+        match self.branch.as_deref() {
+            _ if self.is_main => {}
+            None => why.push(
+                "no branch is checked out here: the decision is seen once it is merged".to_owned(),
+            ),
+            Some(branch) if !roadmap::is_tied(name, branch, [topic]) => why.push(format!(
+                "this branch is not tied to {name}: the decision is seen once it is merged, or \
+                 once `gypaete topic branch {name}` ties it"
+            )),
+            Some(_) => {}
+        }
+        let count = topic.decisions().len();
+        if count > LINES_TOLD {
+            why.push(format!(
+                "{name} has {count} decisions, and the first {LINES_TOLD} are shown: the others \
+                 come as those are decided"
+            ));
+        }
+        why
+    }
+
     /// What is wrong with the documents of what is to be decided.
     fn without_document(&self, topic: &Topic) -> Vec<Problem> {
         let decisions = topic.decisions().iter().enumerate();
@@ -711,17 +736,8 @@ pub(crate) fn run(command: TopicCommand) -> Result<ExitCode, String> {
                 Ok(())
             })?;
             let name = plain_name(&topic);
-            let topic = here.read(name)?;
-            let is_seen = here.is_main
-                || here
-                    .branch
-                    .as_deref()
-                    .is_some_and(|branch| roadmap::is_tied(name, branch, [&topic]));
-            if !is_seen {
-                say(&format!(
-                    "note: this branch is not tied to {name}: the decision is seen once it is \
-                     merged, or once `gypaete topic branch {name}` ties it"
-                ));
+            for why in here.why_not_seen(name, &here.read(name)?) {
+                say(&format!("note: {why}"));
             }
         }
         TopicCommand::Decided { topic, number } => {

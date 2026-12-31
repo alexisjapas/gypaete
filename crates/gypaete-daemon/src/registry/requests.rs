@@ -405,9 +405,13 @@ impl Registry {
                     Ok(ServerReply::Overview(Box::new(overview)))
                 });
             }
-            ClientRequest::ReadDecisions { repository } => {
+            ClientRequest::ReadDecisions {
+                repository,
+                other_mains,
+            } => {
                 self.work(request, Work::Reads, move |all| {
-                    all.decisions(&repository).map(ServerReply::Decisions)
+                    all.decisions(&repository, &other_mains)
+                        .map(ServerReply::Decisions)
                 });
             }
             ClientRequest::Setup(setup) => {

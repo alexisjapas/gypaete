@@ -897,7 +897,12 @@ pub enum ClientRequest {
     /// Asks what the files of a repository say its owner has to decide, by
     /// its name or an absolute path anywhere inside it. Answered with
     /// [`ServerReply::Decisions`].
-    ReadDecisions { repository: String },
+    ReadDecisions {
+        repository: String,
+        /// The commits that the main working trees of the same repository
+        /// have on other computers, for [`DecisionList::settled`].
+        other_mains: Vec<String>,
+    },
     /// Asks for the document of one of those decisions. Answered with
     /// [`ServerReply::Document`].
     ReadDecisionDocument(ReadDecisionDocument),
@@ -1424,10 +1429,14 @@ impl WireMessage for ClientMessage {
                     repository: repository.clone(),
                 }),
             ),
-            ClientRequest::ReadDecisions { repository } => (
+            ClientRequest::ReadDecisions {
+                repository,
+                other_mains,
+            } => (
                 None,
                 Body::ReadDecisions(wire::ReadDecisions {
                     repository: repository.clone(),
+                    other_mains: other_mains.clone(),
                 }),
             ),
             ClientRequest::Setup(request) => (None, Body::Setup(setup::request_to_wire(request))),
@@ -1737,6 +1746,7 @@ impl WireMessage for ClientMessage {
             },
             Some(Body::ReadDecisions(read)) => ClientRequest::ReadDecisions {
                 repository: read.repository,
+                other_mains: read.other_mains,
             },
             Some(Body::ReadDecisionDocument(read)) => {
                 ClientRequest::ReadDecisionDocument(decisions::read_from_wire(read))
@@ -3105,6 +3115,7 @@ mod tests {
             },
             ClientRequest::ReadDecisions {
                 repository: "gypaete".to_owned(),
+                other_mains: vec!["0f1e2d".to_owned()],
             },
             ClientRequest::ReadDecisionDocument(ReadDecisionDocument {
                 repository: "gypaete".to_owned(),
@@ -3498,23 +3509,9 @@ mod tests {
                 ],
             }),
             ServerReply::Decisions(DecisionList {
-                decisions: vec![
-                    crate::Decision::default(),
-                    crate::Decision {
-                        topic: "phone".to_owned(),
-                        topic_title: "The phone".to_owned(),
-                        purpose: "Answer from it.".to_owned(),
-                        question: "Which first?".to_owned(),
-                        document: "docs/study.md".to_owned(),
-                        record_title: "ADR-0067".to_owned(),
-                        short: "A few words.".to_owned(),
-                        changes: "All.".to_owned(),
-                        recommended: "Yes.".to_owned(),
-                        refused: "Nothing.".to_owned(),
-                        worktree: "tarn".to_owned(),
-                    },
-                ],
+                decisions: vec![crate::Decision::default(), decisions::tests::decision()],
                 left_out: 3,
+                settled: vec!["phone: Where?".to_owned()],
             }),
             ServerReply::Activity(Activity::default()),
             ServerReply::Activity(Activity {

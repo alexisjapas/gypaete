@@ -9,15 +9,24 @@ package gypaete;
 message ReadDecisions {
   // The repository: its name, or an absolute path anywhere inside it.
   string repository = 1;
+  // The commits that the main working trees of the same repository have on
+  // other computers, for `DecisionList.settled`. One that this one does not
+  // know is passed over.
+  repeated string other_mains = 2;
 }
 
 message DecisionList {
   // Those of the topics first, in the order of their names, then the
   // records, the last one first.
   repeated Decision decisions = 1;
-  // How many files were not looked at: too many, or it took too long. There
-  // can be a decision in them.
+  // How many files were not looked at and how many decisions are not told:
+  // too many, or it took too long.
   uint64 left_out = 2;
+  // What was decided here and can still wait in the main working tree of
+  // another computer: on a branch here, or in the main working tree since
+  // the commit of the other one. Each is the topic, a colon, a space and the
+  // question, or the document of a record.
+  repeated string settled = 3;
 }
 
 message Decision {
@@ -41,6 +50,9 @@ message Decision {
   string refused = 10;
   // The worktree it was read in; empty for the main one.
   string worktree = 11;
+  // Another number when the text of the record is another one; 0 without a
+  // record.
+  uint64 edition = 12;
 }
 
 // The document of one of those decisions. Any other file is refused.
@@ -49,4 +61,62 @@ message ReadDecisionDocument {
   // As in the `Decision`.
   string worktree = 2;
   string document = 3;
+}
+
+enum DecisionChoice {
+  // Never sent.
+  DECISION_CHOICE_UNSPECIFIED = 0;
+  DECISION_CHOICE_ACCEPT = 1;
+  DECISION_CHOICE_REFUSE = 2;
+  // What the user wrote says it.
+  DECISION_CHOICE_WORDS = 3;
+}
+
+// The user decided something that is written. The daemon of the session that
+// is given the answer holds it until its agent can take it.
+message AnswerDecision {
+  // As the user read it. When it is written otherwise by the time the answer
+  // is to be given, it is not given.
+  Decision decision = 1;
+  // It is written in the repository of another computer: what is written here
+  // says nothing of it.
+  bool elsewhere = 2;
+  DecisionChoice choice = 3;
+  // What the user wrote; may be empty.
+  string words = 4;
+  // `Session.id` of the one whose agent is given it.
+  string to = 5;
+  // What that agent is told, as the user was shown it.
+  string told = 6;
+  // It was started with it: there is nothing left to give.
+  bool given = 7;
+}
+
+// What became of an answer to something that is written.
+message DecisionAnswer {
+  enum Step {
+    // Never sent. From a newer daemon: a step this version does not know.
+    STEP_UNSPECIFIED = 0;
+    // It is not written to the agent yet: `why` says why.
+    STEP_HELD = 1;
+    // It was written to the agent, which has not started on it.
+    STEP_WRITTEN = 2;
+    // The agent is at work on it.
+    STEP_TAKEN = 3;
+    // The agent is no longer at work, or was not given it: `why` says which.
+    // What is still written then waits for the user again.
+    STEP_BACK = 4;
+  }
+  // Given by the daemon, among the numbers of the questions.
+  uint64 id = 1;
+  // The repository of the session that is given it, by its name.
+  string repository = 2;
+  Decision decision = 3;
+  DecisionChoice choice = 4;
+  string words = 5;
+  string to = 6;
+  Step step = 7;
+  string why = 8;
+  // When it came to this step.
+  uint64 step_unix_ms = 9;
 }

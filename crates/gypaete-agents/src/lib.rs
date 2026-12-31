@@ -158,6 +158,14 @@ pub enum PrepareError {
     Path(PathBuf),
 }
 
+/// What an agent is told when its user answered something that waited for them
+/// in the files of the repository, with their answer besides. Always the same
+/// plain words, for Claude Code to take them as typed: what the files say is
+/// quoted in the rest, and never here.
+pub const DECIDED: &str = "I decided something that waited for me in the files of this \
+     repository. Write my answer down where it was asked and go on with what follows from it, \
+     unless you were given it already:";
+
 impl Agent {
     pub const ALL: &[Agent] = &[Agent::Claude, Agent::Codex];
 

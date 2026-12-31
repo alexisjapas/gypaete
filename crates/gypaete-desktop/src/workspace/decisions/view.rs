@@ -7,13 +7,13 @@ use gpui::{
     AnyElement, App, ClickEvent, Context, Div, ElementId, Pixels, SharedString, Stateful, Window,
     div, list, prelude::*, px, relative,
 };
-use gypaete_client::{Decision, Question, SessionId, SessionInfo};
+use gypaete_client::{AnswerStep, Decision, DecisionAnswer, DecisionChoice, Question, SessionInfo};
 
 use super::{Open, ToDecide};
-use crate::computers::bare;
+use crate::computers::{bare, computer_of};
 use crate::drawn::Named as _;
 use crate::prose;
-use crate::replies::{self, About, Choice, Reply};
+use crate::replies::{self, About};
 use crate::status;
 use crate::theme::{TITLE_FONT, Words as _};
 use crate::voices::Voices;
@@ -95,7 +95,7 @@ fn link(name: &'static str, words: impl Into<SharedString>, look: Look) -> State
 
 impl Workspace {
     pub(in crate::workspace) fn decision(&self, about: &About) -> Option<&Decision> {
-        self.decisions.find(about)
+        self.find_decision(about).map(|(_, decision)| decision)
     }
 
     /// Who asked a question, and when.
@@ -111,19 +111,30 @@ impl Workspace {
         }
     }
 
-    /// What is said when some files were not looked at: a decision may be in
-    /// one of them.
-    pub(in crate::workspace) fn not_looked_at_in_words(
-        &self,
-        project: Option<&str>,
-    ) -> Option<String> {
-        match self.not_looked_at(project) {
+    /// What is said when some files were not looked at, or could not be: a
+    /// decision may be in one of them.
+    pub(crate) fn not_looked_at_in_words(&self, project: Option<&str>) -> Option<String> {
+        let left_out = match self.not_looked_at(project) {
             0 => None,
-            1 => Some("1 file was not looked at: it may have something to decide.".to_owned()),
+            1 => Some(
+                "1 file or line was not looked at: it may have something to decide.".to_owned(),
+            ),
             count => Some(format!(
-                "{count} files were not looked at: there may be something to decide in them."
+                "{count} files or lines were not looked at: there may be something to decide in \
+                 them."
             )),
-        }
+        };
+        let failed = self.not_read(project).into_iter().map(|(name, why)| {
+            let project = bare(name);
+            match computer_of(name) {
+                None => format!("What is to be decided in {project} could not be read: {why}."),
+                Some(computer) => format!(
+                    "What is to be decided in {project} on {computer} could not be read: {why}."
+                ),
+            }
+        });
+        let said: Vec<String> = left_out.into_iter().chain(failed).collect();
+        (!said.is_empty()).then(|| said.join(" "))
     }
 
     /// The decision that is open, in the place of the page it was opened
@@ -315,7 +326,7 @@ impl Workspace {
             .border_1()
             .border_color(colors.wash_line)
             .bg(colors.raised);
-        let Some(decision) = self.decisions.find(&open.about) else {
+        let Some((repository, decision)) = self.find_decision(&open.about) else {
             // It went while it was looked at.
             let words = "It no longer waits for you: it was answered where it is written.";
             return article.child(SharedString::from(words));
@@ -361,20 +372,29 @@ impl Workspace {
                     .child(SharedString::from(replies::asked(decision))),
             )
             .children(sections)
-            .child(self.decision_answer(open, decision, look, window, cx))
+            .child(self.decision_answer(open, repository, decision, look, window, cx))
     }
 
     /// What answers it, or what became of the answer.
     fn decision_answer(
         &self,
         open: &Open,
+        repository: &str,
         decision: &Decision,
         look: Look,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let colors = look.colors;
-        let reply = self.decisions.replies.get(&open.about);
+        let project = &open.about.project;
+        let answer = self.answer_to(project, decision);
+        // Its agent is told which document it is: so is the user.
+        let document = (!decision.document.is_empty()).then(|| {
+            small_said(Voices::theirs(&decision.document))
+                .named(&self.drawn, || "document-path".to_owned())
+                .relative()
+                .text_color(colors.dim)
+        });
         let read = (!decision.document.is_empty()).then(|| {
             link("read-decision", "Read the document", look)
                 .named(&self.drawn, || "read-decision".to_owned())
@@ -389,8 +409,17 @@ impl Workspace {
             .flex()
             .flex_col()
             .gap(px(14.));
-        if let Some((reply, sent)) = reply.and_then(|reply| Some((reply, reply.sent.as_ref()?))) {
-            let to = sent.to.clone();
+        let trouble = |what: &str| {
+            open.trouble.as_ref().map(|why| {
+                small(format!("{what}: {why}."))
+                    .named(&self.drawn, || "answer-trouble".to_owned())
+                    .relative()
+                    .text_color(colors.failed)
+            })
+        };
+        let out = answer.filter(|_| !self.is_still_to_decide(project, decision));
+        if let Some(answer) = out {
+            let to = answer.to.clone();
             let its_terminal = self.session(&to).map(|_| {
                 link("show-who-has-it", "Show its terminal", look)
                     .named(&self.drawn, || "show-who-has-it".to_owned())
@@ -399,22 +428,21 @@ impl Workspace {
                         this.select(to.clone(), window, cx);
                     }))
             });
-            let take_back = (!sent.given).then(|| {
+            let is_held = matches!(answer.step, AnswerStep::Held(_));
+            let take_back = is_held.then(|| {
                 self.answer_button("take-back", "Take it back", false, look)
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.take_back(cx)))
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.take_back(window, cx);
+                    }))
             });
             return part
                 .child(
                     div()
                         .named(&self.drawn, || "answer-given".to_owned())
                         .relative()
-                        .child(SharedString::from(self.answered_in_words(
-                            reply,
-                            sent.choice,
-                            &sent.to,
-                            sent.given,
-                        ))),
+                        .child(SharedString::from(self.answered_in_words(answer))),
                 )
+                .children(trouble("It was not taken back"))
                 .child(
                     buttons
                         .children(take_back)
@@ -423,16 +451,18 @@ impl Workspace {
                 );
         }
         let writes = open.words.as_ref();
-        let has_words = reply.is_some_and(|reply| !reply.words.trim().is_empty());
+        let words = self.decisions.words_for(project, decision, answer);
+        let has_words = !words.trim().is_empty();
         let can_accept = replies::can_be_accepted(decision);
-        let act = |name: &'static str, words: &'static str, main: bool, choice: Choice| {
+        let act = |name: &'static str, words: &'static str, main: bool, choice: DecisionChoice| {
             self.answer_button(name, words, main, look)
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     this.decide(choice, window, cx);
                 }))
         };
-        let accept = can_accept.then(|| act("accept", "Accept", !has_words, Choice::Accept));
-        let refuse = can_accept.then(|| act("refuse", "Refuse", false, Choice::Refuse));
+        let accept =
+            can_accept.then(|| act("accept", "Accept", !has_words, DecisionChoice::Accept));
+        let refuse = can_accept.then(|| act("refuse", "Refuse", false, DecisionChoice::Refuse));
         let in_words = match writes {
             None => Some(
                 self.answer_button("answer-in-words", "Answer in words", !can_accept, look)
@@ -440,9 +470,28 @@ impl Workspace {
                         this.write_words(window, cx);
                     })),
             ),
-            Some(_) if has_words => Some(act("send-words", "Send my words", true, Choice::Words)),
+            Some(_) if has_words => Some(act(
+                "send-words",
+                "Send my words",
+                true,
+                DecisionChoice::Words,
+            )),
             Some(_) => None,
         };
+        // Nothing that would be sent is out of sight.
+        let kept = (writes.is_none() && has_words).then(|| {
+            small(format!("You wrote: \u{201c}{}\u{201d}", words.trim())).text_color(colors.dim)
+        });
+        let came_back = answer.and_then(|answer| match &answer.step {
+            AnswerStep::Back(why) => Some(
+                small(format!("Your last answer is not written down: {why}."))
+                    .named(&self.drawn, || "came-back".to_owned())
+                    .relative()
+                    .max_w(TEXT_WIDTH)
+                    .text_color(colors.gold_text),
+            ),
+            _ => None,
+        });
         let written = writes.map(|(words, _)| {
             words.update(cx as &mut App, |words, _| words.fit(box_inks(look)));
             let is_focused = self.writes_an_answer(window, cx);
@@ -470,9 +519,11 @@ impl Workspace {
                 )
                 .children(hint)
         });
-        let agent = self.agent_for(&open.about.project, decision);
-        let way = way_in_words(agent, self.answers(&open.about.project));
-        part.children(written)
+        let agent = self.agent_for(project, repository, decision);
+        let way = way_in_words(agent, self.answers(repository));
+        part.children(came_back)
+            .children(written)
+            .children(kept)
             .child(
                 buttons
                     .children(accept)
@@ -480,10 +531,8 @@ impl Workspace {
                     .children(in_words)
                     .children(read),
             )
-            .children(open.trouble.as_ref().map(|why| {
-                small(format!("Your answer was not given, and is kept: {why}."))
-                    .text_color(colors.failed)
-            }))
+            .children(document)
+            .children(trouble("Your answer was not given, and is kept"))
             .child(
                 small(way)
                     .named(&self.drawn, || "who-gets-it".to_owned())
@@ -517,35 +566,47 @@ impl Workspace {
         }
     }
 
-    fn answered_in_words(
-        &self,
-        reply: &Reply,
-        choice: Choice,
-        to: &SessionId,
-        given: bool,
-    ) -> String {
-        let said = match (choice, reply.words.trim()) {
-            (Choice::Accept, "") => "You accept.".to_owned(),
-            (Choice::Refuse, "") => "You refuse.".to_owned(),
-            (Choice::Accept, words) => format!("You accept, and add: \u{201c}{words}\u{201d}"),
-            (Choice::Refuse, words) => format!("You refuse, and add: \u{201c}{words}\u{201d}"),
-            (Choice::Words, words) => format!("You answered: \u{201c}{words}\u{201d}"),
+    fn answered_in_words(&self, answer: &DecisionAnswer) -> String {
+        let said = match (answer.choice, answer.words.trim()) {
+            (DecisionChoice::Accept, "") => "You accept.".to_owned(),
+            (DecisionChoice::Refuse, "") => "You refuse.".to_owned(),
+            (DecisionChoice::Accept, words) => {
+                format!("You accept, and add: \u{201c}{words}\u{201d}")
+            }
+            (DecisionChoice::Refuse, words) => {
+                format!("You refuse, and add: \u{201c}{words}\u{201d}")
+            }
+            (DecisionChoice::Words, words) => format!("You answered: \u{201c}{words}\u{201d}"),
         };
-        let who = match self.session(to) {
+        let agent = self.session(&answer.to);
+        let who = match agent {
             Some(tab) => format!("\u{201c}{}\u{201d}", status::label_without_sign(tab)),
             None => "Its agent".to_owned(),
         };
-        if given {
-            format!("{said}\n{who} has your answer, and is to write it down.")
-        } else {
-            format!("{said}\n{who} is at work: it is given your answer once it ends its turn.")
+        let is_at_work = agent.is_some_and(|tab| !tab.is_at_rest());
+        match &answer.step {
+            AnswerStep::Held(_) if is_at_work => {
+                format!("{said}\n{who} is at work: it is given your answer once it ends its turn.")
+            }
+            AnswerStep::Held(why) if why.is_empty() => {
+                format!("{said}\n{who} is about to be given your answer.")
+            }
+            AnswerStep::Held(why) => {
+                format!("{said}\n{who} is not given your answer yet: {why}.")
+            }
+            AnswerStep::Written | AnswerStep::Taken => {
+                format!("{said}\n{who} has your answer, and is to write it down.")
+            }
+            AnswerStep::Back(_) => {
+                format!("{said}\n{who} is done: what is written now is being read.")
+            }
         }
     }
 
     /// The document, in the place of the decision.
     fn document_of_decision(&self, open: &Open, look: Look, cx: &mut Context<Self>) -> Div {
         let colors = look.colors;
-        let decision = self.decisions.find(&open.about);
+        let decision = self.decision(&open.about);
         let name = decision.map_or("", |decision| decision.document.as_str());
         let text = open.reading.as_ref().and_then(|it| it.text.as_ref());
         let blocks = text.and_then(|text| text.as_ref().ok());

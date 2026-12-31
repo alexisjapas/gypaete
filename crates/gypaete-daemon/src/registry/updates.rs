@@ -105,6 +105,9 @@ impl Registry {
     /// Goes as far as it can with the worktrees to update and with what is
     /// to be written to agents, after something happened.
     pub(super) fn go_on_with_updates(&mut self) {
+        if self.quitting.is_none() {
+            self.look_at_those_who_have_an_answer();
+        }
         let to_write = self.messages.sessions();
         self.updates.hold(self.merges.repositories());
         let is_nothing =
@@ -113,7 +116,9 @@ impl Registry {
             return;
         }
         let sessions = self.listed();
-        self.questions.settle(&sessions, &mut self.messages);
+        for read in self.questions.settle(&sessions, &mut self.messages) {
+            self.read_before_it_is_given(read);
+        }
         let next_ticket = self.next_ticket.load(Ordering::Relaxed);
         let to_list =
             self.updates
@@ -142,6 +147,10 @@ impl Registry {
                 Some(Topic::Handover(number)) => changed.extend(self.handovers.written(number)),
                 Some(Topic::Answer(number)) => {
                     self.questions.written(number, now_ms());
+                    answered = true;
+                }
+                Some(Topic::Decision(number)) => {
+                    self.questions.decision_written(number, now_ms());
                     answered = true;
                 }
                 None => {}

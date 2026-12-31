@@ -233,9 +233,7 @@ impl Workspace {
         self.list_questions(window, cx);
         self.refresh_project(window, cx);
         // Those of the other computers are asked for as they answer.
-        let mut projects = self.home_projects();
-        projects.retain(|project| computer_of(project).is_none());
-        self.read_decisions(projects, window, cx);
+        self.read_decisions_on(None, window, cx);
         self.show_selection(window, cx);
         self.list_agents(window, cx);
         self.list_usage(window, cx);

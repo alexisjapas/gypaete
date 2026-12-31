@@ -40,11 +40,26 @@ pub(crate) struct Places<'a> {
     pub(crate) branches: &'a [LocalBranch],
 }
 
+/// What the files that branches changed were when each branch left main, by
+/// the name of the topic and that of the branch.
+pub(crate) type Before = HashMap<(String, String), String>;
+
 /// The files of the topics, by name, that of main before those of branches.
 ///
 /// What cannot be read on one branch is passed over: it is not worth the rest
 /// of the page.
 pub(crate) fn read(places: &Places<'_>) -> TopicFiles {
+    read_all(places, None)
+}
+
+/// The same, with what each branch started from.
+pub(crate) fn read_with_before(places: &Places<'_>) -> (TopicFiles, Before) {
+    let mut before = Before::new();
+    let files = read_all(places, Some(&mut before));
+    (files, before)
+}
+
+fn read_all(places: &Places<'_>, mut before: Option<&mut Before>) -> TopicFiles {
     let main = places.worktrees.first();
     // Those of the branches are mostly the same ones: they are counted once.
     let (main, mut left_out) = main.map(|main| of_main(&main.path)).unwrap_or_default();
@@ -58,8 +73,13 @@ pub(crate) fn read(places: &Places<'_>) -> TopicFiles {
     let mut changed: BTreeMap<String, Vec<(&str, String)>> = BTreeMap::new();
     for branch in places.branches {
         allowance.branch = BRANCH_BYTES;
-        match changed_on(branch, &main, places, &mut trees, &mut allowance) {
-            Ok(files) => {
+        let is_whole = before.is_some();
+        match changed_on(branch, &main, places, &mut trees, &mut allowance, is_whole) {
+            Ok((files, then)) => {
+                if let Some(before) = before.as_deref_mut() {
+                    let then = then.into_iter();
+                    before.extend(then.map(|(name, text)| ((name, branch.name.clone()), text)));
+                }
                 for (name, text) in files {
                     let versions = changed.entry(name).or_default();
                     versions.push((&branch.name, text));
@@ -227,22 +247,25 @@ fn in_worktree(top: &Path, branch: &str, main: &Main, allowance: &mut Allowance)
 
 /// The topics that a branch changed since it left main, among those that it
 /// works on and those that main does not have: in the folder of its worktree,
-/// or in its last commit when it has none.
+/// or in its last commit when it has none. With what they were then: of those
+/// that had another length only when `is_whole`.
 fn changed_on(
     branch: &LocalBranch,
     main: &Main,
     places: &Places<'_>,
     trees: &mut Trees<'_>,
     allowance: &mut Allowance,
-) -> Result<Files, GitError> {
+    is_whole: bool,
+) -> Result<(Files, Files), GitError> {
+    let nothing = || Ok((Files::new(), Files::new()));
     let mut worktrees = places.worktrees.iter().enumerate();
     let worktree = worktrees.find(|(_, tree)| tree.branch.as_ref() == Some(&branch.name));
     let mut files = match worktree {
         // That is main itself.
-        Some((0, _)) => return Ok(Files::new()),
+        Some((0, _)) => return nothing(),
         Some((_, worktree)) => in_worktree(&worktree.path, &branch.name, main, allowance),
         // It has nothing that main does not.
-        None if branch.apart.is_some_and(|(ahead, _)| ahead == 0) => return Ok(Files::new()),
+        None if branch.apart.is_some_and(|(ahead, _)| ahead == 0) => return nothing(),
         None => trees.unlike_main(branch, main, allowance)?,
     };
     files.retain(|name, text| {
@@ -252,12 +275,13 @@ fn changed_on(
     });
     // Asked last, and mostly not at all: git has to go through the history
     // for it.
-    if !files.is_empty() {
-        // What is as it was then was not changed here: main went on since.
-        let then = trees.when_it_left(&branch.commit, &files)?;
-        files.retain(|name, text| then.get(name) != Some(text));
+    if files.is_empty() {
+        return nothing();
     }
-    Ok(files)
+    // What is as it was then was not changed here: main went on since.
+    let then = trees.when_it_left(&branch.commit, &files, is_whole)?;
+    files.retain(|name, text| then.get(name) != Some(text));
+    Ok((files, then))
 }
 
 /// The folders of topics that commits have, each read once.
@@ -338,8 +362,14 @@ impl<'a> Trees<'a> {
     }
 
     /// What those of `files` were in the commit where a branch left main. One
-    /// that had another length was another one, and is not read.
-    fn when_it_left(&mut self, commit: &str, files: &Files) -> Result<Files, GitError> {
+    /// that had another length was another one, and is read only when that is
+    /// wanted.
+    fn when_it_left(
+        &mut self,
+        commit: &str,
+        files: &Files,
+        is_whole: bool,
+    ) -> Result<Files, GitError> {
         if self.head.is_empty() {
             return Ok(Files::new());
         }
@@ -358,7 +388,7 @@ impl<'a> Trees<'a> {
         let mut then = self.files(&tree)?;
         then.retain(|name, file| {
             let now = files.get(name);
-            now.is_some_and(|text| text.len() as u64 == file.size)
+            now.is_some_and(|text| is_whole || text.len() as u64 == file.size)
         });
         self.read(&then.into_values().collect::<Vec<_>>())
     }

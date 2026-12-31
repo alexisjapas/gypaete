@@ -4,11 +4,11 @@
 
 use std::path::{Path, PathBuf};
 
-use gypaete_client::{Ask, Document, Query};
+use gypaete_client::{AnswerStep, Ask, Document, Query, QueryAnswer, QuestionStep};
 
 use super::gallery::{WIDE_AND_NARROW, client, path_of, show, turn};
 use super::home::{HARBOR, LANTERN, QUARRY, amend_with_all, ask, make, start, wait_until_read};
-use super::project::{agent_of, commit_days_ago, is_drawn};
+use super::project::{agent_of, agent_that, commit_days_ago, is_drawn};
 use super::topics::write_topic;
 use super::*;
 
@@ -121,6 +121,101 @@ fn ask_to_accept(harness: &mut Harness, tab: &SessionId) -> u64 {
     client(harness).ask(tab, ask).expect("it is asked")
 }
 
+const ON_BERTHS: &str = "waits:decision:bookings: Can a boat book two berths?";
+
+/// An agent that shows the line Claude Code takes its requests on, always
+/// empty, and keeps what it is told beside its worktree.
+fn agent_that_listens(
+    harness: &mut Harness,
+    repository: &str,
+    branch: &str,
+    title: &str,
+) -> SessionId {
+    let rule = "─".repeat(40);
+    let does = format!(
+        "stty raw -echo\nprintf '\\033]0;{title}\\007\\033[?2004h{rule}\\r\\n❯ \
+         \\r\\n{rule}\\033[2;3H'\nexec cat >\"$PWD.told\""
+    );
+    let agent = agent_that(harness, repository, branch, title, &does);
+    wait_for_answers(harness, &[]);
+    agent
+}
+
+/// What such an agent was told so far.
+fn told_to(harness: &mut Harness, repository: &str, worktree: &str) -> String {
+    let path = path_of(harness, &Place::new(repository, worktree));
+    let mut told = path.into_os_string();
+    told.push(".told");
+    std::fs::read_to_string(told).unwrap_or_default()
+}
+
+/// Waits until the answers are at these steps, in short.
+fn wait_for_answers(harness: &mut Harness, steps: &'static [&'static str]) {
+    let in_short = |step: &AnswerStep| match step {
+        AnswerStep::Held(_) => "held",
+        AnswerStep::Written => "written",
+        AnswerStep::Taken => "taken",
+        AnswerStep::Back(_) => "back",
+    };
+    harness.wait_for_window("the answers are as far as expected", move |window| {
+        let given = window.answers_given();
+        given.iter().map(in_short).eq(steps.iter().copied())
+    });
+    harness.draw();
+}
+
+fn wait_for_step(harness: &mut Harness, question: u64, step: &QuestionStep) {
+    let client = client(harness);
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let list = client.list_questions().expect("listed");
+        let known = list.questions.iter().find(|known| known.id == question);
+        if known.is_some_and(|known| known.step == *step) {
+            harness.draw();
+            return;
+        }
+        assert!(Instant::now() < deadline, "it is not {step:?}: {known:?}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Presses Enter until the request was read to its end and its agent is started.
+/// Returns how many times.
+fn read_and_start(harness: &mut Harness) -> usize {
+    let mut times = 0;
+    while harness.act_for(|window| window.naming.is_some()) {
+        assert!(times < 50, "it is never read");
+        harness.press("enter");
+        times += 1;
+    }
+    times
+}
+
+/// Opens the decision on the berths from the page of all projects.
+fn open_berths(harness: &mut Harness) {
+    if !harness.act_for(|window| window.home_shown()) {
+        open_home(harness, 2);
+    }
+    harness.click_on(ON_BERTHS);
+    opens(harness, "Can a boat book two berths?");
+}
+
+/// The agent on the bookings has the answer to what they ask, and works.
+fn accepted_and_at_work(harness: &mut Harness) -> SessionId {
+    start(harness);
+    make_both(harness);
+    harness.install_agent("claude");
+    let agent = agent_that_listens(harness, "harbor", "bookings", "Book a berth");
+    turn(harness, &agent, Some((AgentEventKind::TurnEnded, "Ready.")));
+    open_berths(harness);
+    harness.click_on("accept");
+    wait_for_answers(harness, &["written"]);
+    turn(harness, &agent, None);
+    wait_for_answers(harness, &["taken"]);
+    assert_eq!(pill(harness), gold("2 to decide"));
+    agent
+}
+
 fn opens(harness: &mut Harness, asked: &'static str) {
     harness.wait_for_window(asked, |window| {
         window.decision_shown() && window.decision_open().as_deref() == Some(asked)
@@ -175,7 +270,8 @@ fn what_is_written_waits_to_be_decided_and_is_there_once() {
 
     // Accepted where it is written, it is gone.
     write_record(&harbor, "Accepted");
-    amend_with_all(&harbor);
+    git(&harbor, &["add", "--all"]);
+    commit_days_ago(&harbor, 1, 0, "Accept it");
     look_again(&mut harness);
     wait_for_decisions(&mut harness, 2);
     assert_eq!(pill(&mut harness), gold("2 to decide"));
@@ -278,64 +374,366 @@ fn an_answer_goes_to_the_agent_that_is_on_it() {
     start(&mut harness);
     make_both(&mut harness);
     harness.install_agent("claude");
-    let agent = agent_of(&mut harness, "harbor", "bookings", "Book a berth");
+    let agent = agent_that_listens(&mut harness, "harbor", "bookings", "Book a berth");
     turn(&mut harness, &agent, None);
     harness.wait_for_window("it is at work", |window| {
         let mut tabs = window.sessions.iter();
         tabs.any(|tab| tab.status == Status::Working)
     });
     wait_for_decisions(&mut harness, 3);
-    open_home(&mut harness, 2);
-    harness.click_on("waits:decision:bookings: Can a boat book two berths?");
-    opens(&mut harness, "Can a boat book two berths?");
+    open_berths(&mut harness);
     harness.click_on("answer-in-words");
     harness.press("n o t shift-A t space n i g h t");
-    let words = |harness: &mut Harness| -> Vec<String> {
-        harness.act_for(|window| {
-            let replies = window.replies_kept().values();
-            replies.map(|reply| reply.words.clone()).collect()
-        })
-    };
+    let words = |harness: &mut Harness| harness.act_for(|window| window.words_kept());
     assert_eq!(words(&mut harness), ["notAt night"]);
 
-    // It is at work: the answer is kept, and can be taken back.
+    // It is at work: the daemon keeps the answer, which can be taken back.
     harness.click_on("accept");
-    let is_kept = |window: &Workspace| {
-        let mut replies = window.replies_kept().values();
-        replies.any(|reply| reply.sent.as_ref().is_some_and(|sent| !sent.given))
-    };
-    harness.wait_for_window("it is kept", is_kept);
+    wait_for_answers(&mut harness, &["held"]);
     assert_eq!(pill(&mut harness), gold("2 to decide"));
+    assert!(words(&mut harness).is_empty());
     harness.click_on("take-back");
+    wait_for_answers(&mut harness, &[]);
     assert_eq!(pill(&mut harness), gold("3 to decide"));
     assert_eq!(words(&mut harness), ["notAt night"]);
     harness.click_on("accept");
-    harness.wait_for_window("it is kept", is_kept);
+    wait_for_answers(&mut harness, &["held"]);
 
-    // Its turn ends: it is given the answer, in its terminal.
-    harness.report(
-        &agent,
-        AgentEvent::new(AgentEventKind::TurnEnded).detail("Done."),
-    );
-    harness.wait_for_window("it is given", |window| {
-        let mut replies = window.replies_kept().values();
-        replies.any(|reply| reply.sent.as_ref().is_some_and(|sent| sent.given))
-    });
-    harness.click_on("show-who-has-it");
-    harness.wait_until("the answer is in its terminal", |snapshot| {
-        let rows = (0..snapshot.size.rows).map(|row| snapshot.row_text(row));
-        let text: String = rows.collect::<Vec<_>>().join("");
-        text.contains("I accept") && text.contains("notAt night")
-    });
+    // Its turn ends: it is given the answer, with what the user had before
+    // them and nothing else.
+    let ended = AgentEvent::new(AgentEventKind::TurnEnded).detail("Done.");
+    harness.report(&agent, ended);
+    wait_for_answers(&mut harness, &["written"]);
     assert_eq!(pill(&mut harness), gold("2 to decide"));
+    let told = told_to(&mut harness, "harbor", "bookings");
+    let (line, besides) = told.split_once("\u{1b}[200~").expect("two parts");
+    assert!(line.starts_with("I decided something"), "{told}");
+    assert!(!line.contains("berths"), "{told}");
+    assert!(besides.starts_with("I accept what is recommended below."));
+    for part in [
+        "notAt night",
+        "> Can a boat book two berths?",
+        "> Recommended: Yes, when they touch each other.",
+    ] {
+        assert!(besides.contains(part), "{told}");
+    }
 
-    // It works, and ends without writing it down: it waits again.
+    // It works, and ends without writing it down: it waits again, with what
+    // the user wrote.
     turn(
         &mut harness,
         &agent,
         Some((AgentEventKind::TurnEnded, "What?")),
     );
+    wait_for_answers(&mut harness, &["back"]);
     wait_for_decisions(&mut harness, 3);
+    assert!(is_drawn(&mut harness, "came-back"));
+    assert!(is_drawn(&mut harness, "accept"));
+    harness.click_on("answer-in-words");
+    harness.press("shift-!");
+    assert_eq!(words(&mut harness), ["notAt night!"]);
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn an_answer_is_out_while_its_agent_works_whatever_the_window_sees() {
+    let mut harness = Harness::start("printf one; cat");
+    let agent = accepted_and_at_work(&mut harness);
+
+    // It asks for a permission: it has the answer still, also for a window
+    // that opens meanwhile.
+    let blocked = AgentEvent::new(AgentEventKind::Blocked).detail("Bash: ls");
+    harness.report(&agent, blocked);
+    harness.wait_for_window("it is blocked", |window| {
+        let mut tabs = window.sessions.iter();
+        tabs.any(|tab| tab.status == Status::Waiting)
+    });
+    assert_eq!(pill(&mut harness), gold("2 to decide"));
+    harness.reopen_window();
+    harness.resize(1160., 720.);
+    wait_for_answers(&mut harness, &["taken"]);
+    wait_for_decisions(&mut harness, 2);
+
+    // Its turn ends from there, and nothing was written down.
+    let ended = AgentEvent::new(AgentEventKind::TurnEnded).detail("No.");
+    harness.report(&agent, ended.clone());
+    wait_for_answers(&mut harness, &["back"]);
+    wait_for_decisions(&mut harness, 3);
+
+    // Answered again, it ends while the window has no daemon to hear of it.
+    open_berths(&mut harness);
+    harness.click_on("refuse");
+    wait_for_answers(&mut harness, &["written"]);
+    turn(&mut harness, &agent, None);
+    wait_for_answers(&mut harness, &["taken"]);
+    harness.stop_daemon();
+    harness.wait_for_window("disconnected", |window| window.disconnected().is_some());
+    harness.start_daemon();
+    let other = client(&harness);
+    let deadline = Instant::now() + TIMEOUT;
+    while !(other.list_sessions().expect("listed").iter()).any(|tab| tab.id == agent) {
+        assert!(Instant::now() < deadline, "its host does not come back");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    harness.report(&agent, ended);
+    harness.press("y");
+    harness.wait_for_window("connected", |window| window.disconnected().is_none());
+    wait_for_answers(&mut harness, &["back"]);
+    wait_for_decisions(&mut harness, 3);
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn an_answer_comes_back_when_its_agent_is_gone() {
+    let mut harness = Harness::start("printf one; cat");
+    let agent = accepted_and_at_work(&mut harness);
+    // Its tab stays.
+    harness.report(&agent, AgentEvent::new(AgentEventKind::Ended));
+    wait_for_answers(&mut harness, &["back"]);
+    wait_for_decisions(&mut harness, 3);
+    assert!(harness.act_for(|window| window.sessions.iter().any(|tab| tab.id == agent)));
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn what_changed_since_it_was_read_is_asked_again() {
+    let mut harness = Harness::start("printf one; cat");
+    start(&mut harness);
+    let (harbor, _) = make_both(&mut harness);
+    harness.install_agent("claude");
+    let agent = agent_that_listens(&mut harness, "harbor", "bookings", "Book a berth");
+    turn(&mut harness, &agent, None);
+    open_berths(&mut harness);
+    harness.click_on("accept");
+    wait_for_answers(&mut harness, &["held"]);
+    let path = path_of(&mut harness, &Place::new("harbor", "bookings"));
+    let otherwise = BOOKINGS.replace("Yes, when they touch each other.", "No, never.");
+    write_topic(&path, "bookings", &otherwise);
+    let ended = AgentEvent::new(AgentEventKind::TurnEnded).detail("Done.");
+    harness.report(&agent, ended);
+    wait_for_answers(&mut harness, &["back"]);
+    wait_for_decisions(&mut harness, 3);
+    assert_eq!(told_to(&mut harness, "harbor", "bookings"), "");
+    assert!(is_drawn(&mut harness, "came-back"));
+
+    // An agent that is about to be started is not either.
+    harness.click_on(&format!("decide:{RECORD}"));
+    harness.click_on("accept");
+    assert!(harness.act_for(|window| window.naming.is_some()));
+    write_record(&harbor, "Proposed, again");
+    look_again(&mut harness);
+    harness.wait_for_window("it is said", |window| {
+        window.naming.is_none() && matches!(window.said, Some(Said::Refusal { .. }))
+    });
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn two_windows_give_an_answer_once() {
+    let mut harness = Harness::start("printf one; cat");
+    start(&mut harness);
+    make_both(&mut harness);
+    harness.install_agent("claude");
+    let agent = agent_that_listens(&mut harness, "harbor", "bookings", "Book a berth");
+    turn(&mut harness, &agent, None);
+    open_berths(&mut harness);
+    harness.click_on("accept");
+    wait_for_answers(&mut harness, &["held"]);
+    let connector = harness.connector.clone();
+    let first = harness.window;
+    harness.window = open_window(&mut harness.cx, &connector, &Options::default());
+    harness.resize(1160., 720.);
+    wait_for_answers(&mut harness, &["held"]);
+    wait_for_decisions(&mut harness, 2);
+
+    // Neither window has to be there for it to be given.
+    for window in [first, harness.window] {
+        harness
+            .cx
+            .update_window(window.into(), |_, window, _| window.remove_window())
+            .expect("window is open");
+    }
+    harness.cx.run_until_parked();
+    let ended = AgentEvent::new(AgentEventKind::TurnEnded).detail("Done.");
+    harness.report(&agent, ended);
+    let path = client(&harness).list_worktrees("harbor").expect("listed");
+    let path = path.iter().find(|known| known.name == "bookings");
+    let told = format!("{}.told", path.expect("it is there").path);
+    let deadline = Instant::now() + TIMEOUT;
+    while !std::fs::read_to_string(&told).is_ok_and(|told| told.ends_with('\r')) {
+        assert!(Instant::now() < deadline, "it was not told");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    harness.window = open_window(&mut harness.cx, &connector, &Options::default());
+    wait_for_answers(&mut harness, &["written"]);
+    let told = std::fs::read_to_string(&told).expect("it was told");
+    assert_eq!(told.matches("I accept").count(), 1, "{told}");
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn two_questions_about_a_record_are_answered_apart() {
+    let mut harness = Harness::start("printf one; cat");
+    start(&mut harness);
+    let harbor = make(&mut harness, &HARBOR);
+    write_record(&harbor, "Proposed");
+    let link = format!("../../{RECORD}");
+    let topic = format!(
+        "# Bookings\n\n- Stage: development\n- Decide: [Do we accept it?]({link})\n- Decide: \
+         [At which hour, then?]({link})\n\nWho comes.\n"
+    );
+    write_topic(&harbor, "bookings", &topic);
+    amend_with_all(&harbor);
+    look_again(&mut harness);
+    wait_for_decisions(&mut harness, 2);
+    harness.install_agent("claude");
+    let agent = agent_that_listens(&mut harness, "harbor", "bookings", "Book a berth");
+    turn(&mut harness, &agent, None);
+    open_home(&mut harness, 1);
+    harness.click_on("waits:decision:bookings: At which hour, then?");
+    opens(&mut harness, "At which hour, then?");
+    harness.press("up");
+    opens(&mut harness, "Do we accept it?");
+    harness.click_on("accept");
+    wait_for_answers(&mut harness, &["held"]);
+    let left = harness.act_for(|window| window.decisions_told(None));
+    assert_eq!(left, ["At which hour, then?"]);
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_record_waits_again_when_the_answer_to_its_question_was_not_written_down() {
+    let mut harness = Harness::start("printf one; cat");
+    start(&mut harness);
+    make_both(&mut harness);
+    harness.install_agent("claude");
+    let agent = agent_that_listens(&mut harness, "harbor", "night", "Lights at night");
+    turn(&mut harness, &agent, None);
+    let question = ask_to_accept(&mut harness, &agent);
+    harness.wait_for_window("the question is in its place", |window| {
+        let told = window.decisions_told(None);
+        told.first()
+            .is_some_and(|first| first == "Accept ADR-0012?")
+    });
+    let yes = QueryAnswer {
+        choice: Some(0),
+        note: String::new(),
+    };
+    client(&harness)
+        .answer(question, vec![yes], Some(agent.clone()))
+        .expect("answered");
+    let ended = AgentEvent::new(AgentEventKind::TurnEnded).detail("Something else.");
+    harness.report(&agent, ended.clone());
+    wait_for_decisions(&mut harness, 2);
+    wait_for_step(&mut harness, question, &QuestionStep::Written);
+    turn(&mut harness, &agent, None);
+    wait_for_step(&mut harness, question, &QuestionStep::Taken);
+    assert_eq!(pill(&mut harness), gold("2 to decide"));
+    harness.report(&agent, ended);
+    wait_for_decisions(&mut harness, 3);
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn two_agents_are_started_for_two_answers() {
+    let mut harness = Harness::start("printf one; cat");
+    start(&mut harness);
+    make_both(&mut harness);
+    harness.install_agent("claude");
+    let about = |key: &str| crate::replies::About {
+        project: "harbor".to_owned(),
+        key: key.to_owned(),
+    };
+    open_home(&mut harness, 2);
+    for key in [RECORD, "bookings: Can a boat book two berths?"] {
+        // The session of the first is not there yet when the second is
+        // answered.
+        let about = about(key);
+        harness.act(move |window, w, cx| window.open_decision(about, w, cx));
+        harness.draw_meanwhile();
+        harness.click_on("accept");
+        read_and_start(&mut harness);
+    }
+    harness.wait_for_window("both have their answer", |window| {
+        window.answers_given().len() == 2
+    });
+    wait_for_decisions(&mut harness, 1);
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_long_request_is_read_before_it_is_sent() {
+    let mut harness = Harness::start("printf one; cat");
+    start(&mut harness);
+    let harbor = make(&mut harness, &HARBOR);
+    let long = "It is served first when it rains, and last when it does not. ".repeat(30);
+    let topic = format!(
+        "# Bookings\n\n- Stage: development\n- Decide: Which quay comes first?\n  Recommended: \
+         {long}\n\nWho comes.\n"
+    );
+    write_topic(&harbor, "bookings", &topic);
+    amend_with_all(&harbor);
+    look_again(&mut harness);
+    wait_for_decisions(&mut harness, 1);
+    harness.install_agent("claude");
+    open_home(&mut harness, 1);
+    harness.click_on("waits:decision:bookings: Which quay comes first?");
+    harness.resize(1160., 1600.);
+    harness.click_on("accept");
+    for (width, height) in [(640., 420.), (1160., 720.)] {
+        harness.resize(width, height);
+        harness.draw();
+        harness.draw();
+        for part in ["request", "cancel", "create"] {
+            let bounds = harness.act_for(|window| window.drawn.at(part));
+            let bounds = bounds.expect("it is drawn");
+            assert!(bounds.bottom() <= px(height), "{part} at {width}x{height}");
+        }
+    }
+    show(&mut harness, "decide-long-start", WIDE_AND_NARROW);
+    harness.resize(1160., 720.);
+    harness.draw();
+    let times = read_and_start(&mut harness);
+    assert!(times >= 2, "it was started unread");
+    harness.wait_for_window("it is started, and has the answer", |window| {
+        window.answers_given().len() == 1
+    });
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn what_is_not_looked_at_or_not_read_is_said() {
+    let mut harness = Harness::start("printf one; cat");
+    start(&mut harness);
+    let top = make(&mut harness, &QUARRY);
+    // All of them would be more than a message can hold.
+    let mut text = format!("# {}\n\n- Stage: idea\n", "t".repeat(2000));
+    let mut count = 0;
+    while text.len() < 61_000 {
+        text.push_str(&format!("- Decide: {count}\n"));
+        count += 1;
+    }
+    text.push_str(&format!("\n{}\n", "p".repeat(2000)));
+    write_topic(&top, "many", &text);
+    amend_with_all(&top);
+    look_again(&mut harness);
+    wait_for_decisions(&mut harness, 20);
+    assert!(harness.act_for(|window| window.disconnected().is_none()));
+    let said = |harness: &mut Harness| {
+        harness.act_for(|window| window.not_looked_at_in_words(Some("quarry")))
+    };
+    let left_out = said(&mut harness).expect("some are not told");
+    let expected = format!("{} files or lines were not looked at", count - 20);
+    assert!(left_out.starts_with(&expected), "{left_out}");
+
+    // git cannot tell any more.
+    std::fs::rename(top.join(".git"), top.join("not-git")).expect("it is moved");
+    harness.cx.advance_clock(Duration::from_secs(61));
+    harness.act(|window, w, cx| window.read_old_decisions(w, cx));
+    harness.wait_for_window("it is said that it failed", |window| {
+        let said = window.not_looked_at_in_words(Some("quarry"));
+        said.is_some_and(|said| said.contains("What is to be decided in quarry could not be read"))
+    });
 }
 
 #[test]
@@ -357,7 +755,11 @@ fn without_an_agent_one_is_started_with_the_answer() {
 
     // What was written outlives the page, and the window.
     let deadline = Instant::now() + TIMEOUT;
-    while harness.cx.update(|cx| left::kept(cx)).replies.is_empty() {
+    let yes = |harness: &mut Harness| {
+        let kept = harness.cx.update(|cx| left::kept(cx)).replies;
+        kept.values().any(|words| words == "yes")
+    };
+    while !yes(&mut harness) {
         assert!(Instant::now() < deadline, "nothing was written");
         harness.cx.advance_clock(Duration::from_millis(600));
         harness.draw();
@@ -371,7 +773,7 @@ fn without_an_agent_one_is_started_with_the_answer() {
     wait_until_read(&mut harness, 2);
     harness.click_on(&format!("waits:decision:{RECORD}"));
     opens(&mut harness, "Accept ADR-0012: Lights go out at midnight?");
-    let kept = harness.act_for(|window| window.replies_kept().clone());
+    let kept = harness.act_for(|window| window.words_kept());
     assert!(is_drawn(&mut harness, "send-words"), "{kept:?}");
 
     // The user is shown what would be asked, and can say no.
@@ -390,22 +792,16 @@ fn without_an_agent_one_is_started_with_the_answer() {
     harness.press("escape");
     harness.wait_for_window("nothing is asked", |window| window.naming.is_none());
     assert_eq!(pill(&mut harness), gold("3 to decide"));
-    assert!(harness.act_for(|window| {
-        let mut replies = window.replies_kept().values();
-        replies.any(|reply| reply.words == "yes" && reply.sent.is_none())
-    }));
+    assert_eq!(harness.act_for(|window| window.words_kept()), ["yes"]);
 
     harness.click_on("accept");
-    harness.press("enter");
+    read_and_start(&mut harness);
     harness.wait_for_window("it is started, and has the answer", |window| {
         let mut tabs = window.sessions.iter();
-        let tab = tabs.find(|tab| tab.worktree == "decide-0012");
-        let mut replies = window.replies_kept().values();
-        tab.is_some_and(|tab| {
-            replies.any(|reply| reply.sent.as_ref().is_some_and(|sent| sent.to == tab.id))
-        })
+        tabs.any(|tab| tab.worktree == "decide-0012") && window.answers_given().len() == 1
     });
-    assert_eq!(pill(&mut harness), gold("2 to decide"));
+    assert!(harness.act_for(|window| window.words_kept().is_empty()));
+    wait_for_decisions(&mut harness, 2);
 }
 
 #[test]

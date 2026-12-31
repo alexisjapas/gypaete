@@ -711,9 +711,7 @@ impl Workspace {
                 let turned = before.is_some_and(|before| {
                     before.status == Status::Working && info.status != Status::Working
                 });
-                let status = before.map(|before| before.status);
-                self.note_what_was_decided(status, &info);
-                self.note_who_has_the_answer(&info);
+                self.note_who_has_the_answer(&info, window, cx);
                 if turned {
                     self.refresh_where_it_worked(&info.repository, window, cx);
                 }
@@ -732,7 +730,6 @@ impl Workspace {
                 self.note_what_the_author_took(&info);
                 self.remember(info);
                 self.follow();
-                self.give_replies(window, cx);
                 self.show_what_a_merge_started(window, cx);
                 if selected && stopped {
                     self.show_selection(window, cx);
@@ -750,7 +747,6 @@ impl Workspace {
                 let session = computer.session(&session);
                 let neighbour = self.forget(&session);
                 self.removed.insert(session.clone());
-                self.give_replies(window, cx);
                 self.forget_choices(window, cx);
                 // Nothing is left to ask about it.
                 let asked = Said::Closing(session.clone());
@@ -1075,7 +1071,7 @@ impl Workspace {
                 if !self.sessions.iter().any(|known| known.id == info.id) {
                     self.remember(SessionInfo::clone(info));
                 }
-                self.note_who_has_the_answer(info);
+                self.note_who_has_the_answer(info, window, cx);
                 // Unless the user has moved on to something else meanwhile.
                 let starting = std::mem::replace(&mut self.selection, Selection::Nothing);
                 self.selection = match starting {

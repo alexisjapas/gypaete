@@ -31,6 +31,9 @@ pub(crate) enum Topic {
     Handover(u64),
     /// What the user answers to a question, by its number (ADR 0043).
     Answer(u64),
+    /// What the user answers to something that is written in the files of
+    /// the repository, by its number.
+    Decision(u64),
     /// The tests of worktrees that are merged at once failed again, and it is
     /// to repair (ADR 0044).
     Repair,
@@ -49,7 +52,7 @@ impl Topic {
     fn waits_for_the_end(self) -> bool {
         match self {
             Topic::Update | Topic::Repair | Topic::Review => true,
-            Topic::Handover(_) | Topic::Answer(_) | Topic::Dismissed => false,
+            Topic::Handover(_) | Topic::Answer(_) | Topic::Decision(_) | Topic::Dismissed => false,
         }
     }
 }
@@ -211,11 +214,15 @@ impl Messages {
     pub(crate) fn retain_answers(&mut self, keep: impl Fn(&SessionId, u64) -> bool) {
         self.held.retain(|message| match message.topic {
             Topic::Answer(id) => keep(&message.session, id),
-            Topic::Update
-            | Topic::Handover(_)
-            | Topic::Repair
-            | Topic::Dismissed
-            | Topic::Review => true,
+            _ => true,
+        });
+    }
+
+    /// The same of the answers to what is written.
+    pub(crate) fn retain_decisions(&mut self, keep: impl Fn(&SessionId, u64) -> bool) {
+        self.held.retain(|message| match message.topic {
+            Topic::Decision(id) => keep(&message.session, id),
+            _ => true,
         });
     }
 
