@@ -1305,9 +1305,21 @@ fn what_a_remote_lacks_is_read_line_by_line() {
     let merge = Command::new("git")
         .arg("-C")
         .arg(&repo)
+        .args([
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+        ])
         .args(["merge", "--quiet", "fix"])
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
         .output();
-    assert!(!merge.expect("run git").status.success(), "it conflicts");
+    assert_eq!(
+        merge.expect("run git").status.code(),
+        Some(1),
+        "it conflicts"
+    );
     std::fs::write(repo.join("README"), "resolved\n").expect("write a file");
     fixture.run(&["commit", "--quiet", "--all", "--message", "merge"]);
 
