@@ -7,9 +7,9 @@
 **In short.** A trial of the public relays showed that two things ADR-0068
 took for granted are not so. iroh does not follow the order of a list of
 relays, so Gypaete follows it itself: one relay at a time, the next one when it
-fails. And a stranger who has the public key of a computer can sometimes see
-its addresses before being refused. This is accepted for now, and said in the
-guide.
+fails. And a stranger who has the public key of a computer and insists sees its
+addresses, though it is refused each time. This is accepted for now, and said in
+the guide.
 
 ## Context
 
@@ -24,7 +24,8 @@ networks works. Two things did not go as written:
   about 206 MB a day and one about 75 MB.
 - iroh begins to send the addresses of a computer before the link can refuse
   the caller. In 6 of 61 attempts a stranger was sent some, and was then
-  refused. No public setting of iroh refuses earlier.
+  refused. Nothing stops a stranger from trying again: whoever insists sees
+  them, those on the local network included.
 
 ## Decision
 
@@ -32,9 +33,12 @@ networks works. Two things did not go as written:
 and goes to the next when it fails. It comes back to the first one when that
 one works again. The public relays are in the list with the European one first.
 
-**That a stranger can see addresses is accepted for now.** It takes the public
-key of the computer, which its paired devices have and which the link announces
-on the local network while it lets others in. It gives no access. The guide
+**That a stranger who insists sees the addresses is accepted for now.** It
+takes the public key of the computer, which its paired devices have, those that
+were forgotten too, which the relay sees, and which the link announces on the
+local network while it lets others in. It gives no access. Through a relay, the
+link hears ten tries of keys that are not paired, then one a minute: this
+lessens what they cost, and only delays who insists. The guide
 says it in plain words, where it says what a relay sees. A way to refuse
 earlier is looked for before Gypaete is given to people other than its owner.
 
