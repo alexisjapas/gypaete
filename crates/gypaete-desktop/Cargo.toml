@@ -24,6 +24,8 @@ gpui.workspace = true
 gpui_platform = { workspace = true, features = ["wayland", "x11"] }
 # The type GPUI takes pixels in; the version it already uses.
 image = { version = "0.25", default-features = false }
+# What day something was, where the user is: what GPUI brings already.
+jiff.workspace = true
 log.workspace = true
 # How the window was left, in a file.
 serde_json.workspace = true

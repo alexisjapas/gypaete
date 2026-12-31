@@ -35,7 +35,7 @@ run-desktop
 ";
 
 /// Commits `count` times, so many days ago.
-fn commit_days_ago(directory: &std::path::Path, count: usize, days: u64, words: &str) {
+pub(super) fn commit_days_ago(directory: &std::path::Path, count: usize, days: u64, words: &str) {
     let now = std::time::SystemTime::now();
     let since = now
         .duration_since(std::time::UNIX_EPOCH)
@@ -65,6 +65,16 @@ fn commit_days_ago(directory: &std::path::Path, count: usize, days: u64, words: 
 /// A tab in a worktree of `app`, which is made for it, whose agent is called
 /// `title`.
 pub(super) fn agent_in(harness: &mut Harness, branch: &str, title: &str) -> SessionId {
+    agent_of(harness, "app", branch, title)
+}
+
+/// The same, of any repository.
+pub(super) fn agent_of(
+    harness: &mut Harness,
+    repository: &str,
+    branch: &str,
+    title: &str,
+) -> SessionId {
     // The name of the program is what tells which agent it is.
     let says = format!(r"printf '\033]0;{title}\007> hi\r\n'");
     harness.install_program("claude", &says);
@@ -72,7 +82,7 @@ pub(super) fn agent_in(harness: &mut Harness, branch: &str, title: &str) -> Sess
     let program = program.to_string_lossy().into_owned();
     let create = CreateSession {
         worktree: Some(InWorktree {
-            repository: "app".to_owned(),
+            repository: repository.to_owned(),
             branch: branch.to_owned(),
             base: String::new(),
         }),

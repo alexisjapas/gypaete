@@ -20,16 +20,20 @@
 //! its main working tree meanwhile: the tabs above it are those of that one.
 
 mod graph;
+mod home;
 mod topics;
 mod view;
 
+pub(super) use home::HOME_CELL;
 pub(super) use view::{NAME_PADDING, name_shown};
 
 use std::collections::HashMap;
+use std::time::Instant;
 
 use gpui::{AppContext as _, Context, ListAlignment, ListState, Pixels, Window, px};
-use gypaete_client::Overview;
+use gypaete_client::{Overview, WorktreeInfo};
 
+use self::home::Home;
 use self::topics::Topics;
 use super::Workspace;
 use super::others::Listing;
@@ -114,7 +118,11 @@ struct Told {
     /// `None` until it told it. Its README is beside.
     overview: Option<Overview>,
     readme: Option<Readme>,
+    /// What the README says it is, in one line.
+    about: Option<String>,
     topics: Topics,
+    /// When it was told the last time.
+    read: Option<Instant>,
     /// Why it could not the last time.
     trouble: Option<Trouble>,
     rows: ListState,
@@ -128,6 +136,8 @@ impl Default for Told {
             listing: Listing::default(),
             overview: None,
             readme: None,
+            about: None,
+            read: None,
             topics: Topics::default(),
             trouble: None,
             rows: ListState::new(SECTIONS.len(), ListAlignment::Top, BEYOND),
@@ -177,6 +187,8 @@ pub(super) struct Projects {
     from: Option<Place>,
     /// By the name the window gives the repository.
     told: HashMap<String, Told>,
+    /// The page of all of them.
+    home: Home,
 }
 
 impl Projects {
@@ -194,6 +206,11 @@ impl Workspace {
     /// not. There is none for a repository that is not where it was: what
     /// is shown then says so.
     pub(crate) fn project_open(&self) -> Option<&str> {
+        self.project_beneath().filter(|_| !self.home_open())
+    }
+
+    /// The same, though the page of all projects is over it.
+    pub(super) fn project_beneath(&self) -> Option<&str> {
         let place = &self.place;
         let is_one = self.projects.open && !place.is_loose() && !place.is_attached();
         (is_one && !self.is_missing(place)).then_some(place.repository.as_str())
@@ -205,15 +222,15 @@ impl Workspace {
     }
 
     /// Whether a page is in the place of the terminals: the settings, the
-    /// other computers or a project.
+    /// other computers, a project or all of them.
     pub(crate) fn in_page(&self) -> bool {
-        self.in_settings || self.project_shown().is_some()
+        self.in_settings || self.home_open() || self.project_shown().is_some()
     }
 
     /// Whether what is shown is a place itself, and not the page of its
-    /// project.
+    /// project, nor that of all of them.
     pub(super) fn shows_place(&self, place: &Place) -> bool {
-        self.place == *place && self.project_open().is_none()
+        self.place == *place && !self.home_open() && self.project_open().is_none()
     }
 
     /// Leaves the pages for something else that is shown.
@@ -221,6 +238,7 @@ impl Workspace {
         self.in_settings = false;
         self.projects.open = false;
         self.projects.from = None;
+        self.projects.home.leave();
     }
 
     /// Opens the page of a project. A repository the daemon does not list,
@@ -237,13 +255,16 @@ impl Workspace {
             self.visit(main, window, cx);
             return;
         }
-        let from = match self.project_open() {
+        // Closed, it goes back to where it was opened from.
+        let through_home = self.home_open() || self.projects.home.is_behind();
+        let from = match self.project_beneath() {
             Some(_) => self.projects.from.take(),
             None => Some(self.place.clone()),
         };
         self.leave_pages();
         self.projects.open = true;
         self.projects.from = from;
+        self.projects.home.stay_behind(through_home);
         self.selection = self.tab_to_show(&main);
         self.place = main;
         let told = self.projects.told.entry(repository.to_owned());
@@ -257,22 +278,44 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Closes the page of a project: the place it was opened from is shown.
+    /// Closes the page of a project: the place it was opened from is shown,
+    /// or the page of all of them.
     pub(super) fn close_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let from = self.projects.from.take();
         let is_there = |place: &Place| {
             place.is_loose() || self.worktree(place).is_some() || self.last_look_at(place).is_some()
         };
         let place = from.filter(is_there).unwrap_or_else(|| self.place.clone());
+        if self.projects.home.is_behind() {
+            self.back_to_home(place, window, cx);
+            return;
+        }
         self.select_place(place, window, cx);
     }
 
     /// Asks the daemon again for what the page that is open shows, if one
-    /// is, away from the UI thread. One question at a time.
+    /// is.
     pub(super) fn refresh_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(repository) = self.project_open().map(str::to_owned) else {
-            return;
-        };
+        if self.home_open() {
+            self.refresh_home(window, cx);
+        } else if let Some(repository) = self.project_open().map(str::to_owned) {
+            self.read_project(repository, window, cx);
+        }
+    }
+
+    /// The user is back at the window: what is shown may have changed.
+    pub(super) fn refresh_on_return(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.home_open() {
+            self.refresh_what_is_old(window, cx);
+        } else {
+            self.refresh_project(window, cx);
+        }
+    }
+
+    /// Asks the daemon that has a repository for it at a glance, away from
+    /// the UI thread. One question at a time for each. What it answers goes
+    /// to its own project, whatever is shown by then.
+    fn read_project(&mut self, repository: String, window: &mut Window, cx: &mut Context<Self>) {
         if !self.answers(&repository) {
             return;
         }
@@ -289,16 +332,25 @@ impl Workspace {
                 name: readme.name,
                 cut: readme.cut,
             });
-            Ok((overview, readme))
+            let about = readme.as_ref().and_then(|it| home::about(&it.blocks));
+            Ok((overview, readme, about))
         });
         cx.spawn_in(window, async move |this, cx| {
             let read: Result<_, gypaete_client::ClientError> = reading.await;
             let _ = this.update_in(cx, |this, window, cx| {
+                // It was forgotten meanwhile: nothing is kept of it.
+                if this.worktree(&Place::new(&repository, "")).is_none() {
+                    this.projects.told.remove(&repository);
+                    this.read_next(window, cx);
+                    return;
+                }
                 let told = this.projects.told.entry(repository.clone()).or_default();
                 let again = told.listing.ends();
                 match read {
-                    Ok((overview, readme)) => {
+                    Ok((overview, readme, about)) => {
                         told.take_readme(readme);
+                        told.about = about;
+                        told.read = Some(cx.background_executor().now());
                         told.topics.take(overview.topics.as_ref());
                         told.overview = Some(overview);
                         told.trouble = None;
@@ -318,26 +370,48 @@ impl Workspace {
                         }
                     }
                 }
-                if again && this.project_open() == Some(&repository) {
-                    this.refresh_project(window, cx);
+                if again && (this.home_open() || this.project_open() == Some(&repository)) {
+                    this.read_project(repository.clone(), window, cx);
                 }
+                this.home_was_told(&repository);
+                this.read_next(window, cx);
                 cx.notify();
             });
         })
         .detach();
     }
 
-    /// The same, if the page is that of a repository of a computer.
-    pub(super) fn refresh_project_of(
+    /// A computer listed its worktrees again: asks for what the page that is
+    /// open shows of them. `before` is what was known of all worktrees.
+    pub(super) fn refresh_what_changed(
         &mut self,
         computer: Option<&str>,
+        before: &[WorktreeInfo],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self
+        if self.home_open() {
+            self.refresh_home_where_it_changed(computer, before, window, cx);
+        } else if self
             .project_open()
             .is_some_and(|open| computer_of(open) == computer)
         {
+            self.refresh_project(window, cx);
+        }
+    }
+
+    /// An agent stopped working in a repository: what it did may be
+    /// committed.
+    pub(super) fn refresh_where_it_worked(
+        &mut self,
+        repository: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.home_open() {
+            let project = self.others.shown_as(repository).to_owned();
+            self.read_for_home([project], window, cx);
+        } else if self.project_open() == Some(repository) {
             self.refresh_project(window, cx);
         }
     }

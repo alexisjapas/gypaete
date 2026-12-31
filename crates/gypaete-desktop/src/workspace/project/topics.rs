@@ -96,7 +96,7 @@ fn columns_in(room: f32) -> usize {
         .unwrap_or(1)
 }
 
-fn things(count: usize, one: &str, several: &str) -> String {
+pub(super) fn things(count: usize, one: &str, several: &str) -> String {
     format!("{count} {}", if count == 1 { one } else { several })
 }
 
@@ -657,11 +657,11 @@ impl Workspace {
 }
 
 /// The topic to look at when nobody chose one.
-fn is_idea(topic: &Standing) -> bool {
+pub(super) fn is_idea(topic: &Standing) -> bool {
     topic.stage.is_none_or(|stage| stage == Stage::Idea)
 }
 
-fn first_to_look_at(picture: &Picture) -> Option<usize> {
+pub(super) fn first_to_look_at(picture: &Picture) -> Option<usize> {
     let rank = |at: &usize| match picture.roadmap.topics[*at].state {
         State::Waiting => 0,
         State::Working => 1,

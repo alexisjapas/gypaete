@@ -119,6 +119,20 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let colors = look.colors;
+        // The page of all projects is of no place: it has no tabs, and its
+        // title is on it.
+        if self.home_open() {
+            let empty = self.moves_the_window(div().flex_1().h_full(), look, cx);
+            return div()
+                .id("tabs")
+                .flex_shrink_0()
+                .h(look.tabs_height())
+                .flex()
+                .border_b_1()
+                .border_color(colors.line_on_stone)
+                .child(empty)
+                .children(self.window_buttons(window.window_controls(), look));
+        }
         let narrow = room < NARROW_TABS;
         let making = match &self.selection {
             Selection::Starting(_, making) => making.as_deref(),

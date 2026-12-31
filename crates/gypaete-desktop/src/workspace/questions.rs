@@ -694,7 +694,7 @@ impl Workspace {
 
     /// Goes to a question of the list: to its agent, beside which it opens,
     /// or, without one, beside what is shown.
-    fn go_to_question(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn go_to_question(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         let session = self
             .questions
             .question(id)

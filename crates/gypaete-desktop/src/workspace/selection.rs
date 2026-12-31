@@ -4,6 +4,7 @@
 use gpui::{App, Context, Window, prelude::*};
 use gypaete_client::{CreateSession, SessionId};
 
+use super::look::ALL_PROJECTS;
 use super::{Said, Selection, Shown, WINDOW_TITLE, Workspace, session_to_create};
 use crate::menu::Runs;
 use crate::places::{self, Place};
@@ -410,6 +411,10 @@ impl Workspace {
     }
 
     pub(super) fn show_title(&self, window: &mut Window) {
+        if self.home_open() {
+            window.set_window_title(&format!("{ALL_PROJECTS} — {WINDOW_TITLE}"));
+            return;
+        }
         if let Some(project) = self.project_open() {
             let project = self.heading_of(&Place::new(project, ""));
             window.set_window_title(&format!("{project} — {WINDOW_TITLE}"));

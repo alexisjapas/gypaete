@@ -15,6 +15,7 @@ use super::list::{can_be_dragged, name_of_line, name_of_part};
 use super::look::{
     Ground, HEADER_HEIGHT, Look, PLUS, SMALL_TEXT_SIZE, TERMINALS, TEXT_SIZE, Tip, small, touched,
 };
+use super::project::HOME_CELL;
 use super::{DaemonBuild, Workspace, order, remotes, together};
 use crate::drawn::Named as _;
 use crate::places::{self, Line, Place, Row, Stack};
@@ -148,12 +149,18 @@ impl Workspace {
             let border = if at > 0 { px(1.) } else { px(0.) };
             spines[at].max(cells) + AROUND_CELLS * 2. + border
         };
-        let room = self.room_when_folded(look, window);
+        // The page of all projects is above the first of them.
+        let first_project = groups.iter().position(|(_, listed, _)| *listed);
+        let home = first_project.map_or(px(0.), |_| HOME_CELL);
+        let room = self.room_when_folded(look, window) - home;
         let shared = places::share_the_room(&stacks, room, height);
 
         let mut drawn = Vec::new();
         let mut cells = 0;
         for (index, ((name, listed, lines), shown)) in groups.into_iter().zip(shared).enumerate() {
+            if first_project == Some(index) {
+                drawn.push(self.home_in_the_folded_list(look, cx).into_any_element());
+            }
             let first = lines.first().map(|line| line.place.clone());
             let shown_there = self.spine_of(&name, stacks[index].open);
             let mut main = None;

@@ -37,6 +37,8 @@ pub(super) const SECTION_TITLE_SIZE: Pixels = px(19.);
 
 /// What the place of what is in no repository is called.
 pub(super) const TERMINALS: &str = "Terminals";
+/// The page of all projects, above them in the list.
+pub(super) const ALL_PROJECTS: &str = "All projects";
 /// What leads to the changes of a worktree that is ready, and to the last
 /// words of its agent.
 pub(super) const REVIEW: &str = "Review";

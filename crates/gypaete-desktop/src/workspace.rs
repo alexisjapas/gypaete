@@ -447,7 +447,7 @@ impl Workspace {
                 this.say_what_is_looked_at(window);
                 this.see_sheet(window, cx);
                 if window.is_window_active() {
-                    this.refresh_project(window, cx);
+                    this.refresh_on_return(window, cx);
                 }
             }),
             socket: Weak::new(),
@@ -475,6 +475,7 @@ impl Workspace {
         let asked = asked.filter(is_there);
         let project = (asked.is_none() && left.project).then(|| left.place.repository.clone());
         let project = project.filter(|name| workspace.worktree(&Place::new(name, "")).is_some());
+        let home = asked.is_none() && left.home && !workspace.worktrees.is_empty();
         let without_a_tab = asked.is_none()
             && left.session.is_none()
             && !left.place.is_loose()
@@ -486,7 +487,9 @@ impl Workspace {
         {
             let create = session_to_create(&options.program);
             workspace.start(create, options.bench_typing, window, cx);
-        } else if let Some(project) = project {
+            return workspace;
+        }
+        if let Some(project) = project {
             workspace.open_project(&project, window, cx);
         } else if let Some(asked) = asked {
             workspace.select(asked, window, cx);
@@ -495,6 +498,10 @@ impl Workspace {
         } else if let Some(latest) = places::latest(&workspace.sessions) {
             let latest = latest.id.clone();
             workspace.select(latest, window, cx);
+        }
+        // What is under it is what it goes back to.
+        if home {
+            workspace.open_home(window, cx);
         }
         workspace
     }
@@ -603,7 +610,7 @@ impl Workspace {
         } else {
             Place::default()
         };
-        self.leave_pages();
+        self.leave_the_page_of_what_is_gone();
         // What is being started is still what is shown.
         if !matches!(self.selection, Selection::Starting(..)) {
             self.selection = self.tab_to_show(&self.place);
@@ -698,8 +705,8 @@ impl Workspace {
                 let turned = before.is_some_and(|before| {
                     before.status == Status::Working && info.status != Status::Working
                 });
-                if turned && self.project_open() == Some(&info.repository) {
-                    self.refresh_project(window, cx);
+                if turned {
+                    self.refresh_where_it_worked(&info.repository, window, cx);
                 }
                 // A session that was stopped under its terminal has none
                 // left to show: what is shown instead says so. A view that
@@ -1115,7 +1122,8 @@ impl Workspace {
         if !matches!(self.selection, Selection::Starting(..)) {
             self.left.session = self.selected().cloned();
             self.left.place = self.place.clone();
-            self.left.project = self.project_open().is_some();
+            self.left.project = self.project_beneath().is_some();
+            self.left.home = self.home_open();
         }
         self.left.board = self.projects.board;
         // The sessions of a daemon that is away are still there.

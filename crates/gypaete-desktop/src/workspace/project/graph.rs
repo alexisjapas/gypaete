@@ -401,7 +401,13 @@ impl Workspace {
 
     /// The sign of where a topic stands. That of one an agent is on is the eye
     /// of the list.
-    fn sign_of_topic(&self, state: State, side: Pixels, ink: Hsla, look: Look) -> AnyElement {
+    pub(super) fn sign_of_topic(
+        &self,
+        state: State,
+        side: Pixels,
+        ink: Hsla,
+        look: Look,
+    ) -> AnyElement {
         let sign = match state {
             State::Working => {
                 return self

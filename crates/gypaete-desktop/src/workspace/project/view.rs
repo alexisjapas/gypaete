@@ -25,9 +25,9 @@ use crate::workspace::usage::{now, span};
 /// How wide what the page says is at most, as the settings are, and how wide
 /// all of it is where there are topics: a graph takes the room there is.
 const WIDTH: gpui::Pixels = px(760.);
-const WIDE: gpui::Pixels = px(1560.);
+pub(super) const WIDE: gpui::Pixels = px(1560.);
 /// What is on both sides of the page.
-const AROUND: gpui::Pixels = px(32.);
+pub(super) const AROUND: gpui::Pixels = px(32.);
 /// How high the highest day of the last weeks is.
 const DAYS_HEIGHT: f32 = 40.;
 /// How many of the branches that are merged are named.

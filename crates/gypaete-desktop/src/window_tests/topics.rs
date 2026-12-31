@@ -159,7 +159,7 @@ const TOPICS: &[(&str, &str, &str, &str, &str, usize, usize)] = &[
     ("bones", "Falling bones", "", "shipped", "", 2, 2),
 ];
 
-fn write_topic(top: &Path, name: &str, text: &str) {
+pub(super) fn write_topic(top: &Path, name: &str, text: &str) {
     let folder = top.join(".gypaete/topics");
     std::fs::create_dir_all(&folder).expect("the folder is made");
     std::fs::write(folder.join(format!("{name}.md")), text).expect("it is written");

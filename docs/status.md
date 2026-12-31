@@ -33,6 +33,7 @@ the [user guide](guide.md).
 | A word in the window when a second agent is opened in a folder where one runs | 3 | Implemented, tried in tests only |
 | Repositories where nothing is active folded to their name in the list, and unfolded by a click on the arrow before it | 3 | Implemented, tried in tests only |
 | The page of a project, opened by a click on its name: what was committed lately, what waits, who works where, the branches and the README; and `gypaete project` for the same in a terminal (ADR-0065) | 3 | Implemented, tried in tests only: with real repositories, stand-ins for the agents, and a second daemon for the other computer. Not yet by hand |
+| The page of all projects: what waits for the user in any of them, and a line for each with its agents, its topics and its last days (ADR-0065) | - | Implemented, tried in tests only: up to fifteen made-up repositories, stand-ins for the agents, and a second daemon for the other computer. Not yet by hand |
 | What is used of the subscription of Claude Code, in a bar under the terminal | 3 | Implemented; the real Claude Code 2.1.347 reported it to a daemon once, and the bar was tried in tests only |
 | The changes of a worktree, file by file, opened before it is merged | 3 | Implemented, tried in tests only |
 | Comments on the lines of these changes, sent to an agent of the worktree at once | 3 | Implemented for Claude Code, tried in tests; the real one took such a message whole |

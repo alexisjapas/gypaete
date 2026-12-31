@@ -43,7 +43,8 @@ all their projects, and what follows a project comes before the phone.
    proposed). Tried in tests, and with the topics of this repository; the owner
    has yet to use them.
 3. **A home for all projects**: every project, its open topics and what waits
-   there. Planned.
+   there. It **exists** since 2026-12-31, tried in tests; the owner has yet to
+   use it.
 4. **The phone** (milestone 4). Still wanted, as a native client that is fast
    and fluid, to follow the work and drive it when away. The computer stays the
    main cockpit.

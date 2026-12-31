@@ -65,6 +65,7 @@ by side.
 | Ctrl+Tab, Ctrl+Shift+Tab | The next page, the one before |
 | Ctrl+Shift+PageDown, Ctrl+Shift+PageUp | The next working tree, the one before |
 | Ctrl+Shift+N | Asks for a branch and a command, and starts them as a task |
+| Ctrl+Shift+H | Shows all projects, or goes back to what was there |
 | Ctrl+Shift+D | Shows the changes of the working tree |
 | Ctrl+Shift+Q | Shows or hides the question of the agent on the screen; else all that waits for you |
 | Ctrl+Shift+C, Ctrl+Shift+V | Copy, paste |
@@ -120,6 +121,20 @@ by side.
   with several tabs has their number at the end of its line, in a small
   square: the tabs above its terminal, a page of several terminals being one,
   and those that are stopped too. Their tips say both in words.
+- **All projects.** A click on "All projects", above the repositories in the
+  list, or Ctrl+Shift+H opens a page with a line for each of them. In gold at
+  its top is what waits for you in any of them, once for each agent: a
+  question, an agent that cannot go on, and a worktree that is ready to be
+  merged, which the number above the list does not count. A click on one goes
+  where it is answered. The line of a project has its name and the first
+  sentence of its README; the agents at work and what they are on, or since
+  when nothing was committed and the topic that can go on or start next; a
+  square with a sign for each topic, whose name is under the pointer; and a
+  bar for each of the last 16 days, all projects on the same scale. A click on
+  an agent goes to its terminal, and one anywhere else on the line opens the
+  page of the project. The arrows go through all of this, Enter opens, and
+  Escape goes back to where you were. The next window opens on this page when
+  the last one was left on it.
 - **The page of a project.** A click on the name of a repository opens it:
   when it was last worked on, a bar for each day of the last twelve weeks, a
   few numbers, what waits for you there, who works in which working tree and

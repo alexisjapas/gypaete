@@ -363,7 +363,7 @@ not the runtime directory: `$GYPAETE_DATA_DIR` if set, else
 | `theme` | The theme the window was left in, `light` or `dark`. Written by the window, not by the daemon. |
 | `list` | The width the user gave the list of the window, in pixels, and `folded` when it was left folded. Written by the window, not by the daemon. |
 | `settings` | Who draws the title and the buttons of the window (`frame desktop`, `own` or `bare`), whether anything moves in it (`animations on` or `off`), whether the remotes are fetched (`fetches on` or `off`), and the zoom in percent (`zoom 125`). Written by the window, not by the daemon, once a choice is made. |
-| `window.json` | How the last window was left: its size and whether it filled the screen, the tab it showed, or that it showed the page of a project, whether topics are a board there, the tabs that were looked at, the pages of each working tree in their order, which turns of agents were read, of which commits the changes were opened, the comments on them that were not sent, the answers to questions that were not, which review in words was on the screen last, and the points of reviews the user said do not matter. Written by the window, not by the daemon, half a second after one of them changed and when it closes. Written beside itself and renamed. What cannot be read of it is as if it were not there. |
+| `window.json` | How the last window was left: its size and whether it filled the screen, the tab it showed, or that it showed the page of a project or that of all projects, whether topics are a board there, the tabs that were looked at, the pages of each working tree in their order, which turns of agents were read, of which commits the changes were opened, the comments on them that were not sent, the answers to questions that were not, which review in words was on the screen last, and the points of reviews the user said do not matter. Written by the window, not by the daemon, half a second after one of them changed and when it closes. Written beside itself and renamed. What cannot be read of it is as if it were not there. |
 | `repositories.lock` | Locked while that list is changed, so that two daemons sharing the directory do not lose each other's change. |
 | `agents.json` | Which agents the user wants offered where one is started, and which one is preferred ([ADR-0025](adr/0025-the-daemon-knows-which-agents-are-offered.md)). Not there until a choice is made. Written beside itself and renamed. A file that cannot be read is left as it is: the agents are not listed until it is dealt with. |
 | `ready.json` | The worktrees that were said to be ready to be merged ([ADR-0028](adr/0028-the-agent-of-a-worktree-says-it-is-ready-to-merge.md)): the path of each, the commit it was said of, what was done, the session it was said from, and the card of its author for the user ([ADR-0059](adr/0059-a-review-in-words-tells-what-was-checked-from-what-is-claimed.md)), cut at 1200 characters a heading; and where its review is ([ADR-0058](adr/0058-an-agent-that-did-not-write-a-change-reviews-it.md)): its step and round, the commit it read, its reviewer and its author, the verdict, with each point and what the author answered, and the commit the user agreed to merge once it is reviewed, with its repository and worktree ([ADR-0064](adr/0064-merge-waits-for-the-review-at-work-unless-asked-not-to.md)). Written beside itself and renamed, under the lock `ready.lock`. A file that cannot be read is left as it is: nothing is shown as ready until it is dealt with. |
@@ -1862,6 +1862,23 @@ topic, or when the file names its branch. Nothing on the page is
 done without the user: starting an agent opens the prompt for a new worktree,
 which shows the first request that will be sent.
 
+**The page of all projects**, which "All projects" opens above the repositories,
+is made of the same: what waits for the user in any project, then a line for
+each repository of the list, one that two computers have being there once. It
+adds no request to the protocol. `ReadOverview` is asked for each repository, no
+more than two at a time of one computer, since a large one takes seconds to
+read; the names, the agents and what waits are known already and are drawn at
+once. All are asked for when the page opens and when a computer answers again;
+while it is open, only those whose worktrees changed or where an agent stopped
+working, and those read more than a minute ago when the window is active again.
+An answer goes to its own repository, and is dropped if that one was forgotten
+meanwhile. A repository that is not where it was, or whose computer does not
+answer, is not asked for, and its line says so. What is said of a project is
+the first sentence of the first paragraph of its README. What an agent that
+cannot go on was about to do is not on this page: it is said where it is
+answered. The page is over what was shown, the page of a project included, and
+goes back to it (`workspace/project/home.rs`).
+
 The edge of the list is dragged to give it another width. Two clicks there,
 or on the marble under its last line, make it as wide as what is written in
 it, and two more give it back its standard width, which follows that of the
@@ -1992,7 +2009,7 @@ power, leaves what the stop before wrote, or nothing.
 
 ### Topics
 
-**Exists today**, but for a home that shows those of all projects.
+**Exists today.**
 
 The topics of a project
 ([ADR-0066](adr/0066-each-topic-of-a-project-is-a-small-file-of-its-repository.md))
@@ -2439,7 +2456,7 @@ What repositories and worktrees leave out so far:
 - A repository that was moved is found by the user, not looked for: the
   daemon proposes no folder. Whether Claude Code finds its conversation
   again after the folder moved was not tried.
-- The page of a project shows the branches, the activity and the README of one
+- The page of a project, and its line among all projects, show the branches, the activity and the README of one
   computer, even when another has the same repository. The pictures and the
   HTML of a README are left out, and its links to files of the repository
   lead nowhere.

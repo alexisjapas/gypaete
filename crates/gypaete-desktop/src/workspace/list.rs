@@ -424,10 +424,14 @@ impl Workspace {
                 }
                 Row::Separator => div()
                     .flex_shrink_0()
-                    .mx(px(18.))
-                    .mt(px(8.))
-                    .border_t_1()
-                    .border_color(colors.line_on_stone)
+                    .child(
+                        div()
+                            .mx(px(18.))
+                            .mt(px(8.))
+                            .border_t_1()
+                            .border_color(colors.line_on_stone),
+                    )
+                    .child(self.home_in_the_list(look, cx))
                     .into_any_element(),
                 Row::Repository { name, listed } => self
                     .repository_row(index, name, listed, look, cx)

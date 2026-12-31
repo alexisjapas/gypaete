@@ -182,6 +182,8 @@ impl Workspace {
             } else {
                 self.settings_page(look, cx)
             })
+        } else if self.home_shown() {
+            Some(self.home_page(look, cx))
         } else if self.project_shown().is_some() {
             Some(self.project_page(look, window, cx))
         } else if self.is_side_whole() {

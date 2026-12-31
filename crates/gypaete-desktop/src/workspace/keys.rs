@@ -133,10 +133,21 @@ impl Workspace {
             cx.stop_propagation();
             return;
         }
-        // So it does for the page of a project, and so does the key that
+        // So it does for the page of all projects, which has keys of its
+        // own, and for that of a project, and so does the key that
         // closes a tab: none is seen.
         let closes = (event.keystroke.key == "escape" && !held.modified())
             || (event.keystroke.key == "w" && held.control && held.shift);
+        if closes && self.home_shown() {
+            self.close_home(window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if !held.modified() && self.home_shown() && self.home_key(&event.keystroke.key, window, cx)
+        {
+            cx.stop_propagation();
+            return;
+        }
         if closes && self.project_shown().is_some() {
             self.close_project(window, cx);
             cx.stop_propagation();
@@ -200,6 +211,7 @@ impl Workspace {
             ("n", true) => self.ask_for_task(None, window, cx),
             ("d", true) => self.toggle_review(window, cx),
             ("q", true) => self.toggle_questions(window, cx),
+            ("h", true) => self.toggle_home(window, cx),
             ("f", true) if self.side().is_some() => self.spread_side(window, cx),
             // The side is what has the keys, and not the tab next to it.
             ("w", true) if self.keys_are_for_side() => self.close_side(window, cx),

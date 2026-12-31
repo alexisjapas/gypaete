@@ -10,6 +10,7 @@
 
 mod computers;
 mod folds;
+mod home;
 mod project;
 mod questions;
 mod review;
@@ -2713,6 +2714,8 @@ fn a_task_is_pasted_corrected_and_given_an_argument_with_blanks() {
 #[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
 fn repositories_and_worktrees_are_managed_from_the_window() {
     let mut harness = Harness::start("printf one; cat");
+    // Its worktrees are clicked on: they are seen without scrolling.
+    harness.resize(900., 260.);
     harness.wait_until("the first session", |snapshot| {
         snapshot.row_text(0) == "one"
     });

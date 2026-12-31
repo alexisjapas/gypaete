@@ -359,6 +359,19 @@ pub(crate) fn topic_sign(side: Pixels, sign: Sign, color: Hsla) -> impl IntoElem
     })
 }
 
+/// The sign of all projects: a line for each, one under the other.
+pub(crate) fn register(side: Pixels, color: Hsla) -> impl IntoElement {
+    drawing(side, move |pen| {
+        for y in [3.5, 8., 12.5] {
+            pen.fill(color, |pen, path| pen.circle(path, (2.8, y), 1.3));
+            pen.line(1.7, color, |pen, path| {
+                path.move_to(pen.at(6.5, y));
+                path.line_to(pen.at(14., y));
+            });
+        }
+    })
+}
+
 /// The sign of what opens a menu: a point down.
 pub(crate) fn chevron(color: Hsla) -> impl IntoElement {
     drawing(px(12.), move |pen| {

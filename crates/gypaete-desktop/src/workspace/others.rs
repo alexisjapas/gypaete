@@ -47,6 +47,11 @@ impl Listing {
         true
     }
 
+    /// Whether it is being asked.
+    pub(super) fn is_busy(self) -> bool {
+        self.busy
+    }
+
     /// The answer is there: whether to ask again.
     pub(super) fn ends(&mut self) -> bool {
         self.busy = false;
@@ -482,6 +487,7 @@ impl Workspace {
             .retain(|known| computer_of(known.id.as_str()) != Some(&name));
         self.sessions.extend(sessions);
         self.take_worktrees(&computer, worktrees, repositories, window, cx);
+        self.refresh_home_of(computer.name(), window, cx);
         self.reconnect_views(&computer, window, cx);
         self.gather_questions(window, cx);
         let other = self.others.of_mut(&name);

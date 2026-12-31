@@ -325,6 +325,17 @@ fn the_other_computer_is_in_the_window() {
     harness.wait_for_window("the terminal is back", |window| {
         window.project_shown().is_none() && window.place.is_loose()
     });
+    // The page of all projects has one line for what both have, and one for
+    // what only the other computer has, which is asked of it.
+    harness.press("ctrl-shift-h");
+    harness.wait_for_window("both are read", |window| {
+        window.home_told() == ["app", "desktop/lib"]
+    });
+    harness.part("home-line:app");
+    harness.part("home-line:desktop/lib");
+    harness.picture("home-two-computers");
+    harness.press("escape");
+    harness.wait_for_window("it is closed", |window| !window.home_shown());
     harness.resize(900., 190.);
 
     // The arrow beside the "+" starts a worktree there.
@@ -407,6 +418,17 @@ fn the_other_computer_is_in_the_window() {
         "{rows:?}"
     );
     harness.picture("other_computer_away");
+    // So does what was read of a project that only it has.
+    harness.resize(1160., 720.);
+    harness.press("ctrl-shift-h");
+    harness.wait_for_window("its project is there", |window| {
+        window.home_shown() && window.home_told() == ["app", "desktop/lib"]
+    });
+    harness.part("home-line:desktop/lib");
+    harness.picture("home-computer-away");
+    harness.press("escape");
+    harness.wait_for_window("it is closed", |window| !window.home_shown());
+    harness.resize(900., 190.);
     desktop.say(false, 0, false);
     harness.wait_for_window("the indicator says it", |window| {
         window

@@ -73,7 +73,7 @@ impl Workspace {
         }
         self.follow_merges(&before, window, cx);
         self.forget_reviews();
-        self.refresh_project_of(computer.name(), window, cx);
+        self.refresh_what_changed(computer.name(), &before, window, cx);
         places::arrange(&mut self.sessions, &self.worktrees);
         // A session that came meanwhile can be in a worktree made since: the
         // next answer tells.
