@@ -2906,3 +2906,51 @@ fn an_agent_asks_and_a_daemon_that_is_killed_loses_nothing() {
     let step = QuestionStep::InTerminal("Yes, for now".to_owned());
     assert_eq!(list.questions[0].step, step);
 }
+
+#[test]
+fn what_the_owner_has_to_decide_is_said_in_a_topic() {
+    let sandbox = Sandbox::new();
+    let app = sandbox.repository("app");
+    let topic = |words: &[&str]| sandbox.run_in(&app, &[&["topic"][..], words].concat());
+    let made = topic(&["new", "Phone", "--goal", "Answer from a phone."]);
+    assert_eq!(made.code, Some(0), "{made:?}");
+    std::fs::create_dir_all(app.join("docs")).expect("create a directory");
+    std::fs::write(app.join("docs/study.md"), "# Study\n").expect("write a file");
+    let phone = Run::ok("phone: idea\n", "");
+    let first = [
+        "decide",
+        "phone",
+        "Which first?",
+        "--read",
+        "docs/study.md",
+        "--recommended",
+        "Android",
+    ];
+    assert_eq!(topic(&first), phone);
+    assert_eq!(topic(&["decide", "phone", "Now", "or", "later?"]), phone);
+    let shown = topic(&["show", "phone"]).stdout;
+    assert_eq!(
+        shown,
+        ".gypaete/topics/phone.md\nto decide, 1: Which first?\nto decide, 2: Now or later?\n\n\
+         # Phone\n\n- Stage: idea\n- Decide: [Which first?](../../docs/study.md)\n  \
+         Recommended: Android\n- Decide: Now or later?\n\nAnswer from a phone.\n"
+    );
+    assert_eq!(topic(&["check"]).code, Some(0));
+    let outside = topic(&["decide", "phone", "This?", "--read", "/etc/hostname"]);
+    assert_eq!(outside.code, Some(1), "{outside:?}");
+
+    std::fs::remove_file(app.join("docs/study.md")).expect("it was there");
+    let checked = topic(&["check"]);
+    assert_eq!(checked.code, Some(1));
+    assert_eq!(
+        checked.stdout,
+        ".gypaete/topics/phone.md: line 4: the document of this decision, docs/study.md, is not \
+         there\n"
+    );
+    let several = topic(&["decide", "phone", "--undo"]);
+    assert!(several.stderr.contains("2 decisions"), "{several:?}");
+    assert_eq!(topic(&["decide", "phone", "--undo", "1"]), phone);
+    assert_eq!(topic(&["decide", "phone", "--undo"]), phone);
+    assert_eq!(topic(&["check"]).code, Some(0));
+    assert_eq!(topic(&["decide", "phone", "--undo"]).code, Some(1));
+}

@@ -5,16 +5,19 @@
 //! [`Topic`] is what one file says, and changes it without touching what it
 //! was not asked to. [`Topics`] is the folder. [`Roadmap`] puts topics
 //! together: what is missing before each, and what it opens the way to.
+//! [`Decision`] and [`Record`] are what waits for its owner to decide.
 //! [`Layout`] says where a picture of them has each one, and how it links
 //! them. None of it knows of the daemon, of a window or of git: what is live
 //! is not in these files, and is told to it.
 
+mod decision;
 mod folder;
 pub mod layout;
 pub mod roadmap;
 mod text;
 mod words;
 
+pub use crate::decision::{Decision, RECORDS, Record, record_number};
 pub use crate::folder::{
     DIRECTORY, Entry, Held, MOST_BYTES, Topics, TopicsError, is_name, name_of, name_of_file, on,
 };

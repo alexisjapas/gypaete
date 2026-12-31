@@ -474,3 +474,79 @@ fn the_rest_is_what_is_neither_the_goal_nor_the_steps() {
     let text = "# A\n\n## Known\n\nThis:\n\n- [ ] One\n\nThat.\n";
     assert_eq!(rest(text), "## Known\n\nThis:\n\n\nThat.");
 }
+
+#[test]
+fn what_is_to_be_decided_is_read_and_changed() {
+    let decide = |question: &str| Decision {
+        question: question.to_owned(),
+        ..Decision::default()
+    };
+    let before = with("## Steps\n\n- [ ] One\n");
+    let mut topic = Topic::read(before.as_str());
+    topic.add_decision(&Decision {
+        changes: "All\nof it.".to_owned(),
+        document: Some("docs/study.md".to_owned()),
+        ..decide("Accept the study?")
+    });
+    topic.add_decision(&decide("Which  bridge\nfirst?"));
+    let after = before.replace(
+        "- Stage: idea\n",
+        "- Stage: idea\n- Decide: [Accept the study?](../../docs/study.md)\n  Changes: All of \
+         it.\n- Decide: Which bridge first?\n",
+    );
+    assert_eq!(topic.text(), after);
+    assert_eq!(topic.problems(), []);
+    assert_eq!(topic.decisions().len(), 2);
+    assert_eq!(topic.decisions()[0].changes, "All of it.");
+    assert_eq!(topic.decisions()[1], decide("Which bridge first?"));
+    assert_eq!(topic.decision_line(1), Some(6));
+
+    // Asked again, it is what it became.
+    topic.add_decision(&decide("Accept the study?"));
+    assert_eq!(topic.decisions().len(), 2);
+    assert_eq!(topic.decisions()[0], decide("Accept the study?"));
+
+    assert_eq!(topic.remove_decision(0), None);
+    assert_eq!(topic.remove_decision(3), None);
+    assert_eq!(
+        topic.remove_decision(2),
+        Some(decide("Which bridge first?"))
+    );
+    assert!(topic.remove_decision(1).is_some());
+    assert_eq!(topic.text(), before);
+
+    // A file without any line has them under its title.
+    let mut topic = Topic::read("# T\n\nWhat for.\n");
+    topic.add_decision(&Decision {
+        refused: "Nothing.".to_owned(),
+        ..decide("Go?")
+    });
+    assert_eq!(
+        topic.text(),
+        "# T\n\n- Decide: Go?\n  If refused: Nothing.\n\nWhat for.\n"
+    );
+}
+
+#[test]
+fn what_is_wrong_in_a_decision_is_said() {
+    let file = |stage: &str, line: &str| format!("# T\n\n- Stage: {stage}\n{line}\n\nWhat for.\n");
+    assert_eq!(
+        problems(&file("idea", "- Decide: Go?")),
+        Vec::<String>::new()
+    );
+    let empty = problems(&file("idea", "- Decide:"));
+    assert_eq!(
+        empty,
+        ["line 4: Decide is there without what is to be decided"]
+    );
+    let outside = problems(&file("idea", "- Decide: Read [it](https://example.org)?"));
+    assert!(
+        outside[0].contains("not a document of the repository"),
+        "{outside:?}"
+    );
+    let shipped = problems(&file("shipped", "- Decide: Go?"));
+    assert!(
+        shipped[0].starts_with("line 4: it is shipped"),
+        "{shipped:?}"
+    );
+}
