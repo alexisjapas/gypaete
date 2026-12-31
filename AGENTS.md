@@ -98,6 +98,10 @@ read (see CONTRIBUTING.md).
   short. What a feature does goes in `docs/guide.md`, how far it was tried in
   `docs/status.md`. Its pictures are made by `scripts/readme-images`, never from
   real sessions.
+- What is worked on is in [.gypaete/topics](.gypaete/topics), one small file for
+  each topic. Work on one of them ticks its steps and moves its stage in the same
+  commits, with `gypaete topic`, and only for what is really done. Nothing private goes there: no name of a person or of a computer, no
+  path of a home directory.
 - Code, comments, commit messages and documentation are in English.
 - Commit messages follow Conventional Commits, scoped by crate name without the
   `gypaete-` prefix, for example `feat(term): ...`.

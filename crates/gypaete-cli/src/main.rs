@@ -856,6 +856,14 @@ fn is_in_a_worktree() -> Option<bool> {
     Some(repository != worktree && !is_apart)
 }
 
+/// Whether the working tree this session is in has topics.
+fn has_topics() -> bool {
+    std::env::var_os(WORKTREE_VARIABLE).is_some_and(|top| {
+        let topics = gypaete_topics::Topics::of(std::path::Path::new(&top));
+        topics.names().is_ok_and(|names| !names.is_empty())
+    })
+}
+
 fn report(args: &[OsString]) -> Result<(), Unreported> {
     let [agent] = args else {
         return Err(Unreported::Misused(
@@ -874,7 +882,7 @@ fn report(args: &[OsString]) -> Result<(), Unreported> {
 
     let said = what_the_agent_says().map_err(Unreported::Failed)?;
     if let Ok(program) = std::env::current_exe()
-        && let Some(told) = agent.told_at_start(&said, &program, is_in_a_worktree())
+        && let Some(told) = agent.told_at_start(&said, &program, is_in_a_worktree(), has_topics)
     {
         print(&told);
     }

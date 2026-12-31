@@ -2174,6 +2174,32 @@ fn what_a_topic_needs_is_said_and_checked() {
 }
 
 #[test]
+fn an_agent_is_told_of_the_topics_of_its_repository() {
+    let sandbox = Sandbox::new();
+    let app = sandbox.repository("app");
+    assert_eq!(sandbox.run_in(&app, &["repo", "add"]).code, Some(0));
+    let new = ["topic", "new", "Phone app", "--kind", "feature"];
+    let run = sandbox.run_in(&app, &new);
+    assert_eq!(run.code, Some(0), "{run:?}");
+    git(&app, &["add", "--all"]);
+    git(&app, &["commit", "--quiet", "--message", "topics"]);
+    let start = r#"'{"hook_event_name":"SessionStart","source":"startup"}'"#;
+    let script = format!("printf '%s' {start} | '{GYPAETE}' hook claude > told; exec cat");
+    let (client, events) = sandbox.client();
+    client.subscribe().expect("subscribe");
+    let args = ["new", "--detached", "-w", "fix", "--", "sh", "-c", &script];
+    let run = sandbox.run_in(&app, &args);
+    assert_eq!(run.code, Some(0), "{run:?}");
+    wait_for_status(&client, &events, "1", Status::Idle);
+    let told = sandbox.worktree("app", "fix").join("told");
+    let words = std::fs::read_to_string(told).expect("read it");
+    assert!(
+        words.contains(&format!("{GYPAETE} topic show <name>")),
+        "{words}"
+    );
+}
+
+#[test]
 fn an_agent_is_told_how_to_say_that_its_worktree_is_ready_and_says_it() {
     let sandbox = Sandbox::new();
     let app = sandbox.repository("app");
@@ -2205,6 +2231,8 @@ fn an_agent_is_told_how_to_say_that_its_worktree_is_ready_and_says_it() {
     let words = told("2", &fix);
     assert!(words.contains("additionalContext"), "{words}");
     assert!(words.contains(&format!("{GYPAETE} ready")), "{words}");
+    // This repository has no topics: nothing is said of them.
+    assert!(!words.contains(&format!("{GYPAETE} topic")), "{words}");
     std::fs::remove_file(fix.join("told")).expect("delete it");
 
     // The window is told where it was said.
