@@ -74,7 +74,7 @@ impl Workspace {
     /// question is over them or not.
     fn opened_review(&self) -> Option<&Entity<ReviewView>> {
         let (view, place, _) = self.reviews.last.as_ref()?;
-        let shown = self.reviews.open && *place == self.place && !self.in_settings;
+        let shown = self.reviews.open && *place == self.place && !self.in_page();
         shown.then_some(view)
     }
 
@@ -107,7 +107,7 @@ impl Workspace {
         if !was_there {
             self.leave_side();
         }
-        self.in_settings = false;
+        self.leave_pages();
         self.reviews.open = true;
         self.beside.has_keys = self.shown_view().is_none();
         match &self.reviews.last {

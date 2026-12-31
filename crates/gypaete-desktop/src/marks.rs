@@ -301,6 +301,24 @@ pub(crate) fn chevron(color: Hsla) -> impl IntoElement {
     })
 }
 
+/// The sign of what folds what is under it: a point down while it is seen,
+/// and to the right once it is folded.
+pub(crate) fn fold(folded: bool, color: Hsla) -> impl IntoElement {
+    drawing(px(11.), move |pen| {
+        pen.line(1.9, color, |pen, path| {
+            if folded {
+                path.move_to(pen.at(5.75, 3.));
+                path.line_to(pen.at(10.75, 8.));
+                path.line_to(pen.at(5.75, 13.));
+            } else {
+                path.move_to(pen.at(3., 5.75));
+                path.line_to(pen.at(8., 10.75));
+                path.line_to(pen.at(13., 5.75));
+            }
+        });
+    })
+}
+
 /// A bin: what is finished can go.
 pub(crate) fn bin(color: Hsla) -> impl IntoElement {
     drawing(px(SIDE), move |pen| {

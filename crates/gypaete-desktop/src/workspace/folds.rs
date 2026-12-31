@@ -3,8 +3,8 @@
 //!
 //! A repository is folded unless it is active: a session runs there, or
 //! something waits there for the user. It unfolds when it becomes so, and
-//! folds when it stops being so. A click on its name folds or unfolds it,
-//! which wins until it becomes active or stops being so. The repository of
+//! folds when it stops being so. A click on the sign before its name folds
+//! or unfolds it, which wins until it becomes active or stops being so. The repository of
 //! the place that is shown is not folded under the eyes of the user. Once
 //! the place is elsewhere it folds, but not while the pointer is over the
 //! list: no line moves from under it.
@@ -15,21 +15,27 @@
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 
-use gpui::{ClickEvent, Context, Div, SharedString, Stateful, div, prelude::*, px};
+use gpui::{ClickEvent, Context, Div, Pixels, SharedString, Stateful, div, prelude::*, px};
 use gypaete_client::SessionInfo;
 
-use super::look::{Look, Tip, small};
+use super::look::{Look, Tip, small, touched};
+use super::project::name_shown;
 use super::{End, Workspace};
 use crate::drawn::Named as _;
-use crate::marks::MARK;
+use crate::marks::{self, MARK};
 use crate::places::{self, Place};
 use crate::status::Mark;
 use crate::theme::TEXT_FONT;
 
+/// How wide what the sign that folds is clicked in is, and what is before it.
+/// The name comes right after, with a little room of its own.
+pub(super) const FOLDS_WIDTH: Pixels = px(15.);
+pub(super) const BEFORE_FOLDS: Pixels = px(2.);
+
 /// What the list folds, and what the user folded or unfolded.
 #[derive(Debug, Default)]
 pub(crate) struct Folds {
-    /// What a click on its name made of a repository, and whether it was
+    /// What a click on its sign made of a repository, and whether it was
     /// active then: it holds as long as that does not change.
     by_hand: HashMap<String, ByHand>,
     /// The repositories that are open because a place of theirs is or was
@@ -87,7 +93,7 @@ impl Folds {
         }
     }
 
-    /// What a click on the name of a repository does.
+    /// What a click on the sign before the name of a repository does.
     fn toggle(&mut self, repository: &str, active: bool) {
         let folded = !self.is_folded(repository, active);
         self.kept.remove(repository);
@@ -189,17 +195,74 @@ impl Workspace {
         places
     }
 
-    /// The name of a repository: a click on it folds or unfolds it. Not on
-    /// the buttons beside it, which have clicks of their own.
-    pub(super) fn name_that_folds(&self, name: &str, cx: &mut Context<Self>) -> Stateful<Div> {
-        let folds = div()
+    /// The sign before the name of a repository, which folds or unfolds it.
+    /// It has the room before the names, over the height of the line.
+    pub(super) fn what_folds(
+        &self,
+        name: &str,
+        look: Look,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let folded = self.is_folded(name);
+        let color = look.colors.dim_on_stone;
+        let tip = if folded {
+            "Show its working trees"
+        } else {
+            "Fold its working trees"
+        };
+        let hover = touched(&look.colors);
+        let sign = div()
             .id(SharedString::from(format!("fold:{name}")))
+            .named(&self.drawn, || format!("fold:{name}"))
+            .relative()
+            .flex_shrink_0()
+            .w(FOLDS_WIDTH)
+            .h(px(20.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(5.))
+            .cursor_pointer()
+            .hover(move |style| style.bg(hover))
+            .tooltip(Tip::ours(tip.to_owned(), look))
+            .child(marks::fold(folded, color));
+        self.folds_on_click(sign, name, cx)
+    }
+
+    /// The name of a repository: a click on it opens the page of the project
+    /// (ADR 0065). One the daemon did not list has none: it is folded.
+    pub(super) fn name_that_opens(
+        &self,
+        name: &str,
+        listed: bool,
+        look: Look,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let shown = self
+            .project_open()
+            .is_some_and(|open| self.others.shown_as(open) == name);
+        let part = div()
+            .id(SharedString::from(format!("name:{name}")))
+            .named(&self.drawn, || format!("name:{name}"))
+            .relative()
             .flex_1()
             .min_w_0()
             .truncate()
             // The computer it is on, if it is another one, is said beside.
             .child(SharedString::from(crate::computers::bare(name).to_owned()));
-        self.folds_on_click(folds, name, cx)
+        if !listed {
+            return self.folds_on_click(part, name, cx);
+        }
+        let repository = name.to_owned();
+        name_shown(part, shown, look).on_click(cx.listener(
+            move |this, event: &ClickEvent, window, cx| {
+                // A right click opens its menu.
+                if event.standard_click() {
+                    this.reach_again(&repository, window, cx);
+                    this.open_project(&repository, window, cx);
+                }
+            },
+        ))
     }
 
     fn folds_on_click(
@@ -219,7 +282,7 @@ impl Workspace {
 
     /// What the line of a repository that is folded says: how many lines it
     /// hides, and whether an agent works or waits under it. A click on it
-    /// unfolds it, as one on the name does.
+    /// unfolds it, as one on the sign does.
     pub(super) fn foldable(
         &self,
         line: Stateful<Div>,

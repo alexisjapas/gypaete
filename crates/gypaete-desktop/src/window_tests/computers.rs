@@ -306,6 +306,27 @@ fn the_other_computer_is_in_the_window() {
         })
     });
 
+    // The page of the project has its worktrees and what waits there too,
+    // and that of a repository only the other computer has is asked of it.
+    harness.resize(1160., 720.);
+    harness.click_on("name:app");
+    harness.wait_for_window("the page is shown", |window| {
+        window.project_shown() == Some("app") && window.project_told().is_some()
+    });
+    harness.picture("project_on_two_computers");
+    harness.part("project-waiting");
+    harness.part("project-place:desktop/app/fix");
+    harness.click_on("name:desktop/lib");
+    harness.wait_for_window("the page of the other is shown", |window| {
+        window.project_shown() == Some("desktop/lib")
+            && window.project_told().is_some_and(|told| told.commits == 1)
+    });
+    harness.press("escape");
+    harness.wait_for_window("the terminal is back", |window| {
+        window.project_shown().is_none() && window.place.is_loose()
+    });
+    harness.resize(900., 190.);
+
     // The arrow beside the "+" starts a worktree there.
     harness.act(|window, w, cx| {
         let action = Action::NewWorktree {

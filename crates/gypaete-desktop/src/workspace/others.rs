@@ -38,7 +38,7 @@ pub(super) struct Listing {
 impl Listing {
     /// Whether to ask now. When it is being asked already, it is asked
     /// again once there is an answer.
-    fn begins(&mut self) -> bool {
+    pub(super) fn begins(&mut self) -> bool {
         if self.busy {
             self.again = true;
             return false;
@@ -48,7 +48,7 @@ impl Listing {
     }
 
     /// The answer is there: whether to ask again.
-    fn ends(&mut self) -> bool {
+    pub(super) fn ends(&mut self) -> bool {
         self.busy = false;
         std::mem::take(&mut self.again)
     }

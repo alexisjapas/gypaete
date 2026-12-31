@@ -80,7 +80,7 @@ impl Workspace {
 
     /// What is said of the update of the worktree that is shown.
     pub(super) fn update_shown(&self, look: Look, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.in_settings || !self.answers(&self.place.repository) {
+        if self.in_page() || !self.answers(&self.place.repository) {
             return None;
         }
         let worktree = self.worktree(&self.place)?;

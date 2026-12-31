@@ -76,7 +76,7 @@ impl Workspace {
         if !self.sessions.iter().any(|known| known.id == session) {
             return;
         }
-        self.in_settings = false;
+        self.leave_pages();
         self.make_way();
         self.selection = Selection::Session(session);
         self.show_selection(window, cx);
@@ -183,7 +183,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.in_settings = false;
+        self.leave_pages();
         self.selection = self.tab_to_show(&place);
         self.place = place;
         self.show_selection(window, cx);
@@ -398,7 +398,7 @@ impl Workspace {
             || self.renaming.is_some()
             || self.said.is_some()
             || self.menu.is_some()
-            || self.in_settings;
+            || self.in_page();
         let terminal = || Some(self.shown_view()?.read(cx).focus_handle.clone());
         let focus = (!asking)
             .then(|| self.focus_of_side(cx).or_else(terminal))
@@ -410,6 +410,11 @@ impl Workspace {
     }
 
     pub(super) fn show_title(&self, window: &mut Window) {
+        if let Some(project) = self.project_open() {
+            let project = self.heading_of(&Place::new(project, ""));
+            window.set_window_title(&format!("{project} — {WINDOW_TITLE}"));
+            return;
+        }
         let label = self
             .selected()
             .and_then(|selected| self.sessions.iter().find(|known| known.id == *selected))

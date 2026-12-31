@@ -409,7 +409,12 @@ impl Workspace {
     }
 
     /// An agent that cannot go on: the line leads to its terminal.
-    fn blocked_row(&self, session: &SessionInfo, look: Look, cx: &mut Context<Self>) -> AnyElement {
+    pub(in crate::workspace) fn blocked_row(
+        &self,
+        session: &SessionInfo,
+        look: Look,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let colors = look.colors;
         let id = session.id.clone();
         let place = self.name_of_origin(&session.repository, &session.worktree, true);
@@ -438,7 +443,12 @@ impl Workspace {
         .into_any_element()
     }
 
-    fn question_row(&self, question: &Question, look: Look, cx: &mut Context<Self>) -> AnyElement {
+    pub(in crate::workspace) fn question_row(
+        &self,
+        question: &Question,
+        look: Look,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let colors = look.colors;
         let id = question.id;
         let place = self.name_of_origin(&question.repository, &question.worktree, true);
@@ -762,7 +772,7 @@ impl Workspace {
         look: Look,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if self.in_settings {
+        if self.in_page() {
             return None;
         }
         let question = self.questions.question(self.questions.gone?)?;

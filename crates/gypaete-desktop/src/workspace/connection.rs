@@ -231,6 +231,7 @@ impl Workspace {
         self.reconnect_views(&here, window, cx);
         self.reconnect_review(cx);
         self.list_questions(window, cx);
+        self.refresh_project(window, cx);
         self.show_selection(window, cx);
         self.list_agents(window, cx);
         self.list_usage(window, cx);

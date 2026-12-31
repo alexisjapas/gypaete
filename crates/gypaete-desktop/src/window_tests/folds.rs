@@ -1,5 +1,5 @@
 //! Repositories folded to their name in the list when nothing is active in
-//! them, and unfolded by a click on it.
+//! them, and unfolded by the sign before it.
 
 use super::gallery::{WIDE, client, show, turn};
 use super::*;
@@ -82,9 +82,9 @@ fn a_repository_where_nothing_is_active_is_folded_to_its_name() {
     harness.wait_for_window("nothing is asked", |window| window.naming.is_none());
     assert!(is_folded(&mut harness, "quiet"), "its button folds nothing");
 
-    // A click on its name unfolds it, and another one folds it again. A
-    // right click opens its menu, and folds nothing.
-    harness.click_on("repository:quiet");
+    // A click on the sign before its name unfolds it, and another one folds
+    // it again. A right click opens its menu, and folds nothing.
+    harness.click_on("fold:quiet");
     wait_until_folded(&mut harness, "quiet", false);
     assert!(is_drawn(&mut harness, &place("quiet", "")));
     assert!(!is_drawn(&mut harness, "folded:quiet"));
@@ -92,7 +92,25 @@ fn a_repository_where_nothing_is_active_is_folded_to_its_name() {
     harness.wait_for_window("its menu is open", |window| window.menu.is_some());
     harness.press("escape");
     assert!(!is_folded(&mut harness, "quiet"));
-    harness.click_on("repository:quiet");
+    harness.click_on("fold:quiet");
+    wait_until_folded(&mut harness, "quiet", true);
+
+    // What it says at its end unfolds it too. Its name opens its page, which
+    // is one of its places: it is unfolded then.
+    harness.click_on("folded:quiet");
+    wait_until_folded(&mut harness, "quiet", false);
+    harness.click_on("fold:quiet");
+    wait_until_folded(&mut harness, "quiet", true);
+    harness.click_on("name:quiet");
+    harness.wait_for_window("its page is shown", |window| {
+        window.project_shown() == Some("quiet")
+    });
+    assert!(!is_folded(&mut harness, "quiet"));
+    harness.press("escape");
+    harness.wait_for_window("its page is closed", |window| {
+        window.project_shown().is_none()
+    });
+    away_from_the_list(&mut harness);
     wait_until_folded(&mut harness, "quiet", true);
 
     // Dragged to another place, a repository is not folded for that.
@@ -114,12 +132,12 @@ fn a_repository_where_nothing_is_active_is_folded_to_its_name() {
         .expect("a session is started");
     wait_until_folded(&mut harness, "quiet", false);
     turn(&mut harness, &session.id, None);
-    harness.click_on("repository:quiet");
+    harness.click_on("fold:quiet");
     wait_until_folded(&mut harness, "quiet", true);
     show(&mut harness, "folded-repository", WIDE);
 
     // Unfolded by hand, it folds again once nothing is active there.
-    harness.click_on("repository:quiet");
+    harness.click_on("fold:quiet");
     wait_until_folded(&mut harness, "quiet", false);
     client(&harness)
         .close_session(&session.id)

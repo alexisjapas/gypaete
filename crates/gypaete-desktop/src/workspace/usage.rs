@@ -69,7 +69,7 @@ fn window_names(minutes: u32) -> (String, String) {
 
 /// How long it is until `seconds` have gone, or since they went, as short
 /// as it can be said.
-fn span(seconds: i64) -> String {
+pub(super) fn span(seconds: i64) -> String {
     let minutes = seconds.max(0) / 60;
     match (minutes, minutes / 60, minutes / 60 / 24) {
         (0, ..) => "less than a minute".to_owned(),
