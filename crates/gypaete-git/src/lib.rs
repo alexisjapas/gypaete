@@ -11,6 +11,7 @@
 //! such as the thread that owns the state of the daemon, call from another
 //! thread.
 
+mod added;
 mod changes;
 mod cli;
 mod combine;
@@ -25,10 +26,11 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+pub use crate::added::Added;
 pub use crate::changes::{
     Against, Change, ChangeKind, Changes, Extent, Line, LineKind, Lines, Part,
 };
-pub use crate::cli::GitCli;
+pub use crate::cli::{GitCli, REPOSITORY_VARIABLES};
 pub use crate::remote::Published;
 
 /// The oldest git this crate works with: the first one that merges two commits
@@ -464,5 +466,32 @@ pub trait Git: Send + Sync + fmt::Debug + 'static {
     fn clone_shared(&self, from: &Path, to: &Path, git_dir: &Path) -> Result<(), GitError> {
         let _ = (from, to, git_dir);
         Err(GitError::Refused("this git cannot clone".to_owned()))
+    }
+
+    /// What `remote` lacks of the commits that lead to `commit`, as far as
+    /// git heard of it: names of commits, as `git log` takes them, that
+    /// stand for exactly those. Nothing when it has them all.
+    fn not_on(
+        &self,
+        directory: &Path,
+        commit: &str,
+        remote: &str,
+    ) -> Result<Vec<String>, GitError> {
+        let _ = (directory, commit, remote);
+        Err(GitError::Refused("this git knows no remote".to_owned()))
+    }
+
+    /// Tells `each` of what is added by the commits that `commits` stands
+    /// for, with the commit that adds it: `git log` is given them as they
+    /// are. It is given up after `within`.
+    fn added(
+        &self,
+        directory: &Path,
+        commits: &[String],
+        within: Duration,
+        each: &mut dyn FnMut(&str, Added<'_>),
+    ) -> Result<(), GitError> {
+        let _ = (directory, commits, within, each);
+        Err(GitError::Refused("this git cannot read changes".to_owned()))
     }
 }

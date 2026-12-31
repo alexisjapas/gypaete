@@ -5,8 +5,8 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use gypaete_git::{
-    Against, Change, Changes, Checkout, Combined, Extent, Git, GitCli, GitError, LineKind, Lines,
-    MergeCommit, Part, Published, Worktree,
+    Added, Against, Change, Changes, Checkout, Combined, Extent, Git, GitCli, GitError, LineKind,
+    Lines, MergeCommit, Part, Published, Worktree,
 };
 
 /// A directory that goes away with the test, holding one repository with
@@ -1272,4 +1272,81 @@ fn the_files_of_a_folder_are_read_from_many_commits_at_once() {
     let blobs = fixture.git.blobs(&repo, &many).expect("read the files");
     assert_eq!(blobs.len(), 700);
     assert!(fixture.git.blobs(&repo, &["nothing"]).is_err());
+}
+
+#[test]
+fn what_a_remote_lacks_is_read_line_by_line() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo();
+    let origin = fixture.root.join("origin.git");
+    let origin = origin.to_string_lossy();
+    fixture.run(&["init", "--quiet", "--bare", &origin]);
+    fixture.run(&["remote", "add", "origin", &origin]);
+    let head = || fixture.run(&["rev-parse", "HEAD"]);
+    let first = head();
+    let lacks = |commit: &str| {
+        let lacks = fixture.git.not_on(&repo, commit, "origin");
+        lacks.expect("compare with the remote")
+    };
+    // It has nothing: all there is goes there.
+    assert_eq!(lacks(&first), std::slice::from_ref(&first));
+    fixture.run(&["push", "--quiet", "origin", "main"]);
+    assert!(lacks(&first).is_empty());
+
+    // Two branches that conflict, and a merge that adds a word of its own.
+    fixture.run(&["checkout", "--quiet", "-b", "fix"]);
+    std::fs::write(repo.join("README"), "fixed\n").expect("write a file");
+    fixture.run(&["commit", "--quiet", "--all", "--message", "fix it"]);
+    fixture.run(&["checkout", "--quiet", "main"]);
+    std::fs::write(repo.join("README"), "other\n").expect("write a file");
+    std::fs::write(repo.join("é b"), "a\nb").expect("write a file");
+    fixture.run(&["add", "."]);
+    fixture.run(&["commit", "--quiet", "--message", "other\n\nwith a body"]);
+    let merge = Command::new("git")
+        .arg("-C")
+        .arg(&repo)
+        .args(["merge", "--quiet", "fix"])
+        .output();
+    assert!(!merge.expect("run git").status.success(), "it conflicts");
+    std::fs::write(repo.join("README"), "resolved\n").expect("write a file");
+    fixture.run(&["commit", "--quiet", "--all", "--message", "merge"]);
+
+    let commits = lacks(&head());
+    assert_eq!(commits, [head(), format!("^{first}")]);
+    let read = |commits: &[String]| {
+        let mut read = Vec::new();
+        let within = std::time::Duration::from_secs(30);
+        fixture
+            .git
+            .added(&repo, commits, within, &mut |_, added| {
+                if let Added::Line { path, number, text } = added {
+                    read.push(format!("{path}:{number} {text}"));
+                } else if let Added::Message(text) = added
+                    && !text.is_empty()
+                {
+                    read.push(text.to_owned());
+                }
+            })
+            .expect("read what they add");
+        read.sort();
+        read
+    };
+    assert_eq!(
+        read(&commits),
+        [
+            "README:1 fixed",
+            "README:1 other",
+            "README:1 resolved",
+            "fix it",
+            "merge",
+            "other",
+            "with a body",
+            "é b:1 a",
+            "é b:2 b",
+        ]
+    );
+    let nothing = std::time::Duration::from_secs(30);
+    let unknown = ["0123456789".to_owned()];
+    let refused = fixture.git.added(&repo, &unknown, nothing, &mut |_, _| {});
+    assert!(refused.is_err());
 }
