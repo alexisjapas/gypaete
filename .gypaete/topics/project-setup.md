@@ -1,7 +1,7 @@
 # What is set up in a project
 
 - Kind: feature
-- Stage: development
+- Stage: trial
 - Meant to last: yes
 - Theme: Following projects
 - Needs: project-page
