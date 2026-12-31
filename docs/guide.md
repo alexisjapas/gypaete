@@ -130,6 +130,26 @@ by side.
   branch that is not ahead of it is merged. Pictures and HTML of the README
   are left out. When the repository is on two computers, the worktrees and
   the agents are those of both, and the rest is what this computer has.
+- **The topics of a project.** When the repository has
+  [topics](#worktrees), its page begins with them, as a graph or as a board:
+  the switch is at the top right, and the next window opens as you left it.
+  In the graph each theme has a lane, and each card its title, where it stands
+  and a bar for its steps. A solid link comes from something that is there, a
+  dotted one from something that is missing. A board has a column for each
+  stage. A click on a card, or the arrows, choose it: under the graph is what
+  to finish first, in order, what it opens the way to, its steps and its text.
+  "Start an agent" is there for a topic that lacks nothing: it proposes a
+  worktree of the same name and shows you what the agent is asked first.
+  "Go to its agent", or Enter, goes to the one that is on it. A topic belongs
+  to an agent when the branch it is on has the name of the topic, or when the
+  file of the topic names that branch. What is finished is folded, unless
+  something that is not needs it; the board folds what was put aside too.
+- **Agents at work, as it happens.** On that page the card of a topic says what
+  its agent is doing now, such as "Edits view.rs" or "Runs cargo test", and "At
+  work now" has every agent of the project, on every computer. Only the name of
+  a file, of a program or of a common task is ever shown, never the rest of a
+  command nor what a file holds.
+  It is told by Claude Code only: another agent is shown as at work.
 - **Folded repositories.** A repository where nothing is active is folded to
   its name: no session runs there, no question waits, no worktree is ready to
   be merged. Beside its name are how many working trees it hides and, if you
@@ -183,7 +203,10 @@ The folder `.gypaete/topics` of a repository can say what the project works on,
 one small text file for each topic: what it is for, its stage, its steps.
 `gypaete topic list`, typed in the repository, lists them, and `gypaete topic
 --help` says how they are written and changed, by hand or by an agent. They are
-as public as the repository. The window does not show them yet.
+as public as the repository. A topic can have a theme and need other topics. The
+page of the project shows them, those of the main working tree with what each
+branch made of its own, and an agent that starts there is told to keep them up to
+date.
 
 The menu of the line of a worktree removes it with its tabs, once it has said
 whether its commits are in the branch of the main working tree. The menu of a

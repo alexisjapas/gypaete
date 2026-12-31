@@ -1,7 +1,7 @@
 # The roadmap of a project as a graph
 
 - Kind: feature
-- Stage: development
+- Stage: trial
 - Meant to last: yes
 - Theme: Following projects
 - Needs: project-page, topics
@@ -14,8 +14,8 @@ for it on 2026-12-31 and chose among four drawings.
 
 - [x] Choose between drawings
 - [x] The theme of a topic, and what it needs (ADR-0066)
-- [ ] The graph and the board on the page of a project
-- [ ] What each agent is doing, in a few words (ADR-0067)
+- [x] The graph and the board on the page of a project
+- [x] What each agent is doing, in a few words (ADR-0067)
 - [ ] Used every day on several projects
 
 ## What is left

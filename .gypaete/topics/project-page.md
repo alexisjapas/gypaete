@@ -12,5 +12,5 @@ what waits. It comes first in the order decided on 2026-12-31.
 
 - [x] What the daemon tells of a project
 - [x] The page in the window
-- [ ] The topics of the project on it
+- [x] The topics of the project on it
 - [ ] Used every day on several projects

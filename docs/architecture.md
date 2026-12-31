@@ -363,7 +363,7 @@ not the runtime directory: `$GYPAETE_DATA_DIR` if set, else
 | `theme` | The theme the window was left in, `light` or `dark`. Written by the window, not by the daemon. |
 | `list` | The width the user gave the list of the window, in pixels, and `folded` when it was left folded. Written by the window, not by the daemon. |
 | `settings` | Who draws the title and the buttons of the window (`frame desktop`, `own` or `bare`), whether anything moves in it (`animations on` or `off`), whether the remotes are fetched (`fetches on` or `off`), and the zoom in percent (`zoom 125`). Written by the window, not by the daemon, once a choice is made. |
-| `window.json` | How the last window was left: its size and whether it filled the screen, the tab it showed, or that it showed the page of a project, the tabs that were looked at, the pages of each working tree in their order, which turns of agents were read, of which commits the changes were opened, the comments on them that were not sent, the answers to questions that were not, which review in words was on the screen last, and the points of reviews the user said do not matter. Written by the window, not by the daemon, half a second after one of them changed and when it closes. Written beside itself and renamed. What cannot be read of it is as if it were not there. |
+| `window.json` | How the last window was left: its size and whether it filled the screen, the tab it showed, or that it showed the page of a project, whether topics are a board there, the tabs that were looked at, the pages of each working tree in their order, which turns of agents were read, of which commits the changes were opened, the comments on them that were not sent, the answers to questions that were not, which review in words was on the screen last, and the points of reviews the user said do not matter. Written by the window, not by the daemon, half a second after one of them changed and when it closes. Written beside itself and renamed. What cannot be read of it is as if it were not there. |
 | `repositories.lock` | Locked while that list is changed, so that two daemons sharing the directory do not lose each other's change. |
 | `agents.json` | Which agents the user wants offered where one is started, and which one is preferred ([ADR-0025](adr/0025-the-daemon-knows-which-agents-are-offered.md)). Not there until a choice is made. Written beside itself and renamed. A file that cannot be read is left as it is: the agents are not listed until it is dealt with. |
 | `ready.json` | The worktrees that were said to be ready to be merged ([ADR-0028](adr/0028-the-agent-of-a-worktree-says-it-is-ready-to-merge.md)): the path of each, the commit it was said of, what was done, the session it was said from, and the card of its author for the user ([ADR-0059](adr/0059-a-review-in-words-tells-what-was-checked-from-what-is-claimed.md)), cut at 1200 characters a heading; and where its review is ([ADR-0058](adr/0058-an-agent-that-did-not-write-a-change-reviews-it.md)): its step and round, the commit it read, its reviewer and its author, the verdict, with each point and what the author answered, and the commit the user agreed to merge once it is reviewed, with its repository and worktree ([ADR-0064](adr/0064-merge-waits-for-the-review-at-work-unless-asked-not-to.md)). Written beside itself and renamed, under the lock `ready.lock`. A file that cannot be read is left as it is: nothing is shown as ready until it is dealt with. |
@@ -473,8 +473,10 @@ for the daemon to name. `ProposeWorktree` asks for a name nothing has, to
 put to the user first. `ListChanges` tells which files changed in a worktree,
 and `ReadChange` the lines of one of them, part by part; `CommitChanges`
 commits those that are not committed. `ReadOverview` tells a repository at a
-glance: its branches, how many commits each day had and its README
-([ADR-0065](adr/0065-a-project-opens-on-a-page-of-its-own.md)). `TellAgent` hands
+glance: its branches, how many commits each day had, its README
+([ADR-0065](adr/0065-a-project-opens-on-a-page-of-its-own.md)) and the files of
+its [topics](#topics). `NextActivity` is answered once what an agent is doing is
+no longer what the client has seen. `TellAgent` hands
 the agent of a session a message of its user, if it is at rest. The branch of a
 worktree is given another name by
 `RenameBranch`, and `RelocateRepository` tells where a repository is now
@@ -828,6 +830,15 @@ sequenceDiagram
   sub-agents, and the session carries it. `/model` runs no hook, so the
   model it chose is told by the next tool call or end of turn. Codex gives it
   to every hook. The tab that is shown writes it after its name.
+- **What it is doing** ("Edits view.rs"), for Claude Code only
+  ([ADR-0067](adr/0067-an-agent-tells-what-it-is-doing-in-words-that-hold-nothing-of-it.md), *proposed*).
+  The hook that runs before a tool makes a few words of it in its own process:
+  the kind of the tool, and at most the name of a file, of a program or of a
+  task. They go to the daemon, which keeps the last ones of each session in
+  memory until its turn ends, and gives them to no host, file or log. A client
+  asks for the next ones with `NextActivity`, and is answered when there are
+  some. The window asks after it has drawn a page of a project where an agent
+  works, so nothing is sent while no such page is seen.
 - **Showing it.** `gypaete list` shows the status and a few words that came
   with it: what is waited for, or the first line of what the agent last
   said. In the desktop application the tab of a session has a mark in the
@@ -1820,7 +1831,7 @@ one that is shown is brought into sight. From the list and the tabs:
 A click on the name of a repository opens **the page of the project**
 ([ADR-0065](adr/0065-a-project-opens-on-a-page-of-its-own.md)), in the place of
 the terminals; the sign before the name folds the repository. In the folded
-list a click on the upright name opens it too. The page has, from its top: the
+list a click on the upright name opens it too. Without topics it has, from its top: the
 last commit, a bar for each of the last 84 days and a few numbers; what waits
 for the user, when something does; the working trees with their agents; the
 other branches, those that are merged by their names only; and the README. The
@@ -1837,6 +1848,19 @@ repository changed, when an agent there stops working, and when the window is
 active again: never on a timer. A commit made in another program is therefore
 seen at the next of these. A daemon of before does not know the request: the
 page says so, and shows what it can.
+
+In a project that has [topics](#topics) the page begins with a sentence on how
+the work stands, then what waits, the topics as a graph or as a board, the topic
+that is looked at beside the agents at work, and the working trees, those on no
+topic apart. The last commit, the days and the numbers come after. What each
+topic needs, lacks and opens the way to is worked out by `roadmap`, and where the
+cards and the links are by `layout`, both in `gypaete-topics` and without any UI
+type: links go between the cards, never under one. The window only draws them
+(`workspace/project/graph.rs`), and works them out again when the files, the
+agents or the width changed. An agent is on a topic when its branch has the name of the
+topic, or when the file names its branch. Nothing on the page is
+done without the user: starting an agent opens the prompt for a new worktree,
+which shows the first request that will be sent.
 
 The edge of the list is dragged to give it another width. Two clicks there,
 or on the marble under its last line, make it as wide as what is written in
@@ -1968,7 +1992,7 @@ power, leaves what the stop before wrote, or nothing.
 
 ### Topics
 
-**Exists today:** the format and the commands. **Planned:** all the rest.
+**Exists today**, but for a home that shows those of all projects.
 
 The topics of a project
 ([ADR-0066](adr/0066-each-topic-of-a-project-is-a-small-file-of-its-repository.md))
@@ -1978,6 +2002,14 @@ a list of what is to be corrected and where, and changes only the line it is
 asked to change. A file over 64 KB, one that is not UTF-8 and a symbolic link
 are not read. `gypaete topic` runs it on the working tree it is typed in, which
 it finds with git, and neither asks nor starts the daemon.
+
+For the page of a project, the daemon hands over the files as they are, with
+`ReadOverview`: those of the main working tree, and of each branch what it changed
+of those it works on or that main does not have, read from its worktree or from its last commit. At most 200 files and 1 MiB
+are told, with how many were left out. A topic that others need counts as there
+once *main* says it is in trial or shipped, and one that has no file is taken as
+there. The hook that starts an agent tells it of the topics where the working tree
+has some, and says nothing elsewhere.
 
 ## Security model
 
@@ -2039,7 +2071,7 @@ it finds with git, and neither asks nor starts the daemon.
 | `gypaete-tray` | Binary `gypaete-tray`: the icon of the notification area, with its drawings. | Exists today, on Linux |
 | `gypaete-link` | Binary `gypaete-link`: the link to the other computers of the user, over iroh, and their pairing. The only crate with iroh and tokio. | Exists today, on Linux, without the icon |
 | `gypaete-agents` | Agent adapters: how to start an agent so that it reports its status, and what its reports mean. | Exists today, for Claude Code |
-| `gypaete-topics` | The topics of a project: the format of their files. No dependency on the daemon, on git or on a UI. | Exists today |
+| `gypaete-topics` | The topics of a project: the format of their files, what each lacks, and where the graph has them. No dependency on the daemon, on git or on a UI. | Exists today |
 | `gypaete-git` | Git and GitHub layer: the `git` program behind a trait. | Exists today, for worktrees; the rest in milestones 3 and 6 |
 
 Dependency direction: UI crates depend on `gypaete-client`; `gypaete-client`

@@ -1,7 +1,7 @@
 # Topics and their stages
 
 - Kind: feature
-- Stage: development
+- Stage: trial
 - Meant to last: yes
 - Theme: Following projects
 
@@ -13,8 +13,8 @@ that live with the code and that agents keep up to date.
 - [x] The format of a file, and what it never holds
 - [x] The commands that read and change them
 - [x] The decision accepted (ADR-0066)
-- [ ] Agents are told of the topics when they start
-- [ ] Gypaete reads those of main and of each branch
+- [x] Agents are told of the topics when they start
+- [x] Gypaete reads those of main and of each branch
 - [ ] Kept true through two weeks of real work
 
 ## What is left
