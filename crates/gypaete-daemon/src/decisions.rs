@@ -13,7 +13,6 @@
 //! that runs git, it is called from a thread of its own.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -25,6 +24,8 @@ use gypaete_proto::{
 use gypaete_topics::{
     DIRECTORY, LINES_TOLD as OF_A_TOPIC, RECORDS, Record, Topic, record_number, roadmap,
 };
+
+use sha2::{Digest as _, Sha256};
 
 use crate::overview::{inside, text_of};
 use crate::questions::DOCUMENT_BYTES;
@@ -709,10 +710,21 @@ fn beginning(path: &Path) -> Option<(String, u64)> {
     std::fs::File::open(path)
         .and_then(|file| file.take(BEGINNING).read_to_end(&mut bytes))
         .ok()?;
-    let mut edition = DefaultHasher::new();
-    (found.len(), &bytes).hash(&mut edition);
+    let edition = edition(found.len(), &bytes);
+    Some((text_of(bytes), edition))
+}
+
+/// The number of a file of this length that begins so. It is kept on disk
+/// and compared between computers: it is the same for every build.
+fn edition(length: u64, beginning: &[u8]) -> u64 {
+    let digest = Sha256::new()
+        .chain_update(length.to_be_bytes())
+        .chain_update(beginning)
+        .finalize();
+    let number = digest.iter().take(8);
+    let number = number.fold(0, |number, byte| number << 8 | u64::from(*byte));
     // Never the one that stands for no record.
-    Some((text_of(bytes), edition.finish() | 1))
+    number | 1
 }
 
 #[cfg(test)]

@@ -1276,6 +1276,21 @@ fn step_from_text(step: &str, words: String, by: Option<u64>) -> Result<Question
     })
 }
 
+/// The entries of a list of the file. One that cannot be read, as when a
+/// later version wrote it, is left out: the others are the user's still.
+fn readable<'a, T>(
+    entries: impl IntoIterator<Item = &'a Value>,
+    read: impl Fn(&Value) -> Result<T, String>,
+) -> Vec<T> {
+    let read = entries.into_iter().map(read);
+    read.filter_map(|entry| {
+        entry
+            .inspect_err(|why| log::warn!("{FILE_NAME}: {why}, which is left out"))
+            .ok()
+    })
+    .collect()
+}
+
 fn parse(text: &str) -> Result<All, String> {
     let value: Value = serde_json::from_str(text).map_err(|error| error.to_string())?;
     records::check_version(&value, FILE_VERSION)?;
@@ -1285,58 +1300,47 @@ fn parse(text: &str) -> Result<All, String> {
             .and_then(Value::as_array)
             .ok_or_else(|| format!("it holds no {key}"))
     };
-    let questions = list("questions")?
-        .iter()
-        .map(question_from_json)
-        .collect::<Result<Vec<_>, _>>()?;
-    let follow_ups = list("follow_ups")?
-        .iter()
-        .map(|entry| {
-            Ok(FollowUp {
-                id: number(entry, "id").ok_or("a point in it has no number")?,
+    let asked = list("questions")?;
+    let points = list("follow_ups")?;
+    // A file from before there were sheets has none, nor are there answers to
+    // what is written in one from before those.
+    let optional = |key: &str| value.get(key).and_then(Value::as_array);
+    let told = optional("sheets").map_or(&[][..], Vec::as_slice);
+    let answered = optional("decided").map_or(&[][..], Vec::as_slice);
+    // Whatever the file says, no number is given twice, nor is that of an
+    // entry that is left out.
+    let entries = asked.iter().chain(points).chain(told).chain(answered);
+    let highest = entries.filter_map(|entry| number(entry, "id")).max();
+    let highest = highest.unwrap_or(0);
+
+    let questions = readable(asked, question_from_json);
+    let follow_ups = readable(points, |entry| {
+        Ok(FollowUp {
+            id: number(entry, "id").ok_or("a point in it has no number")?,
+            repository: string(entry, "repository"),
+            worktree: string(entry, "worktree"),
+            session: session(entry, "session"),
+            text: string(entry, "text"),
+            created_unix_ms: number(entry, "created_unix_ms").unwrap_or(0),
+            done_unix_ms: number(entry, "done_unix_ms"),
+        })
+    });
+    let sheets = readable(told, |entry| {
+        Ok(Told {
+            sheet: Sheet {
+                id: number(entry, "id").ok_or("a sheet in it has no number")?,
+                session: Some(session(entry, "session").ok_or("a sheet in it is nobody's")?),
                 repository: string(entry, "repository"),
                 worktree: string(entry, "worktree"),
-                session: session(entry, "session"),
-                text: string(entry, "text"),
-                created_unix_ms: number(entry, "created_unix_ms").unwrap_or(0),
-                done_unix_ms: number(entry, "done_unix_ms"),
-            })
+                agent: string(entry, "agent"),
+                title: string(entry, "title"),
+                told_unix_ms: number(entry, "told_unix_ms").unwrap_or(0),
+                seen_unix_ms: number(entry, "seen_unix_ms"),
+            },
+            text: string(entry, "text"),
         })
-        .collect::<Result<Vec<_>, String>>()?;
-    // A file from before there were sheets has none.
-    let sheets = value.get("sheets").and_then(Value::as_array);
-    let sheets = sheets
-        .into_iter()
-        .flatten()
-        .map(|entry| {
-            Ok(Told {
-                sheet: Sheet {
-                    id: number(entry, "id").ok_or("a sheet in it has no number")?,
-                    session: Some(session(entry, "session").ok_or("a sheet in it is nobody's")?),
-                    repository: string(entry, "repository"),
-                    worktree: string(entry, "worktree"),
-                    agent: string(entry, "agent"),
-                    title: string(entry, "title"),
-                    told_unix_ms: number(entry, "told_unix_ms").unwrap_or(0),
-                    seen_unix_ms: number(entry, "seen_unix_ms"),
-                },
-                text: string(entry, "text"),
-            })
-        })
-        .collect::<Result<Vec<_>, String>>()?;
-    // Nor are there answers to what is written in one from before those.
-    let decided = value.get("decided").and_then(Value::as_array);
-    let decided = decided.into_iter().flatten().map(decided::from_json);
-    let decided = decided.collect::<Result<Vec<_>, String>>()?;
-    // Whatever the file says, no number is given twice.
-    let highest = questions
-        .iter()
-        .map(|kept| kept.question.id)
-        .chain(follow_ups.iter().map(|one| one.id))
-        .chain(sheets.iter().map(|told| told.sheet.id))
-        .chain(decided.iter().map(|one| one.answer.id))
-        .max()
-        .unwrap_or(0);
+    });
+    let decided = readable(answered, decided::from_json);
     Ok(All {
         next: number(&value, "next").unwrap_or(1).max(highest + 1),
         questions,
@@ -2020,7 +2024,7 @@ mod tests {
         let id = bench.ask(&here, "Merge together").expect("it is asked");
         bench.questions = None;
         let text = std::fs::read_to_string(bench.file()).expect("it is there");
-        for unusable in ["{", r#"{"version":2}"#, &text.replace("open", "ajar")] {
+        for unusable in ["{", r#"{"version":2}"#] {
             std::fs::write(bench.file(), unusable).expect("write");
             bench.start_again();
             assert_eq!(bench.questions().list(), QuestionList::default());
@@ -2031,5 +2035,28 @@ mod tests {
         std::fs::write(bench.file(), &text).expect("write");
         bench.start_again();
         assert_eq!(bench.step(id), QuestionStep::Open);
+    }
+
+    #[test]
+    fn an_entry_that_cannot_be_read_is_left_out_alone() {
+        let mut bench = Bench::new();
+        let here = session("1", "bones");
+        let kept = bench.ask(&here, "Merge together").expect("it is asked");
+        let left_out = bench.ask(&here, "Then what").expect("it is asked");
+        bench.questions = None;
+        let text = std::fs::read_to_string(bench.file()).expect("it is there");
+        let mut file: Value = serde_json::from_str(&text).expect("it is JSON");
+        let questions = file["questions"].as_array_mut().expect("a list");
+        let last = questions.iter_mut().find(|one| one["id"] == left_out);
+        last.expect("it is there")["step"] = json!("ajar");
+        file["next"] = json!(1);
+        file["decided"] = json!([{ "id": left_out + 5, "to": "1", "choice": "perhaps" }]);
+        std::fs::write(bench.file(), file.to_string()).expect("write");
+        bench.start_again();
+        let list = bench.questions().list();
+        let ids: Vec<u64> = list.questions.iter().map(|one| one.id).collect();
+        assert_eq!((ids, list.decided.len()), (vec![kept], 0));
+        // Its number is not given to another.
+        assert_eq!(bench.questions().next_id(), left_out + 6);
     }
 }

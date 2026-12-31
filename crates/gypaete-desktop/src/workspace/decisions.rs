@@ -29,7 +29,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AppContext as _, Context, Entity, Focusable as _, ListAlignment, ListState, Subscription,
+    AppContext as _, Context, Entity, Focusable as _, ListAlignment, ListState, Subscription, Task,
     Window, px,
 };
 use gypaete_client::{
@@ -55,6 +55,9 @@ const AT_ONCE: usize = 2;
 /// What was read of a project is good enough for this long when the user
 /// comes back to the window.
 const FRESH: Duration = Duration::from_secs(60);
+/// A repository that has not answered after so long is not waited for: what
+/// is known of it is shown.
+const PATIENCE: Duration = Duration::from_secs(10);
 
 /// One decision that waits.
 #[derive(Clone, Copy, Debug)]
@@ -80,6 +83,10 @@ struct Written {
     /// The answers that were known to have come back when it was last asked
     /// for: what it tells is from after their agents were done.
     saw: HashSet<Known>,
+    /// It takes, or took the last time, longer than [`PATIENCE`].
+    is_late: bool,
+    /// Notes that it does, once, unless it answers first.
+    patience: Option<Task<()>>,
 }
 
 /// An answer that came back: its number, and when it was given, as the same
@@ -121,6 +128,12 @@ pub(super) struct Decisions {
     asking: Option<Starting>,
     /// Those whose agent is being started, until its session is there.
     starting: Vec<Starting>,
+    /// The repositories that answer only after so long.
+    #[cfg(test)]
+    delays: HashMap<String, Duration>,
+    /// How many times each repository was asked for.
+    #[cfg(test)]
+    readings: HashMap<String, usize>,
 }
 
 struct Starting {
@@ -152,13 +165,6 @@ impl Decisions {
         self.open = None;
     }
 
-    /// The user agreed to start the agent that is asked this.
-    pub(super) fn is_started(&mut self, request: &str) {
-        let asking = self.asking.take();
-        let asking = asking.filter(|asking| asking.request == request);
-        self.starting.extend(asking);
-    }
-
     /// What the user wrote for a decision and did not give, or gave to an
     /// agent that did not write it down.
     fn words_for(
@@ -175,16 +181,17 @@ impl Decisions {
 
 /// Whether what is written is out of the hands of the user.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Out {
+enum Out<'a> {
     No,
     /// Somebody has it.
     Yes,
-    /// It came back: what is written since is what counts.
-    Until(Known),
+    /// It came back from the agent of a repository: what is written there
+    /// since is what counts.
+    Until(&'a str, Known),
 }
 
 /// Whether a question stands for what is written in the record it is about.
-fn out_by_question(question: &Question) -> Out {
+fn out_by_question(question: &Question) -> Out<'_> {
     match question.step {
         QuestionStep::Open | QuestionStep::Held(_) => Out::Yes,
         QuestionStep::Written
@@ -192,7 +199,7 @@ fn out_by_question(question: &Question) -> Out {
         | QuestionStep::InTerminal(_)
         | QuestionStep::ByHand => {
             if question.let_go {
-                Out::Until((question.id, question.step_unix_ms))
+                Out::Until(&question.repository, (question.id, question.step_unix_ms))
             } else {
                 Out::Yes
             }
@@ -201,10 +208,10 @@ fn out_by_question(question: &Question) -> Out {
     }
 }
 
-fn out_by_answer(answer: &DecisionAnswer) -> Out {
+fn out_by_answer(answer: &DecisionAnswer) -> Out<'_> {
     match answer.step {
         AnswerStep::Held(_) | AnswerStep::Written | AnswerStep::Taken => Out::Yes,
-        AnswerStep::Back(_) => Out::Until((answer.id, answer.step_unix_ms)),
+        AnswerStep::Back(_) => Out::Until(&answer.repository, (answer.id, answer.step_unix_ms)),
     }
 }
 
@@ -325,18 +332,17 @@ impl Workspace {
         out.all(|out| match out {
             Out::No => true,
             Out::Yes => false,
-            Out::Until(known) => self.is_read_since(project, known),
+            Out::Until(at, known) => self.is_read_since(at, known),
         })
     }
 
-    /// Whether a project was read since an answer came back, wherever it can
-    /// be.
-    fn is_read_since(&self, project: &str, known: Known) -> bool {
-        let mut names = self.repositories_of(project).into_iter();
-        names.all(|name| {
-            let written = self.decisions.written.get(name);
-            written.is_some_and(|written| written.saw.contains(&known)) || !self.can_be_read(name)
-        })
+    /// Whether the repository where an agent was at work was read since its
+    /// answer came back. What that agent wrote down is there: no other
+    /// computer is waited for, nor this one for ever.
+    fn is_read_since(&self, repository: &str, known: Known) -> bool {
+        let written = self.decisions.written.get(repository);
+        written.is_some_and(|written| written.is_late || written.saw.contains(&known))
+            || !self.can_be_read(repository)
     }
 
     fn can_be_read(&self, repository: &str) -> bool {
@@ -351,7 +357,7 @@ impl Workspace {
         let answers = self.answers_in(project).map(out_by_answer);
         let out = questions.map(out_by_question).chain(answers);
         out.filter_map(|out| match out {
-            Out::Until(known) => Some(known),
+            Out::Until(_, known) => Some(known),
             _ => None,
         })
         .collect()
@@ -482,16 +488,28 @@ impl Workspace {
     }
 
     /// Agents are done with what they were answered: asks for what is still
-    /// written where they were.
+    /// written in the project, where that was not asked since. Called again
+    /// at the end of each reading, so what is being read is left alone, and
+    /// each repository is asked for itself only.
     pub(super) fn read_what_was_let_go(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut names = self.all_repositories();
         names.retain(|name| {
             let known = self.came_back_in(self.others.shown_as(name));
             let written = self.decisions.written.get(name);
             // One that is being asked for the first time tells later.
-            written.is_some_and(|written| !known.is_subset(&written.saw))
+            written
+                .is_some_and(|written| !written.listing.is_busy() && !known.is_subset(&written.saw))
         });
-        self.read_decisions(names, window, cx);
+        for name in names {
+            self.is_to_be_read(name);
+        }
+        self.read_next_decisions(window, cx);
+    }
+
+    fn is_to_be_read(&mut self, repository: String) {
+        if !self.decisions.to_read.contains(&repository) {
+            self.decisions.to_read.push(repository);
+        }
     }
 
     /// Has what is written in the projects of some repositories asked for, on
@@ -508,9 +526,7 @@ impl Workspace {
             let all = self.repositories_of(project).into_iter();
             let all: Vec<String> = all.map(str::to_owned).collect();
             for name in all {
-                if !self.decisions.to_read.contains(&name) {
-                    self.decisions.to_read.push(name);
-                }
+                self.is_to_be_read(name);
             }
         }
         self.read_next_decisions(window, cx);
@@ -553,14 +569,39 @@ impl Workspace {
         if !written.listing.begins() {
             return;
         }
+        let late = project.clone();
+        let patience = cx.background_executor().timer(PATIENCE);
+        written.patience = Some(cx.spawn(async move |this, cx| {
+            patience.await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(written) = this.decisions.written.get_mut(&late) {
+                    written.is_late = true;
+                    cx.notify();
+                }
+            });
+        }));
         let other_mains = self.other_mains(&project);
         let saw = self.came_back_in(self.others.shown_as(&project));
         let daemons = self.daemons();
         let asked = project.clone();
+        #[cfg(test)]
+        let delay = {
+            let readings = self.decisions.readings.entry(project.clone());
+            let readings = readings.or_default();
+            *readings += 1;
+            // Or the test that sees it would not end either.
+            assert!(*readings < 500, "{project} is read without end");
+            let delay = self.decisions.delays.get(&project);
+            delay.map(|delay| cx.background_executor().timer(*delay))
+        };
         let reading =
             cx.background_spawn(async move { daemons.read_decisions(&asked, &other_mains) });
         cx.spawn_in(window, async move |this, cx| {
             let read = reading.await;
+            #[cfg(test)]
+            if let Some(delay) = delay {
+                delay.await;
+            }
             let _ = this.update_in(cx, |this, window, cx| {
                 // It was forgotten meanwhile: nothing is kept of it.
                 let is_listed = this.worktree(&Place::new(&project, "")).is_some();
@@ -571,6 +612,10 @@ impl Workspace {
                     }
                     // Also when it failed: what was known waits again.
                     written.saw = saw;
+                    // Still there: it answered in time.
+                    if let Some(patience) = written.patience.take() {
+                        written.is_late &= patience.is_ready();
+                    }
                     written.trouble = None;
                     match read {
                         Ok(list) => {
@@ -645,10 +690,38 @@ impl Workspace {
         self.say_it_changed(window, cx);
     }
 
+    /// Whether the agent of a prompt can be started, now that the user agrees
+    /// to: one that is started for an answer only while what is answered
+    /// still waits, as it was read. What they wrote is kept.
+    pub(super) fn can_start_for(
+        &mut self,
+        request: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let asking = self.decisions.asking.take();
+        let Some(asking) = asking.filter(|asking| asking.request == request) else {
+            return true;
+        };
+        let now = self.find_decision(&asking.about);
+        let waits = now.is_some_and(|(_, decision)| {
+            decision.reads_as(&asking.decision)
+                && self.is_still_to_decide(&asking.about.project, decision)
+        });
+        if waits {
+            self.decisions.starting.push(asking);
+        } else {
+            self.say_it_changed(window, cx);
+        }
+        waits
+    }
+
     fn say_it_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let refusal = Said::Refusal {
             what: "No agent was started".to_owned(),
-            why: "what you answer to changed since you read it. What you wrote is kept".to_owned(),
+            why: "what you answer to changed since you read it, or was answered already. What \
+                  you wrote is kept"
+                .to_owned(),
         };
         self.say(refusal, window, cx);
     }
@@ -1120,6 +1193,20 @@ impl Workspace {
             && written.all(|written| written.read.is_some() && !written.listing.is_busy())
     }
 
+    /// Has a repository answer only after so long, by the clock of the test,
+    /// each time it is asked for from now on.
+    #[cfg(test)]
+    pub(crate) fn delay_decisions(&mut self, repository: &str, delay: Duration) {
+        self.decisions.delays.insert(repository.to_owned(), delay);
+    }
+
+    /// How many times a repository was asked for.
+    #[cfg(test)]
+    pub(crate) fn readings_of(&self, repository: &str) -> usize {
+        let readings = self.decisions.readings.get(repository);
+        readings.copied().unwrap_or_default()
+    }
+
     /// What was written and not given.
     #[cfg(test)]
     pub(crate) fn words_kept(&self) -> Vec<String> {
@@ -1155,20 +1242,22 @@ mod tests {
 
     #[test]
     fn a_question_stands_for_its_record_until_its_agent_is_done_with_the_answer() {
-        let out = |step: QuestionStep, let_go: bool| {
-            out_by_question(&Question {
+        let is_out = |step: QuestionStep, let_go: bool, expected: Out<'_>| {
+            let question = Question {
                 id: 7,
+                repository: "app".to_owned(),
                 step,
                 step_unix_ms: 12,
                 let_go,
                 ..Question::default()
-            })
+            };
+            assert_eq!(out_by_question(&question), expected, "{question:?}");
         };
-        assert_eq!(out(QuestionStep::Open, false), Out::Yes);
-        assert_eq!(out(QuestionStep::Taken, false), Out::Yes);
-        assert_eq!(out(QuestionStep::Taken, true), Out::Until((7, 12)));
-        assert_eq!(out(QuestionStep::PutAway, false), Out::No);
-        assert_eq!(out(QuestionStep::Withdrawn(String::new()), false), Out::No);
+        is_out(QuestionStep::Open, false, Out::Yes);
+        is_out(QuestionStep::Taken, false, Out::Yes);
+        is_out(QuestionStep::Taken, true, Out::Until("app", (7, 12)));
+        is_out(QuestionStep::PutAway, false, Out::No);
+        is_out(QuestionStep::Withdrawn(String::new()), false, Out::No);
     }
 
     #[test]

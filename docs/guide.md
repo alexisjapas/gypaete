@@ -551,9 +551,12 @@ have the decision in its files is given the answer as it is.
 
 Gypaete does not write in your files: the agent writes the answer down where it
 was asked. The decision is out of the list while that agent is at work, also
-when it waits for a permission. If it ends its turn without writing the answer
-down, or is gone, the decision waits for you again, with what you wrote. So does
-a record when an agent asked you about it and did not write your answer down.
+when it waits for a permission or for a task it left in the background. If it
+ends its turn without writing the answer down, or is gone, the decision waits
+for you again, with what you wrote. So does a record when an agent asked you
+about it and did not write your answer down. Only the computer where that agent
+was at work is asked first whether it did, and for no more than ten seconds: if
+it takes longer, the decision is back until it says otherwise.
 
 `gypaete topic decide <topic> "<question>"` adds a line, with `--read` for a
 document of the repository, and `--changes`, `--recommended` and `--refused` for

@@ -94,8 +94,9 @@ impl Workspace {
             cx.notify();
             return;
         }
-        if let (Some(prompt), Some(name)) = (self.naming.take(), asked) {
-            self.decisions.is_started(&prompt.request);
+        if let (Some(prompt), Some(name)) = (self.naming.take(), asked)
+            && self.can_start_for(&prompt.request, window, cx)
+        {
             let program = prompt.program();
             self.new_worktree(prompt.repository, name, &program, window, cx);
         }

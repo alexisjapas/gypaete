@@ -4,7 +4,9 @@
 
 use std::path::{Path, PathBuf};
 
-use gypaete_client::{AnswerStep, Ask, Document, Query, QueryAnswer, QuestionStep};
+use gypaete_client::{
+    AnswerDecision, AnswerStep, Ask, DecisionChoice, Document, Query, QueryAnswer, QuestionStep,
+};
 
 use super::gallery::{WIDE_AND_NARROW, client, path_of, show, turn};
 use super::home::{HARBOR, LANTERN, QUARRY, amend_with_all, ask, make, start, wait_until_read};
@@ -525,6 +527,47 @@ fn what_changed_since_it_was_read_is_asked_again() {
     harness.wait_for_window("it is said", |window| {
         window.naming.is_none() && matches!(window.said, Some(Said::Refusal { .. }))
     });
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn no_agent_is_started_for_what_was_answered_meanwhile() {
+    let mut harness = Harness::start("printf one; cat");
+    start(&mut harness);
+    make_both(&mut harness);
+    harness.install_agent("claude");
+    let agent = agent_that_listens(&mut harness, "harbor", "lights", "Light the quay");
+    turn(&mut harness, &agent, None);
+    open_home(&mut harness, 2);
+    harness.click_on(&format!("waits:decision:{RECORD}"));
+    harness.click_on("answer-in-words");
+    harness.press("y e s");
+    harness.click_on("accept");
+    assert!(harness.act_for(|window| window.naming.is_some()));
+
+    // Another window gives it to an agent, while this one asks for a name.
+    let other = client(&harness);
+    let written = other.read_decisions("harbor", &[]).expect("read").decisions;
+    let decision = written.into_iter().find(|one| one.document == RECORD);
+    let answer = AnswerDecision {
+        decision: decision.expect("it is there"),
+        elsewhere: false,
+        choice: DecisionChoice::Accept,
+        words: String::new(),
+        to: agent.clone(),
+        told: "I accept.".to_owned(),
+        given: true,
+    };
+    other.decide(answer).expect("it is taken");
+    wait_for_answers(&mut harness, &["taken"]);
+    assert!(harness.act_for(|window| window.naming.is_some()));
+    let tabs = harness.act_for(|window| window.sessions.len());
+    read_and_start(&mut harness);
+    assert!(harness.act_for(|window| matches!(window.said, Some(Said::Refusal { .. }))));
+    assert_eq!(harness.act_for(|window| window.words_kept()), ["yes"]);
+    assert_eq!(harness.act_for(|window| window.sessions.len()), tabs);
+    let worktrees = other.list_worktrees("harbor").expect("listed");
+    assert!(!worktrees.iter().any(|known| known.name == "decide-0012"));
 }
 
 #[test]
