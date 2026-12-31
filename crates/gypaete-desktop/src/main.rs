@@ -78,6 +78,16 @@ pub(crate) fn describe(error: &dyn std::error::Error) -> String {
     description
 }
 
+/// Why a daemon that is too old for what it was asked did not do it: `here`
+/// for the one of this computer, which the user can restart, and for
+/// another computer which Gypaete it has and that it is to be updated.
+pub(crate) fn too_old(error: &gypaete_client::ClientError, here: &str) -> String {
+    match error {
+        gypaete_client::ClientError::OlderThere { .. } => describe(error),
+        _ => here.to_owned(),
+    }
+}
+
 fn main() -> ExitCode {
     software::built_from(option_env!("GYPAETE_COMMIT"));
     let options = match cli::parse(std::env::args_os().skip(1)) {

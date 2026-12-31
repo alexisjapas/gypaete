@@ -90,6 +90,8 @@ pub(crate) use self::beside::Side;
 use self::bones::Bones;
 #[cfg(test)]
 pub(crate) use self::computers_page::Step as PairingStep;
+#[cfg(test)]
+pub(crate) use self::computers_page::version_in_words;
 pub(crate) use self::connection::{Connection, Connector, DaemonBuild, Reopen};
 pub(crate) use self::dialogs::{Compared, Said};
 pub(crate) use self::ending::End;

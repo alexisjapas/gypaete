@@ -412,15 +412,13 @@ impl Workspace {
         if of.is_empty() {
             return None;
         }
-        let names: Vec<&str> = of
+        let said: Vec<String> = of
             .iter()
-            .map(|computer| computer.unwrap_or("this computer"))
+            .map(|computer| self.older_gypaete(*computer))
             .collect();
         Some(format!(
-            "The daemon of {} is older than this window: it does not tell of the topics, of what \
-             was committed nor of what a project is. \u{201c}gypaete daemon restart\u{201d} \
-             replaces it, and the sessions keep running.",
-            names.join(" and that of ")
+            "{} Until then the topics, what was committed and what a project is are not told.",
+            said.join(" ")
         ))
     }
 

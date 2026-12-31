@@ -800,3 +800,149 @@ fn a_computer_is_paired_closed_and_forgotten_from_the_page_of_the_computers() {
     });
     assert!(!laptop.book().contains("\"key\""), "{}", laptop.book());
 }
+
+/// A stand-in for the daemon of the paired computer `name`, which says that
+/// it is `software`, has one repository, and knows of nothing that came
+/// after the worktrees.
+fn serve_daemon(harness: &Harness, name: &str, software: &str) {
+    use gypaete_proto::handshake::{self, Protocol, Told};
+    use gypaete_proto::{ClientMessage, ClientRequest, ServerMessage, ServerReply};
+    use gypaete_proto::{ErrorCode, ErrorReply, Receiver, Sender};
+
+    let there = harness.connector.runtime_dir.path().join("computers");
+    let directory = there.join(name);
+    std::fs::create_dir_all(&directory).expect("create its directory");
+    let listener = UnixListener::bind(directory.join("daemon.sock")).expect("listen");
+    let (repository, software) = (format!("{name}-tools"), software.to_owned());
+    std::thread::spawn(move || {
+        while let Ok((mut stream, _)) = listener.accept() {
+            if handshake::accept(&mut stream, Protocol::Client, Told::software(&software)).is_err()
+            {
+                continue;
+            }
+            let writing = stream.try_clone().expect("the same stream");
+            let mut requests = Receiver::<_, ClientMessage>::new(BufReader::new(stream));
+            let mut replies = Sender::<_, ServerMessage>::new(writing);
+            while let Ok(message) = requests.receive() {
+                let reply = match message.request {
+                    ClientRequest::Subscribe => ServerReply::Ok,
+                    ClientRequest::ListSessions => ServerReply::Sessions(Vec::new()),
+                    ClientRequest::ListWorktrees { .. } => {
+                        ServerReply::Worktrees(vec![gypaete_client::WorktreeInfo {
+                            repository: repository.clone(),
+                            path: format!("/home/user/{repository}"),
+                            branch: "main".to_owned(),
+                            ..Default::default()
+                        }])
+                    }
+                    ClientRequest::ListRepositories => {
+                        ServerReply::Repositories(vec![gypaete_client::RepositoryInfo {
+                            name: repository.clone(),
+                            path: format!("/home/user/{repository}"),
+                            review: false,
+                            first_commits: Vec::new(),
+                        }])
+                    }
+                    _ => ServerReply::Error(ErrorReply::new(
+                        ErrorCode::Unsupported,
+                        "it does not know this request",
+                    )),
+                };
+                let reply = ServerMessage::Reply {
+                    to: message.id,
+                    reply,
+                };
+                if replies.send(&reply).is_err() {
+                    break;
+                }
+            }
+        }
+    });
+}
+
+/// Each paired computer says its version on the page of the computers, and
+/// one that is behind or ahead says so. What it is too old for is said
+/// where the user meets it, with its version.
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_computer_that_is_behind_says_so_and_what_it_cannot_do() {
+    use crate::workspace::version_in_words;
+    use gypaete_client::software::{Release, Version};
+
+    let mut harness = Harness::start("cat");
+    harness.resize(1160., 720.);
+    let here = Version::HERE;
+    let ahead = format!("{}.{}.{}", here.major, here.minor, here.patch + 1);
+    serve_daemon(
+        &harness,
+        "tower",
+        &gypaete_client::software::named("gypaete"),
+    );
+    serve_daemon(&harness, "attic", "gypaete 0.0.0");
+    serve_daemon(&harness, "cabin", &format!("gypaete {ahead} (1a2b3c4)"));
+    let link = serve_link(&harness.connector.runtime_dir.path().join("link.sock"));
+    let paired = |name: &str| serde_json::json!({"name": name, "in": 0, "out": 1, "nearby": true});
+    let status = serde_json::json!({
+        "accepting": true,
+        "name": "laptop",
+        "build": gypaete_client::build_of(&gypaete_client::link_program()),
+        "computers": [paired("tower"), paired("attic"), paired("cabin")],
+    });
+    link.send(status.to_string()).expect("the link is there");
+    harness.wait_for_window("the three are reached", |window| {
+        window.others.computers.len() == 3 && window.others.computers.iter().all(|it| it.answers())
+    });
+
+    let said = harness.act_for(|window| {
+        let computers = window.others.computers.iter();
+        computers.map(version_in_words).collect::<Vec<_>>()
+    });
+    assert_eq!(
+        said,
+        [
+            Some((format!("Gypaete {}", Release::here()), false)),
+            Some((
+                format!(
+                    "Gypaete 0.0.0, behind this computer, which has {here}: update it, the two \
+                     may not understand each other"
+                ),
+                true
+            )),
+            Some((
+                format!(
+                    "Gypaete {ahead} (1a2b3c4), ahead of this computer, which has {here}: it \
+                     works, less what is new there"
+                ),
+                true
+            )),
+        ]
+    );
+    harness.click_on("indicator");
+    harness.wait_for_window("the page is shown", Workspace::computers_are_shown);
+    harness.picture("computers-versions");
+
+    // Its page of a project says which computer is too old for it.
+    harness.click_on("name:attic/attic-tools");
+    harness.wait_for_window("its daemon does not know of projects", |window| {
+        window.project_has_trouble()
+    });
+    harness.picture("project-of-an-older-computer");
+    let why = harness.act_for(|window| window.older_gypaete(Some("attic")));
+    assert_eq!(
+        why,
+        format!(
+            "attic has Gypaete 0.0.0, older than this window, which is {}: update it there.",
+            Release::here()
+        )
+    );
+    // So does what any other request answers.
+    let error = harness.act_for(|window| {
+        let daemons = window.daemons();
+        let refused = daemons.compare_worktree("attic/attic-tools", "fix");
+        crate::describe(&refused.expect_err("it is too old"))
+    });
+    assert!(
+        error.starts_with("attic has Gypaete 0.0.0, which does not know"),
+        "{error}"
+    );
+}

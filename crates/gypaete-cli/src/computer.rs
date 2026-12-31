@@ -136,8 +136,9 @@ pub(crate) fn stop(name: &str) -> Result<(), String> {
     client.stop_daemon().map_err(|error| {
         if error.is_unsupported() {
             format!(
-                "the daemon of {name} is too old to be asked to stop: `gypaete daemon restart` \
-                 there replaces it"
+                "the daemon of {name}, {}, is too old to be asked to stop: `gypaete daemon \
+                 restart` there replaces it",
+                client.daemon()
             )
         } else {
             explain(error)

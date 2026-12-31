@@ -100,6 +100,14 @@ pub enum ClientError {
     /// The daemon answered that it could not do what was asked.
     #[error(transparent)]
     Refused(#[from] ErrorReply),
+    /// Another computer does not know what it was asked: the Gypaete there
+    /// is older than the request (ADR 0050).
+    #[error(
+        "{computer} has Gypaete {there}, which does not know how to do this: update it there, \
+         this computer has {}",
+        software::Release::here()
+    )]
+    OlderThere { computer: String, there: String },
     #[error("the daemon gave an answer that does not fit the question")]
     UnexpectedReply,
     /// No computer of that name is paired with this one (ADR 0051).
@@ -127,7 +135,7 @@ impl ClientError {
     pub fn is_unsupported(&self) -> bool {
         match self {
             Self::Refused(reply) => reply.code == ErrorCode::Unsupported,
-            Self::TooOldToStop => true,
+            Self::TooOldToStop | Self::OlderThere { .. } => true,
             _ => false,
         }
     }
@@ -215,6 +223,8 @@ enum Waiter {
 pub(crate) struct Inner {
     sender: Mutex<Sender<UnixStream, ClientMessage>>,
     stream: UnixStream,
+    /// The paired computer the daemon is on; `None` for this one.
+    computer: Option<String>,
     /// Name and version of the daemon, from the handshake.
     daemon: String,
     /// Which build of its program the daemon said it is; empty when it did
@@ -240,6 +250,27 @@ impl Client {
         software: &str,
         on_event: impl Fn(ClientEvent) + Send + Sync + 'static,
     ) -> Result<Client, ClientError> {
+        Self::open(socket, None, software, on_event)
+    }
+
+    /// The same for the daemon of the paired computer called `computer`, on
+    /// the socket the link gives it: what that daemon is too old to know is
+    /// then said of that computer, as [`ClientError::OlderThere`].
+    pub fn connect_through(
+        socket: &Path,
+        computer: &str,
+        software: &str,
+        on_event: impl Fn(ClientEvent) + Send + Sync + 'static,
+    ) -> Result<Client, ClientError> {
+        Self::open(socket, Some(computer.to_owned()), software, on_event)
+    }
+
+    fn open(
+        socket: &Path,
+        computer: Option<String>,
+        software: &str,
+        on_event: impl Fn(ClientEvent) + Send + Sync + 'static,
+    ) -> Result<Client, ClientError> {
         let connect = |source| ClientError::Connect {
             path: socket.to_owned(),
             source,
@@ -252,6 +283,7 @@ impl Client {
         let inner = Arc::new(Inner {
             sender: Mutex::new(Sender::new(writing)),
             stream,
+            computer,
             daemon: daemon.software,
             daemon_build: daemon.build,
             daemon_replaced: daemon.replaced,
@@ -1135,10 +1167,21 @@ impl Inner {
             return Err(error);
         }
         match replied.recv() {
-            Ok(Ok(ServerReply::Error(error))) => Err(ClientError::Refused(error)),
+            Ok(Ok(ServerReply::Error(error))) => Err(self.refused(error)),
             Ok(reply) => reply,
             // The reading thread ended without answering.
             Err(_) => Err(ClientError::Disconnected),
+        }
+    }
+
+    fn refused(&self, reply: ErrorReply) -> ClientError {
+        match &self.computer {
+            Some(computer) if reply.code == ErrorCode::Unsupported => ClientError::OlderThere {
+                computer: computer.clone(),
+                there: software::Release::of(&self.daemon)
+                    .map_or_else(|| self.daemon.clone(), |release| release.to_string()),
+            },
+            _ => ClientError::Refused(reply),
         }
     }
 

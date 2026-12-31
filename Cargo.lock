@@ -2827,6 +2827,7 @@ dependencies = [
  "gypaete-daemon",
  "gypaete-eye",
  "gypaete-marble",
+ "gypaete-proto",
  "gypaete-term",
  "gypaete-topics",
  "image",

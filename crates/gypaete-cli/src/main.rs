@@ -268,7 +268,7 @@ fn run(command: Command) -> Result<ExitCode, String> {
             };
             let client = connect()?;
             let overview = client.read_overview(&repository).map_err(|error| {
-                if error.is_unsupported() {
+                if error.is_unsupported() && computer::elsewhere().is_none() {
                     "the daemon that runs is older than this program and does not know of \
                      projects: `gypaete daemon restart` replaces it, and its sessions keep running"
                         .to_owned()
