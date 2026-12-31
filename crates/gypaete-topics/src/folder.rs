@@ -21,6 +21,7 @@ const EXTENSION: &str = ".md";
 /// The topics of one working tree.
 #[derive(Clone, Debug)]
 pub struct Topics {
+    top: PathBuf,
     directory: PathBuf,
 }
 
@@ -48,6 +49,8 @@ pub enum TopicsError {
     TooLong(PathBuf),
     #[error("{} is not text in UTF-8", .0.display())]
     NotText(PathBuf),
+    #[error("{} is a link that leads out of the working tree: it is not followed", .0.display())]
+    Outside(PathBuf),
     /// A link could lead anywhere on the computer.
     #[error("{} is not a plain file", .0.display())]
     NotAFile(PathBuf),
@@ -71,8 +74,37 @@ impl Topics {
     #[must_use]
     pub fn of(top: &Path) -> Self {
         Self {
+            top: top.to_owned(),
             directory: top.join(DIRECTORY),
         }
+    }
+
+    /// Refuses a folder that is elsewhere than in the working tree, by a link
+    /// on the way to it: a repository can come from anywhere, and what is out
+    /// of it is neither its to show nor to change. One that does not exist is
+    /// fine, if it would be made inside.
+    fn check_place(&self) -> Result<(), TopicsError> {
+        let cannot = |source| TopicsError::Read {
+            path: self.directory.clone(),
+            source,
+        };
+        let top = match self.top.canonicalize() {
+            Ok(top) => top,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(cannot(error)),
+        };
+        for part in Path::new(DIRECTORY).ancestors() {
+            let path = self.top.join(part);
+            // The link itself is looked at: one that leads nowhere is there.
+            if part.as_os_str().is_empty() || fs::symlink_metadata(&path).is_err() {
+                continue;
+            }
+            let is_inside = path.canonicalize().is_ok_and(|real| real.starts_with(&top));
+            if !is_inside {
+                return Err(TopicsError::Outside(path));
+            }
+        }
+        Ok(())
     }
 
     /// Where the file of a topic is, whether it exists or not.
@@ -95,6 +127,7 @@ impl Topics {
     /// What the topics are called, in the order of the alphabet. None of the
     /// files is read.
     pub fn names(&self) -> Result<Vec<String>, TopicsError> {
+        self.check_place()?;
         let cannot = |source| TopicsError::Read {
             path: self.directory.clone(),
             source,
@@ -119,6 +152,7 @@ impl Topics {
         if !can_be_read(name) {
             return Err(TopicsError::NotAName(name.to_owned()));
         }
+        self.check_place()?;
         let path = self.path(name);
         let cannot = |source: io::Error| match source.kind() {
             io::ErrorKind::NotFound => TopicsError::Missing(name.to_owned()),
@@ -147,6 +181,7 @@ impl Topics {
         if !is_name(name) {
             return Err(TopicsError::NotAName(name.to_owned()));
         }
+        self.check_place()?;
         let path = self.path(name);
         let cannot = |source: io::Error| match source.kind() {
             io::ErrorKind::AlreadyExists => TopicsError::Exists(name.to_owned()),
@@ -171,6 +206,7 @@ impl Topics {
         if !can_be_read(name) {
             return Err(TopicsError::NotAName(name.to_owned()));
         }
+        self.check_place()?;
         let path = self.path(name);
         let beside = self
             .directory

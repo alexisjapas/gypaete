@@ -157,3 +157,40 @@ fn a_branch_is_tied_to_the_topics_that_name_it_or_have_its_name() {
     assert_eq!(on(&entries, "main"), Vec::<&str>::new());
     assert_eq!(on(&entries, ""), Vec::<&str>::new());
 }
+
+#[test]
+fn a_folder_that_a_link_leads_out_of_the_tree_is_neither_read_nor_changed() {
+    let topic = Topic::read("# Page\n\n- Stage: idea\n\nWhy.\n");
+    let is_refused = |topics: &Topics| {
+        let outside = |error: Option<TopicsError>| matches!(error, Some(TopicsError::Outside(_)));
+        assert!(outside(topics.list().err()));
+        assert!(outside(topics.read("page").err()));
+        assert!(outside(topics.write("page", &Topic::read("# Other")).err()));
+        assert!(outside(topics.create("new", &topic).err()));
+    };
+    for link in [".gypaete", DIRECTORY] {
+        let (tree, elsewhere) = (Tree::new(), Tree::new());
+        elsewhere.put("page.md", topic.text());
+        let link = tree.0.join(link);
+        fs::create_dir_all(link.parent().expect("it has one")).expect("a directory");
+        let there = elsewhere
+            .0
+            .join(link.strip_prefix(&tree.0).expect("inside"));
+        std::os::unix::fs::symlink(there, &link).expect("a link");
+        is_refused(&tree.topics());
+        assert_eq!(elsewhere.topics().read("page").expect("read"), topic);
+        assert_eq!(elsewhere.topics().names().expect("read"), ["page"]);
+        // One that leads nowhere yet would be made elsewhere.
+        fs::remove_file(&link).expect("removed");
+        std::os::unix::fs::symlink(elsewhere.0.join("later"), &link).expect("a link");
+        is_refused(&tree.topics());
+    }
+
+    // A link inside of the tree is one of its files as any other.
+    let tree = Tree::new();
+    fs::create_dir_all(tree.0.join("docs/topics")).expect("a directory");
+    fs::create_dir_all(tree.0.join(".gypaete")).expect("a directory");
+    std::os::unix::fs::symlink("../docs/topics", tree.0.join(DIRECTORY)).expect("a link");
+    tree.topics().create("page", &topic).expect("created");
+    assert_eq!(tree.topics().names().expect("read"), ["page"]);
+}
