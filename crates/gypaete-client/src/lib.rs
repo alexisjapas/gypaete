@@ -41,16 +41,16 @@ pub use gypaete_proto::local::{
     MERGING_FOLDER, RUNTIME_DIR_VARIABLE, RuntimeDir, build_of, data_dir_from_env,
 };
 pub use gypaete_proto::{
-    AgentChoice, AgentEvent, AgentEventKind, AgentInfo, AgentModel, Ask, Asked, Candidate, Card,
-    ChangedFile, ChangedLine, ChangedLines, ChangedScene, Combination, CombinedMember,
-    CommitChanges, Comparison, Conflict, CreateSession, Document, ErrorCode, Exit, FileChange,
-    FileExtent, FollowUp, Handover, HandoverStep, InWorktree, LineChange, MergeTogether,
-    MergedTogether, NamedTest, Outcome, Pictures, PicturesStep, Point, PointAnswer, Proposal,
-    Query, QueryAnswer, Question, QuestionChange, QuestionList, QuestionStep, ReadChange,
-    ReadPicture, Readiness, RemoteBranch, RepositoryInfo, Review, ReviewNews, ReviewStep,
-    ReviewedTests, SessionId, SessionInfo, SessionReview, Sheet, StartSession, Status, Tell,
-    Together, TogetherMember, TogetherRequest, TogetherStep, Update, UpdateStep, Usage, UsageLimit,
-    Verdict, WorktreeChanges, WorktreeInfo,
+    AgentChoice, AgentEvent, AgentEventKind, AgentInfo, AgentModel, Ask, Asked, BranchOverview,
+    Candidate, Card, ChangedFile, ChangedLine, ChangedLines, ChangedScene, Combination,
+    CombinedMember, CommitChanges, Comparison, Conflict, CreateSession, Document, ErrorCode, Exit,
+    FileChange, FileExtent, FollowUp, Handover, HandoverStep, InWorktree, LineChange,
+    MergeTogether, MergedTogether, NamedTest, Outcome, Overview, Pictures, PicturesStep, Point,
+    PointAnswer, Proposal, Query, QueryAnswer, Question, QuestionChange, QuestionList,
+    QuestionStep, ReadChange, ReadPicture, Readiness, Readme, RemoteBranch, RepositoryInfo, Review,
+    ReviewNews, ReviewStep, ReviewedTests, SessionId, SessionInfo, SessionReview, Sheet,
+    StartSession, Status, Tell, Together, TogetherMember, TogetherRequest, TogetherStep, Update,
+    UpdateStep, Usage, UsageLimit, Verdict, WorktreeChanges, WorktreeInfo,
 };
 
 pub use crate::computers::{
@@ -593,6 +593,20 @@ impl Client {
         };
         match self.inner.request(request)? {
             ServerReply::Changes(changes) => Ok(changes),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// A repository at a glance (ADR 0065): its branches, how much was
+    /// committed lately and its README. It is given by its name, or an
+    /// absolute path inside it. A daemon older than this client does not
+    /// know of it ([`ClientError::is_unsupported`]).
+    pub fn read_overview(&self, repository: &str) -> Result<Overview, ClientError> {
+        let request = ClientRequest::ReadOverview {
+            repository: repository.to_owned(),
+        };
+        match self.inner.request(request)? {
+            ServerReply::Overview(overview) => Ok(*overview),
             other => Err(unexpected(other)),
         }
     }

@@ -24,6 +24,7 @@ mod in_the_way;
 mod launcher;
 mod messages;
 mod names;
+mod overview;
 mod pictures;
 mod proposals;
 mod questions;

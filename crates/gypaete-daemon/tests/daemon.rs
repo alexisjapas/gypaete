@@ -20,11 +20,11 @@ use gypaete_proto::{
     AgentEvent, AgentEventKind, Ask, Asked, Candidate, Card, ChangedFile, ClientMessage,
     ClientRequest, Combination, CombinedMember, CommitChanges, Comparison, Conflict, CreateSession,
     Document, ErrorCode, ErrorReply, Exit, FileExtent, HandoverStep, InWorktree, Input, LineChange,
-    MergeTogether, MergedTogether, Outcome, Point, Proposal, Query, QueryAnswer, Question,
-    QuestionRequest, QuestionStep, ReadChange, ReadLines, Readiness, Receiver, RemoteBranch,
-    RepositoryInfo, Resize, ReviewStep, Sender, ServerEvent, ServerMessage, ServerReply, SessionId,
-    SessionInfo, SessionReview, StartSession, Status, Together, TogetherRequest, TogetherStep,
-    UpdateStep, Usage, UsageLimit, Verdict, WorktreeInfo,
+    MergeTogether, MergedTogether, Outcome, Overview, Point, Proposal, Query, QueryAnswer,
+    Question, QuestionRequest, QuestionStep, ReadChange, ReadLines, Readiness, Receiver,
+    RemoteBranch, RepositoryInfo, Resize, ReviewStep, Sender, ServerEvent, ServerMessage,
+    ServerReply, SessionId, SessionInfo, SessionReview, StartSession, Status, Together,
+    TogetherRequest, TogetherStep, UpdateStep, Usage, UsageLimit, Verdict, WorktreeInfo,
 };
 use gypaete_term::{GridSize, Modes, Snapshot};
 
@@ -3796,6 +3796,88 @@ fn a_worktree_is_compared_with_the_main_working_tree() {
     assert_eq!(
         client.expect_error(compare("nothing")).code,
         ErrorCode::NotFound
+    );
+}
+
+#[test]
+fn a_repository_is_told_of_at_a_glance() {
+    let directory = TestDir::new();
+    let _daemon = directory.start();
+    let mut client = directory.client();
+    let app = directory.repository("app");
+    client.add_repository(&app, "").expect("added");
+    client
+        .create_in_worktree(branch("app", "fix"), "exec cat")
+        .expect("the session starts");
+    let fix = directory.worktree("app", "fix");
+    git(&app, &["branch", "old"]);
+    let commit = ["commit", "--quiet", "--allow-empty", "--message", "work"];
+    git(&fix, &commit);
+    git(&fix, &commit);
+    git(&app, &commit);
+    let mut told = |repository: &str| {
+        let request = ClientRequest::ReadOverview {
+            repository: repository.to_owned(),
+        };
+        match client.request(request) {
+            ServerReply::Overview(overview) => *overview,
+            other => panic!("an overview is expected, not {other:?}"),
+        }
+    };
+
+    let overview = told("app");
+    assert_eq!(overview.repository, "app");
+    assert_eq!((overview.branch.as_str(), overview.commits), ("main", 2));
+    assert_eq!(overview.days.len(), 84);
+    // Yesterday if midnight passed meanwhile.
+    assert_eq!(overview.days[82] + overview.days[83], 4);
+    let mut branches: Vec<_> = overview
+        .branches
+        .iter()
+        .map(|branch| {
+            let worktree = branch.worktree.as_deref();
+            (branch.name.as_str(), branch.ahead, branch.behind, worktree)
+        })
+        .collect();
+    branches.sort_unstable();
+    assert_eq!(
+        branches,
+        [
+            ("fix", 2, 1, Some("fix")),
+            ("main", 0, 0, Some("")),
+            ("old", 0, 1, None),
+        ]
+    );
+    assert_eq!(overview.left_out, 0);
+    let readme = overview.readme.expect("it has one");
+    assert_eq!((readme.name.as_str(), &*readme.text), ("README", "one\n"));
+
+    // From anywhere inside it, and without one.
+    std::fs::remove_file(app.join("README")).expect("remove it");
+    let overview = told(&text(&fix));
+    assert_eq!(overview.repository, "app");
+    assert_eq!(overview.readme, None);
+
+    let nowhere = ClientRequest::ReadOverview {
+        repository: "nothing".to_owned(),
+    };
+    assert_eq!(client.expect_error(nowhere).code, ErrorCode::NotFound);
+
+    // One that has no commit yet.
+    let new = directory.0.path().join("new");
+    std::fs::create_dir(&new).expect("create a directory");
+    git(&new, &["init", "--quiet", "--initial-branch", "main"]);
+    client.add_repository(&new, "").expect("added");
+    let request = ClientRequest::ReadOverview {
+        repository: "new".to_owned(),
+    };
+    assert_eq!(
+        client.request(request),
+        ServerReply::Overview(Box::new(Overview {
+            repository: "new".to_owned(),
+            branch: "main".to_owned(),
+            ..Overview::default()
+        }))
     );
 }
 

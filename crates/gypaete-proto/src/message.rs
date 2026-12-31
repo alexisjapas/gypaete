@@ -19,6 +19,7 @@ use crate::changes::{
 use crate::frame::Frame;
 use crate::framing::{ProtocolError, WireMessage};
 use crate::lines::{self, ReadLines};
+use crate::overview::{Overview, overview_from_wire, overview_to_wire};
 use crate::pictures::{self, Pictures, ReadPicture};
 use crate::questions::{self, Document, QuestionList, QuestionRequest};
 use crate::review::{self, Card, PointAnswer, Review, ReviewNews, Verdict};
@@ -869,6 +870,10 @@ pub enum ClientRequest {
     /// One picture drawn for a review in words. Reply:
     /// [`ServerReply::Picture`].
     ReadPicture(ReadPicture),
+    /// Asks for a repository at a glance (ADR 0065), by its name or an
+    /// absolute path anywhere inside it. Answered with
+    /// [`ServerReply::Overview`].
+    ReadOverview { repository: String },
     /// Commits files that were told of as not committed (ADR 0060). Refused
     /// while an agent of a session of that working tree is not at rest
     /// ([`SessionInfo::is_at_rest`]). Answered with [`ServerReply::Ok`] once
@@ -1065,6 +1070,7 @@ pub enum ServerReply {
     ChangedLines(ChangedLines),
     /// A PNG.
     Picture(Vec<u8>),
+    Overview(Box<Overview>),
     Combination(Combination),
     /// The lines from the first one asked for on; none when the terminal
     /// does not hold it.
@@ -1373,6 +1379,12 @@ impl WireMessage for ClientMessage {
             ClientRequest::ReadPicture(read) => {
                 (None, Body::ReadPicture(pictures::read_to_wire(read)))
             }
+            ClientRequest::ReadOverview { repository } => (
+                None,
+                Body::ReadOverview(wire::ReadOverview {
+                    repository: repository.clone(),
+                }),
+            ),
             ClientRequest::CommitChanges(commit) => {
                 (None, Body::CommitChanges(commit_to_wire(commit)))
             }
@@ -1667,6 +1679,9 @@ impl WireMessage for ClientMessage {
             Some(Body::ReadPicture(read)) => {
                 ClientRequest::ReadPicture(pictures::read_from_wire(read))
             }
+            Some(Body::ReadOverview(read)) => ClientRequest::ReadOverview {
+                repository: read.repository,
+            },
             Some(Body::CommitChanges(commit)) => {
                 ClientRequest::CommitChanges(commit_from_wire(commit))
             }
@@ -1813,6 +1828,7 @@ impl WireMessage for ServerMessage {
                         review: comparison.review,
                     }),
                     ServerReply::Changes(changes) => Body::Changes(changes_to_wire(changes)),
+                    ServerReply::Overview(overview) => Body::Overview(overview_to_wire(overview)),
                     ServerReply::ChangedLines(lines) => Body::ChangedLines(lines_to_wire(lines)),
                     ServerReply::Picture(png) => Body::Picture(wire::Picture { png: png.clone() }),
                     ServerReply::Combination(combination) => {
@@ -1993,6 +2009,9 @@ impl WireMessage for ServerMessage {
                 review: comparison.review,
             })),
             Some(Body::Changes(changes)) => reply(ServerReply::Changes(changes_from_wire(changes))),
+            Some(Body::Overview(overview)) => reply(ServerReply::Overview(Box::new(
+                overview_from_wire(overview),
+            ))),
             Some(Body::ChangedLines(lines)) => {
                 reply(ServerReply::ChangedLines(lines_from_wire(lines)))
             }
@@ -2628,6 +2647,7 @@ mod tests {
     use super::*;
     use crate::changes::{ChangedFile, ChangedLine, FileChange, FileExtent, LineChange};
     use crate::framing::{Receiver, Sender};
+    use crate::overview::{BranchOverview, Readme};
     use crate::together::{
         Candidate, CombinedMember, Conflict, MergeTogether, TogetherMember, TogetherStep,
     };
@@ -2974,6 +2994,9 @@ mod tests {
                 kept: "0123456789abcdef".to_owned(),
                 scene: "merge".to_owned(),
             }),
+            ClientRequest::ReadOverview {
+                repository: "gypaete".to_owned(),
+            },
             ClientRequest::ReadChange(ReadChange {
                 repository: "gypaete".to_owned(),
                 name: "tarn".to_owned(),
@@ -3262,6 +3285,29 @@ mod tests {
                 checked: true,
                 since_reviewed: 2,
             }),
+            ServerReply::Overview(Box::default()),
+            ServerReply::Overview(Box::new(Overview {
+                repository: "gypaete".to_owned(),
+                branch: "main".to_owned(),
+                commits: 412,
+                days: vec![0, 3, 12],
+                branches: [None, Some(String::new()), Some("tarn".to_owned())]
+                    .map(|worktree| BranchOverview {
+                        name: "tarn".to_owned(),
+                        committed_at: 1_798_759_800,
+                        subject: "fix: the scroll".to_owned(),
+                        ahead: 2,
+                        behind: 5,
+                        worktree,
+                    })
+                    .into(),
+                left_out: 7,
+                readme: Some(Readme {
+                    name: "README.md".to_owned(),
+                    text: "# Gypaete\n".to_owned(),
+                    cut: true,
+                }),
+            })),
             ServerReply::ChangedLines(ChangedLines::default()),
             ServerReply::Picture(vec![137, 80, 78, 71]),
             ServerReply::ChangedLines(ChangedLines {
