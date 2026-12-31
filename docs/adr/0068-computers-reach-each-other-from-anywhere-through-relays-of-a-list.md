@@ -1,6 +1,6 @@
 # ADR-0068: Computers reach each other from anywhere through relays of a list, the public ones of iroh first
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-31
 - Refines: [ADR-0007](0007-iroh-for-remote-transport-and-pairing.md),
   [ADR-0050](0050-other-computers-are-reached-through-a-link-program-over-iroh.md) and
