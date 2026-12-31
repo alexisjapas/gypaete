@@ -803,7 +803,15 @@ impl Link {
 
     /// The endpoint, once there is one.
     pub(crate) async fn endpoint(&self) -> Result<Endpoint, String> {
-        let mut endpoint = self.endpoint.subscribe();
+        self.next_endpoint(&mut self.endpoint.subscribe()).await
+    }
+
+    /// The endpoint, once there is one: `endpoint` then tells when another
+    /// takes its place.
+    async fn next_endpoint(
+        &self,
+        endpoint: &mut watch::Receiver<Option<(Bound, Endpoint)>>,
+    ) -> Result<Endpoint, String> {
         let found =
             tokio::time::timeout(Duration::from_secs(5), endpoint.wait_for(Option::is_some)).await;
         match found {
@@ -1140,18 +1148,23 @@ impl Link {
         let Ok(reached) = self.connection_to(&key, false).await else {
             return;
         };
-        tokio::time::sleep(TELLING).await;
+        let connection = reached.connection;
+        // Closed meanwhile, it is let go of at once: it holds the port.
+        tokio::select! {
+            () = tokio::time::sleep(TELLING) => {}
+            _ = connection.closed() => return,
+        }
         let slot = lock(&self.outgoing).get(&key).cloned();
         let Some(slot) = slot else { return };
         let mut held = slot.lock().await;
-        let id = reached.connection.stable_id();
+        let id = connection.stable_id();
         if held
             .dialed
             .as_ref()
             .is_some_and(|it| !it.used && it.connection.stable_id() == id)
         {
             held.dialed = None;
-            reached.connection.close(code(close::TOLD), b"told");
+            connection.close(code(close::TOLD), b"told");
         }
     }
 
@@ -1290,10 +1303,13 @@ impl Link {
                 Ok(opened) => {
                     return bridge::carry_out((read, write), opened, &connection.connection).await;
                 }
-                // The other end closed it, and it was not known here yet:
-                // it is dialed as if there had been none.
+                // The other end closed it, and it was not known here yet; or
+                // this one did, as when its endpoint is bound again: it is
+                // dialed as if there had been none.
                 Err(bridge::NotOpened::Closed(reason))
-                    if connection.kept && !dialed_again && !is_refusal(&reason) =>
+                    if (connection.kept || matches!(reason, ConnectionError::LocallyClosed))
+                        && !dialed_again
+                        && !is_refusal(&reason) =>
                 {
                     dialed_again = true;
                 }
@@ -1339,12 +1355,14 @@ impl Link {
             .computer(key)
             .cloned()
             .ok_or_else(|| FORGOTTEN.to_owned())?;
-        let mut endpoint = self.endpoint().await?;
+        let mut bound = self.endpoint.subscribe();
+        let endpoint = self.next_endpoint(&mut bound).await?;
         let mut dialed = self.dial(&endpoint, &computer).await;
         // Bound again meanwhile, as when the user has just said that it is
-        // reached from anywhere: nothing was asked of the other computer.
-        while dialed.is_err() && endpoint.is_closed() {
-            endpoint = self.endpoint().await?;
+        // reached from anywhere: nothing was asked of the other computer, or
+        // the connection goes with the endpoint it was made from.
+        while bound.has_changed().unwrap_or(false) {
+            let endpoint = self.next_endpoint(&mut bound).await?;
             dialed = self.dial(&endpoint, &computer).await;
         }
         let connection = match dialed {

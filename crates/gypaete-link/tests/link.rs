@@ -916,7 +916,8 @@ fn a_pairing_refused_in_the_window_keeps_nothing() {
     assert!(matches!(next(&asked_told), PairingNews::Code { .. }));
     assert!(matches!(next(&joining_told), PairingNews::Code { .. }));
     joining.answer(false).expect("not the same on the desktop");
-    asked.answer(true).expect("yes on the laptop");
+    // The no of the desktop may have ended it here already.
+    let _ = asked.answer(true);
     for told in [&asked_told, &joining_told] {
         let ended = next(told);
         assert!(matches!(ended, PairingNews::Ended(_)), "{ended:?}");

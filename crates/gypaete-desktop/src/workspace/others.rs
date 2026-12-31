@@ -68,6 +68,12 @@ pub(crate) struct Other {
     /// What the link last said of it.
     pub(crate) status: ComputerStatus,
     connecting: bool,
+    /// The link lost it while the window still has a client of it, which is
+    /// about to say so.
+    dropped: bool,
+    /// The link said that it can be reached while the window was trying, or
+    /// still had that client: it is tried once more when that fails.
+    again: bool,
     /// Its daemon answered since the window opened: what it told is shown,
     /// grayed while it does not answer.
     pub(crate) reached: bool,
@@ -92,6 +98,8 @@ impl Other {
             client: None,
             status,
             connecting: false,
+            dropped: false,
+            again: false,
             reached: false,
             trouble: None,
             repositories: Vec::new(),
@@ -369,7 +377,13 @@ impl Workspace {
                     let came = told.is_connected() && !other.status.is_connected()
                         || told.connections_in > 0 && other.status.connections_in == 0;
                     let connected_again = other.status.disconnected && !told.disconnected;
-                    if (heard || came || connected_again || back_online) && !other.answers() {
+                    let comes = heard || came || connected_again || back_online;
+                    if other.answers() {
+                        other.dropped |= other.status.is_connected() && !told.is_connected();
+                        other.again |= comes && other.dropped;
+                    } else if other.connecting {
+                        other.again |= comes;
+                    } else if comes {
                         to_reach.push(computer.clone());
                     }
                     other.status = told.clone();
@@ -427,6 +441,7 @@ impl Workspace {
             return;
         }
         other.connecting = true;
+        other.again = false;
         let connector = self.connector.clone();
         let reaching = cx.background_spawn(async move { reach(&connector, computer) });
         cx.spawn_in(window, async move |this, cx| {
@@ -436,12 +451,19 @@ impl Workspace {
                     return;
                 };
                 other.connecting = false;
+                let again = std::mem::take(&mut other.again);
                 match reached {
                     Ok(reached) if reached.computer == other.computer => {
                         this.adopt_other(reached, window, cx);
                     }
                     Ok(_) => {}
-                    Err(error) => other.trouble = Some(describe(&error)),
+                    Err(error) => {
+                        other.trouble = Some(describe(&error));
+                        if again {
+                            let computer = other.computer.clone();
+                            this.reach(computer, window, cx);
+                        }
+                    }
                 }
                 cx.notify();
             });
@@ -477,6 +499,7 @@ impl Workspace {
         if let Some(other) = self.others.of_mut(&name) {
             other.software = Some(client.daemon().to_owned());
             other.client = Some(client);
+            other.dropped = false;
             other.reached = true;
             other.trouble = None;
             other.agents = agents;
@@ -539,9 +562,16 @@ impl Workspace {
 
     /// The connection to another computer was lost. What it told stays, as
     /// it was last known, until it answers again.
-    pub(super) fn lost(&mut self, computer: &Computer, cx: &mut Context<Self>) {
+    pub(super) fn lost(
+        &mut self,
+        computer: &Computer,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.doing.forget(computer);
+        let mut again = false;
         if let Some(other) = computer.name().and_then(|name| self.others.of_mut(name)) {
+            again = std::mem::take(&mut other.again);
             other.client = None;
             other.events = None;
             other.listing = Listing::default();
@@ -551,6 +581,9 @@ impl Workspace {
                 "{} does not answer",
                 computer.name().unwrap_or_default()
             ));
+        }
+        if again {
+            self.reach(computer.clone(), window, cx);
         }
         cx.notify();
     }

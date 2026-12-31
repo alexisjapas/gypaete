@@ -778,7 +778,7 @@ impl Workspace {
                 self.quitting = true;
                 cx.quit();
             }
-            ClientEvent::Disconnected if !here => self.lost(computer, cx),
+            ClientEvent::Disconnected if !here => self.lost(computer, window, cx),
             ClientEvent::Disconnected => {
                 self.client = None;
                 self.doing.forget(computer);

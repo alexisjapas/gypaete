@@ -471,6 +471,7 @@ fn a_relay_of_this_network_that_another_computer_names_is_not_contacted() {
     desktop.start(None);
     laptop.waits_at(&own);
     desktop.waits_at(&named);
+    named.comes_to(1);
     let asked = named.asked();
     laptop
         .connect_to("desktop")
@@ -690,4 +691,25 @@ fn an_earlier_link_that_runs_is_said_and_nothing_is_changed() {
         assert_eq!(laptop.book(), before);
     }
     fs::remove_file(laptop.runtime().link_socket()).expect("it goes");
+}
+
+/// A connection made only to tell the others where this computer is does not
+/// hold the port once it is closed.
+#[test]
+fn a_computer_closed_just_after_it_told_the_others_opens_again_at_once() {
+    let laptop = Computer::new("told", "laptop");
+    let desktop = Computer::new("told", "desktop");
+    pair(&laptop, "laptop", &desktop, "desktop");
+    laptop.does(&["computer", "relays", "set", "http://127.0.0.1:9"]);
+    laptop.does(&["computer", "anywhere", "on"]);
+    laptop.wait_until("connected to tell", |status| {
+        status["computers"][0]["out"] == 1
+    });
+    laptop.does(&["computer", "accept", "off"]);
+    laptop.wait_until("closed", |status| status["accepting"] == false);
+    laptop.does(&["computer", "accept", "on"]);
+    let asked = Instant::now();
+    laptop.wait_until("open", |status| status["accepting"] == true);
+    let waited = asked.elapsed();
+    assert!(waited < Duration::from_secs(10), "after {waited:?}");
 }
