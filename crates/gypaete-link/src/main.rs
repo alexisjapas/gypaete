@@ -37,6 +37,9 @@ use crate::lines::text;
 /// How this program names itself to the clients it refuses.
 pub(crate) const SOFTWARE: &str = concat!("gypaete-link ", env!("CARGO_PKG_VERSION"));
 
+/// How long what the link runs is given to end once it was asked to stop.
+const STOP_PATIENCE: Duration = Duration::from_secs(5);
+
 const USAGE: &str = "\
 Usage: gypaete-link <command>
 
@@ -200,9 +203,11 @@ fn run() -> Result<ExitCode, String> {
         Ok::<_, String>(())
     })?;
     // The endpoint and its connections go with it, and the port they hold:
-    // whoever waits for the lock starts a link that wants that port.
-    threads.shutdown_timeout(Duration::from_secs(2));
-    drop(held);
+    // whoever waits for the lock starts a link that wants that port. On a
+    // computer too busy to end them in time, the lock is held until the
+    // process ends, which takes the port with it.
+    threads.shutdown_timeout(STOP_PATIENCE);
+    std::mem::forget(held);
     Ok(ExitCode::SUCCESS)
 }
 
