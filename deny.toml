@@ -71,3 +71,11 @@ allow-wildcard-paths = true
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+
+[advisories]
+# What the weekly check of CI does not fail on. Only for what is not a known
+# fault and that we cannot replace ourselves, each with its reason, so that
+# the check is red for something to do and for nothing else.
+ignore = [
+    { id = "RUSTSEC-2026-0192", reason = "ttf-parser is no longer maintained, with no known fault: it reads fonts for GPUI and cosmic-text, and goes when they replace it" },
+]
