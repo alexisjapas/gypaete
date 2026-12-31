@@ -387,7 +387,7 @@ impl Workspace {
             listing_usage_again: false,
             next_reset: None,
             in_settings: false,
-            projects: Projects::default(),
+            projects: Projects::shown_as(left.board),
             reviews: Reviews::new(&left),
             questions: Questions::new(left.answers.clone(), cx),
             sheets: Sheets::new(cx),
@@ -1106,6 +1106,7 @@ impl Workspace {
             self.left.place = self.place.clone();
             self.left.project = self.project_open().is_some();
         }
+        self.left.board = self.projects.board;
         // The sessions of a daemon that is away are still there.
         if self.client.is_some() {
             let sessions = &self.sessions;

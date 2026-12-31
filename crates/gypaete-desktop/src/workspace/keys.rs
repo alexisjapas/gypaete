@@ -142,6 +142,14 @@ impl Workspace {
             cx.stop_propagation();
             return;
         }
+        // The arrows are for its topics.
+        if !held.modified()
+            && self.project_shown().is_some()
+            && self.topics_key(&event.keystroke.key, window, cx)
+        {
+            cx.stop_propagation();
+            return;
+        }
         // A stopped session that is looked at is started by Enter, as by
         // a click on its tab.
         if event.keystroke.key == "enter"

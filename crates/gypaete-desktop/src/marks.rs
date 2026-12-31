@@ -290,6 +290,75 @@ pub(crate) fn mark(
     })
 }
 
+/// Where a topic of a project stands, for what the marks of sessions do not
+/// say.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Sign {
+    /// Nothing is missing.
+    Start,
+    /// Something is.
+    Locked,
+    /// It is being tried: only time tells.
+    Tried,
+    Aside,
+    Dropped,
+    /// A step that is not done.
+    ToDo,
+}
+
+pub(crate) fn topic_sign(side: Pixels, sign: Sign, color: Hsla) -> impl IntoElement {
+    drawing(side, move |pen| match sign {
+        Sign::Start => pen.fill(color, |pen, path| {
+            path.move_to(pen.at(4.5, 2.5));
+            path.line_to(pen.at(13.5, 8.));
+            path.line_to(pen.at(4.5, 13.5));
+            path.close();
+        }),
+        Sign::Locked => {
+            pen.fill(color, |pen, path| {
+                path.move_to(pen.at(3., 7.));
+                path.line_to(pen.at(13., 7.));
+                path.line_to(pen.at(13., 14.5));
+                path.line_to(pen.at(3., 14.5));
+                path.close();
+            });
+            pen.line(1.6, color, |pen, path| {
+                let radii = point(px(2.75 * pen.unit), px(2.75 * pen.unit));
+                path.move_to(pen.at(5.25, 7.));
+                path.line_to(pen.at(5.25, 5.));
+                path.arc_to(radii, px(0.), false, true, pen.at(10.75, 5.));
+                path.line_to(pen.at(10.75, 7.));
+            });
+        }
+        Sign::Tried => pen.fill(color, |pen, path| {
+            path.move_to(pen.at(3., 2.));
+            path.line_to(pen.at(13., 2.));
+            path.line_to(pen.at(13., 4.));
+            path.line_to(pen.at(9.4, 8.));
+            path.line_to(pen.at(13., 12.));
+            path.line_to(pen.at(13., 14.));
+            path.line_to(pen.at(3., 14.));
+            path.line_to(pen.at(3., 12.));
+            path.line_to(pen.at(6.6, 8.));
+            path.line_to(pen.at(3., 4.));
+            path.close();
+        }),
+        Sign::Aside => pen.line(2.4, color, |pen, path| {
+            for x in [5.5, 10.5] {
+                path.move_to(pen.at(x, 4.));
+                path.line_to(pen.at(x, 12.));
+            }
+        }),
+        Sign::Dropped => pen.line(2., color, |pen, path| {
+            path.move_to(pen.at(4., 4.));
+            path.line_to(pen.at(12., 12.));
+            path.move_to(pen.at(12., 4.));
+            path.line_to(pen.at(4., 12.));
+        }),
+        Sign::ToDo => pen.line(1.5, color, |pen, path| pen.circle(path, (8., 8.), 5.5)),
+    })
+}
+
 /// The sign of what opens a menu: a point down.
 pub(crate) fn chevron(color: Hsla) -> impl IntoElement {
     drawing(px(12.), move |pen| {

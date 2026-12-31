@@ -22,8 +22,12 @@ use crate::workspace::look::{Look, SECTION_TITLE_SIZE, TITLE_SIZE, Tip, small, s
 use crate::workspace::remotes;
 use crate::workspace::usage::{now, span};
 
-/// How wide what the page says is at most, as the settings are.
+/// How wide what the page says is at most, as the settings are, and how wide
+/// all of it is where there are topics: a graph takes the room there is.
 const WIDTH: gpui::Pixels = px(760.);
+const WIDE: gpui::Pixels = px(1560.);
+/// What is on both sides of the page.
+const AROUND: gpui::Pixels = px(32.);
 /// How high the highest day of the last weeks is.
 const DAYS_HEIGHT: f32 = 40.;
 /// How many of the branches that are merged are named.
@@ -163,7 +167,10 @@ impl Workspace {
                 .get(at)
                 .map(|block| div().child(prose::block(at, block, self.prose_inks(look)))),
         };
-        let around = if look.compact { px(14.) } else { px(32.) };
+        let around = if look.compact { px(14.) } else { AROUND };
+        // Lines of text are as long as they can be read.
+        let text = matches!(part, Part::Block(_));
+        let width = if told.topics.are_there() { WIDE } else { WIDTH };
         div()
             .w_full()
             .px(around)
@@ -171,7 +178,10 @@ impl Workspace {
             .when(row + 1 == rows, |line| line.pb(around))
             .flex()
             .justify_center()
-            .children(drawn.map(|drawn| drawn.w_full().max_w(WIDTH)))
+            .children(drawn.map(|drawn| {
+                let drawn = drawn.w_full().when(text, |drawn| drawn.max_w(WIDTH));
+                div().w_full().max_w(width).child(drawn)
+            }))
             .into_any_element()
     }
 
@@ -185,9 +195,22 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         match section {
-            Section::Head => Some(self.project_head(project, told, look)),
+            Section::Head => Some(self.project_head(project, told, look, cx)),
             Section::Waiting => self.project_waiting(project, look, cx),
+            Section::Topics if told.topics.are_none() => Some(how_topics_begin(look)),
+            Section::Topics => {
+                let picture = self.picture_of(project, told, self.room_of_topics())?;
+                Some(self.project_topics(project, told, &picture, look, cx))
+            }
+            Section::Topic => {
+                let picture = self.picture_of(project, told, self.room_of_topics())?;
+                Some(self.project_topic(project, told, &picture, look, cx))
+            }
             Section::Work => Some(self.project_work(project, told, look, cx)),
+            Section::Activity if told.topics.are_there() => {
+                Some(self.project_activity(project, told, look))
+            }
+            Section::Activity => None,
             Section::Branches => project_branches(told.overview.as_ref()?, look),
             Section::Readme => project_readme(told, look),
         }
@@ -196,9 +219,8 @@ impl Workspace {
     // ---------------------------------------------------------------- Head
 
     /// What it is called, when it was last worked on, and a few numbers.
-    fn project_head(&self, project: &str, told: &Told, look: Look) -> Div {
+    fn project_head(&self, project: &str, told: &Told, look: Look, cx: &mut Context<Self>) -> Div {
         let colors = look.colors;
-        let now = now();
         let title = div()
             .flex()
             .items_baseline()
@@ -218,18 +240,6 @@ impl Workspace {
                     .when(self.others.is_away(project), |label| label.italic())
             }));
         let quiet = |words: Voices| small_said(words).text_color(colors.dim);
-        let last = told.overview.as_ref().map(|overview| {
-            // The branches come with the last one that was committed to first.
-            quiet(match overview.branches.first() {
-                None => Voices::ours("Nothing is committed yet"),
-                Some(last) => {
-                    Voices::ours(format!("Last commit {} on ", ago(last.committed_at, now)))
-                        .and_theirs(&last.name)
-                        .then_theirs(&last.subject)
-                }
-            })
-            .truncate()
-        });
         let trouble = match (&told.trouble, &told.overview) {
             (Some(Trouble::TooOld), _) => Some(quiet(Voices::theirs(
                 "Its daemon is older than this window: it does not tell of the branches, of what \
@@ -244,22 +254,59 @@ impl Workspace {
             (None, None) => Some(quiet(Voices::ours("Its computer does not answer"))),
             (None, Some(_)) => None,
         };
+        let words = div().flex_1().min_w(px(200.)).flex().flex_col().gap(px(2.));
+        // With topics, where they stand is what matters the most.
+        if let Some(picture) = self.picture_of(project, told, self.room_of_topics()) {
+            let summary = self.topics_summary(project, &picture);
+            return div()
+                .flex()
+                .flex_wrap()
+                .items_end()
+                .gap(px(12.))
+                .child(
+                    words
+                        .child(title)
+                        .children((!summary.is_empty()).then(|| {
+                            div()
+                                .text_color(colors.dim)
+                                .child(SharedString::from(summary))
+                        }))
+                        .children(trouble),
+                )
+                .child(self.topics_switch(look, cx));
+        }
         let overview = told.overview.as_ref();
         div()
             .flex()
             .flex_col()
             .gap(if look.compact { px(8.) } else { px(14.) })
             .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
+                words
+                    .w_full()
                     .child(title)
-                    .children(last)
+                    .children(overview.map(|overview| last_commit(overview, look)))
                     .children(trouble),
             )
             .children(overview.and_then(|overview| days_strip(&overview.days, look)))
             .child(self.project_numbers(project, overview, look))
+    }
+
+    /// What was committed lately and a few numbers, under the topics.
+    fn project_activity(&self, project: &str, told: &Told, look: Look) -> Div {
+        let overview = told.overview.as_ref();
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(section_title(Voices::ours("Activity")))
+            .children(overview.map(|overview| last_commit(overview, look)))
+            .children(overview.and_then(|overview| days_strip(&overview.days, look)))
+            .child(self.project_numbers(project, overview, look))
+    }
+
+    /// How wide the graph of the topics can be.
+    pub(super) fn room_of_topics(&self) -> f32 {
+        (self.beside.room - AROUND * 2.).min(WIDE).as_f32()
     }
 
     fn project_numbers(&self, project: &str, overview: Option<&Overview>, look: Look) -> Div {
@@ -398,13 +445,16 @@ impl Workspace {
         .collect()
     }
 
-    /// The working trees, with who works in each.
+    /// The working trees, with who works in each. Where there are topics, what
+    /// is on none of them is apart.
     fn project_work(&self, project: &str, told: &Told, look: Look, cx: &mut Context<Self>) -> Div {
-        let lines = self
-            .lines_of_project(project)
-            .iter()
-            .enumerate()
-            .map(|(index, line)| {
+        let mut on_topics = Vec::new();
+        let mut others = Vec::new();
+        let are_topics = told.topics.are_there();
+        for (index, line) in self.lines_of_project(project).iter().enumerate() {
+            let topic = self.topic_of(told, &line.place);
+            let is_apart = are_topics && line.place.is_attached() && topic.is_none();
+            let drawn = {
                 let place = &line.place;
                 // The branches are those of the repository that was asked.
                 let branch = told
@@ -415,10 +465,22 @@ impl Workspace {
                         let mut branches = overview.branches.iter();
                         branches.find(|branch| branch.worktree.as_ref() == Some(&place.worktree))
                     });
-                self.project_place(index, line, branch, look, cx)
-            })
-            .collect();
-        group(Voices::ours("Work under way"), lines, look)
+                self.project_place(index, line, branch, topic, look, cx)
+            };
+            if is_apart {
+                others.push(drawn);
+            } else {
+                on_topics.push(drawn);
+            }
+        }
+        let apart =
+            (!others.is_empty()).then(|| group(Voices::ours("Without a topic"), others, look));
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(20.))
+            .child(group(Voices::ours("Work under way"), on_topics, look))
+            .children(apart)
     }
 
     /// One working tree: its branch, how far it is, what is said of it and
@@ -428,6 +490,7 @@ impl Workspace {
         index: usize,
         line: &Line,
         branch: Option<&BranchOverview>,
+        topic: Option<String>,
         look: Look,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -445,6 +508,7 @@ impl Workspace {
         if !place.is_attached() {
             aside.push("main working tree".to_owned());
         }
+        aside.extend(topic);
         aside.extend(branch.and_then(apart_in_words));
         aside.extend(remotes::on_the_line(worktree));
         aside.extend(branch.map(|branch| ago(branch.committed_at, now())));
@@ -600,6 +664,31 @@ impl Workspace {
             .children(model.map(|model| small(model).flex_shrink_0().text_color(colors.dim)))
             .into_any_element()
     }
+}
+
+/// How the topics of a project begin, where it has none.
+fn how_topics_begin(look: Look) -> Div {
+    small(
+        "No topics yet. Ask an agent to write down what this project works on: \
+         \u{201c}gypaete topic new\u{201d} makes a small file for each topic, and they are shown \
+         here as a graph.",
+    )
+    .text_color(look.colors.dim)
+}
+
+/// When something was committed last, and where.
+fn last_commit(overview: &Overview, look: Look) -> Div {
+    // The branches come with the last one that was committed to first.
+    let words = match overview.branches.first() {
+        None => Voices::ours("Nothing is committed yet"),
+        Some(last) => {
+            let when = ago(last.committed_at, now());
+            Voices::ours(format!("Last commit {when} on "))
+                .and_theirs(&last.name)
+                .then_theirs(&last.subject)
+        }
+    };
+    small_said(words).truncate().text_color(look.colors.dim)
 }
 
 /// How much was committed each day, the last one today: a bar for each, and

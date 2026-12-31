@@ -85,7 +85,8 @@ impl Workspace {
             Named::Asked(name) => Some(name),
         };
         if let (Some(prompt), Some(name)) = (self.naming.take(), asked) {
-            self.new_worktree(prompt.repository, name, &prompt.runs, window, cx);
+            let program = prompt.program();
+            self.new_worktree(prompt.repository, name, &program, window, cx);
         }
         self.show_selection(window, cx);
     }
@@ -249,7 +250,12 @@ impl Workspace {
                     prompt.is_untouched(),
                     look,
                 ))
-                .child(small(format!("{hint} {opens}")).text_color(look.colors.dim)),
+                .child(small(format!("{hint} {opens}")).text_color(look.colors.dim))
+                // What is sent for the user is read by them first.
+                .children((!prompt.request.is_empty()).then(|| {
+                    small(format!("It is asked first: {}", prompt.request))
+                        .text_color(look.colors.dim)
+                })),
             "Enter creates it, Esc cancels",
             [Some(cancel), Some(create)],
             look,

@@ -60,7 +60,7 @@ pub(crate) struct Beside {
     /// The keys are for the side, and not for the terminal next to them.
     pub(super) has_keys: bool,
     /// What there is for both, as of the last frame.
-    room: Pixels,
+    pub(super) room: Pixels,
 }
 
 impl Beside {

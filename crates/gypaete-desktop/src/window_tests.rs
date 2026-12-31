@@ -15,6 +15,7 @@ mod questions;
 mod review;
 mod reviewer;
 mod together;
+mod topics;
 mod updates;
 
 use std::cell::RefCell;

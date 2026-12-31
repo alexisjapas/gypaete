@@ -135,6 +135,8 @@ pub(crate) struct WorktreePrompt {
     pub(crate) repository: String,
     /// What the worktree opens with.
     pub(crate) runs: Runs,
+    /// What its agent is asked as it starts; empty for nothing.
+    pub(crate) request: String,
     line: Line,
     /// The line is the name that was proposed, as it was.
     untouched: bool,
@@ -146,9 +148,25 @@ impl WorktreePrompt {
         Self {
             repository,
             runs,
+            request: String::new(),
             line: Line::holding(proposed),
             untouched: !proposed.is_empty(),
         }
+    }
+
+    /// The same, for an agent that is asked something as it starts.
+    pub(crate) fn asking(self, request: String) -> Self {
+        Self { request, ..self }
+    }
+
+    /// The program it opens with, and its arguments; nothing for the shell.
+    /// Nothing in what it is asked is read as an option.
+    pub(crate) fn program(&self) -> Vec<String> {
+        let mut program = self.runs.program();
+        if !program.is_empty() && !self.request.is_empty() {
+            program.extend(["--".to_owned(), self.request.clone()]);
+        }
+        program
     }
 
     /// The name as it is typed so far.

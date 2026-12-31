@@ -2828,6 +2828,7 @@ dependencies = [
  "gypaete-eye",
  "gypaete-marble",
  "gypaete-term",
+ "gypaete-topics",
  "image",
  "log",
  "serde_json",

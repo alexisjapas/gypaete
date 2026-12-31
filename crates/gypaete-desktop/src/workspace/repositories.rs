@@ -206,7 +206,7 @@ impl Workspace {
         &mut self,
         repository: String,
         name: String,
-        runs: &Runs,
+        program: &[String],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -220,7 +220,7 @@ impl Workspace {
                 branch: name,
                 base: String::new(),
             }),
-            ..session_to_create(&runs.program())
+            ..session_to_create(program)
         };
         self.start_for(create, None, Some(repository), window, cx);
     }

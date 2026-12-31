@@ -64,7 +64,7 @@ fn commit_days_ago(directory: &std::path::Path, count: usize, days: u64, words: 
 
 /// A tab in a worktree of `app`, which is made for it, whose agent is called
 /// `title`.
-fn agent_in(harness: &mut Harness, branch: &str, title: &str) -> SessionId {
+pub(super) fn agent_in(harness: &mut Harness, branch: &str, title: &str) -> SessionId {
     // The name of the program is what tells which agent it is.
     let says = format!(r"printf '\033]0;{title}\007> hi\r\n'");
     harness.install_program("claude", &says);
@@ -95,7 +95,7 @@ fn agent_in(harness: &mut Harness, branch: &str, title: &str) -> SessionId {
     session.id
 }
 
-fn open_the_page(harness: &mut Harness, project: &str) {
+pub(super) fn open_the_page(harness: &mut Harness, project: &str) {
     harness.click_on(&format!("name:{project}"));
     let wanted = project.to_owned();
     harness.wait_for_window("the page has what git tells", move |window| {
@@ -113,7 +113,7 @@ fn wait_until_kept(harness: &mut Harness) {
     }
 }
 
-fn is_drawn(harness: &mut Harness, part: &str) -> bool {
+pub(super) fn is_drawn(harness: &mut Harness, part: &str) -> bool {
     harness.draw();
     let part = part.to_owned();
     harness.act_for(move |window| window.drawn.at(&part).is_some())

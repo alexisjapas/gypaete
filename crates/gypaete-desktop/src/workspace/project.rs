@@ -12,9 +12,15 @@
 //! its worktrees changed, when an agent there stopped working and when the
 //! user comes back to the window: never on a timer.
 //!
+//! In a project that has topics (ADR 0066), where they stand comes first,
+//! right after what waits for the user; how much was committed lately comes
+//! after the work.
+//!
 //! The page is that of the repository of the place that is shown, which is
 //! its main working tree meanwhile: the tabs above it are those of that one.
 
+mod graph;
+mod topics;
 mod view;
 
 pub(super) use view::{NAME_PADDING, name_shown};
@@ -24,6 +30,7 @@ use std::collections::HashMap;
 use gpui::{AppContext as _, Context, ListAlignment, ListState, Pixels, Window, px};
 use gypaete_client::Overview;
 
+use self::topics::Topics;
 use super::Workspace;
 use super::others::Listing;
 use crate::computers::computer_of;
@@ -37,23 +44,29 @@ const BEYOND: Pixels = px(800.);
 
 /// What the page is made of, from its top to its bottom: this is the order
 /// they are in, and what is not there now takes no room.
-///
-/// The subjects of the project, with the stage each is at, are to come
-/// between what waits and the work: nothing is known of them yet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Section {
     Head,
     Waiting,
+    /// The topics, as a graph or a board.
+    Topics,
+    /// The one that is looked at, and the agents at work.
+    Topic,
     Work,
+    /// What was committed lately, when the topics are what comes first.
+    Activity,
     Branches,
     /// Followed by the blocks of its text.
     Readme,
 }
 
-const SECTIONS: [Section; 5] = [
+const SECTIONS: [Section; 8] = [
     Section::Head,
     Section::Waiting,
+    Section::Topics,
+    Section::Topic,
     Section::Work,
+    Section::Activity,
     Section::Branches,
     Section::Readme,
 ];
@@ -101,6 +114,7 @@ struct Told {
     /// `None` until it told it. Its README is beside.
     overview: Option<Overview>,
     readme: Option<Readme>,
+    topics: Topics,
     /// Why it could not the last time.
     trouble: Option<Trouble>,
     rows: ListState,
@@ -114,6 +128,7 @@ impl Default for Told {
             listing: Listing::default(),
             overview: None,
             readme: None,
+            topics: Topics::default(),
             trouble: None,
             rows: ListState::new(SECTIONS.len(), ListAlignment::Top, BEYOND),
             zoom: zoom::Measured::default(),
@@ -124,6 +139,13 @@ impl Default for Told {
 impl Told {
     fn blocks(&self) -> &[Block] {
         self.readme.as_ref().map_or(&[], |readme| &readme.blocks)
+    }
+
+    /// Says that a section is no longer as high as it was.
+    fn remeasure(&self, section: Section) {
+        if let Some(row) = SECTIONS.iter().position(|it| *it == section) {
+            self.rows.remeasure_items(row..row + 1);
+        }
     }
 
     fn take_readme(&mut self, readme: Option<Readme>) {
@@ -149,10 +171,22 @@ enum Trouble {
 pub(super) struct Projects {
     /// The page is open. The settings can be over it.
     open: bool,
+    /// The topics are shown as a board, and not as a graph.
+    pub(super) board: bool,
     /// The place it was opened from, which is shown again once it is closed.
     from: Option<Place>,
     /// By the name the window gives the repository.
     told: HashMap<String, Told>,
+}
+
+impl Projects {
+    /// The topics as a board, or as a graph.
+    pub(super) fn shown_as(board: bool) -> Self {
+        Self {
+            board,
+            ..Self::default()
+        }
+    }
 }
 
 impl Workspace {
@@ -265,8 +299,10 @@ impl Workspace {
                 match read {
                     Ok((overview, readme)) => {
                         told.take_readme(readme);
+                        told.topics.take(overview.topics.as_ref());
                         told.overview = Some(overview);
                         told.trouble = None;
+                        this.settle_the_topic(&repository);
                     }
                     Err(error) if error.is_unsupported() => {
                         told.trouble = Some(Trouble::TooOld);

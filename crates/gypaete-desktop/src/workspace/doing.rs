@@ -77,6 +77,12 @@ impl Workspace {
         }
     }
 
+    /// Whether a daemon was asked for what is new, and has not answered.
+    #[cfg(test)]
+    pub(crate) fn waits_for_what_is_done(&self) -> bool {
+        self.doing.0.values().any(|told| told.asked)
+    }
+
     /// What the agent of a session is doing. `None` when it does not tell, and
     /// when it is not at work.
     pub(super) fn doing(&self, tab: &SessionInfo) -> Option<&str> {

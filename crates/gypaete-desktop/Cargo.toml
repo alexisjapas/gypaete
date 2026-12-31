@@ -16,6 +16,7 @@ gypaete-client.workspace = true
 gypaete-eye.workspace = true
 gypaete-marble.workspace = true
 gypaete-term.workspace = true
+gypaete-topics.workspace = true
 
 anyhow.workspace = true
 async-channel.workspace = true
