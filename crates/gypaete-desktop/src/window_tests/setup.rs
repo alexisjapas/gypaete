@@ -36,7 +36,6 @@ fn show_whole(harness: &mut Harness, name: &str) {
         harness.picture(name);
         harness.act(|window, _, cx| window.switch_theme(cx));
     }
-    harness.resize(1160., 900.);
 }
 
 pub(super) fn open_the_setup(harness: &mut Harness) {
@@ -106,4 +105,41 @@ fn the_setup_of_a_project_is_a_page_of_its_own_where_a_line_can_be_put_aside() {
     harness.click_on("project-overview");
     harness.draw();
     assert!(harness.act_for(|window| window.drawn.at("setup").is_none()));
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn an_agent_settles_a_line_with_the_request_the_user_read_and_changed() {
+    let mut harness = Harness::start("printf one; cat");
+    harness.resize(1160., 1500.);
+    harness.wait_until("the first session", |snapshot| {
+        snapshot.row_text(0) == "one"
+    });
+    harness.install_agent("claude");
+    let harbour = add_a_repository(&mut harness, "harbour");
+    write(&harbour, FILES);
+    open_the_page(&mut harness, "harbour");
+    open_the_setup(&mut harness);
+    harness.click_on("setup:review");
+    harness.click_on("setup-request");
+    harness.press("ctrl-end space o k");
+    show_whole(&mut harness, "setup-agent");
+
+    // What was typed is there again when the line is, and nowhere else.
+    harness.click_on("setup:areas");
+    harness.click_on("setup:review");
+    harness.click_on("setup-start");
+    let asked = harness.act_for(|window| {
+        let prompt = window.naming.as_ref().expect("a name is asked for");
+        (prompt.text().to_owned(), prompt.program())
+    });
+    assert_eq!(asked.0, "review-rules");
+    let request = asked.1.last().expect("it is asked something");
+    assert!(request.starts_with("Write `.gypaete/review`"), "{request}");
+    assert!(request.ends_with(" ok"), "{request}");
+    harness.press("enter");
+    harness.wait_for_window("it is started in its worktree", |window| {
+        let mut tabs = window.sessions.iter();
+        tabs.any(|tab| tab.worktree == "review-rules" && tab.args.iter().any(|arg| arg == "--"))
+    });
 }

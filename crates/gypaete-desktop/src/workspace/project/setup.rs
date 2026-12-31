@@ -5,8 +5,11 @@
 //!
 //! It is asked for when it is shown, and again when the page is.
 
+use std::collections::HashMap;
+
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, FontWeight, SharedString, Window, div, prelude::*, px,
+    AnyElement, ClickEvent, Context, Div, Entity, Focusable as _, FontWeight, SharedString,
+    Subscription, Window, div, prelude::*, px,
 };
 use gypaete_client::{Setup, SetupLine, SetupState};
 
@@ -17,10 +20,12 @@ use crate::drawn::Named as _;
 use crate::marks::{self, MARK, Sign};
 use crate::places::Place;
 use crate::status::Mark;
+use crate::text_box::{TextBox, TextBoxEvent};
 use crate::theme::Words as _;
 use crate::voices::Voices;
 use crate::workspace::look::{Look, button, small, small_said};
 use crate::workspace::others::Listing;
+use crate::workspace::questions::box_inks;
 use crate::workspace::{Said, Workspace};
 
 /// What was told of what is set up in a project, as of the last time.
@@ -31,6 +36,19 @@ pub(super) struct Shown {
     trouble: Option<Trouble>,
     /// The line that is open, by its key.
     open: Option<String>,
+    /// What its agent would be asked, where the user can change it.
+    request: Option<Request>,
+    /// What the user made of the requests, by the key of their line.
+    changed: HashMap<String, String>,
+}
+
+struct Request {
+    /// The key of its line.
+    of: String,
+    /// As the daemon told it.
+    told: String,
+    text: Entity<TextBox>,
+    _subscription: Subscription,
 }
 
 /// How a line stands, in a word or two.
@@ -67,9 +85,15 @@ fn mark_of(line: &SetupLine, look: Look) -> AnyElement {
             .text_color(colors.dim)
             .child("?")
             .into_any_element(),
-        SetupState::NothingToDo | SetupState::NotAvailable => {
-            sign(Sign::Aside, colors.quiet_line)
-        }
+        SetupState::NothingToDo | SetupState::NotAvailable => sign(Sign::Aside, colors.quiet_line),
+    }
+}
+
+impl Shown {
+    fn open_line(&self) -> Option<&SetupLine> {
+        let open = self.open.as_ref()?;
+        let mut lines = self.setup.as_ref()?.lines.iter();
+        lines.find(|line| line.key == *open)
     }
 }
 
@@ -178,8 +202,11 @@ impl Workspace {
                     Err(error) => told.setup.trouble = Some(Trouble::Failed(describe(&error))),
                 }
                 told.remeasure(Section::Setup);
-                if again && this.projects.setup && this.project_open() == Some(&project) {
-                    this.read_setup(project, window, cx);
+                if this.project_open() == Some(&project) {
+                    this.write_the_request(window, cx);
+                    if again && this.projects.setup {
+                        this.read_setup(project, window, cx);
+                    }
                 }
                 cx.notify();
             });
@@ -188,14 +215,89 @@ impl Workspace {
     }
 
     /// Opens a line, or closes the one that is open.
-    fn open_setup_line(&mut self, key: &str, cx: &mut Context<Self>) {
+    fn open_setup_line(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(told) = self.shown_project_mut() {
             let open = &mut told.setup.open;
             let was_open = open.as_deref() == Some(key);
             *open = (!was_open).then(|| key.to_owned());
             told.remeasure(Section::Setup);
         }
+        // What was typed is not in the box of another line.
+        window.focus(&self.focus_handle, cx);
+        self.write_the_request(window, cx);
         cx.notify();
+    }
+
+    /// Puts what the agent of the line that is open would be asked in a box,
+    /// as the user left it. The one that is there stays while nothing else
+    /// is told.
+    fn write_the_request(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let inks = box_inks(self.look(window, cx));
+        let Some(project) = self.project_open().map(str::to_owned) else {
+            return;
+        };
+        let Some(told) = self.projects.told.get_mut(&project) else {
+            return;
+        };
+        let shown = &mut told.setup;
+        let wanted = shown.open_line().and_then(|line| {
+            let agent = line.agent.as_ref()?;
+            Some((line.key.clone(), agent.request.clone()))
+        });
+        let Some((key, request)) = wanted else {
+            shown.request = None;
+            return;
+        };
+        let is_there = |it: &Request| it.of == key && it.told == request;
+        if shown.request.as_ref().is_some_and(is_there) {
+            return;
+        }
+        let words = shown.changed.get(&key).unwrap_or(&request).clone();
+        let text = cx.new(|cx| TextBox::new(&words, "What the agent is asked", inks, cx));
+        let of = key.clone();
+        let subscription = cx.subscribe_in(&text, window, move |this, text, event, window, cx| {
+            match event {
+                TextBoxEvent::Changed => {
+                    let words = text.read(cx).text().to_owned();
+                    if let Some(told) = this.projects.told.get_mut(&project) {
+                        told.setup.changed.insert(of.clone(), words);
+                        told.remeasure(Section::Setup);
+                    }
+                }
+                TextBoxEvent::Done | TextBoxEvent::Cancelled => {
+                    window.focus(&this.focus_handle, cx);
+                }
+            }
+            cx.notify();
+        });
+        shown.request = Some(Request {
+            of: key,
+            told: request,
+            text,
+            _subscription: subscription,
+        });
+    }
+
+    /// Asks what to call the worktree of the agent that settles the line
+    /// that is open: nothing starts until the user agrees.
+    fn start_on_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(project) = self.project_open().map(str::to_owned) else {
+            return;
+        };
+        if !self.answers(&project) {
+            self.reach_again(&project, window, cx);
+            return;
+        }
+        let shown = self.projects.told.get(&project).map(|told| &told.setup);
+        let asked = shown.and_then(|shown| {
+            let branch = shown.open_line()?.agent.as_ref()?.branch.clone();
+            Some((branch, shown.request.as_ref()?.text.clone()))
+        });
+        let (Some((branch, text)), Some(runs)) = (asked, self.agent_to_start(&project)) else {
+            return;
+        };
+        let request = text.read(cx).text().trim().to_owned();
+        self.ask_for_a_worktree(project, runs, &branch, request, window, cx);
     }
 
     fn shown_project_mut(&mut self) -> Option<&mut Told> {
@@ -264,7 +366,10 @@ impl Workspace {
             let title = lines.first().map_or("", |line| &line.group);
             let drawn = lines
                 .iter()
-                .map(|line| self.setup_line(line, shown, look, cx).into_any_element())
+                .map(|line| {
+                    let line = self.setup_line(project, line, shown, look, cx);
+                    line.into_any_element()
+                })
                 .collect();
             super::view::group(Voices::ours(title), drawn, look)
         });
@@ -284,6 +389,7 @@ impl Workspace {
 
     fn setup_line(
         &self,
+        project: &str,
         line: &SetupLine,
         shown: &Shown,
         look: Look,
@@ -323,9 +429,9 @@ impl Workspace {
             .gap(px(12.))
             .cursor_pointer()
             .hover(move |style| style.bg(colors.accent.opacity(0.06)))
-            .on_click(
-                cx.listener(move |this, _: &ClickEvent, _, cx| this.open_setup_line(&key, cx)),
-            )
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.open_setup_line(&key, window, cx);
+            }))
             .child(div().flex_shrink_0().pt(px(3.)).child(mark_of(line, look)))
             .child(
                 div()
@@ -337,12 +443,19 @@ impl Workspace {
             )
             .child(state.flex_shrink_0().pt(px(2.)));
         div().child(head).when(is_open, |drawn| {
-            drawn.child(self.setup_opened(line, look, cx))
+            drawn.child(self.setup_opened(project, line, shown, look, cx))
         })
     }
 
     /// What a line brings, what comes with it, and what can be done.
-    fn setup_opened(&self, line: &SetupLine, look: Look, cx: &mut Context<Self>) -> Div {
+    fn setup_opened(
+        &self,
+        project: &str,
+        line: &SetupLine,
+        shown: &Shown,
+        look: Look,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let colors = look.colors;
         let heading = |words: &'static str| small(words).ours().text_color(colors.dim);
         let implies = line.implies.iter().map(|words| {
@@ -385,7 +498,84 @@ impl Workspace {
                     .child(heading("What it takes"))
                     .child(SharedString::from(line.needs.clone()))
             }))
-            .child(div().pt(px(4.)).flex().flex_wrap().gap(px(8.)).child(skip))
+            .children(self.setup_agent(project, line, shown, look, cx))
+            .child(
+                div()
+                    .pt(px(4.))
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(8.))
+                    .children(self.setup_start(project, line, look, cx))
+                    .child(skip),
+            )
+    }
+
+    /// What an agent would be asked to settle a line. Nothing for a line
+    /// that is not for the project.
+    fn setup_agent(
+        &self,
+        project: &str,
+        line: &SetupLine,
+        shown: &Shown,
+        look: Look,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let colors = look.colors;
+        line.agent.as_ref().filter(|_| !line.skipped)?;
+        let request = shown.request.as_ref().filter(|it| it.of == line.key)?;
+        if self.agent_to_start(project).is_none() {
+            let words = "An agent can do it, and none that can be asked as it starts is found on \
+                         this computer.";
+            return Some(small(words).text_color(colors.dim));
+        }
+        let text = request.text.clone();
+        text.update(cx, |text, _| text.fit(box_inks(look)));
+        let focus = text.focus_handle(cx);
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(
+                    small("An agent can do it, in a worktree of its own. It is asked:")
+                        .ours()
+                        .text_color(colors.dim),
+                )
+                .child(
+                    div()
+                        .id("setup-request")
+                        .named(&self.drawn, || "setup-request".to_owned())
+                        .relative()
+                        .px(px(10.))
+                        .py(px(7.))
+                        .rounded(px(5.))
+                        .border_1()
+                        .border_color(colors.line)
+                        .bg(colors.background)
+                        .cursor_text()
+                        .on_click(move |_, window, cx| window.focus(&focus, cx))
+                        .child(text),
+                ),
+        )
+    }
+
+    /// What starts the agent of a line, where one can be.
+    fn setup_start(
+        &self,
+        project: &str,
+        line: &SetupLine,
+        look: Look,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement> {
+        line.agent.as_ref().filter(|_| !line.skipped)?;
+        self.agent_to_start(project)?;
+        let start = button("setup-start", "Start an agent", true, look)
+            .named(&self.drawn, || "setup-start".to_owned())
+            .relative()
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.start_on_setup(window, cx);
+            }));
+        Some(start)
     }
 
     /// What is said of the lines of the project that is shown, by key.

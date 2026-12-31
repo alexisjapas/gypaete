@@ -545,7 +545,22 @@ impl Workspace {
             .map(|topic| topic.title())
             .filter(|title| !title.is_empty());
         let request = first_request(name, title.unwrap_or(name));
-        let prompt = WorktreePrompt::new(project, runs, branch.unwrap_or(name)).asking(request);
+        let branch = branch.unwrap_or(name).to_owned();
+        self.ask_for_a_worktree(project, runs, &branch, request, window, cx);
+    }
+
+    /// Asks what to call the worktree of an agent that is asked something as
+    /// it starts.
+    pub(super) fn ask_for_a_worktree(
+        &mut self,
+        project: String,
+        runs: Runs,
+        branch: &str,
+        request: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let prompt = WorktreePrompt::new(project, runs, branch).asking(request);
         self.prompt = None;
         self.renaming = None;
         self.said = None;
