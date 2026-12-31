@@ -4,7 +4,7 @@
 //! What they say is for the clients to read: they are handed over as they
 //! are. As all that runs git, this is called from a thread of its own.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
 use gypaete_git::{Git, GitError, LocalBranch, TreeFile, Worktree};
@@ -17,6 +17,12 @@ const FILES: usize = 200;
 
 /// The most bytes of all those that are told. One topic is a kilobyte.
 const BYTES: usize = 1 << 20;
+
+/// The most bytes that are read of what one branch has and main has not, and
+/// of what all of them have. Most of what is read there is not told, but it
+/// has to be read to know.
+const BRANCH_BYTES: usize = 256 << 10;
+const BRANCHES_BYTES: usize = 8 << 20;
 
 /// What a folder has: the text of each topic by its name.
 type Files = BTreeMap<String, String>;
@@ -41,12 +47,18 @@ pub(crate) struct Places<'a> {
 pub(crate) fn read(places: &Places<'_>) -> TopicFiles {
     let main = places.worktrees.first();
     // Those of the branches are mostly the same ones: they are counted once.
-    let (main, mut left_out) = main.map(|main| in_folder(&main.path)).unwrap_or_default();
+    let (main, mut left_out) = main.map(|main| of_main(&main.path)).unwrap_or_default();
     let mut trees = Trees::new(places);
+    let mut allowance = Allowance {
+        branch: 0,
+        all: BRANCHES_BYTES,
+        left_out: 0,
+    };
     // What each branch changed since it left main, of what counts.
     let mut changed: BTreeMap<String, Vec<(&str, String)>> = BTreeMap::new();
     for branch in places.branches {
-        match changed_on(branch, &main, places, &mut trees) {
+        allowance.branch = BRANCH_BYTES;
+        match changed_on(branch, &main, places, &mut trees, &mut allowance) {
             Ok(files) => {
                 for (name, text) in files {
                     let versions = changed.entry(name).or_default();
@@ -59,14 +71,16 @@ pub(crate) fn read(places: &Places<'_>) -> TopicFiles {
             }
         }
     }
+    left_out += allowance.left_out;
     let mut told: Vec<TopicFile> = main
+        .topics
         .iter()
-        .map(|(name, text)| file(name, "", text))
+        .map(|(name, topic)| file(name, "", topic.text()))
         .collect();
     for (name, mut versions) in changed {
         // Not in main yet, and in several branches: those that work on it
         // know best, or else the one committed to last.
-        if !main.contains_key(&name) {
+        if !main.topics.contains_key(&name) {
             let theirs = |(branch, text): &(&str, String)| is_tied(&name, branch, None, text);
             if versions.iter().any(theirs) {
                 versions.retain(theirs);
@@ -98,10 +112,8 @@ pub(crate) fn read(places: &Places<'_>) -> TopicFiles {
 
 /// Whether a branch works on a topic, from what main says of it, if it has
 /// it, and from what the branch does.
-fn is_tied(name: &str, branch: &str, main: Option<&String>, text: &str) -> bool {
-    let versions = main.map(String::as_str).into_iter().chain([text]);
-    let versions: Vec<Topic> = versions.map(Topic::read).collect();
-    roadmap::is_tied(name, branch, &versions)
+fn is_tied(name: &str, branch: &str, main: Option<&Topic>, text: &str) -> bool {
+    roadmap::is_tied(name, branch, main) || roadmap::is_tied(name, branch, [&Topic::read(text)])
 }
 
 fn file(name: &str, branch: &str, text: &str) -> TopicFile {
@@ -112,22 +124,105 @@ fn file(name: &str, branch: &str, text: &str) -> TopicFile {
     }
 }
 
-/// The topics of a working tree, as its files are now, and how many of them
-/// cannot be read or are too many.
-fn in_folder(top: &Path) -> (Files, usize) {
-    let mut files = Files::new();
-    let topics = Topics::of(top);
-    let names = topics.names().unwrap_or_default();
-    let mut left_out = names.len().saturating_sub(FILES);
-    for name in names.into_iter().take(FILES) {
-        match topics.read(&name) {
-            Ok(topic) => {
-                files.insert(name, topic.text().to_owned());
+/// The topics of main.
+#[derive(Default)]
+struct Main {
+    topics: BTreeMap<String, Topic>,
+    /// Those that were not read, as there is too much of them: what a branch
+    /// has of them cannot be compared.
+    unread: BTreeSet<String>,
+}
+
+/// The topics of the main working tree, as its files are now, and how many of
+/// them cannot be read or are too many.
+fn of_main(top: &Path) -> (Main, usize) {
+    let mut main = Main::default();
+    let mut left_out = 0;
+    let mut bytes = 0;
+    let folder = Topics::of(top);
+    for name in folder.names().unwrap_or_default() {
+        if main.topics.len() == FILES || !main.unread.is_empty() {
+            main.unread.insert(name);
+            continue;
+        }
+        match folder.text(&name) {
+            Ok(text) if bytes + text.len() <= BYTES => {
+                bytes += text.len();
+                main.topics.insert(name, Topic::read(text));
+            }
+            Ok(_) => {
+                main.unread.insert(name);
             }
             Err(_) => left_out += 1,
         }
     }
-    (files, left_out)
+    left_out += main.unread.len();
+    (main, left_out)
+}
+
+/// How much can still be read of the branches.
+struct Allowance {
+    /// Of the one that is looked at.
+    branch: usize,
+    all: usize,
+    /// How many files were not read, or not kept, for that.
+    left_out: usize,
+}
+
+impl Allowance {
+    /// Whether a file of so many bytes can be read. It is left out otherwise.
+    fn takes(&mut self, bytes: usize) -> bool {
+        let is_taken = bytes <= self.branch.min(self.all);
+        if is_taken {
+            self.branch -= bytes;
+            self.all -= bytes;
+        } else {
+            self.left_out += 1;
+        }
+        is_taken
+    }
+
+    /// The first files of a branch, with the topics that matter the most to it
+    /// before the others: its own, then those that only it has.
+    fn first<T>(
+        &mut self,
+        mut files: Vec<T>,
+        name: impl Fn(&T) -> &str,
+        branch: &str,
+        main: &Main,
+    ) -> Vec<T> {
+        files.retain(|file| !main.unread.contains(name(file)));
+        files.sort_by(|a, b| {
+            let rank = |file| {
+                let name = name(file);
+                let is_its_own = roadmap::is_tied(name, branch, None);
+                (!is_its_own, main.topics.contains_key(name), name)
+            };
+            rank(a).cmp(&rank(b))
+        });
+        self.left_out += files.len().saturating_sub(FILES);
+        files.truncate(FILES);
+        files
+    }
+}
+
+/// The topics of the working tree of a branch, as its files are now, that are
+/// not as in main.
+fn in_worktree(top: &Path, branch: &str, main: &Main, allowance: &mut Allowance) -> Files {
+    let folder = Topics::of(top);
+    let names = folder.names().unwrap_or_default();
+    let mut files = Files::new();
+    for name in allowance.first(names, |name| name, branch, main) {
+        let Ok(text) = folder.text(&name) else {
+            continue;
+        };
+        let in_main = main.topics.get(&name);
+        let is_the_same = in_main.is_some_and(|topic| topic.text() == text);
+        if !is_the_same && allowance.takes(text.len()) {
+            files.insert(name, text);
+        }
+    }
+    files
 }
 
 /// The topics that a branch changed since it left main, among those that it
@@ -135,23 +230,25 @@ fn in_folder(top: &Path) -> (Files, usize) {
 /// or in its last commit when it has none.
 fn changed_on(
     branch: &LocalBranch,
-    main: &Files,
+    main: &Main,
     places: &Places<'_>,
     trees: &mut Trees<'_>,
+    allowance: &mut Allowance,
 ) -> Result<Files, GitError> {
     let mut worktrees = places.worktrees.iter().enumerate();
     let worktree = worktrees.find(|(_, tree)| tree.branch.as_ref() == Some(&branch.name));
     let mut files = match worktree {
         // That is main itself.
         Some((0, _)) => return Ok(Files::new()),
-        Some((_, worktree)) => in_folder(&worktree.path).0,
+        Some((_, worktree)) => in_worktree(&worktree.path, &branch.name, main, allowance),
         // It has nothing that main does not.
         None if branch.apart.is_some_and(|(ahead, _)| ahead == 0) => return Ok(Files::new()),
-        None => trees.unlike_main(&branch.commit)?,
+        None => trees.unlike_main(branch, main, allowance)?,
     };
     files.retain(|name, text| {
-        let in_main = main.get(name);
-        in_main != Some(text) && (in_main.is_none() || is_tied(name, &branch.name, in_main, text))
+        let in_main = main.topics.get(name);
+        in_main
+            .is_none_or(|topic| topic.text() != text && is_tied(name, &branch.name, in_main, text))
     });
     // Asked last, and mostly not at all: git has to go through the history
     // for it.
@@ -207,8 +304,13 @@ impl<'a> Trees<'a> {
 
     /// The files a commit has that are not those of main, by what git says of
     /// them.
-    fn unlike_main(&mut self, commit: &str) -> Result<Files, GitError> {
-        let Some(tree) = self.of.get(commit).cloned() else {
+    fn unlike_main(
+        &mut self,
+        branch: &LocalBranch,
+        of_main: &Main,
+        allowance: &mut Allowance,
+    ) -> Result<Files, GitError> {
+        let Some(tree) = self.of.get(&branch.commit).cloned() else {
             return Ok(Files::new());
         };
         let main = self.of.get(self.head).cloned();
@@ -224,13 +326,19 @@ impl<'a> Trees<'a> {
             let main = main.get(name);
             main.is_none_or(|main| main.object != file.object)
         });
-        let mut unlike: Vec<TreeFile> = unlike.into_values().collect();
-        unlike.sort_by(|a, b| a.name.cmp(&b.name));
-        unlike.truncate(FILES);
+        let unlike = unlike.into_iter().collect();
+        let unlike = allowance.first(unlike, |(name, _)| name, &branch.name, of_main);
+        // Their sizes are known before they are read.
+        let unlike = unlike.into_iter().map(|(_, file)| file);
+        let unlike = unlike.filter(|file| file.size <= MOST_BYTES);
+        let unlike: Vec<TreeFile> = unlike
+            .filter(|file| usize::try_from(file.size).is_ok_and(|size| allowance.takes(size)))
+            .collect();
         self.read(&unlike)
     }
 
-    /// What those of `files` were in the commit where a branch left main.
+    /// What those of `files` were in the commit where a branch left main. One
+    /// that had another length was another one, and is not read.
     fn when_it_left(&mut self, commit: &str, files: &Files) -> Result<Files, GitError> {
         if self.head.is_empty() {
             return Ok(Files::new());
@@ -248,7 +356,10 @@ impl<'a> Trees<'a> {
             return Ok(Files::new());
         };
         let mut then = self.files(&tree)?;
-        then.retain(|name, _| files.contains_key(name));
+        then.retain(|name, file| {
+            let now = files.get(name);
+            now.is_some_and(|text| text.len() as u64 == file.size)
+        });
         self.read(&then.into_values().collect::<Vec<_>>())
     }
 

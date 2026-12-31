@@ -833,8 +833,8 @@ sequenceDiagram
 - **What it is doing** ("Edits view.rs"), for Claude Code only
   ([ADR-0067](adr/0067-an-agent-tells-what-it-is-doing-in-words-that-hold-nothing-of-it.md), *proposed*).
   The hook that runs before a tool makes a few words of it in its own process:
-  the kind of the tool, and at most the name of a file, of a program or of a
-  task. They go to the daemon, which keeps the last ones of each session in
+  the kind of the tool, and at most the name of a file, or a program and a task
+  of a closed list in our code: nothing is copied from a command. They go to the daemon, which keeps the last ones of each session in
   memory until its turn ends, and gives them to no host, file or log. A client
   asks for the next ones with `NextActivity`, and is answered when there are
   some. The window asks after it has drawn a page of a project where an agent
@@ -2006,7 +2006,8 @@ it finds with git, and neither asks nor starts the daemon.
 For the page of a project, the daemon hands over the files as they are, with
 `ReadOverview`: those of the main working tree, and of each branch what it changed
 of those it works on or that main does not have, read from its worktree or from its last commit. At most 200 files and 1 MiB
-are told, with how many were left out. A topic that others need counts as there
+are told, and 256 KiB read of what a branch changed, 8 MiB for all branches, its
+own topic first. The page says how many were left out. A topic that others need counts as there
 once *main* says it is in trial or shipped, and one that has no file is taken as
 there. The hook that starts an agent tells it of the topics where the working tree
 has some, and says nothing elsewhere.

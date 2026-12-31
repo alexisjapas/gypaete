@@ -4055,6 +4055,68 @@ fn the_topics_are_those_of_main_and_of_the_branches_that_work_on_them() {
 }
 
 #[test]
+fn a_repository_with_too_much_in_its_topics_is_read_in_part_and_says_so() {
+    let directory = TestDir::new();
+    let _daemon = directory.start();
+    let mut client = directory.client();
+    let app = directory.repository("app");
+    let topics = |top: &Path| top.join(".gypaete/topics");
+    // Four of these are what is read of a branch.
+    let long = |title: &str| format!("# {title}\n\n{}\n", "x".repeat(60_000));
+    let write = |top: &Path, name: &str, text: &str| {
+        std::fs::create_dir_all(topics(top)).expect("a directory");
+        let path = topics(top).join(format!("{name}.md"));
+        std::fs::write(path, text).expect("write a file");
+    };
+    let commit = |top: &Path| {
+        git(top, &["add", "--all"]);
+        git(top, &["commit", "--quiet", "--message", "topics"]);
+    };
+    write(&app, "home", "# home\n");
+    commit(&app);
+    client.add_repository(&app, "").expect("added");
+    client
+        .create_in_worktree(branch("app", "z-fix"), "exec cat")
+        .expect("the session starts");
+    let fix = directory.worktree("app", "z-fix");
+    for name in ["a", "b", "c", "d", "e", "f", "z-fix"] {
+        write(&fix, name, &long(name));
+    }
+    let mut told = || {
+        let request = ClientRequest::ReadOverview {
+            repository: "app".to_owned(),
+        };
+        let ServerReply::Overview(overview) = client.request(request) else {
+            panic!("an overview is expected");
+        };
+        let topics = overview.topics.expect("they are read");
+        let files = topics.files.into_iter();
+        let files = files.map(|file| format!("{} {}", file.name, file.branch));
+        (files.collect::<Vec<_>>(), topics.left_out)
+    };
+    // Its own comes before the others, as it is on the disk and as it is
+    // committed.
+    let expected = ["a z-fix", "b z-fix", "c z-fix", "home ", "z-fix z-fix"];
+    let expected = expected.map(str::to_owned).to_vec();
+    assert_eq!(told(), (expected.clone(), 3));
+    commit(&fix);
+    git(&fix, &["checkout", "--quiet", "--detach"]);
+    assert_eq!(told(), (expected, 3));
+
+    // What is not read of main is not told as if a branch had made it.
+    git(&app, &["merge", "--quiet", "z-fix"]);
+    for name in 0..20 {
+        write(&app, &format!("m{name:02}"), &long("main"));
+    }
+    commit(&app);
+    git(&app, &["branch", "later"]);
+    let (files, left_out) = told();
+    assert!(files.iter().all(|file| file.ends_with(' ')), "{files:?}");
+    assert_eq!(files.len() as u64 + left_out, 28);
+    assert!(left_out > 0);
+}
+
+#[test]
 fn a_worktree_is_ready_to_be_merged_until_something_moves() {
     let directory = TestDir::new();
     let _daemon = directory.start();
