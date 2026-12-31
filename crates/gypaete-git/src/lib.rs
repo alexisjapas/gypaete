@@ -15,6 +15,7 @@ mod changes;
 mod cli;
 mod combine;
 mod commit;
+mod history;
 mod porcelain;
 mod remote;
 
@@ -97,6 +98,31 @@ pub enum Combined {
 pub struct Made {
     pub commit: String,
     pub parents: Vec<String>,
+}
+
+/// A local branch, with its last commit and how far it is from another
+/// commit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocalBranch {
+    pub name: String,
+    pub commit: String,
+    /// When that commit was made, in seconds since 1970.
+    pub committed_at: i64,
+    /// The first line of its message.
+    pub subject: String,
+    /// How many commits it has that the other one does not, and how many it
+    /// lacks.
+    pub ahead: u64,
+    pub behind: u64,
+}
+
+/// The local branches of a repository.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Branches {
+    /// The one committed to last comes first.
+    pub branches: Vec<LocalBranch>,
+    /// How many others there are.
+    pub left_out: u64,
 }
 
 /// A merge commit to make, of what [`Git::combine`] found.
@@ -350,6 +376,30 @@ pub trait Git: Send + Sync + fmt::Debug + 'static {
     /// identity are those of the configuration; nothing can ask on a
     /// terminal.
     fn commit(&self, path: &Path, paths: &[&Path], message: &str) -> Result<(), GitError>;
+
+    /// The local branches of the repository `directory` is in, the one
+    /// committed to last first, no more than `most` of them, and how far
+    /// each is from the commit `base`. Without a base, it is not told.
+    fn branches(&self, directory: &Path, base: &str, most: usize) -> Result<Branches, GitError> {
+        let _ = (directory, base, most);
+        Err(GitError::Refused(
+            "this git cannot list branches".to_owned(),
+        ))
+    }
+
+    /// How many commits lead to `commit`, itself included.
+    fn count_commits(&self, directory: &Path, commit: &str) -> Result<u64, GitError> {
+        let _ = (directory, commit);
+        Err(GitError::Refused("this git cannot count".to_owned()))
+    }
+
+    /// How many commits of the local branches were made on each of the last
+    /// `days` days, as the clock of this computer has them. The last one is
+    /// today.
+    fn commits_by_day(&self, directory: &Path, days: usize) -> Result<Vec<u32>, GitError> {
+        let _ = (directory, days);
+        Err(GitError::Refused("this git cannot count".to_owned()))
+    }
 
     /// What `commit` has at each of `paths`, given from the top of its
     /// tree: the object of each that is there, by its path, in the order of
