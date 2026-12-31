@@ -832,7 +832,7 @@ impl Link {
             "build": self.build,
             "name": self.host_name,
             "pairable": pairable,
-            "software": crate::SOFTWARE,
+            "software": crate::SOFTWARE.as_str(),
         });
         if let Some(why) = lock(&self.book_error).clone() {
             status["book_error"] = Value::String(why);

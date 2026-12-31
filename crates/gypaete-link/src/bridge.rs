@@ -104,7 +104,7 @@ pub(crate) async fn carry_in(
         Ok(local) => local,
         Err(why) => {
             log::warn!("a client of {computer} was refused: {why}");
-            let _ = send.write_all(&refusal(SOFTWARE, &why)).await;
+            let _ = send.write_all(&refusal(&SOFTWARE, &why)).await;
             let _ = send.finish();
             // The words are sent before the stream is let go of.
             let _ = send.stopped().await;
@@ -166,7 +166,7 @@ pub(crate) async fn carry_out(
     let (send, recv, first) = match opened {
         Ok(opened) => opened,
         Err(why) => {
-            let _ = local_write.write_all(&refusal(SOFTWARE, &why)).await;
+            let _ = local_write.write_all(&refusal(&SOFTWARE, &why)).await;
             let _ = local_write.shutdown().await;
             return;
         }
@@ -187,7 +187,7 @@ pub(crate) async fn carry_out(
 pub(crate) async fn refuse(local: UnixStream, why: &str) {
     let (mut read, mut write) = local.into_split();
     if hello(&mut read).await.is_ok() {
-        let _ = write.write_all(&refusal(SOFTWARE, why)).await;
+        let _ = write.write_all(&refusal(&SOFTWARE, why)).await;
         let _ = write.shutdown().await;
     }
 }

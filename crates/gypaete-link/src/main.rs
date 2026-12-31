@@ -24,16 +24,18 @@ use std::fs::File;
 use std::io::{self, BufRead as _, BufReader, IsTerminal as _, Write as _};
 use std::os::unix::net::UnixStream;
 use std::process::ExitCode;
+use std::sync::LazyLock;
 
 use gypaete_client::{daemon_program, start_link};
 use gypaete_proto::local::{READY_LINE, RuntimeDir, data_dir_from_env, is_computer_name};
+use gypaete_proto::software;
 use serde_json::{Value, json};
 
 use crate::book::Files;
 use crate::lines::text;
 
 /// How this program names itself to the clients it refuses.
-pub(crate) const SOFTWARE: &str = concat!("gypaete-link ", env!("CARGO_PKG_VERSION"));
+pub(crate) static SOFTWARE: LazyLock<String> = LazyLock::new(|| software::named("gypaete-link"));
 
 const USAGE: &str = "\
 Usage: gypaete-link <command>
@@ -66,6 +68,7 @@ terminals. `gypaete --computer <name> <command>` runs a command of gypaete
 on a paired computer.";
 
 fn main() -> ExitCode {
+    software::built_from(option_env!("GYPAETE_COMMIT"));
     logger::init();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -86,7 +89,7 @@ fn main() -> ExitCode {
             Ok(ExitCode::SUCCESS)
         }
         ["-V" | "--version"] => {
-            println!("{SOFTWARE}");
+            println!("{}", *SOFTWARE);
             Ok(ExitCode::SUCCESS)
         }
         _ => {

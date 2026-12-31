@@ -40,6 +40,7 @@ use crate::terminal::Shared;
 pub use gypaete_proto::local::{
     MERGING_FOLDER, RUNTIME_DIR_VARIABLE, RuntimeDir, build_of, data_dir_from_env,
 };
+pub use gypaete_proto::software;
 pub use gypaete_proto::{
     Activity, AgentChoice, AgentEvent, AgentEventKind, AgentInfo, AgentModel, Apart, Ask, Asked,
     BranchOverview, Candidate, Card, ChangedFile, ChangedLine, ChangedLines, ChangedScene,

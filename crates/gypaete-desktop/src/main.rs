@@ -49,7 +49,7 @@ use anyhow::{Context as _, anyhow};
 use gpui::{App, AppContext as _, TitlebarOptions, WindowOptions, px, size};
 use gypaete_client::{
     ClientError, OwnProgram, RuntimeDir, WindowSocket, daemon_program, data_dir_from_env,
-    settings_file, start_tray, tray_program,
+    settings_file, software, start_tray, tray_program,
 };
 
 use crate::cli::{Invocation, Options};
@@ -79,6 +79,7 @@ pub(crate) fn describe(error: &dyn std::error::Error) -> String {
 }
 
 fn main() -> ExitCode {
+    software::built_from(option_env!("GYPAETE_COMMIT"));
     let options = match cli::parse(std::env::args_os().skip(1)) {
         Ok(Invocation::Run(options)) => options,
         Ok(Invocation::Help) => {
@@ -86,7 +87,7 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Ok(Invocation::Version) => {
-            println!("gypaete-desktop {}", env!("CARGO_PKG_VERSION"));
+            println!("{}", software::named("gypaete-desktop"));
             return ExitCode::SUCCESS;
         }
         Err(message) => {

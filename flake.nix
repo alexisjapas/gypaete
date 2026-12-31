@@ -97,17 +97,48 @@
             name = "source";
             filter =
               path: type:
-              lib.hasSuffix ".proto" path
-              || lib.hasSuffix ".svg" path
-              || lib.hasSuffix ".ttf" path
-              || craneLib.filterCargoSources path type;
+              # Its directories would be kept, empty: a commit or a new
+              # worktree adds some, and everything would be compiled again.
+              baseNameOf path != ".git"
+              && (
+                lib.hasSuffix ".proto" path
+                || lib.hasSuffix ".svg" path
+                || lib.hasSuffix ".ttf" path
+                || craneLib.filterCargoSources path type
+              );
           };
+
+          inherit ((lib.importTOML ./Cargo.toml).workspace.package) version;
+
+          # The last commit that changed the code, which each program says
+          # with its version; null when nothing here tells it, as in a
+          # worktree, whose `.git` only names a directory that is not there
+          # to read. git tells it from the `.git` that `path:.` copies: a
+          # derivation of its own, read back here, so that what it says is
+          # all that the package depends on. The archives of GitHub have
+          # theirs written in a file.
+          commit =
+            let
+              archived = lib.trim (builtins.readFile ./scripts/archive-commit);
+              told = pkgs.runCommand "gypaete-commit" { nativeBuildInputs = [ pkgs.git ]; } ''
+                git -c safe.directory='*' -C ${self} log -1 --abbrev=7 --format=%h \
+                  -- crates Cargo.toml Cargo.lock > $out || true
+              '';
+              read =
+                if self ? shortRev then
+                  self.shortRev
+                else if builtins.pathExists ./.git && builtins.readFileType ./.git == "directory" then
+                  lib.trim (builtins.readFile told)
+                else
+                  archived;
+            in
+            if builtins.match "[0-9a-f]{4,64}" read == null then null else read;
 
           commonArgs = {
             inherit src nativeBuildInputs buildInputs;
             strictDeps = true;
             pname = "gypaete";
-            version = "0.0.0";
+            inherit version;
           };
 
           # Dependencies are built apart from our crates, and again only when
@@ -143,38 +174,59 @@
             }
           );
 
-          # The four programs in one package: the desktop application starts
-          # the daemon with the `gypaete` it finds next to itself, the icon of
-          # the notification area with the `gypaete-tray` there, and the
-          # clients reach the other computers with the `gypaete-link` there.
-          gypaete = craneLib.buildPackage (
+          # The four programs, compiled. Which commit they are of is not
+          # among what this depends on: a commit that changes none of the
+          # sources does not compile them again.
+          programs = craneLib.buildPackage (
             commonArgs
             // {
+              pname = "gypaete-programs";
               inherit cargoArtifacts;
               cargoExtraArgs = packageArgs;
               # The tests run in `checks.test` below.
               doCheck = false;
-              # The window finds the libraries GPUI opens, and is told which
-              # directories were added for that: it takes them out of the
-              # environment of the sessions it starts, whose programs have
-              # libraries of their own to find.
-              postFixup = ''
+            }
+          );
+
+          # The package: the four programs together, because the desktop
+          # application starts the daemon with the `gypaete` it finds next to
+          # itself, the icon of the notification area with the `gypaete-tray`
+          # there, and the clients reach the other computers with the
+          # `gypaete-link` there. Each finds the commit it says with its
+          # version in the file written here.
+          #
+          # The window finds the libraries GPUI opens, and is told which
+          # directories were added for that: it takes them out of the
+          # environment of the sessions it starts, whose programs have
+          # libraries of their own to find.
+          gypaete =
+            pkgs.runCommand "gypaete-${version}"
+              {
+                inherit version;
+                pname = "gypaete";
+                nativeBuildInputs = [ pkgs.makeWrapper ];
+                meta = {
+                  description = "Gypaete: a native cockpit for coding agents";
+                  homepage = "https://github.com/alexisjapas/gypaete";
+                  license = with lib.licenses; [
+                    mit
+                    asl20
+                  ];
+                  mainProgram = "gypaete-desktop";
+                  platforms = lib.platforms.linux;
+                };
+              }
+              ''
+                cp -r ${programs} $out
+                chmod -R u+w $out
+                ${lib.optionalString (commit != null) ''
+                  mkdir -p $out/share/gypaete
+                  echo ${commit} > $out/share/gypaete/commit
+                ''}
                 wrapProgram $out/bin/gypaete-desktop \
                   --prefix LD_LIBRARY_PATH : ${runtimeLibraryPath} \
                   --set GYPAETE_DESKTOP_LIBRARY_PATH ${runtimeLibraryPath}
               '';
-              meta = {
-                description = "Gypaete: a native cockpit for coding agents";
-                homepage = "https://github.com/alexisjapas/gypaete";
-                license = with lib.licenses; [
-                  mit
-                  asl20
-                ];
-                mainProgram = "gypaete-desktop";
-                platforms = lib.platforms.linux;
-              };
-            }
-          );
 
           # Commands of the development shell that run the code of the
           # checkout, built by cargo: quicker after a change than `nix run`,

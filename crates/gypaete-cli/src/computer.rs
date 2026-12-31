@@ -110,7 +110,7 @@ pub(crate) fn connect(name: &str) -> Result<Client, String> {
         &RuntimeDir::from_env(),
         name,
         &link_program(),
-        SOFTWARE,
+        &SOFTWARE,
         |_| {},
     )
     .map_err(explain)
@@ -129,7 +129,7 @@ pub(crate) fn stop(name: &str) -> Result<(), String> {
         &RuntimeDir::from_env(),
         name,
         &link_program(),
-        SOFTWARE,
+        &SOFTWARE,
         on_event,
     )
     .map_err(explain)?;

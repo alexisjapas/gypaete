@@ -227,7 +227,7 @@ fn reach(connector: &super::Connector, computer: Computer) -> Result<Reached, Cl
         .computer_socket(&name)
         .ok_or_else(|| ClientError::NoSuchComputer(name.clone()))?;
     let (sender, events) = async_channel::unbounded();
-    let client = Client::connect(&socket, SOFTWARE, move |event| {
+    let client = Client::connect(&socket, &SOFTWARE, move |event| {
         // Fails only when the window is gone.
         let _ = sender.try_send(event);
     })?;

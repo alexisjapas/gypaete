@@ -45,14 +45,15 @@ use std::io::{self, BufReader, ErrorKind, Write as _};
 use std::net::Shutdown;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::sync::{Arc, LazyLock};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use gypaete_proto::handshake::{self, Protocol};
 use gypaete_proto::local::{RuntimeDir, build_of};
+use gypaete_proto::software;
 use gypaete_proto::{
     ClientMessage, ClientRequest, ErrorCode, ProtocolError, Receiver as Messages, Sender,
     ServerMessage, ServerReply,
@@ -71,7 +72,7 @@ pub use gypaete_git::{Git, GitCli};
 pub use gypaete_proto::local::{DATA_DIR_VARIABLE, data_dir_from_env};
 
 /// How this program names itself in a handshake.
-pub const SOFTWARE: &str = concat!("gypaete ", env!("CARGO_PKG_VERSION"));
+pub static SOFTWARE: LazyLock<String> = LazyLock::new(|| software::named("gypaete"));
 
 /// Events waiting for the thread that owns the state. Whoever produces them
 /// faster than they are handled is slowed down.
@@ -387,7 +388,7 @@ fn ask_to_stop(mut stream: UnixStream) -> Result<Vec<String>, DaemonError> {
     stream
         .set_read_timeout(Some(STOP_PATIENCE))
         .map_err(|error| failed(&error))?;
-    let running = handshake::connect(&mut stream, Protocol::Client, SOFTWARE)
+    let running = handshake::connect(&mut stream, Protocol::Client, &SOFTWARE)
         .map_err(|error| failed(&error))?;
     let writing = stream.try_clone().map_err(|error| failed(&error))?;
     let request = ClientMessage {
