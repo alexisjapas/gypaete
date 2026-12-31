@@ -262,12 +262,13 @@ git push origin v0.1.0
 
 ### Architecture decisions
 
-Every structuring decision gets an
+A decision that is expensive to reverse gets an
 [architecture decision record](docs/adr/README.md): a choice of dependency that
 is hard to swap, a process boundary, a protocol, a data model, a security
-property. If a change contradicts an accepted ADR, write a new ADR that
-supersedes it in the same pull request. Do not edit the old one beyond marking
-it superseded.
+property. How the window looks and behaves does not need one. If a change
+contradicts an accepted ADR on one of those subjects, write a new ADR that
+supersedes it in the same pull request. Do not edit the old one beyond its
+status line.
 
 ### Code
 

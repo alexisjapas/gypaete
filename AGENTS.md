@@ -87,11 +87,21 @@ read (see CONTRIBUTING.md).
   transport) behind project types.
 - Never copy code from Zed's application crates: they are GPL-licensed. GPUI
   itself is Apache-2.0 and is the only part of that code base we may depend on.
-- A structuring decision needs an ADR in `docs/adr/`. A decision that
-  contradicts an accepted ADR needs a new ADR that supersedes it. It is the
-  owner who accepts one: leave it `Proposed`, commit it, and submit it with
-  `gypaete ask --read <file>`, with all they need to know to decide in the
-  context. Without that command, put the whole context in your answer.
+- Few decisions need an ADR in `docs/adr/`: those that are expensive to
+  reverse and are about security or privacy, a protocol or a data format, how
+  the processes are put together, or a dependency that is hard to replace.
+  When in doubt, write none. How the window looks and behaves needs none: the
+  owner chooses on a drawing or in a sentence, `docs/guide.md` says what it
+  does, and the commit message says why.
+- A decision of that kind that contradicts an accepted ADR needs a new ADR
+  that supersedes it. When what is replaced would need none today, write no
+  new one: mark the old one `Deprecated`, with the date and what replaced it
+  in a few words.
+- It is the owner who accepts an ADR: leave it `Proposed`, commit it, and
+  submit it with `gypaete ask --read <file>`. The context says in a few plain
+  lines what it changes for them, what you recommend and what happens if they
+  refuse, so that they can decide without reading the document. Without that
+  command, put the same in your answer.
 - Do not state a measurement, a compatibility claim or a feature in the docs
   unless it exists and you verified it. Mark planned things as planned.
 - `README.md` is the first screen for someone who does not know Gypaete: keep it
