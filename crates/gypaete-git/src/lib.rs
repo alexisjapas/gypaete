@@ -141,8 +141,18 @@ pub struct TreeFile {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Remote {
     pub name: String,
-    /// As it is written in the configuration: it can hold a password.
-    pub address: String,
+    /// All that a push goes to, as git reads its configuration. They can
+    /// hold a password.
+    pub addresses: Vec<String>,
+}
+
+/// A path that a rule leaves out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ignored {
+    pub path: String,
+    /// The rule is in a file of the project, and not one that this user has
+    /// for all of theirs.
+    pub by_the_project: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -471,6 +481,13 @@ pub trait Git: Send + Sync + fmt::Debug + 'static {
         Err(GitError::Refused("this git cannot read trees".to_owned()))
     }
 
+    /// The names of all that is right in a tree, or in that of a commit:
+    /// folders and links as well.
+    fn names(&self, directory: &Path, tree: &str) -> Result<Vec<String>, GitError> {
+        let _ = (directory, tree);
+        Err(GitError::Refused("this git cannot read trees".to_owned()))
+    }
+
     /// The contents of several blobs, in the same order.
     fn blobs(&self, directory: &Path, objects: &[&str]) -> Result<Vec<Vec<u8>>, GitError> {
         let _ = (directory, objects);
@@ -501,16 +518,21 @@ pub trait Git: Send + Sync + fmt::Debug + 'static {
 
     /// Those of `paths`, given from `directory`, that git is told to leave
     /// out. They do not have to exist.
-    fn ignored(&self, directory: &Path, paths: &[&str]) -> Result<Vec<String>, GitError> {
+    fn ignored(&self, directory: &Path, paths: &[&str]) -> Result<Vec<Ignored>, GitError> {
         let _ = (directory, paths);
         Err(GitError::Refused(
             "this git cannot tell what is ignored".to_owned(),
         ))
     }
 
-    /// The tags of `commit` and of what leads to it, the last one made first,
-    /// no more than `most` of them.
-    fn tags(&self, directory: &Path, commit: &str, most: usize) -> Result<Vec<Tag>, GitError> {
+    /// The tags of `commit` and of what leads to it, or all of them, the last
+    /// one made first, no more than `most` of them.
+    fn tags(
+        &self,
+        directory: &Path,
+        commit: Option<&str>,
+        most: usize,
+    ) -> Result<Vec<Tag>, GitError> {
         let _ = (directory, commit, most);
         Err(GitError::Refused("this git cannot list tags".to_owned()))
     }
@@ -563,8 +585,16 @@ pub trait Git: Send + Sync + fmt::Debug + 'static {
         Err(GitError::Refused("this git cannot tag".to_owned()))
     }
 
+    /// What runs on this computer before a push is sent, if anything does:
+    /// the path of the hook, or its name in the configuration.
+    fn push_hook(&self, directory: &Path) -> Result<Option<String>, GitError> {
+        let _ = directory;
+        Err(GitError::Refused("this git cannot find hooks".to_owned()))
+    }
+
     /// Sends a tag to a remote, with the commits it leads to that are not
-    /// there. It is given up when the other machine does not answer.
+    /// there, and nothing else whatever the configuration adds to a push. It
+    /// is given up when the other machine does not answer.
     fn push_tag(&self, directory: &Path, remote: &str, name: &str) -> Result<(), GitError> {
         let _ = (directory, remote, name);
         Err(GitError::Refused("this git cannot push".to_owned()))

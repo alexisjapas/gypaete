@@ -10,6 +10,7 @@ pub(in crate::setup) fn bare() -> Facts {
         head: "a1".to_owned(),
         commits: Some(1),
         remotes: Some(Vec::new()),
+        sent_to: Vec::new(),
         licence: Found::NotThere,
         readme: Found::NotThere,
         ignore_file: false,
@@ -18,6 +19,8 @@ pub(in crate::setup) fn bare() -> Facts {
         steers_cargo: false,
         audited: None,
         version: Some(None),
+        further: None,
+        committed: Vec::new(),
         agents: Found::NotThere,
         claude: Found::NotThere,
         claude_at: "CLAUDE.md",
@@ -42,6 +45,14 @@ pub(in crate::setup) fn bare() -> Facts {
         scans: Scans::default(),
         own: Default::default(),
         worktrees: Vec::new(),
+        skipped: Default::default(),
+    }
+}
+
+fn copy(name: &str, addresses: &[&str]) -> Remote {
+    Remote {
+        name: name.to_owned(),
+        addresses: words(addresses),
     }
 }
 
@@ -127,26 +138,44 @@ fn a_project_without_a_commit_says_what_to_do_first() {
 
 #[test]
 fn a_folder_is_not_said_to_be_online() {
-    let at = |remotes: &[(&str, Option<&str>)]| {
-        let remotes = remotes.iter();
-        let remotes = remotes
-            .map(|&(name, host)| (name.to_owned(), host.map(str::to_owned)))
-            .collect();
+    let at = |remotes: &[Remote], sent_to: &[&str]| {
         let facts = Facts {
-            remotes: Some(remotes),
+            remotes: Some(remotes.to_vec()),
+            sent_to: words(sent_to),
             ..bare()
         };
         (says(&facts, "online"), state(&facts, "licence"))
     };
-    let (alone, licence) = at(&[]);
+    let (alone, licence) = at(&[], &[]);
     assert_eq!(alone.0, State::Missing);
     assert_eq!(licence, State::NothingToDo);
-    let (folder, _) = at(&[("origin", None)]);
+    let (folder, _) = at(&[copy("origin", &["/srv/a"])], &["origin"]);
     assert_eq!(folder.0, State::Unknown);
-    let (both, licence) = at(&[("backup", None), ("origin", Some("github.com"))]);
-    assert_eq!(both, (State::InPlace, "On github.com (origin)".to_owned()));
+    let away = copy(
+        "origin",
+        &["git@github.com:a/b", "/srv/a", "https://c@d.example/b"],
+    );
+    let backup = copy("backup", &["/srv/a"]);
+    let (both, licence) = at(&[backup, away.clone()], &["origin", "backup"]);
+    let found = "On github.com and d.example (origin)".to_owned();
+    assert_eq!(both, (State::InPlace, found));
     // Whether others see it is not known from here.
     assert_eq!(licence, State::Unknown);
+
+    // An address is not a copy yet.
+    let other = copy("other", &["git@host.example:a/b"]);
+    let ((state, found), _) = at(std::slice::from_ref(&other), &[]);
+    assert_eq!(state, State::Unknown);
+    assert!(
+        found.ends_with("ever sent to host.example (other)"),
+        "{found}"
+    );
+    let ((state, found), _) = at(&[away, other], &["origin"]);
+    assert_eq!(state, State::InPlace);
+    assert!(
+        found.contains("ever sent to host.example (other)"),
+        "{found}"
+    );
 }
 
 #[test]
@@ -157,6 +186,7 @@ fn what_is_kept_by_mistake_comes_before_what_could_be() {
                 expected: words(expected),
                 let_in: words(let_in),
                 kept: words(kept),
+                for_you_only: Vec::new(),
             }),
             ..bare()
         };
@@ -187,9 +217,13 @@ fn the_usual_files_are_as_good_as_those_of_gypaete() {
         scan_rules: text(".gitleaks.toml"),
         ..bare()
     };
-    for key in ["instructions", "prepare", "scan"] {
+    for key in ["instructions", "prepare"] {
         assert_eq!(state(&facts, key), State::InPlace, "{key}");
     }
+    // Rules do not say that something follows them.
+    let (scan, found) = says(&facts, "scan");
+    assert_eq!(scan, State::Unknown);
+    assert!(found.contains(".gitleaks.toml"), "{found}");
     assert_eq!(state(&facts, "history"), State::NotAvailable);
 }
 
@@ -316,16 +350,25 @@ fn what_a_repository_makes_long_is_cut() {
 
 #[test]
 fn a_version_says_what_came_since() {
+    let last = |is_elsewhere| LastVersion {
+        name: "v0.2.0".to_owned(),
+        since: 1,
+        is_elsewhere,
+    };
     let facts = Facts {
-        version: Some(Some(LastVersion {
-            name: "v0.2.0".to_owned(),
-            since: 1,
-        })),
+        version: Some(Some(last(false))),
         uses: vec![(Uses::Cargo, "Cargo.lock")],
         ..bare()
     };
     let expected = "v0.2.0 is the last one, 1 commit since".to_owned();
     assert_eq!(says(&facts, "versions"), (State::InPlace, expected));
+    let elsewhere = Facts {
+        version: Some(Some(last(true))),
+        ..bare()
+    };
+    let (state_there, found) = says(&elsewhere, "versions");
+    assert_eq!(state_there, State::InPlace);
+    assert!(found.contains("on another branch"), "{found}");
     assert_eq!(state(&bare(), "versions"), State::Missing);
     // It is only known once it was looked for.
     assert_eq!(state(&facts, "dependencies"), State::Unknown);
@@ -354,7 +397,8 @@ fn an_agent_is_offered_where_one_can_settle_it() {
     assert_eq!(offered(&bare()), expected);
     // It is asked about where others may see it.
     let online = Facts {
-        remotes: Some(vec![("origin".to_owned(), Some("host.example".to_owned()))]),
+        remotes: Some(vec![copy("origin", &["git@host.example:a/b"])]),
+        sent_to: words(&["origin"]),
         uses: vec![(Uses::Npm, "package-lock.json")],
         agents: text("Be."),
         claude: text("Do."),

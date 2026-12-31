@@ -3150,7 +3150,7 @@ mod tests {
                 repository: "gypaete".to_owned(),
                 about: SetupAbout::MakeVersion(VersionMade {
                     name: "v0.3.0".to_owned(),
-                    head: "16e6af1".to_owned(),
+                    seen: "9c".to_owned(),
                     notes: "The third.".to_owned(),
                     push: true,
                 }),
@@ -3469,6 +3469,7 @@ mod tests {
                     branch: "version".to_owned(),
                     request: "Change the number.".to_owned(),
                 }),
+                seen: "9c".to_owned(),
             })),
             ServerReply::SetupDone(SetupDone {
                 said: "It is written.".to_owned(),

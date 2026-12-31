@@ -624,7 +624,7 @@ impl Workspace {
     /// leaves the computer.
     fn setup_direct(&self, line: &SetupLine, look: Look) -> Option<Div> {
         let colors = look.colors;
-        let direct = line.direct.as_ref().filter(|_| !line.skipped)?;
+        let direct = line.direct.as_ref()?;
         let font = self.prose_inks(look).code;
         let code = |text: &str| {
             div()
@@ -689,7 +689,7 @@ impl Workspace {
         look: Look,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let direct = line.direct.as_ref().filter(|_| !line.skipped)?;
+        let direct = line.direct.as_ref()?;
         if shown.settling.contains(&line.key) {
             let words = small("Being done…").ours().text_color(look.colors.dim);
             return Some(words.into_any_element());

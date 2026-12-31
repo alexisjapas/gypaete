@@ -3,13 +3,17 @@
 //! online. Nothing is written before the user agreed to what they were
 //! shown, and nothing is sent unless they said so.
 
-use gypaete_git::Tagging;
+use std::path::Path;
+
+use gypaete_git::{Remote, Tagging};
 use gypaete_proto::{ErrorReply, SetupAgent, SetupDone, VersionMade, VersionName, VersionPlan};
 
-use super::facts::Facts;
-use super::forge::{self, FOLDER, Starts};
+use super::committed::Committed;
+use super::facts::{Facts, place};
+use super::forge::{self, Starts};
 use super::lines::named;
-use super::look::{Found, Root};
+use super::look::Found;
+use super::shown::{cleaned, is_plain_version, print_of, shown};
 use super::versions::Version;
 use crate::repositories::{Known, Repositories, failed, git_error, invalid};
 
@@ -22,8 +26,10 @@ const SUBJECT: usize = 200;
 /// The most of a file that says which version the project is.
 const FILE_BYTES: usize = 256 << 10;
 
-/// The longest name of a version, and the longest text it can hold.
-const NAME: usize = 100;
+/// The most of a name that is looked at, which is more than one can have.
+const NAME: usize = 200;
+
+/// The longest text a version can hold.
 const NOTES: usize = 64 << 10;
 
 /// The first version of a project that has none.
@@ -54,33 +60,25 @@ fn toml_value(text: &str, tables: &[&str], key: &str) -> Option<String> {
     None
 }
 
-/// The files that say which version the project is.
-fn written(root: &Root) -> Vec<Written> {
-    let read = |file: &str| match root.text(file, FILE_BYTES) {
-        Found::There(text) => Some(text),
-        _ => None,
+/// What the files of a commit say of which version the project is.
+fn written(of: Committed<'_>) -> Vec<Written> {
+    let files = ["Cargo.toml", "package.json", "pyproject.toml"];
+    let Found::There(texts) = of.texts("", &files, FILE_BYTES) else {
+        return Vec::new();
     };
-    let cargo = read("Cargo.toml")
-        .and_then(|text| toml_value(&text, &["workspace.package", "package"], "version"));
-    let node = read("package.json").and_then(|text| {
-        let value: serde_json::Value = serde_json::from_str(&text).ok()?;
-        Some(value.get("version")?.as_str()?.to_owned())
-    });
-    let python = read("pyproject.toml")
-        .and_then(|text| toml_value(&text, &["project", "tool.poetry"], "version"));
-    let files = [
-        ("Cargo.toml", cargo),
-        ("package.json", node),
-        ("pyproject.toml", python),
-    ];
-    let files = files.into_iter();
+    let number = |file: &str, text: &str| match file {
+        "Cargo.toml" => toml_value(text, &["workspace.package", "package"], "version"),
+        "package.json" => {
+            let value: serde_json::Value = serde_json::from_str(text).ok()?;
+            Some(value.get("version")?.as_str()?.to_owned())
+        }
+        _ => toml_value(text, &["project", "tool.poetry"], "version"),
+    };
+    let files = files.into_iter().zip(texts);
     files
-        .filter_map(|(file, number)| {
-            let number = number.filter(|number| {
-                // It is shown, and can become a name.
-                let is_plain = |byte: u8| byte.is_ascii_alphanumeric() || b".-+_".contains(&byte);
-                number.len() <= NAME && number.bytes().all(is_plain)
-            })?;
+        .filter_map(|(file, text)| {
+            // It is shown, and can become a name.
+            let number = number(file, text.there()?).filter(|number| is_plain_version(number))?;
             Some(Written { file, number })
         })
         .collect()
@@ -191,8 +189,7 @@ fn proposals(last: Option<&Version>, written: &[Written], subjects: &[String]) -
 fn notes(name: &str, subjects: &[String]) -> String {
     let mut notes = format!("{name}\n\n");
     for subject in subjects.iter().take(SUBJECTS) {
-        let subject: String = subject.chars().take(SUBJECT).collect();
-        notes.push_str(&format!("- {subject}\n"));
+        notes.push_str(&format!("- {}\n", cleaned(subject, SUBJECT)));
     }
     match subjects.len().saturating_sub(SUBJECTS) {
         0 => {}
@@ -207,7 +204,7 @@ struct Asked {
     known: Known,
     facts: Facts,
     plan: VersionPlan,
-    remote: Option<String>,
+    remote: Option<Remote>,
 }
 
 impl Repositories {
@@ -224,12 +221,17 @@ impl Repositories {
 
     fn look_at_version(&self, repository: &str, name: &str) -> Result<Asked, ErrorReply> {
         let (known, facts) = self.facts_of(repository)?;
-        let root = Root::new(&known.path).map_err(|error| failed(error.to_string()))?;
         let at = known.path.as_path();
         let head = facts.head.clone();
         if head.is_empty() {
             return Err(failed("nothing is committed yet: there is nothing to mark"));
         }
+        // What is marked is what is committed, whatever the folder has now.
+        let committed = Committed {
+            git: self.git.as_ref(),
+            at,
+            commit: &head,
+        };
         let last = facts.version.clone().flatten();
         let since = last.as_ref().map(|last| format!("refs/tags/{}", last.name));
         let subjects = self
@@ -237,7 +239,7 @@ impl Repositories {
             .subjects(at, &head, since.as_deref(), LOOKED_AT)
             .map_err(git_error)?;
         let last_version = last.as_ref().and_then(|last| Version::read(&last.name));
-        let written = written(&root);
+        let written = written(committed);
         let names = proposals(last_version.as_ref(), &written, &subjects);
         let name = match name.trim() {
             "" => names
@@ -245,20 +247,41 @@ impl Repositories {
                 .map_or_else(String::new, |one| one.name.clone()),
             name => name.chars().take(NAME).collect(),
         };
-        let trouble = match self.git.can_tag(at, &name).map_err(git_error)? {
+        // Such a name can be typed in a terminal as it is.
+        let tagging = match is_plain_version(&name) {
+            true => self.git.can_tag(at, &name).map_err(git_error)?,
+            false => Tagging::NotAName,
+        };
+        let trouble = match tagging {
             Tagging::Possible => String::new(),
             Tagging::Exists => format!("There is a version called {name} already."),
-            Tagging::NotAName => "Git takes no such name: no blanks, and neither two dots in a \
-                                  row nor a dash to begin with."
+            Tagging::NotAName => "Not a name for a version: letters without accents, digits and \
+                                  . - + _ / only, and neither two dots in a row nor a dash to \
+                                  begin with."
                 .to_owned(),
         };
 
         let remote = self.remote_of(&facts);
         let mut remarks = Vec::new();
-        if let Some(last) = last.as_ref().filter(|last| last.since == 0) {
-            remarks.push(format!("Nothing came since {}.", last.name));
+        match &last {
+            Some(last) if last.is_elsewhere => remarks.push(format!(
+                "{} is not on this branch: what is told here is what came since they parted.",
+                last.name
+            )),
+            Some(last) if last.since == 0 => {
+                remarks.push(format!("Nothing came since {}.", last.name));
+            }
+            _ => {}
         }
-        remarks.extend(self.about_the_branch(at, &facts, remote.as_deref()));
+        if let Some(further) = &facts.further {
+            remarks.push(format!(
+                "{further} is marked as well, and is not on this branch."
+            ));
+        }
+        let main = remote
+            .as_ref()
+            .and_then(|remote| self.git.main_branch(at, &remote.name).ok().flatten());
+        remarks.extend(about_the_branch(&facts, main));
         if self.git.has_changes(at).map_err(git_error)? {
             remarks.push(
                 "The main folder has changes that are not committed: they are not in the version."
@@ -275,18 +298,32 @@ impl Repositories {
                 format!("{} says {}, and not {name}.", written.file, written.number)
             }),
         );
-        let is_plain = |byte: u8| byte.is_ascii_alphanumeric() || b".-+_/".contains(&byte);
-        let agent = (!differ.is_empty() && trouble.is_empty() && name.bytes().all(is_plain))
-            .then(|| to_follow_the_rules(&name, &differ));
+        let agent =
+            (!differ.is_empty() && trouble.is_empty()).then(|| to_follow_the_rules(&name, &differ));
 
+        let hook = match &remote {
+            Some(_) => self.git.push_hook(at).map_err(git_error)?,
+            None => None,
+        };
         let (leaves, starts) = match &remote {
-            Some(remote) => (
-                self.what_is_sent(at, &facts, remote, &name),
-                what_starts(&root, &facts, &name),
-            ),
+            Some(remote) => {
+                let mut leaves = self.what_is_sent(at, &facts, remote, &name);
+                if let Some(hook) = &hook {
+                    leaves.push_str(&format!(
+                        " Before it goes, the pre-push hook that is set up here runs on this \
+                         computer, {}: it can hold it back, or send more by itself.",
+                        shown(hook)
+                    ));
+                }
+                (leaves, what_starts(committed, &name))
+            }
             None => (String::new(), String::new()),
         };
+        let to = remote
+            .as_ref()
+            .map(|remote| (&remote.name, &remote.addresses));
         let plan = VersionPlan {
+            seen: print_of(&(&head, &name, to, &hook, &starts)),
             notes: notes(&name, &subjects),
             name,
             names,
@@ -308,71 +345,37 @@ impl Repositories {
     }
 
     /// The remote a tag goes to: the usual one, or the only one there is.
-    fn remote_of(&self, facts: &Facts) -> Option<String> {
+    fn remote_of(&self, facts: &Facts) -> Option<Remote> {
         let remotes = facts.remotes.as_ref()?;
-        let usual = remotes.iter().find(|(name, _)| name == "origin");
+        let usual = remotes.iter().find(|remote| remote.name == "origin");
         let only = remotes.first().filter(|_| remotes.len() == 1);
-        usual.or(only).map(|(name, _)| name.clone())
+        usual.or(only).cloned()
     }
 
-    /// That what would be marked is not on the main branch, or that it is
-    /// not known.
-    fn about_the_branch(
-        &self,
-        at: &std::path::Path,
-        facts: &Facts,
-        remote: Option<&str>,
-    ) -> Option<String> {
-        let main = remote.and_then(|remote| self.git.main_branch(at, remote).ok().flatten());
-        let branch = facts.branch.as_str();
-        if branch.is_empty() {
-            return Some(
-                "The main folder is on no branch: the version would be of the commit that is \
-                 looked at there."
-                    .to_owned(),
-            );
-        }
-        match main {
-            Some(main) if main == branch => None,
-            Some(main) => Some(format!(
-                "The main folder is on {branch}, and not on {main}, the main branch: the version \
-                 would be of what is on {branch}."
-            )),
-            // As everyone calls it.
-            None if matches!(branch, "main" | "master") => None,
-            None => Some(format!(
-                "The main folder is on {branch}, and nothing says whether that is the main \
-                 branch: the version would be of what is there."
-            )),
-        }
-    }
-
-    /// What goes to a remote with a tag.
-    fn what_is_sent(
-        &self,
-        at: &std::path::Path,
-        facts: &Facts,
-        remote: &str,
-        name: &str,
-    ) -> String {
-        let mut remotes = facts.remotes.iter().flatten();
-        let host = remotes.find(|(other, _)| other == remote);
-        let place = match host.and_then(|(_, host)| host.clone()) {
-            Some(host) => format!("{host} ({remote})"),
-            None => format!("the copy called {remote}"),
+    /// What goes to a remote with a tag, and to where: all of the places it
+    /// has.
+    fn what_is_sent(&self, at: &Path, facts: &Facts, remote: &Remote, name: &str) -> String {
+        let places: Vec<String> = remote.addresses.iter().map(|it| place(it)).collect();
+        let places = format!("{} ({})", named(&places), shown(&remote.name));
+        let there = if remote.addresses.len() > 1 {
+            // What git knows is of one of them.
+            None
+        } else {
+            self.git.unpublished(at, &facts.head, &remote.name).ok()
         };
-        match self.git.unpublished(at, &facts.head, remote) {
-            Ok(0) => format!("{name} goes to {place}, with its text."),
-            Ok(1) => format!(
-                "{name} goes to {place}, with its text and 1 commit that is not there yet, as far as \
-                 is known here."
+        match there {
+            Some(0) => format!("{name} goes to {places}, with its text."),
+            Some(1) => format!(
+                "{name} goes to {places}, with its text and 1 commit that is not there yet, as \
+                 far as is known here."
             ),
-            Ok(count) => format!(
-                "{name} goes to {place}, with its text and {count} commits that are not there yet, \
-                 as far as is known here."
+            Some(count) => format!(
+                "{name} goes to {places}, with its text and {count} commits that are not there \
+                 yet, as far as is known here."
             ),
-            Err(_) => format!(
-                "{name} goes to {place}, with its text and all that it holds and is not there yet."
+            None => format!(
+                "{name} goes to {places}, with its text and all that it holds and is not there \
+                 yet."
             ),
         }
     }
@@ -385,17 +388,17 @@ impl Repositories {
         made: &VersionMade,
     ) -> Result<SetupDone, ErrorReply> {
         let asked = self.look_at_version(repository, &made.name)?;
-        if asked.plan.head != made.head {
-            return Err(failed(
-                "something was committed since this was shown: nothing was marked, and what is \
-                 shown now is what there is",
-            ));
-        }
         if asked.plan.name != made.name || !asked.plan.trouble.is_empty() {
             return Err(invalid(format!(
                 "nothing was marked. {}",
                 asked.plan.trouble
             )));
+        }
+        if asked.plan.seen != made.seen {
+            return Err(failed(
+                "what would be marked, where it would go or what that starts changed since it was \
+                 shown: nothing was marked, and what is shown now is what there is",
+            ));
         }
         let notes = made.notes.trim();
         if notes.len() > NOTES {
@@ -420,12 +423,12 @@ impl Repositories {
         let said = match remote {
             None => format!("{name} is marked, on this computer only."),
             Some(remote) => {
-                self.git.push_tag(at, &remote, name).map_err(|error| {
+                self.git.push_tag(at, &remote.name, name).map_err(|error| {
                     let mut error = git_error(error);
                     error.message = format!(
                         "{name} is marked on this computer, and could not be sent: {}. \u{201c}git \
-                         push {remote} {name}\u{201d}, in a terminal, tries again",
-                        error.message
+                         push {} {name}\u{201d}, in a terminal, tries again",
+                        error.message, remote.name
                     );
                     error
                 })?;
@@ -439,12 +442,39 @@ impl Repositories {
     }
 }
 
+/// That what would be marked is not on the main branch, or that it is not
+/// known.
+fn about_the_branch(facts: &Facts, main: Option<String>) -> Option<String> {
+    if facts.branch.is_empty() {
+        return Some(
+            "The main folder is on no branch: the version would be of the commit that is looked \
+             at there."
+                .to_owned(),
+        );
+    }
+    let branch = shown(&facts.branch);
+    match main {
+        Some(main) if main == facts.branch => None,
+        Some(main) => Some(format!(
+            "The main folder is on {branch}, and not on {}, the main branch: the version would be \
+             of what is on {branch}.",
+            shown(&main)
+        )),
+        // As everyone calls it.
+        None if matches!(facts.branch.as_str(), "main" | "master") => None,
+        None => Some(format!(
+            "The main folder is on {branch}, and nothing says whether that is the main branch: \
+             the version would be of what is there."
+        )),
+    }
+}
+
 /// What starts online once a version is there.
-fn what_starts(root: &Root, facts: &Facts, name: &str) -> String {
-    let started = forge::started(root, &facts.workflows, name);
+fn what_starts(of: Committed<'_>, name: &str) -> String {
+    let started = forge::started(of, name);
     let of = |wanted: Starts| -> Vec<String> {
         let those = started.iter().filter(|(_, starts)| *starts == wanted);
-        those.map(|(file, _)| file.clone()).collect()
+        those.map(|(file, _)| shown(file)).collect()
     };
     let (sure, maybe) = (of(Starts::Yes), of(Starts::Maybe));
     let mut said = Vec::new();
@@ -461,14 +491,18 @@ fn what_starts(root: &Root, facts: &Facts, name: &str) -> String {
         ));
     }
     if !maybe.is_empty() {
-        said.push(format!("{} may start as well.", named(&maybe)));
+        let (there, as_well) = match sure.is_empty() {
+            true => ("There, ", ""),
+            false => ("", " as well"),
+        };
+        said.push(format!(
+            "{there}{} may start for it{as_well}: Gypaete cannot tell.",
+            named(&maybe)
+        ));
     }
     if said.is_empty() {
-        return if facts.workflows.is_empty() {
-            "Nothing in the project says that something starts there for it.".to_owned()
-        } else {
-            format!("Nothing starts there for it, as {FOLDER} says.")
-        };
+        // A service can also be told there, and not in the project.
+        return "Nothing in the files of the project starts there for it.".to_owned();
     }
     said.join(" ")
 }

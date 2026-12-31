@@ -12,6 +12,7 @@
 //! As all that runs git, it is called from a thread of its own.
 
 mod audits;
+mod committed;
 mod direct;
 mod facts;
 mod forge;
@@ -23,6 +24,7 @@ mod programs;
 mod release;
 mod requests;
 mod scans;
+mod shown;
 mod versions;
 
 pub(crate) use audits::Audits;
@@ -59,11 +61,19 @@ impl Repositories {
 
     fn setup(&self, repository: &str) -> Result<Setup, ErrorReply> {
         let (known, facts) = self.facts_of(repository)?;
-        let skipped = kept::skipped(self.data_dir(), &known.name)?;
+        // What cannot be read is not shown as if nothing had been said.
+        kept::skipped(self.data_dir(), &known.name)?;
         let mut lines = lines::lines(&facts);
         for line in &mut lines {
-            line.skipped = skipped.contains(&line.key);
+            line.skipped = facts.skipped.contains(&line.key);
             let direct = direct::plan(&line.key, &facts, &known.name, &self.programs);
+            if line.skipped {
+                if facts.is_kept_here(&line.key) {
+                    line.found = "What is kept on this computer for it is still used".to_owned();
+                }
+                line.direct = direct.map(|plan| plan.told);
+                continue;
+            }
             let made_on = direct.as_ref().and_then(direct::Plan::branch);
             let mut branch = made_on.map(str::to_owned);
             line.direct = direct.map(|plan| plan.told);
@@ -100,6 +110,16 @@ impl Repositories {
             {
                 line.needs = needs;
             }
+            if line.key == "shared-instructions"
+                && line.state == State::Missing
+                && let Some(name) = direct::to_commit(&facts)
+            {
+                line.agent = None;
+                line.needs = format!(
+                    "Commit {name} as it is in the main folder first: this is done in a \
+                     worktree, which has only what is committed."
+                );
+            }
         }
         Ok(Setup { lines })
     }
@@ -115,7 +135,8 @@ impl Repositories {
         facts.worktrees = attached
             .filter_map(|(at, one)| Some((one.branch.clone()?, name_of(at, one))))
             .collect();
-        self.look_for_own(&known.name, &mut facts, |name| {
+        facts.skipped = kept::skipped(self.data_dir(), &known.name).unwrap_or_default();
+        self.look_for_own(&known.name, &main.path, &mut facts, |name| {
             let mut attached = listed.iter().enumerate().skip(1);
             let found = attached.find(|(at, one)| name_of(*at, one) == name);
             found.map(|(_, one)| one.path.clone())

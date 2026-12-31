@@ -33,9 +33,9 @@ pub enum SetupAbout {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct VersionMade {
     pub name: String,
-    /// [`VersionPlan::head`] of what they were shown: it is refused when
-    /// something was committed since.
-    pub head: String,
+    /// [`VersionPlan::seen`] of what they were shown: it is refused when what
+    /// would be marked, where it would go or what that starts is another.
+    pub seen: String,
     /// The text it holds.
     pub notes: String,
     /// Send it to the remote as well.
@@ -65,6 +65,9 @@ pub struct VersionPlan {
     pub starts: String,
     /// An agent can make the files of the project say the same.
     pub agent: Option<SetupAgent>,
+    /// What tells this from what would be done once the project, or where its
+    /// copy is, has changed.
+    pub seen: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -219,6 +222,7 @@ pub(crate) fn plan_to_wire(plan: &VersionPlan) -> wire::VersionPlan {
         leaves: plan.leaves.clone(),
         starts: plan.starts.clone(),
         agent: plan.agent.as_ref().map(agent_to_wire),
+        seen: plan.seen.clone(),
     }
 }
 
@@ -239,6 +243,7 @@ pub(crate) fn plan_from_wire(plan: wire::VersionPlan) -> VersionPlan {
         leaves: plan.leaves,
         starts: plan.starts,
         agent: plan.agent.map(agent_from_wire),
+        seen: plan.seen,
     }
 }
 
@@ -352,7 +357,7 @@ pub(crate) fn request_to_wire(request: &SetupRequest) -> wire::SetupRequest {
         }
         SetupAbout::MakeVersion(made) => Body::MakeVersion(wire::MakeVersion {
             name: made.name.clone(),
-            head: made.head.clone(),
+            seen: made.seen.clone(),
             notes: made.notes.clone(),
             push: made.push,
         }),
@@ -379,7 +384,7 @@ pub(crate) fn request_from_wire(request: wire::SetupRequest) -> Option<SetupRequ
         Body::PlanVersion(plan) => SetupAbout::PlanVersion { name: plan.name },
         Body::MakeVersion(made) => SetupAbout::MakeVersion(VersionMade {
             name: made.name,
-            head: made.head,
+            seen: made.seen,
             notes: made.notes,
             push: made.push,
         }),

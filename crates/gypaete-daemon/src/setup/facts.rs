@@ -2,16 +2,18 @@
 //! working tree, as they are now, and what git tells without the network.
 //! Nothing is decided here, and nothing of the repository is run.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
-use gypaete_git::{Git, GitError, Worktree};
+use gypaete_git::{Git, GitError, Remote, Worktree};
 use gypaete_proto::SetupState;
 use gypaete_topics::{Topics, roadmap};
 
 use super::audits::Audits;
+use super::committed::Committed;
 use super::look::{Found, Root, first};
 use super::own::Own;
 use super::scans::{self, Scans};
+use super::shown::shown;
 use super::versions;
 use crate::areas::AREAS_FILE;
 use crate::combine::CHECK_SCRIPT;
@@ -25,6 +27,10 @@ const INSTRUCTIONS_BYTES: usize = 256 << 10;
 
 /// The most tags that are looked at, the last ones.
 const TAGS: usize = 1000;
+
+/// How many names git is asked about at once: a project can have thousands
+/// of private files, and a command has a longest length.
+const AT_ONCE: usize = 500;
 
 pub(super) const AGENTS: &str = "AGENTS.md";
 pub(super) const CLAUDE: &str = "CLAUDE.md";
@@ -86,6 +92,9 @@ pub(super) struct Generated {
     pub(super) expected: Vec<String>,
     /// Those that would be kept if somebody did not look.
     pub(super) let_in: Vec<String>,
+    /// Those that only a rule of this user, or of this computer, leaves out:
+    /// others would keep them.
+    pub(super) for_you_only: Vec<String>,
     /// Those that are kept.
     pub(super) kept: Vec<String>,
 }
@@ -93,8 +102,11 @@ pub(super) struct Generated {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct LastVersion {
     pub(super) name: String,
-    /// How many commits came after it.
+    /// How many commits there are that it has not.
     pub(super) since: u64,
+    /// It is not on what the main working tree has, and nothing else that is
+    /// a version is.
+    pub(super) is_elsewhere: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -111,20 +123,26 @@ pub(super) struct Facts {
     pub(super) head: String,
     /// How many commits there are; `None` when git could not tell.
     pub(super) commits: Option<u64>,
-    /// The remotes, by name, with where they are when that is another
-    /// computer.
-    pub(super) remotes: Option<Vec<(String, Option<String>)>>,
+    /// The remotes, with all that a push to each goes to.
+    pub(super) remotes: Option<Vec<Remote>>,
+    /// The names of those that have something of this project, as far as git
+    /// knows here.
+    pub(super) sent_to: Vec<String>,
     pub(super) licence: Found<String>,
     pub(super) readme: Found<String>,
     pub(super) ignore_file: bool,
     pub(super) generated: Option<Generated>,
     pub(super) uses: Vec<(Uses, &'static str)>,
-    /// It says how cargo runs here, or where its programs write.
+    /// It says how cargo runs here, up to which programs it starts.
     pub(super) steers_cargo: bool,
     /// What was found in what it uses, if that was looked at.
     pub(super) audited: Option<(SetupState, String)>,
     /// `Ok(None)` when there is none.
     pub(super) version: Option<Option<LastVersion>>,
+    /// A version that is further than the last one, and on another branch.
+    pub(super) further: Option<String>,
+    /// Which of the files that are changed from here are committed.
+    pub(super) committed: Vec<String>,
     pub(super) agents: Found<String>,
     pub(super) claude: Found<String>,
     /// Where the instructions of Claude Code are.
@@ -155,6 +173,8 @@ pub(super) struct Facts {
     pub(super) own: HashMap<&'static str, Own>,
     /// The branches of the other worktrees, with the names of these.
     pub(super) worktrees: Vec<(String, String)>,
+    /// The lines that the user said are not for this project.
+    pub(super) skipped: BTreeSet<String>,
 }
 
 /// What git told, or nothing: that it could not is in the log, and the line
@@ -183,6 +203,28 @@ pub(super) fn host(address: &str) -> Option<String> {
     let host = rest.rsplit_once('@').map_or(rest, |(_, host)| host);
     let host = host.split(':').next().unwrap_or(host);
     (!host.is_empty()).then(|| host.to_owned())
+}
+
+/// Where an address leads to, to be told: the computer and the repository
+/// there, or a folder. What goes before the computer, or after a `?`, can be
+/// a password.
+pub(super) fn place(address: &str) -> String {
+    let Some(host) = host(address) else {
+        let folder = address.strip_prefix("file://").unwrap_or(address);
+        return format!("the folder {}", shown(folder));
+    };
+    let path = match address.split_once("://") {
+        Some((_, rest)) => rest.split_once('/'),
+        None => address.split_once(':'),
+    };
+    let path = path.map_or("", |(_, path)| path);
+    let path = path.split(['?', '#']).next().unwrap_or_default();
+    let path = path.trim_matches('/');
+    let path = path.strip_suffix(".git").unwrap_or(path);
+    match path {
+        "" => shown(&host),
+        path => shown(&format!("{host}/{path}")),
+    }
 }
 
 /// Whether a file of this name holds what is private to one computer, as
@@ -230,12 +272,21 @@ impl Facts {
             Some(head) => told("how many commits there are", git.count_commits(at, head)),
             None => Some(0),
         };
-        let remotes = told("the remotes", git.remotes(at)).map(|remotes| {
-            let remotes = remotes.into_iter();
-            remotes
-                .map(|remote| (remote.name, host(&remote.address)))
-                .collect()
-        });
+        let remotes = told("the remotes", git.remotes(at));
+        let has_some = |remote: &&Remote| {
+            let count = head.map(|head| git.unpublished(at, head, &remote.name));
+            let missing = count.and_then(|count| told("what a copy has", count));
+            missing.is_some_and(|missing| commits.is_some_and(|commits| missing < commits))
+        };
+        let sent_to = remotes.iter().flatten().filter(has_some);
+        let sent_to = sent_to.map(|remote| remote.name.clone()).collect();
+        let committed = head.map(|commit| Committed { git, at, commit }.names(""));
+        let mut committed = match committed {
+            Some(Found::There(names)) => names,
+            _ => Vec::new(),
+        };
+        committed.retain(|name| [AGENTS, CLAUDE, ".gitignore"].contains(&name.as_str()));
+        let (version, further) = last_version(git, main, head);
 
         let top = root.names("");
         let names: &[String] = top.there().map_or(&[], Vec::as_slice);
@@ -292,13 +343,16 @@ impl Facts {
             head: head.unwrap_or_default().to_owned(),
             commits,
             remotes,
+            sent_to,
             licence,
             readme,
             ignore_file: root.file(".gitignore").is_there(),
             steers_cargo: steers_cargo(&root),
             audited: audits.of(at, &root, &uses),
             uses,
-            version: last_version(git, main, head),
+            version,
+            further,
+            committed,
             agents: root.text(AGENTS, INSTRUCTIONS_BYTES),
             claude: root.text(claude_at, INSTRUCTIONS_BYTES),
             claude_at,
@@ -320,13 +374,14 @@ impl Facts {
             scans: scans::of(main),
             own: HashMap::new(),
             worktrees: Vec::new(),
+            skipped: BTreeSet::new(),
             generated,
         })
     }
 }
 
-/// Whether the project has a say in which programs cargo starts, or in where
-/// `cargo deny` writes. What cannot be read could.
+/// Whether the project has a say in which programs cargo starts. What cannot
+/// be read could.
 fn steers_cargo(root: &Root) -> bool {
     let says = [
         ".cargo/config",
@@ -334,13 +389,7 @@ fn steers_cargo(root: &Root) -> bool {
         "rust-toolchain",
         "rust-toolchain.toml",
     ];
-    let rules = ["deny.toml", ".deny.toml", ".cargo/deny.toml"];
-    let writes = |name: &&str| match root.text(name, INSTRUCTIONS_BYTES) {
-        Found::There(text) => text.contains("db-path"),
-        Found::NotThere => false,
-        Found::CannotTell(_) => true,
-    };
-    says.iter().any(|name| root.file(name) != Found::NotThere) || rules.iter().any(writes)
+    says.iter().any(|name| root.file(name) != Found::NotThere)
 }
 
 /// What git is told of what is generated and of what is private. `None` when
@@ -368,42 +417,74 @@ fn generated(
     };
     let asked: Vec<String> = expected.iter().enumerate().map(within).collect();
     let paths: Vec<&str> = asked.iter().map(String::as_str).collect();
-    let ignored = told("what is ignored", git.ignored(&main.path, &paths))?;
+    // By path, with whether the rule is of the project.
+    let mut ignored: HashMap<String, bool> = HashMap::new();
+    for paths in paths.chunks(AT_ONCE) {
+        let some = told("what is ignored", git.ignored(&main.path, paths))?;
+        ignored.extend(some.into_iter().map(|it| (it.path, it.by_the_project)));
+    }
     let names: Vec<&str> = expected.iter().map(String::as_str).collect();
-    let kept = match head {
-        Some(head) if !names.is_empty() => {
-            let entries = git.entries(&main.path, head, &names);
+    let mut kept: Vec<String> = Vec::new();
+    for names in names.chunks(AT_ONCE) {
+        if let Some(head) = head {
+            let entries = git.entries(&main.path, head, names);
             let entries = told("which files are kept", entries)?;
-            entries.into_iter().map(|(path, _)| path).collect()
+            kept.extend(entries.into_iter().map(|(path, _)| path));
         }
-        _ => Vec::new(),
+    }
+    let is_kept: BTreeSet<&String> = kept.iter().collect();
+    let of = |wanted: Option<bool>| -> Vec<String> {
+        let all = expected.iter().zip(&asked);
+        all.filter(|(_, asked)| ignored.get(*asked).copied() == wanted)
+            .filter(|(name, _)| !is_kept.contains(name))
+            .map(|(name, _)| name.clone())
+            .collect()
     };
-    let let_in = expected.iter().zip(&asked);
-    let let_in = let_in
-        .filter(|(name, asked)| !ignored.contains(asked) && !kept.contains(name))
-        .map(|(name, _)| name.clone())
-        .collect();
+    let (let_in, for_you_only) = (of(None), of(Some(false)));
     Some(Generated {
         expected,
         let_in,
+        for_you_only,
         kept,
     })
 }
 
-fn last_version(git: &dyn Git, main: &Worktree, head: Option<&str>) -> Option<Option<LastVersion>> {
+/// The last version, and one that is further on another branch.
+fn last_version(
+    git: &dyn Git,
+    main: &Worktree,
+    head: Option<&str>,
+) -> (Option<Option<LastVersion>>, Option<String>) {
     let Some(head) = head else {
-        return Some(None);
+        return (Some(None), None);
     };
-    let tags = told("the tags", git.tags(&main.path, head, TAGS))?;
-    let Some((tag, _)) = versions::last(&tags) else {
-        return Some(None);
+    let tags_of = |commit| told("the tags", git.tags(&main.path, commit, TAGS));
+    let (Some(here), Some(all)) = (tags_of(Some(head)), tags_of(None)) else {
+        return (None, None);
+    };
+    let (last_here, last_of_all) = (versions::last(&here), versions::last(&all));
+    let Some((tag, _)) = last_here.as_ref().or(last_of_all.as_ref()) else {
+        return (Some(None), None);
+    };
+    let further = match (&last_here, &last_of_all) {
+        (Some((_, here)), Some((tag, other)))
+            if other.prefix == here.prefix && other.is_after(here) =>
+        {
+            Some(tag.name.clone())
+        }
+        _ => None,
     };
     let from = format!("refs/tags/{}", tag.name);
     let since = git.commits_missing_from(&main.path, &from, head);
-    Some(Some(LastVersion {
-        name: tag.name.clone(),
-        since: told("how many commits came after a version", since)?,
-    }))
+    let since = told("how many commits came after a version", since);
+    let last = since.map(|since| {
+        Some(LastVersion {
+            name: tag.name.clone(),
+            since,
+            is_elsewhere: last_here.is_none(),
+        })
+    });
+    (last, further)
 }
 
 fn topics(main: &Worktree, root: &Root) -> Result<Written, String> {
@@ -454,6 +535,19 @@ mod tests {
             ("file:///srv/a.git", None),
         ] {
             assert_eq!(host(address).as_deref(), expected, "{address}");
+        }
+        for (address, expected) in [
+            ("git@github.com:a/b.git", "github.com/a/b"),
+            (
+                "https://me:secret@host.example/a/b.git?token=c",
+                "host.example/a/b",
+            ),
+            ("ssh://git@host.example:2222/a/b/", "host.example/a/b"),
+            ("https://host.example", "host.example"),
+            ("/srv/copies/a.git", "the folder /srv/copies/a.git"),
+            ("file:///srv/a b", "the folder \u{201c}/srv/a b\u{201d}"),
+        ] {
+            assert_eq!(place(address), expected, "{address}");
         }
     }
 

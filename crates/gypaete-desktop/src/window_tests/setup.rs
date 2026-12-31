@@ -68,6 +68,11 @@ fn the_setup_of_a_project_is_a_page_of_its_own_where_a_line_can_be_put_aside() {
         &harbour,
         &["remote", "add", "origin", "git@code.example:me/harbour.git"],
     );
+    // As git writes it down once something was sent there.
+    git(
+        &harbour,
+        &["update-ref", "refs/remotes/origin/main", "HEAD"],
+    );
     open_the_page(&mut harness, "harbour");
     open_the_setup(&mut harness);
     wait_for_line(&mut harness, "check", SetupState::ToCorrect, false);
@@ -315,6 +320,11 @@ fn what_an_agent_wrote_can_be_kept_on_this_computer_only() {
     });
     assert!(!harbour.join(".gypaete/review").exists());
     show_whole(&mut harness, "setup-kept");
+    // It can be stopped as well once the line is said not to be for this
+    // project.
+    harness.click_on("setup-skip");
+    wait_for_line(&mut harness, "review", SetupState::InPlace, true);
+    show_whole(&mut harness, "setup-kept-aside");
     harness.click_on("setup-settle");
-    wait_for_line(&mut harness, "review", SetupState::Missing, false);
+    wait_for_line(&mut harness, "review", SetupState::Missing, true);
 }

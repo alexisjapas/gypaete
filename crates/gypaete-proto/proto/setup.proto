@@ -46,9 +46,9 @@ message PlanVersion {
 
 message MakeVersion {
   string name = 1;
-  // `VersionPlan.head` of what the user was shown: it is refused when
-  // something was committed since.
-  string head = 2;
+  // `VersionPlan.seen` of what the user was shown: it is refused when what
+  // would be marked, where it would go or what that starts is another.
+  string seen = 2;
   // The text it holds.
   string notes = 3;
   // Send it to the remote as well.
@@ -77,6 +77,9 @@ message VersionPlan {
   string starts = 10;
   // An agent can make the files of the project say the same.
   SetupAgent agent = 11;
+  // What tells this from what would be done once the project, or where its
+  // copy is, has changed.
+  string seen = 12;
 }
 
 message VersionName {

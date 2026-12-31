@@ -4,7 +4,6 @@
 //! own, which is then ready to be merged as any other.
 
 use std::fs::OpenOptions;
-use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::io::Write as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
@@ -16,9 +15,14 @@ use super::facts::{AGENTS, CLAUDE, Facts};
 use super::look::Found;
 use super::own::{self, Whole};
 use super::programs::Programs;
+use super::requests::BRANCHES;
+use super::shown::{print_of, shown};
 use crate::combine::CHECK_SCRIPT;
 use crate::pictures::PICTURES_SCRIPT;
 use crate::repositories::{Repositories, Reviewing, SETUP_SCRIPT, failed, git_error};
+
+/// The most lines that are written at once in a file.
+const LINES: usize = 20;
 
 /// What leads Claude Code to the instructions of the others.
 const LEADS_THERE: &str = "@AGENTS.md\n";
@@ -44,8 +48,8 @@ enum Does {
         name: String,
     },
     Ask(Vec<Audit>),
-    /// Keeps files on this computer only.
-    Keep(Vec<Whole>),
+    /// Keeps files on this computer only, for a line.
+    Keep(&'static str, Vec<Whole>),
     /// Stops using those that are kept so for a line.
     PutAway(String),
 }
@@ -55,7 +59,7 @@ impl Plan {
     pub(super) fn branch(&self) -> Option<&'static str> {
         match self.does {
             Does::InWorktree { branch, .. } => Some(branch),
-            Does::PutOnline { .. } | Does::Ask(_) | Does::Keep(_) | Does::PutAway(_) => None,
+            Does::PutOnline { .. } | Does::Ask(_) | Does::Keep(..) | Does::PutAway(_) => None,
         }
     }
 }
@@ -174,6 +178,8 @@ impl Step {
 /// What Gypaete can do for a line of the project called `name`, or nothing.
 pub(super) fn plan(key: &str, facts: &Facts, name: &str, programs: &Programs) -> Option<Plan> {
     let plan = match key {
+        // What is not for the project can still be stopped.
+        _ if facts.skipped.contains(key) => put_away(key, facts)?,
         "online" => put_online(facts, name, programs)?,
         "dependencies" => look_for_faults(facts, programs)?,
         _ => in_worktree(key, facts).or_else(|| on_this_computer(key, facts))?,
@@ -183,9 +189,7 @@ pub(super) fn plan(key: &str, facts: &Facts, name: &str, programs: &Programs) ->
 
 /// The same, with what tells it from any other.
 fn sealed(mut plan: Plan) -> Plan {
-    let mut seen = DefaultHasher::new();
-    format!("{plan:?}").hash(&mut seen);
-    plan.told.seen = format!("{:016x}", seen.finish());
+    plan.told.seen = print_of(&format!("{plan:?}"));
     plan
 }
 
@@ -200,18 +204,21 @@ fn in_worktree(key: &str, facts: &Facts) -> Option<Plan> {
     let (branch, message, summary, steps) = match key {
         "ignored" => {
             let generated = facts.generated.as_ref()?;
-            // What is kept already is not left out by a rule.
-            if generated.let_in.is_empty() || !generated.kept.is_empty() {
+            let missing = generated.let_in.iter().chain(&generated.for_you_only);
+            let missing: Vec<&String> = missing.take(LINES + 1).collect();
+            // What is kept already is not left out by a rule. With many
+            // names, a rule for all of them has to be thought of.
+            if missing.is_empty() || missing.len() > LINES || !generated.kept.is_empty() {
                 return None;
             }
-            let lines = generated.let_in.iter().map(|name| {
+            let lines = missing.iter().map(|name| {
                 let folder = if name.starts_with(".env") { "" } else { "/" };
                 format!("{name}{folder}\n")
             });
             let add = Step::Add {
                 to: ".gitignore",
                 lines: lines.collect(),
-                is_new: !facts.ignore_file,
+                is_new: !facts.committed.iter().any(|name| name == ".gitignore"),
             };
             (
                 "leave-out",
@@ -220,7 +227,8 @@ fn in_worktree(key: &str, facts: &Facts) -> Option<Plan> {
                 vec![add],
             )
         }
-        "shared-instructions" if facts.claude_at == CLAUDE => {
+        // A worktree has what is committed, and not what the folder has.
+        "shared-instructions" if facts.claude_at == CLAUDE && to_commit(facts).is_none() => {
             let leads = Step::New {
                 name: CLAUDE,
                 text: LEADS_THERE,
@@ -281,28 +289,58 @@ fn in_worktree(key: &str, facts: &Facts) -> Option<Plan> {
     })
 }
 
+/// The file of instructions that is there and not committed, or the one that
+/// is committed and no longer there: what leads from one to the other would
+/// lead nowhere.
+pub(super) fn to_commit(facts: &Facts) -> Option<&'static str> {
+    let files = [(AGENTS, &facts.agents), (CLAUDE, &facts.claude)];
+    let differs = |(name, found): &(&str, &Found<String>)| {
+        found.is_there() != facts.committed.iter().any(|it| it == name)
+    };
+    files.into_iter().find(differs).map(|(name, _)| name)
+}
+
+fn show(whole: &Whole, how: &str) -> SetupWrite {
+    SetupWrite {
+        what: format!("{}, as it is {how}:", whole.name),
+        text: whole.text.trim_end().to_owned(),
+    }
+}
+
 /// Has what waits in a worktree used without being in the project, or no
 /// longer used.
 fn on_this_computer(key: &str, facts: &Facts) -> Option<Plan> {
     let own = facts.own.get(key)?;
-    let show = |whole: &Whole, is: &str| SetupWrite {
-        what: format!("{}, as it is {is}:", whole.name),
-        text: whole.text.trim_end().to_owned(),
-    };
-    if !own.written.is_empty() && own.written != own.kept {
-        return Some(Plan {
-            told: SetupDirect {
-                what: "It is written, and waits in its worktree. Merged, it is in the project, \
-                       for everyone. Or it can be kept on this computer only: the project stays \
-                       as it is, and what it has one day itself comes first."
-                    .to_owned(),
-                writes: own.written.iter().map(|it| show(it, "written")).collect(),
-                label: "Keep it on this computer only".to_owned(),
-                ..SetupDirect::default()
-            },
-            does: Does::Keep(own.written.clone()),
-        });
+    let (key, _) = BRANCHES.iter().find(|(known, _)| *known == key)?;
+    if own.written.is_empty() || own.written == own.kept {
+        return put_away(key, facts);
     }
+    let mut what = "It is written, and waits in its worktree. Merged, it is in the project, for \
+                    everyone. Or it can be kept on this computer only: the project stays as it \
+                    is, and what it has one day itself comes first."
+        .to_owned();
+    if !own.kept.is_empty() {
+        what.push_str(
+            " It would take the place of what is used now, which is shown first. To use neither, \
+             say that this is not for this project: it can be stopped there.",
+        );
+    }
+    let used = own.kept.iter().map(|it| show(it, "used now"));
+    let written = own.written.iter().map(|it| show(it, "written"));
+    Some(Plan {
+        told: SetupDirect {
+            what,
+            writes: used.chain(written).collect(),
+            label: "Keep it on this computer only".to_owned(),
+            ..SetupDirect::default()
+        },
+        does: Does::Keep(key, own.written.clone()),
+    })
+}
+
+/// Has what is kept on this computer for a line no longer used.
+fn put_away(key: &str, facts: &Facts) -> Option<Plan> {
+    let own = facts.own.get(key)?;
     if own.kept.is_empty() {
         return None;
     }
@@ -349,7 +387,7 @@ fn put_online(facts: &Facts, name: &str, programs: &Programs) -> Option<Plan> {
             leaves: format!(
                 "{commits} of {} go to GitHub, with every file that was ever in them. There, \
                  only you see it, and whom you let in.{unseen}",
-                facts.branch
+                shown(&facts.branch)
             ),
             label: "Send it to GitHub".to_owned(),
             ..SetupDirect::default()
@@ -413,12 +451,15 @@ impl Repositories {
         };
         let data_dir = self.data_dir();
         match plan.does {
-            Does::Keep(whole) => own::keep(data_dir, &known.name, &whole).map(|()| {
-                elsewhere(
-                    "It is kept on this computer only. Its worktree is no longer needed."
-                        .to_owned(),
-                )
-            }),
+            Does::Keep(key, whole) => {
+                let first = self.git.first_commits(&known.path).map_err(git_error)?;
+                own::keep(data_dir, &known.name, key, &whole, &first).map(|()| {
+                    elsewhere(
+                        "It is kept on this computer only. Its worktree is no longer needed."
+                            .to_owned(),
+                    )
+                })
+            }
             Does::PutAway(key) => own::put_away(data_dir, &known.name, &key)
                 .map(|()| elsewhere("It is no longer used.".to_owned())),
             Does::InWorktree {

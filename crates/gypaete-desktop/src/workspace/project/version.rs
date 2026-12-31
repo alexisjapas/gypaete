@@ -62,6 +62,21 @@ impl Making {
         Some((format!("{VERSIONS}:{}", plan.name), agent))
     }
 
+    /// Why it cannot be marked as it is, where that is not said elsewhere.
+    fn held_by(&self, cx: &Context<Workspace>) -> Option<&'static str> {
+        let name = self.name.as_ref()?.words(cx);
+        let plan = self.plan.as_ref()?;
+        if name.is_empty() {
+            Some("It needs a name to be marked")
+        } else if self.listing.is_busy() || plan.name != name {
+            Some("Looking…")
+        } else if !plan.trouble.is_empty() {
+            Some("It cannot be marked under this name")
+        } else {
+            None
+        }
+    }
+
     /// The plan, when it is the one of the name that is written.
     fn agreed_to(&self, cx: &Context<Workspace>) -> Option<&VersionPlan> {
         let name = self.name.as_ref()?.words(cx);
@@ -184,6 +199,7 @@ impl Workspace {
         let before = making.plan.as_ref();
         let is_another =
             before.is_none_or(|before| before.name != plan.name || before.head != plan.head);
+        let is_the_same = before.is_some_and(|before| before.seen == plan.seen);
         let is_as_proposed = match (&making.notes, before) {
             (Some(notes), Some(before)) => notes.words(cx) == before.notes.trim(),
             _ => true,
@@ -204,8 +220,9 @@ impl Workspace {
         if notes.is_some() {
             making.notes = notes;
         }
-        // What was agreed to was to send another one.
-        making.push &= !is_another;
+        // What was agreed to was to send another one, or to send it to
+        // another place.
+        making.push &= is_the_same;
         making.trouble = None;
         making.plan = Some(plan);
     }
@@ -278,7 +295,7 @@ impl Workspace {
         };
         let made = VersionMade {
             name: plan.name.clone(),
-            head: plan.head.clone(),
+            seen: plan.seen.clone(),
             notes: notes.words(cx),
             push: making.push,
         };
@@ -509,6 +526,10 @@ impl Workspace {
             let words = small("Being done…").ours().text_color(look.colors.dim);
             return vec![words.into_any_element()];
         }
+        if let Some(why) = making.held_by(cx) {
+            let words = small(why).ours().text_color(look.colors.dim);
+            return vec![words.into_any_element(), self.leave_button(look, cx)];
+        }
         let mark = making.agreed_to(cx).map(|plan| {
             let words = match making.push {
                 true => format!("Mark {} and put it online", plan.name),
@@ -522,13 +543,18 @@ impl Workspace {
                 }))
                 .into_any_element()
         });
-        let leave = button("version-leave", "Not now", false, look)
+        let leave = self.leave_button(look, cx);
+        mark.into_iter().chain([leave]).collect()
+    }
+
+    fn leave_button(&self, look: Look, cx: &mut Context<Self>) -> AnyElement {
+        button("version-leave", "Not now", false, look)
             .named(&self.drawn, || "version-leave".to_owned())
             .relative()
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                 this.leave_version(window, cx);
-            }));
-        mark.into_iter().chain([leave.into_any_element()]).collect()
+            }))
+            .into_any_element()
     }
 
     /// Whether this version is the one that is proposed to be marked, and

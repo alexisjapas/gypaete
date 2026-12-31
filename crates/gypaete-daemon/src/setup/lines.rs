@@ -8,9 +8,12 @@
 
 use gypaete_proto::{SetupLine, SetupState as State};
 
-use super::facts::{AGENTS, Facts, LastVersion};
+use gypaete_git::Remote;
+
+use super::facts::{AGENTS, Facts, LastVersion, host};
 use super::look::Found;
 use super::scans::Scan;
+use super::shown::{cleaned, shown};
 
 /// What tells the lines from each other, in their order. They are kept on the
 /// disk: one that is there keeps its name.
@@ -83,6 +86,17 @@ fn things(count: u64, one: &str, several: &str) -> String {
     format!("{count} {}", if count == 1 { one } else { several })
 }
 
+/// Names of the project one after the other, as they are shown.
+fn named_as_shown(names: &[String]) -> String {
+    // No more than those that are said: there can be thousands.
+    let some = names.iter().take(MOST_NAMES).map(|name| shown(name));
+    let some: Vec<String> = some.collect();
+    match names.len().saturating_sub(MOST_NAMES) {
+        0 => named(&some),
+        more => format!("{} and {more} more", some.join(", ")),
+    }
+}
+
 /// Names one after the other: `a, b and c`, and how many more there are.
 pub(super) fn named(names: &[String]) -> String {
     if names.len() > MOST_NAMES {
@@ -111,10 +125,7 @@ pub(super) fn lines(facts: &Facts) -> Vec<SetupLine> {
     lines.extend(side_by_side(facts));
     lines.extend(secrets(facts));
     for line in &mut lines {
-        if let Some((end, _)) = line.found.char_indices().nth(FOUND) {
-            line.found.truncate(end);
-            line.found.push('…');
-        }
+        line.found = cleaned(&line.found, FOUND);
     }
     lines
 }
@@ -137,21 +148,31 @@ fn the_project(facts: &Facts) -> [SetupLine; 7] {
                      worktree starts from a commit."
             .to_owned();
     }
+    let mut copy = line(
+        "online",
+        PROJECT,
+        "A copy online",
+        "git remote",
+        online(facts),
+        "The project outlives this computer, and can be reached from another one.",
+        &[
+            "What is committed leaves this computer, all of the history with it.",
+            "Whoever can see the copy sees all of that. A private one is seen by you alone, and \
+             by whom you let in.",
+        ],
+    );
+    let away = facts.remotes.iter().flatten().find(|it| is_away(it));
+    if let Some(remote) = away.filter(|_| copy.state == State::Unknown && facts.commits != Some(0))
+    {
+        copy.needs = format!(
+            "\u{201c}git push -u {} HEAD\u{201d}, typed in a terminal, sends the branch you are \
+             on.",
+            shown(&remote.name)
+        );
+    }
     [
         git,
-        line(
-            "online",
-            PROJECT,
-            "A copy online",
-            "git remote",
-            online(facts),
-            "The project outlives this computer, and can be reached from another one.",
-            &[
-                "What is committed leaves this computer, all of the history with it.",
-                "Whoever can see the copy sees all of that. A private one is seen by you alone, \
-                 and by whom you let in.",
-            ],
-        ),
+        copy,
         line(
             "licence",
             PROJECT,
@@ -168,7 +189,7 @@ fn the_project(facts: &Facts) -> [SetupLine; 7] {
             "What it is, in a few words",
             "README",
             match &facts.readme {
-                Found::There(name) => (State::InPlace, format!("{name} says it")),
+                Found::There(name) => (State::InPlace, format!("{} says it", shown(name))),
                 Found::NotThere => (State::Missing, "No file says it".to_owned()),
                 Found::CannotTell(why) => not_known(why),
             },
@@ -179,7 +200,7 @@ fn the_project(facts: &Facts) -> [SetupLine; 7] {
         line(
             "ignored",
             PROJECT,
-            "What is made again stays out",
+            "Generated files are left out",
             ".gitignore",
             ignored(facts),
             "What programs make by themselves, and what is private to this computer, is not \
@@ -226,7 +247,7 @@ fn history_kept(facts: &Facts) -> Says {
             let commits = things(count, "commit", "commits");
             let on = match facts.branch.as_str() {
                 "" => String::new(),
-                branch => format!(" on {branch}"),
+                branch => format!(" on {}", shown(branch)),
             };
             (State::InPlace, format!("{commits}{on}"))
         }
@@ -241,21 +262,43 @@ fn online(facts: &Facts) -> Says {
         let only = "It is only on this computer".to_owned();
         return (State::Missing, only);
     }
-    let elsewhere: Vec<String> = remotes
-        .iter()
-        .filter_map(|(name, host)| Some(format!("{} ({name})", host.as_ref()?)))
-        .collect();
-    if elsewhere.is_empty() {
+    let told = |wanted: bool| -> Vec<String> {
+        let away = remotes.iter().filter(|remote| is_away(remote));
+        let away = away.filter(|remote| facts.sent_to.contains(&remote.name) == wanted);
+        away.map(|remote| {
+            let mut hosts: Vec<String> = Vec::new();
+            for host in remote.addresses.iter().filter_map(|it| host(it)) {
+                if !hosts.contains(&host) {
+                    hosts.push(host);
+                }
+            }
+            format!("{} ({})", named_as_shown(&hosts), shown(&remote.name))
+        })
+        .collect()
+    };
+    let (sent, not_sent) = (told(true), told(false));
+    let nothing = "nothing shows that it was ever sent to";
+    match (sent.as_slice(), not_sent.as_slice()) {
         // It can be a disk of the network, or be sent elsewhere from there.
-        return not_known("its copy is a folder, which can be on this very computer");
+        ([], []) => not_known("its copy is a folder, which can be on this very computer"),
+        ([], places) => not_known(&format!("{nothing} {}", named(places))),
+        (sent, []) => (State::InPlace, format!("On {}", named(sent))),
+        (sent, places) => (
+            State::InPlace,
+            format!("On {}; {nothing} {}", named(sent), named(places)),
+        ),
     }
-    (State::InPlace, format!("On {}", named(&elsewhere)))
+}
+
+/// Whether a copy is on another computer.
+fn is_away(remote: &Remote) -> bool {
+    remote.addresses.iter().any(|it| host(it).is_some())
 }
 
 fn licence(facts: &Facts) -> Says {
     let is_alone = facts.remotes.as_ref().is_some_and(Vec::is_empty);
     match &facts.licence {
-        Found::There(name) => (State::InPlace, format!("{name} says it")),
+        Found::There(name) => (State::InPlace, format!("{} says it", shown(name))),
         Found::CannotTell(why) => not_known(why),
         Found::NotThere if is_alone => (
             State::NothingToDo,
@@ -283,7 +326,7 @@ fn ignored(facts: &Facts) -> Says {
             State::ToCorrect,
             format!(
                 "{} {is} kept in the history, and should not be",
-                named(kept)
+                named_as_shown(kept)
             ),
         );
     }
@@ -291,13 +334,26 @@ fn ignored(facts: &Facts) -> Says {
         let let_in = &generated.let_in;
         return (
             State::Missing,
-            format!("Nothing keeps {} out", named(let_in)),
+            format!("Nothing keeps {} out", named_as_shown(let_in)),
+        );
+    }
+    if !generated.for_you_only.is_empty() {
+        let yours = &generated.for_you_only;
+        return (
+            State::Missing,
+            format!(
+                "Only your own rules, on this computer, keep {} out: the project has none for it",
+                named_as_shown(yours)
+            ),
         );
     }
     if !generated.expected.is_empty() {
         let expected = &generated.expected;
         let is = is_or_are(expected.len());
-        return (State::InPlace, format!("{} {is} left out", named(expected)));
+        return (
+            State::InPlace,
+            format!("{} {is} left out", named_as_shown(expected)),
+        );
     }
     let file = if facts.ignore_file {
         "There are rules for it, and Gypaete does not know what this project makes"
@@ -327,16 +383,33 @@ fn dependencies(facts: &Facts) -> Says {
 fn version(facts: &Facts) -> Says {
     match &facts.version {
         None => not_known("git could not list the tags"),
-        Some(Some(LastVersion { name, since })) => {
+        Some(Some(last)) if last.is_elsewhere => (
+            State::InPlace,
+            format!(
+                "{} is the last one, on another branch: none is marked on this one",
+                last.name
+            ),
+        ),
+        Some(Some(LastVersion { name, since, .. })) => {
             let since = match since {
                 0 => "nothing came after it".to_owned(),
                 _ => format!("{} since", things(*since, "commit", "commits")),
             };
-            (State::InPlace, format!("{name} is the last one, {since}"))
+            let further = match &facts.further {
+                Some(further) => format!("; {further} is on another branch"),
+                None => String::new(),
+            };
+            let found = format!("{name} is the last one, {since}{further}");
+            (State::InPlace, found)
         }
         Some(None) if facts.commits == Some(0) => (
             State::NothingToDo,
             "There is nothing to mark yet".to_owned(),
+        ),
+        // Another computer can have marked some that were not fetched.
+        Some(None) if facts.remotes.as_ref().is_none_or(|all| !all.is_empty()) => (
+            State::Missing,
+            "None is marked, as far as this computer knows".to_owned(),
         ),
         Some(None) => (State::Missing, "None is marked yet".to_owned()),
     }
@@ -519,7 +592,10 @@ fn side_by_side(facts: &Facts) -> [SetupLine; 5] {
                 script(&facts.check, ".gypaete/check", "runs", || {
                     let online = match facts.workflows.as_slice() {
                         [] => String::new(),
-                        files => format!(". What runs online ({}) is not run here", named(files)),
+                        files => format!(
+                            ". What runs online ({}) is not run here",
+                            named_as_shown(files)
+                        ),
                     };
                     format!("Nothing says how to try it{online}")
                 })
@@ -629,7 +705,7 @@ fn prepare(facts: &Facts) -> Says {
             State::Missing,
             format!(
                 "{} {is} only in the main folder: a new worktree has to do without",
-                named(only)
+                named_as_shown(only)
             ),
         );
     }
@@ -670,13 +746,17 @@ fn pictures(facts: &Facts) -> Says {
 // -------------------------------------------------------- Passwords and keys
 
 fn secrets(facts: &Facts) -> [SetupLine; 2] {
+    // Rules look for nothing by themselves.
     let usual = match &facts.scan_rules {
-        Found::There(name) => Some(format!("The project has its own rules for it, {name}")),
+        Found::There(name) => Some(format!(
+            "There are rules for it, {name}, and what follows them, if anything does, is not \
+             known from here"
+        )),
         _ => None,
     };
     let says = |scan: &Scan, usual: Option<String>| match (scan, usual) {
         (Some(says), _) => says.clone(),
-        (None, Some(usual)) => (State::InPlace, usual),
+        (None, Some(usual)) => (State::Unknown, usual),
         (None, None) => (
             State::NotAvailable,
             "This build of Gypaete cannot look for them yet".to_owned(),

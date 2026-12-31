@@ -2,13 +2,14 @@
 //! language is asked, when it is there, on a click since it uses the network.
 //!
 //! A project can say how these programs run, up to which program they start.
-//! They are run apart, on a copy of the list of what it uses, or are not
-//! offered where that is not possible.
+//! They are run apart, on a copy of the list of what it uses, or with rules
+//! of ours, or are not offered where that is not possible.
 
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, SystemTime};
 
 use gypaete_proto::SetupState as State;
 use serde_json::Value;
@@ -23,7 +24,20 @@ const LIST_BYTES: usize = 32 << 20;
 /// What was found in what the projects use, by their main working tree. It
 /// is not kept from one daemon to the next: faults are found every day.
 #[derive(Debug, Default)]
-pub(crate) struct Audits(Mutex<HashMap<PathBuf, (u64, State, String)>>);
+pub(crate) struct Audits(Mutex<HashMap<PathBuf, Asked>>);
+
+#[derive(Clone, Debug)]
+struct Asked {
+    /// Of the lists that were looked at.
+    print: u64,
+    state: State,
+    found: String,
+    at: SystemTime,
+}
+
+/// The rules `cargo deny` is given: those of the project could say which list
+/// of faults is asked for, and where it is written.
+const RULES: &str = "[advisories]\n";
 
 /// A list, and the program that knows what to say of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,8 +68,14 @@ impl Audit {
     /// What it tells the outside.
     pub(super) fn leaves(self) -> &'static str {
         match self.tool {
-            Tool::CargoAudit | Tool::CargoDeny => {
-                "Nothing of the project: the list of known faults is downloaded, and compared here."
+            Tool::CargoAudit => {
+                "The list of known faults is downloaded, and compared here. The names of what the \
+                 project uses can be asked of the registry of Rust, to know what was taken back."
+            }
+            Tool::CargoDeny => {
+                "The list of known faults is downloaded, and compared here. What the project uses \
+                 and is not on this computer yet is asked for by its name, at the registry of \
+                 Rust or where the project says it is."
             }
             Tool::Npm | Tool::Pnpm => {
                 "The names and versions of what the project uses go to the npm registry, which \
@@ -102,9 +122,16 @@ impl Audits {
         root: &Root,
         uses: &[(Uses, &'static str)],
     ) -> Option<(State, String)> {
-        let kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let (print, state, found) = kept.get(main)?.clone();
-        (print == print_of(root, uses)).then_some((state, found))
+        let asked = {
+            let kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            kept.get(main)?.clone()
+        };
+        if asked.print != print_of(root, uses) {
+            return None;
+        }
+        // A clock that was put back says that it was just now.
+        let before = asked.at.elapsed().unwrap_or_default();
+        Some((asked.state, format!("{}, {}", asked.found, ago(before))))
     }
 
     /// Asks each program, and keeps what they found together.
@@ -137,8 +164,22 @@ impl Audits {
         }
         let found = found.join("; ");
         let mut kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        kept.insert(main.to_owned(), (print, state, found.clone()));
+        let asked = Asked {
+            print,
+            state,
+            found: found.clone(),
+            at: SystemTime::now(),
+        };
+        kept.insert(main.to_owned(), asked);
         Ok(found)
+    }
+}
+
+fn ago(before: Duration) -> String {
+    match before.as_secs() / 86_400 {
+        0 => "less than a day ago".to_owned(),
+        1 => "a day ago".to_owned(),
+        days => format!("{days} days ago"),
     }
 }
 
@@ -192,7 +233,10 @@ fn ask(
         Tool::CargoDeny => {
             // It asks cargo what the project is made of, which only the
             // project itself says.
-            let args = ["--locked", "check", "advisories"];
+            let rules = apart.0.join("deny.toml");
+            std::fs::write(&rules, RULES).map_err(|error| error.to_string())?;
+            let rules = rules.to_string_lossy();
+            let args = ["--locked", "--config", &rules, "check", "advisories"];
             let answer = programs.run("cargo-deny", &args, main)?;
             let said = format!("{}\n{}", answer.out, answer.err);
             let counted = if answer.succeeded {
@@ -229,7 +273,14 @@ fn ask(
     };
     match counted {
         None => Err(format!("{words} could not tell: {}", answer.why())),
-        Some(faults) => Ok(faults.in_words(words)),
+        Some(faults) => {
+            let (state, mut said) = faults.in_words(words);
+            let has_rules = root.file("deny.toml") != Found::NotThere;
+            if audit.tool == Tool::CargoDeny && has_rules && state == State::ToCorrect {
+                said.push_str(" (what deny.toml leaves aside is counted too)");
+            }
+            Ok((state, said))
+        }
     }
 }
 
@@ -258,10 +309,7 @@ impl Faults {
             named => format!(", in {}", super::lines::named(named)),
         };
         match self.count {
-            Some(0) => (
-                State::InPlace,
-                format!("{words} found none, the last time it was asked"),
-            ),
+            Some(0) => (State::InPlace, format!("{words} found none")),
             Some(1) => (State::ToCorrect, format!("{words} found one{within}")),
             Some(count) => (State::ToCorrect, format!("{words} found {count}{within}")),
             None => (State::ToCorrect, format!("{words} found some")),

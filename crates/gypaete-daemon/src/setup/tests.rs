@@ -138,6 +138,7 @@ fn what_git_and_the_files_say_is_told() {
     project.write("docs/ROADMAP.md", "# Where it goes\n");
     project.commit("first");
     project.git(&["remote", "add", "origin", "https://me:word@host.example/a"]);
+    project.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
 
     let online = project.line("online");
     assert_eq!(online.found, "On host.example (origin)");
@@ -169,13 +170,15 @@ fn the_last_version_is_that_of_the_branch() {
     project.git(&["tag", "--annotate", "v0.10.0", "--message", "Ten"]);
     project.git(&["tag", "nightly"]);
     project.commit("third");
-    // One of a branch that was not merged is not a version of this one.
+    // One of a branch that was not merged is not a version of this one, and
+    // it is said.
     project.git(&["switch", "--quiet", "--create", "next"]);
     project.commit("fourth");
     project.git(&["tag", "v1.0.0"]);
     project.git(&["switch", "--quiet", "main"]);
     let found = project.line("versions").found;
-    assert_eq!(found, "v0.10.0 is the last one, 1 commit since");
+    let expected = "v0.10.0 is the last one, 1 commit since; v1.0.0 is on another branch";
+    assert_eq!(found, expected);
 }
 
 #[test]
@@ -269,9 +272,9 @@ fn what_was_not_shown_is_not_done_and_what_fails_leaves_nothing() {
     assert!(project.all.settle_setup("app", "topics", &seen).is_err());
 
     // What is there, and is not committed, is not in a worktree.
-    project.write("CLAUDE.md", "Be kind.\n");
-    let refused = project.settle("shared-instructions");
-    assert!(refused.is_err_and(|why| why.contains("CLAUDE.md is not a file that is committed")));
+    project.write(".gypaete/check", "true\n");
+    let refused = project.settle("check");
+    assert!(refused.is_err_and(|why| why.contains("check is not a file that is committed")));
     let branches = project.git(&["branch", "--format", "%(refname:short)"]);
     assert_eq!(branches, "main");
     assert_eq!(project.git(&["worktree", "list"]).lines().count(), 1);
@@ -303,7 +306,8 @@ fn a_copy_online_is_made_by_gh_once_it_was_agreed_to() {
 
     project.stand_in(
         "gh",
-        "git remote add origin git@host.example:me/app.git 2>/dev/null; :",
+        "git remote add origin git@host.example:me/app.git 2>/dev/null; \
+         git update-ref refs/remotes/origin/main HEAD",
     );
     let done = project.settle("online").expect("it is done");
     assert_eq!(done.worktree, "");
@@ -339,7 +343,7 @@ fn known_faults_are_looked_for_on_a_click_and_forgotten_when_the_list_changes() 
     let line = project.line("dependencies");
     assert_eq!(
         (line.state, line.found.as_str()),
-        (State::ToCorrect, "npm audit found 2")
+        (State::ToCorrect, "npm audit found 2, less than a day ago")
     );
     assert!(line.agent.is_some() && line.direct.is_some());
 
@@ -371,12 +375,25 @@ fn cargo_is_not_run_where_the_project_says_how() {
     for (name, text) in [
         (".cargo/config.toml", "[build]\nrustc-wrapper = \"./it\"\n"),
         ("rust-toolchain.toml", "[toolchain]\npath = \"it\"\n"),
-        ("deny.toml", "[advisories]\ndb-path = \"/it\"\n"),
     ] {
         project.write(name, text);
         assert_eq!(project.line("dependencies").direct, None, "{name}");
         std::fs::remove_file(project.at("app").join(name)).expect("removed");
     }
+    // Its rules could name another list of faults, and where to write it:
+    // those that are given are ours.
+    project.write("deny.toml", "[advisories]\ndb-path = \"/it\"\n");
+    project.stand_in(
+        "cargo-deny",
+        "cat \"$3\" >> \"$0.rules\"; echo 'advisories FAILED' >&2; exit 1",
+    );
+    project.settle("dependencies").expect("it looked");
+    let asked = project.asked("cargo-deny").remove(0);
+    assert!(asked.starts_with("--locked --config /"), "{asked}");
+    let rules = std::fs::read_to_string(project.at("programs/cargo-deny.rules"));
+    assert_eq!(rules.expect("they were given"), "[advisories]\n");
+    let found = project.line("dependencies").found;
+    assert!(found.contains("what deny.toml leaves aside"), "{found}");
     // Another only reads a copy of the list.
     project.write(".cargo/config.toml", "");
     project.stand_in("cargo-audit", r#"echo '{"vulnerabilities": {"count": 0}}'"#);
@@ -388,7 +405,7 @@ fn cargo_is_not_run_where_the_project_says_how() {
 fn made(plan: &VersionPlan, push: bool) -> VersionMade {
     VersionMade {
         name: plan.name.clone(),
-        head: plan.head.clone(),
+        seen: plan.seen.clone(),
         notes: plan.notes.clone(),
         push,
     }
@@ -474,7 +491,11 @@ fn a_version_says_what_leaves_and_what_it_starts_and_is_sent_when_asked() {
             .agent
             .is_some_and(|agent| agent.request.contains("0.2.1"))
     );
-    assert!(other.starts.starts_with("Nothing starts"));
+    assert!(
+        other
+            .starts
+            .starts_with("Nothing in the files of the project")
+    );
 
     // On another branch, and with changes, it says so.
     project.git(&["switch", "--quiet", "--create", "next"]);
@@ -496,6 +517,12 @@ fn a_version_says_what_leaves_and_what_it_starts_and_is_sent_when_asked() {
     assert!(why.contains("marked on this computer") && why.contains("git push origin v0.4.0"));
     assert!(project.git(&["tag"]).contains("v0.4.0"));
 }
+
+#[path = "tests/versions.rs"]
+mod of_versions;
+
+#[path = "tests/states.rs"]
+mod of_states;
 
 #[test]
 fn what_is_written_for_a_line_can_stay_out_of_the_project() {

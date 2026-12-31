@@ -149,7 +149,10 @@ impl GitCli {
         let mut command = self.command(Some(directory));
         let refspec = format!("refs/tags/{name}:refs/tags/{name}");
         command
-            .args(["push", "--quiet", "--", remote, &refspec])
+            // The configuration can add other tags to a push, and other
+            // repositories.
+            .args(["push", "--quiet", "--no-follow-tags"])
+            .args(["--recurse-submodules=no", "--", remote, &refspec])
             // Git and ssh would open a window of their own to ask. What a
             // credential helper or an agent holds is used all the same.
             .env("GIT_ASKPASS", "true")

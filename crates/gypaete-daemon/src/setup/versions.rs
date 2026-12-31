@@ -2,6 +2,8 @@
 
 use gypaete_git::Tag;
 
+use super::shown::is_plain_version;
+
 /// A version as a tag writes it: `v0.3.0`, `1.2`, `app-2.0.1-rc.1`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Version {
@@ -13,8 +15,12 @@ pub(super) struct Version {
 }
 
 impl Version {
-    /// `None` for a name that has nothing of a version, as `milestone-2`.
+    /// `None` for a name that has nothing of a version, as `milestone-2`, and
+    /// for one that nobody would type.
     pub(super) fn read(name: &str) -> Option<Self> {
+        if !is_plain_version(name) {
+            return None;
+        }
         let start = name.find(|character: char| character.is_ascii_digit())?;
         let (prefix, rest) = name.split_at(start);
         // `v1` is one, `milestone-2` is not.
@@ -73,7 +79,17 @@ mod tests {
         for name in ["v0.3.0", "1.2", "app-2.0.1-rc.1", "v2", "2026.12.1"] {
             assert!(Version::read(name).is_some(), "{name}");
         }
-        for name in ["milestone-2", "stable", "", "v", "1.2.x", "v1..2", "2027"] {
+        for name in [
+            "milestone-2",
+            "stable",
+            "",
+            "v",
+            "1.2.x",
+            "v1..2",
+            "2027",
+            "$(touch${IFS}x)1.0.0",
+            "v\u{202e}1.0.0",
+        ] {
             assert_eq!(Version::read(name), None, "{name}");
         }
         let read = Version::read("app-2.0.1-rc.1").expect("it is one");

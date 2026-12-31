@@ -7,9 +7,9 @@ use std::process::{Child, Command, Output, Stdio};
 use std::sync::OnceLock;
 
 use crate::{
-    Against, Branches, Change, Changes, Checkout, Combined, Git, GitError, Lines, MINIMUM_VERSION,
-    Made, MergeCommit, Part, Published, Remote, Tag, Tagging, TreeFile, Version, Worktree,
-    porcelain,
+    Against, Branches, Change, Changes, Checkout, Combined, Git, GitError, Ignored, Lines,
+    MINIMUM_VERSION, Made, MergeCommit, Part, Published, Remote, Tag, Tagging, TreeFile, Version,
+    Worktree, porcelain,
 };
 
 /// Variables that point git at a repository. Whoever started the daemon may
@@ -440,6 +440,10 @@ impl Git for GitCli {
         self.files_of(directory, tree)
     }
 
+    fn names(&self, directory: &Path, tree: &str) -> Result<Vec<String>, GitError> {
+        self.names_in(directory, tree)
+    }
+
     fn blobs(&self, directory: &Path, objects: &[&str]) -> Result<Vec<Vec<u8>>, GitError> {
         self.blobs_of(directory, objects)
     }
@@ -468,11 +472,16 @@ impl Git for GitCli {
         self.list_remotes(directory)
     }
 
-    fn ignored(&self, directory: &Path, paths: &[&str]) -> Result<Vec<String>, GitError> {
+    fn ignored(&self, directory: &Path, paths: &[&str]) -> Result<Vec<Ignored>, GitError> {
         self.ignored_of(directory, paths)
     }
 
-    fn tags(&self, directory: &Path, commit: &str, most: usize) -> Result<Vec<Tag>, GitError> {
+    fn tags(
+        &self,
+        directory: &Path,
+        commit: Option<&str>,
+        most: usize,
+    ) -> Result<Vec<Tag>, GitError> {
         self.list_tags(directory, commit, most)
     }
 
@@ -525,6 +534,10 @@ impl Git for GitCli {
         let what = [message, "--", name, commit];
         let output = self.git(Some(directory), how.iter().chain(&what))?;
         refusal(&output)
+    }
+
+    fn push_hook(&self, directory: &Path) -> Result<Option<String>, GitError> {
+        self.find_push_hook(directory)
     }
 
     fn push_tag(&self, directory: &Path, remote: &str, name: &str) -> Result<(), GitError> {
