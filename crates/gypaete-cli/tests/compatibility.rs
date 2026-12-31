@@ -99,6 +99,16 @@ impl Computer {
         computer
     }
 
+    /// The port its link listens on, from the list of its computers.
+    fn link_port(&self) -> u16 {
+        let book = fs::read(self.root.join("data/computers.json")).expect("its list");
+        let book: serde_json::Value = serde_json::from_slice(&book).expect("a list");
+        book["port"]
+            .as_u64()
+            .and_then(|port| port.try_into().ok())
+            .expect("a port")
+    }
+
     fn runtime(&self) -> RuntimeDir {
         RuntimeDir::new(self.root.join("run"))
     }
@@ -576,6 +586,14 @@ fn start_link(computer: &Computer, programs: &Programs) {
         .stderr(Stdio::null())
         .status();
     assert!(stopped.expect("it runs").success());
+    // A link that starts before the port of the one it replaces is free
+    // accepts nobody, whatever the versions: a fault of its own, kept out of
+    // what is compared here.
+    let until = Instant::now() + PATIENCE;
+    while let Err(error) = std::net::UdpSocket::bind(("127.0.0.1", computer.link_port())) {
+        assert!(Instant::now() < until, "the port of the link: {error}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
     let mut link = computer
         .command(programs, "gypaete-link", &["run"])
         .stdout(Stdio::piped())
@@ -628,18 +646,6 @@ fn two_links_of_two_versions_pair_and_reach_each_other() {
         // Each starts something on the other one, and lists it there.
         let reach = |from: &Computer, programs: &Programs, name: &str, session: &str| {
             let list = ["--computer", name, "list"];
-            // A link of before 0.3.0 can close a connection made just after
-            // the two were paired, whatever the other one is. One that does
-            // not understand the other never answers.
-            let until = Instant::now() + PATIENCE;
-            loop {
-                let said = from.says(programs, &list);
-                if said.ok {
-                    break;
-                }
-                assert!(Instant::now() < until, "{}: {said:?}", programs.version);
-                std::thread::sleep(Duration::from_millis(100));
-            }
             let new = ["--computer", name, "new", "-d", "-n", "far", "--", "cat"];
             assert_eq!(from.run(programs, &new), format!("{session}\n"));
             from.expect(programs, &list, &["running  far"]);
