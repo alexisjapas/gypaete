@@ -64,7 +64,7 @@
           # The tests of the icon of the notification area run it on a
           # session bus of their own, which `dbus-daemon` gives them.
           #
-          # One test looks for leaks with the real Betterleaks, which the
+          # A few tests look for leaks with the real Betterleaks, which the
           # package brings along.
           testInputs = with pkgs; [
             betterleaks

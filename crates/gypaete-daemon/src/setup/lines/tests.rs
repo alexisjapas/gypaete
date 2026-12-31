@@ -116,7 +116,8 @@ fn what_cannot_be_known_is_never_missing() {
     };
     for line in lines(&unknown) {
         let expected = match line.key.as_str() {
-            "scan" | "history" => State::NotAvailable,
+            // Nothing on this computer looks: that is known.
+            "scan" => State::Missing,
             _ => State::Unknown,
         };
         assert_eq!(line.state, expected, "{line:?}");
@@ -224,7 +225,7 @@ fn the_usual_files_are_as_good_as_those_of_gypaete() {
     let (scan, found) = says(&facts, "scan");
     assert_eq!(scan, State::Unknown);
     assert!(found.contains(".gitleaks.toml"), "{found}");
-    assert_eq!(state(&facts, "history"), State::NotAvailable);
+    assert_eq!(state(&facts, "history"), State::Unknown);
 }
 
 #[test]

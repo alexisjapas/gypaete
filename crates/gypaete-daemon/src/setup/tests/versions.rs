@@ -37,7 +37,7 @@ fn only_the_version_that_is_named_leaves() {
 
 #[test]
 fn a_version_is_said_to_go_where_it_goes() {
-    let project = Project::new("places");
+    let project = Project::new("to");
     project.commit("first");
     let (one, two) = (hub(&project, "one.git"), hub(&project, "two.git"));
     project.git(&["remote", "add", "origin", ONLINE]);

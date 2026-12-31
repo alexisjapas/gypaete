@@ -42,7 +42,7 @@ use crate::repositories::{Known, Repositories, called, failed, usable};
 use crate::together::Merge;
 
 /// What looks in the place of Betterleaks, from the main working tree.
-const SCAN_SCRIPT: &str = ".gypaete/scan";
+pub(crate) const SCAN_SCRIPT: &str = ".gypaete/scan";
 /// The rules that a repository can have for Betterleaks, or for Gitleaks,
 /// which it follows.
 const RULES_FILES: [&str; 2] = [".betterleaks.toml", ".gitleaks.toml"];
@@ -70,7 +70,8 @@ const RULES_VARIABLES: [&str; 4] = [
     "GITLEAKS_CONFIG_TOML",
 ];
 
-/// How long is spent on it in all: a merge or a push waits no longer.
+/// How long is spent on what a merge or a push adds, in all: they wait no
+/// longer.
 const LONGEST: Duration = Duration::from_secs(30);
 /// How long what a program wrote can still take to come, once it ended.
 const LAST_WORDS: Duration = Duration::from_secs(1);
@@ -174,9 +175,27 @@ struct Ended {
     said: String,
 }
 
+/// For how long something is looked at, in all.
+#[derive(Clone, Copy)]
+struct Limit {
+    longest: Duration,
+    end: Instant,
+}
+
+impl Limit {
+    fn of(longest: Duration) -> Self {
+        let end = Instant::now() + longest;
+        Self { longest, end }
+    }
+
+    fn left(self) -> Duration {
+        self.end.saturating_duration_since(Instant::now())
+    }
+}
+
 /// Runs a program that must not last: it is ended when it does. What it
 /// started ends with it in any case.
-fn run(mut command: Command, until: Instant) -> Result<Ended, String> {
+fn run(mut command: Command, limit: Limit) -> Result<Ended, String> {
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -193,21 +212,23 @@ fn run(mut command: Command, until: Instant) -> Result<Ended, String> {
     let ended = read_away(stdout, written)
         .and_then(|()| read_away(stderr, said))
         .and_then(|()| end_of(group));
-    let left = || until.saturating_duration_since(Instant::now());
-    let in_time = ended.is_ok_and(|ended| ended.recv_timeout(left()).is_ok());
+    let in_time = ended.is_ok_and(|ended| ended.recv_timeout(limit.left()).is_ok());
     // Until it was waited for, its number is its own, and that of its group.
     if let Some(group) = group {
         let _ = kill_process_group(group, Signal::KILL);
     }
     let status = child.wait().map_err(|error| error.to_string())?;
     let read = in_time.then(|| {
-        let left = || left().max(LAST_WORDS);
+        let left = || limit.left().max(LAST_WORDS);
         let written: (Vec<u8>, bool) = is_written.recv_timeout(left()).ok()?;
         let said: (Vec<u8>, bool) = is_said.recv_timeout(left()).ok()?;
         Some((written, said))
     });
     let Some(((written, more), (said, _))) = read.flatten() else {
-        return Err(format!("it took more than {} seconds", LONGEST.as_secs()));
+        return Err(format!(
+            "it took more than {} seconds",
+            limit.longest.as_secs()
+        ));
     };
     let said = String::from_utf8_lossy(&said);
     let last = said.lines().rev().find(|line| !line.trim().is_empty());
@@ -325,7 +346,13 @@ enum Rules {
 /// Betterleaks, in the main working tree at `root`, for what `commits` stand
 /// for. What it finds is taken out of what it writes, and it asks nobody
 /// whether a key works: it stays on this computer.
-fn betterleaks(program: &Path, root: &Path, commits: &[String], rules: Rules) -> Command {
+fn betterleaks(
+    program: &Path,
+    root: &Path,
+    commits: &[String],
+    rules: Rules,
+    limit: Limit,
+) -> Command {
     let mut command = Command::new(program);
     for variable in REPOSITORY_VARIABLES.iter().chain(&RULES_VARIABLES) {
         command.env_remove(variable);
@@ -336,7 +363,10 @@ fn betterleaks(program: &Path, root: &Path, commits: &[String], rules: Rules) ->
         .args(["--validation=false", "--redact=100"])
         .arg(format!("--exit-code={FOUND}"))
         // Before it is ended: it then takes away what it wrote on the disk.
-        .arg(format!("--timeout={}", LONGEST.as_secs().saturating_sub(5)))
+        .arg(format!(
+            "--timeout={}",
+            limit.longest.as_secs().saturating_sub(5)
+        ))
         .args(["--report-format=json", "--report-path=-"])
         // What a merge adds is what its sides do not make by themselves. The
         // commits are given by their names in hexadecimal: nothing in them
@@ -481,13 +511,7 @@ struct Finding {
 }
 
 impl Finding {
-    fn with_betterleaks(
-        &mut self,
-        program: &Path,
-        root: &Path,
-        commits: &[String],
-        until: Instant,
-    ) {
+    fn with_betterleaks(&mut self, program: &Path, root: &Path, commits: &[String], limit: Limit) {
         let first = |files: [&'static str; 2]| {
             let mut files = files.into_iter();
             files.find(|file| root.join(file).is_file())
@@ -509,11 +533,11 @@ impl Finding {
         });
         let scratch = Scratch::new();
         for rules in rules {
-            let mut command = betterleaks(program, root, commits, rules);
+            let mut command = betterleaks(program, root, commits, rules, limit);
             if let Ok(scratch) = &scratch {
                 command.env("TMPDIR", &scratch.0);
             }
-            let ended = match run(command, until) {
+            let ended = match run(command, limit) {
                 Ok(ended) => ended,
                 Err(why) => return self.failed("Betterleaks", &why),
             };
@@ -535,11 +559,11 @@ impl Finding {
             // What it would find without the rules of the repository. They
             // are followed all the same, and it is no trouble if this is not
             // known: those rules are named.
-            let mut command = betterleaks(program, root, commits, Rules::Ours);
+            let mut command = betterleaks(program, root, commits, Rules::Ours, limit);
             if let Ok(scratch) = &scratch {
                 command.env("TMPDIR", &scratch.0);
             }
-            let without = run(command, until).ok();
+            let without = run(command, limit).ok();
             let without = without.and_then(|ended| read_report(&ended.written));
             let place = |leak: &Leak| (leak.commit.clone(), leak.path.clone(), leak.line);
             let found: BTreeSet<_> = self.found.iter().map(place).collect();
@@ -556,7 +580,7 @@ impl Finding {
         root: &Path,
         commits: &[String],
         env: &[(String, String)],
-        until: Instant,
+        limit: Limit,
     ) {
         let mut command = Command::new(script);
         if !env.is_empty() {
@@ -569,7 +593,7 @@ impl Finding {
             .args(commits)
             .current_dir(root)
             .env(REPOSITORY_VARIABLE, root);
-        let ended = match run(command, until) {
+        let ended = match run(command, limit) {
             Ok(ended) => ended,
             Err(why) => return self.failed(SCAN_SCRIPT, &why),
         };
@@ -689,7 +713,12 @@ impl Finding {
             place(one) == place(other) && (!one.path.is_empty() || one.commit == other.commit)
         });
         let more = self.found.len().saturating_sub(MOST_TOLD);
-        self.found.truncate(MOST_TOLD);
+        if more > 0 {
+            // A password is not left out for an address.
+            self.found.sort_by_key(|leak| is_about_someone(&leak.kind));
+            self.found.truncate(MOST_TOLD);
+            self.found.sort();
+        }
         let count = |count: usize| count.try_into().unwrap_or(u32::MAX);
         let unusual = self.unread.iter().filter(|(ordinary, _)| !ordinary).count();
         let unread = self.unread.iter().take(MOST_UNREAD);
@@ -711,12 +740,26 @@ impl Finding {
     }
 }
 
+const COUNTLESS: &str = "more than can be listed";
+/// What the kinds of the words of the user start with.
+const WORD: &str = "word of yours";
+
 /// Something was found, and it is not told what.
 fn countless() -> Leak {
     Leak {
-        kind: "more than can be listed".to_owned(),
+        kind: COUNTLESS.to_owned(),
         ..Leak::default()
     }
+}
+
+pub(crate) fn is_countless(leak: &Leak) -> bool {
+    leak.kind == COUNTLESS
+}
+
+/// Whether a kind is not that of a password or a key: an address, a home
+/// directory, a word of the user.
+pub(crate) fn is_about_someone(kind: &str) -> bool {
+    KINDS.iter().any(|(_, ours)| *ours == kind) || kind.starts_with(WORD)
 }
 
 /// Whether this is the name of a commit, in full or in part.
@@ -802,24 +845,41 @@ impl Repositories {
                 ..Leaks::default()
             };
         }
-        let root = &known.path;
-        let script = root.join(SCAN_SCRIPT);
-        let program = self.leak_tools.found_betterleaks();
-        let looked = if is_executable(&script) {
+        self.look_at(known, commits, env, LONGEST)
+    }
+
+    /// Who looks in a repository, when something is to be looked at.
+    pub(crate) fn who_looks(&self, root: &Path) -> Looked {
+        if is_executable(&root.join(SCAN_SCRIPT)) {
             Looked::WithScript
-        } else if program.is_some() {
+        } else if self.leak_tools.found_betterleaks().is_some() {
             Looked::WithBetterleaks
         } else {
             Looked::WithoutScanner
-        };
+        }
+    }
+
+    /// The same as [`Self::leaks_of`], whether it was turned off or not, for
+    /// so long at most.
+    pub(crate) fn look_at(
+        &self,
+        known: &Known,
+        commits: &[String],
+        env: &[(String, String)],
+        longest: Duration,
+    ) -> Leaks {
+        let root = &known.path;
+        let script = root.join(SCAN_SCRIPT);
+        let program = self.leak_tools.found_betterleaks();
+        let looked = self.who_looks(root);
         let mut finding = Finding::default();
         if commits.is_empty() {
             return finding.told(looked);
         }
-        let until = Instant::now() + LONGEST;
+        let limit = Limit::of(longest);
         match (looked, program) {
-            (Looked::WithScript, _) => finding.with_script(&script, root, commits, env, until),
-            (_, Some(program)) => finding.with_betterleaks(program, root, commits, until),
+            (Looked::WithScript, _) => finding.with_script(&script, root, commits, env, limit),
+            (_, Some(program)) => finding.with_betterleaks(program, root, commits, limit),
             _ => {}
         }
         let words = self.leak_tools.read_words().unwrap_or_else(|why| {
@@ -828,9 +888,8 @@ impl Repositories {
         });
         let by_betterleaks = looked == Looked::WithBetterleaks;
         if by_betterleaks || !words.is_empty() {
-            let left = until.saturating_duration_since(Instant::now());
             finding.read_through(&words, by_betterleaks, |each| {
-                self.git.added(root, commits, left, each)
+                self.git.added(root, commits, limit.left(), each)
             });
         }
         finding.hide(&words);
@@ -843,7 +902,7 @@ impl Repositories {
 
     /// Whether they are looked for on this computer. They are unless the user
     /// turned it off.
-    fn leaks_on(&self) -> bool {
+    pub(crate) fn leaks_on(&self) -> bool {
         let text = files::read(&self.data_dir().join(CHOICE_FILE));
         let kept: Option<Value> = text
             .ok()

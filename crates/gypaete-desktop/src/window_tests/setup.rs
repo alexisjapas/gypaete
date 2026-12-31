@@ -328,3 +328,36 @@ fn what_an_agent_wrote_can_be_kept_on_this_computer_only() {
     harness.click_on("setup-settle");
     wait_for_line(&mut harness, "review", SetupState::Missing, true);
 }
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn the_history_is_looked_at_for_passwords_on_a_click_and_the_page_says_where_they_are() {
+    let mut harness = Harness::start("printf one; cat");
+    // The lines on passwords are the last ones.
+    harness.resize(1160., 1900.);
+    harness.wait_until("the first session", |snapshot| {
+        snapshot.row_text(0) == "one"
+    });
+    harness.install_agent("claude");
+    let harbour = add_a_repository(&mut harness, "harbour");
+    write(&harbour, FILES);
+    let scan = "#!/bin/sh\ngit log -m --name-only --format= \"$@\" | grep key | sort -u \
+                | sed 's/$/:1: a key/' > .git/found\ncat .git/found\n[ ! -s .git/found ]\n";
+    write_program(&harbour.join(".gypaete/scan"), scan);
+    write(&harbour, &[("tides.key", "made up\n")]);
+    open_the_page(&mut harness, "harbour");
+    open_the_setup(&mut harness);
+    wait_for_line(&mut harness, "scan", SetupState::InPlace, false);
+    wait_for_line(&mut harness, "history", SetupState::Unknown, false);
+
+    harness.click_on("setup:history");
+    harness.draw();
+    assert!(harness.act_for(|window| window.drawn.at("setup-places").is_none()));
+    harness.click_on("setup-settle");
+    wait_for_line(&mut harness, "history", SetupState::ToCorrect, false);
+    harness.draw();
+    assert!(harness.act_for(|window| window.drawn.at("setup-places").is_some()));
+    // An agent can deal with it, once the user read what it is asked.
+    assert!(harness.act_for(|window| window.drawn.at("setup-start").is_some()));
+    show_whole(&mut harness, "setup-passwords");
+}

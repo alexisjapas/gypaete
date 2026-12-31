@@ -8,7 +8,7 @@ use std::io::Write as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 
-use gypaete_proto::{Card, ErrorReply, InWorktree, SetupDirect, SetupDone, SetupWrite};
+use gypaete_proto::{Card, ErrorReply, InWorktree, Looked, SetupDirect, SetupDone, SetupWrite};
 
 use super::audits::{self, Audit};
 use super::facts::{AGENTS, CLAUDE, Facts};
@@ -18,6 +18,7 @@ use super::programs::Programs;
 use super::requests::BRANCHES;
 use super::shown::{print_of, shown};
 use crate::combine::CHECK_SCRIPT;
+use crate::leaks::SCAN_SCRIPT;
 use crate::pictures::PICTURES_SCRIPT;
 use crate::repositories::{Repositories, Reviewing, SETUP_SCRIPT, failed, git_error};
 
@@ -48,6 +49,8 @@ enum Does {
         name: String,
     },
     Ask(Vec<Audit>),
+    /// Looks for passwords in all that leads to this commit.
+    LookThrough(String),
     /// Keeps files on this computer only, for a line.
     Keep(&'static str, Vec<Whole>),
     /// Stops using those that are kept so for a line.
@@ -59,7 +62,11 @@ impl Plan {
     pub(super) fn branch(&self) -> Option<&'static str> {
         match self.does {
             Does::InWorktree { branch, .. } => Some(branch),
-            Does::PutOnline { .. } | Does::Ask(_) | Does::Keep(..) | Does::PutAway(_) => None,
+            Does::PutOnline { .. }
+            | Does::Ask(_)
+            | Does::LookThrough(_)
+            | Does::Keep(..)
+            | Does::PutAway(_) => None,
         }
     }
 }
@@ -182,6 +189,7 @@ pub(super) fn plan(key: &str, facts: &Facts, name: &str, programs: &Programs) ->
         _ if facts.skipped.contains(key) => put_away(key, facts)?,
         "online" => put_online(facts, name, programs)?,
         "dependencies" => look_for_faults(facts, programs)?,
+        "history" => look_through(facts)?,
         _ => in_worktree(key, facts).or_else(|| on_this_computer(key, facts))?,
     };
     Some(sealed(plan))
@@ -262,6 +270,12 @@ fn in_worktree(key: &str, facts: &Facts) -> Option<Plan> {
             "chore: let the setup of worktrees run",
             "New worktrees can be prepared",
             make_program(&facts.setup, SETUP_SCRIPT)?,
+        ),
+        "scan" => (
+            "scan-runs",
+            "chore: let the scan run",
+            "The scan can run",
+            make_program(&facts.scans.script, SCAN_SCRIPT)?,
         ),
         "pictures" => (
             "pictures-run",
@@ -369,11 +383,7 @@ fn put_online(facts: &Facts, name: &str, programs: &Programs) -> Option<Plan> {
         1 => "The only commit".to_owned(),
         _ => format!("All {commits} commits"),
     };
-    let unseen = if facts.scans.history.is_none() {
-        " Nobody looked for passwords and keys in them: this build of Gypaete cannot."
-    } else {
-        ""
-    };
+    let unseen = facts.scans.before_they_go(&facts.head);
     Some(Plan {
         told: SetupDirect {
             what: format!(
@@ -432,6 +442,32 @@ fn look_for_faults(facts: &Facts, programs: &Programs) -> Option<Plan> {
     })
 }
 
+fn look_through(facts: &Facts) -> Option<Plan> {
+    facts.commits.filter(|commits| *commits > 0)?;
+    let runs = match facts.scans.by {
+        Looked::WithScript => format!("{SCAN_SCRIPT} {}", facts.head),
+        Looked::WithBetterleaks => "betterleaks git".to_owned(),
+        Looked::Unknown | Looked::Off | Looked::WithoutScanner => return None,
+    };
+    let again = if facts.scans.look.is_some() {
+        "again"
+    } else {
+        "now"
+    };
+    Some(Plan {
+        told: SetupDirect {
+            what:
+                "Gypaete can look on this computer, for five minutes at most. Nothing is changed, \
+                   and of what is found only the kind and the place are told."
+                    .to_owned(),
+            runs: vec![runs],
+            label: format!("Look {again}"),
+            ..SetupDirect::default()
+        },
+        does: Does::LookThrough(facts.head.clone()),
+    })
+}
+
 impl Repositories {
     /// Does what the user agreed to for a line.
     pub(super) fn settle_setup(
@@ -440,7 +476,7 @@ impl Repositories {
         key: &str,
         seen: &str,
     ) -> Result<SetupDone, ErrorReply> {
-        let (known, facts) = self.facts_of(repository)?;
+        let (known, mut facts) = self.facts_of(repository)?;
         let plan = plan(key, &facts, &known.name, &self.programs);
         let plan = plan.filter(|plan| plan.told.seen == seen).ok_or_else(|| {
             failed("the project is no longer as it was when this was shown: nothing was done")
@@ -471,6 +507,12 @@ impl Repositories {
             Does::PutOnline { name } => put_there(&name, &known.path, &self.programs)
                 .map(elsewhere)
                 .map_err(failed),
+            Does::LookThrough(head) => {
+                self.look_at_history(&known, &head);
+                self.look_for_scans(&known, &mut facts);
+                let found = facts.scans.history(&head, facts.commits).found;
+                Ok(elsewhere(format!("{found}.")))
+            }
             Does::Ask(audits) => self
                 .audits
                 .ask(&known.path, &audits, &facts, &self.programs)

@@ -28,17 +28,17 @@ const SETTINGS: [(&str, &str); 6] = [
 
 impl Project {
     fn new(name: &str) -> Self {
+        Self::with(name, LeakTools::default())
+    }
+
+    fn with(name: &str, tools: LeakTools) -> Self {
         let folder = Folder::new(name);
         std::fs::create_dir(folder.path().join("app")).expect("a directory");
         let git = SETTINGS
             .into_iter()
             .fold(GitCli::default(), |git, (name, value)| git.env(name, value));
         let programs = Programs::new(Some(folder.path().join("programs").into()));
-        let all = Repositories::new(
-            Arc::new(git),
-            folder.path().join("data"),
-            LeakTools::default(),
-        );
+        let all = Repositories::new(Arc::new(git), folder.path().join("data"), tools);
         let all = all.with_programs(programs);
         let project = Self { folder, all };
         project.git(&["init", "--quiet", "--initial-branch", "main"]);
@@ -522,6 +522,9 @@ fn a_version_says_what_leaves_and_what_it_starts_and_is_sent_when_asked() {
     assert!(why.contains("marked on this computer") && why.contains("git push origin v0.4.0"));
     assert!(project.git(&["tag"]).contains("v0.4.0"));
 }
+
+#[path = "tests/passwords.rs"]
+mod of_passwords;
 
 #[path = "tests/versions.rs"]
 mod of_versions;

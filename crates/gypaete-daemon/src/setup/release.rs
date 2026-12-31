@@ -363,7 +363,7 @@ impl Repositories {
         } else {
             self.git.unpublished(at, &facts.head, &remote.name).ok()
         };
-        match there {
+        let sent = match there {
             Some(0) => format!("{name} goes to {places}, with its text."),
             Some(1) => format!(
                 "{name} goes to {places}, with its text and 1 commit that is not there yet, as \
@@ -377,6 +377,10 @@ impl Repositories {
                 "{name} goes to {places}, with its text and all that it holds and is not there \
                  yet."
             ),
+        };
+        match there {
+            Some(0) => sent,
+            _ => sent + &facts.scans.before_they_go(&facts.head),
         }
     }
 

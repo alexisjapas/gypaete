@@ -12,7 +12,7 @@ use gypaete_git::Remote;
 
 use super::facts::{AGENTS, Facts, LastVersion, host};
 use super::look::Found;
-use super::scans::Scan;
+use super::scans::Told;
 use super::shown::{cleaned, shown};
 
 /// What tells the lines from each other, in their order. They are kept on the
@@ -79,10 +79,11 @@ fn line(
         agent: None,
         direct: None,
         under_way: String::new(),
+        places: Vec::new(),
     }
 }
 
-fn things(count: u64, one: &str, several: &str) -> String {
+pub(super) fn things(count: u64, one: &str, several: &str) -> String {
     format!("{count} {}", if count == 1 { one } else { several })
 }
 
@@ -746,46 +747,50 @@ fn pictures(facts: &Facts) -> Says {
 // -------------------------------------------------------- Passwords and keys
 
 fn secrets(facts: &Facts) -> [SetupLine; 2] {
-    // Rules look for nothing by themselves.
-    let usual = match &facts.scan_rules {
-        Found::There(name) => Some(format!(
-            "There are rules for it, {name}, and what follows them, if anything does, is not \
-             known from here"
-        )),
-        _ => None,
+    let with = |mut line: SetupLine, told: Told| {
+        (line.needs, line.places) = (told.needs, told.places);
+        line
     };
-    let says = |scan: &Scan, usual: Option<String>| match (scan, usual) {
-        (Some(says), _) => says.clone(),
-        (None, Some(usual)) => (State::Unknown, usual),
-        (None, None) => (
-            State::NotAvailable,
-            "This build of Gypaete cannot look for them yet".to_owned(),
-        ),
-    };
+    let new_ones = facts.scans.new_ones(&facts.scan_rules);
+    let history = facts.scans.history(&facts.head, facts.commits);
     [
-        line(
-            "scan",
-            SECRETS,
-            "New ones do not get in",
-            "secret scan of new commits",
-            says(&facts.scans.new_commits, usual),
-            "A password that is committed is in the history for good, and in every copy of it. \
-             It is found before that.",
-            &["A look at each commit, on this computer. Nothing is sent."],
+        with(
+            line(
+                "scan",
+                SECRETS,
+                "New ones do not get in",
+                "secret scan of new commits",
+                (new_ones.state, new_ones.found.clone()),
+                "A password that is sent is in every copy, for good. It is seen before that, \
+                 while it is still on this computer.",
+                &[
+                    "A look at what a merge or a push adds, when you ask for it here, on this \
+                     computer. Nothing is sent, and nothing is prevented: you are told, and \
+                     decide.",
+                    "What is committed, merged or pushed in a terminal is not looked at.",
+                ],
+            ),
+            new_ones,
         ),
-        line(
-            "history",
-            SECRETS,
-            "None got in before",
-            "secret scan of the history",
-            says(&facts.scans.history, None),
-            "What was committed long ago is looked at once, so that the project can be shown to \
-             others without fear.",
-            &[
-                "A look at the whole history, on this computer. Nothing is sent.",
-                "A password that is found has to be changed where it is used: to take it out of \
-                 the history does not make it secret again.",
-            ],
+        with(
+            line(
+                "history",
+                SECRETS,
+                "None got in before",
+                "secret scan of the history",
+                (history.state, history.found.clone()),
+                "What was committed long ago is looked at once, before the project is shown to \
+                 others.",
+                &[
+                    "A look at all that leads to the last commit of the main folder, on this \
+                     computer. Nothing is sent. Other branches are not looked at.",
+                    "What is found can be an example, and nothing found does not prove that \
+                     nothing is there.",
+                    "A password that is found has to be changed where it is used: to take it out \
+                     of the history does not make it secret again.",
+                ],
+            ),
+            history,
         ),
     ]
 }

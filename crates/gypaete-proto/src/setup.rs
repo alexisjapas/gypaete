@@ -120,6 +120,9 @@ pub struct SetupLine {
     /// The worktree where it is being settled, as its name says; empty when
     /// there is none.
     pub under_way: String,
+    /// Where something was found, each with what it is and where. Never
+    /// told: a password, or anything else that is to stay secret.
+    pub places: Vec<String>,
 }
 
 /// What Gypaete does once the user agreed to it, and nothing else.
@@ -262,6 +265,7 @@ fn line_to_wire(line: &SetupLine) -> wire::SetupLine {
         agent: line.agent.as_ref().map(agent_to_wire),
         direct: line.direct.as_ref().map(direct_to_wire),
         under_way: line.under_way.clone(),
+        places: line.places.clone(),
     }
 }
 
@@ -325,6 +329,7 @@ fn line_from_wire(line: wire::SetupLine) -> SetupLine {
         agent: line.agent.map(agent_from_wire),
         direct: line.direct.map(direct_from_wire),
         under_way: line.under_way,
+        places: line.places,
     }
 }
 

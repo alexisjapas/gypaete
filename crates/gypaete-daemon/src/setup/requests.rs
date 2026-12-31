@@ -193,6 +193,23 @@ fn asked(key: &str, state: State, facts: &Facts) -> Option<(&'static str, String
                  with `#` is a remark. Ask the user what they call the parts."
             ),
         ),
+        "history" => (
+            "passwords-in-the-history",
+            format!(
+                "Passwords or keys seem to be in what this project committed before: {}. `git \
+                 show` with the commit shows each. Never repeat one: not in what you say, nor in \
+                 a file, a commit or a command. Some can be examples or tests: say which ones, \
+                 and why. For each that is real, tell the user what it opens and where it is \
+                 used, and that it has to be changed there first: if the project was ever sent \
+                 somewhere, others can have it, and to take it out of the history does not make \
+                 it secret again. Then have the project read the new one from a file that \
+                 `.gitignore` leaves out. Do not rewrite the history unless the user agrees once \
+                 you told them what it does: every commit since gets another name, every copy \
+                 and worktree has to be made again, what is online has to be replaced by force, \
+                 and copies that others have still hold it.",
+                facts.scans.for_an_agent()
+            ),
+        ),
         "pictures" => (
             "pictures-script",
             format!(

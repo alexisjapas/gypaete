@@ -177,6 +177,9 @@ by side.
     in, and a look for known faults in what the project uses, with `cargo
     audit`, `cargo deny`, `npm` or `pnpm` when they are there. What leaves the
     computer is said over the button;
+  - a look at the whole history for passwords and keys, on this computer, for
+    five minutes at most. The line then says where each is, never what it is,
+    and an agent can be asked to deal with them;
   - "Not for this project", which is kept on this computer and can be taken
     back. What you kept on this computer only for that line is still used until
     you stop it, on the same line.
@@ -528,6 +531,20 @@ meanwhile, they stay here and a notification says so.
 A scan is a help, not a proof: nothing found does not mean that nothing is
 there. Commits you make, merge or push without Gypaete are not looked at.
 
+[The setup of a project](#the-window) has two lines on it. "New ones do not get
+in" says who looks before a merge or a push, or why nobody does, and names the
+other means the project seems to have, as a workflow with Gitleaks, without
+taking them for a proof. "None got in before" looks at all that leads to the
+last commit of the main folder, only when you click, and also where the rest is
+turned off. Passwords and keys are "to correct"; addresses, home directories and
+your own words are only listed. What was found is kept until the daemon ends, and
+says nothing of what is committed later. `.gypaete/scan` has the environment of
+the daemon there.
+
+"Send it to GitHub" and a new version that you put online do not look by
+themselves: what they say of what leaves tells whether the history was looked at,
+up to which point, and whether something was found.
+
 ## What agents ask you
 
 An agent that needs a decision of yours asks with `gypaete ask`, and ends its
@@ -863,7 +880,5 @@ Once they are paired, the window of each shows the other too:
 - Showing text while an input method composes it, and the kitty keyboard
   protocol.
 - Scrolling back in `gypaete attach`.
-- Looking for passwords in new commits and in the history of a project: the
-  page of the project has a line for each, which says so.
 - The icon of the other computer.
 - The rest of [the known gaps](architecture.md#known-gaps).

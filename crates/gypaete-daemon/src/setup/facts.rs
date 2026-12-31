@@ -12,7 +12,7 @@ use super::audits::Audits;
 use super::committed::Committed;
 use super::look::{Found, Root, first};
 use super::own::Own;
-use super::scans::{self, Scans};
+use super::scans::Scans;
 use super::shown::shown;
 use super::versions;
 use crate::areas::AREAS_FILE;
@@ -324,6 +324,7 @@ impl Facts {
             let end = name.rsplit_once('.').map(|(_, end)| end);
             matches!(end, Some("yml" | "yaml"))
         });
+        let scans = Scans::of(&root, &workflows);
         let plan = PLANS.iter().find_map(|plan| {
             let (folder, wanted) = plan.rsplit_once('/').unwrap_or(("", plan));
             let names = root.names(folder);
@@ -371,7 +372,7 @@ impl Facts {
             topics: topics(main, &root),
             plan,
             scan_rules: first(&root, SCAN_RULES),
-            scans: scans::of(main),
+            scans,
             own: HashMap::new(),
             worktrees: Vec::new(),
             skipped: BTreeSet::new(),

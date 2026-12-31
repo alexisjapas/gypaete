@@ -30,6 +30,7 @@ mod versions;
 pub(crate) use audits::Audits;
 pub(crate) use kept::put_aside;
 pub(crate) use programs::Programs;
+pub(crate) use scans::Histories;
 
 use gypaete_proto::{
     ErrorReply, ServerReply, Setup, SetupAbout, SetupRequest, SetupState as State,
@@ -86,8 +87,8 @@ impl Repositories {
             }
             // An agent is for what cannot be done without one, or for what
             // was found.
-            if line.direct.is_none() || line.key == "dependencies" && line.state == State::ToCorrect
-            {
+            let is_looked_for = matches!(line.key.as_str(), "dependencies" | "history");
+            if line.direct.is_none() || is_looked_for && line.state == State::ToCorrect {
                 line.agent = requests::agent(&line.key, line.state, &facts);
                 branch = branch.or(line.agent.as_ref().map(|agent| agent.branch.clone()));
             }
@@ -136,6 +137,7 @@ impl Repositories {
             .filter_map(|(at, one)| Some((one.branch.clone()?, name_of(at, one))))
             .collect();
         facts.skipped = kept::skipped(self.data_dir(), &known.name).unwrap_or_default();
+        self.look_for_scans(&known, &mut facts);
         self.look_for_own(&known.name, &main.path, &mut facts, |name| {
             let mut attached = listed.iter().enumerate().skip(1);
             let found = attached.find(|(at, one)| name_of(*at, one) == name);

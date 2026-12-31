@@ -601,6 +601,7 @@ impl Workspace {
                     .child(heading("What it takes"))
                     .child(SharedString::from(line.needs.clone()))
             }))
+            .children(self.setup_places(line, look))
             .children(self.setup_direct(line, look))
             .children(form)
             .children(self.setup_agent(project, line, shown, look, cx))
@@ -618,6 +619,27 @@ impl Workspace {
                     .children(self.setup_start(project, line, shown, look, cx))
                     .child(skip),
             )
+    }
+
+    /// Where something was found.
+    fn setup_places(&self, line: &SetupLine, look: Look) -> Option<Div> {
+        let dim = look.colors.dim;
+        let places = line.places.iter();
+        let places = places.map(|place| small(place.clone()).text_color(dim));
+        (!line.places.is_empty()).then(|| {
+            div()
+                .named(&self.drawn, || "setup-places".to_owned())
+                .relative()
+                .child(small("What was found").ours().text_color(dim))
+                .child(
+                    div()
+                        .id("setup-places")
+                        // As many as there are, without the rest going away.
+                        .max_h(px(150.))
+                        .overflow_y_scroll()
+                        .children(places),
+                )
+        })
     }
 
     /// What Gypaete would do for a line: what it writes and runs, and what

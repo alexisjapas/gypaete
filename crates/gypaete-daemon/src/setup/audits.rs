@@ -175,7 +175,7 @@ impl Audits {
     }
 }
 
-fn ago(before: Duration) -> String {
+pub(super) fn ago(before: Duration) -> String {
     match before.as_secs() / 86_400 {
         0 => "less than a day ago".to_owned(),
         1 => "a day ago".to_owned(),

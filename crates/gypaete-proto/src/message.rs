@@ -3606,6 +3606,7 @@ mod tests {
                             seen: "1f".to_owned(),
                         }),
                         under_way: "licence".to_owned(),
+                        places: vec!["a key · src/a.rs, line 3".to_owned()],
                     },
                 ],
             }),

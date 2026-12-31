@@ -72,9 +72,12 @@ fn a_place_is_told_once_and_the_rest_is_counted() {
     let lines = 0..u32::try_from(MOST_TOLD).expect("a few") + 7;
     finding
         .found
-        .extend(lines.map(|line| leak("a", line, "key")));
+        .extend(lines.map(|line| leak("a", line, "e-mail address")));
+    finding.found.push(leak("b", 1, "key"));
     let told = finding.told(Looked::WithScript);
-    assert_eq!((told.found.len(), told.more), (MOST_TOLD, 7));
+    assert_eq!((told.found.len(), told.more), (MOST_TOLD, 8));
+    // What matters the most is not among those that are only counted.
+    assert_eq!(told.found.last(), Some(&leak("b", 1, "key")));
 }
 
 #[test]
@@ -98,8 +101,8 @@ fn a_word_of_the_user_is_found_whatever_its_case_and_never_told() {
 #[test]
 fn a_program_that_lasts_is_ended_with_what_it_started() {
     let begun = Instant::now();
-    let until = begun + Duration::from_millis(200);
-    let ended = run(sh("sleep 60 & sleep 60"), until);
+    let limit = Limit::of(Duration::from_millis(200));
+    let ended = run(sh("sleep 60 & sleep 60"), limit);
     assert!(ended.is_err_and(|why| why.contains("took more than")));
     assert!(begun.elapsed() < Duration::from_secs(20));
 }
@@ -107,8 +110,8 @@ fn a_program_that_lasts_is_ended_with_what_it_started() {
 #[test]
 fn a_program_that_closes_what_it_writes_is_ended_all_the_same() {
     let begun = Instant::now();
-    let until = begun + Duration::from_millis(200);
-    let ended = run(sh("exec >&- 2>&-; sleep 60"), until);
+    let limit = Limit::of(Duration::from_millis(200));
+    let ended = run(sh("exec >&- 2>&-; sleep 60"), limit);
     assert!(ended.is_err_and(|why| why.contains("took more than")));
     assert!(begun.elapsed() < Duration::from_secs(20));
 }
@@ -119,7 +122,7 @@ fn what_a_program_leaves_behind_ends_with_it() {
     // It holds what is read, or lets go of it.
     for apart in ["", ">&- 2>&-"] {
         let script = format!("sleep 60 {apart} & echo $!; exit 1");
-        let ended = run(sh(&script), begun + Duration::from_secs(30)).expect("it ends");
+        let ended = run(sh(&script), Limit::of(Duration::from_secs(30))).expect("it ends");
         assert_eq!(ended.code, Some(1));
         let left = String::from_utf8(ended.written).expect("a number");
         // Gone, or waited for by nobody, as soon as the signal reached it.
@@ -154,9 +157,9 @@ fn the_names_that_are_passed_over_are_read_as_they_are_written() {
 
 #[test]
 fn a_program_that_writes_too_much_ends_and_it_is_said() {
-    let until = Instant::now() + Duration::from_secs(20);
+    let limit = Limit::of(Duration::from_secs(20));
     let script = format!("head -c {} /dev/zero; echo no >&2; exit 3", MOST_BYTES + 9);
-    let ended = run(sh(&script), until).expect("it ends");
+    let ended = run(sh(&script), limit).expect("it ends");
     assert!(ended.more);
     assert_eq!(ended.written.len() as u64, MOST_BYTES);
     assert_eq!((ended.code, ended.said.as_str()), (Some(3), "no"));
@@ -173,6 +176,7 @@ fn the_rules_of_gypaete_can_be_on_top_of_those_of_a_repository() {
         Path::new("/"),
         &["aa".to_owned(), "^bb".to_owned()],
         Rules::OursBeside(".gitleaks.toml"),
+        Limit::of(LONGEST),
     );
     let env = |name: &str| {
         let mut set = command.get_envs().filter(|(key, _)| *key == name);

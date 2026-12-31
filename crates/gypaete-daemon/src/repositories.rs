@@ -32,7 +32,7 @@ use crate::names;
 use crate::ready::{Mark, Marks};
 use crate::remotes::Remotes;
 use crate::reviews::{self, Kept, Next};
-use crate::setup::{self, Audits, Programs};
+use crate::setup::{self, Audits, Histories, Programs};
 
 const FILE_NAME: &str = "repositories.json";
 
@@ -257,6 +257,8 @@ pub(crate) struct Repositories {
     pub(crate) programs: Programs,
     /// What they found in what the projects use.
     pub(crate) audits: Audits,
+    /// What was found in what they committed.
+    pub(crate) histories: Histories,
     /// One change at a time: two requests for the same new worktree must
     /// not both create it.
     changing: Mutex<()>,
@@ -278,6 +280,7 @@ impl Repositories {
             drawing: Arc::default(),
             programs: Programs::default(),
             audits: Audits::default(),
+            histories: Histories::default(),
             data_dir,
             changing: Mutex::new(()),
         }

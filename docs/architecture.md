@@ -1958,7 +1958,8 @@ be told is "not known", never "missing". It is asked for when the page is shown,
 and again with the rest of the page.
 
 - **An agent** is asked a text that is constant but for the names of a few known
-  files: what a file of the repository says is never repeated in it.
+  files, and for where passwords were found: what a file of the repository says is
+  never repeated in it.
 - **What Gypaete does itself** (`direct.rs`) is told whole before: files, commands
   and what leaves the computer. The answer carries a mark of all of it, and what
   the user agrees to is sent with that mark: when it would no longer be the same,
@@ -1987,8 +1988,15 @@ and again with the rest of the page.
   that the project has comes first, even when it cannot run. What is used is
   shown on its line, and can be stopped there, also when the line was said not
   to be for this project.
-- **Passwords in commits** are a line that says "not in this build":
-  `scans.rs` is where a scanner is to be joined.
+- **Passwords in commits** (`scans.rs`) are two lines. The first only says
+  whether `leaks.rs` looks before a merge or a push, and with what. The second has
+  it look at `git log` of the commit of the main working tree, on a click and for
+  five minutes at most, whether it is turned off or not. What was found is kept
+  in memory with that commit until the daemon ends. The two ways that send commits
+  from here, `gh repo create --push` and the tag of a version, do not look:
+  `before_they_go` adds to what they say of what leaves whether that was done, up
+  to that very commit. An agent is asked with the places: a commit in hexadecimal,
+  a line, and the name of the file only when it is plain.
 
 **The page of all projects**, which "All projects" opens above the repositories,
 is made of the same: what waits for the user in any project, then a line for

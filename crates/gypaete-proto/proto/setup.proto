@@ -126,6 +126,9 @@ message SetupLine {
   // The worktree where it is being settled, as its name says; empty when
   // there is none.
   string under_way = 13;
+  // Where something was found, each with what it is and where. Never told: a
+  // password, or anything else that is to stay secret.
+  repeated string places = 14;
 }
 
 // What Gypaete does once the user agreed to it, and nothing else.
