@@ -49,9 +49,10 @@ pub use gypaete_proto::{
     Overview, Pictures, PicturesStep, Point, PointAnswer, Proposal, Query, QueryAnswer, Question,
     QuestionChange, QuestionList, QuestionStep, ReadChange, ReadDecisionDocument, ReadPicture,
     Readiness, Readme, RemoteBranch, RepositoryInfo, Review, ReviewNews, ReviewStep, ReviewedTests,
-    SessionId, SessionInfo, SessionReview, Setup, SetupAgent, SetupLine, SetupState, Sheet,
-    StartSession, Status, Tell, Together, TogetherMember, TogetherRequest, TogetherStep, TopicFile,
-    TopicFiles, Update, UpdateStep, Usage, UsageLimit, Verdict, WorktreeChanges, WorktreeInfo,
+    SessionId, SessionInfo, SessionReview, Setup, SetupAgent, SetupDirect, SetupDone, SetupLine,
+    SetupState, SetupWrite, Sheet, StartSession, Status, Tell, Together, TogetherMember,
+    TogetherRequest, TogetherStep, TopicFile, TopicFiles, Update, UpdateStep, Usage, UsageLimit,
+    Verdict, WorktreeChanges, WorktreeInfo,
 };
 
 pub use crate::computers::{
@@ -664,6 +665,22 @@ impl Client {
         let key = key.to_owned();
         match self.about_setup(repository, SetupAbout::Skip { key, skipped })? {
             ServerReply::Ok => Ok(()),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// Does what a line of [`Self::read_setup`] says Gypaete can do by
+    /// itself, as the user was shown it: `seen` is that of its
+    /// [`SetupDirect`]. It can wait for another machine.
+    pub fn settle_setup(
+        &self,
+        repository: &str,
+        key: &str,
+        seen: &str,
+    ) -> Result<SetupDone, ClientError> {
+        let (key, seen) = (key.to_owned(), seen.to_owned());
+        match self.about_setup(repository, SetupAbout::Settle { key, seen })? {
+            ServerReply::SetupDone(done) => Ok(done),
             other => Err(unexpected(other)),
         }
     }

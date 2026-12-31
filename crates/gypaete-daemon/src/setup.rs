@@ -4,25 +4,34 @@
 //! [`facts`] looks at the repository: files that are read up to a limit, and
 //! what git tells, without the network. [`lines`] decides from them what each
 //! line says, and is the only place that does. [`requests`] has what an agent
-//! is asked for those that need one. What the user said is not for
+//! is asked for those that need one, and [`direct`] what Gypaete does by
+//! itself once the user agreed to it. What the user said is not for
 //! their project is kept by [`kept`], in the data directory: a repository is
 //! never written to for that.
 //!
 //! As all that runs git, it is called from a thread of its own.
 
+mod audits;
+mod direct;
 mod facts;
 mod kept;
 mod lines;
 mod look;
+mod programs;
 mod requests;
 mod scans;
 mod versions;
 
+pub(crate) use audits::Audits;
 pub(crate) use kept::put_aside;
+pub(crate) use programs::Programs;
 
-use gypaete_proto::{ErrorReply, ServerReply, Setup, SetupAbout, SetupRequest};
+use gypaete_proto::{
+    ErrorReply, ServerReply, Setup, SetupAbout, SetupRequest, SetupState as State,
+};
 
-use crate::repositories::{Repositories, failed, invalid, usable};
+use self::facts::Facts;
+use crate::repositories::{Known, Repositories, failed, invalid, name_of, usable};
 
 impl Repositories {
     /// Answers what a client asks about what is set up.
@@ -33,22 +42,53 @@ impl Repositories {
             SetupAbout::Skip { key, skipped } => self
                 .skip_setup(repository, &key, skipped)
                 .map(|()| ServerReply::Ok),
+            SetupAbout::Settle { key, seen } => self
+                .settle_setup(repository, &key, &seen)
+                .map(ServerReply::SetupDone),
         }
     }
 
     fn setup(&self, repository: &str) -> Result<Setup, ErrorReply> {
-        let known = self.resolve(repository, None)?;
-        let listed = self.listed(&known.path)?;
-        let main = usable(&listed[0])?;
-        let facts = facts::Facts::of(self.git.as_ref(), main)
-            .map_err(|error| failed(format!("{} cannot be read: {error}", main.path.display())))?;
+        let (known, facts) = self.facts_of(repository)?;
         let skipped = kept::skipped(self.data_dir(), &known.name)?;
         let mut lines = lines::lines(&facts);
         for line in &mut lines {
             line.skipped = skipped.contains(&line.key);
-            line.agent = requests::agent(&line.key, line.state, &facts);
+            let direct = direct::plan(&line.key, &facts, &known.name, &self.programs);
+            let branch = direct.as_ref().and_then(direct::Plan::branch);
+            let mut branch = branch.map(str::to_owned);
+            line.direct = direct.map(|plan| plan.told);
+            // An agent is for what cannot be done without one, or for what
+            // was found.
+            if line.direct.is_none() || line.key == "dependencies" && line.state == State::ToCorrect
+            {
+                line.agent = requests::agent(&line.key, line.state, &facts);
+                branch = branch.or(line.agent.as_ref().map(|agent| agent.branch.clone()));
+            }
+            line.under_way = branch
+                .and_then(|branch| facts.worktree_for(&branch))
+                .unwrap_or_default();
+            if line.key == "online"
+                && let Some(needs) = direct::to_put_online(&facts, &self.programs)
+            {
+                line.needs = needs;
+            }
         }
         Ok(Setup { lines })
+    }
+
+    /// What is found now in a repository.
+    fn facts_of(&self, repository: &str) -> Result<(Known, Facts), ErrorReply> {
+        let known = self.resolve(repository, None)?;
+        let listed = self.listed(&known.path)?;
+        let main = usable(&listed[0])?;
+        let mut facts = Facts::of(self.git.as_ref(), main, &self.audits)
+            .map_err(|error| failed(format!("{} cannot be read: {error}", main.path.display())))?;
+        let attached = listed.iter().enumerate().skip(1);
+        facts.worktrees = attached
+            .filter_map(|(at, one)| Some((one.branch.clone()?, name_of(at, one))))
+            .collect();
+        Ok((known, facts))
     }
 
     fn skip_setup(&self, repository: &str, key: &str, skipped: bool) -> Result<(), ErrorReply> {

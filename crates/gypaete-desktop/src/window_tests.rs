@@ -897,6 +897,8 @@ fn daemon_config(connector: &Connector) -> DaemonConfig {
                 .env("GIT_CONFIG_NOSYSTEM", "1"),
         ),
         data_dir: connector.runtime_dir.path().join("data"),
+        // Those a test put there, and never those of whoever runs it.
+        programs: Some(connector.runtime_dir.path().join("programs").into()),
     }
 }
 

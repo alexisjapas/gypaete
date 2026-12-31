@@ -109,6 +109,20 @@ fn asked(key: &str, state: State, facts: &Facts) -> Option<(&'static str, String
                 facts.claude_at
             ),
         ),
+        "shared-instructions" => (
+            "same-instructions",
+            format!(
+                "The instructions of this repository for agents are in {} only, and not every \
+                 agent reads that file: Claude Code looks for CLAUDE.md, and most others for \
+                 AGENTS.md. Have the text in AGENTS.md at the top, with what it leads to still \
+                 right, and the only line `@AGENTS.md` in a CLAUDE.md beside it.",
+                if is_there(&facts.agents) {
+                    "AGENTS.md"
+                } else {
+                    facts.claude_at
+                }
+            ),
+        ),
         "topics" => (
             "topics",
             format!(

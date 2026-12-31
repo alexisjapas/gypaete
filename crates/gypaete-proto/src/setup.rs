@@ -17,6 +17,19 @@ pub enum SetupAbout {
     /// The user says that a line is not for this project, or takes it back.
     /// Answered with [`crate::ServerReply::Ok`].
     Skip { key: String, skipped: bool },
+    /// Do what [`SetupLine::direct`] says, as the user agreed to it: `seen`
+    /// is that of what they were shown. Answered with
+    /// [`crate::ServerReply::SetupDone`].
+    Settle { key: String, seen: String },
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SetupDone {
+    /// What was done, in a sentence.
+    pub said: String,
+    /// The worktree it was done in, which is ready to be merged; empty when
+    /// it was done elsewhere.
+    pub worktree: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -48,6 +61,35 @@ pub struct SetupLine {
     pub skipped: bool,
     /// An agent can settle it; `None` where none can, or has to.
     pub agent: Option<SetupAgent>,
+    /// Gypaete can do it by itself; `None` where it cannot, or has not to.
+    pub direct: Option<SetupDirect>,
+    /// The worktree where it is being settled, as its name says; empty when
+    /// there is none.
+    pub under_way: String,
+}
+
+/// What Gypaete does once the user agreed to it, and nothing else.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SetupDirect {
+    /// Where it is done, and what comes of it, in a sentence.
+    pub what: String,
+    pub writes: Vec<SetupWrite>,
+    /// The commands that are run, as one would type them.
+    pub runs: Vec<String>,
+    /// What leaves this computer; empty when nothing does.
+    pub leaves: String,
+    /// The words of the button.
+    pub label: String,
+    /// What tells it from another plan.
+    pub seen: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct SetupWrite {
+    /// What is done to which file.
+    pub what: String,
+    /// The text that is written; empty when none is.
+    pub text: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -111,6 +153,52 @@ fn line_to_wire(line: &SetupLine) -> wire::SetupLine {
             branch: agent.branch.clone(),
             request: agent.request.clone(),
         }),
+        direct: line.direct.as_ref().map(direct_to_wire),
+        under_way: line.under_way.clone(),
+    }
+}
+
+fn direct_to_wire(direct: &SetupDirect) -> wire::SetupDirect {
+    let writes = direct.writes.iter().map(|write| wire::SetupWrite {
+        what: write.what.clone(),
+        text: write.text.clone(),
+    });
+    wire::SetupDirect {
+        what: direct.what.clone(),
+        writes: writes.collect(),
+        runs: direct.runs.clone(),
+        leaves: direct.leaves.clone(),
+        label: direct.label.clone(),
+        seen: direct.seen.clone(),
+    }
+}
+
+fn direct_from_wire(direct: wire::SetupDirect) -> SetupDirect {
+    let writes = direct.writes.into_iter().map(|write| SetupWrite {
+        what: write.what,
+        text: write.text,
+    });
+    SetupDirect {
+        what: direct.what,
+        writes: writes.collect(),
+        runs: direct.runs,
+        leaves: direct.leaves,
+        label: direct.label,
+        seen: direct.seen,
+    }
+}
+
+pub(crate) fn done_to_wire(done: &SetupDone) -> wire::SetupDone {
+    wire::SetupDone {
+        said: done.said.clone(),
+        worktree: done.worktree.clone(),
+    }
+}
+
+pub(crate) fn done_from_wire(done: wire::SetupDone) -> SetupDone {
+    SetupDone {
+        said: done.said,
+        worktree: done.worktree,
     }
 }
 
@@ -131,6 +219,8 @@ fn line_from_wire(line: wire::SetupLine) -> SetupLine {
             branch: agent.branch,
             request: agent.request,
         }),
+        direct: line.direct.map(direct_from_wire),
+        under_way: line.under_way,
     }
 }
 
@@ -154,6 +244,10 @@ pub(crate) fn request_to_wire(request: &SetupRequest) -> wire::SetupRequest {
             key: key.clone(),
             skipped: *skipped,
         }),
+        SetupAbout::Settle { key, seen } => Body::Settle(wire::SettleSetup {
+            key: key.clone(),
+            seen: seen.clone(),
+        }),
     };
     wire::SetupRequest {
         repository: request.repository.clone(),
@@ -169,6 +263,10 @@ pub(crate) fn request_from_wire(request: wire::SetupRequest) -> Option<SetupRequ
         Body::Skip(skip) => SetupAbout::Skip {
             key: skip.key,
             skipped: skip.skipped,
+        },
+        Body::Settle(settle) => SetupAbout::Settle {
+            key: settle.key,
+            seen: settle.seen,
         },
     };
     Some(SetupRequest {

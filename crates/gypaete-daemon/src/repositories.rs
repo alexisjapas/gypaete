@@ -31,7 +31,7 @@ use crate::names;
 use crate::ready::{Mark, Marks};
 use crate::remotes::Remotes;
 use crate::reviews::{self, Kept, Next};
-use crate::setup;
+use crate::setup::{self, Audits, Programs};
 
 const FILE_NAME: &str = "repositories.json";
 
@@ -247,6 +247,10 @@ pub(crate) struct Repositories {
     pub(crate) trying: Arc<Trying>,
     /// What is drawn of the window for the review in words (ADR 0059).
     pub(crate) drawing: Arc<crate::pictures::Drawing>,
+    /// The programs a project can need, for what is set up in it.
+    pub(crate) programs: Programs,
+    /// What they found in what the projects use.
+    pub(crate) audits: Audits,
     /// One change at a time: two requests for the same new worktree must
     /// not both create it.
     changing: Mutex<()>,
@@ -265,9 +269,16 @@ impl Repositories {
             answers: Arc::default(),
             trying: Arc::default(),
             drawing: Arc::default(),
+            programs: Programs::default(),
+            audits: Audits::default(),
             data_dir,
             changing: Mutex::new(()),
         }
+    }
+
+    /// The same, with where the programs of the projects are looked for.
+    pub(crate) fn with_programs(self, programs: Programs) -> Self {
+        Self { programs, ..self }
     }
 
     /// What the daemon keeps from one run to the next.

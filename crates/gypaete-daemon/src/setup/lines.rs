@@ -43,6 +43,13 @@ const SECRETS: &str = "Passwords and keys";
 /// The most mistakes that are named.
 const NAMED: usize = 3;
 
+/// The most names that are said one after the other.
+const MOST_NAMES: usize = 6;
+
+/// The most characters of what is said to be found. Names and mistakes come
+/// from the repository, and can be as long as one likes.
+const FOUND: usize = 600;
+
 type Says = (State, String);
 
 /// A line that says nothing yet of the project.
@@ -67,6 +74,8 @@ fn line(
         needs: String::new(),
         skipped: false,
         agent: None,
+        direct: None,
+        under_way: String::new(),
     }
 }
 
@@ -74,8 +83,12 @@ fn things(count: u64, one: &str, several: &str) -> String {
     format!("{count} {}", if count == 1 { one } else { several })
 }
 
-/// Names one after the other: `a, b and c`.
-fn named(names: &[String]) -> String {
+/// Names one after the other: `a, b and c`, and how many more there are.
+pub(super) fn named(names: &[String]) -> String {
+    if names.len() > MOST_NAMES {
+        let more = names.len() - MOST_NAMES;
+        return format!("{} and {more} more", names[..MOST_NAMES].join(", "));
+    }
     match names {
         [] => String::new(),
         [one] => one.clone(),
@@ -97,6 +110,12 @@ pub(super) fn lines(facts: &Facts) -> Vec<SetupLine> {
     lines.extend(its_agents(facts));
     lines.extend(side_by_side(facts));
     lines.extend(secrets(facts));
+    for line in &mut lines {
+        if let Some((end, _)) = line.found.char_indices().nth(FOUND) {
+            line.found.truncate(end);
+            line.found.push('…');
+        }
+    }
     lines
 }
 
@@ -289,6 +308,9 @@ fn ignored(facts: &Facts) -> Says {
 }
 
 fn dependencies(facts: &Facts) -> Says {
+    if let Some(found) = &facts.audited {
+        return found.clone();
+    }
     let lists: Vec<String> = (facts.uses.iter())
         .map(|(_, list)| (*list).to_owned())
         .collect();

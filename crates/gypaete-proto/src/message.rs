@@ -24,7 +24,7 @@ use crate::overview::{Overview, overview_from_wire, overview_to_wire};
 use crate::pictures::{self, Pictures, ReadPicture};
 use crate::questions::{self, Document, QuestionList, QuestionRequest};
 use crate::review::{self, Card, PointAnswer, Review, ReviewNews, Verdict};
-use crate::setup::{self, Setup, SetupRequest};
+use crate::setup::{self, Setup, SetupDone, SetupRequest};
 use crate::together::{
     Combination, MergedTogether, Together, TogetherRequest, combination_from_wire,
     combination_to_wire, merged_from_wire, merged_to_wire, request_from_wire, request_to_wire,
@@ -1107,6 +1107,7 @@ pub enum ServerReply {
     Overview(Box<Overview>),
     Decisions(DecisionList),
     Setup(Setup),
+    SetupDone(SetupDone),
     Activity(Activity),
     Combination(Combination),
     /// The lines from the first one asked for on; none when the terminal
@@ -1891,6 +1892,7 @@ impl WireMessage for ServerMessage {
                     ServerReply::Overview(overview) => Body::Overview(overview_to_wire(overview)),
                     ServerReply::Decisions(list) => Body::Decisions(decisions::list_to_wire(list)),
                     ServerReply::Setup(told) => Body::Setup(setup::setup_to_wire(told)),
+                    ServerReply::SetupDone(done) => Body::SetupDone(setup::done_to_wire(done)),
                     ServerReply::Activity(activity) => Body::Activity(activity_to_wire(activity)),
                     ServerReply::ChangedLines(lines) => Body::ChangedLines(lines_to_wire(lines)),
                     ServerReply::Picture(png) => Body::Picture(wire::Picture { png: png.clone() }),
@@ -2076,6 +2078,9 @@ impl WireMessage for ServerMessage {
                 overview_from_wire(overview),
             ))),
             Some(Body::Setup(told)) => reply(ServerReply::Setup(setup::setup_from_wire(told))),
+            Some(Body::SetupDone(done)) => {
+                reply(ServerReply::SetupDone(setup::done_from_wire(done)))
+            }
             Some(Body::Decisions(list)) => {
                 reply(ServerReply::Decisions(decisions::list_from_wire(list)))
             }
@@ -2739,7 +2744,7 @@ mod tests {
     use crate::changes::{ChangedFile, ChangedLine, FileChange, FileExtent, LineChange};
     use crate::framing::{Receiver, Sender};
     use crate::overview::{Apart, BranchOverview, Readme, TopicFile, TopicFiles};
-    use crate::setup::{SetupAbout, SetupAgent, SetupLine, SetupState};
+    use crate::setup::{SetupAbout, SetupAgent, SetupDirect, SetupLine, SetupState, SetupWrite};
     use crate::together::{
         Candidate, CombinedMember, Conflict, MergeTogether, TogetherMember, TogetherStep,
     };
@@ -3108,6 +3113,13 @@ mod tests {
                     skipped: true,
                 },
             }),
+            ClientRequest::Setup(SetupRequest {
+                repository: "gypaete".to_owned(),
+                about: SetupAbout::Settle {
+                    key: "licence".to_owned(),
+                    seen: "1f".to_owned(),
+                },
+            }),
             ClientRequest::NextActivity { seen: 7 },
             ClientRequest::AgentEvent {
                 session: SessionId::new("3"),
@@ -3403,6 +3415,10 @@ mod tests {
                 since_reviewed: 2,
             }),
             ServerReply::Overview(Box::default()),
+            ServerReply::SetupDone(SetupDone {
+                said: "It is written.".to_owned(),
+                worktree: "licence".to_owned(),
+            }),
             ServerReply::Setup(Setup::default()),
             ServerReply::Setup(Setup {
                 lines: vec![
@@ -3422,6 +3438,18 @@ mod tests {
                             branch: "licence".to_owned(),
                             request: "Ask which one.".to_owned(),
                         }),
+                        direct: Some(SetupDirect {
+                            what: "In a worktree.".to_owned(),
+                            writes: vec![SetupWrite {
+                                what: "LICENSE, a new file".to_owned(),
+                                text: "Do as you like.".to_owned(),
+                            }],
+                            runs: vec!["true".to_owned()],
+                            leaves: "Nothing.".to_owned(),
+                            label: "Write it".to_owned(),
+                            seen: "1f".to_owned(),
+                        }),
+                        under_way: "licence".to_owned(),
                     },
                 ],
             }),

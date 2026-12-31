@@ -68,7 +68,10 @@ pub use review::{
     Asked, Card, NamedTest, Outcome, Point, PointAnswer, Review, ReviewNews, ReviewStep,
     ReviewedTests, Verdict,
 };
-pub use setup::{Setup, SetupAbout, SetupAgent, SetupLine, SetupRequest, SetupState};
+pub use setup::{
+    Setup, SetupAbout, SetupAgent, SetupDirect, SetupDone, SetupLine, SetupRequest, SetupState,
+    SetupWrite,
+};
 pub use together::{
     Candidate, Combination, CombinedMember, Conflict, MergeTogether, MergedTogether, Together,
     TogetherMember, TogetherRequest, TogetherStep,

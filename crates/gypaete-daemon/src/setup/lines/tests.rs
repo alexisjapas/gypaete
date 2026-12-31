@@ -14,6 +14,8 @@ fn bare() -> Facts {
         ignore_file: false,
         generated: Some(Generated::default()),
         uses: Vec::new(),
+        steers_cargo: false,
+        audited: None,
         version: Some(None),
         agents: Found::NotThere,
         claude: Found::NotThere,
@@ -37,6 +39,7 @@ fn bare() -> Facts {
         plan: None,
         scan_rules: Found::NotThere,
         scans: Scans::default(),
+        worktrees: Vec::new(),
     }
 }
 
@@ -289,6 +292,24 @@ fn mistakes_of_topics_are_named_up_to_a_few() {
     let (_, mistakes) = with(5, &["a: 1", "b: 2", "c: 3", "d: 4", "e: 5"]);
     let expected = "a: 1; b: 2; c: 3; and 2 more".to_owned();
     assert_eq!(mistakes, (State::ToCorrect, expected));
+}
+
+#[test]
+fn what_a_repository_makes_long_is_cut() {
+    let facts = Facts {
+        workflows: vec!["w".repeat(250); 10_000],
+        topics: Ok(Written {
+            count: 1,
+            problems: vec!["é".repeat(100_000)],
+        }),
+        ..bare()
+    };
+    for line in lines(&facts) {
+        assert!(line.found.chars().count() <= FOUND + 1, "{}", line.key);
+    }
+    assert!(says(&facts, "topics-mistakes").1.ends_with('…'));
+    let names = words(&["a", "b", "c", "d", "e", "f", "g", "h"]);
+    assert_eq!(named(&names), "a, b, c, d, e, f and 2 more");
 }
 
 #[test]

@@ -159,6 +159,8 @@ impl TestDir {
             program: self.program(),
             git: Arc::new(self.git()),
             data_dir: self.data_dir(),
+            // Those a test put there, and never those of whoever runs it.
+            programs: Some(self.0.path().join("programs").into()),
         }
     }
 

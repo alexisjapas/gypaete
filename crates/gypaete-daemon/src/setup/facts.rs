@@ -3,8 +3,10 @@
 //! Nothing is decided here, and nothing of the repository is run.
 
 use gypaete_git::{Git, GitError, Worktree};
+use gypaete_proto::SetupState;
 use gypaete_topics::{Topics, roadmap};
 
+use super::audits::Audits;
 use super::look::{Found, Root, first};
 use super::scans::{self, Scans};
 use super::versions;
@@ -112,6 +114,10 @@ pub(super) struct Facts {
     pub(super) ignore_file: bool,
     pub(super) generated: Option<Generated>,
     pub(super) uses: Vec<(Uses, &'static str)>,
+    /// It says how cargo runs here, or where its programs write.
+    pub(super) steers_cargo: bool,
+    /// What was found in what it uses, if that was looked at.
+    pub(super) audited: Option<(SetupState, String)>,
     /// `Ok(None)` when there is none.
     pub(super) version: Option<Option<LastVersion>>,
     pub(super) agents: Found<String>,
@@ -139,6 +145,8 @@ pub(super) struct Facts {
     pub(super) plan: Option<String>,
     pub(super) scan_rules: Found<String>,
     pub(super) scans: Scans,
+    /// The branches of the other worktrees, with the names of these.
+    pub(super) worktrees: Vec<(String, String)>,
 }
 
 /// What git told, or nothing: that it could not is in the log, and the line
@@ -186,7 +194,20 @@ fn is_private(name: &str) -> bool {
 }
 
 impl Facts {
-    pub(super) fn of(git: &dyn Git, main: &Worktree) -> std::io::Result<Self> {
+    /// The worktree on a branch of this name, or of this name and a number,
+    /// as is given to a second one.
+    pub(super) fn worktree_for(&self, branch: &str) -> Option<String> {
+        let is_it = |other: &str| {
+            other.strip_prefix(branch).is_some_and(|rest| {
+                let number = rest.strip_prefix('-');
+                rest.is_empty() || number.is_some_and(|number| number.parse::<u32>().is_ok())
+            })
+        };
+        let found = self.worktrees.iter().find(|(other, _)| is_it(other));
+        found.map(|(_, name)| name.clone())
+    }
+
+    pub(super) fn of(git: &dyn Git, main: &Worktree, audits: &Audits) -> std::io::Result<Self> {
         let root = Root::new(&main.path)?;
         let at = main.path.as_path();
         // Git writes zeros for a branch that has no commit yet.
@@ -248,6 +269,10 @@ impl Facts {
                 folder => format!("{folder}/{name}"),
             })
         });
+        let uses = Uses::ALL.into_iter();
+        let uses: Vec<_> = uses
+            .filter(|(_, list)| root.file(list).is_there())
+            .collect();
         Ok(Self {
             branch: main.branch.clone().unwrap_or_default(),
             commits,
@@ -255,9 +280,9 @@ impl Facts {
             licence,
             readme,
             ignore_file: root.file(".gitignore").is_there(),
-            uses: (Uses::ALL.into_iter())
-                .filter(|(_, list)| root.file(list).is_there())
-                .collect(),
+            steers_cargo: steers_cargo(&root),
+            audited: audits.of(at, &root, &uses),
+            uses,
             version: last_version(git, main, head),
             agents: root.text(AGENTS, INSTRUCTIONS_BYTES),
             claude: root.text(claude_at, INSTRUCTIONS_BYTES),
@@ -278,9 +303,28 @@ impl Facts {
             plan,
             scan_rules: first(&root, SCAN_RULES),
             scans: scans::of(main),
+            worktrees: Vec::new(),
             generated,
         })
     }
+}
+
+/// Whether the project has a say in which programs cargo starts, or in where
+/// `cargo deny` writes. What cannot be read could.
+fn steers_cargo(root: &Root) -> bool {
+    let says = [
+        ".cargo/config",
+        ".cargo/config.toml",
+        "rust-toolchain",
+        "rust-toolchain.toml",
+    ];
+    let rules = ["deny.toml", ".deny.toml", ".cargo/deny.toml"];
+    let writes = |name: &&str| match root.text(name, INSTRUCTIONS_BYTES) {
+        Found::There(text) => text.contains("db-path"),
+        Found::NotThere => false,
+        Found::CannotTell(_) => true,
+    };
+    says.iter().any(|name| root.file(name) != Found::NotThere) || rules.iter().any(writes)
 }
 
 /// What git is told of what is generated and of what is private. `None` when

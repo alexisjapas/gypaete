@@ -13,6 +13,8 @@ message SetupRequest {
     ReadSetup read = 2;
     // Reply: `Ok`.
     SkipSetup skip = 3;
+    // Reply: `SetupDone`.
+    SettleSetup settle = 4;
   }
 }
 
@@ -22,6 +24,22 @@ message ReadSetup {}
 message SkipSetup {
   string key = 1;
   bool skipped = 2;
+}
+
+// Does what `SetupLine.direct` says.
+message SettleSetup {
+  string key = 1;
+  // `SetupDirect.seen` of what the user agreed to: what would now be done is
+  // refused when it is something else.
+  string seen = 2;
+}
+
+message SetupDone {
+  // What was done, in a sentence.
+  string said = 1;
+  // The worktree it was done in, which is ready to be merged; empty when it
+  // was done elsewhere.
+  string worktree = 2;
 }
 
 message Setup {
@@ -49,6 +67,33 @@ message SetupLine {
   bool skipped = 10;
   // An agent can settle it; not there where none can, or has to.
   SetupAgent agent = 11;
+  // Gypaete can do it by itself; not there where it cannot, or has not to.
+  SetupDirect direct = 12;
+  // The worktree where it is being settled, as its name says; empty when
+  // there is none.
+  string under_way = 13;
+}
+
+// What Gypaete does once the user agreed to it, and nothing else.
+message SetupDirect {
+  // Where it is done, and what comes of it, in a sentence.
+  string what = 1;
+  repeated SetupWrite writes = 2;
+  // The commands that are run, as one would type them.
+  repeated string runs = 3;
+  // What leaves this computer; empty when nothing does.
+  string leaves = 4;
+  // The words of the button.
+  string label = 5;
+  // What tells it from another plan.
+  string seen = 6;
+}
+
+message SetupWrite {
+  // What is done to which file.
+  string what = 1;
+  // The text that is written; empty when none is.
+  string text = 2;
 }
 
 message SetupAgent {

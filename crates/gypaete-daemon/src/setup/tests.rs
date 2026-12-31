@@ -4,9 +4,10 @@ use std::process::Command;
 use std::sync::Arc;
 
 use gypaete_git::GitCli;
-use gypaete_proto::{SetupLine, SetupState as State};
+use gypaete_proto::{SetupDirect, SetupDone, SetupLine};
 
 use super::look::tests::Folder;
+use super::programs::tests::stand_in;
 use super::*;
 
 /// A repository called `app`, known to a data directory of its own.
@@ -31,7 +32,9 @@ impl Project {
         let git = SETTINGS
             .into_iter()
             .fold(GitCli::default(), |git, (name, value)| git.env(name, value));
+        let programs = Programs::new(Some(folder.path().join("programs").into()));
         let all = Repositories::new(Arc::new(git), folder.path().join("data"));
+        let all = all.with_programs(programs);
         let project = Self { folder, all };
         project.git(&["init", "--quiet", "--initial-branch", "main"]);
         project
@@ -78,6 +81,34 @@ impl Project {
 
     fn state(&self, key: &str) -> State {
         self.line(key).state
+    }
+
+    /// What a line says that Gypaete can do.
+    fn direct(&self, key: &str) -> SetupDirect {
+        let direct = self.line(key).direct;
+        direct.expect("Gypaete can do it")
+    }
+
+    /// Does it, as after a click.
+    fn settle(&self, key: &str) -> Result<SetupDone, String> {
+        let seen = self.direct(key).seen;
+        let settled = self.all.settle_setup("app", key, &seen);
+        settled.map_err(|error| error.message)
+    }
+
+    /// Puts a program where those of the projects are looked for. It writes
+    /// what it is asked, a line for each time, in a file of its name.
+    fn stand_in(&self, name: &str, does: &str) {
+        let asked = self.at(&format!("{name}.asked"));
+        let script = format!("echo \"$*\" >> '{}'\n{does}", asked.display());
+        self.folder.write(&format!("programs/{name}"), "");
+        stand_in(&self.folder, &format!("programs/{name}"), &script);
+    }
+
+    fn asked(&self, name: &str) -> Vec<String> {
+        let asked = std::fs::read_to_string(self.at(&format!("{name}.asked")));
+        let asked = asked.unwrap_or_default();
+        asked.lines().map(str::to_owned).collect()
     }
 }
 
@@ -185,4 +216,171 @@ fn what_is_not_for_a_project_is_said_by_its_user_and_stays_out_of_it() {
     let path = project.at("app").display().to_string();
     project.all.add(&path, "app").expect("added again");
     assert!(!project.line("check").skipped);
+}
+
+#[test]
+fn what_changes_files_is_done_in_a_worktree_that_is_ready() {
+    let project = Project::new("direct");
+    project.write("Cargo.toml", "[package]\n");
+    project.write("CLAUDE.md", "Be kind.\n");
+    project.write(".gypaete/check", "#!/bin/sh\n");
+    project.commit("first");
+
+    let told = project.direct("ignored");
+    assert_eq!(told.writes[0].what, ".gitignore, a new file:");
+    assert_eq!(told.writes[0].text, "target/");
+    assert_eq!(told.leaves, "");
+    let done = project.settle("ignored").expect("it is done");
+    assert_eq!(done.worktree, "leave-out");
+    let shown = project.git(&["show", "leave-out:.gitignore"]);
+    assert_eq!(shown, "target/");
+    let listed = project.all.worktrees("app").expect("listed");
+    let made = listed.iter().find(|one| one.name == "leave-out");
+    let made = made.expect("it is listed");
+    assert!(made.readiness.is_some(), "{made:?}");
+    // The main working tree is as it was, and the line says so.
+    assert_eq!(project.git(&["status", "--porcelain"]), "");
+    let line = project.line("ignored");
+    assert_eq!(line.state, State::Missing);
+    assert_eq!(line.under_way, "leave-out");
+    assert_eq!(project.line("check").under_way, "");
+
+    let done = project.settle("shared-instructions").expect("it is done");
+    let at = |name: &str| project.git(&["show", &format!("{}:{name}", done.worktree)]);
+    assert_eq!(at("AGENTS.md"), "Be kind.");
+    assert_eq!(at("CLAUDE.md"), "@AGENTS.md");
+
+    let done = project.settle("check").expect("it is done");
+    let mode = project.git(&["ls-tree", &done.worktree, ".gypaete/check"]);
+    assert!(mode.starts_with("100755"), "{mode}");
+}
+
+#[test]
+fn what_was_not_shown_is_not_done_and_what_fails_leaves_nothing() {
+    let project = Project::new("refused");
+    project.write("Cargo.toml", "[package]\n");
+    project.commit("first");
+    let seen = project.direct("ignored").seen;
+    // There is more to leave out than when it was shown.
+    project.write(".env", "KEY=secret");
+    let refused = project.all.settle_setup("app", "ignored", &seen);
+    assert!(refused.is_err_and(|error| error.message.contains("nothing was done")));
+    // It is asked for a line that has nothing of the kind.
+    assert!(project.all.settle_setup("app", "topics", &seen).is_err());
+
+    // What is there, and is not committed, is not in a worktree.
+    project.write("CLAUDE.md", "Be kind.\n");
+    let refused = project.settle("shared-instructions");
+    assert!(refused.is_err_and(|why| why.contains("CLAUDE.md is not a file that is committed")));
+    let branches = project.git(&["branch", "--format", "%(refname:short)"]);
+    assert_eq!(branches, "main");
+    assert_eq!(project.git(&["worktree", "list"]).lines().count(), 1);
+}
+
+#[test]
+fn a_copy_online_is_made_by_gh_once_it_was_agreed_to() {
+    let project = Project::new("online");
+    project.commit("first");
+    // Without it, what to do is said.
+    let line = project.line("online");
+    assert_eq!(line.direct, None);
+    assert!(line.needs.contains("gh auth login"));
+
+    project.stand_in("gh", "[ \"$1\" = auth ] && exit 1");
+    let direct = project.direct("online");
+    assert!(
+        direct.leaves.contains("The only commit of main go"),
+        "{}",
+        direct.leaves
+    );
+    assert!(direct.leaves.contains("Nobody looked for passwords"));
+    assert_eq!(project.line("online").needs, "");
+    // To show it, nothing was asked of anyone.
+    assert_eq!(project.asked("gh"), [""; 0]);
+    let refused = project.settle("online");
+    assert!(refused.is_err_and(|why| why.contains("not logged in")));
+    assert_eq!(project.asked("gh"), ["auth status"]);
+
+    project.stand_in(
+        "gh",
+        "git remote add origin git@host.example:me/app.git 2>/dev/null; :",
+    );
+    let done = project.settle("online").expect("it is done");
+    assert_eq!(done.worktree, "");
+    let asked = project.asked("gh");
+    let last = asked.last().map(String::as_str);
+    let expected = "repo create app --private --source . --remote origin --push";
+    assert_eq!(last, Some(expected));
+    assert_eq!(project.state("online"), State::InPlace);
+    // Once there, it is not made again.
+    assert_eq!(project.line("online").direct, None);
+}
+
+#[test]
+fn known_faults_are_looked_for_on_a_click_and_forgotten_when_the_list_changes() {
+    let project = Project::new("faults");
+    project.write("package.json", "{}");
+    project.write("package-lock.json", "{}");
+    project.commit("first");
+    assert_eq!(project.line("dependencies").direct, None);
+    assert!(project.line("dependencies").agent.is_some());
+
+    let answer =
+        |high: u64| format!(r#"echo '{{"metadata": {{"vulnerabilities": {{"high": {high}}}}}}}'"#);
+    project.stand_in(
+        "npm",
+        &format!("ls package.json package-lock.json >&2 && {}", answer(2)),
+    );
+    let direct = project.direct("dependencies");
+    assert_eq!(direct.runs, ["npm audit"]);
+    assert!(direct.leaves.contains("npm registry"));
+    assert_eq!(project.asked("npm"), [""; 0]);
+    project.settle("dependencies").expect("it looked");
+    let line = project.line("dependencies");
+    assert_eq!(
+        (line.state, line.found.as_str()),
+        (State::ToCorrect, "npm audit found 2")
+    );
+    assert!(line.agent.is_some() && line.direct.is_some());
+
+    project.stand_in("npm", &answer(0));
+    project.settle("dependencies").expect("it looked again");
+    assert_eq!(project.state("dependencies"), State::InPlace);
+    // A list nobody looked at.
+    project.write("package-lock.json", "{ }");
+    assert_eq!(project.state("dependencies"), State::Unknown);
+
+    // One that cannot answer says nothing of the project.
+    project.stand_in("npm", "echo 'no network' >&2; exit 1");
+    let refused = project.settle("dependencies");
+    assert!(refused.is_err_and(|why| why.contains("no network")));
+    assert_eq!(project.state("dependencies"), State::Unknown);
+}
+
+#[test]
+fn cargo_is_not_run_where_the_project_says_how() {
+    let project = Project::new("cargo");
+    project.write("Cargo.lock", "");
+    project.commit("first");
+    project.stand_in("cargo", ":");
+    project.stand_in("cargo-deny", "echo 'advisories FAILED' >&2; exit 1");
+    let direct = project.direct("dependencies");
+    assert_eq!(direct.runs, ["cargo deny check advisories"]);
+    project.settle("dependencies").expect("it looked");
+    assert_eq!(project.state("dependencies"), State::ToCorrect);
+    for (name, text) in [
+        (".cargo/config.toml", "[build]\nrustc-wrapper = \"./it\"\n"),
+        ("rust-toolchain.toml", "[toolchain]\npath = \"it\"\n"),
+        ("deny.toml", "[advisories]\ndb-path = \"/it\"\n"),
+    ] {
+        project.write(name, text);
+        assert_eq!(project.line("dependencies").direct, None, "{name}");
+        std::fs::remove_file(project.at("app").join(name)).expect("removed");
+    }
+    // Another only reads a copy of the list.
+    project.write(".cargo/config.toml", "");
+    project.stand_in("cargo-audit", r#"echo '{"vulnerabilities": {"count": 0}}'"#);
+    assert_eq!(project.direct("dependencies").runs, ["cargo audit"]);
+    project.settle("dependencies").expect("it looked");
+    assert_eq!(project.state("dependencies"), State::InPlace);
 }
