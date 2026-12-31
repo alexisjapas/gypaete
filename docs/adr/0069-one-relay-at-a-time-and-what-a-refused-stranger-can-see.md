@@ -40,7 +40,9 @@ one works again. The public relays are in the list with the European one first.
 
 **Through a relay, a key that is not paired gets no answer.** Its attempt is
 dropped before the handshake, without a word that would tell it more. In 200
-attempts through a relay of the tests, a stranger was sent nothing.
+attempts through a relay of the tests, a stranger was sent nothing. This holds
+as long as the relay tells the truth about the key: one that lies takes a
+stranger as far as a direct address does, where it is refused.
 
 **What a stranger sees by a direct address is accepted for now.** It takes the
 public key of the computer, which its paired devices have, those that were
