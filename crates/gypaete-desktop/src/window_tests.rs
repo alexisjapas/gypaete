@@ -464,6 +464,27 @@ impl Harness {
         }
     }
 
+    /// Draws frames until the daemon has the size of each terminal that
+    /// shares the screen: a size is given to the program first, and comes
+    /// back from there.
+    fn wait_for_sizes(&mut self) {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            self.draw();
+            let settled = self
+                .window
+                .update(&mut self.cx, |window, _, cx| {
+                    window.panes_have_their_size(cx)
+                })
+                .expect("window is open");
+            if settled {
+                return;
+            }
+            assert!(Instant::now() < deadline, "the sizes never settled");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     /// Draws frames until every square of marble the window shows is there.
     fn wait_for_marble(&mut self) {
         let deadline = Instant::now() + TIMEOUT;
@@ -3820,6 +3841,7 @@ fn what_an_agent_proposes_is_in_its_own_terminal() {
         harness.act_for(|window| window.drawn.at(name).is_some())
     };
     // As the daemon has them, once the terminals have told it.
+    harness.wait_for_sizes();
     let (agent_rows, terminal_rows) = (rows(&mut harness, &agent), rows(&mut harness, &terminal));
 
     let socket = harness.connector.runtime_dir.daemon_socket();
