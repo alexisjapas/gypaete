@@ -2647,7 +2647,7 @@ mod tests {
     use super::*;
     use crate::changes::{ChangedFile, ChangedLine, FileChange, FileExtent, LineChange};
     use crate::framing::{Receiver, Sender};
-    use crate::overview::{BranchOverview, Readme};
+    use crate::overview::{BranchOverview, Readme, TopicFile, TopicFiles};
     use crate::together::{
         Candidate, CombinedMember, Conflict, MergeTogether, TogetherMember, TogetherStep,
     };
@@ -3306,6 +3306,14 @@ mod tests {
                     name: "README.md".to_owned(),
                     text: "# Gypaete\n".to_owned(),
                     cut: true,
+                }),
+                topics: Some(TopicFiles {
+                    files: vec![TopicFile {
+                        name: "phone".to_owned(),
+                        branch: "feat/phone".to_owned(),
+                        text: "# The phone\n".to_owned(),
+                    }],
+                    left_out: 3,
                 }),
             })),
             ServerReply::ChangedLines(ChangedLines::default()),

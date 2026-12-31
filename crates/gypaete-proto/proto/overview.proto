@@ -28,6 +28,27 @@ message Overview {
   uint64 left_out = 6;
   // Absent when there is none that can be read.
   Readme readme = 7;
+  // Absent from a daemon that does not read them.
+  TopicFiles topics = 8;
+}
+
+// The files of the topics of the repository (ADR 0066), as they are: whoever
+// shows them reads them.
+message TopicFiles {
+  // Those of one topic follow each other, that of main first.
+  repeated TopicFile files = 1;
+  // How many others are not told: too many, too long, or not text.
+  uint64 left_out = 2;
+}
+
+message TopicFile {
+  // What the topic is called: the name of the file, without `.md`.
+  string name = 1;
+  // The branch whose file it is, when it changed it since it left main and
+  // works on that topic, or main does not have it. Empty for the one of the
+  // main working tree.
+  string branch = 2;
+  string text = 3;
 }
 
 message BranchOverview {

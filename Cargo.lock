@@ -2807,6 +2807,7 @@ dependencies = [
  "gypaete-host",
  "gypaete-proto",
  "gypaete-term",
+ "gypaete-topics",
  "image",
  "log",
  "serde_json",

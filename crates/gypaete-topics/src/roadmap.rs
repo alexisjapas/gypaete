@@ -7,7 +7,7 @@
 //! wrong: a need that names no topic, or that comes back to where it started,
 //! is passed over here, and [`problems`] says it.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::folder::Entry;
 use crate::text::{Problem, Topic};
@@ -49,6 +49,27 @@ impl Known {
         let stage = self.main.as_ref().and_then(Topic::stage);
         stage.is_some_and(Stage::is_met)
     }
+}
+
+/// Puts the versions of each topic together, from the name of the topic, the
+/// branch, which is empty for main, and the text of each file.
+#[must_use]
+pub fn gather<'a>(files: impl IntoIterator<Item = (&'a str, &'a str, &'a str)>) -> Vec<Known> {
+    let mut known: BTreeMap<&str, Known> = BTreeMap::new();
+    for (name, branch, text) in files {
+        let topic = Topic::read(text);
+        let known = known.entry(name).or_insert_with(|| Known {
+            name: name.to_owned(),
+            main: None,
+            branches: Vec::new(),
+        });
+        if branch.is_empty() {
+            known.main = Some(topic);
+        } else {
+            known.branches.push((branch.to_owned(), topic));
+        }
+    }
+    known.into_values().collect()
 }
 
 /// Whether `branch` works on the topic `name`, by its name or by what is

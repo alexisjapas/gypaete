@@ -24,7 +24,8 @@ use gypaete_proto::{
     Question, QuestionRequest, QuestionStep, ReadChange, ReadLines, Readiness, Receiver,
     RemoteBranch, RepositoryInfo, Resize, ReviewStep, Sender, ServerEvent, ServerMessage,
     ServerReply, SessionId, SessionInfo, SessionReview, StartSession, Status, Together,
-    TogetherRequest, TogetherStep, UpdateStep, Usage, UsageLimit, Verdict, WorktreeInfo,
+    TogetherRequest, TogetherStep, TopicFiles, UpdateStep, Usage, UsageLimit, Verdict,
+    WorktreeInfo,
 };
 use gypaete_term::{GridSize, Modes, Snapshot};
 
@@ -3880,9 +3881,116 @@ fn a_repository_is_told_of_at_a_glance() {
         ServerReply::Overview(Box::new(Overview {
             repository: "new".to_owned(),
             branch: "main".to_owned(),
+            topics: Some(TopicFiles::default()),
             ..Overview::default()
         }))
     );
+}
+
+#[test]
+fn the_topics_are_those_of_main_and_of_the_branches_that_work_on_them() {
+    let directory = TestDir::new();
+    let _daemon = directory.start();
+    let mut client = directory.client();
+    let app = directory.repository("app");
+    let topics = |top: &Path| top.join(".gypaete/topics");
+    let write = |top: &Path, name: &str, text: &str| {
+        std::fs::create_dir_all(topics(top)).expect("a directory");
+        let path = topics(top).join(format!("{name}.md"));
+        std::fs::write(path, text).expect("write a file");
+    };
+    let commit = |top: &Path| {
+        git(top, &["add", "--all"]);
+        git(top, &["commit", "--quiet", "--message", "topics"]);
+    };
+    for name in ["fix", "home", "old", "phone"] {
+        write(&app, name, &format!("# {name}\n\n- Stage: idea\n"));
+    }
+    write(&app, "README", "What this folder is.\n");
+    std::os::unix::fs::symlink("/etc/passwd", topics(&app).join("link.md")).expect("a link");
+    commit(&app);
+    client.add_repository(&app, "").expect("added");
+    client
+        .create_in_worktree(branch("app", "feat/fix"), "exec cat")
+        .expect("the session starts");
+    let fix = directory.worktree("app", "feat-fix");
+    let mut told = || {
+        let request = ClientRequest::ReadOverview {
+            repository: "app".to_owned(),
+        };
+        let ServerReply::Overview(overview) = client.request(request) else {
+            panic!("an overview is expected");
+        };
+        let topics = overview.topics.expect("they are read");
+        let files = topics.files.iter().map(|file| {
+            let title = file.text.lines().next().unwrap_or_default();
+            format!("{} {}: {title}", file.name, file.branch)
+        });
+        (files.collect::<Vec<_>>(), topics.left_out)
+    };
+    // The worktree has the same ones: only main is told of.
+    let main = [
+        "fix : # fix",
+        "home : # home",
+        "old : # old",
+        "phone : # phone",
+    ];
+    let main = main.map(str::to_owned).to_vec();
+    assert_eq!(told(), (main.clone(), 1));
+
+    // One that main changes meanwhile was not changed by the branch; one the
+    // branch changed in passing is left to main; one that main does not have
+    // is told; and the one that names the branch is its own. What is not
+    // committed counts.
+    write(&app, "old", "# old, changed\n\n- Stage: trial\n");
+    commit(&app);
+    write(&fix, "home", "# home, in passing\n\n- Stage: idea\n");
+    write(&fix, "new", "# new\n\n- Stage: idea\n");
+    commit(&fix);
+    write(
+        &fix,
+        "phone",
+        "# phone, on the branch\n\n- Stage: idea\n- Branch: feat/fix\n",
+    );
+    let expected = [
+        "fix : # fix",
+        "home : # home",
+        "new feat/fix: # new",
+        "old : # old, changed",
+        "phone : # phone",
+        "phone feat/fix: # phone, on the branch",
+    ];
+    assert_eq!(told().0, expected);
+
+    // A branch without a worktree is read in its last commit, and is tied by
+    // its name.
+    git(&fix, &["checkout", "--quiet", "-b", "home"]);
+    git(&fix, &["add", "--all"]);
+    git(&fix, &["commit", "--quiet", "--message", "home"]);
+    git(&fix, &["checkout", "--quiet", "--detach", "main"]);
+    let expected = [
+        "fix : # fix",
+        "home : # home",
+        "home home: # home, in passing",
+        // Both have it: it is told once.
+        "new home: # new",
+        "old : # old, changed",
+        "phone : # phone",
+        "phone feat/fix: # phone, on the branch",
+    ];
+    let (found, _) = told();
+    // `feat/fix` did not commit what it wrote in the topic of the phone.
+    let without = |line: &&str| !line.starts_with("phone feat/fix");
+    let expected: Vec<&str> = expected.into_iter().filter(without).collect();
+    let found: Vec<String> = found
+        .into_iter()
+        .map(|line| line.replace("new feat/fix", "new home"))
+        .collect();
+    assert_eq!(found, expected);
+
+    // Once it is merged, main has it all.
+    git(&app, &["merge", "--quiet", "home"]);
+    assert_eq!(told().0.len(), 5);
 }
 
 #[test]

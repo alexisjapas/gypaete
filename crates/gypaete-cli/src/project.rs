@@ -1,9 +1,11 @@
 //! `gypaete project`: a repository at a glance, as its page in the window
 //! shows it (ADR 0065), in a few lines.
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 
-use gypaete_client::{Overview, SessionInfo};
+use gypaete_client::{Overview, SessionInfo, TopicFiles};
+use gypaete_topics::{Live, Roadmap, State, roadmap};
 
 use crate::{columns, shorten, table};
 
@@ -43,6 +45,38 @@ fn weeks(days: &[u32]) -> String {
     weeks.iter().map(bar).collect()
 }
 
+/// How many topics it has open, and what can be done with them. `None` when
+/// it has none.
+fn topics(files: &TopicFiles) -> Option<String> {
+    let files = files.files.iter();
+    let known = roadmap::gather(files.map(|file| (&*file.name, &*file.branch, &*file.text)));
+    let roadmap = Roadmap::new(&known, &HashMap::<String, Live>::new());
+    let open = roadmap.topics.iter().filter(|topic| !topic.is_finished());
+    let states: Vec<State> = open.map(|topic| topic.state).collect();
+    let count = |is: fn(&State) -> bool| states.iter().filter(|state| is(state)).count();
+    let said = [
+        (count(|state| *state == State::Trial), "being tried"),
+        (
+            count(|state| *state == State::Ready),
+            "with nothing missing",
+        ),
+        (
+            count(|state| matches!(state, State::Missing(_))),
+            "waiting for others",
+        ),
+        (count(|state| *state == State::Paused), "paused"),
+    ];
+    let said = said.iter().filter(|(count, _)| *count > 0);
+    let said: Vec<String> = said
+        .map(|(count, what)| format!("{count} {what}"))
+        .collect();
+    match states.len() {
+        0 => None,
+        1 => Some(format!("1 topic is open: {}", said.join(", "))),
+        open => Some(format!("{open} topics are open: {}", said.join(", "))),
+    }
+}
+
 /// What `gypaete project` prints. `sessions` are those of every repository.
 pub(crate) fn in_words(
     overview: &Overview,
@@ -73,6 +107,9 @@ pub(crate) fn in_words(
             overview.days.len().div_ceil(7),
             weeks(&overview.days)
         );
+    }
+    if let Some(topics) = overview.topics.as_ref().and_then(topics) {
+        let _ = writeln!(words, "{topics}");
     }
     if let Some(readme) = &overview.readme {
         let _ = writeln!(words, "It has a {}", readme.name);
@@ -123,7 +160,7 @@ pub(crate) fn in_words(
 
 #[cfg(test)]
 mod tests {
-    use gypaete_client::BranchOverview;
+    use gypaete_client::{BranchOverview, TopicFile};
 
     use super::*;
     use crate::tests::session;
@@ -156,6 +193,21 @@ mod tests {
             ],
             left_out: 4,
             readme: None,
+            topics: Some(TopicFiles {
+                files: [
+                    ("link", "trial\n"),
+                    ("old", "shipped\n"),
+                    ("page", "design\n- Needs: link, old\n"),
+                    ("phone", "idea\n- Needs: page\n"),
+                ]
+                .map(|(name, stage)| TopicFile {
+                    name: name.to_owned(),
+                    branch: String::new(),
+                    text: format!("# T\n\n- Stage: {stage}"),
+                })
+                .into(),
+                left_out: 0,
+            }),
         };
         let mut works = session("7", "claude", "/home/me/app");
         works.repository = "app".to_owned();
@@ -168,6 +220,7 @@ mod tests {
 app, on main: 41 commits
 Last commit 2 h ago, on fix/scroll: what fix/scroll does
 9 commits in 2 weeks  ▂█
+3 topics are open: 1 being tried, 1 with nothing missing, 1 waiting for others
 
 BRANCH      WORKTREE  AHEAD   BEHIND  LAST COMMIT
 fix/scroll  scroll    3       1       2 h ago      what fix/scroll does

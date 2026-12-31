@@ -181,6 +181,26 @@ fn a_branch_says_what_will_be_true_once_it_is_merged() {
 }
 
 #[test]
+fn the_versions_of_a_topic_are_put_together() {
+    let known = gather([
+        ("page", "b", "# On b\n"),
+        ("home", "", "# Home\n"),
+        ("page", "", "# In main\n"),
+        ("page", "a", "# On a\n"),
+    ]);
+    let names: Vec<&str> = known.iter().map(|known| known.name.as_str()).collect();
+    assert_eq!(names, ["home", "page"]);
+    let page = &known[1];
+    assert_eq!(page.main.as_ref().map(Topic::title), Some("In main"));
+    let branches: Vec<_> = page
+        .branches
+        .iter()
+        .map(|(b, t)| (&**b, t.title()))
+        .collect();
+    assert_eq!(branches, [("b", "On b"), ("a", "On a")]);
+}
+
+#[test]
 fn a_branch_is_tied_by_its_name_or_by_the_file() {
     let written = Topic::read("# T\n\n- Stage: idea\n- Branch: other\n\nWhy.\n");
     let known = on_branch("feat-page", Some(topic("idea", &[])), "mine", written);

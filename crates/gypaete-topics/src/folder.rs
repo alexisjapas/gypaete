@@ -84,6 +84,17 @@ impl Topics {
     /// Every topic, by name. A file that cannot be read is one of them, and
     /// hides none of the others.
     pub fn list(&self) -> Result<Vec<Entry>, TopicsError> {
+        let names = self.names()?;
+        let entries = names.into_iter().map(|name| Entry {
+            topic: self.read(&name),
+            name,
+        });
+        Ok(entries.collect())
+    }
+
+    /// What the topics are called, in the order of the alphabet. None of the
+    /// files is read.
+    pub fn names(&self) -> Result<Vec<String>, TopicsError> {
         let cannot = |source| TopicsError::Read {
             path: self.directory.clone(),
             source,
@@ -96,20 +107,12 @@ impl Topics {
         let mut names = Vec::new();
         for file in files {
             let file = file.map_err(cannot)?.file_name();
-            // What is not a topic: hidden files, and a word on the folder.
-            if let Some(name) = file.to_str().and_then(|file| file.strip_suffix(EXTENSION))
-                && can_be_read(name)
-                && !name.eq_ignore_ascii_case("readme")
-            {
+            if let Some(name) = file.to_str().and_then(name_of_file) {
                 names.push(name.to_owned());
             }
         }
         names.sort();
-        let entries = names.into_iter().map(|name| Entry {
-            topic: self.read(&name),
-            name,
-        });
-        Ok(entries.collect())
+        Ok(names)
     }
 
     pub fn read(&self, name: &str) -> Result<Topic, TopicsError> {
@@ -189,6 +192,14 @@ pub fn on<'a>(entries: &'a [Entry], branch: &str) -> Vec<&'a str> {
     let tied = |entry: &&Entry| is_tied(&entry.name, branch, entry.topic.as_ref().ok());
     let tied = entries.iter().filter(tied);
     tied.map(|entry| entry.name.as_str()).collect()
+}
+
+/// The topic a file of the folder is about. `None` for what is not a topic:
+/// hidden files, and a word on the folder.
+#[must_use]
+pub fn name_of_file(file: &str) -> Option<&str> {
+    let name = file.strip_suffix(EXTENSION)?;
+    (can_be_read(name) && !name.eq_ignore_ascii_case("readme")).then_some(name)
 }
 
 /// Whether a topic made here can have this name.

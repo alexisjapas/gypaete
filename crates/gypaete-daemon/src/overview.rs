@@ -1,5 +1,5 @@
 //! A repository at a glance, for its page (ADR 0065): what git tells of its
-//! branches and of the last weeks, and its README.
+//! branches and of the last weeks, its README and the files of its topics.
 //!
 //! Nothing is kept here, and nothing is told that the clients are sent
 //! already with the worktrees and the sessions. As all that runs git, it is
@@ -13,6 +13,7 @@ use gypaete_git::LocalBranch;
 use gypaete_proto::{BranchOverview, ErrorReply, Overview, Readme};
 
 use crate::repositories::{Repositories, git_error, name_of, usable};
+use crate::topics::{self, Places};
 
 /// How many days are told of: twelve weeks.
 const DAYS: usize = 7 * 12;
@@ -92,6 +93,13 @@ impl Repositories {
             branches,
             left_out: told.left_out,
             readme: readme(&main.path),
+            topics: Some(topics::read(&Places {
+                git: self.git.as_ref(),
+                directory: &known.path,
+                worktrees: &listed,
+                head,
+                branches: &told.branches,
+            })),
         })
     }
 }

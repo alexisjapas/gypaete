@@ -55,7 +55,7 @@ pub use message::{
     ServerEvent, ServerMessage, ServerReply, SessionId, SessionInfo, SessionReview, StartSession,
     Status, Update, UpdateStep, WorktreeInfo,
 };
-pub use overview::{BranchOverview, Overview, Readme};
+pub use overview::{BranchOverview, Overview, Readme, TopicFile, TopicFiles};
 pub use pictures::{ChangedScene, Pictures, PicturesStep, ReadPicture};
 pub use questions::{
     Ask, Document, FollowUp, Query, QueryAnswer, Question, QuestionChange, QuestionList,

@@ -16,6 +16,7 @@ mod cli;
 mod combine;
 mod commit;
 mod history;
+mod objects;
 mod porcelain;
 mod remote;
 
@@ -123,6 +124,16 @@ pub struct Branches {
     pub branches: Vec<LocalBranch>,
     /// How many others there are.
     pub left_out: u64,
+}
+
+/// A plain file of a tree.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TreeFile {
+    pub name: String,
+    /// The blob that has its content.
+    pub object: String,
+    /// How many bytes that is.
+    pub size: u64,
 }
 
 /// A merge commit to make, of what [`Git::combine`] found.
@@ -412,6 +423,30 @@ pub trait Git: Send + Sync + fmt::Debug + 'static {
     ) -> Result<Vec<(String, String)>, GitError> {
         let _ = (directory, commit, paths);
         Err(GitError::Refused("this git cannot read trees".to_owned()))
+    }
+
+    /// The tree that each of `commits` has at `path`, from the top of its
+    /// files; `None` where there is no folder.
+    fn trees(
+        &self,
+        directory: &Path,
+        commits: &[&str],
+        path: &str,
+    ) -> Result<Vec<Option<String>>, GitError> {
+        let _ = (directory, commits, path);
+        Err(GitError::Refused("this git cannot read trees".to_owned()))
+    }
+
+    /// The plain files right in a tree, without those of its folders.
+    fn files(&self, directory: &Path, tree: &str) -> Result<Vec<TreeFile>, GitError> {
+        let _ = (directory, tree);
+        Err(GitError::Refused("this git cannot read trees".to_owned()))
+    }
+
+    /// The contents of several blobs, in the same order.
+    fn blobs(&self, directory: &Path, objects: &[&str]) -> Result<Vec<Vec<u8>>, GitError> {
+        let _ = (directory, objects);
+        Err(GitError::Refused("this git cannot read blobs".to_owned()))
     }
 
     /// The content of a blob.

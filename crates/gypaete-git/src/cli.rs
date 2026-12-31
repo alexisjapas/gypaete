@@ -3,12 +3,12 @@
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::{
     Against, Branches, Change, Changes, Checkout, Combined, Git, GitError, Lines, MINIMUM_VERSION,
-    Made, MergeCommit, Part, Published, Worktree, porcelain,
+    Made, MergeCommit, Part, Published, TreeFile, Worktree, porcelain,
 };
 
 /// Variables that point git at a repository. Whoever started the daemon may
@@ -84,10 +84,11 @@ impl GitCli {
     }
 
     pub(crate) fn run(&self, mut command: Command) -> Result<Output, GitError> {
-        command.output().map_err(|error| match error.kind() {
-            io::ErrorKind::NotFound => GitError::Missing,
-            _ => GitError::Run(error),
-        })
+        command.output().map_err(not_run)
+    }
+
+    pub(crate) fn spawn(&self, mut command: Command) -> Result<Child, GitError> {
+        command.spawn().map_err(not_run)
     }
 
     /// Runs git in `directory`, once its version is known to be one this
@@ -117,6 +118,13 @@ impl GitCli {
             self.checked.store(true, Ordering::Relaxed);
         }
         Ok(())
+    }
+}
+
+fn not_run(error: io::Error) -> GitError {
+    match error.kind() {
+        io::ErrorKind::NotFound => GitError::Missing,
+        _ => GitError::Run(error),
     }
 }
 
@@ -416,6 +424,23 @@ impl Git for GitCli {
             entries.push((path.to_owned(), object.to_owned()));
         }
         Ok(entries)
+    }
+
+    fn trees(
+        &self,
+        directory: &Path,
+        commits: &[&str],
+        path: &str,
+    ) -> Result<Vec<Option<String>>, GitError> {
+        self.trees_at(directory, commits, path)
+    }
+
+    fn files(&self, directory: &Path, tree: &str) -> Result<Vec<TreeFile>, GitError> {
+        self.files_of(directory, tree)
+    }
+
+    fn blobs(&self, directory: &Path, objects: &[&str]) -> Result<Vec<Vec<u8>>, GitError> {
+        self.blobs_of(directory, objects)
     }
 
     fn blob(&self, directory: &Path, object: &str) -> Result<Vec<u8>, GitError> {

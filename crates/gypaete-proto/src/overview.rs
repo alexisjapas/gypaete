@@ -23,6 +23,27 @@ pub struct Overview {
     pub left_out: u64,
     /// `None` when there is none that can be read.
     pub readme: Option<Readme>,
+    /// The files of its topics (ADR 0066); `None` from a daemon that does
+    /// not read them.
+    pub topics: Option<TopicFiles>,
+}
+
+/// The files of the topics of a repository, as they are.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TopicFiles {
+    /// Those of one topic follow each other, that of main first.
+    pub files: Vec<TopicFile>,
+    /// How many others are not told: too many, too long, or not text.
+    pub left_out: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TopicFile {
+    /// What the topic is called.
+    pub name: String,
+    /// The branch whose file it is; empty for the main working tree.
+    pub branch: String,
+    pub text: String,
 }
 
 /// A local branch, next to what the main working tree has checked out.
@@ -81,6 +102,18 @@ pub(crate) fn overview_to_wire(overview: &Overview) -> wire::Overview {
             text: readme.text.clone(),
             cut: readme.cut,
         }),
+        topics: overview.topics.as_ref().map(|topics| wire::TopicFiles {
+            files: topics
+                .files
+                .iter()
+                .map(|file| wire::TopicFile {
+                    name: file.name.clone(),
+                    branch: file.branch.clone(),
+                    text: file.text.clone(),
+                })
+                .collect(),
+            left_out: topics.left_out,
+        }),
     }
 }
 
@@ -104,6 +137,18 @@ pub(crate) fn overview_from_wire(overview: wire::Overview) -> Overview {
             name: readme.name,
             text: readme.text,
             cut: readme.cut,
+        }),
+        topics: overview.topics.map(|topics| TopicFiles {
+            files: topics
+                .files
+                .into_iter()
+                .map(|file| TopicFile {
+                    name: file.name,
+                    branch: file.branch,
+                    text: file.text,
+                })
+                .collect(),
+            left_out: topics.left_out,
         }),
     }
 }

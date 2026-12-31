@@ -1236,3 +1236,40 @@ fn what_a_commit_has_at_some_paths_is_read_and_cloned_without_a_copy() {
     let read = std::fs::read_to_string(clone.join("app/src/main.rs")).expect("it is there");
     assert_eq!(read, "fn main() {}\n");
 }
+
+#[test]
+fn the_files_of_a_folder_are_read_from_many_commits_at_once() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo();
+    let first = fixture.run(&["rev-parse", "HEAD"]);
+    let folder = repo.join("kept/here");
+    std::fs::create_dir_all(folder.join("deep")).expect("make a folder");
+    std::fs::write(folder.join("a.md"), "one\n\ntwo").expect("write a file");
+    std::fs::write(folder.join("é b.md"), "").expect("write a file");
+    std::fs::write(folder.join("deep/c.md"), "deep").expect("write a file");
+    std::os::unix::fs::symlink("a.md", folder.join("link.md")).expect("a link");
+    fixture.run(&["add", "kept"]);
+    fixture.commit("kept");
+    let head = fixture.run(&["rev-parse", "HEAD"]);
+
+    let trees = fixture
+        .git
+        .trees(&repo, &[&first, &head, &head], "kept/here")
+        .expect("look for the folder");
+    assert_eq!(trees[0], None);
+    assert_eq!(trees[1], trees[2]);
+    let tree = trees[1].as_deref().expect("it is there");
+    let files = fixture.git.files(&repo, tree).expect("read the folder");
+    let names: Vec<_> = files.iter().map(|file| (&*file.name, file.size)).collect();
+    // Neither the folder in it nor the link.
+    assert_eq!(names, [("a.md", 8), ("é b.md", 0)]);
+    let objects: Vec<&str> = files.iter().map(|file| file.object.as_str()).collect();
+    let blobs = fixture.git.blobs(&repo, &objects).expect("read the files");
+    assert_eq!(blobs, [b"one\n\ntwo".to_vec(), Vec::new()]);
+
+    // More than are asked for at once.
+    let many = vec![objects[0]; 700];
+    let blobs = fixture.git.blobs(&repo, &many).expect("read the files");
+    assert_eq!(blobs.len(), 700);
+    assert!(fixture.git.blobs(&repo, &["nothing"]).is_err());
+}

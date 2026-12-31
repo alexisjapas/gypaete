@@ -17,6 +17,7 @@ gypaete-git.workspace = true
 gypaete-host.workspace = true
 gypaete-proto.workspace = true
 gypaete-term.workspace = true
+gypaete-topics.workspace = true
 
 # Reads the pictures of the window to compare them (ADR 0059); the version
 # GPUI already uses.
