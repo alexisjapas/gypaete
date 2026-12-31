@@ -3814,7 +3814,11 @@ fn a_repository_is_told_of_at_a_glance() {
     let commit = ["commit", "--quiet", "--allow-empty", "--message", "work"];
     git(&fix, &commit);
     git(&fix, &commit);
-    git(&app, &commit);
+    // Another message: made in the same second, it would be the same commit.
+    git(
+        &app,
+        &["commit", "--quiet", "--allow-empty", "--message", "other"],
+    );
     let mut told = |repository: &str| {
         let request = ClientRequest::ReadOverview {
             repository: repository.to_owned(),
