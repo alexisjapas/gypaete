@@ -27,3 +27,9 @@ tests. About 750 `px(...)` and 75 constants in pixels, in some 50 files, would
 go through a helper of ours that follows the zoom, as `zoom::read` does for the
 content. Whether the window has one zoom for both, or the content its own on
 top, is to be decided then.
+
+### The text of the chosen topic is parsed once
+
+Since 2026-12-31. The page of a project parses the text of the topic that is
+looked at again at each frame: 20 ms in a debug build for a text of 63 KB.
+Keep the blocks beside the picture (`Topics::drawn`).

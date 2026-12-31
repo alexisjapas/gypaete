@@ -149,6 +149,11 @@ impl Topics {
     }
 
     pub fn read(&self, name: &str) -> Result<Topic, TopicsError> {
+        self.text(name).map(Topic::read)
+    }
+
+    /// The file of a topic as it is, for who has no need of what it says.
+    pub fn text(&self, name: &str) -> Result<String, TopicsError> {
         if !can_be_read(name) {
             return Err(TopicsError::NotAName(name.to_owned()));
         }
@@ -172,8 +177,7 @@ impl Topics {
         if bytes.len() as u64 > MOST_BYTES {
             return Err(TopicsError::TooLong(path));
         }
-        let text = String::from_utf8(bytes).map_err(|_| TopicsError::NotText(path))?;
-        Ok(Topic::read(text))
+        String::from_utf8(bytes).map_err(|_| TopicsError::NotText(path))
     }
 
     /// Writes the file of a new topic. One that is there is left alone.

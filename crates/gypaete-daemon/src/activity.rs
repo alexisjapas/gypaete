@@ -30,10 +30,10 @@ impl Activities {
         match event.kind {
             AgentEventKind::Active if !event.doing.is_empty() => {
                 let doing: String = (event.doing.chars())
-                    .filter(|character| !character.is_control())
+                    .filter(|character| gypaete_agents::is_shown(*character))
                     .take(CHARACTERS)
                     .collect();
-                if self.doing.get(session) == Some(&doing) {
+                if doing.is_empty() || self.doing.get(session) == Some(&doing) {
                     return Vec::new();
                 }
                 self.doing.insert(session.clone(), doing);
@@ -152,5 +152,10 @@ mod tests {
         let told = &activities.told().doing[0].1;
         assert_eq!(told.chars().count(), CHARACTERS);
         assert!(told.starts_with("axx"));
+        let turned = active("a\u{202e}b\u{2066}\u{200b}");
+        assert_eq!(activities.heard(&one, &turned), []);
+        assert_eq!(activities.told().doing[0].1, "ab");
+        assert_eq!(activities.heard(&one, &active("\u{202e}")), []);
+        assert_eq!(activities.told().doing[0].1, "ab");
     }
 }

@@ -162,8 +162,10 @@ by side.
 - **Agents at work, as it happens.** On that page the card of a topic says what
   its agent is doing now, such as "Edits view.rs" or "Runs cargo test", and "At
   work now" has every agent of the project, on every computer. Only the name of
-  a file, of a program or of a common task is ever shown, never the rest of a
-  command nor what a file holds.
+  a file, or a common program and task from a list of Gypaete, is shown there:
+  any other command is "Runs a command". What an agent waits for can be a command:
+  it is in the panel of what waits for you and in the list, where you have to read
+  it to answer, and elsewhere on the page it is "Waits for you".
   It is told by Claude Code only: another agent is shown as at work.
 - **Folded repositories.** A repository where nothing is active is folded to
   its name: no session runs there, no question waits, no worktree is ready to

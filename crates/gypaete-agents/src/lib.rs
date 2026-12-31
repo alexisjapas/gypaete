@@ -17,6 +17,8 @@ mod options;
 mod prompt;
 pub mod review;
 
+pub use crate::doing::is_shown;
+
 use std::ffi::OsStr;
 use std::io;
 use std::os::unix::fs::PermissionsExt as _;

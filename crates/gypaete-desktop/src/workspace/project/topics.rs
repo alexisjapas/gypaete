@@ -121,12 +121,24 @@ pub(super) fn state_in_words(topic: &Standing, doing: Option<&str>) -> String {
     }
 }
 
-/// What the topic that is looked at is waiting for, in a sentence.
-pub(super) fn head_in_words(topic: &Standing) -> String {
+/// What the page says of an agent that works or waits. What it waits for is
+/// not said: it can be a command, and it is above, where one answers.
+pub(super) fn agent_in_words(mark: Mark, doing: Option<&str>) -> &str {
+    match (mark, doing) {
+        (Mark::Waiting, _) => "Waits for you",
+        (_, Some(doing)) => doing,
+        (_, None) => "At work",
+    }
+}
+
+/// What the topic that is looked at is waiting for, in a sentence. It can have
+/// an agent that is at rest.
+pub(super) fn head_in_words(topic: &Standing, has_agent: bool) -> String {
     match (topic.state, topic.missing.is_empty()) {
         (State::Working, _) => "An agent is on it".to_owned(),
         (State::Waiting, _) => "Its agent waits for you".to_owned(),
         (State::Missing(_), _) => "To finish first, in this order:".to_owned(),
+        (State::Ready, _) if has_agent => "Nothing is missing, and its agent is at rest".to_owned(),
         (State::Ready, _) => match topic.stage {
             None | Some(Stage::Idea) => "Nothing is missing: it can start".to_owned(),
             _ => "Nothing is missing, and no agent is on it".to_owned(),
@@ -742,6 +754,29 @@ mod tests {
             ],
             &[],
         )
+    }
+
+    #[test]
+    fn an_agent_that_waits_is_not_told_by_what_it_asks() {
+        assert_eq!(
+            agent_in_words(Mark::Waiting, Some("Runs ls")),
+            "Waits for you"
+        );
+        assert_eq!(agent_in_words(Mark::Waiting, None), "Waits for you");
+        assert_eq!(agent_in_words(Mark::Working, Some("Runs ls")), "Runs ls");
+        assert_eq!(agent_in_words(Mark::Working, None), "At work");
+    }
+
+    #[test]
+    fn a_topic_whose_agent_is_at_rest_is_not_said_to_have_none() {
+        let picture = some();
+        for at in picture.shown.iter().map(|at| &picture.roadmap.topics[*at]) {
+            assert!(!head_in_words(at, true).contains("no agent"), "{}", at.name);
+        }
+        let begun = picture.roadmap.find("b").expect("it is there");
+        let begun = &picture.roadmap.topics[begun];
+        assert!(head_in_words(begun, true).contains("its agent is at rest"));
+        assert!(head_in_words(begun, false).contains("no agent is on it"));
     }
 
     #[test]
