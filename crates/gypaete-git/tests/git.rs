@@ -936,7 +936,9 @@ fn a_branch_is_pushed_to_its_remote_and_what_others_pushed_is_fetched() {
     // What they pushed is not overwritten.
     fixture.commit("mine");
     let refused = git.push(&repo, &of("main"), None);
-    assert!(matches!(&refused, Err(GitError::Refused(said)) if said.contains("rejected")));
+    let said = refused.expect_err("it is refused").to_string();
+    assert!(said.contains("pull them first"), "{said}");
+    assert!(!said.contains("fast-forward") && !said.contains("hint"));
     assert_eq!(of("main").commit, Some(theirs));
 
     std::fs::remove_dir_all(&hub).expect("the remote goes away");
@@ -1379,27 +1381,39 @@ fn what_a_remote_lacks_is_read_line_by_line() {
     let before = head();
     std::fs::write(repo.join(".gitattributes"), "*.csv -diff\n").expect("write a file");
     std::fs::write(repo.join("x.csv"), "one\n").expect("write a file");
+    std::fs::write(repo.join("utf16"), b"\xff\xfea\0\n\0").expect("write a file");
     std::fs::write(repo.join("logo.png"), b"\0\x01").expect("write a file");
     std::fs::write(repo.join("empty"), "").expect("write a file");
     fixture.run(&["mv", "é b", "moved"]);
     fixture.run(&["rm", "--quiet", "README"]);
     fixture.run(&["add", "."]);
     fixture.run(&["commit", "--quiet", "--message", "names"]);
-    let (mut named, mut unread) = (Vec::new(), Vec::new());
+    let (mut named, mut unread, mut lines) = (Vec::new(), Vec::new(), Vec::new());
     let commits = [head(), format!("^{before}")];
     let read = fixture
         .git
         .added(&repo, &commits, within, &mut |_, added| match added {
             Added::Path(path) => named.push(path.to_owned()),
             Added::Unread(path) => unread.push(path.to_owned()),
-            _ => {}
+            Added::Line { text, .. } => lines.push(text.to_owned()),
+            Added::Message(_) => {}
         });
     read.expect("read what it adds");
     named.sort();
     unread.sort();
+    lines.sort();
     assert_eq!(
         named,
-        [".gitattributes", "empty", "logo.png", "moved", "x.csv"]
+        [
+            ".gitattributes",
+            "empty",
+            "logo.png",
+            "moved",
+            "utf16",
+            "x.csv"
+        ]
     );
-    assert_eq!(unread, ["logo.png", "x.csv"]);
+    assert_eq!(unread, ["logo.png", "utf16"]);
+    // The attributes of a file do not keep it from being read.
+    assert_eq!(lines, ["*.csv -diff", "one"]);
 }

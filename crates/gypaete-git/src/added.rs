@@ -9,8 +9,8 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use crate::GitError;
 use crate::cli::{GitCli, refusal};
+use crate::{GitError, Version};
 
 /// The most bytes of a line that are given at once: the rest of a longer one
 /// comes after, as the same line.
@@ -21,6 +21,12 @@ const LINE_BYTES: u64 = 1 << 20;
 /// nothing is missed.
 const NAMED_COMMITS: usize = 500;
 
+/// The first git that reads attributes from elsewhere than the working tree.
+const KNOWS_ATTR_SOURCE: Version = Version {
+    major: 2,
+    minor: 41,
+};
+
 /// One thing that a commit adds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Added<'a> {
@@ -29,8 +35,8 @@ pub enum Added<'a> {
     /// The path of a file it adds, changes or gives another name, from the top
     /// of the tree.
     Path(&'a str),
-    /// The path of one whose lines git does not show: it is not text, or its
-    /// attributes say so.
+    /// The path of one whose lines git does not show: it is not text. Before
+    /// git 2.41, also one whose attributes say so.
     Unread(&'a str),
     /// A line of a file, or a part of a line that is very long.
     Line {
@@ -219,8 +225,16 @@ impl GitCli {
         within: Duration,
         each: &mut dyn FnMut(&str, Added<'_>),
     ) -> Result<(), GitError> {
-        self.check_version()?;
+        let version = self.check_version()?;
         let mut command = self.command(Some(directory));
+        if version >= KNOWS_ATTR_SOURCE {
+            // The attributes of a tree that is empty: a file whose own say that
+            // its lines are not shown can be read all the same.
+            let empty = self.git(Some(directory), ["hash-object", "-t", "tree", "--stdin"])?;
+            refusal(&empty)?;
+            let empty = String::from_utf8_lossy(&empty.stdout).trim().to_owned();
+            command.arg(format!("--attr-source={empty}"));
+        }
         command
             .args([
                 "-c",

@@ -137,7 +137,19 @@ fn what_a_program_leaves_behind_ends_with_it() {
 
 #[test]
 fn a_name_does_not_change_how_the_rest_is_read() {
-    assert_eq!(shown("a\u{202e}gnp.\u{200b}b\u{1b}[31m", 50), "agnp.b[31m");
+    assert_eq!(shown("a\u{202e}gnp.\u{200b}b\u{7}", 50), "agnp.b");
+    // Nor do colors leave something of theirs.
+    let colored = "\u{1b}[90m3:04\u{1b}[0m \u{1b}[1;31mFTL\u{1b}[0m x[31m \u{1b}[";
+    assert_eq!(shown(colored, 50), "3:04 FTL x[31m");
+}
+
+#[test]
+fn the_names_that_are_passed_over_are_read_as_they_are_written() {
+    let patterns: Vec<&str> = passed_over().collect();
+    assert_eq!(patterns.len(), PASSED_OVER.matches("'''").count() / 2);
+    assert_eq!(NAMES.passed_over.len(), patterns.len());
+    assert_eq!(NAMES.ordinary.len(), patterns.len());
+    assert!(patterns.contains(&DOCUMENTS));
 }
 
 #[test]

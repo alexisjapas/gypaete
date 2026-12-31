@@ -142,7 +142,20 @@ impl GitCli {
         }
         // What follows is a remote and a branch, whatever they start with.
         args.extend(["--", &branch.remote, &refspec]);
-        let output = self.git(Some(directory), args)?;
+        self.check_version()?;
+        let mut command = self.command(Some(directory));
+        // What it says is looked at: it is not to be translated.
+        command.args(args).env("LANGUAGE", "C");
+        let output = self.run(command)?;
+        if !output.status.success() {
+            let said = String::from_utf8_lossy(&output.stderr);
+            if said.contains("(non-fast-forward)") || said.contains("(fetch first)") {
+                return Err(GitError::Refused(format!(
+                    "{} has commits of {} that are not here: pull them first",
+                    branch.remote, branch.branch
+                )));
+            }
+        }
         refusal(&output)?;
         if !branch.follows && commit.is_some() {
             for (what, value) in [("remote", branch.remote.as_str()), ("merge", &name)] {

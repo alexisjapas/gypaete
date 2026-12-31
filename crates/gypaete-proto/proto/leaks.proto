@@ -47,8 +47,15 @@ message Leaks {
   repeated string rules = 6;
   // Files that whoever looked did not read, for what they are, and how many
   // more. Their names were looked at for the words of the user all the same.
+  // Those that nobody expects to be read, as a picture or a lock file, come
+  // last.
   repeated string unread = 7;
   uint32 more_unread = 8;
+  // How many of them, in all, somebody could expect to be read.
+  uint32 unusual = 9;
+  // How many things the rules of the repository have passed over, that would be
+  // told without them.
+  uint32 left_out = 10;
 }
 
 // Something that was found. What it is is never told: only its kind, and

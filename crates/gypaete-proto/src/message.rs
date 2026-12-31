@@ -3497,6 +3497,8 @@ mod tests {
                 rules: vec![".gitleaks.toml".to_owned()],
                 unread: vec!["logo.png".to_owned()],
                 more_unread: 3,
+                unusual: 1,
+                left_out: 4,
             }),
             ServerReply::Pushed { left: 2 },
             ServerReply::LeakSettings(LeakSettings {

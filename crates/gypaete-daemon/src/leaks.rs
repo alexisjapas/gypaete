@@ -26,13 +26,14 @@ use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc;
+use std::sync::{LazyLock, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use gypaete_git::{Added, GitError, REPOSITORY_VARIABLES};
 use gypaete_proto::local::REPOSITORY_VARIABLE;
 use gypaete_proto::{ErrorReply, Leak, LeakSettings, Leaks, LookForLeaks, Looked};
+use regex::RegexSet;
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
 use serde_json::{Value, json};
 
@@ -284,8 +285,23 @@ fn is_unseen(ch: char) -> bool {
             | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
 }
 
+/// Text without what sets its colors in a terminal: `ESC [ 1;31 m`.
+fn without_colors(text: &str) -> String {
+    let mut pieces = text.split("\u{1b}[");
+    let mut plain = pieces.next().unwrap_or_default().to_owned();
+    for piece in pieces {
+        let is_of_it = |ch: char| ch.is_ascii_digit() || matches!(ch, ';' | ':' | '?');
+        let rest = piece.trim_start_matches(is_of_it);
+        // The letter that ends it.
+        let rest = rest.strip_prefix(|ch: char| ch.is_ascii_alphabetic());
+        plain.push_str(rest.unwrap_or(piece));
+    }
+    plain
+}
+
 /// Text from elsewhere on one line, no longer than that.
 fn shown(text: &str, most: usize) -> String {
+    let text = without_colors(text);
     let text = text.trim().chars().filter(|ch| !is_unseen(*ch));
     let mut shown: String = text.take(most + 1).collect();
     if shown.chars().count() > most {
@@ -348,78 +364,49 @@ fn betterleaks(program: &Path, root: &Path, commits: &[String], rules: Rules) ->
     command
 }
 
+/// The files that Betterleaks passes over for their names, as patterns.
+const PASSED_OVER: &str = include_str!("leaks/passed-over.toml");
+/// Those of documents and programs, which it cannot read: they are not
+/// committed as a matter of course, as the others are.
+const DOCUMENTS: &str = r"(?i)\.(?:docx?|xlsx?|pdf|bin|socket|vsidx|v2|suo|wsuo|dll|pdb|exe|gltf)$";
+/// Pictures that it does not name: it does not read them either.
+const PICTURES: &str = r"(?i)\.(?:avif|heic|icns|ico|jxl|webp)$";
+
+/// What the name of a file says of whether it is read.
+struct Names {
+    passed_over: RegexSet,
+    ordinary: RegexSet,
+}
+
+static NAMES: LazyLock<Names> = LazyLock::new(|| {
+    let set = |patterns: Vec<&str>| {
+        // They come with this program, and a test reads them.
+        RegexSet::new(patterns).unwrap_or_else(|_| RegexSet::empty())
+    };
+    let ordinary = passed_over().filter(|pattern| *pattern != DOCUMENTS);
+    Names {
+        passed_over: set(passed_over().collect()),
+        ordinary: set(ordinary.chain([PICTURES]).collect()),
+    }
+});
+
+fn passed_over() -> impl Iterator<Item = &'static str> {
+    PASSED_OVER.lines().filter_map(|line| {
+        let pattern = line.trim().strip_prefix("'''")?;
+        pattern.strip_suffix("''',")
+    })
+}
+
 /// Whether Betterleaks passes over a file for its name alone, with its own
-/// rules: pictures, fonts and documents, lock files and what was installed.
-/// They are those of its version 1.10; a test asks it.
+/// rules. They are those of its version 1.10.1; a test asks it.
 fn is_passed_over(path: &str) -> bool {
-    const ENDS: [&str; 32] = [
-        "bmp", "gif", "jpg", "jpeg", "png", "svg", "tif", "tiff", "eot", "otf", "ttf", "woff",
-        "woff2", "doc", "docx", "xls", "xlsx", "pdf", "bin", "socket", "vsidx", "v2", "suo",
-        "wsuo", "dll", "pdb", "exe", "gltf", "gem", "mod", "sum", "lockb",
-    ];
-    const NAMES: [&str; 17] = [
-        "go.work",
-        "go.work.sum",
-        "gradlew",
-        "gradlew.bat",
-        "gradle.lockfile",
-        "mvnw",
-        "mvnw.cmd",
-        "bun.lock",
-        "deno.lock",
-        "npm-shrinkwrap.json",
-        "package-lock.json",
-        "pnpm-lock.yaml",
-        "yarn.lock",
-        "javascript.json",
-        "Pipfile.lock",
-        "poetry.lock",
-        "verification-metadata.xml",
-    ];
-    const LIBRARIES: [&str; 6] = [
-        "angular",
-        "bootstrap",
-        "jquery",
-        "plotly",
-        "swagger-ui",
-        "swaggerui",
-    ];
-    let name = path.rsplit('/').next().unwrap_or(path);
-    let end = name
-        .rsplit_once('.')
-        .map(|(stem, end)| (stem, end.to_lowercase()));
-    let by_end = end.as_ref().is_some_and(|(stem, end)| {
-        let only_of = match end.as_str() {
-            "mod" | "sum" => "go",
-            "lockb" => "bun",
-            _ => stem,
-        };
-        ENDS.contains(&end.as_str()) && *stem == only_of
-    });
-    let is_library = LIBRARIES.iter().any(|library| name.starts_with(library))
-        && (name.ends_with(".js") || name.ends_with(".js.map"));
-    let folders: Vec<&str> = path.split('/').collect();
-    let folders = &folders[..folders.len() - 1];
-    let is_installed = folders.iter().enumerate().any(|(at, folder)| {
-        let inside = folders.get(at + 1).copied().unwrap_or_default();
-        match *folder {
-            "node_modules" | "bower_components" => true,
-            "vendor" => matches!(
-                inside,
-                "bundle"
-                    | "ruby"
-                    | "github.com"
-                    | "google.golang.org"
-                    | "gopkg.in"
-                    | "istio.io"
-                    | "k8s.io"
-                    | "sigs.k8s.io"
-            ),
-            "venv" | "env" | ".venv" | ".env" | "virtualenv" => matches!(inside, "lib" | "lib64"),
-            _ => folder.ends_with(".dist-info"),
-        }
-    });
-    by_end || NAMES.contains(&name) || is_library || is_installed || name.ends_with("gitleaks.toml")
+    NAMES.passed_over.is_match(path)
+}
+
+/// Whether nobody expects a file to be read, for its name: a picture, a font,
+/// a lock file, or what was installed.
+fn is_ordinary(path: &str) -> bool {
+    NAMES.ordinary.is_match(path)
 }
 
 /// What Betterleaks calls a rule, in words.
@@ -484,8 +471,11 @@ struct Finding {
     trouble: Vec<String>,
     /// The files of the repository that say what is passed over.
     rules: Vec<String>,
-    /// Those that were not read.
-    unread: BTreeSet<String>,
+    /// Those that were not read, after whether that is ordinary: the others
+    /// come first.
+    unread: BTreeSet<(bool, String)>,
+    /// How many things only the rules of the repository have passed over.
+    left_out: usize,
     /// The files that pass over nothing by their name alone.
     reads_all_names: bool,
 }
@@ -540,6 +530,21 @@ impl Finding {
             if !matches!(ended.code, Some(0 | FOUND)) {
                 return self.failed("Betterleaks", &ended.said);
             }
+        }
+        if theirs.is_some() {
+            // What it would find without the rules of the repository. They
+            // are followed all the same, and it is no trouble if this is not
+            // known: those rules are named.
+            let mut command = betterleaks(program, root, commits, Rules::Ours);
+            if let Ok(scratch) = &scratch {
+                command.env("TMPDIR", &scratch.0);
+            }
+            let without = run(command, until).ok();
+            let without = without.and_then(|ended| read_report(&ended.written));
+            let place = |leak: &Leak| (leak.commit.clone(), leak.path.clone(), leak.line);
+            let found: BTreeSet<_> = self.found.iter().map(place).collect();
+            let without: BTreeSet<_> = without.iter().flatten().map(place).collect();
+            self.left_out = without.difference(&found).count();
         }
     }
 
@@ -615,7 +620,7 @@ impl Finding {
             match added {
                 Added::Path(path) if by_betterleaks => {
                     if !self.reads_all_names && is_passed_over(path) {
-                        self.unread.insert(path.to_owned());
+                        self.unread.insert((is_ordinary(path), path.to_owned()));
                     }
                     prefixed.remove(path);
                     let with_prefix = format!("b/{path}");
@@ -624,7 +629,7 @@ impl Finding {
                     }
                 }
                 Added::Unread(path) if by_betterleaks => {
-                    self.unread.insert(path.to_owned());
+                    self.unread.insert((is_ordinary(path), path.to_owned()));
                 }
                 _ => {}
             }
@@ -637,6 +642,11 @@ impl Finding {
             };
             self.trouble.push(format!("{what}: {error}"));
         }
+        // One that it opened, as an archive, was read.
+        self.unread.retain(|(_, path)| {
+            let inside = format!("{path}!");
+            !(self.found.iter()).any(|leak| leak.path.starts_with(&inside))
+        });
         to_correct.retain(|path| prefixed.contains(path));
         for leak in &mut self.found {
             if to_correct.contains(&leak.path) {
@@ -659,11 +669,11 @@ impl Finding {
         }
         self.unread = std::mem::take(&mut self.unread)
             .into_iter()
-            .map(|path| {
+            .map(|(ordinary, path)| {
                 if tells(&path) {
-                    "a file named with a word of yours".to_owned()
+                    (ordinary, "a file named with a word of yours".to_owned())
                 } else {
-                    path
+                    (ordinary, path)
                 }
             })
             .collect();
@@ -680,17 +690,23 @@ impl Finding {
         });
         let more = self.found.len().saturating_sub(MOST_TOLD);
         self.found.truncate(MOST_TOLD);
+        let count = |count: usize| count.try_into().unwrap_or(u32::MAX);
+        let unusual = self.unread.iter().filter(|(ordinary, _)| !ordinary).count();
         let unread = self.unread.iter().take(MOST_UNREAD);
         let more_unread = self.unread.len().saturating_sub(MOST_UNREAD);
         Leaks {
             looked,
             found: self.found,
-            more: more.try_into().unwrap_or(u32::MAX),
+            more: count(more),
             trouble: self.trouble.join("; "),
             head: String::new(),
             rules: self.rules,
-            unread: unread.map(|path| shown(path, PATH_CHARACTERS)).collect(),
-            more_unread: more_unread.try_into().unwrap_or(u32::MAX),
+            unread: unread
+                .map(|(_, path)| shown(path, PATH_CHARACTERS))
+                .collect(),
+            more_unread: count(more_unread),
+            unusual: count(unusual),
+            left_out: count(self.left_out),
         }
     }
 }

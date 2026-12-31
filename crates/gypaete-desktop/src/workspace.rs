@@ -784,7 +784,7 @@ impl Workspace {
                 self.naming = None;
                 self.renaming = None;
                 self.said = None;
-                self.forget_pushes();
+                self.forget_pushes(cx);
                 self.menu = None;
                 self.listing_again = false;
                 self.daemon = DaemonBuild::Same;

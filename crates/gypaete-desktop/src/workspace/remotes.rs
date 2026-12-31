@@ -287,9 +287,20 @@ impl Workspace {
         }
     }
 
-    /// The daemon went away: what was found is of before.
-    pub(super) fn forget_pushes(&mut self) {
-        self.remotes.to_ask.clear();
+    /// The daemon went away, and what was found with it: the user is told what
+    /// they are not asked about any more.
+    pub(super) fn forget_pushes(&mut self, cx: &mut Context<Self>) {
+        for (place, _) in std::mem::take(&mut self.remotes.to_ask) {
+            if self.quitting {
+                continue;
+            }
+            let notice = Notice {
+                about: About::Push(place.repository.clone()),
+                title: format!("{} was not pushed", self.heading_of(&place)),
+                body: "The daemon stopped before you answered: push again.".to_owned(),
+            };
+            self.tell(notice, cx);
+        }
     }
 
     /// What the window asks about a push is being answered.

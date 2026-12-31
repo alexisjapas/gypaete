@@ -1333,8 +1333,11 @@ command line, and from the window for what is said at the end:
   looked at, it stops at the question.
   - `Leaks` says who looked, by which rules of the repository, which files were
     not read, and why it could not look, so that nothing found is never taken for
-    more than it is. `leaks.rs` has a copy of the names that Betterleaks 1.10
-    passes over, which it does not report: to be compared when it is updated.
+    more than it is. `leaks/passed-over.toml` has the patterns of the names that
+    Betterleaks 1.10.1 passes over, which it does not report: to be copied again
+    when it is updated. The files that nobody expects to be read, as pictures and
+    lock files, are told apart from the others. A repository with rules of its own
+    is looked at once more without them, only to count what they leave out.
   - `PushBranch` can name a commit: that one is pushed, whatever the branch became,
     and `Pushed` says how many come after it. The window names the one that was
     looked at.
@@ -1354,7 +1357,9 @@ command line, and from the window for what is said at the end:
     repository. Its environment is that of the window that asks, when it is on the
     same computer, and otherwise that of the daemon.
   - The words of the user are looked for by the daemon itself, in what
-    `Git::added` reads of `git log`, line after line. Betterleaks reads neither the
+    `Git::added` reads of `git log`, line after line. As for Betterleaks, the
+    attributes of the repository do not count, with git 2.41 or later: a file
+    whose own hide its lines from `git log` is read. Betterleaks reads neither the
     messages of commits nor the names of their authors, so that only these words
     are looked for in messages, and nothing in the names of authors.
   - All of it has 30 seconds, whether or not a program closes its outputs. The

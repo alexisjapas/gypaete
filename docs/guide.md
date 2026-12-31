@@ -448,9 +448,12 @@ meanwhile, they stay here and a notification says so.
 - **What "found nothing" covers.** The question says who looked, by whose rules,
   and names files that were not read: those git shows as binary, and those
   Betterleaks passes over, as pictures, lock files and `node_modules`. A push that
-  asks nothing says the same in a notification when some were not read.
+  asks nothing says it in a notification only when it is unusual: a text or a
+  document that could not be read, or something that would be told without the
+  rules of the repository.
 - **When it could not look**, as after an error, after 30 seconds, or with a
-  daemon of before an update, it is said with the reason. A push asks you first,
+  daemon of before an update, it is said with the reason, and the question says
+  how to turn it off for the repository. A push asks you first,
   except with such a daemon, where it goes and a notification says so. A merge
   you agreed to meanwhile stops at its question. One that goes by itself goes on,
   and its notification says so.

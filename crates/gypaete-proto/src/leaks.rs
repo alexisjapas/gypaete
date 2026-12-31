@@ -50,6 +50,11 @@ pub struct Leaks {
     /// many more.
     pub unread: Vec<String>,
     pub more_unread: u32,
+    /// How many of them, in all, somebody could expect to be read. They come
+    /// first.
+    pub unusual: u32,
+    /// How many things only the rules of the repository have passed over.
+    pub left_out: u32,
 }
 
 /// Something that was found. What it is is never told: only its kind, and
@@ -129,6 +134,8 @@ pub(crate) fn leaks_to_wire(leaks: &Leaks) -> wire::Leaks {
         rules: leaks.rules.clone(),
         unread: leaks.unread.clone(),
         more_unread: leaks.more_unread,
+        unusual: leaks.unusual,
+        left_out: leaks.left_out,
     }
 }
 
@@ -142,6 +149,8 @@ pub(crate) fn leaks_from_wire(leaks: wire::Leaks) -> Leaks {
         rules: leaks.rules,
         unread: leaks.unread,
         more_unread: leaks.more_unread,
+        unusual: leaks.unusual,
+        left_out: leaks.left_out,
     }
 }
 

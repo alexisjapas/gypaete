@@ -7421,7 +7421,7 @@ fn what_the_user_agreed_to_ahead_is_merged_once_its_review_ends_well() {
 const FAKE_BETTERLEAKS: &str = r#"#!/bin/sh
 here=$(dirname "$0")
 { pwd; printf '%s\n' "$@"; } >>"$here/asked"
-printf '%s' "$BETTERLEAKS_CONFIG_TOML" >"$here/rules"
+printf '%s\n' "$BETTERLEAKS_CONFIG_TOML" >>"$here/rules"
 printf '%s' "$TMPDIR" >"$here/aside" && touch "$TMPDIR/left"
 [ -e "$here/report" ] || { echo '[]'; exit 0; }
 cat "$here/report"
@@ -7614,15 +7614,12 @@ fn a_word_of_the_user_is_looked_for_in_every_name_and_never_shown() {
     assert_eq!((found(&leaks), leaks.unread.len()), (vec![in_a_name], 0));
     group.make("csv", "zorglub.csv", "one\n");
     let leaks = group.look("csv", false);
-    assert_eq!(found(&leaks), [in_a_name]);
-    assert_eq!(leaks.unread, [hidden]);
-    // A line that git does not show is not read: it is said.
+    assert_eq!((found(&leaks), leaks.unread.len()), (vec![in_a_name], 0));
+    // The attributes of a file say how git shows it, and hide nothing here.
     group.make("line", "x.csv", "by zorglub\n");
     let leaks = group.look("line", false);
-    assert_eq!(
-        (found(&leaks), &*leaks.unread),
-        (vec![], &["x.csv".to_owned()][..])
-    );
+    let in_a_line = ("x.csv", 1, "word of yours");
+    assert_eq!((found(&leaks), leaks.unread.len()), (vec![in_a_line], 0));
     group.make("moved", "other", "");
     let moved = group.directory.worktree("app", "moved");
     git(&moved, &["mv", "old", "zorglub.md"]);
@@ -7810,7 +7807,10 @@ impl Group {
 
     /// A worktree with several files, committed and ready.
     fn make_all(&mut self, name: &str, files: &[(&str, &str)]) {
-        self.make(name, files[0].0, files[0].1);
+        // The first is made in a folder that is there.
+        let first = files.iter().find(|(file, _)| !file.contains('/'));
+        let (file, text) = first.expect("one at the top");
+        self.make(name, file, text);
         let path = self.directory.worktree("app", name);
         for (file, text) in files {
             let file = path.join(file);
@@ -7891,43 +7891,98 @@ fn what_betterleaks_does_not_read_is_said() {
         return;
     };
     let key = a_key();
-    let binary = format!("\0{key}");
+    // One for each of its patterns at least, and others it is easy to get
+    // wrong. None is unusual, but for documents and programs.
     let passed_over = [
-        "app.pdf",
+        ".mvn/wrapper/MavenWrapperDownloader.java",
+        "Database.refactorlog",
+        "Pipfile.lock",
+        "a.tiff",
+        "app.gem",
+        "b/.gitleaks.toml",
+        "bootstrap.min.js.map",
         "bun.lockb",
         "env/lib/x.py",
+        "font.WOFF2",
         "go.sum",
-        "go.work",
+        "go.work.sum",
+        "gradle/verification-metadata.xml",
+        "gradlew.bat",
+        "javascript.json",
+        "lib/python3.12/x.py",
+        "lib64/python3.12/x.py",
         "logo.SVG",
+        "mvnw",
+        "my-go.sum",
         "node_modules/x/y.js",
         "package-lock.json",
+        "python/3.12/lib/x.py",
+        "sub/VENV/Lib/x.py",
+        "v/venv/lib64",
+        "vendor/bundle/x.rb",
         "vendor/github.com/x/y.go",
+        "vendor/golang.org/x/net/y.go",
+        "vendor/modules.txt",
         "web/bower_components/x.txt",
         "web/jquery-3.min.js",
         "x-1.0.dist-info/RECORD",
+        "x/gradle.lockfile",
         "yarn.lock",
     ];
-    let files: Vec<(&str, &str)> = (passed_over.iter())
-        .map(|file| (*file, &*key))
-        .chain([("notes", &*binary)])
-        .collect();
+    for (at, names) in passed_over.chunks(20).enumerate() {
+        let files: Vec<(&str, &str)> = names.iter().map(|file| (*file, &*key)).collect();
+        let worktree = format!("passed-{at}");
+        group.make_all(&worktree, &files);
+        let leaks = group.look(&worktree, false);
+        // It is what makes these the right names.
+        assert_eq!(found(&leaks), []);
+        assert_eq!(
+            (&*leaks.unread, leaks.more_unread),
+            (
+                &names.iter().map(|it| (*it).to_owned()).collect::<Vec<_>>()[..],
+                0
+            )
+        );
+        assert_eq!(leaks.unusual, 0);
+    }
+
+    // What somebody could expect to be read comes first.
+    let binary = format!("\0{key}");
+    let files = [
+        ("a.PDF", &*key),
+        ("a.ico", &*binary),
+        ("a.png", &*binary),
+        ("notes", &*binary),
+    ];
     group.make_all("a", &files);
     let leaks = group.look("a", false);
-    // It is what makes these the right names.
     assert_eq!(found(&leaks), []);
-    let mut all: Vec<&str> = files.iter().map(|(file, _)| *file).collect();
-    all.sort_unstable();
-    assert_eq!(
-        (&leaks.unread, leaks.more_unread),
-        (&all.iter().map(|it| (*it).to_owned()).collect(), 0)
-    );
+    assert_eq!(leaks.unread, ["a.PDF", "notes", "a.ico", "a.png"]);
+    assert_eq!(leaks.unusual, 2);
 
     // Those are read.
-    let read = ["Cargo.lock", "env/x", "src/bin.rs", "vendor/x.c", "x.sum"];
+    let read = [
+        ".env/lib/a.py",
+        ".venv/lib/a.py",
+        "Cargo.lock",
+        "Go.sum",
+        "Yarn.lock",
+        "env/x",
+        "jquery_x.js",
+        "src/bin.rs",
+        "vendor/x.c",
+        "x.sum",
+    ];
     let files = read.map(|file| (file, &*key));
     group.make_all("b", &files);
     let leaks = group.look("b", false);
     assert_eq!(found(&leaks), read.map(|file| (file, 1, "github pat")));
+    assert_eq!(leaks.unread, Vec::<String>::new());
+
+    // So is one whose attributes say that git does not show it.
+    group.make_all("d", &[("x.csv", &key), (".gitattributes", "*.csv -diff\n")]);
+    let leaks = group.look("d", false);
+    assert_eq!(found(&leaks), [("x.csv", 1, "github pat")]);
     assert_eq!(leaks.unread, Vec::<String>::new());
 
     // More than can be told are counted.
@@ -7936,6 +7991,7 @@ fn what_betterleaks_does_not_read_is_said() {
     group.make_all("c", &files);
     let leaks = group.look("c", false);
     assert_eq!((leaks.unread.len(), leaks.more_unread), (20, 5));
+    assert_eq!(leaks.unusual, 0);
 }
 
 #[test]
@@ -8002,4 +8058,17 @@ fn betterleaks_finds_what_a_merge_adds() {
     assert_eq!((found(&leaks), leaks.trouble.as_str()), (vec![], ""));
     // So that nothing found is not taken for more than it is.
     assert_eq!(leaks.rules, [".betterleaks.toml"]);
+    assert_eq!(leaks.left_out, 4);
+
+    // Rules that leave nothing out of this are not worth a word.
+    let rules = rules.replace("^a$", "^other$");
+    std::fs::write(group.app.join(".betterleaks.toml"), rules).expect("write a file");
+    let leaks = group.look("a", false);
+    assert_eq!((leaks.found.len(), leaks.left_out), (4, 0));
+
+    // Its own message has colors, whatever it is asked for.
+    std::fs::write(group.app.join(".betterleaks.toml"), "[[rules]\n").expect("write a file");
+    let trouble = group.look("a", false).trouble;
+    assert!(trouble.contains("Betterleaks could not look"), "{trouble}");
+    assert!(!trouble.contains("[0m") && !trouble.contains('\u{1b}'));
 }

@@ -1094,7 +1094,10 @@ fn a_look_that_fails_stops_at_the_question_and_says_why() {
     let said = bench.harness.act_for(Workspace::what_was_looked_at);
     assert_eq!(
         said,
-        ["Not all of it was looked at: .gypaete/scan could not look: it ended with exit code 4."]
+        [
+            "Not all of it was looked at: .gypaete/scan could not look: it ended with exit code \
+             4. \u{201c}Stop looking for leaks\u{201d}, in the menu of the repository, ends this."
+        ]
     );
     bench.in_both_themes("leaks_not_looked_at");
     bench.harness.press("enter");
@@ -1204,13 +1207,36 @@ fn a_push_says_what_was_not_looked_at_and_what_stays() {
     }
     let not_read = gypaete_client::Leaks {
         looked: gypaete_client::Looked::WithBetterleaks,
-        unread: vec!["logo.png".to_owned()],
+        unread: vec!["notes".to_owned(), "logo.png".to_owned()],
+        unusual: 1,
         ..older
     };
     assert_eq!(
         told(&not_read),
-        "Betterleaks found nothing. Not read: logo.png."
+        "Betterleaks found nothing and did not read notes and logo.png."
     );
+    // A picture alone, or a lock file, is not worth a notification.
+    bench.harness.act(|window, _, cx| {
+        window.notices.clear();
+        let ordinary = gypaete_client::Leaks {
+            unread: vec!["logo.png".to_owned()],
+            unusual: 0,
+            ..not_read.clone()
+        };
+        window.was_pushed(&main, Some(&ordinary), 0, cx);
+    });
+    assert_eq!(bench.told_of_a_push(), None);
+    let left_out = gypaete_client::Leaks {
+        left_out: 2,
+        rules: vec![".gitleaks.toml".to_owned()],
+        unusual: 0,
+        ..not_read
+    };
+    bench.harness.act(|window, _, cx| {
+        window.was_pushed(&main, Some(&left_out), 0, cx);
+    });
+    let told = bench.told_of_a_push().expect("it is told");
+    assert!(told.contains("which leave 2 things out"), "{told}");
 }
 
 #[test]
@@ -1229,6 +1255,21 @@ fn a_push_that_could_not_be_looked_at_is_asked_about() {
     bench.harness.click_on("agree");
     bench.wait_for_the_push();
     assert!(there().contains("main"));
+
+    // The question goes away with the daemon: it is said.
+    git(
+        &bench.app,
+        &["commit", "--quiet", "--allow-empty", "-m", "b"],
+    );
+    bench.push();
+    let is_asked = |window: &Workspace| matches!(window.said, Some(Said::Pushing { .. }));
+    bench.harness.wait_for_window("it is asked", is_asked);
+    bench.harness.stop_daemon();
+    bench.harness.wait_for_window("it is gone", |window| {
+        !matches!(window.said, Some(Said::Pushing { .. }))
+    });
+    let told = bench.told_of_a_push().expect("it is told");
+    assert!(told.contains("push again"), "{told}");
 }
 
 #[test]

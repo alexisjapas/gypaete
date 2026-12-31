@@ -96,17 +96,44 @@ fn who_looked(leaks: &Leaks) -> Option<String> {
     };
     let rules = (!leaks.rules.is_empty())
         .then(|| format!(" by the rules of this project ({})", leaks.rules.join(", ")));
-    let unread =
-        (!leaks.unread.is_empty()).then(|| format!(" Not read: {}.", unread_in_words(leaks)));
-    let found = if count(leaks) == 0 {
-        format!(" found nothing{}.", rules.unwrap_or_default())
+    let left_out = match leaks.left_out {
+        0 => "",
+        1 => ", which leave 1 thing out",
+        left_out => &format!(", which leave {left_out} things out"),
+    };
+    // Never that nothing was found in what was not read.
+    let unread = if leaks.unread.is_empty() {
+        String::new()
+    } else {
+        format!(" did not read {}", unread_in_words(leaks))
+    };
+    let looked = if count(leaks) == 0 {
+        " found nothing"
     } else if leaks.looked == Looked::WithScript || rules.is_some() {
-        format!(" looked{}.", rules.unwrap_or_default())
+        " looked"
     } else {
         // What it found is there to be seen.
-        return unread.map(|unread| unread.trim_start().to_owned());
+        return (!unread.is_empty()).then(|| format!("{who}{unread}."));
     };
-    Some(format!("{who}{found}{}", unread.unwrap_or_default()))
+    let rules = rules.unwrap_or_default();
+    let and = match (unread.is_empty(), left_out.is_empty()) {
+        (true, _) => "",
+        (false, true) => " and",
+        (false, false) => ", and",
+    };
+    Some(format!("{who}{looked}{rules}{left_out}{and}{unread}."))
+}
+
+/// The same where it is asked about, which says how not to be asked again
+/// when it cannot be looked at.
+fn who_looked_and(leaks: &Leaks) -> Option<String> {
+    let who = who_looked(leaks)?;
+    if leaks.trouble.is_empty() || leaks.looked == Looked::Unknown {
+        return Some(who);
+    }
+    Some(format!(
+        "{who} \u{201c}Stop looking for leaks\u{201d}, in the menu of the repository, ends this."
+    ))
 }
 
 /// How many things are to be looked at, in a sentence.
@@ -342,7 +369,9 @@ impl Workspace {
         if leaks.looked == Looked::WithoutScanner && leaks.trouble.is_empty() {
             return says_none_is(repository, cx).then(|| NO_SCANNER.to_owned());
         }
-        let is_whole = could_look(leaks) && leaks.unread.is_empty();
+        // Nobody expects a picture or a lock file to be read: it would be
+        // told of most pushes.
+        let is_whole = could_look(leaks) && leaks.unusual == 0 && leaks.left_out == 0;
         (!is_whole).then(|| who_looked(leaks)).flatten()
     }
 
@@ -458,7 +487,7 @@ impl Workspace {
             (count > 0).then(|| to_look_at(in_words(count), listed(found, more, look), look));
         let who = told
             .iter()
-            .filter_map(|(place, leaks)| Some((*place, who_looked(leaks)?)));
+            .filter_map(|(place, leaks)| Some((*place, who_looked_and(leaks)?)));
         let who: Vec<(&Place, String)> = who.collect();
         // The same of all of them is said once.
         let is_the_same =
@@ -503,14 +532,14 @@ impl Workspace {
             let list = listed(found, leaks.more as usize, look);
             to_look_at(in_words(count(leaks)), list, look)
         });
-        self.found_and_noted(found, who_looked(leaks).into_iter().collect(), look)
+        self.found_and_noted(found, who_looked_and(leaks).into_iter().collect(), look)
     }
 
     /// What the question says of who looked, for each.
     #[cfg(test)]
     pub(crate) fn what_was_looked_at(&self) -> Vec<String> {
         let told = self.looks.told.values().flatten();
-        told.filter_map(who_looked).collect()
+        told.filter_map(who_looked_and).collect()
     }
 
     #[cfg(test)]
@@ -695,11 +724,24 @@ mod tests {
         assert_eq!(
             says(&looked(with, &rules, &["a.png", "b.lock"], 0, "")),
             "Betterleaks found nothing by the rules of this project (.gitleaks.toml, \
-             .gitleaksignore). Not read: a.png and b.lock."
+             .gitleaksignore) and did not read a.png and b.lock."
         );
         assert_eq!(
             says(&looked(with, &[], &["a", "b", "c", "d"], 5, "")),
-            "Betterleaks found nothing. Not read: a, b, c and 6 more."
+            "Betterleaks found nothing and did not read a, b, c and 6 more."
+        );
+        let mut leaks = looked(with, &rules[..1], &[], 0, "");
+        leaks.left_out = 1;
+        assert_eq!(
+            says(&leaks),
+            "Betterleaks found nothing by the rules of this project (.gitleaks.toml), which \
+             leave 1 thing out."
+        );
+        (leaks.left_out, leaks.unread) = (2, vec!["a.png".to_owned()]);
+        assert_eq!(
+            says(&leaks),
+            "Betterleaks found nothing by the rules of this project (.gitleaks.toml), which \
+             leave 2 things out, and did not read a.png."
         );
         assert_eq!(
             says(&looked(Looked::WithScript, &[], &[], 0, "")),
@@ -714,6 +756,12 @@ mod tests {
             assert!(!could_look(&leaks) && !says(&leaks).contains("found nothing"));
             assert!(!says(&leaks).is_empty());
         }
+        // Where it is asked about, it says how to be done with it: not when the
+        // computer is what did not answer.
+        let ends = |leaks: &Leaks| who_looked_and(leaks).is_some_and(|it| it.contains("Stop look"));
+        assert!(ends(&looked(with, &[], &[], 0, "it took too long")));
+        assert!(!ends(&looked(with, &[], &["a.png"], 0, "")));
+        assert!(!ends(&looked(Looked::Unknown, &[], &[], 0, "no answer")));
         for quiet in [Looked::Off, Looked::WithoutScanner] {
             assert_eq!(who_looked(&looked(quiet, &[], &[], 0, "")), None);
         }
@@ -723,7 +771,7 @@ mod tests {
         leaks.more = 1;
         assert_eq!(who_looked(&leaks), None);
         leaks.unread.push("a.png".to_owned());
-        assert_eq!(says(&leaks), "Not read: a.png.");
+        assert_eq!(says(&leaks), "Betterleaks did not read a.png.");
         leaks.looked = Looked::WithScript;
         leaks.unread.clear();
         assert_eq!(
