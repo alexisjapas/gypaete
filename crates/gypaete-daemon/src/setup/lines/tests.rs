@@ -1,5 +1,6 @@
 use super::*;
 use crate::setup::facts::{Generated, Uses, Written};
+use crate::setup::requests;
 use crate::setup::scans::Scans;
 
 /// A project with a commit and nothing else, where all could be looked at.
@@ -305,4 +306,40 @@ fn a_version_says_what_came_since() {
     assert_eq!(state(&bare(), "versions"), State::Missing);
     // It is only known once it was looked for.
     assert_eq!(state(&facts, "dependencies"), State::Unknown);
+}
+
+#[test]
+fn an_agent_is_offered_where_one_can_settle_it() {
+    let offered = |facts: &Facts| -> Vec<&'static str> {
+        let lines = lines(facts);
+        let keys = KEYS.iter().zip(&lines);
+        keys.filter(|(key, line)| requests::agent(key, line.state, facts).is_some())
+            .map(|(key, _)| *key)
+            .collect()
+    };
+    let expected = [
+        "readme",
+        "ignored",
+        "instructions",
+        "topics",
+        "prepare",
+        "check",
+        "review",
+        "areas",
+        "pictures",
+    ];
+    assert_eq!(offered(&bare()), expected);
+    // It is asked about where others may see it.
+    let online = Facts {
+        remotes: Some(vec![("origin".to_owned(), Some("host.example".to_owned()))]),
+        uses: vec![(Uses::Npm, "package-lock.json")],
+        agents: text("Be."),
+        claude: text("Do."),
+        ..bare()
+    };
+    let offered = offered(&online);
+    for key in ["licence", "dependencies", "shared-instructions"] {
+        assert!(offered.contains(&key), "{key}");
+    }
+    assert!(!offered.contains(&"online") && !offered.contains(&"instructions"));
 }

@@ -176,7 +176,13 @@ fn is_private(name: &str) -> bool {
         return false;
     };
     let examples = ["example", "sample", "template", "dist", "defaults"];
-    rest.is_empty() || rest.starts_with('.') && !examples.iter().any(|it| rest.contains(it))
+    let is_plain = |byte: u8| byte.is_ascii_alphanumeric() || b".-_".contains(&byte);
+    // One of an unusual name is not written in rules, where it could mean
+    // something else.
+    rest.is_empty()
+        || rest.starts_with('.')
+            && rest.bytes().all(is_plain)
+            && !examples.iter().any(|it| rest.contains(it))
 }
 
 impl Facts {
@@ -396,7 +402,7 @@ mod tests {
         for name in [".env", ".env.local", ".env.production"] {
             assert!(is_private(name), "{name}");
         }
-        for name in [".envrc", ".env.example", ".environment", "env"] {
+        for name in [".envrc", ".env.example", ".environment", "env", ".env.*"] {
             assert!(!is_private(name), "{name}");
         }
     }

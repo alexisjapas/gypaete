@@ -66,6 +66,7 @@ fn line(
         implies: implies.iter().map(|&words| words.to_owned()).collect(),
         needs: String::new(),
         skipped: false,
+        agent: None,
     }
 }
 

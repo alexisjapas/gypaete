@@ -2739,7 +2739,7 @@ mod tests {
     use crate::changes::{ChangedFile, ChangedLine, FileChange, FileExtent, LineChange};
     use crate::framing::{Receiver, Sender};
     use crate::overview::{Apart, BranchOverview, Readme, TopicFile, TopicFiles};
-    use crate::setup::{SetupAbout, SetupLine, SetupState};
+    use crate::setup::{SetupAbout, SetupAgent, SetupLine, SetupState};
     use crate::together::{
         Candidate, CombinedMember, Conflict, MergeTogether, TogetherMember, TogetherStep,
     };
@@ -3418,6 +3418,10 @@ mod tests {
                         implies: vec!["One file".to_owned()],
                         needs: "Choose one.".to_owned(),
                         skipped: true,
+                        agent: Some(SetupAgent {
+                            branch: "licence".to_owned(),
+                            request: "Ask which one.".to_owned(),
+                        }),
                     },
                 ],
             }),

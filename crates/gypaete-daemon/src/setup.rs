@@ -3,7 +3,8 @@
 //!
 //! [`facts`] looks at the repository: files that are read up to a limit, and
 //! what git tells, without the network. [`lines`] decides from them what each
-//! line says, and is the only place that does. What the user said is not for
+//! line says, and is the only place that does. [`requests`] has what an agent
+//! is asked for those that need one. What the user said is not for
 //! their project is kept by [`kept`], in the data directory: a repository is
 //! never written to for that.
 //!
@@ -13,6 +14,7 @@ mod facts;
 mod kept;
 mod lines;
 mod look;
+mod requests;
 mod scans;
 mod versions;
 
@@ -44,6 +46,7 @@ impl Repositories {
         let mut lines = lines::lines(&facts);
         for line in &mut lines {
             line.skipped = skipped.contains(&line.key);
+            line.agent = requests::agent(&line.key, line.state, &facts);
         }
         Ok(Setup { lines })
     }

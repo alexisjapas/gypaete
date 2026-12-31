@@ -49,9 +49,9 @@ pub use gypaete_proto::{
     Overview, Pictures, PicturesStep, Point, PointAnswer, Proposal, Query, QueryAnswer, Question,
     QuestionChange, QuestionList, QuestionStep, ReadChange, ReadDecisionDocument, ReadPicture,
     Readiness, Readme, RemoteBranch, RepositoryInfo, Review, ReviewNews, ReviewStep, ReviewedTests,
-    SessionId, SessionInfo, SessionReview, Setup, SetupLine, SetupState, Sheet, StartSession,
-    Status, Tell, Together, TogetherMember, TogetherRequest, TogetherStep, TopicFile, TopicFiles,
-    Update, UpdateStep, Usage, UsageLimit, Verdict, WorktreeChanges, WorktreeInfo,
+    SessionId, SessionInfo, SessionReview, Setup, SetupAgent, SetupLine, SetupState, Sheet,
+    StartSession, Status, Tell, Together, TogetherMember, TogetherRequest, TogetherStep, TopicFile,
+    TopicFiles, Update, UpdateStep, Usage, UsageLimit, Verdict, WorktreeChanges, WorktreeInfo,
 };
 
 pub use crate::computers::{

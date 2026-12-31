@@ -47,6 +47,15 @@ message SetupLine {
   string needs = 9;
   // The user said that it is not for this project.
   bool skipped = 10;
+  // An agent can settle it; not there where none can, or has to.
+  SetupAgent agent = 11;
+}
+
+message SetupAgent {
+  // A name for the worktree it would work in.
+  string branch = 1;
+  // What it would be asked, which the user can change before.
+  string request = 2;
 }
 
 enum SetupState {

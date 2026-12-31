@@ -46,6 +46,16 @@ pub struct SetupLine {
     pub needs: String,
     /// The user said that it is not for this project.
     pub skipped: bool,
+    /// An agent can settle it; `None` where none can, or has to.
+    pub agent: Option<SetupAgent>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SetupAgent {
+    /// A name for the worktree it would work in.
+    pub branch: String,
+    /// What it would be asked, which the user can change before.
+    pub request: String,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -97,6 +107,10 @@ fn line_to_wire(line: &SetupLine) -> wire::SetupLine {
         implies: line.implies.clone(),
         needs: line.needs.clone(),
         skipped: line.skipped,
+        agent: line.agent.as_ref().map(|agent| wire::SetupAgent {
+            branch: agent.branch.clone(),
+            request: agent.request.clone(),
+        }),
     }
 }
 
@@ -113,6 +127,10 @@ fn line_from_wire(line: wire::SetupLine) -> SetupLine {
         implies: line.implies,
         needs: line.needs,
         skipped: line.skipped,
+        agent: line.agent.map(|agent| SetupAgent {
+            branch: agent.branch,
+            request: agent.request,
+        }),
     }
 }
 
