@@ -1975,6 +1975,120 @@ fn what_cannot_be_done_with_a_repository_is_said() {
 }
 
 #[test]
+fn the_topics_of_a_project_are_kept_in_its_files() {
+    let sandbox = Sandbox::new();
+    let app = sandbox.repository("app");
+    let topic = |directory: &Path, words: &[&str]| {
+        sandbox.run_in(directory, &[&["topic"][..], words].concat())
+    };
+    let none = "No topic. `gypaete topic --help` says what they are and how one is written.\n";
+    assert_eq!(topic(&app, &["list"]), Run::ok("", none));
+    assert_eq!(
+        topic(
+            &app,
+            &[
+                "new",
+                "La page d'accueil",
+                "--name",
+                "home",
+                "--kind",
+                "look",
+                "--stage",
+                "design",
+                "--lasting",
+                "--goal",
+                "Voir tous les projets.",
+                "--step",
+                "Dessiner",
+                "--step",
+                "Choisir",
+            ]
+        ),
+        Run::ok(".gypaete/topics/home.md\n", "")
+    );
+    let file = app.join(".gypaete/topics/home.md");
+    let text = "# La page d'accueil\n\n- Kind: look\n- Stage: design\n- Meant to last: yes\n\n\
+                Voir tous les projets.\n\n## Steps\n\n- [ ] Dessiner\n- [ ] Choisir\n";
+    assert_eq!(std::fs::read_to_string(&file).expect("the file"), text);
+    assert_eq!(
+        topic(&app, &["new", "Home"]),
+        Run::failed("gypaete: there is a topic \"home\" already\n")
+    );
+    git(&app, &["add", "--all"]);
+    git(&app, &["commit", "--quiet", "--message", "topics"]);
+
+    // In a folder of a worktree, on the files of that worktree and no other.
+    let worktree = sandbox.programs().join("wt");
+    let path = worktree.to_string_lossy();
+    git(&app, &["worktree", "add", "--quiet", "-b", "home", &path]);
+    let deep = worktree.join("src/deep");
+    std::fs::create_dir_all(&deep).expect("a directory");
+    assert_eq!(
+        topic(&deep, &["step", "home", "1"]),
+        Run::ok("home: design, 1 of 2 steps\n", "")
+    );
+    assert_eq!(
+        topic(&deep, &["stage", "home", "prototype"]),
+        Run::ok("home: prototype, 1 of 2 steps\n", "")
+    );
+    assert_eq!(std::fs::read_to_string(&file).expect("the file"), text);
+    assert_eq!(
+        topic(&deep, &["list"]),
+        Run::ok(
+            "TOPIC   STAGE      STEPS   KIND  LASTS  TITLE\n\
+             home *  prototype  1 of 2  look  yes    La page d'accueil\n",
+            "* the branch checked out here works on it\n"
+        )
+    );
+    // The one of the branch, without its name.
+    let shown = topic(&deep, &["show"]);
+    assert_eq!(shown.code, Some(0), "{shown:?}");
+    assert!(
+        shown
+            .stdout
+            .ends_with("\n1. [x] Dessiner\n2. [ ] Choisir\n"),
+        "{shown:?}"
+    );
+    assert_eq!(
+        topic(&app, &["show"]).stderr,
+        "gypaete: no topic is tied to the branch main: `gypaete topic list` has those there are, \
+         and `gypaete topic branch <topic>` ties one\n"
+    );
+
+    // Finished, it is folded; and a mistake is said with its line.
+    assert_eq!(topic(&deep, &["step", "home", "2"]).code, Some(0));
+    assert_eq!(topic(&deep, &["stage", "home", "shipped"]).code, Some(0));
+    assert_eq!(
+        topic(&deep, &["list"]),
+        Run::ok(
+            "",
+            "1 finished: `gypaete topic list --all` shows them too\n"
+        )
+    );
+    assert_eq!(
+        topic(&deep, &["check"]),
+        Run::ok("", "1 topic, nothing to correct.\n")
+    );
+    std::fs::write(&file, text.replace("look", "big")).expect("write the file");
+    assert_eq!(
+        topic(&app, &["check"]),
+        Run {
+            code: Some(1),
+            stdout: ".gypaete/topics/home.md: line 3: \"big\" is not a kind: it is one of \
+                     feature, look, fix, study, maintenance\n"
+                .to_owned(),
+            stderr: String::new(),
+        }
+    );
+    // No daemon was started for any of it.
+    assert!(!sandbox.0.daemon_lock().exists());
+
+    let outside = sandbox.programs().join("outside");
+    std::fs::create_dir_all(&outside).expect("a directory");
+    assert_eq!(topic(&outside, &["list"]).code, Some(1));
+}
+
+#[test]
 fn an_agent_is_told_how_to_say_that_its_worktree_is_ready_and_says_it() {
     let sandbox = Sandbox::new();
     let app = sandbox.repository("app");

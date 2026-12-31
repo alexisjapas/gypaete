@@ -13,6 +13,7 @@ crates/gypaete-client/ what the window and the commands share
 crates/gypaete-proto/ the messages between the programs
 crates/gypaete-agents/ what the agents are told
 crates/gypaete-git/ the use of git
+crates/gypaete-topics/ the topics
 crates/gypaete-link/ the link between computers
 docs/adr/ the decisions
 docs/ the documentation
@@ -20,6 +21,7 @@ README.md the documentation
 AGENTS.md the rules of the agents
 CLAUDE.md the rules of the agents
 scripts/ the scripts
+.gypaete/topics/ the topics
 .gypaete/ what Gypaete runs here
 flake.nix the build
 flake.lock the build

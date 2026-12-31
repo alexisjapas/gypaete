@@ -5,6 +5,8 @@ use std::path::PathBuf;
 
 use gypaete_client::{AgentChoice, REPLACE_OPTION, SessionId};
 
+use crate::topic::{self, TopicCommand};
+
 pub(crate) const USAGE: &str = "\
 Usage: gypaete <command>
 
@@ -112,6 +114,9 @@ Repositories and worktrees:
                             an explanation, beside its terminal: for its
                             agent to type. The Markdown is on the standard
                             input; tell --help says when
+  topic <command>           Read and change the topics of the project, which
+                            are files of its repository: what it works on,
+                            and where that stands. topic --help says how
 
   daemon                    Run the daemon in the foreground; the other
                             commands start one when none is running
@@ -255,6 +260,8 @@ pub(crate) enum Command {
     /// Show the user an explanation, which the standard input has, under
     /// this title.
     Tell(String),
+    /// Read or change the topics of the project.
+    Topic(TopicCommand),
     Daemon {
         /// In the place of the daemon that runs, instead of leaving it
         /// alone.
@@ -404,6 +411,7 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command,
         "ask" => parse_ask(rest),
         "follow" => parse_follow(rest),
         "tell" => parse_tell(rest),
+        "topic" => topic::parse(rest).map(Command::Topic),
         _ => Err(format!("{command:?} is not a command")),
     }
 }
@@ -416,13 +424,13 @@ fn no_arguments(command: &str, rest: &[String]) -> Result<(), String> {
 }
 
 /// The arguments of a command, one at a time.
-struct Arguments {
+pub(crate) struct Arguments {
     command: &'static str,
-    rest: std::vec::IntoIter<String>,
+    pub(crate) rest: std::vec::IntoIter<String>,
 }
 
 /// One argument of a command.
-enum Argument {
+pub(crate) enum Argument {
     /// An option, as it was written, and the value written with it as
     /// `--option=value`, if any.
     Option(String, Option<String>),
@@ -432,14 +440,14 @@ enum Argument {
 }
 
 impl Arguments {
-    fn new(command: &'static str, args: Vec<String>) -> Self {
+    pub(crate) fn new(command: &'static str, args: Vec<String>) -> Self {
         Self {
             command,
             rest: args.into_iter(),
         }
     }
 
-    fn next(&mut self) -> Option<Argument> {
+    pub(crate) fn next(&mut self) -> Option<Argument> {
         let arg = self.rest.next()?;
         Some(if arg == "--" {
             Argument::End
@@ -456,19 +464,19 @@ impl Arguments {
 
     /// The value of an option: the one written with it, or the next
     /// argument.
-    fn value(&mut self, option: &str, inline: Option<String>) -> Result<String, String> {
+    pub(crate) fn value(&mut self, option: &str, inline: Option<String>) -> Result<String, String> {
         inline
             .or_else(|| self.rest.next())
             .ok_or_else(|| format!("{option} expects a value"))
     }
 
-    fn unknown(&self, option: &str) -> String {
+    pub(crate) fn unknown(&self, option: &str) -> String {
         format!("{} has no option {option}", self.command)
     }
 }
 
 /// Checks that an option that takes no value was given none.
-fn flag(option: &str, inline: Option<String>) -> Result<(), String> {
+pub(crate) fn flag(option: &str, inline: Option<String>) -> Result<(), String> {
     match inline {
         Some(_) => Err(format!("{option} takes no value")),
         None => Ok(()),

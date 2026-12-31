@@ -1,0 +1,15 @@
+[package]
+name = "gypaete-topics"
+description = "The topics of a project, one small file each: how they are read, checked and changed"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+thiserror.workspace = true

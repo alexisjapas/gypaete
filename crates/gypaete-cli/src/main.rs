@@ -14,6 +14,7 @@ mod project;
 mod reload;
 mod render;
 mod tell;
+mod topic;
 mod tty;
 
 use std::ffi::OsString;
@@ -91,6 +92,7 @@ fn run(command: Command) -> Result<ExitCode, String> {
     computer::check(&command)?;
     match command {
         Command::Help => print(args::USAGE.trim_end()),
+        Command::Topic(command) => return topic::run(command),
         Command::Version => print(SOFTWARE),
         Command::Daemon { replace } => return daemon(replace),
         Command::DaemonStop if let Some(name) = computer::elsewhere() => {

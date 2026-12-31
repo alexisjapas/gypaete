@@ -2777,6 +2777,7 @@ dependencies = [
  "gypaete-host",
  "gypaete-proto",
  "gypaete-term",
+ "gypaete-topics",
  "log",
  "rustix",
  "serde_json",
@@ -2897,6 +2898,13 @@ dependencies = [
  "bitflags 2.13.2",
  "parking_lot",
  "portable-pty",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "gypaete-topics"
+version = "0.0.0"
+dependencies = [
  "thiserror 2.0.21",
 ]
 
