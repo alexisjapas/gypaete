@@ -11,6 +11,7 @@
 //! such as the thread that owns the state of the daemon, call from another
 //! thread.
 
+mod about;
 mod changes;
 mod cli;
 mod combine;
@@ -134,6 +135,21 @@ pub struct TreeFile {
     pub object: String,
     /// How many bytes that is.
     pub size: u64,
+}
+
+/// Where a copy of a repository is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Remote {
+    pub name: String,
+    /// As it is written in the configuration: it can hold a password.
+    pub address: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tag {
+    pub name: String,
+    /// When it was made, in seconds since 1970; 0 when git does not tell.
+    pub made_at: i64,
 }
 
 /// A merge commit to make, of what [`Git::combine`] found.
@@ -464,5 +480,56 @@ pub trait Git: Send + Sync + fmt::Debug + 'static {
     fn clone_shared(&self, from: &Path, to: &Path, git_dir: &Path) -> Result<(), GitError> {
         let _ = (from, to, git_dir);
         Err(GitError::Refused("this git cannot clone".to_owned()))
+    }
+
+    /// The copies of the repository that `directory` knows. None of them is
+    /// asked anything.
+    fn remotes(&self, directory: &Path) -> Result<Vec<Remote>, GitError> {
+        let _ = directory;
+        Err(GitError::Refused("this git cannot list remotes".to_owned()))
+    }
+
+    /// Those of `paths`, given from `directory`, that git is told to leave
+    /// out. They do not have to exist.
+    fn ignored(&self, directory: &Path, paths: &[&str]) -> Result<Vec<String>, GitError> {
+        let _ = (directory, paths);
+        Err(GitError::Refused(
+            "this git cannot tell what is ignored".to_owned(),
+        ))
+    }
+
+    /// The tags of `commit` and of what leads to it, the last one made first,
+    /// no more than `most` of them.
+    fn tags(&self, directory: &Path, commit: &str, most: usize) -> Result<Vec<Tag>, GitError> {
+        let _ = (directory, commit, most);
+        Err(GitError::Refused("this git cannot list tags".to_owned()))
+    }
+
+    /// How many of the commits that lead to `commit`, itself included, are in
+    /// no branch of a remote, as far as git heard of it.
+    fn unpublished(&self, directory: &Path, commit: &str, remote: &str) -> Result<u64, GitError> {
+        let _ = (directory, commit, remote);
+        Err(GitError::Refused("this git cannot count".to_owned()))
+    }
+
+    /// The first lines of the messages of the commits that lead to `commit`
+    /// and not to `since`, the newest first, no more than `most` of them and
+    /// without the merges.
+    fn subjects(
+        &self,
+        directory: &Path,
+        commit: &str,
+        since: Option<&str>,
+        most: usize,
+    ) -> Result<Vec<String>, GitError> {
+        let _ = (directory, commit, since, most);
+        Err(GitError::Refused("this git cannot read commits".to_owned()))
+    }
+
+    /// The branch that a remote says is its main one, as of when it was
+    /// cloned. `None` when git was not told.
+    fn main_branch(&self, directory: &Path, remote: &str) -> Result<Option<String>, GitError> {
+        let _ = (directory, remote);
+        Err(GitError::Refused("this git cannot read refs".to_owned()))
     }
 }

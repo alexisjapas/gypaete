@@ -8,7 +8,7 @@ use std::sync::OnceLock;
 
 use crate::{
     Against, Branches, Change, Changes, Checkout, Combined, Git, GitError, Lines, MINIMUM_VERSION,
-    Made, MergeCommit, Part, Published, TreeFile, Version, Worktree, porcelain,
+    Made, MergeCommit, Part, Published, Remote, Tag, TreeFile, Version, Worktree, porcelain,
 };
 
 /// Variables that point git at a repository. Whoever started the daemon may
@@ -461,6 +461,36 @@ impl Git for GitCli {
         self.check_version()?;
         let output = self.run(command)?;
         refusal(&output)
+    }
+
+    fn remotes(&self, directory: &Path) -> Result<Vec<Remote>, GitError> {
+        self.list_remotes(directory)
+    }
+
+    fn ignored(&self, directory: &Path, paths: &[&str]) -> Result<Vec<String>, GitError> {
+        self.ignored_of(directory, paths)
+    }
+
+    fn tags(&self, directory: &Path, commit: &str, most: usize) -> Result<Vec<Tag>, GitError> {
+        self.list_tags(directory, commit, most)
+    }
+
+    fn unpublished(&self, directory: &Path, commit: &str, remote: &str) -> Result<u64, GitError> {
+        self.count_unpublished(directory, commit, remote)
+    }
+
+    fn subjects(
+        &self,
+        directory: &Path,
+        commit: &str,
+        since: Option<&str>,
+        most: usize,
+    ) -> Result<Vec<String>, GitError> {
+        self.read_subjects(directory, commit, since, most)
+    }
+
+    fn main_branch(&self, directory: &Path, remote: &str) -> Result<Option<String>, GitError> {
+        self.find_main_branch(directory, remote)
     }
 }
 

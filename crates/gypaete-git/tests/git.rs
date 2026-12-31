@@ -1273,3 +1273,51 @@ fn the_files_of_a_folder_are_read_from_many_commits_at_once() {
     assert_eq!(blobs.len(), 700);
     assert!(fixture.git.blobs(&repo, &["nothing"]).is_err());
 }
+
+#[test]
+fn what_a_repository_has_around_its_branches_is_told() {
+    let fixture = Fixture::new();
+    let (repo, git) = (fixture.repo(), &fixture.git);
+    assert_eq!(git.remotes(&repo).expect("git answers"), []);
+    assert_eq!(git.main_branch(&repo, "origin").expect("git answers"), None);
+
+    // What is not there can be ignored, and what is kept by mistake.
+    let asked = ["target/x", "node_modules/x", "README"];
+    assert_eq!(git.ignored(&repo, &asked).expect("told"), [""; 0]);
+    std::fs::write(repo.join(".gitignore"), "/target/\nREADME\n").expect("written");
+    let ignored = git.ignored(&repo, &asked).expect("told");
+    assert_eq!(ignored, ["target/x", "README"]);
+
+    // The tags that lead there, and no others.
+    fixture.run(&["tag", "v0.1.0"]);
+    fixture.commit("feat: more");
+    let commit = fixture.run(&["rev-parse", "HEAD"]);
+    let names = |commit: &str| -> Vec<String> {
+        let tags = git.tags(&repo, commit, 10).expect("listed");
+        tags.into_iter().map(|tag| tag.name).collect()
+    };
+    fixture.run(&["branch", "aside"]);
+    fixture.commit("fix: less");
+    fixture.run(&["tag", "later"]);
+    assert_eq!(names(&commit), ["v0.1.0"]);
+    assert_eq!(names("HEAD").len(), 2);
+    let since = |tag, most| git.subjects(&repo, "HEAD", tag, most).expect("read");
+    let all = ["fix: less", "feat: more", "first"];
+    assert_eq!(since(None, 10), all);
+    assert_eq!(since(Some("refs/tags/v0.1.0"), 10), all[..2]);
+    assert_eq!(since(None, 1), all[..1]);
+
+    // A copy that has only what was there before.
+    let hub = fixture.root.join("hub.git");
+    let hub = hub.to_str().expect("a readable path");
+    fixture.run(&["init", "--quiet", "--bare", hub]);
+    fixture.run(&["remote", "add", "origin", hub]);
+    let remotes = git.remotes(&repo).expect("told");
+    assert_eq!((&*remotes[0].name, &*remotes[0].address), ("origin", hub));
+    assert_eq!(git.unpublished(&repo, "HEAD", "origin").expect("told"), 3);
+    fixture.run(&["push", "--quiet", "origin", "aside:main"]);
+    assert_eq!(git.unpublished(&repo, "HEAD", "origin").expect("told"), 1);
+    fixture.run(&["remote", "set-head", "origin", "main"]);
+    let main = git.main_branch(&repo, "origin").expect("told");
+    assert_eq!(main.as_deref(), Some("main"));
+}
