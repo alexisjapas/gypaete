@@ -16,8 +16,19 @@ that is fast and fluid. The computer stays the main cockpit.
 - [ ] The status of the agents, and their terminals
 - [ ] Answer an agent that waits
 
+## What is decided
+
+By the owner, on 2026-12-31:
+
+- It opens on what waits for them.
+- A command can be allowed from the phone: once, and shown whole.
+- A merge can be asked from the phone. Advised: a branch that was reviewed, has
+  no conflict, and is not pushed by it.
+- Android first. An iPhone stays possible, each platform with a client of its
+  own over the same core (ADR-0008).
+- It works away from home, simply.
+
 ## What it waits for
 
 The page of a project, the topics and the home of all projects come before it,
-as decided on 2026-12-31. The core is decided (ADR-0008), and nothing of the
-client is built.
+and so does the connection away from home. Nothing of the client is built.
