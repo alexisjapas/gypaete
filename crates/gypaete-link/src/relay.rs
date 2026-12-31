@@ -9,17 +9,19 @@
 //! permanent timer here.
 
 use std::collections::BTreeSet;
-use std::net::SocketAddr;
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
 use iroh::endpoint::{NetReportConfig, presets};
-use iroh::{Endpoint, RelayConfig, RelayMap, RelayMode, RelayUrl, SecretKey, Watcher as _};
+use iroh::{
+    Endpoint, EndpointAddr, RelayConfig, RelayMap, RelayMode, RelayUrl, SecretKey, Watcher as _,
+};
 use tokio::sync::watch;
 use tokio::time::Instant;
 
 use crate::book::Book;
-use crate::link::Link;
+use crate::link::{Link, is_of_here};
 
 /// What stands for the public relays in the list the user types.
 pub(crate) const PUBLIC: &str = "public";
@@ -185,7 +187,7 @@ impl Keeper {
     async fn follow(&mut self, link: &Link) {
         // The one that was just lost, which is tried after the others.
         let mut lost: Option<RelayUrl> = None;
-        loop {
+        'rounds: loop {
             let list = self.book.borrow_and_update().relays();
             let Some(first) = list.first().cloned() else {
                 // A list with nothing in it: the endpoint is bound again
@@ -199,9 +201,18 @@ impl Keeper {
                 .chain(lost.iter().filter(|lost| list.contains(lost)))
             {
                 self.take(url).await;
-                if tokio::time::timeout(PATIENCE, connected(&self.endpoint, url, true)).await
-                    == Ok(true)
-                {
+                let answers = tokio::select! {
+                    answers = tokio::time::timeout(PATIENCE, connected(&self.endpoint, url, true)) => {
+                        answers == Ok(true)
+                    }
+                    // None could answer without a network: from the first
+                    // again on this one.
+                    () = self.network.changed() => {
+                        lost = None;
+                        continue 'rounds;
+                    }
+                };
+                if answers {
                     found = Some(url.clone());
                     break;
                 }
@@ -349,16 +360,26 @@ impl Again {
 }
 
 /// The addresses of this computer on its networks, as iroh sees them
-/// change.
+/// change. Not the one a relay sees it come from, whose port can be another
+/// at each look.
 struct Network {
     endpoint: Endpoint,
-    known: BTreeSet<SocketAddr>,
+    known: BTreeSet<IpAddr>,
+}
+
+/// Those of `addresses` that this computer has itself.
+fn of_here(addresses: &EndpointAddr) -> BTreeSet<IpAddr> {
+    let addresses = addresses.ip_addrs();
+    addresses
+        .filter(|address| is_of_here(address))
+        .map(|address| address.ip())
+        .collect()
 }
 
 impl Network {
     fn of(endpoint: &Endpoint) -> Self {
         Self {
-            known: endpoint.addr().ip_addrs().copied().collect(),
+            known: of_here(&endpoint.addr()),
             endpoint: endpoint.clone(),
         }
     }
@@ -366,7 +387,7 @@ impl Network {
     async fn changed(&mut self) {
         let mut addresses = self.endpoint.watch_addr();
         loop {
-            let now: BTreeSet<SocketAddr> = addresses.get().ip_addrs().copied().collect();
+            let now = of_here(&addresses.get());
             // One that goes alone is not a network to try the relays on.
             let is_new = !now.is_subset(&self.known);
             self.known = now;

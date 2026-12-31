@@ -16,7 +16,8 @@ use std::time::Duration;
 use gypaete_proto::local::RuntimeDir;
 use iroh::address_lookup::AddrFilter;
 use iroh::endpoint::{
-    AfterHandshakeOutcome, Connection, ConnectionError, EndpointHooks, Side, VarInt, presets,
+    AfterHandshakeOutcome, ConnectError, ConnectingError, Connection, ConnectionError,
+    EndpointHooks, Side, TransportErrorCode, VarInt, presets,
 };
 use iroh::{Endpoint, EndpointAddr, PublicKey, RelayUrl, SecretKey, TransportAddr};
 use n0_future::StreamExt as _;
@@ -45,6 +46,10 @@ const DIAL_PATIENCE: Duration = Duration::from_secs(10);
 /// other relays of its list are asked.
 const DIRECT_FIRST: Duration = Duration::from_secs(1);
 const LAST_RELAY_FIRST: Duration = Duration::from_secs(2);
+
+/// How long an endpoint that is closing is given before the one that takes
+/// its place is dialed.
+const CLOSING_WAIT: Duration = Duration::from_millis(100);
 
 /// How long a connection that was made to tell another computer where this
 /// one is stays, for a client to use it.
@@ -1248,7 +1253,20 @@ impl Link {
                     .chain(relays.map(TransportAddr::Relay)),
             );
             let is_nowhere = target.is_empty();
-            match tokio::time::timeout(patience, endpoint.connect(target, LINK_ALPN)).await {
+            let connecting = async {
+                loop {
+                    match endpoint.connect(target.clone(), LINK_ALPN).await {
+                        // An endpoint of that computer that is closing, as
+                        // when it is opened again: the next one is there in
+                        // a moment.
+                        Err(error) if is_closing(&error) => {
+                            tokio::time::sleep(CLOSING_WAIT).await;
+                        }
+                        done => return done,
+                    }
+                }
+            };
+            match tokio::time::timeout(patience, connecting).await {
                 Ok(Ok(connection)) => return Ok(connection),
                 // Said as of one that does not answer: nobody knows where it is.
                 Ok(Err(_)) if is_nowhere => failed = None,
@@ -1343,6 +1361,21 @@ impl Link {
     }
 }
 
+/// Whether nobody answered but an endpoint that takes no connection any
+/// more.
+fn is_closing(error: &ConnectError) -> bool {
+    let closed = match error {
+        ConnectError::Connection { source, .. }
+        | ConnectError::Connecting {
+            source: ConnectingError::ConnectionError { source, .. },
+            ..
+        } => source,
+        _ => return false,
+    };
+    matches!(closed, ConnectionError::ConnectionClosed(close)
+        if close.error_code == TransportErrorCode::CONNECTION_REFUSED)
+}
+
 /// Whether what a connection carries goes through a relay now; `None`
 /// before it has any path.
 fn goes_through_relay(connection: &Connection) -> Option<bool> {
@@ -1371,7 +1404,7 @@ pub(crate) fn relays_said(message: &Value) -> Vec<RelayUrl> {
 
 /// Whether an address is one of this computer on its own networks, and not
 /// the one a relay sees it come from: only its own can be bound.
-fn is_of_here(address: &SocketAddr) -> bool {
+pub(crate) fn is_of_here(address: &SocketAddr) -> bool {
     let address = match address {
         SocketAddr::V4(_) => SocketAddr::new(address.ip(), 0),
         SocketAddr::V6(v6) => {

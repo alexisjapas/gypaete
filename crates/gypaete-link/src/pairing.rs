@@ -172,13 +172,14 @@ impl Peer {
     /// What is sent but not yet read there is dropped when the connection
     /// closes, a "no" included: each end finishes what it says only once it
     /// has heard what it needs, so its end of the stream comes after that.
+    /// The wait covers a few packets sent again on a computer that is busy.
     async fn end(mut self) {
         let _ = self.send.finish();
         let drained = async {
             let mut buffer = [0; 1024];
             while matches!(self.recv.read(&mut buffer).await, Ok(1..)) {}
         };
-        let _ = tokio::time::timeout(Duration::from_secs(5), drained).await;
+        let _ = tokio::time::timeout(KEPT_PATIENCE, drained).await;
         self.connection.close(close_code(close::DONE), b"done");
     }
 }

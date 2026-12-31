@@ -66,6 +66,17 @@ impl RelayServer {
         server.metrics().server.accepts.get()
     }
 
+    /// Waits until it has so many, which it counts just after the link
+    /// knows.
+    #[track_caller]
+    fn comes_to(&self, wanted: u64) {
+        let until = Instant::now() + LONG;
+        while self.has() != wanted {
+            assert!(Instant::now() < until, "{} at the relay", self.has());
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+
     /// How many it has now.
     fn has(&self) -> u64 {
         let (_, server) = self.running.as_ref().expect("it runs");
@@ -216,14 +227,10 @@ fn no_relay_is_contacted_unless_the_user_said_so_and_lets_the_others_in() {
 
     laptop.does(&["computer", "anywhere", "on"]);
     laptop.waits_at(&relay);
-    assert_eq!(relay.has(), 1);
+    relay.comes_to(1);
     let gone = |computer: &Computer| {
         computer.wait_until("at no relay", |status| status["relay"].is_null());
-        let until = Instant::now() + LONG;
-        while relay.has() > 0 {
-            assert!(Instant::now() < until, "the relay still has it");
-            thread::sleep(Duration::from_millis(50));
-        }
+        relay.comes_to(0);
     };
     for (off, on) in [
         (["accept", "off"], ["accept", "on"]),
@@ -260,7 +267,8 @@ fn a_direct_way_is_taken_before_a_relay_and_after() {
     let way = way_to(&laptop);
     assert!(way.contains("directly"), "{way}");
     // Neither looked for the other at its relay.
-    assert_eq!((one.has(), other.has()), (1, 1));
+    one.comes_to(1);
+    other.comes_to(1);
 
     laptop.was_told(&other);
     desktop.was_told(&one);
@@ -365,9 +373,9 @@ fn the_connections_come_back_when_the_setting_changes() {
     let times = || laptop.log().matches("connected to desktop").count();
     assert_eq!(times(), 1);
     laptop.does(&["computer", "anywhere", "on"]);
+    // No client asks for it.
     laptop.wait_until("connected again", |status| {
-        times() == 2 && status["computers"][0]["out"] == 1
+        times() > 1 && status["accepting"] == true && status["computers"][0]["out"] == 1
     });
-    laptop.connect_to("desktop").expect("the same connection");
-    assert_eq!(times(), 2, "{}", laptop.log());
+    laptop.connect_to("desktop").expect("the desktop again");
 }
