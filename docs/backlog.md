@@ -50,6 +50,11 @@ Found by the reviews of 2026-12-31, none of them serious:
 - The number of topic files that were left out can be too high, and in a very
   large folder a topic tied by its `Branch:` line only is not read first.
 
+### Two tabs opened at once
+
+Seen in a test on 2026-12-31: on a busy computer, a second tab opened right
+after the first can make the window lose the first one.
+
 ### Tests that fail now and then under load
 
 - `merge_waits_for_a_reviewer_at_work_and_comes_back_whatever_ends_it` has to
@@ -57,3 +62,4 @@ Found by the reviews of 2026-12-31, none of them serious:
 - `a_new_worktree_is_set_up_before_its_program_starts`, seen once.
 - `a_line_with_another_secret_is_refused_and_ends_the_pairing`, seen once,
   cause unknown.
+- `a_pairing_ends_when_its_time_has_passed`, seen once.
