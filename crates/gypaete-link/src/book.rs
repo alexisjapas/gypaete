@@ -14,8 +14,10 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gypaete_proto::local::is_computer_name;
-use iroh::{PublicKey, SecretKey};
+use iroh::{PublicKey, RelayUrl, SecretKey};
 use serde_json::{Value, json};
+
+use crate::relay;
 
 /// The UDP port a computer accepts on, unless its book says another: the
 /// same one each time, so that a firewall needs one rule (ADR 0050).
@@ -220,6 +222,12 @@ pub(crate) struct Book {
     /// way, no port bound, nothing sent or listened to on the network.
     /// `accepting` is kept, for when it is left.
     pub(crate) offline: bool,
+    /// Whether this computer is reached from other networks, and reaches
+    /// the others there, through a relay when it has to (ADR 0068). `None`
+    /// until the user says: no relay is contacted then either.
+    pub(crate) anywhere: Option<bool>,
+    /// The relays, in order, when they are not the public ones.
+    pub(crate) own_relays: Option<Vec<RelayUrl>>,
     pub(crate) computers: Vec<Computer>,
 }
 
@@ -231,6 +239,8 @@ impl Default for Book {
             bind: Vec::new(),
             local_network: true,
             offline: false,
+            anywhere: None,
+            own_relays: None,
             computers: Vec::new(),
         }
     }
@@ -251,9 +261,27 @@ pub(crate) struct Computer {
     /// Whether the user disconnected it here (ADR 0062): it is refused,
     /// both ways, until it is connected again.
     pub(crate) disconnected: bool,
+    /// The relays it said it can be found at: the one it was at first, then
+    /// those of its list. None when it uses none, or never said.
+    pub(crate) relays: Vec<RelayUrl>,
 }
 
 impl Book {
+    /// The relays of this computer, in order.
+    pub(crate) fn relays(&self) -> Vec<RelayUrl> {
+        self.own_relays.clone().unwrap_or_else(relay::public)
+    }
+
+    /// Whether a relay is used: when the user said so, and only for as long
+    /// as the paired computers are let in (ADR 0068).
+    pub(crate) fn uses_relays(&self) -> bool {
+        self.anywhere == Some(true)
+            && self.accepting
+            && !self.offline
+            && !self.computers.is_empty()
+            && self.own_relays.as_ref().is_none_or(|own| !own.is_empty())
+    }
+
     pub(crate) fn computer(&self, key: &PublicKey) -> Option<&Computer> {
         self.computers.iter().find(|computer| computer.key == *key)
     }
@@ -337,6 +365,18 @@ impl Book {
         if let Some(offline) = value.get("offline") {
             book.offline = offline.as_bool().ok_or("offline is not true or false")?;
         }
+        if let Some(anywhere) = value.get("anywhere") {
+            book.anywhere = Some(anywhere.as_bool().ok_or("anywhere is not true or false")?);
+        }
+        if let Some(relays) = value.get("relays") {
+            let relays = relays
+                .as_array()
+                .ok_or("relays is not a list")?
+                .iter()
+                .map(|relay| relay.as_str().ok_or("relays holds what is not an address"))
+                .collect::<Result<Vec<_>, _>>()?;
+            book.own_relays = Some(relay::list(relays)?);
+        }
         for (n, computer) in value
             .get("computers")
             .map(|list| list.as_array().ok_or("computers is not a list"))
@@ -365,6 +405,12 @@ impl Book {
         });
         if !self.bind.is_empty() {
             value["bind"] = self.bind.iter().map(ToString::to_string).collect();
+        }
+        if let Some(anywhere) = self.anywhere {
+            value["anywhere"] = Value::Bool(anywhere);
+        }
+        if let Some(relays) = &self.own_relays {
+            value["relays"] = relays.iter().map(ToString::to_string).collect();
         }
         let mut text = serde_json::to_string_pretty(&value).unwrap_or_default();
         text.push('\n');
@@ -401,6 +447,15 @@ impl Computer {
                 .as_bool()
                 .ok_or(format!("disconnected of {name} is not true or false"))?,
         };
+        // What another computer said, and not what the user typed: what
+        // cannot be read of it is left out.
+        let relays = value
+            .get("relays")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|relay| relay::parse(relay.as_str()?).ok())
+            .collect();
         Ok(Self {
             name,
             key,
@@ -408,18 +463,23 @@ impl Computer {
             connected: number("connected"),
             addresses,
             disconnected,
+            relays,
         })
     }
 
     fn to_value(&self) -> Value {
-        json!({
+        let mut value = json!({
             "name": self.name,
             "key": self.key.to_string(),
             "paired": self.paired,
             "connected": self.connected,
             "addresses": self.addresses.iter().map(ToString::to_string).collect::<Vec<_>>(),
             "disconnected": self.disconnected,
-        })
+        });
+        if !self.relays.is_empty() {
+            value["relays"] = self.relays.iter().map(ToString::to_string).collect();
+        }
+        value
     }
 }
 
@@ -527,6 +587,7 @@ mod tests {
             connected: 2,
             addresses: vec!["192.168.1.2:7393".parse().expect("an address")],
             disconnected: false,
+            relays: Vec::new(),
         }
     }
 
@@ -541,10 +602,13 @@ mod tests {
             bind: vec!["127.0.0.1".parse().expect("an address")],
             local_network: false,
             offline: true,
+            anywhere: Some(true),
+            own_relays: Some(relay::list(["https://relay.example.org", "public"]).expect("a list")),
             computers: vec![
                 computer("desktop"),
                 Computer {
                     disconnected: true,
+                    relays: relay::public(),
                     ..computer("laptop")
                 },
             ],
@@ -568,6 +632,8 @@ mod tests {
             r#"{"computers": [{"name": "desktop", "key": "not a key"}]}"#,
             r#"{"computers": 3}"#,
             r#"{"accepting": "yes"}"#,
+            r#"{"anywhere": "yes"}"#,
+            r#"{"relays": ["http://relay.example.org"]}"#,
         ] {
             assert!(Book::parse(text).is_err(), "{text}");
         }
@@ -577,6 +643,31 @@ mod tests {
             ..Book::default()
         };
         assert!(Book::parse(&twice.to_text()).is_err());
+    }
+
+    /// No relay is contacted before the user said so, nor while nobody is
+    /// let in (ADR 0068). A list of an earlier version says nothing of it.
+    #[test]
+    fn a_relay_is_used_only_when_the_user_said_so_and_the_others_come_in() {
+        let mut book = Book::parse(r#"{"accepting": true, "port": 7393}"#).expect("a book");
+        assert_eq!(book.anywhere, None);
+        assert_eq!(book.relays(), relay::public());
+        assert!(!book.uses_relays());
+        book.computers.push(computer("desktop"));
+        assert!(!book.uses_relays());
+        book.anywhere = Some(true);
+        assert!(book.uses_relays());
+        for off in [
+            |book: &mut Book| book.anywhere = Some(false),
+            |book: &mut Book| book.accepting = false,
+            |book: &mut Book| book.offline = true,
+            |book: &mut Book| book.computers.clear(),
+            |book: &mut Book| book.own_relays = Some(Vec::new()),
+        ] {
+            let mut book = book.clone();
+            off(&mut book);
+            assert!(!book.uses_relays());
+        }
     }
 
     #[test]

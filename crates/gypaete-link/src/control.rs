@@ -122,6 +122,19 @@ async fn handle(link: Arc<Link>, stream: UnixStream) {
             };
             let _ = lines::write(&mut write, &answer).await;
         }
+        Some("anywhere") => {
+            let answer = match request.get("on").and_then(Value::as_bool) {
+                Some(on) => {
+                    change(&link, move |book| {
+                        book.anywhere = Some(on);
+                        Ok(())
+                    })
+                    .await
+                }
+                None => json!({"error": "say whether to be reached from anywhere, with on"}),
+            };
+            let _ = lines::write(&mut write, &answer).await;
+        }
         Some(asked @ ("disconnect" | "connect")) => {
             let disconnected = asked == "disconnect";
             let answer = match name {

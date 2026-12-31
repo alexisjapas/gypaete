@@ -20,6 +20,9 @@ use std::time::{Duration, Instant};
 use gypaete_client::{Client, ClientEvent};
 use gypaete_proto::local::RuntimeDir;
 
+#[path = "link/relays.rs"]
+mod relays;
+
 const LINK: &str = env!("CARGO_BIN_EXE_gypaete-link");
 
 /// The longest a test waits for something that comes at once.
@@ -128,6 +131,8 @@ impl Computer {
             .env("XDG_RUNTIME_DIR", self.root.join("xdg"))
             .env("GYPAETE_RUNTIME_DIR", self.runtime().path())
             .env("GYPAETE_BIN", gypaete())
+            // The relays of the tests come back within seconds.
+            .env("GYPAETE_LINK_RELAY_WAIT_MS", "500")
             .env("GYPAETE_LOG", "debug");
         if !self.users {
             command.env("GYPAETE_DATA_DIR", self.data());

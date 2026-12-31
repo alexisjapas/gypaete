@@ -18,6 +18,7 @@ mod lines;
 mod link;
 mod nearby;
 mod pairing;
+mod relay;
 mod watch;
 
 use std::fs::File;
@@ -56,6 +57,14 @@ Usage: gypaete-link <command>
                             still reaches them
   computer offline on|off   Go offline, or leave it: no connection either
                             way, and nothing on the network
+  computer anywhere on|off  Reach the paired computers and be reached from
+                            other networks too, through a relay when there
+                            is no direct way; off, no relay is contacted
+  computer relays           List the relays, in order: the first that
+                            answers is used
+  computer relays set <address>...
+                            Set them; `public` stands for the public ones,
+                            as in `relays set https://relay.example.org public`
   computer disconnect <name>...
                             Refuse computers, both ways, until they are
                             connected again; they are not forgotten
@@ -80,6 +89,10 @@ fn main() -> ExitCode {
         ["computer", "accept", "off"] => accept(false),
         ["computer", "offline", "on"] => offline(true),
         ["computer", "offline", "off"] => offline(false),
+        ["computer", "anywhere", "on"] => anywhere(true),
+        ["computer", "anywhere", "off"] => anywhere(false),
+        ["computer", "relays"] => relays(),
+        ["computer", "relays", "set", list @ ..] if !list.is_empty() => set_relays(list),
         ["computer", "disconnect", names @ ..] if !names.is_empty() => disconnect(names, true),
         ["computer", "connect", names @ ..] if !names.is_empty() => disconnect(names, false),
         ["-h" | "--help" | "help"] => {
@@ -337,12 +350,126 @@ fn pair(words: &[&str]) -> Result<ExitCode, String> {
                      `gypaete computer list` there tells."
                 );
             }
+            ask_anywhere()?;
             return Ok(ExitCode::SUCCESS);
         } else if let Some(why) = text(&message, "ended") {
             println!("Not paired: {why}.");
             return Ok(ExitCode::FAILURE);
         }
     }
+}
+
+/// What the relays learn, which is said wherever the user is asked.
+const WHAT_A_RELAY_SEES: &str = "On different networks they meet at a relay, which sees their \
+                                 addresses, when they are connected and how much they exchange, \
+                                 never what";
+
+/// Asks once whether this computer reaches the others from anywhere, with
+/// yes chosen beforehand (ADR 0068). Somebody who is not in front of a
+/// terminal is not asked: nothing is contacted until they say so.
+fn ask_anywhere() -> Result<(), String> {
+    if files().read()?.anywhere.is_some() {
+        return Ok(());
+    }
+    if !io::stdin().is_terminal() {
+        println!("{}", anywhere_in_words(None));
+        return Ok(());
+    }
+    println!(
+        "\nReach each other from anywhere? {WHAT_A_RELAY_SEES}.\nType yes or no, then Enter; Enter alone is yes."
+    );
+    print!("> ");
+    let _ = io::stdout().flush();
+    let mut typed = String::new();
+    // Nothing at all is no answer: it is asked again on the page of the
+    // computers.
+    if io::stdin()
+        .lock()
+        .read_line(&mut typed)
+        .is_ok_and(|read| read > 0)
+        && let Some(on) = yes_unless_no(&typed)
+    {
+        let _done = anywhere(on)?;
+    }
+    Ok(())
+}
+
+/// What was typed to a question whose answer is yes unless something else is
+/// said; `None` for what is neither.
+fn yes_unless_no(typed: &str) -> Option<bool> {
+    match typed.trim().to_lowercase().as_str() {
+        "" | "yes" | "y" => Some(true),
+        "no" | "n" => Some(false),
+        _ => None,
+    }
+}
+
+/// Whether this computer is reached from other networks, for the list.
+fn anywhere_in_words(said: Option<bool>) -> String {
+    match said {
+        None => format!(
+            "The computers reach each other on the same network only. From anywhere? \
+             `gypaete computer anywhere on`, or `off` not to be asked again. {WHAT_A_RELAY_SEES}."
+        ),
+        Some(false) => "They reach each other on the same network only: `gypaete computer \
+                        anywhere on` changes it."
+            .to_owned(),
+        Some(true) => "They reach each other from anywhere.".to_owned(),
+    }
+}
+
+fn anywhere(on: bool) -> Result<ExitCode, String> {
+    let book = files().change(|book| {
+        book.anywhere = Some(on);
+        Ok(book.clone())
+    })?;
+    let _ = ask(json!({"ask": "reload"}), false);
+    if !on {
+        println!(
+            "No relay is contacted: this computer and the paired ones reach each other on the \
+             same network only."
+        );
+    } else {
+        println!(
+            "This computer and the paired ones reach each other from anywhere, once it is said \
+             on each. {WHAT_A_RELAY_SEES}."
+        );
+        if book.offline || !book.accepting {
+            println!("Not while this computer lets nobody in: no relay is contacted then.");
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn relays() -> Result<ExitCode, String> {
+    let book = files().read()?;
+    let status = ask(json!({"ask": "status"}), false)?;
+    let used = status.as_ref().and_then(|status| text(status, "relay"));
+    for relay in book.relays() {
+        let name = relay::name(&relay);
+        let now = if used == Some(&name) {
+            "  used now"
+        } else {
+            ""
+        };
+        println!("{relay}{now}");
+    }
+    if !book.uses_relays() {
+        println!("None is contacted now.");
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn set_relays(list: &[&str]) -> Result<ExitCode, String> {
+    let list = relay::list(list.iter().copied())?;
+    files().change(|book| {
+        // The public ones are those of the version that runs, unless the
+        // user has a list of their own.
+        book.own_relays = (list != relay::public()).then_some(list);
+        Ok(())
+    })?;
+    let _ = ask(json!({"ask": "reload"}), false);
+    relays()
 }
 
 fn list() -> Result<ExitCode, String> {
@@ -356,7 +483,12 @@ fn list() -> Result<ExitCode, String> {
             .iter()
             .find(|computer| text(computer, "name") == Some(name))?;
         let count = |way| computer.get(way).and_then(Value::as_u64).unwrap_or(0);
-        Some((count("in"), count("out")))
+        let through = match computer.get("through_relay").and_then(Value::as_bool) {
+            Some(true) => ", through a relay",
+            Some(false) => ", directly",
+            None => "",
+        };
+        Some((count("in"), count("out"), through))
     };
     match &status {
         _ if book.offline => println!(
@@ -390,15 +522,24 @@ fn list() -> Result<ExitCode, String> {
         println!("No computer is paired with this one.");
         return Ok(ExitCode::SUCCESS);
     }
+    println!("{}", anywhere_in_words(book.anywhere));
+    if book.uses_relays()
+        && let Some(status) = &status
+    {
+        match text(status, "relay") {
+            Some(relay) => println!("This one is at the relay {relay}."),
+            None => println!("No relay answers now: this one is reached on its network only."),
+        }
+    }
     println!();
     let mut rows = vec![["NAME", "NOW", "LAST CONNECTED", "PAIRED"].map(str::to_owned)];
     for computer in &book.computers {
         let now = match connected(&computer.name) {
             _ if computer.disconnected => "disconnected here".to_owned(),
-            Some((0, 0)) | None => "-".to_owned(),
-            Some((inward, 0)) => format!("it reaches this one ({inward})"),
-            Some((0, _)) => "reached".to_owned(),
-            Some(_) => "both ways".to_owned(),
+            Some((0, 0, _)) | None => "-".to_owned(),
+            Some((inward, 0, through)) => format!("it reaches this one ({inward}){through}"),
+            Some((0, _, through)) => format!("reached{through}"),
+            Some((_, _, through)) => format!("both ways{through}"),
         };
         let when = |ms: u64| {
             if ms == 0 {
@@ -532,6 +673,20 @@ fn disconnect(names: &[&str], disconnected: bool) -> Result<ExitCode, String> {
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enter_alone_is_yes_and_what_is_neither_is_no_answer() {
+        for yes in ["\n", "yes\n", "Y\n"] {
+            assert_eq!(yes_unless_no(yes), Some(true), "{yes:?}");
+        }
+        assert_eq!(yes_unless_no("no\n"), Some(false));
+        assert_eq!(yes_unless_no("what?\n"), None);
+    }
 }
 
 mod logger {

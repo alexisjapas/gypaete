@@ -25,7 +25,7 @@ use std::time::Duration;
 
 use gypaete_proto::local::is_computer_name;
 use iroh::endpoint::{Connection, RecvStream, SendStream};
-use iroh::{EndpointAddr, TransportAddr};
+use iroh::{EndpointAddr, RelayUrl, TransportAddr};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncReadExt, AsyncWrite, BufReader};
 use tokio::sync::{mpsc, oneshot};
@@ -34,7 +34,7 @@ use tokio::time::Instant;
 use crate::book::{Computer, now};
 use crate::code::{self, Code, Line, Nonce, Secret};
 use crate::lines::{self, text};
-use crate::link::{Link, PAIR_ALPN, close, code as close_code};
+use crate::link::{Link, PAIR_ALPN, close, code as close_code, relays_said};
 
 /// How long pairing waits for the other computer and for the user.
 pub(crate) const PATIENCE: Duration = Duration::from_secs(120);
@@ -122,6 +122,23 @@ fn bytes<const N: usize>(message: &Value, field: &str) -> Option<[u8; N]> {
     code::unhex(text(message, field)?)?.try_into().ok()
 }
 
+/// What an end tells of itself for the other to find it: where it accepts,
+/// and its relays when it uses some (ADR 0068), which an earlier version does
+/// not read.
+struct Found {
+    addresses: Vec<SocketAddr>,
+    relays: Vec<RelayUrl>,
+}
+
+impl Found {
+    fn of(message: &Value) -> Self {
+        Self {
+            addresses: addresses(message),
+            relays: relays_said(message),
+        }
+    }
+}
+
 /// The stream two ends pair on.
 struct Peer {
     send: SendStream,
@@ -161,7 +178,7 @@ impl Peer {
             let mut buffer = [0; 1024];
             while matches!(self.recv.read(&mut buffer).await, Ok(1..)) {}
         };
-        let _ = tokio::time::timeout(Duration::from_secs(2), drained).await;
+        let _ = tokio::time::timeout(Duration::from_secs(5), drained).await;
         self.connection.close(close_code(close::DONE), b"done");
     }
 }
@@ -213,7 +230,7 @@ async fn keep(
     peer: &mut Peer,
     offered: String,
     wanted: Option<String>,
-    addresses: Vec<SocketAddr>,
+    found: Found,
 ) -> Result<Paired, String> {
     let key = peer.connection.remote_id();
     let files = link.files.clone();
@@ -221,7 +238,8 @@ async fn keep(
         files.change(|book| {
             if let Some(known) = book.computers.iter_mut().find(|c| c.key == key) {
                 // Paired again: it keeps the name it had.
-                known.addresses = addresses;
+                known.addresses = found.addresses;
+                known.relays = found.relays;
                 known.paired = now();
                 // Paired again on purpose: it is let in again.
                 known.disconnected = false;
@@ -233,8 +251,9 @@ async fn keep(
                 key,
                 paired: now(),
                 connected: now(),
-                addresses,
+                addresses: found.addresses,
                 disconnected: false,
+                relays: found.relays,
             });
             Ok(name)
         })
@@ -453,6 +472,7 @@ pub(crate) async fn asked(link: Arc<Link>, connection: Connection) {
             "name": link.host_name,
             "nonce": code::hex(&nonce),
             "addresses": ours.iter().map(ToString::to_string).collect::<Vec<_>>(),
+            "relays": link.whereabouts(),
         }))
         .await?;
         let said = peer.hear().await?;
@@ -484,7 +504,7 @@ pub(crate) async fn asked(link: Arc<Link>, connection: Connection) {
             &mut peer,
             offered_name(&hello),
             wanted,
-            addresses(&hello),
+            Found::of(&hello),
         )
         .await
     })
@@ -556,6 +576,7 @@ pub(crate) async fn join<R, W>(
             "commit": code::hex(&code::commitment(&nonce)),
             "secret": code::hex(&line.secret),
             "addresses": ours.iter().map(ToString::to_string).collect::<Vec<_>>(),
+            "relays": link.whereabouts(),
         }))
         .await?;
         let hello = peer.hear().await?;
@@ -572,11 +593,11 @@ pub(crate) async fn join<R, W>(
         .await;
         let kept = async {
             agree(&mut peer, user_says(&mut from_user)).await?;
-            let mut addresses = addresses(&hello);
-            if addresses.is_empty() {
-                addresses = line.addresses.clone();
+            let mut found = Found::of(&hello);
+            if found.addresses.is_empty() {
+                found.addresses = line.addresses.clone();
             }
-            keep(&link, &mut peer, offered_name(&hello), name, addresses).await
+            keep(&link, &mut peer, offered_name(&hello), name, found).await
         }
         .await;
         peer.end().await;

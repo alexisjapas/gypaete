@@ -7,25 +7,30 @@
 //! disk, and the link does at once what it says: a computer that is
 //! forgotten is hung up on, and one that is paired gets its socket.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use gypaete_proto::local::RuntimeDir;
+use iroh::address_lookup::AddrFilter;
 use iroh::endpoint::{
     AfterHandshakeOutcome, Connection, ConnectionError, EndpointHooks, Side, VarInt, presets,
 };
-use iroh::{Endpoint, EndpointAddr, PublicKey, SecretKey, TransportAddr};
+use iroh::{Endpoint, EndpointAddr, PublicKey, RelayUrl, SecretKey, TransportAddr};
+use n0_future::StreamExt as _;
 use serde_json::{Value, json};
+use tokio::io::BufReader;
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{Notify, watch};
 use tokio::time::Instant;
 
-use crate::book::{Book, Files, now};
+use crate::book::{Book, Computer, Files, now};
 use crate::bridge::{self, Daemon};
 use crate::code::Line;
 use crate::pairing::Window;
+use crate::{lines, relay};
 
 /// The protocol of two links: the client protocol, carried.
 pub(crate) const LINK_ALPN: &[u8] = b"gypaete/link/1";
@@ -34,6 +39,16 @@ pub(crate) const PAIR_ALPN: &[u8] = b"gypaete/pair/1";
 
 /// How long a computer is given to answer when it is dialed.
 const DIAL_PATIENCE: Duration = Duration::from_secs(10);
+
+/// How long a computer that can be reached through a relay is first looked
+/// for without one, and then at the relay where it was last, before the
+/// other relays of its list are asked.
+const DIRECT_FIRST: Duration = Duration::from_secs(1);
+const LAST_RELAY_FIRST: Duration = Duration::from_secs(2);
+
+/// How long a connection that was made to tell another computer where this
+/// one is stays, for a client to use it.
+const TELLING: Duration = Duration::from_secs(10);
 
 /// How many addresses are kept of each computer, the last that worked first.
 const KEPT_ADDRESSES: usize = 4;
@@ -66,6 +81,10 @@ pub(crate) mod close {
     pub(crate) const DISCONNECTED: u32 = 6;
     /// This computer went offline (ADR 0062).
     pub(crate) const OFFLINE: u32 = 7;
+    /// It told where it is, and no client came to use the connection.
+    pub(crate) const TOLD: u32 = 8;
+    /// The relay it went through is lost.
+    pub(crate) const LOST: u32 = 9;
 }
 
 pub(crate) fn code(code: u32) -> VarInt {
@@ -95,6 +114,13 @@ struct Reached {
     kept: bool,
 }
 
+/// The connection to a computer that was dialed.
+struct Dialed {
+    connection: Connection,
+    /// A client used it: it is kept until it is lost.
+    used: bool,
+}
+
 /// What the endpoint is bound as.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Bound {
@@ -103,6 +129,9 @@ struct Bound {
     /// Whether it listens on the local network, and announces itself
     /// there when it accepts.
     local_network: bool,
+    /// Whether it uses relays (ADR 0068). One that does not has nothing in
+    /// it that could contact any.
+    relays: bool,
     addresses: Vec<SocketAddr>,
 }
 
@@ -195,7 +224,7 @@ pub(crate) struct Link {
     pub(crate) port_asked: Notify,
     /// The connection to each computer that was dialed, shared by the
     /// clients of this computer that reach it.
-    outgoing: Mutex<HashMap<PublicKey, Arc<tokio::sync::Mutex<Option<Connection>>>>>,
+    outgoing: Mutex<HashMap<PublicKey, Arc<tokio::sync::Mutex<Option<Dialed>>>>>,
     connections: Mutex<Vec<Tracked>>,
     /// What each computer that refused this one said, until it lets it in
     /// again: a computer that forgot this one may no longer accept anyone,
@@ -219,6 +248,12 @@ pub(crate) struct Link {
     /// The computers whose socket is there, for the programs of this one.
     reachable: watch::Sender<Vec<String>>,
     stopping: watch::Sender<bool>,
+    /// The relay this computer is at, when it is at one.
+    relay: watch::Sender<Option<RelayUrl>>,
+    /// Where the paired computers can find this one, which they are told:
+    /// the relay it is at, then the others of its list. The number changes
+    /// when those that are not connected are to be told as well.
+    whereabouts: watch::Sender<(u64, Vec<RelayUrl>)>,
 }
 
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -260,6 +295,8 @@ impl Link {
             changed: watch::Sender::new(0),
             reachable: watch::Sender::new(Vec::new()),
             stopping: watch::Sender::new(false),
+            relay: watch::Sender::new(None),
+            whereabouts: watch::Sender::new((0, Vec::new())),
         });
         link.reload();
         link
@@ -296,8 +333,79 @@ impl Link {
             *kept = book;
             changed
         }) {
+            self.find_whereabouts(false);
             self.bump();
         }
+    }
+
+    /// The relay this computer is at now, or none.
+    pub(crate) fn relay_is(&self, relay: Option<RelayUrl>) {
+        let came = relay.is_some();
+        self.relay.send_replace(relay);
+        self.find_whereabouts(came);
+        self.bump();
+    }
+
+    /// This computer lost the relay `lost`. The connections that go through
+    /// it are over: iroh would keep them half a minute, and send what dials
+    /// the same computers the same way meanwhile.
+    pub(crate) fn lost_relay(&self, lost: &RelayUrl) {
+        self.relay_is(None);
+        for tracked in lock(&self.connections).iter() {
+            let paths = tracked.connection.paths();
+            let is_lost = paths.iter().any(|path| {
+                path.is_selected()
+                    && matches!(path.remote_addr(), TransportAddr::Relay(relay) if relay == lost)
+            });
+            if is_lost {
+                tracked
+                    .connection
+                    .close(code(close::LOST), b"lost the relay");
+            }
+        }
+    }
+
+    /// Finds where the paired computers can find this one, and has them told
+    /// if it changed: those that are connected, and the others as well when
+    /// the list did, or when this computer `came` to a relay, for they may
+    /// have lost it meanwhile.
+    ///
+    /// A computer that lets nobody in for now says nothing of it: the others
+    /// would no longer know where to find it afterwards.
+    fn find_whereabouts(&self, came: bool) {
+        let list = {
+            let book = self.book.borrow();
+            if book.anywhere == Some(true) {
+                book.relays()
+            } else {
+                Vec::new()
+            }
+        };
+        let mut relays = list.clone();
+        if let Some(at) = self.relay.borrow().as_ref()
+            && let Some(position) = relays.iter().position(|relay| relay == at)
+        {
+            let at = relays.remove(position);
+            relays.insert(0, at);
+        }
+        self.whereabouts.send_if_modified(|(number, known)| {
+            let other_list =
+                known.len() != relays.len() || known.iter().any(|relay| !relays.contains(relay));
+            if *known == relays && !came {
+                return false;
+            }
+            if other_list || came {
+                *number += 1;
+            }
+            *known = relays;
+            true
+        });
+    }
+
+    /// Where the paired computers can find this one.
+    pub(crate) fn whereabouts(&self) -> Vec<String> {
+        let whereabouts = self.whereabouts.borrow();
+        whereabouts.1.iter().map(ToString::to_string).collect()
     }
 
     pub(crate) fn stop(&self) {
@@ -315,6 +423,7 @@ impl Link {
         let (sockets, there) = tokio::sync::oneshot::channel();
         tokio::spawn(Arc::clone(&self).keep_endpoint());
         tokio::spawn(Arc::clone(&self).keep_sockets(sockets));
+        tokio::spawn(Arc::clone(&self).keep_telling());
         tokio::spawn(crate::control::serve(Arc::clone(&self), control));
         let _ = there.await;
         ready();
@@ -348,6 +457,7 @@ impl Link {
         Some(Bound {
             accepting,
             local_network: book.local_network,
+            relays: book.uses_relays(),
             addresses: book.bind_addresses(port),
         })
     }
@@ -383,6 +493,7 @@ impl Link {
             };
             if !keeps && !(is_busy && current.is_some()) {
                 if let Some((_, old)) = self.endpoint.send_replace(None) {
+                    self.relay_is(None);
                     // A computer that was forgotten is told so before the
                     // endpoint closes under it.
                     self.hang_up_on_strangers();
@@ -464,6 +575,7 @@ impl Link {
         let dialing = Bound {
             accepting: false,
             local_network: wanted.local_network,
+            relays: wanted.relays,
             addresses: self.book.borrow().bind_addresses(0),
         };
         match self.bind(&dialing).await {
@@ -488,6 +600,9 @@ impl Link {
                     Ok(task) => *lock(&self.listening) = Some(task),
                     Err(why) => log::warn!("{why}"),
                 }
+            }
+            if bound.relays {
+                tokio::spawn(relay::keep(Arc::clone(self), endpoint.clone()));
             }
             if let Some(what) = lock(&self.announcing).as_deref() {
                 announce_on(endpoint, Some(what));
@@ -549,6 +664,19 @@ impl Link {
                 book: self.book.subscribe(),
                 pairing: self.pairing_open.subscribe(),
             });
+        if bound.relays {
+            builder = builder
+                .relay_mode(relay::mode())
+                .net_report_config(relay::reports())
+                // What a relay tells of this computer is not for everyone on
+                // the local network.
+                .addr_filter(AddrFilter::new(|addresses| {
+                    let here = addresses.iter().filter(
+                        |address| matches!(address, TransportAddr::Ip(ip) if is_of_here(ip)),
+                    );
+                    Cow::Owned(here.cloned().collect())
+                }));
+        }
         for address in &bound.addresses {
             builder = builder
                 .bind_addr(*address)
@@ -608,7 +736,7 @@ impl Link {
         let mut addresses: Vec<SocketAddr> = endpoint
             .addr()
             .ip_addrs()
-            .filter(|address| !address.ip().is_unspecified())
+            .filter(|address| !address.ip().is_unspecified() && is_of_here(address))
             .map(|address| SocketAddr::new(address.ip(), book.port))
             .collect();
         addresses.sort();
@@ -711,7 +839,10 @@ impl Link {
                 })
             })
             .await;
-            let reason = connection.closed().await;
+            let reason = tokio::select! {
+                reason = connection.closed() => reason,
+                () = link.tell_and_hear(&key, &connection) => connection.closed().await,
+            };
             if way == Way::Out && is_refusal(&reason) {
                 let name = link
                     .book
@@ -728,6 +859,122 @@ impl Link {
             lock(&link.connections).retain(|tracked| tracked.connection.stable_id() != id);
             link.bump();
         });
+    }
+
+    /// While `connection` lasts: tells the computer of `key` where this one
+    /// can be found, hears the same of it, and says when the connection goes
+    /// from a relay to a direct path or back.
+    ///
+    /// Each end tells it on a stream of its own that goes one way. A link of
+    /// an earlier version opens none, and never looks at this one.
+    async fn tell_and_hear(&self, key: &PublicKey, connection: &Connection) {
+        let tell = async {
+            let mut whereabouts = self.whereabouts.subscribe();
+            let mut told = None;
+            let mut stream = None;
+            loop {
+                let relays = whereabouts.borrow_and_update().1.clone();
+                if told.as_ref() != Some(&relays) {
+                    if stream.is_none() {
+                        stream = Some(connection.open_uni().await.ok()?);
+                    }
+                    let names: Vec<_> = relays.iter().map(ToString::to_string).collect();
+                    let line = json!({ "relays": names });
+                    lines::write(stream.as_mut()?, &line).await.ok()?;
+                    told = Some(relays);
+                }
+                whereabouts.changed().await.ok()?;
+            }
+        };
+        let hear = async {
+            loop {
+                let stream = connection.accept_uni().await.ok()?;
+                let mut said = BufReader::new(stream);
+                while let Ok(Some(line)) = lines::read(&mut said).await {
+                    if line.get("relays").is_some() {
+                        self.is_found_at(key, relays_said(&line)).await;
+                    }
+                }
+            }
+        };
+        let follow = async {
+            let mut through = goes_through_relay(connection);
+            let mut paths = connection.paths_stream();
+            while paths.next().await.is_some() {
+                let now = goes_through_relay(connection);
+                if now.is_some() && now != through {
+                    through = now;
+                    self.bump();
+                }
+            }
+        };
+        let _: (Option<()>, Option<()>, ()) = tokio::join!(tell, hear, follow);
+    }
+
+    /// Writes down where another computer says it can be found.
+    async fn is_found_at(&self, key: &PublicKey, relays: Vec<RelayUrl>) {
+        let known = self.book.borrow().computer(key).cloned();
+        if known.is_none_or(|computer| computer.relays == relays) {
+            return;
+        }
+        let (files, key) = (self.files.clone(), *key);
+        let _ = tokio::task::spawn_blocking(move || {
+            files.change(|book| {
+                if let Some(computer) = book.computers.iter_mut().find(|c| c.key == key) {
+                    computer.relays = relays;
+                }
+                Ok(())
+            })
+        })
+        .await;
+    }
+
+    /// Tells the paired computers that are not connected where this one can
+    /// be found, when that changes: each is dialed once. One that does not
+    /// answer is told when it is next connected.
+    async fn keep_telling(self: Arc<Self>) {
+        let mut whereabouts = self.whereabouts.subscribe();
+        let mut told = whereabouts.borrow_and_update().0;
+        while whereabouts.changed().await.is_ok() {
+            let number = whereabouts.borrow_and_update().0;
+            if number == told {
+                continue;
+            }
+            told = number;
+            let keys: Vec<PublicKey> = {
+                let book = self.book.borrow();
+                let connections = lock(&self.connections);
+                let away = book.computers.iter().filter(|computer| {
+                    !computer.disconnected && !connections.iter().any(|t| t.key == computer.key)
+                });
+                away.map(|computer| computer.key).collect()
+            };
+            for key in keys {
+                tokio::spawn(Arc::clone(&self).tell(key));
+            }
+        }
+    }
+
+    /// Dials a computer for it to be told, and to tell: both ends do as
+    /// soon as they are connected. The clients of both hear of it, and those
+    /// that had lost the other computer can take the connection; without
+    /// any, it ends.
+    async fn tell(self: Arc<Self>, key: PublicKey) {
+        let Ok(reached) = self.connection_to(&key, false).await else {
+            return;
+        };
+        tokio::time::sleep(TELLING).await;
+        let slot = lock(&self.outgoing).get(&key).cloned();
+        let Some(slot) = slot else { return };
+        let mut held = slot.lock().await;
+        let id = reached.connection.stable_id();
+        if held
+            .as_ref()
+            .is_some_and(|it| !it.used && it.connection.stable_id() == id)
+        {
+            *held = None;
+            reached.connection.close(code(close::TOLD), b"told");
+        }
     }
 
     /// Keeps a socket for each computer of the book, and hangs up on those
@@ -857,7 +1104,7 @@ impl Link {
         };
         let mut dialed_again = false;
         let why = loop {
-            let connection = match self.connection_to(&key).await {
+            let connection = match self.connection_to(&key, true).await {
                 Ok(connection) => connection,
                 Err(why) => break why,
             };
@@ -879,13 +1126,22 @@ impl Link {
         bridge::refuse(write, &why).await;
     }
 
-    /// The connection to the computer of `key`, dialed if there is none.
-    async fn connection_to(self: &Arc<Self>, key: &PublicKey) -> Result<Reached, String> {
+    /// The connection to the computer of `key`, dialed if there is none, for
+    /// a client or not.
+    async fn connection_to(
+        self: &Arc<Self>,
+        key: &PublicKey,
+        for_client: bool,
+    ) -> Result<Reached, String> {
         let slot = Arc::clone(lock(&self.outgoing).entry(*key).or_default());
         let mut held = slot.lock().await;
-        if let Some(connection) = held.as_ref().filter(|c| c.close_reason().is_none()) {
+        if let Some(dialed) = held
+            .as_mut()
+            .filter(|it| it.connection.close_reason().is_none())
+        {
+            dialed.used |= for_client;
             return Ok(Reached {
-                connection: connection.clone(),
+                connection: dialed.connection.clone(),
                 kept: true,
             });
         }
@@ -909,41 +1165,85 @@ impl Link {
             );
         }
         let endpoint = self.endpoint().await?;
-        let target = EndpointAddr::from_parts(
-            *key,
-            computer
-                .addresses
-                .iter()
-                .chain(lock(&self.nearby).get(key).into_iter().flatten())
-                .copied()
-                .map(TransportAddr::Ip),
-        );
-        let connection =
-            match tokio::time::timeout(DIAL_PATIENCE, endpoint.connect(target, LINK_ALPN)).await {
-                Ok(Ok(connection)) => connection,
-                Ok(Err(error)) => {
-                    log::info!("cannot reach {}: {error}", computer.name);
-                    return Err(format!("{} cannot be reached: {error}", computer.name));
+        let connection = match self.dial(&endpoint, &computer).await {
+            Ok(connection) => connection,
+            Err(Some(error)) => {
+                log::info!("cannot reach {}: {error}", computer.name);
+                return Err(format!("{} cannot be reached: {error}", computer.name));
+            }
+            Err(None) => {
+                if let Some(refused) = lock(&self.refusals).get(key) {
+                    return Err(format!("{refused}, and it does not answer since"));
                 }
-                Err(_) => {
-                    if let Some(refused) = lock(&self.refusals).get(key) {
-                        return Err(format!("{refused}, and it does not answer since"));
-                    }
-                    return Err(format!(
-                        "{} does not answer: it may be off, on another network, or not accepting \
+                return Err(format!(
+                    "{} does not answer: it may be off, on another network, or not accepting \
                      connections",
-                        computer.name
-                    ));
-                }
-            };
+                    computer.name
+                ));
+            }
+        };
         log::info!("connected to {}", computer.name);
         lock(&self.refusals).remove(key);
         self.track(key, Way::Out, &connection);
-        *held = Some(connection.clone());
+        *held = Some(Dialed {
+            connection: connection.clone(),
+            used: for_client,
+        });
         Ok(Reached {
             connection,
             kept: false,
         })
+    }
+
+    /// Dials a computer: where it was, and where it is heard on the local
+    /// network; then, when both use relays, at the one where it was last;
+    /// then at all those of its list, for it may have gone to another one
+    /// without this computer being told. The error is `None` when nothing
+    /// answered.
+    async fn dial(
+        &self,
+        endpoint: &Endpoint,
+        computer: &Computer,
+    ) -> Result<Connection, Option<String>> {
+        let direct: Vec<TransportAddr> = computer
+            .addresses
+            .iter()
+            .chain(lock(&self.nearby).get(&computer.key).into_iter().flatten())
+            .copied()
+            .map(TransportAddr::Ip)
+            .collect();
+        let uses_relays = matches!(&*self.endpoint.borrow(), Some((bound, _)) if bound.relays);
+        let relays: &[RelayUrl] = if uses_relays { &computer.relays } else { &[] };
+        let mut tries = Vec::new();
+        if !relays.is_empty() {
+            if !direct.is_empty() {
+                tries.push((0, DIRECT_FIRST));
+            }
+            if relays.len() > 1 {
+                tries.push((1, LAST_RELAY_FIRST));
+            }
+        }
+        tries.push((relays.len(), DIAL_PATIENCE));
+        let mut failed = None;
+        for (relays_asked, patience) in tries {
+            let relays = relays.iter().take(relays_asked).cloned();
+            let target = EndpointAddr::from_parts(
+                computer.key,
+                direct
+                    .iter()
+                    .cloned()
+                    .chain(relays.map(TransportAddr::Relay)),
+            );
+            let is_nowhere = target.is_empty();
+            match tokio::time::timeout(patience, endpoint.connect(target, LINK_ALPN)).await {
+                Ok(Ok(connection)) => return Ok(connection),
+                // Said as of one that does not answer: nobody knows where it is.
+                Ok(Err(_)) if is_nowhere => failed = None,
+                Ok(Err(error)) => failed = Some(error.to_string()),
+                Err(_) => failed = None,
+            }
+        }
+        Err(failed)
     }
 
     /// What the link says of itself.
@@ -975,8 +1275,16 @@ impl Link {
                         .filter(|t| t.key == computer.key && t.way == way)
                         .count()
                 };
+                let through_relay = connections
+                    .iter()
+                    .filter(|t| t.key == computer.key)
+                    .filter_map(|t| goes_through_relay(&t.connection))
+                    // Directly as soon as one of them does.
+                    .reduce(|one, other| one && other);
                 json!({
                     "name": computer.name,
+                    "through_relay": through_relay,
+                    "relays": computer.relays.iter().map(relay::name).collect::<Vec<_>>(),
                     "in": count(Way::In),
                     "out": count(Way::Out),
                     "paired": computer.paired,
@@ -1003,6 +1311,8 @@ impl Link {
             "wants_to_accept": book.accepting,
             "offline": book.offline,
             "port": book.port,
+            "anywhere": book.anywhere,
+            "relay": self.relay.borrow().as_ref().map(relay::name),
             "addresses": addresses,
             "computers": computers,
             "build": self.build,
@@ -1018,6 +1328,46 @@ impl Link {
         }
         status
     }
+}
+
+/// Whether what a connection carries goes through a relay now; `None`
+/// before it has any path.
+fn goes_through_relay(connection: &Connection) -> Option<bool> {
+    let paths = connection.paths();
+    let selected = paths.iter().find(|path| path.is_selected())?;
+    Some(selected.is_relay())
+}
+
+/// The relays another computer says it can be found at. What is not one is
+/// left out.
+pub(crate) fn relays_said(message: &Value) -> Vec<RelayUrl> {
+    let mut relays = Vec::new();
+    for relay in message
+        .get("relays")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|relay| relay::parse(relay.as_str()?).ok())
+    {
+        if !relays.contains(&relay) && relays.len() < relay::MOST {
+            relays.push(relay);
+        }
+    }
+    relays
+}
+
+/// Whether an address is one of this computer on its own networks, and not
+/// the one a relay sees it come from: only its own can be bound.
+fn is_of_here(address: &SocketAddr) -> bool {
+    let address = match address {
+        SocketAddr::V4(_) => SocketAddr::new(address.ip(), 0),
+        SocketAddr::V6(v6) => {
+            let mut any = *v6;
+            any.set_port(0);
+            any.into()
+        }
+    };
+    std::net::UdpSocket::bind(address).is_ok()
 }
 
 /// Has `endpoint` announce `what` on the local network. Nothing is said in
