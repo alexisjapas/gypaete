@@ -298,6 +298,7 @@ mod tests {
         let said = told(&decision, DecisionChoice::Accept, "In July.");
         assert!(said.starts_with("I accept what is recommended below.\n\nI add:\n\nIn July.\n\n"));
         let (_, quoted) = said.split_once("not my words:\n\n").expect("it is quoted");
+        let (quoted, _) = quoted.split_once("\n\nWrite my answer").expect("its end");
         assert!(quoted.lines().all(|line| line.starts_with("> ")), "{said}");
         assert!(quoted.contains("Recommended: The north one, as the study says."));
         // Nor what is not a name, or that nobody would be told of.
