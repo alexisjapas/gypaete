@@ -485,30 +485,29 @@ fn a_tour_of_the_topics_of_a_project() {
 fn a_tour_of_the_topics_of_a_real_project() {
     let own = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.gypaete/topics");
     let folder = std::env::var_os("GYPAETE_TOPICS").map_or(own, Into::into);
-    // A build from an archive may not have them.
-    let Ok(files) = std::fs::read_dir(&folder) else {
+    let files = std::fs::read_dir(&folder).into_iter().flatten().flatten();
+    let paths = files.map(|file| file.path());
+    let paths: Vec<_> = paths
+        .filter(|path| path.extension().is_some_and(|kind| kind == "md"))
+        .collect();
+    // The sources that `nix flake check` builds from have none of them.
+    let Some(first) = paths.first() else {
         return;
     };
+    let name_of = |path: &Path| {
+        let name = path.file_stem().expect("a name");
+        name.to_string_lossy().into_owned()
+    };
+    let first = name_of(first);
     let mut harness = Harness::start("printf one; cat");
     let app = start(&mut harness);
-    let mut first = None;
-    for file in files.flatten() {
-        let path = file.path();
-        if path.extension().is_none_or(|kind| kind != "md") {
-            continue;
-        }
-        let name = path
-            .file_stem()
-            .expect("a name")
-            .to_string_lossy()
-            .into_owned();
-        let text = std::fs::read_to_string(&path).expect("it is read");
-        write_topic(&app, &name, &text);
-        first.get_or_insert(name);
+    for path in &paths {
+        let text = std::fs::read_to_string(path).expect("it is read");
+        write_topic(&app, &name_of(path), &text);
     }
     commit_topics(&app);
     open_the_page(&mut harness, "app");
-    wait_for_topics(&mut harness, &first.expect("there is one"));
+    wait_for_topics(&mut harness, &first);
     show(&mut harness, "topics-real", WIDE_AND_NARROW);
     show_whole(&mut harness, "topics-real", &[("whole", 1440., 1900.)]);
     harness.click_on("topics-board");
