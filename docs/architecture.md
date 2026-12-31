@@ -441,7 +441,9 @@ rots.
   schema grows by adding fields and messages, which an older peer ignores.
   In its answer the daemon also tells which build of its program it is, and
   which builds it took the place of. A host tells the daemon which build it
-  is the same way. A request that the daemon does not know is answered
+  is the same way. The build is told by the file of the program, or by the
+  package it is in, which Nix makes again at each commit of the same programs.
+  A request that the daemon does not know is answered
   "unsupported"; from another computer, the client library makes of it an
   error that names that computer and its version.
 - **What a client receives of a terminal**
@@ -662,7 +664,8 @@ client.
   or all of them while this one is offline, are not tried, and say so; one
   connected again, or all of them once offline is left, are tried at once.
 - **Versions.** The version of another computer is that of its daemon, in the
-  handshake. The page compares it with that of the window, and `gypaete
+  handshake, cleaned of what a terminal would take for a command. The page
+  compares it with that of the window, and `gypaete
   computer list` connects to the daemon of each computer that is connected, for
   3 seconds at most, to ask it. Nothing is refused for a version: the numbers
   only tell the user what to update, and what they promise is in
@@ -2158,7 +2161,9 @@ is meant to be achieved. The measurements and the budgets are in
   and those of the checkout, each on either side: a client and a daemon, a
   session host and the daemon that takes over, the data directory, two links
   that pair on the loopback interface. `scripts/compatibility` builds the
-  earlier ones and compares the schemas of the protocols; it is run before a
+  earlier ones and compares the schemas of the protocols, more strictly than
+  their format asks: a request that was given another number, its own one
+  reserved, is a failure, and each run first checks that it is. It is run before a
   version is made, and not by `nix flake check`, which cannot read the history
   of the repository. The window of one version with the daemon of another is
   not tried, only what it asks.

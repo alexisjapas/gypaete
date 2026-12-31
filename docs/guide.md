@@ -669,11 +669,11 @@ Once they are paired, the window of each shows the other too:
   too.
 - The two need not be updated at the same moment. The page "Computers" says
   which Gypaete each computer has, and says so when one is behind or ahead of
-  this one. Two versions with the same first two numbers, such as 0.3.0 and
+  this one, or has the same version from another commit. Two versions with the same first two numbers, such as 0.3.0 and
   0.3.4, work together, less what is new in the later one; when these differ,
   update the one that is behind. What an older computer does not know how to do
   is said where you ask for it, with its version. `--version` says that of each
-  program.
+  program, with the commit it was built from.
 - The task asked for with Ctrl+Shift+N, and putting worktrees together, are
   of this computer only.
 

@@ -263,44 +263,53 @@ major number is 0:
   are not updated yet, less what is new;
 - the **minor** number goes up when every device has to be updated.
 
-So a version works at least with the one before it, unless the minor number
-changed. It is not the number of a milestone. The number changes when the
+So all the versions of one minor number work together, less what is new in the
+later ones: 0.3.5 with 0.3.0 as well as with 0.3.4. Until the minor number
+changes, nothing is taken out of the protocols and nothing in them changes its
+type or its number. It is not the number of a milestone. The number changes when the
 owner decides to make a version, on `main`, never on a branch of work.
 
 Each program says its version and its commit with `--version`, and to the
-others when they connect. The commit is the last one that changed the code
-(`crates`, `Cargo.toml`, `Cargo.lock`): one that only changes documentation
-gives the same. What was not committed is not told. It is `unknown` for a
-package that Nix builds in a worktree, whose `.git` only names a directory Nix
-does not copy, and for a build by cargo outside a checkout. After a commit,
-cargo compiles the four programs again and nothing else: 6 s on 2026-12-31,
-other builds running.
+others when they connect. The commit is the one that was checked out: the same
+from cargo, from Nix in a clone and from an archive of GitHub. What was not
+committed is not told. It is `unknown` for a package that Nix builds in a
+worktree, whose `.git` only names a directory Nix does not copy, and for a
+build by cargo outside a checkout. After a commit, cargo compiles the four
+programs again and nothing else: 6 s on 2026-12-31, other builds running. Nix
+compiles nothing again for a commit that leaves the sources as they were, and
+the result is still the same build: nothing offers to restart the daemon.
 
 To make a version, in the development shell, on `main`:
 
-1. Run `scripts/compatibility`, which has the programs of the last tag and
-   those of the checkout work together: a client of each with a daemon of the
+1. Run `scripts/compatibility`. It compares the schemas of the protocols, with
+   `buf`, with those of every tag that has the minor number of the last one.
+   Then it has the programs of the first and of the last of these tags work
+   together with those of the checkout: a client of each with a daemon of the
    other, a session kept by the daemon of the other, the data directory of one
-   read by the other, two links that pair. It compares the schemas of the
-   protocols first, with `buf`. `scripts/compatibility <commit>` does it with
-   the version at any commit.
+   read by the other, two links that pair. `scripts/compatibility <commit>`
+   does it with the version at any commit. It ends with 1 when the versions do
+   not work together, and with 2 when it could not tell, as when one does not
+   build.
 2. Raise the patch number, or the minor number if it failed and what it found
    is meant: `version` in `Cargo.toml`, then `cargo update --workspace
    --offline` for `Cargo.lock`.
 3. Run `nix flake check path:.`, commit, tag and push the tag:
 
    ```sh
-   git tag -a v0.3.0 -m "What is new, in a line"
-   git push origin v0.3.0
+   git tag -a v0.3.1 -m "What is new, in a line"
+   git push origin v0.3.1
    ```
+
+The first tag is an exception: there is no version before it to try, and
+`Cargo.toml` says 0.3.0 already. Only the third step is left, with `v0.3.0`.
 
 It is not part of `nix flake check` because of its cost, and because Nix cannot
 read the history of the repository. On 2026-12-31, other builds running, Nix
 took 13 minutes to build a version from six days before, dependencies
-included; that is done once for each version. The rest took between 12 and
-48 s, most of it cargo building the checkout. A command or a request that only
+included; that is done once for each version. The rest took 14 to 19 s for one
+version, once cargo had built the checkout. A command or a request that only
 the later version has is not a failure, as long as the earlier one is said to
-be older.
+be older. One that a version refuses though its own schema has it is one.
 
 ### Architecture decisions
 

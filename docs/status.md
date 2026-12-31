@@ -123,9 +123,12 @@ The X11 backend is compiled in but has not been tried.
   directions: a client and a daemon, a session kept by the other daemon, the
   data directory, two links that pair on the loopback interface; and with those of 53fd893,
   of 2026-12-25, which know nothing of the page of a project and are said to
-  be older. No incompatibility was found. A field whose type was changed on purpose in a
-  schema was found by the comparison of the schemas. The page "Computers" with
-  a computer behind and one ahead was tried in a window test, with stand-ins.
+  be older. No incompatibility was found. A request that was given another
+  number on purpose, its own one reserved, was found by the comparison of the
+  schemas and by the programs. The choice of versions by their tags was tried
+  in a clone with tags of its own. The page "Computers" with a computer
+  behind, one ahead and one built from another commit was tried in a window
+  test, with stand-ins.
   Not tried: the window and the icon of one version with the programs of the
   other, the files the window keeps, and two real computers. Known fault,
   whatever the versions: a link that is restarted at once can find its port
