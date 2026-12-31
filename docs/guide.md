@@ -820,10 +820,72 @@ gypaete computer forget desktop        # refused at once, its connections closed
 
 A paired computer can do everything you can do here, its terminals included:
 pair only computers that are yours. A path given to another computer is the
-whole path there. Nothing goes through the Internet: the two computers must
-reach each other directly, on the same network, on UDP port 7393, which the
-firewall of each has to let through. On NixOS:
+whole path there. On the same network they reach each other directly, on UDP
+port 7393, which the firewall of each has to let through. On NixOS:
 `networking.firewall.allowedUDPPorts = [ 7393 ];`.
+
+### From anywhere
+
+When you pair them, Gypaete asks whether they reach each other from anywhere,
+with yes chosen beforehand; for computers paired before, the page "Computers"
+asks once. Say it on both. It is off until you do.
+
+With yes, this computer stays connected to a relay all the time, at home too,
+so that the others find it: a relay is a computer on the Internet run by
+somebody else, number 0, who make iroh, for the public ones.
+
+```sh
+gypaete computer anywhere on|off
+gypaete computer relays                # the relays, in order, and the one used now
+gypaete computer relays set https://relay.example.org public
+```
+
+- They still go directly whenever they can. When they cannot, what they
+  exchange goes through a relay: a computer on the Internet that both can
+  reach. The page says for each "Connected directly" or "Connected through a
+  relay", and at which relay this computer is.
+- **What a relay sees:** the Internet addresses of your computers, their
+  public keys, when they are connected, with which other one, and how much
+  they exchange. Never what: it is encrypted from one computer to the other.
+- The relays are the public ones of the company that makes iroh, the European
+  one first; you need no account. The first of the list that answers is used,
+  the next when it fails, and the first again once it works. A connection
+  through a relay that fails is cut for a few seconds, and for up to half a
+  minute when the two computers were at different relays. A relay of your own
+  can be put in the list, on each computer; `public` stands for the public
+  ones.
+- **To use your own relay only**, put it alone in the list of every computer.
+  A computer waits at the relays of its own list, but goes to that of another
+  one to reach it: if the other still has the public ones, this one contacts
+  them too. It never goes to a relay without encryption, nor to one that only
+  another computer names and whose address is of a private network. A public
+  name that leads to such an address is not noticed: it is still contacted.
+- With "No", or while this computer is closed or offline, it contacts no
+  relay: closed and away from home, it reaches the others only on the network
+  it shares with them.
+- **What a stranger can do:** nothing without being paired. Through a relay
+  they get no answer from Gypaete, and so none of your addresses. Somebody who
+  has the public key of your computer can still learn there whether it is at
+  that relay, and when it leaves. Somebody who reaches one of its addresses
+  directly is refused, but is most often sent the others first, those on your
+  network included. The computers you paired have that key, and so do those
+  you forgot, the relay sees it, and it is announced on the local network,
+  with the addresses of your computer, while it lets others in.
+- **A computer you forgot** gets no answer through a relay either: it only
+  says that yours does not answer. It says that it was forgotten when it was
+  connected at that moment, or when it comes directly.
+- It costs some traffic also when nothing is done: some 75 to 110 MB a day,
+  as measured with the European relay
+  ([performance.md](performance.md#through-a-relay)). Think of it on a mobile
+  connection.
+- Pairing itself needs both computers on the same network, or one that
+  reaches the other directly: through a relay, one that is not paired yet gets no
+  answer.
+- After an update, the link that runs may still be the earlier one:
+  `gypaete computer anywhere on` says so and changes nothing until
+  `gypaete daemon restart`. If you go back to a Gypaete from before relays,
+  your answer and your list of relays are forgotten: no relay is contacted,
+  and it asks you again once you update.
 
 Once they are paired, the window of each shows the other too:
 
@@ -844,14 +906,16 @@ Once they are paired, the window of each shows the other too:
   how many of those paired with it are connected now.
 - A click on that line opens the page "Computers". This computer is one of
   three there: *Open*, the paired computers come in and this one reaches
-  them; *Closed*, none comes in and this one still reaches them; *Offline*,
+  them; *Closed*, none comes in and this one still reaches them, without a
+  relay; *Offline*,
   no connection either way and nothing sent on the network, until you choose
   another, also when the computer starts again. Below are the computers
   paired with it. The menu of each has "Disconnect", which refuses it both
   ways until "Connect", without pairing again, and "Forget computer", which
   asks first and is for good: only a new pairing, in front of both, brings
-  it back. The other computer says which it was: disconnected, forgotten or
-  offline. When the link
+  it back. The other computer says which it was, disconnected, forgotten or
+  offline, unless it was away when you forgot it and comes through a relay.
+  When the link
   that runs is another build than the window, the page says so, and "Restart
   the link" starts the one of the window. Restarting the daemon replaces it
   too.

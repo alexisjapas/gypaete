@@ -680,8 +680,8 @@ fn start_link(computer: &Computer, programs: &Programs) {
         .stderr(Stdio::null())
         .status();
     assert!(stopped.expect("it runs").success());
-    // A link that starts before the port of the one it replaces is free
-    // accepts nobody, whatever the versions: a fault of its own, kept out of
+    // A link of before 2026-12-31 that starts while the port of the one it
+    // replaces is held accepts nobody: a fault since repaired, kept out of
     // what is compared here.
     let until = Instant::now() + PATIENCE;
     while let Err(error) = std::net::UdpSocket::bind(("127.0.0.1", computer.link_port())) {

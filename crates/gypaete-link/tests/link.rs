@@ -20,6 +20,9 @@ use std::time::{Duration, Instant};
 use gypaete_client::{Client, ClientEvent};
 use gypaete_proto::local::RuntimeDir;
 
+#[path = "link/relays.rs"]
+mod relays;
+
 const LINK: &str = env!("CARGO_BIN_EXE_gypaete-link");
 
 /// The longest a test waits for something that comes at once.
@@ -128,6 +131,8 @@ impl Computer {
             .env("XDG_RUNTIME_DIR", self.root.join("xdg"))
             .env("GYPAETE_RUNTIME_DIR", self.runtime().path())
             .env("GYPAETE_BIN", gypaete())
+            // The relays of the tests come back within seconds.
+            .env("GYPAETE_LINK_RELAY_WAIT_MS", "500")
             .env("GYPAETE_LOG", "debug");
         if !self.users {
             command.env("GYPAETE_DATA_DIR", self.data());
@@ -911,7 +916,8 @@ fn a_pairing_refused_in_the_window_keeps_nothing() {
     assert!(matches!(next(&asked_told), PairingNews::Code { .. }));
     assert!(matches!(next(&joining_told), PairingNews::Code { .. }));
     joining.answer(false).expect("not the same on the desktop");
-    asked.answer(true).expect("yes on the laptop");
+    // The no of the desktop may have ended it here already.
+    let _ = asked.answer(true);
     for told in [&asked_told, &joining_told] {
         let ended = next(told);
         assert!(matches!(ended, PairingNews::Ended(_)), "{ended:?}");

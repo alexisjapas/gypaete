@@ -382,7 +382,7 @@ not the runtime directory: `$GYPAETE_DATA_DIR` if set, else
 | `sessions/<runtime directory>/together.json` | The worktrees that are being merged together ([ADR-0044](adr/0044-worktrees-are-merged-together-once-tested-together.md)): the commit of each, where the main branch was, what was put together, which step it is at, and the sessions of the tests and of the agent that repairs. The next daemon goes on from there. |
 | `together/<repository>/merging..together/` | The folder where they are put together: a worktree on no branch, which is there for as long as the merge lasts. No branch can have that name. |
 | `computer.key` | The secret key of this computer for the link ([ADR-0051](adr/0051-two-computers-are-paired-by-a-code-shown-on-both.md)): 32 bytes, made the first time the link runs, for the user alone. A key that others can read, or that is a link to another file, stops the link. |
-| `computers.json` | The paired computers: for each, its name, its key, when it was paired and last connected, and its last addresses, the last that worked first. Also whether this computer accepts them, its port (7393 by default), the addresses it binds, and whether it uses the local network. Written beside itself and renamed, under the lock `computers.lock`. One that others can change, or that cannot be read, lets nobody in and reaches nobody until it is dealt with. |
+| `computers.json` | The paired computers: for each, its name, its key, when it was paired and last connected, and its last addresses, the last that worked first. Also whether this computer accepts them, its port (7393 by default), the addresses it binds, whether it uses the local network, whether it is reached from anywhere, its relays, and those each computer said it is at. Written beside itself and renamed, under the lock `computers.lock`. One that others can change, or that cannot be read, lets nobody in and reaches nobody until it is dealt with. |
 
 One file is read elsewhere, and never written: `gypaete/private-words` in
 `$XDG_CONFIG_HOME`, or else `~/.config`, the words the user does not want in what
@@ -552,8 +552,8 @@ handshake, and its own version number.
 finds no `link.sock` starts it, as it starts a daemon; it outlives that
 client.
 
-- **One endpoint.** The link binds one iroh endpoint, without relay and
-  without address lookup on the Internet. It accepts on UDP port 7393 of
+- **One endpoint.** The link binds one iroh endpoint, without address lookup
+  on the Internet, and without relay unless the user said so (below). It accepts on UDP port 7393 of
   every interface (`port` and `bind` in `computers.json` change that) while
   a computer is paired and accepting is on, or while a pairing waits.
   Otherwise it binds a port the system chooses, on which nothing can be
@@ -576,7 +576,9 @@ client.
   endpoint, and so sends and listens to nothing on the network; it reaches
   nobody, and refuses to pair. The choice of accepting is kept for when it
   is left, which binds the endpoint again.
-- **The gate.** After the handshake of QUIC, and before any byte reaches the
+- **The gate.** What comes through a relay with a key that is not in the list
+  is dropped before the handshake (below). After the handshake of QUIC, and
+  before any byte reaches the
   link, a connection for `gypaete/link/1` whose key is not in the list, or
   is marked `disconnected` there, is closed with a code that says which, and
   one for `gypaete/pair/1` when no pairing waits. The list is read again for each connection, and when it
@@ -595,18 +597,71 @@ client.
 - **Dialing.** For each paired computer the link listens on
   `computers/<name>/daemon.sock`. The first client that connects there makes
   it dial, with the addresses of the list and those heard on the local
-  network, for 10 seconds at most; later clients share the connection, one
+  network, for 10 seconds at most. When both use relays, the first second is
+  for these addresses alone, the next two add the relay where the other
+  computer last was, and the 10 seconds that follow all those it told, for it
+  may have gone to another one meanwhile; later clients share the connection, one
   stream each. A client whose connection is lost is hung up on. One that
   comes as the other end closes the shared connection, before this one knew
   it, is dialed for once more. When the
   other computer refused, the client is told why in words, in the reply to
   its `Hello`: that it does not know this computer, that it forgot it, that
-  it does not answer. The address that worked is kept first in the list.
+  it does not answer. The link says that it refused until it answers
+  again: a connection is made before the refusal comes, and the window does not
+  dial again for that, nor for the connection its own dial made. The address
+  that worked is kept first in the list. Who
+  waits for a dial that fails is told the same, and does not dial again; and
+  the list is looked at once more after it, for a computer that was forgotten
+  meanwhile.
+- **From anywhere**
+  ([ADR-0068](adr/0068-computers-reach-each-other-from-anywhere-through-relays-of-a-list.md),
+  [ADR-0069](adr/0069-one-relay-at-a-time-and-what-a-refused-stranger-can-see.md)).
+  With `anywhere` true in `computers.json`, while this computer accepts, is
+  not offline and has a computer paired, the endpoint is bound with relays;
+  in any other case it has nothing that could contact one. A change of it
+  binds the endpoint again, and the computers that were connected are dialed
+  again at once.
+  `relays` in the same file is the list, in order, when it is not the four
+  public ones. iroh has one of them at a time: the first that lets this
+  computer in within 10 seconds. One that is lost for 3 seconds is left for
+  the next; the connections through it are closed, because iroh would keep
+  them for 30 seconds and send any new one the same way. One that hangs up
+  three times in a row, each less than 30 seconds after it let this computer
+  in, is left too, and not contacted until the first is tried again. While another than
+  the first is used, or none, the first is tried again when an address of
+  this computer appears, and after 1, 2, 4 minutes and so on, then every 64
+  minutes: from an endpoint for that alone, so that the one that is used is not
+  left for one that does not work. When none works, the list is tried again after the
+  same waits, which begin again at one minute each time a relay that had worked
+  for 30 seconds is lost.
+  The two computers of a connection each open a stream that goes one way,
+  and write on it `{"relays": [...]}`: the relay they are at, then the
+  others of their list; again when it changes; empty when they use none.
+  Pairing says the same. Each keeps what the other said in `computers.json`,
+  written every 10 seconds at most for each computer. A relay
+  the other named is dialed there only with TLS, and not when its address is
+  of this computer or of a private network, unless the list of the user has it;
+  a public name that leads to such an address is not noticed.
+  A link that comes to a relay, or whose list changes, also dials the paired
+  computers that are not connected, once, so that they know; a connection no
+  client uses is closed after 10 seconds. A link of an earlier version
+  ignores that stream, tells nothing, and is reached at its addresses only.
+  The names of relays are asked of the DNS of the system alone: iroh by itself
+  turns to public ones when that one fails.
+  A relay names the key of who comes before the handshake: one that is not
+  paired gets no answer, not even a refusal, and the log says so once a minute
+  at most. One that is listed while it dials is heard at its next packet. A
+  computer is thus not paired through a relay, unless this one still has it in
+  its list, and a stranger who comes that way does not end a pairing that waits.
+  The local network is announced no relay, and no address that is not one of
+  the interfaces of this computer; nor does the line of a pairing hold any.
 - **The local network.** With `local_network` on, which is the default, the
   link listens there by mDNS under the service `gypaete`, and announces
   itself under its key while it accepts. It asks the network every 5
   seconds at least, not every 0.7 as swarm-discovery would. What it hears of
-  a paired computer is used when it dials and said in its status. While a
+  a paired computer is used when it dials and said in its status: its
+  addresses alone, for anybody there can announce anything under its key. iroh
+  itself is told nothing of what is heard. While a
   pairing waits, the announcement carries as user data
   `gypaete-pairing:<secret>:<host name>`, and the status lists as `pairable`
   the computers that are not paired and announce so, each with the line made
@@ -628,15 +683,16 @@ client.
   only once both said yes, under the name the user gave or the host name of
   the other.
 - **Its control socket**, `link.sock`, takes `status`, `watch`, `reload`,
-  `pair`, `join`, `accept`, `offline`, `disconnect`, `connect`, `forget` and
-  `stop`. `accept`, `offline`, `disconnect`, `connect` and `forget` change
+  `pair`, `join`, `accept`, `offline`, `anywhere`, `disconnect`, `connect`,
+  `forget` and `stop`. All from `accept` to `forget` change
   `computers.json` as `gypaete computer` does, and are answered once the
   link read it again. `watch` answers with the status, again each time it
   changes: the name of this computer, the build and the version of the
   link, whether it is offline, whether it wants to accept and whether it
-  does, on which addresses, why it cannot, the computers that wait to be paired, and for
-  each paired computer whether it is connected each way, heard on the local
-  network, disconnected, or refused, which is what the window shows.
+  does, on which addresses, why it cannot, whether it is reached from
+  anywhere and at which relay it is, the computers that wait to be paired, and for
+  each paired computer whether it is connected each way, directly or through
+  a relay, heard on the local network, disconnected, or refused, which is what the window shows.
 - **Replaced with the daemon.** The link says its build as the daemon does
   ([ADR-0019](adr/0019-the-daemon-is-replaced-on-request.md)). Restarting
   the daemon also replaces a link of another build by the `gypaete-link`
@@ -670,7 +726,7 @@ client.
   this computer is shown under it, the one of the same name first; its main
   working tree is that of this computer. A computer whose connection is lost
   keeps its lines as they were, and is tried again only when the link hears
-  it on the local network, when it connects to this one, or when the user
+  it on the local network, when the link has a connection to it, or when the user
   clicks on something of it. What waits on every computer is in one panel;
   notifications and the icon are still of this computer only.
 - **The page "Computers"**
@@ -679,7 +735,8 @@ client.
   shows the page in the place of the terminal, as the settings are. What it
   changes it asks of the link on `link.sock`, starting the link when none
   runs: `accept` and `offline` for the three choices Open, Closed and
-  Offline, `disconnect` and `connect` from the menu of a computer, `forget`
+  Offline, `anywhere`, which it asks with the code of a pairing, or once for
+  computers paired before, `disconnect` and `connect` from the menu of a computer, `forget`
   after a question, and a pairing, `pair` or `join`,
   whose request stays open while it runs and is answered by each step, the
   line, the code, the end. The window answers the code on the same
@@ -695,8 +752,9 @@ client.
   only tell the user what to update, and what they promise is in
   [CONTRIBUTING.md](../CONTRIBUTING.md#versions). The build that ADR-0019
   compares is another thing, for one computer only.
-- **Not built yet**: trying again when the network of this computer changes,
-  and the icon, which ADR-0050 and ADR-0051 describe.
+- **Not built yet**: without a relay, trying again when the network of this
+  computer changes; pairing through a relay; the icon, which ADR-0050 and
+  ADR-0051 describe.
 
 ## Sessions and survival
 
@@ -2252,9 +2310,14 @@ repository, and nothing under a `.git` is one.
   read the key or change the list. Forgetting a computer closes its
   connections at once. With accepting turned off a computer lets nobody in,
   announces nothing, and still reaches the others. No key and no secret is
-  written in a log; a test checks it. Whether iroh could refuse an unknown
-  key before the handshake of QUIC was not looked into: it is refused just
-  after it.
+  written in a log; a test checks it. Through a relay, an unknown key gets no
+  answer. By a direct address it is refused just after the handshake of QUIC,
+  and iroh has most often sent it the other addresses of this computer by then.
+  Accepted for now
+  ([ADR-0069](adr/0069-one-relay-at-a-time-and-what-a-refused-stranger-can-see.md)),
+  and said in the guide. A relay sees the addresses and the public keys of
+  the two computers, when they are connected and how much passes, and
+  nothing of what is said. None is contacted unless the user said yes.
 - **Remote access is off by default** and enabled explicitly.
 - **Identity is a key, not an account.** The daemon and each device have a key
   pair. Connections are authenticated by key and encrypted end to end. When a

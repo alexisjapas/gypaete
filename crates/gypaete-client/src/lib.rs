@@ -58,8 +58,8 @@ pub use gypaete_proto::{
 };
 
 pub use crate::computers::{
-    ComputerStatus, LinkStatus, Pairable, Pairing, PairingNews, ask_link, link_is_running,
-    link_program, replace_link, start_link, watch_link,
+    Anywhere, ComputerStatus, LinkStatus, Pairable, Pairing, PairingNews, ask_link,
+    link_is_running, link_program, replace_link, start_link, watch_link,
 };
 pub use crate::notices::{
     Known, Notice, Subject, asks, notices, notices_missed, place_label, program_name,

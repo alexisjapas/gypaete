@@ -6,12 +6,13 @@
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gypaete_client::{
-    AnswerDecision, Ask, Client, CreateSession, DecisionChoice, InWorktree, Query, RuntimeDir,
-    SessionId,
+    AnswerDecision, Anywhere, Ask, Client, CreateSession, DecisionChoice, InWorktree, Query,
+    RuntimeDir, SessionId,
 };
 use gypaete_daemon::{Daemon, DaemonConfig, LeakTools};
 
@@ -468,6 +469,8 @@ struct RealLink {
 }
 
 impl RealLink {
+    /// Its only relay is one of this computer where nothing listens: a test
+    /// never contacts another one.
     fn start(root: &Path, runtime: &Path, port: u16) -> Self {
         use std::os::unix::fs::PermissionsExt as _;
         let data = root.join("data");
@@ -480,7 +483,8 @@ impl RealLink {
         std::fs::write(
             &book,
             format!(
-                r#"{{"accepting": true, "port": {port}, "bind": ["127.0.0.1"], "local_network": false, "computers": []}}"#
+                r#"{{"accepting": true, "port": {port}, "bind": ["127.0.0.1"], "local_network": false,
+                     "relays": ["http://127.0.0.1:9"], "computers": []}}"#
             ),
         )
         .expect("write its list");
@@ -534,6 +538,28 @@ impl RealLink {
         command
     }
 
+    /// Writes its list with one computer in it, or none: its name, its key,
+    /// whether it is disconnected and its port.
+    fn lists(&self, port: u16, computer: Option<(&str, &str, bool, u16)>) {
+        let computers = computer.map_or(String::new(), |(name, key, disconnected, at)| {
+            format!(
+                r#"{{"name": "{name}", "key": "{key}", "paired": 1, "connected": 1,
+                     "disconnected": {disconnected}, "addresses": ["127.0.0.1:{at}"]}}"#
+            )
+        });
+        let new = self.root.join("data/new");
+        std::fs::write(
+            &new,
+            format!(
+                r#"{{"accepting": true, "port": {port}, "bind": ["127.0.0.1"], "local_network": false,
+                     "relays": ["http://127.0.0.1:9"], "computers": [{computers}]}}"#
+            ),
+        )
+        .expect("write its list");
+        for_the_user_alone(&new, 0o600);
+        std::fs::rename(new, self.root.join("data/computers.json")).expect("in its place");
+    }
+
     fn book(&self) -> String {
         std::fs::read_to_string(self.root.join("data/computers.json")).unwrap_or_default()
     }
@@ -583,9 +609,97 @@ impl Drop for RealLink {
     }
 }
 
-/// Two ports of the loopback interface for the links of a test.
+/// A computer that forgot this one, or disconnected it, is dialed once: that
+/// it was connected to for the instant it took to refuse is no news of it.
+/// The user can still have it dialed, and it is shown once it lets this one
+/// in.
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_computer_that_refuses_this_one_is_dialed_once() {
+    // The keys of a computer whose secret is 32 times the same byte: 7 for
+    // this one, 8 for the other, 9 for one that is not there.
+    const HERE: &str = "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c";
+    const THERE: &str = "1398f62c6d1a457c51ba6a4b5f3dbd2f69fca93216218dc8997e416bd17d93ca";
+    const ELSE: &str = "fd1724385aa0c75b64fb78cd602fa1d991fdebf76b13c58ed702eac835e9f618";
+
+    let mut harness = Harness::start("cat");
+    let root = harness.connector.runtime_dir.path().to_path_buf();
+    let (laptop_port, desktop_port) = ports();
+    for (name, byte) in [("laptop", 7), ("desktop", 8)] {
+        let data = root.join(name).join("data");
+        std::fs::create_dir_all(&data).expect("its directory");
+        for_the_user_alone(&data, 0o700);
+        std::fs::write(data.join("computer.key"), [byte; 32]).expect("its key");
+        for_the_user_alone(&data.join("computer.key"), 0o600);
+    }
+    let laptop = RealLink::start(&root.join("laptop"), &root, laptop_port);
+    let desktop = RealLink::start(&root.join("desktop"), &root.join("other"), desktop_port);
+    harness.wait_for_window("the link is followed", |window| {
+        window.others.link.is_some()
+    });
+    let dials = || laptop.log().matches("connected to desktop").count();
+    let settle = |harness: &mut Harness| {
+        let until = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < until {
+            harness.draw();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    for (known, disconnected, why) in [
+        (ELSE, false, "does not know this computer"),
+        (HERE, true, "disconnected this computer"),
+    ] {
+        desktop.lists(
+            desktop_port,
+            Some(("laptop", known, disconnected, laptop_port)),
+        );
+        settle(&mut harness);
+        let before = dials();
+        laptop.lists(laptop_port, Some(("desktop", THERE, false, desktop_port)));
+        harness.wait_for_window("it is refused", |window| {
+            window.others.of("desktop").is_some_and(|other| {
+                other
+                    .status
+                    .refused
+                    .as_deref()
+                    .is_some_and(|it| it.contains(why))
+            })
+        });
+        settle(&mut harness);
+        assert_eq!(dials() - before, 1, "{why}");
+        harness.act(|window, whole, cx| window.reach_again("desktop/", whole, cx));
+        settle(&mut harness);
+        assert_eq!(dials() - before, 2, "{why}");
+        if disconnected {
+            desktop.lists(desktop_port, Some(("laptop", HERE, false, laptop_port)));
+            settle(&mut harness);
+            harness.act(|window, whole, cx| window.reach_again("desktop/", whole, cx));
+            harness.wait_for_window("it is let in", |window| {
+                window
+                    .others
+                    .of("desktop")
+                    .is_some_and(|other| other.answers() && other.status.refused.is_none())
+            });
+        }
+        laptop.lists(laptop_port, None);
+        harness.wait_for_window("none is listed", |window| {
+            window.others.computers.is_empty()
+        });
+    }
+}
+
+fn for_the_user_alone(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+        .expect("for the user alone");
+}
+
+/// Two ports of the loopback interface for the links of a test: others for
+/// each, in this process and in one that runs at the same time.
 fn ports() -> (u16, u16) {
-    let base = 46_000 + (std::process::id() % 1000) as u16 * 2;
+    static TESTS: AtomicU16 = AtomicU16::new(0);
+    let test = TESTS.fetch_add(1, Ordering::Relaxed);
+    let base = 46_000 + (std::process::id() % 1000) as u16 * 4 + test * 2;
     (base, base + 1)
 }
 
@@ -669,6 +783,13 @@ fn a_computer_is_paired_closed_and_forgotten_from_the_page_of_the_computers() {
             },
         );
     harness.picture("computers-code");
+    // Asked with the code, and yes unless the box is unticked.
+    let ticked = |window: &Workspace| window.others.pairing.as_ref().map(|it| it.anywhere);
+    assert_eq!(harness.act_for(|window| ticked(window)), Some(true));
+    harness.click_on("pairing-anywhere");
+    harness.wait_for_window("it is unticked", |window| ticked(window) == Some(false));
+    harness.click_on("pairing-anywhere");
+    harness.wait_for_window("it is ticked again", |window| ticked(window) == Some(true));
     assert_eq!(code_here, code_there.trim(), "both show the same code");
     harness.click_on("code-same");
     writeln!(joining.stdin.as_mut().expect("its terminal"), "yes").expect("yes there");
@@ -682,6 +803,13 @@ fn a_computer_is_paired_closed_and_forgotten_from_the_page_of_the_computers() {
     harness.wait_for_window("the computer is listed", |window| {
         window.others.computers.len() == 1
     });
+    let anywhere = |window: &Workspace| window.others.link.as_ref().map(|link| link.anywhere);
+    harness.wait_for_window("what the box said is done", |window| {
+        anywhere(window) == Some(Anywhere::Said(true))
+    });
+    harness.wait_for_window("and the other computer answers", |window| {
+        window.others.computers[0].answers()
+    });
     harness.picture("computers-paired");
     harness.click_on("pairing-cancel");
     let name = harness.act_for(|window| {
@@ -691,6 +819,16 @@ fn a_computer_is_paired_closed_and_forgotten_from_the_page_of_the_computers() {
             .unwrap_or_default()
             .to_owned()
     });
+
+    harness.click_on("anywhere:No");
+    harness.wait_for_window("on the same network only", |window| {
+        anywhere(window) == Some(Anywhere::Said(false))
+    });
+    assert!(
+        laptop.book().contains("\"anywhere\": false"),
+        "{}",
+        laptop.book()
+    );
 
     // Closed, then open again.
     harness.click_on("presence:Closed");
@@ -805,6 +943,69 @@ fn a_computer_is_paired_closed_and_forgotten_from_the_page_of_the_computers() {
         window.others.computers.is_empty()
     });
     assert!(!laptop.book().contains("\"key\""), "{}", laptop.book());
+}
+
+/// Computers paired before there were relays: the page asks once whether to
+/// reach them from anywhere, and says how each one is reached.
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn the_page_asks_once_to_reach_the_computers_from_anywhere_and_says_how_they_are() {
+    let mut harness = Harness::start("cat");
+    harness.resize(1160., 720.);
+    let here = harness.connector.runtime_dir.path().to_path_buf();
+    let _others = ["tower", "attic"].map(|name| {
+        let runtime_dir = RuntimeDir::new(here.join("computers").join(name));
+        std::fs::create_dir_all(runtime_dir.path()).expect("create its directory");
+        start_daemon(&runtime_dir, &here.join(format!("{name}-data")))
+    });
+    let link = serve_link(&here.join("link.sock"));
+    let status = |anywhere: serde_json::Value, relay: Option<&str>, accepting: bool| {
+        let paired = |name: &str, out: u64, through: Option<bool>| {
+            serde_json::json!({
+                "name": name, "in": 0, "out": out, "nearby": false, "through_relay": through,
+            })
+        };
+        serde_json::json!({
+            "accepting": accepting,
+            "wants_to_accept": accepting,
+            "name": "laptop",
+            "build": gypaete_client::build_of(&gypaete_client::link_program()),
+            "anywhere": anywhere,
+            "relay": relay,
+            "computers": [
+                paired("tower", 1, Some(false)),
+                paired("attic", u64::from(relay.is_some()), relay.map(|_| true)),
+            ],
+        })
+        .to_string()
+    };
+    let is_asked = |window: &Workspace| window.drawn.at("anywhere:Yes").is_some();
+    link.send(status(serde_json::Value::Null, None, true))
+        .expect("the link is there");
+    harness.wait_for_window("the two are listed", |window| {
+        window.others.computers.len() == 2
+    });
+    harness.click_on("indicator");
+    harness.wait_for_window("it is asked", is_asked);
+    harness.picture("computers-anywhere-asked");
+
+    link.send(status(true.into(), Some("relay.example.org"), true))
+        .expect("the link is there");
+    harness.wait_for_window("one is reached through a relay", |window| {
+        window.others.computers[1].status.through_relay == Some(true)
+    });
+    harness.picture("computers-anywhere");
+
+    link.send(status(true.into(), None, false))
+        .expect("the link is there");
+    harness.wait_for_window("this computer is closed", |window| {
+        window
+            .others
+            .link
+            .as_ref()
+            .is_some_and(|link| !link.wants_to_accept)
+    });
+    harness.picture("computers-anywhere-closed");
 }
 
 /// Has both computers have the repository `app`: a client of this one, the

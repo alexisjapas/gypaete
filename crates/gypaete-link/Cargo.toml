@@ -17,9 +17,9 @@ workspace = true
 gypaete-client.workspace = true
 gypaete-proto.workspace = true
 
-# The network (ADR 0050): QUIC between keys, without relay and without
-# address lookup on the Internet. The only crate of Gypaete with iroh and
-# tokio.
+# The network (ADR 0050): QUIC between keys, without address lookup on the
+# Internet, and with a relay only when the user said so (ADR 0068). The only
+# crate of Gypaete with iroh and tokio.
 iroh = { version = "1.7", default-features = false, features = ["tls-ring"] }
 # Finding the paired computers on the local network (ADR 0050).
 iroh-mdns-address-lookup = "0.6"
@@ -31,3 +31,10 @@ log.workspace = true
 rustix = { workspace = true, features = ["fs", "system", "process"] }
 serde_json.workspace = true
 sha2.workspace = true
+
+[dev-dependencies]
+# Counts what a stranger is sent.
+iroh = { version = "1.7", default-features = false, features = ["metrics"] }
+# The relays of the tests, on this computer: they use no other.
+iroh-relay = { version = "1.7", default-features = false, features = ["server"] }
+tokio = { version = "1", features = ["test-util"] }
