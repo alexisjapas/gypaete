@@ -296,8 +296,10 @@ impl Workspace {
             list.questions.extend(theirs.questions);
             list.follow_ups.extend(theirs.follow_ups);
             list.sheets.extend(theirs.sheets);
+            list.decided.extend(theirs.decided);
         }
         self.take_questions(list, window, cx);
+        self.read_what_was_let_go(window, cx);
     }
 
     fn take_questions(&mut self, list: QuestionList, window: &mut Window, cx: &mut Context<Self>) {

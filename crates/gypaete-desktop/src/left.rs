@@ -432,10 +432,7 @@ mod tests {
                     project: "app".to_owned(),
                     key: "docs/adr/0002-two.md".to_owned(),
                 },
-                replies::Reply {
-                    words: "Not yet.".to_owned(),
-                    sent: None,
-                },
+                "Not yet.".to_owned(),
             )]),
             side_share: Some(0.375),
         };

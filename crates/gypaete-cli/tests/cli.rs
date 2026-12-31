@@ -2953,4 +2953,29 @@ fn what_the_owner_has_to_decide_is_said_in_a_topic() {
     assert_eq!(topic(&["decide", "phone", "--undo"]), phone);
     assert_eq!(topic(&["check"]).code, Some(0));
     assert_eq!(topic(&["decide", "phone", "--undo"]).code, Some(1));
+
+    // What the owner will not see is said.
+    for number in 1..=20 {
+        assert_eq!(topic(&["decide", "phone", &format!("{number}?")]), phone);
+    }
+    let many = topic(&["decide", "phone", "21?"]);
+    assert!(
+        many.stderr
+            .contains("has 21 decisions, and the first 20 are shown"),
+        "{many:?}"
+    );
+    git(&app, &["add", "--all"]);
+    git(&app, &["commit", "--quiet", "--message", "topics"]);
+    let other = app.with_file_name("other");
+    let path = other.to_string_lossy().into_owned();
+    git(&app, &["worktree", "add", "--quiet", "--detach", &path]);
+    let decide = ["topic", "decide", "phone", "1?"];
+    let detached = sandbox.run_in(&other, &decide);
+    assert!(
+        detached.stderr.contains("no branch is checked out here"),
+        "{detached:?}"
+    );
+    git(&other, &["checkout", "--quiet", "-b", "other"]);
+    let untied = sandbox.run_in(&other, &decide);
+    assert!(untied.stderr.contains("is not tied to phone"), "{untied:?}");
 }

@@ -671,7 +671,7 @@ impl Render for Workspace {
         } else if let Some(prompt) = &self.prompt {
             Some(self.task_dialog(prompt, look, cx))
         } else if let Some(prompt) = &self.naming {
-            Some(self.worktree_dialog(prompt, look, cx))
+            Some(self.worktree_dialog(prompt, room.height, look, window, cx))
         } else {
             let renaming = self.renaming.as_ref();
             renaming.map(|prompt| self.rename_dialog(prompt, look, cx))

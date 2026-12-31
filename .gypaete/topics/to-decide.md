@@ -23,4 +23,4 @@ and on that of each, and the pill above the list counts them.
 ## What is left
 
 Whether agents write such a line, and write the answer down, without being
-reminded. The phone could show the same block.
+reminded, and how two real computers do. The phone could show the same block.

@@ -370,7 +370,7 @@ not the runtime directory: `$GYPAETE_DATA_DIR` if set, else
 | `worktrees/<repository>/<worktree>/` | The worktrees Gypaete created. They hold work that may not be committed, which is why they are not in the runtime directory. |
 | `sessions/<runtime directory>/sessions.json` | What it takes to start each session of that runtime directory again ([ADR-0023](adr/0023-sessions-are-kept-and-started-again-on-request.md)): the command that was asked for, the directory, the agent and its conversation, the last title. The directory is named after the path of the runtime directory, with `%2F` for each `/`, so that two daemons that share a data directory keep their sessions apart. For the user alone, like its directory: the arguments of an agent hold what was asked of it. Written beside itself and renamed. A file that cannot be read is put aside as `sessions.json.unusable`, and the list starts empty. |
 | `sessions/<runtime directory>/asked.json` | What the user typed in each session of a worktree, the last 200 requests of each, and the request a handover carried, for the reviewer of that worktree ([ADR-0058](adr/0058-an-agent-that-did-not-write-a-change-reviews-it.md)). What Gypaete typed there itself is left out. For the user alone. Forgotten with its session. |
-| `sessions/<runtime directory>/questions.json` | What agents ask, the answers, the points to follow ([ADR-0043](adr/0043-what-waits-for-the-user-is-kept-in-one-panel.md)), and the sheets they tell ([ADR-0049](adr/0049-an-explanation-is-told-on-a-sheet-beside-the-terminal.md)). For the user alone. Written beside itself and renamed, before the daemon says that it has what it was given. |
+| `sessions/<runtime directory>/questions.json` | What agents ask, the answers, the points to follow ([ADR-0043](adr/0043-what-waits-for-the-user-is-kept-in-one-panel.md)), and the sheets they tell ([ADR-0049](adr/0049-an-explanation-is-told-on-a-sheet-beside-the-terminal.md)), and what the user answers to what the files of a repository leave to them. For the user alone. Written beside itself and renamed, before the daemon says that it has what it was given. |
 | `sessions/<runtime directory>/proposals.json` | The sessions agents proposed and the user did not start or dismiss yet ([ADR-0061](adr/0061-what-waits-for-the-user-is-kept-on-disk.md)), with the repository and the worktree of each, and the dismissals their agents are not told of yet. For the user alone: it holds what agents are to be asked. When that session is closed they wait in the main working tree of its repository, and are no longer told to anyone. |
 | `sessions/<runtime directory>/handovers.json` | The requests handed over from one agent to another ([ADR-0038](adr/0038-a-request-goes-to-the-agent-on-its-subject.md)), and the step of each: held, given, or lost. A daemon that starts holds again those not written. For the user alone. |
 | `sessions/<runtime directory>/<session>.terminal` | What the terminal of a session held when its host ended on request: its history and its screen, as the bytes that print them again. For the user alone. Removed when the session is closed, and before a new session is given the same number. |
@@ -1885,16 +1885,29 @@ goes back to it (`workspace/project/home.rs`).
 `workspace/decisions.rs`: the open questions, then what is written in the files
 of the projects, without the records that a question is about. The pill, the gold
 counts of the list and the blocks of both pages are all made from it. What is
-written is asked of the daemon with `ReadDecisions`, in the background and no
-more than two projects of a computer at a time: once the window has its list, when
-a computer answers again, when worktrees changed, when an agent stopped working,
-and, when the window is active again or the page of all projects opens, for what
-was read more than a minute ago. Nothing is read on a timer nor while a frame is
-drawn, and a daemon that does not know the request leaves the questions alone in
-the list. An answer (`replies.rs`) is kept in `window.json` until it is given with
-`TellAgent`, or in the first request of a new agent. The decision is not in the
-list from then on, until it is read again after the turn of that agent and is
-still there, or until that session is closed.
+written is asked with `ReadDecisions` of the daemon of every computer that has the
+project, in the background and no more than two repositories of a computer at a
+time: once the window has its list, when a computer answers again, when worktrees
+changed, when an agent stopped working, and, when the window is active again or the
+page of all projects opens, for what was read more than a minute ago. Nothing is
+read on a timer nor while a frame is drawn, and a daemon that does not know the
+request leaves the questions alone in the list. Each daemon is given the commits
+that the main working trees of the other computers are on, and tells what it settled
+since: that is not asked for the other one.
+
+The words the user writes (`replies.rs`) are kept in `window.json` until they give
+their answer. The daemon of the agent has it from then on, with the questions
+(`questions/decided.rs`): it is on disk before the window is told that it is taken
+in, a second one to the same decision is refused, and all windows show the same.
+Once the agent is at rest, the daemon reads the decision again, and types the answer
+only if it is written as the user read it. The line that is typed is always the same;
+what the files say goes with it, quoted. An agent that is started for an answer has it
+in its first request, and the window tells the daemon so. An answer has come back
+when its agent is no longer at work on it, from how the session is now and not from a
+change that somebody saw: gone, or at rest since it began, or at rest for a minute
+without having begun, which is looked at when something happens there. The decision is
+in the list again once it was read after that, if it is still there. A question of an
+agent about a record is followed in the same way.
 
 The edge of the list is dragged to give it another width. Two clicks there,
 or on the marble under its last line, make it as wide as what is written in
@@ -2059,13 +2072,18 @@ there several times:
 The link, to a document of the repository, and the three lines under it can be left
 out. `gypaete topic decide` adds one and takes it out, and `check` says what is
 wrong with it, a document that is not there included. For `ReadDecisions` the daemon
-reads these lines, and the records of `docs/adr` whose header says `- Status:
-Proposed`, in the main working tree and in the worktrees, as it reads topics: at
+reads these lines, and the records of `docs/adr` that are proposed, as `Status:
+Proposed` in their header or their front matter, or under a `Status` title, in the
+main working tree and in the worktrees, as it reads topics: at
 most the last 1000 records of a working tree, 16 KiB of each and two seconds in all,
 links not followed. A
-record that a topic names is told with it, once. It tells how many files it left
-out, and the page says so. Only the document of a decision that waits can be read by
-`ReadDecisionDocument`.
+record that a topic names is told with it, once. A line or a record is settled when
+the main working tree or a branch had it where they parted, which git tells, and has
+it no more. No more than 20 lines of a topic and 100 decisions of a repository are
+told, with 256 KiB of text. The reply says how many files and lines it left out, and
+the page says so. Characters that do not show are taken out. Only the document of a
+decision that waits can be read by `ReadDecisionDocument`; it has to be there, in that
+repository, and nothing under a `.git` is one.
 
 ## Security model
 

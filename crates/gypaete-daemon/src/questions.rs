@@ -13,6 +13,8 @@
 //! those held that should be, whatever happened before, be it that the
 //! daemon was started again.
 
+mod decided;
+
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
@@ -25,6 +27,8 @@ use gypaete_proto::{
 };
 use serde_json::{Value, json};
 
+use self::decided::Decided;
+pub(crate) use self::decided::ToRead;
 use crate::handovers::can_be_handed_one;
 use crate::messages::{Messages, Topic};
 use crate::records;
@@ -87,6 +91,7 @@ struct All {
     questions: Vec<Kept>,
     follow_ups: Vec<FollowUp>,
     sheets: Vec<Told>,
+    decided: Vec<Decided>,
 }
 
 /// What was before a change, by its identifier: `None` for what was not
@@ -96,6 +101,7 @@ struct Before {
     questions: Vec<(u64, Option<Kept>)>,
     follow_ups: Vec<(u64, Option<FollowUp>)>,
     sheets: Vec<(u64, Option<Told>)>,
+    decided: Vec<(u64, Option<Decided>)>,
 }
 
 /// What whoever asked for a change is answered once it is on disk.
@@ -114,6 +120,8 @@ pub(crate) struct Questions {
     /// Something changed that nobody waits for: it is written all the same.
     changed: bool,
     writer: Option<Writer>,
+    /// Numbers what is read before an answer is given.
+    reads: u64,
 }
 
 struct Writer {
@@ -155,6 +163,7 @@ impl Questions {
             writer: writer(directory, events)
                 .inspect_err(|error| log::error!("cannot keep what is asked: {error}"))
                 .ok(),
+            reads: 0,
         }
     }
 
@@ -173,6 +182,9 @@ impl Questions {
                 .iter()
                 .map(|told| told.sheet.clone())
                 .collect(),
+            decided: (self.all.decided.iter())
+                .map(|one| one.answer.clone())
+                .collect(),
         }
     }
 
@@ -186,10 +198,13 @@ impl Questions {
             .flat_map(|kept| [&kept.question.session, &kept.question.to]);
         let followed = self.all.follow_ups.iter().map(|one| &one.session);
         let told = self.all.sheets.iter().map(|told| &told.sheet.session);
+        let decided = self.all.decided.iter().map(|one| &one.answer.to);
         asked
             .chain(followed)
             .chain(told)
-            .filter_map(|session| session.as_ref()?.as_str().parse().ok())
+            .filter_map(Option::as_ref)
+            .chain(decided)
+            .filter_map(|session| session.as_str().parse().ok())
             .max()
             .unwrap_or(0)
     }
@@ -268,6 +283,7 @@ impl Questions {
                 step_unix_ms: now,
                 replaces: ask.replaces.or_else(|| replaced.first().copied()),
                 document_changed: false,
+                let_go: false,
             },
             document: document.text,
             path: document.path,
@@ -650,13 +666,18 @@ impl Questions {
 
     /// Whether an answer waits to be written to an agent.
     pub(crate) fn has_held(&self) -> bool {
-        self.all.questions.iter().any(is_held)
+        self.all.questions.iter().any(is_held) || self.has_held_decisions()
     }
 
     /// Has `messages` hold the answers that wait to be written, and no
     /// other: those of which whoever answered is told that they are taken in
-    /// once they are on disk are held from then on.
-    pub(crate) fn settle(&self, sessions: &[SessionInfo], messages: &mut Messages) {
+    /// once they are on disk are held from then on. Returns what is to be read
+    /// before some of the others are: see [`Self::read_again`].
+    pub(crate) fn settle(
+        &mut self,
+        sessions: &[SessionInfo],
+        messages: &mut Messages,
+    ) -> Vec<ToRead> {
         let to_hold: Vec<(&SessionId, &Question)> = self
             .all
             .questions
@@ -681,12 +702,13 @@ impl Questions {
                 messages.post_with(to, topic, &words, &besides);
             }
         }
+        self.settle_decisions(sessions, messages)
     }
 
     /// Takes note of why each answer that is not written is not. Returns
     /// whether something else is to be told.
     pub(crate) fn describe(&mut self, sessions: &[SessionInfo], messages: &Messages) -> bool {
-        let mut changed = false;
+        let mut changed = self.describe_decisions(sessions, messages);
         for kept in self.all.questions.iter_mut().filter(|kept| is_held(kept)) {
             let question = &mut kept.question;
             let Some(to) = &question.to else {
@@ -724,11 +746,12 @@ impl Questions {
     /// The agent of a session began a turn: it has what was written to it.
     /// Returns whether something else is to be told.
     pub(crate) fn begun(&mut self, session: &SessionId, now: u64) -> bool {
+        let decided = self.decisions_begun(session, now);
         self.move_on(now, |question| {
             let is_it =
                 question.step == QuestionStep::Written && question.to.as_ref() == Some(session);
             is_it.then_some(QuestionStep::Taken)
-        })
+        }) || decided
     }
 
     /// Changes the step of the questions that `next` gives one, which nobody
@@ -737,6 +760,7 @@ impl Questions {
         let mut moved = false;
         for kept in &mut self.all.questions {
             if let Some(step) = next(&kept.question) {
+                kept.question.let_go = false;
                 kept.question.step = step;
                 kept.question.step_unix_ms = now;
                 moved = true;
@@ -775,6 +799,7 @@ impl Questions {
         {
             before.questions.push((id, Some(kept.clone())));
             change(&mut kept.question);
+            kept.question.let_go = false;
             kept.question.step_unix_ms = now;
         }
         self.promise(request, ServerReply::Ok, before);
@@ -866,6 +891,11 @@ impl Questions {
             self.all.sheets.retain(|known| known.sheet.id != id);
             self.all.sheets.extend(told);
         }
+        for (id, one) in before.decided {
+            self.all.decided.retain(|known| known.answer.id != id);
+            self.all.decided.extend(one);
+        }
+        self.all.decided.sort_by_key(|one| one.answer.id);
         self.all.questions.sort_by_key(|kept| kept.question.id);
         self.all.follow_ups.sort_by_key(|one| one.id);
         self.all.sheets.sort_by_key(|told| told.sheet.id);
@@ -878,8 +908,11 @@ impl Questions {
             questions,
             follow_ups,
             sheets,
+            decided,
             ..
         } = &mut self.all;
+        let gone = decided::forgotten(decided);
+        decided.retain(|one| !gone.contains(&one.answer.id));
         let told = sheets.iter().map(|told| {
             let sheet = &told.sheet;
             (sheet.repository.as_str(), sheet.told_unix_ms, sheet.id)
@@ -909,11 +942,16 @@ impl Questions {
 
 /// Of things that are over, each with its repository, when and its
 /// identifier: those that are not among the last ones of their repository.
-fn oldest(mut over: Vec<(&str, u64, u64)>) -> Vec<u64> {
+fn oldest(over: Vec<(&str, u64, u64)>) -> Vec<u64> {
+    oldest_of(over, KEPT)
+}
+
+/// The same, when `kept` of each repository are.
+fn oldest_of(mut over: Vec<(&str, u64, u64)>, kept: usize) -> Vec<u64> {
     over.sort_unstable();
     let mut gone = Vec::new();
     for of_one in over.chunk_by(|one, next| one.0 == next.0) {
-        let too_many = of_one.len().saturating_sub(KEPT);
+        let too_many = of_one.len().saturating_sub(kept);
         gone.extend(of_one[..too_many].iter().map(|(_, _, id)| *id));
     }
     gone
@@ -1150,6 +1188,7 @@ fn render(all: &All) -> String {
                 },
                 "replaces": question.replaces,
                 "document_changed": question.document_changed,
+                "let_go": question.let_go,
                 "answers": answers,
                 "step": step,
                 "words": words,
@@ -1199,6 +1238,7 @@ fn render(all: &All) -> String {
             "questions": questions,
             "follow_ups": follow_ups,
             "sheets": sheets,
+            "decided": all.decided.iter().map(decided::to_json).collect::<Vec<_>>(),
         })
     );
     text.push('\n');
@@ -1284,12 +1324,17 @@ fn parse(text: &str) -> Result<All, String> {
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
+    // Nor are there answers to what is written in one from before those.
+    let decided = value.get("decided").and_then(Value::as_array);
+    let decided = decided.into_iter().flatten().map(decided::from_json);
+    let decided = decided.collect::<Result<Vec<_>, String>>()?;
     // Whatever the file says, no number is given twice.
     let highest = questions
         .iter()
         .map(|kept| kept.question.id)
         .chain(follow_ups.iter().map(|one| one.id))
         .chain(sheets.iter().map(|told| told.sheet.id))
+        .chain(decided.iter().map(|one| one.answer.id))
         .max()
         .unwrap_or(0);
     Ok(All {
@@ -1297,6 +1342,7 @@ fn parse(text: &str) -> Result<All, String> {
         questions,
         follow_ups,
         sheets,
+        decided,
     })
 }
 
@@ -1372,6 +1418,7 @@ fn question_from_json(entry: &Value) -> Result<Kept, String> {
                 .get("document_changed")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
+            let_go: entry["let_go"].as_bool().unwrap_or(false),
         },
         document: string(entry, "document_text"),
         path: string(entry, "document_path"),
@@ -1389,11 +1436,11 @@ mod tests {
     use super::*;
 
     /// What is kept, in a directory of the test.
-    struct Bench {
+    pub(super) struct Bench {
         directory: PathBuf,
-        questions: Option<Questions>,
+        pub(super) questions: Option<Questions>,
         written: Receiver<Event>,
-        messages: Messages,
+        pub(super) messages: Messages,
         now: u64,
     }
 
@@ -1404,10 +1451,10 @@ mod tests {
         }
     }
 
-    const REQUEST: Request = Request { client: 1, id: 1 };
+    pub(super) const REQUEST: Request = Request { client: 1, id: 1 };
 
     impl Bench {
-        fn new() -> Self {
+        pub(super) fn new() -> Self {
             static NEXT: AtomicU32 = AtomicU32::new(0);
             let number = NEXT.fetch_add(1, Ordering::Relaxed);
             let name = format!("gyp-q-{}-{number}", std::process::id());
@@ -1424,7 +1471,7 @@ mod tests {
 
         /// As a daemon that is started again: nothing is known but what is on
         /// disk.
-        fn start_again(&mut self) {
+        pub(super) fn start_again(&mut self) {
             self.questions = None;
             let (events, written) = mpsc::sync_channel(8);
             let runtime = Path::new("/run/gypaete");
@@ -1437,12 +1484,12 @@ mod tests {
             records::directory(&self.directory, Path::new("/run/gypaete")).join(FILE_NAME)
         }
 
-        fn questions(&mut self) -> &mut Questions {
+        pub(super) fn questions(&mut self) -> &mut Questions {
             self.questions.as_mut().expect("it is there")
         }
 
         /// Does something and waits for what is answered.
-        fn ask_for(
+        pub(super) fn ask_for(
             &mut self,
             what: impl FnOnce(&mut Questions, u64) -> Result<(), ErrorReply>,
         ) -> Result<ServerReply, ErrorReply> {
@@ -1459,7 +1506,7 @@ mod tests {
             }
         }
 
-        fn ask(&mut self, from: &SessionInfo, title: &str) -> Result<u64, ErrorReply> {
+        pub(super) fn ask(&mut self, from: &SessionInfo, title: &str) -> Result<u64, ErrorReply> {
             let asked = self.ask_for(|all, now| all.ask(REQUEST, from, ask(title), now));
             asked.map(|reply| match reply {
                 ServerReply::Number(id) => id,
@@ -1467,7 +1514,11 @@ mod tests {
             })
         }
 
-        fn answer(&mut self, id: u64, to: Option<&SessionInfo>) -> Result<ServerReply, ErrorReply> {
+        pub(super) fn answer(
+            &mut self,
+            id: u64,
+            to: Option<&SessionInfo>,
+        ) -> Result<ServerReply, ErrorReply> {
             self.ask_for(|all, now| all.answer(REQUEST, id, vec![choice(1)], to, now))
         }
 
@@ -1516,7 +1567,7 @@ mod tests {
         }
     }
 
-    fn session(id: &str, worktree: &str) -> SessionInfo {
+    pub(super) fn session(id: &str, worktree: &str) -> SessionInfo {
         SessionInfo {
             id: SessionId::new(id),
             name: String::new(),

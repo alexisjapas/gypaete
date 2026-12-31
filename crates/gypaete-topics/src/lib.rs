@@ -17,7 +17,7 @@ pub mod roadmap;
 mod text;
 mod words;
 
-pub use crate::decision::{Decision, RECORDS, Record, record_number};
+pub use crate::decision::{Decision, LINES_TOLD, RECORDS, Record, record_number};
 pub use crate::folder::{
     DIRECTORY, Entry, Held, MOST_BYTES, Topics, TopicsError, is_name, name_of, name_of_file, on,
 };

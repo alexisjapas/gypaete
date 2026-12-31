@@ -134,15 +134,19 @@ fn without_links(text: &str) -> (String, Option<String>) {
 }
 
 /// The first `[words](target)` of a text, with what is around it.
+///
+/// Each part of the text is looked at once, however many marks are in it.
 fn first_link(text: &str) -> Option<(&str, &str, &str, &str)> {
     let mut from = 0;
+    let mut end = 0;
     loop {
         let middle = from + text[from..].find("](")?;
-        let end = text[middle..].find(')').map(|end| middle + end);
-        let open = text[..middle].rfind('[');
-        if let (Some(open), Some(end)) = (open, end)
-            && open >= from
-        {
+        if end < middle {
+            // Without one from here on, nothing after it is a link either.
+            end = middle + text[middle..].find(')')?;
+        }
+        if let Some(open) = text[from..middle].rfind('[') {
+            let open = from + open;
             let target = text[middle + 2..end].trim();
             return Some((
                 &text[..open],
@@ -182,8 +186,8 @@ fn document_of(target: &str) -> Option<String> {
         }
     }
     // What git keeps for itself is nothing to read.
-    let is_ours = path.first().is_some_and(|first| *first != ".git");
-    is_ours.then(|| path.join("/"))
+    let is_ours = !path.iter().any(|part| part.eq_ignore_ascii_case(".git"));
+    (is_ours && !path.is_empty()).then(|| path.join("/"))
 }
 
 /// A decision record, from what the beginning of its file says.
@@ -212,7 +216,7 @@ impl Record {
             name.eq_ignore_ascii_case("status")
                 .then(|| value.trim_matches(['*', ' ', '.']))
         });
-        record.is_proposed = status.is_some_and(|status| status.eq_ignore_ascii_case("proposed"));
+        let status = status.map(str::to_owned);
         let marked = lines.iter().position(|line| line.starts_with("**In short"));
         let under = |heading: &str| {
             let is_it = |line: &&str| {
@@ -221,6 +225,9 @@ impl Record {
             };
             lines.iter().position(is_it).map(|at| at + 1)
         };
+        // Or it has a heading of its own, as in the records of many projects.
+        let status = status.or_else(|| Some(paragraph(&lines[under("Status")?..])));
+        record.is_proposed = status.is_some_and(|status| is_proposed(&status));
         let from = marked
             .or_else(|| under("In short"))
             .or_else(|| under("Decision"));
@@ -237,12 +244,27 @@ impl Record {
     }
 }
 
+/// Whether what a record says of its status is that it is proposed, and not
+/// that it was: `Proposed, would replace ADR-0003` is, and `Proposed in May,
+/// accepted in June` is not.
+fn is_proposed(status: &str) -> bool {
+    let status = status.to_lowercase();
+    let mut words = status
+        .split(|letter: char| !letter.is_alphanumeric())
+        .filter(|word| !word.is_empty());
+    words.next() == Some("proposed") && !words.any(|word| matches!(word, "accepted" | "rejected"))
+}
+
 /// The first paragraph of some lines, as one line.
 fn paragraph(lines: &[&str]) -> String {
     let lines = lines.iter().skip_while(|line| line.trim().is_empty());
     let lines = lines.take_while(|line| !line.trim().is_empty() && !line.starts_with('#'));
     in_one_line(&lines.copied().collect::<Vec<_>>().join(" "))
 }
+
+/// The most decisions of one topic that its owner is shown: nobody has more
+/// to decide at a time.
+pub const LINES_TOLD: usize = 20;
 
 /// The number of a decision record, from the name of its file, such as
 /// `0067-an-agent-tells.md`. The template and the index have none.
@@ -273,6 +295,8 @@ mod tests {
             ("docs/../../secret.md", None),
             ("https://example.org/a.md", None),
             ("../../.git/config", None),
+            ("../../.GIT/config", None),
+            ("vendor/one/.git/config", None),
             ("#part", None),
         ] {
             let (decision, wrong) = read(&format!("Accept [the study]({target})?"));
@@ -285,6 +309,20 @@ mod tests {
             "Keep [it] (or not)?"
         );
         assert!(read(" ").1.is_some());
+        let two = read("](x) [one](docs/a.md) and [two](docs/b.md)").0;
+        assert_eq!(two.question, "](x) one and two");
+        assert_eq!(two.document.as_deref(), Some("docs/a.md"));
+    }
+
+    #[test]
+    fn many_marks_are_read_in_no_time() {
+        let began = std::time::Instant::now();
+        for (piece, end) in [("](", ""), ("](", ")"), ("[](", ""), ("[", "](a)")] {
+            let text = format!("{}{end}", piece.repeat(300_000));
+            read(&text);
+        }
+        // Looking through what is left for each mark takes minutes.
+        assert!(began.elapsed().as_secs() < 10, "{:?}", began.elapsed());
     }
 
     #[test]
@@ -332,6 +370,27 @@ mod tests {
         assert!(!record.is_proposed);
         assert_eq!(record.short, "We do this.");
         assert_eq!(Record::read(""), Record::default());
+    }
+
+    #[test]
+    fn a_record_says_it_waits_in_several_ways() {
+        for (status, expected) in [
+            ("- Status: Proposed\n", true),
+            ("Status: Proposed, would replace ADR-0003\n", true),
+            ("**Status:** Proposed.\n", true),
+            ("Date: 2026-12-31\n\n## Status\n\nProposed\n", true),
+            ("## Status\n\nProposed (2026-12-31)\n\n## Context\n", true),
+            ("## Status\n\nAccepted\n\n## Context\n\nProposed\n", false),
+            ("- Status: Proposed in May, accepted in June\n", false),
+            ("- Status: Accepted\n\n## Status\n\nProposed\n", false),
+            ("- Status: Not proposed yet\n", false),
+            ("## Status\n", false),
+        ] {
+            let record = Record::read(&format!("# T\n\n{status}"));
+            assert_eq!(record.is_proposed, expected, "{status}");
+        }
+        let front = "---\nstatus: proposed\n---\n\n# T\n\n## Context\n";
+        assert!(Record::read(front).is_proposed);
     }
 
     #[test]
