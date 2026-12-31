@@ -408,11 +408,14 @@ fn the_other_computer_is_in_the_window() {
 
 /// A real link, with directories of its own and a port of the loopback
 /// interface: it uses nothing of the user, and sends nothing beyond this
-/// computer.
+/// computer. It is stopped when the test ends, and so is the daemon it
+/// started for a computer that reached it.
 struct RealLink {
     root: std::path::PathBuf,
     runtime: std::path::PathBuf,
     program: std::path::PathBuf,
+    /// Waits for its process to end.
+    running: Option<std::thread::JoinHandle<()>>,
 }
 
 impl RealLink {
@@ -443,10 +446,11 @@ impl RealLink {
                     .find(|program| program.is_file())
             })
             .expect("gypaete-link is built: `cargo test --workspace` builds it");
-        let link = Self {
+        let mut link = Self {
             root: root.to_path_buf(),
             runtime: runtime.to_path_buf(),
             program,
+            running: None,
         };
         let mut running = link
             .command(&["run"])
@@ -459,7 +463,9 @@ impl RealLink {
         BufReader::new(running.stdout.take().expect("its output"))
             .read_line(&mut ready)
             .expect("ready");
-        std::thread::spawn(move || running.wait());
+        link.running = Some(std::thread::spawn(move || {
+            let _ = running.wait();
+        }));
         assert_eq!(ready.trim(), "ready", "{}", link.log());
         link
     }
@@ -486,6 +492,25 @@ impl RealLink {
     fn log(&self) -> String {
         std::fs::read_to_string(self.root.join("link.err")).unwrap_or_default()
     }
+
+    /// Stops the daemon the link started, which outlives it as the daemon
+    /// of a user does, and says whether none is left. A daemon that runs in
+    /// the test process is the one of the window: it is left alone.
+    fn stop_daemon(&self) -> bool {
+        let runtime_dir = RuntimeDir::new(self.runtime.clone());
+        if runtime_dir
+            .daemon_pid()
+            .is_none_or(|pid| pid == std::process::id())
+        {
+            return true;
+        }
+        if let Ok(client) = Client::connect(&runtime_dir.daemon_socket(), "test cleanup", |_| {}) {
+            let _ = client.stop_daemon();
+        }
+        // It holds its lock for as long as it runs.
+        std::fs::File::open(runtime_dir.daemon_lock())
+            .is_ok_and(|lock| wait_for(|| lock.try_lock().is_ok()))
+    }
 }
 
 impl Drop for RealLink {
@@ -494,6 +519,18 @@ impl Drop for RealLink {
             .command(&["stop"])
             .stdin(std::process::Stdio::null())
             .output();
+        // Its process ends once a daemon it was starting is ready: none
+        // comes after that.
+        let ended = self
+            .running
+            .as_ref()
+            .is_none_or(|running| wait_for(|| running.is_finished()));
+        let stopped = self.stop_daemon();
+        assert!(
+            (ended && stopped) || std::thread::panicking(),
+            "the link or the daemon it started still runs in {}",
+            self.runtime.display()
+        );
     }
 }
 
