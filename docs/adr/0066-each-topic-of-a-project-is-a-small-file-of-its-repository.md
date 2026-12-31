@@ -130,12 +130,12 @@ make it up. Without steps, no progress is shown.
 
 ### How work is tied to a topic
 
-1. A line `- Branch: <branch>` in the file of the topic says that this branch
-   works on it. There can be several such lines, and one branch can be named
-   by two topics.
-2. When no topic names a branch, the topic that has the name of the branch is
-   its topic (`feat/scroll` is `feat-scroll`). This is the usual way: name the
-   worktree after the topic, and there is nothing to write.
+1. A branch works on the topic that has its name (`feat/scroll` is
+   `feat-scroll`). This is the usual way: name the worktree after the topic,
+   and there is nothing to write.
+2. A line `- Branch: <branch>` in the file of a topic says that this branch
+   works on it too. There can be several such lines, and one branch can be
+   named by two topics.
 3. Otherwise the branch has no topic. Nothing is refused or asked: the page of
    the project shows it apart, as work without a topic. A small fix needs
    none.

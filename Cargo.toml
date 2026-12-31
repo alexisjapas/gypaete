@@ -20,6 +20,7 @@ gypaete-host = { path = "crates/gypaete-host" }
 gypaete-marble = { path = "crates/gypaete-marble" }
 gypaete-proto = { path = "crates/gypaete-proto" }
 gypaete-term = { path = "crates/gypaete-term" }
+gypaete-topics = { path = "crates/gypaete-topics" }
 
 # Wire format (ADR 0014). The two crates must be upgraded together.
 prost = "0.14"

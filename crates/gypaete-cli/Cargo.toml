@@ -22,6 +22,7 @@ gypaete-daemon.workspace = true
 gypaete-host.workspace = true
 gypaete-proto.workspace = true
 gypaete-term.workspace = true
+gypaete-topics.workspace = true
 
 log.workspace = true
 # What `direnv` tells of an environment.
