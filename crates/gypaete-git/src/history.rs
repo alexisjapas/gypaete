@@ -184,6 +184,7 @@ impl GitCli {
         let since = format!("--max-age={}", (today - days as i64) * DAY);
         let args = [
             "log",
+            "--no-show-signature",
             "--branches",
             &since,
             "--date=raw-local",

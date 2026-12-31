@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use gypaete_git::{
     Against, Change, Changes, Checkout, Combined, Extent, Git, GitCli, GitError, LineKind, Lines,
-    MergeCommit, Part, Published, Worktree,
+    MergeCommit, Part, Published, Tagging, Worktree,
 };
 
 /// A directory that goes away with the test, holding one repository with
@@ -1272,4 +1272,157 @@ fn the_files_of_a_folder_are_read_from_many_commits_at_once() {
     let blobs = fixture.git.blobs(&repo, &many).expect("read the files");
     assert_eq!(blobs.len(), 700);
     assert!(fixture.git.blobs(&repo, &["nothing"]).is_err());
+}
+
+#[test]
+fn what_a_repository_has_around_its_branches_is_told() {
+    let fixture = Fixture::new();
+    let (repo, git) = (fixture.repo(), &fixture.git);
+    assert_eq!(git.remotes(&repo).expect("git answers"), []);
+    assert_eq!(git.main_branch(&repo, "origin").expect("git answers"), None);
+
+    // What is not there can be ignored, and what is kept by mistake.
+    let asked = ["target/x", "node_modules/x", "README"];
+    let ignored = || -> Vec<(String, bool)> {
+        let ignored = git.ignored(&repo, &asked).expect("told").into_iter();
+        ignored.map(|it| (it.path, it.by_the_project)).collect()
+    };
+    assert_eq!(ignored(), []);
+    std::fs::write(repo.join(".gitignore"), "/target/\nREADME\n").expect("written");
+    // What this user leaves out everywhere is told from it.
+    let everywhere = fixture.root.join("everywhere");
+    std::fs::write(&everywhere, "node_modules\ntarget\n").expect("written");
+    let everywhere = everywhere.to_str().expect("a readable path");
+    fixture.run(&["config", "core.excludesFile", everywhere]);
+    let expected = [
+        ("target/x", true),
+        ("node_modules/x", false),
+        ("README", true),
+    ];
+    let expected = expected.map(|(path, by_the_project)| (path.to_owned(), by_the_project));
+    assert_eq!(ignored(), expected);
+
+    // The tags that lead there, and no others.
+    fixture.run(&["tag", "v0.1.0"]);
+    fixture.commit("feat: more");
+    let commit = fixture.run(&["rev-parse", "HEAD"]);
+    let names = |commit: Option<&str>| -> Vec<String> {
+        let tags = git.tags(&repo, commit, 10).expect("listed");
+        tags.into_iter().map(|tag| tag.name).collect()
+    };
+    fixture.run(&["branch", "aside"]);
+    fixture.commit("fix: less");
+    fixture.run(&["tag", "later"]);
+    assert_eq!(names(Some(&commit)), ["v0.1.0"]);
+    assert_eq!(names(None).len(), 2);
+    let since = |tag, most| git.subjects(&repo, "HEAD", tag, most).expect("read");
+    let all = ["fix: less", "feat: more", "first"];
+    assert_eq!(since(None, 10), all);
+    assert_eq!(since(Some("refs/tags/v0.1.0"), 10), all[..2]);
+    assert_eq!(since(None, 1), all[..1]);
+    assert!(
+        git.names(&repo, "HEAD")
+            .is_ok_and(|names| !names.is_empty())
+    );
+
+    // A copy that has only what was there before.
+    let hub = fixture.root.join("hub.git");
+    let hub = hub.to_str().expect("a readable path");
+    fixture.run(&["init", "--quiet", "--bare", hub]);
+    fixture.run(&["remote", "add", "origin", hub]);
+    let remotes = git.remotes(&repo).expect("told");
+    assert_eq!(remotes[0].name, "origin");
+    assert_eq!(remotes[0].addresses, [hub]);
+    assert_eq!(git.unpublished(&repo, "HEAD", "origin").expect("told"), 3);
+    fixture.run(&["push", "--quiet", "origin", "aside:main"]);
+    assert_eq!(git.unpublished(&repo, "HEAD", "origin").expect("told"), 1);
+    fixture.run(&["remote", "set-head", "origin", "main"]);
+    let main = git.main_branch(&repo, "origin").expect("told");
+    assert_eq!(main.as_deref(), Some("main"));
+}
+
+#[test]
+fn a_tag_holds_its_message_and_stays_here_until_it_is_sent() {
+    let fixture = Fixture::new();
+    let (repo, git) = (fixture.repo(), &fixture.git);
+    fixture.run(&["config", "user.name", "Test"]);
+    fixture.run(&["config", "user.email", "test@example.org"]);
+    let can = |name: &str| git.can_tag(&repo, name).expect("git answers");
+    for name in ["", "-d", "a b", "v1..0", "v1.lock"] {
+        assert_eq!(can(name), Tagging::NotAName, "{name:?}");
+    }
+    assert_eq!(can("v0.1.0"), Tagging::Possible);
+    let first = fixture.run(&["rev-parse", "HEAD"]);
+    fixture.commit("feat: more");
+    let message = "The first\n\n# As it is\n- one";
+    git.tag(&repo, "v0.1.0", &first, message).expect("made");
+    assert_eq!(can("v0.1.0"), Tagging::Exists);
+    assert!(git.tag(&repo, "v0.1.0", "HEAD", "again").is_err());
+    let told = fixture.run(&["tag", "--list", "--format=%(contents)", "v0.1.0"]);
+    assert_eq!(told.trim(), message);
+    assert_eq!(fixture.run(&["rev-parse", "v0.1.0^{commit}"]), first);
+
+    let hub = fixture.root.join("hub.git");
+    let hub = hub.to_str().expect("a readable path");
+    fixture.run(&["init", "--quiet", "--bare", hub]);
+    fixture.run(&["remote", "add", "origin", hub]);
+    git.push_tag(&repo, "origin", "v0.1.0").expect("sent");
+    let there = fixture.run(&["ls-remote", hub]);
+    assert!(there.contains("refs/tags/v0.1.0") && !there.contains("refs/heads"));
+
+    // The configuration of the user does not add to what was asked for.
+    fixture.run(&["config", "push.followTags", "true"]);
+    fixture.commit("feat: again");
+    git.tag(&repo, "private", "HEAD", "Mine").expect("made");
+    fixture.commit("feat: and again");
+    git.tag(&repo, "v0.2.0", "HEAD", "Second").expect("made");
+    git.push_tag(&repo, "origin", "v0.2.0").expect("sent");
+    let there = fixture.run(&["ls-remote", hub]);
+    assert!(there.contains("refs/tags/v0.2.0") && !there.contains("private"));
+}
+
+#[test]
+fn where_a_push_goes_is_what_git_makes_of_the_configuration() {
+    let fixture = Fixture::new();
+    let (repo, git) = (fixture.repo(), &fixture.git);
+    let addresses = |name: &str| -> Vec<String> {
+        let mut remotes = git.remotes(&repo).expect("told").into_iter();
+        let remote = remotes.find(|remote| remote.name == name);
+        remote.expect("it is there").addresses
+    };
+    fixture.run(&["remote", "add", "origin", "short:me/app.git"]);
+    fixture.run(&["config", "url.git@host.example:.insteadOf", "short:"]);
+    assert_eq!(addresses("origin"), ["git@host.example:me/app.git"]);
+    fixture.run(&["config", "url.git@sent.example:.pushInsteadOf", "short:"]);
+    assert_eq!(addresses("origin"), ["git@sent.example:me/app.git"]);
+    fixture.run(&["config", "--add", "remote.origin.pushurl", "/srv/one"]);
+    fixture.run(&["config", "--add", "remote.origin.pushurl", "short:two"]);
+    assert_eq!(addresses("origin"), ["/srv/one", "git@host.example:two"]);
+    // Several to read from are as many to send to.
+    fixture.run(&["config", "--add", "remote.both.url", "/srv/one"]);
+    fixture.run(&["config", "--add", "remote.both.url", "/srv/two"]);
+    assert_eq!(addresses("both"), ["/srv/one", "/srv/two"]);
+}
+
+#[test]
+fn what_runs_before_a_push_is_found() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let fixture = Fixture::new();
+    let (repo, git) = (fixture.repo(), &fixture.git);
+    let hook = || git.push_hook(&repo).expect("told");
+    assert_eq!(hook(), None);
+    fixture.run(&["config", "core.hooksPath", ".husky"]);
+    std::fs::create_dir(repo.join(".husky")).expect("a folder");
+    let path = repo.join(".husky/pre-push");
+    std::fs::write(&path, "#!/bin/sh\n").expect("written");
+    // Git does not run one that is not a program.
+    assert_eq!(hook(), None);
+    let runs = std::fs::Permissions::from_mode(0o755);
+    std::fs::set_permissions(&path, runs).expect("it can run");
+    assert_eq!(hook().as_deref(), Some(".husky/pre-push"));
+    fixture.run(&["config", "--unset", "core.hooksPath"]);
+    assert_eq!(hook(), None);
+    fixture.run(&["config", "hook.tests.event", "pre-push"]);
+    assert_eq!(hook().as_deref(), Some("hook.tests"));
 }

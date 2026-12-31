@@ -166,6 +166,11 @@ pub(crate) enum Action {
         repository: String,
         on: bool,
     },
+    /// Shows what marking a version of a repository would do. Nothing is
+    /// marked before the user agrees to it.
+    NewVersion {
+        repository: String,
+    },
 }
 
 impl Action {
@@ -224,6 +229,7 @@ impl Action {
                 ..
             } => "Connect".to_owned(),
             Self::ForgetComputer(_) => "Forget computer".to_owned(),
+            Self::NewVersion { .. } => "New version".to_owned(),
             Self::SetReview { on: true, .. } => "Review the work that is ready".to_owned(),
             Self::SetReview { on: false, .. } => "Stop reviewing the work that is ready".to_owned(),
         }
@@ -290,7 +296,8 @@ impl Action {
             | Self::BringBack(_)
             | Self::FindRepository { .. }
             | Self::DisconnectComputer { .. }
-            | Self::SetReview { .. } => false,
+            | Self::SetReview { .. }
+            | Self::NewVersion { .. } => false,
             Self::CloseSession(_)
             | Self::ClosePage(_)
             | Self::RemoveWorktree { .. }
@@ -385,6 +392,9 @@ pub(crate) fn of_repository(
             repository: repository.clone(),
         });
     }
+    actions.push(Action::NewVersion {
+        repository: repository.clone(),
+    });
     actions.push(Action::SetReview {
         repository: repository.clone(),
         on: !reviewed,
@@ -703,6 +713,7 @@ mod tests {
                 "New worktree with Mistral Vibe",
                 "New worktree with a terminal",
                 "New task in a worktree",
+                "New version",
                 "Stop reviewing the work that is ready",
                 "Forget repository"
             ]
@@ -712,6 +723,7 @@ mod tests {
             [
                 "New worktree with a terminal",
                 "New task in a worktree",
+                "New version",
                 "Review the work that is ready",
                 "Forget repository"
             ]

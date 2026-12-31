@@ -106,6 +106,7 @@ fn start_daemon(runtime_dir: &RuntimeDir, data_dir: &Path) -> Daemon {
     };
     Daemon::start(DaemonConfig {
         data_dir: data_dir.to_path_buf(),
+        programs: None,
         ..super::daemon_config(&connector)
     })
     .expect("the other daemon starts")

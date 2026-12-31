@@ -741,6 +741,7 @@ fn daemon(replace: bool) -> Result<ExitCode, String> {
         program,
         git: Arc::new(GitCli::default()),
         data_dir: gypaete_daemon::data_dir_from_env(),
+        programs: None,
     };
     let started = if replace {
         Daemon::replace(config)

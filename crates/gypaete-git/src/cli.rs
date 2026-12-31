@@ -7,8 +7,9 @@ use std::process::{Child, Command, Output, Stdio};
 use std::sync::OnceLock;
 
 use crate::{
-    Against, Branches, Change, Changes, Checkout, Combined, Git, GitError, Lines, MINIMUM_VERSION,
-    Made, MergeCommit, Part, Published, TreeFile, Version, Worktree, porcelain,
+    Against, Branches, Change, Changes, Checkout, Combined, Git, GitError, Ignored, Lines,
+    MINIMUM_VERSION, Made, MergeCommit, Part, Published, Remote, Tag, Tagging, TreeFile, Version,
+    Worktree, porcelain,
 };
 
 /// Variables that point git at a repository. Whoever started the daemon may
@@ -439,6 +440,10 @@ impl Git for GitCli {
         self.files_of(directory, tree)
     }
 
+    fn names(&self, directory: &Path, tree: &str) -> Result<Vec<String>, GitError> {
+        self.names_in(directory, tree)
+    }
+
     fn blobs(&self, directory: &Path, objects: &[&str]) -> Result<Vec<Vec<u8>>, GitError> {
         self.blobs_of(directory, objects)
     }
@@ -461,6 +466,82 @@ impl Git for GitCli {
         self.check_version()?;
         let output = self.run(command)?;
         refusal(&output)
+    }
+
+    fn remotes(&self, directory: &Path) -> Result<Vec<Remote>, GitError> {
+        self.list_remotes(directory)
+    }
+
+    fn ignored(&self, directory: &Path, paths: &[&str]) -> Result<Vec<Ignored>, GitError> {
+        self.ignored_of(directory, paths)
+    }
+
+    fn tags(
+        &self,
+        directory: &Path,
+        commit: Option<&str>,
+        most: usize,
+    ) -> Result<Vec<Tag>, GitError> {
+        self.list_tags(directory, commit, most)
+    }
+
+    fn unpublished(&self, directory: &Path, commit: &str, remote: &str) -> Result<u64, GitError> {
+        self.count_unpublished(directory, commit, remote)
+    }
+
+    fn subjects(
+        &self,
+        directory: &Path,
+        commit: &str,
+        since: Option<&str>,
+        most: usize,
+    ) -> Result<Vec<String>, GitError> {
+        self.read_subjects(directory, commit, since, most)
+    }
+
+    fn main_branch(&self, directory: &Path, remote: &str) -> Result<Option<String>, GitError> {
+        self.find_main_branch(directory, remote)
+    }
+
+    fn can_tag(&self, directory: &Path, name: &str) -> Result<Tagging, GitError> {
+        // Git reads a name that starts with a dash as an option.
+        if name.is_empty() || name.starts_with('-') {
+            return Ok(Tagging::NotAName);
+        }
+        let reference = format!("refs/tags/{name}");
+        let named = self.git(None, ["check-ref-format", &reference])?;
+        if !named.status.success() {
+            return Ok(Tagging::NotAName);
+        }
+        let args = ["show-ref", "--verify", "--quiet", &reference];
+        let output = self.git(Some(directory), args)?;
+        match output.status.code() {
+            Some(0) => Ok(Tagging::Exists),
+            Some(1) => Ok(Tagging::Possible),
+            _ => Err(GitError::Refused(said(&output.stderr))),
+        }
+    }
+
+    fn tag(
+        &self,
+        directory: &Path,
+        name: &str,
+        commit: &str,
+        message: &str,
+    ) -> Result<(), GitError> {
+        // A line of the message that starts with `#` is no remark.
+        let how = ["tag", "--annotate", "--cleanup=whitespace", "--message"];
+        let what = [message, "--", name, commit];
+        let output = self.git(Some(directory), how.iter().chain(&what))?;
+        refusal(&output)
+    }
+
+    fn push_hook(&self, directory: &Path) -> Result<Option<String>, GitError> {
+        self.find_push_hook(directory)
+    }
+
+    fn push_tag(&self, directory: &Path, remote: &str, name: &str) -> Result<(), GitError> {
+        self.send_tag(directory, remote, name)
     }
 }
 

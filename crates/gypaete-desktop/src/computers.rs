@@ -22,7 +22,8 @@ use gypaete_client::{
     AgentInfo, AnswerDecision, ChangedLines, Client, ClientError, CommitChanges, Comparison,
     CreateSession, DecisionList, Document, Overview, QueryAnswer, QuestionChange, QuestionList,
     QuestionStep, ReadChange, ReadDecisionDocument, ReadPicture, RemoteEvent, RemoteTerminal,
-    RepositoryInfo, SessionId, SessionInfo, StartSession, WorktreeChanges, WorktreeInfo,
+    RepositoryInfo, SessionId, SessionInfo, Setup, SetupDone, StartSession, VersionMade,
+    VersionPlan, WorktreeChanges, WorktreeInfo,
 };
 
 /// What parts the name of a computer from a name its daemon gives.
@@ -495,6 +496,49 @@ impl Daemons {
     pub(crate) fn take_back_decision(&self, id: u64) -> Result<(), ClientError> {
         let (client, _, id) = self.of_number(id)?;
         client.take_back_decision(id)
+    }
+
+    pub(crate) fn read_setup(&self, repository: &str) -> Result<Setup, ClientError> {
+        let (client, repository) = self.of_name(repository)?;
+        client.read_setup(repository)
+    }
+
+    pub(crate) fn skip_setup(
+        &self,
+        repository: &str,
+        key: &str,
+        skipped: bool,
+    ) -> Result<(), ClientError> {
+        let (client, repository) = self.of_name(repository)?;
+        client.skip_setup(repository, key, skipped)
+    }
+
+    pub(crate) fn settle_setup(
+        &self,
+        repository: &str,
+        key: &str,
+        seen: &str,
+    ) -> Result<SetupDone, ClientError> {
+        let (client, repository) = self.of_name(repository)?;
+        client.settle_setup(repository, key, seen)
+    }
+
+    pub(crate) fn plan_version(
+        &self,
+        repository: &str,
+        name: &str,
+    ) -> Result<VersionPlan, ClientError> {
+        let (client, repository) = self.of_name(repository)?;
+        client.plan_version(repository, name)
+    }
+
+    pub(crate) fn make_version(
+        &self,
+        repository: &str,
+        made: VersionMade,
+    ) -> Result<SetupDone, ClientError> {
+        let (client, repository) = self.of_name(repository)?;
+        client.make_version(repository, made)
     }
 
     pub(crate) fn read_decision_document(
