@@ -14,19 +14,26 @@
 //!
 //! What is found is never kept nor told, only its kind and where it is. What
 //! the programs write is not logged either.
+//!
+//! What was not looked at is told too, so that nothing found is never taken
+//! for more than it is: who looked, by whose rules, the files that were not
+//! read, and what went wrong.
 
+use std::collections::BTreeSet;
 use std::io::{self, Read};
-use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use gypaete_git::{Added, REPOSITORY_VARIABLES};
+use gypaete_git::{Added, GitError, REPOSITORY_VARIABLES};
 use gypaete_proto::local::REPOSITORY_VARIABLE;
 use gypaete_proto::{ErrorReply, Leak, LeakSettings, Leaks, LookForLeaks, Looked};
+use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
 use serde_json::{Value, json};
 
 use crate::files;
@@ -38,6 +45,9 @@ const SCAN_SCRIPT: &str = ".gypaete/scan";
 /// The rules that a repository can have for Betterleaks, or for Gitleaks,
 /// which it follows.
 const RULES_FILES: [&str; 2] = [".betterleaks.toml", ".gitleaks.toml"];
+/// What it can have besides, that names findings to pass over: the first that
+/// is there is read.
+const IGNORE_FILES: [&str; 2] = [".betterleaksignore", ".gitleaksignore"];
 
 /// The rules of Gypaete, on top of those of Betterleaks.
 const RULES: &str = include_str!("leaks/rules.toml");
@@ -61,12 +71,16 @@ const RULES_VARIABLES: [&str; 4] = [
 
 /// How long is spent on it in all: a merge or a push waits no longer.
 const LONGEST: Duration = Duration::from_secs(30);
+/// How long what a program wrote can still take to come, once it ended.
+const LAST_WORDS: Duration = Duration::from_secs(1);
 /// The most that is read of what a program writes.
 const MOST_BYTES: u64 = 16 << 20;
 /// How many words of the user are counted, at most.
 const MOST_FOUND: usize = 10_000;
 /// How many are told.
 const MOST_TOLD: usize = 50;
+/// How many files that were not read are told.
+const MOST_UNREAD: usize = 20;
 /// How long what is told of each can be, in characters.
 const PATH_CHARACTERS: usize = 300;
 const KIND_CHARACTERS: usize = 120;
@@ -159,8 +173,8 @@ struct Ended {
     said: String,
 }
 
-/// Runs a program that must not last: it is ended, with what it started, when
-/// it does.
+/// Runs a program that must not last: it is ended when it does. What it
+/// started ends with it in any case.
 fn run(mut command: Command, until: Instant) -> Result<Ended, String> {
     let mut child = command
         .stdin(Stdio::null())
@@ -172,21 +186,28 @@ fn run(mut command: Command, until: Instant) -> Result<Ended, String> {
     let (written, is_written) = mpsc::channel();
     let (said, is_said) = mpsc::channel();
     let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
-    let begun = read_away(stdout, written).and_then(|()| read_away(stderr, said));
+    let group = Pid::from_raw(child.id().cast_signed());
+    // It is its end that is waited for, and not that of what it writes: a
+    // program can close that and go on.
+    let ended = read_away(stdout, written)
+        .and_then(|()| read_away(stderr, said))
+        .and_then(|()| end_of(group));
     let left = || until.saturating_duration_since(Instant::now());
-    let read = begun.ok().and_then(|()| {
+    let in_time = ended.is_ok_and(|ended| ended.recv_timeout(left()).is_ok());
+    // Until it was waited for, its number is its own, and that of its group.
+    if let Some(group) = group {
+        let _ = kill_process_group(group, Signal::KILL);
+    }
+    let status = child.wait().map_err(|error| error.to_string())?;
+    let read = in_time.then(|| {
+        let left = || left().max(LAST_WORDS);
         let written: (Vec<u8>, bool) = is_written.recv_timeout(left()).ok()?;
         let said: (Vec<u8>, bool) = is_said.recv_timeout(left()).ok()?;
         Some((written, said))
     });
-    let Some(((written, more), (said, _))) = read else {
-        if let Some(group) = rustix::process::Pid::from_raw(child.id().cast_signed()) {
-            let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
-        }
-        let _ = child.wait();
+    let Some(((written, more), (said, _))) = read.flatten() else {
         return Err(format!("it took more than {} seconds", LONGEST.as_secs()));
     };
-    let status = child.wait().map_err(|error| error.to_string())?;
     let said = String::from_utf8_lossy(&said);
     let last = said.lines().rev().find(|line| !line.trim().is_empty());
     Ok(Ended {
@@ -195,6 +216,21 @@ fn run(mut command: Command, until: Instant) -> Result<Ended, String> {
         more,
         said: shown(last.unwrap_or_default(), KIND_CHARACTERS),
     })
+}
+
+/// Tells when a program ended, which is still to be waited for.
+fn end_of(program: Option<Pid>) -> io::Result<mpsc::Receiver<()>> {
+    let (over, is_over) = mpsc::channel();
+    thread::Builder::new()
+        .name("gypaete-leaks-end".to_owned())
+        .spawn(move || {
+            if let Some(program) = program {
+                let how = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT;
+                let _ = rustix::io::retry_on_intr(|| waitid(WaitId::Pid(program), how));
+            }
+            let _ = over.send(());
+        })?;
+    Ok(is_over)
 }
 
 /// Reads what a program writes on a thread of its own, up to a limit, and
@@ -218,9 +254,39 @@ fn read_away(
         .map(drop)
 }
 
+/// A directory for what a program puts aside, which goes away with it: one
+/// that is ended takes nothing away itself.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new() -> io::Result<Self> {
+        static NUMBER: AtomicU64 = AtomicU64::new(0);
+        let number = NUMBER.fetch_add(1, Ordering::Relaxed);
+        let name = format!("gypaete-leaks-{}-{number}", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        // For the user alone, and never one that somebody else made.
+        std::fs::DirBuilder::new().mode(0o700).create(&path)?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Whether a character is not seen, and can change how the others are: those
+/// that say which way to read, above all.
+fn is_unseen(ch: char) -> bool {
+    ch.is_control()
+        || matches!(ch, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
+            | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+}
+
 /// Text from elsewhere on one line, no longer than that.
 fn shown(text: &str, most: usize) -> String {
-    let text = text.trim().chars().filter(|ch| !ch.is_control());
+    let text = text.trim().chars().filter(|ch| !is_unseen(*ch));
     let mut shown: String = text.take(most + 1).collect();
     if shown.chars().count() > most {
         shown = shown.chars().take(most - 1).collect();
@@ -280,6 +346,80 @@ fn betterleaks(program: &Path, root: &Path, commits: &[String], rules: Rules) ->
     }
     command.arg(".");
     command
+}
+
+/// Whether Betterleaks passes over a file for its name alone, with its own
+/// rules: pictures, fonts and documents, lock files and what was installed.
+/// They are those of its version 1.10; a test asks it.
+fn is_passed_over(path: &str) -> bool {
+    const ENDS: [&str; 32] = [
+        "bmp", "gif", "jpg", "jpeg", "png", "svg", "tif", "tiff", "eot", "otf", "ttf", "woff",
+        "woff2", "doc", "docx", "xls", "xlsx", "pdf", "bin", "socket", "vsidx", "v2", "suo",
+        "wsuo", "dll", "pdb", "exe", "gltf", "gem", "mod", "sum", "lockb",
+    ];
+    const NAMES: [&str; 17] = [
+        "go.work",
+        "go.work.sum",
+        "gradlew",
+        "gradlew.bat",
+        "gradle.lockfile",
+        "mvnw",
+        "mvnw.cmd",
+        "bun.lock",
+        "deno.lock",
+        "npm-shrinkwrap.json",
+        "package-lock.json",
+        "pnpm-lock.yaml",
+        "yarn.lock",
+        "javascript.json",
+        "Pipfile.lock",
+        "poetry.lock",
+        "verification-metadata.xml",
+    ];
+    const LIBRARIES: [&str; 6] = [
+        "angular",
+        "bootstrap",
+        "jquery",
+        "plotly",
+        "swagger-ui",
+        "swaggerui",
+    ];
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let end = name
+        .rsplit_once('.')
+        .map(|(stem, end)| (stem, end.to_lowercase()));
+    let by_end = end.as_ref().is_some_and(|(stem, end)| {
+        let only_of = match end.as_str() {
+            "mod" | "sum" => "go",
+            "lockb" => "bun",
+            _ => stem,
+        };
+        ENDS.contains(&end.as_str()) && *stem == only_of
+    });
+    let is_library = LIBRARIES.iter().any(|library| name.starts_with(library))
+        && (name.ends_with(".js") || name.ends_with(".js.map"));
+    let folders: Vec<&str> = path.split('/').collect();
+    let folders = &folders[..folders.len() - 1];
+    let is_installed = folders.iter().enumerate().any(|(at, folder)| {
+        let inside = folders.get(at + 1).copied().unwrap_or_default();
+        match *folder {
+            "node_modules" | "bower_components" => true,
+            "vendor" => matches!(
+                inside,
+                "bundle"
+                    | "ruby"
+                    | "github.com"
+                    | "google.golang.org"
+                    | "gopkg.in"
+                    | "istio.io"
+                    | "k8s.io"
+                    | "sigs.k8s.io"
+            ),
+            "venv" | "env" | ".venv" | ".env" | "virtualenv" => matches!(inside, "lib" | "lib64"),
+            _ => folder.ends_with(".dist-info"),
+        }
+    });
+    by_end || NAMES.contains(&name) || is_library || is_installed || name.ends_with("gitleaks.toml")
 }
 
 /// What Betterleaks calls a rule, in words.
@@ -342,6 +482,12 @@ fn read_line(line: &str) -> Leak {
 struct Finding {
     found: Vec<Leak>,
     trouble: Vec<String>,
+    /// The files of the repository that say what is passed over.
+    rules: Vec<String>,
+    /// Those that were not read.
+    unread: BTreeSet<String>,
+    /// The files that pass over nothing by their name alone.
+    reads_all_names: bool,
 }
 
 impl Finding {
@@ -352,15 +498,32 @@ impl Finding {
         commits: &[String],
         until: Instant,
     ) {
-        let theirs = RULES_FILES
-            .into_iter()
-            .find(|file| root.join(file).is_file());
+        let first = |files: [&'static str; 2]| {
+            let mut files = files.into_iter();
+            files.find(|file| root.join(file).is_file())
+        };
+        let theirs = first(RULES_FILES);
         let rules = match theirs {
             None => vec![Rules::Ours],
             Some(file) => vec![Rules::Theirs(file), Rules::OursBeside(file)],
         };
+        self.rules = [theirs, first(IGNORE_FILES)]
+            .into_iter()
+            .flatten()
+            .map(str::to_owned)
+            .collect();
+        self.reads_all_names = theirs.is_some_and(|file| {
+            let theirs = std::fs::read_to_string(root.join(file)).unwrap_or_default();
+            let theirs: String = theirs.split_whitespace().collect();
+            !theirs.contains("useDefault=true")
+        });
+        let scratch = Scratch::new();
         for rules in rules {
-            let ended = match run(betterleaks(program, root, commits, rules), until) {
+            let mut command = betterleaks(program, root, commits, rules);
+            if let Ok(scratch) = &scratch {
+                command.env("TMPDIR", &scratch.0);
+            }
+            let ended = match run(command, until) {
                 Ok(ended) => ended,
                 Err(why) => return self.failed("Betterleaks", &why),
             };
@@ -380,8 +543,20 @@ impl Finding {
         }
     }
 
-    fn with_script(&mut self, script: &Path, root: &Path, commits: &[String], until: Instant) {
+    /// `env` is the environment of the script, or empty for that of the
+    /// daemon.
+    fn with_script(
+        &mut self,
+        script: &Path,
+        root: &Path,
+        commits: &[String],
+        env: &[(String, String)],
+        until: Instant,
+    ) {
         let mut command = Command::new(script);
+        if !env.is_empty() {
+            command.env_clear().envs(env.iter().cloned());
+        }
         for variable in REPOSITORY_VARIABLES {
             command.env_remove(variable);
         }
@@ -419,6 +594,81 @@ impl Finding {
         self.trouble.push(format!("{what} could not look: {why}"));
     }
 
+    /// Goes through what the commits add, once more: for the words of the
+    /// user, and with `by_betterleaks` for what it did not read.
+    fn read_through(
+        &mut self,
+        words: &[String],
+        by_betterleaks: bool,
+        read: impl FnOnce(&mut dyn FnMut(&str, Added<'_>)) -> Result<(), GitError>,
+    ) {
+        // Betterleaks can leave the prefix of git on a file that conflicted.
+        let mut prefixed: BTreeSet<String> = (self.found.iter())
+            .filter(|leak| leak.path.starts_with("b/"))
+            .map(|leak| leak.path.clone())
+            .collect();
+        let mut to_correct = BTreeSet::new();
+        let mut each = |commit: &str, added: Added<'_>| {
+            if self.found.len() < MOST_FOUND {
+                self.found.extend(word_in(words, commit, added));
+            }
+            match added {
+                Added::Path(path) if by_betterleaks => {
+                    if !self.reads_all_names && is_passed_over(path) {
+                        self.unread.insert(path.to_owned());
+                    }
+                    prefixed.remove(path);
+                    let with_prefix = format!("b/{path}");
+                    if prefixed.contains(&with_prefix) {
+                        to_correct.insert(with_prefix);
+                    }
+                }
+                Added::Unread(path) if by_betterleaks => {
+                    self.unread.insert(path.to_owned());
+                }
+                _ => {}
+            }
+        };
+        if let Err(error) = read(&mut each) {
+            let what = if words.is_empty() {
+                "what was not read is not known"
+            } else {
+                "your own words were not looked for everywhere"
+            };
+            self.trouble.push(format!("{what}: {error}"));
+        }
+        to_correct.retain(|path| prefixed.contains(path));
+        for leak in &mut self.found {
+            if to_correct.contains(&leak.path) {
+                leak.path.drain(..2);
+            }
+        }
+    }
+
+    /// Takes out the names that would tell a word of the user: the commit is
+    /// all that says where it is.
+    fn hide(&mut self, words: &[String]) {
+        let tells = |path: &str| {
+            let path = path.to_lowercase();
+            words.iter().any(|word| path.contains(word))
+        };
+        for leak in &mut self.found {
+            if tells(&leak.path) {
+                (leak.path, leak.line) = (String::new(), 0);
+            }
+        }
+        self.unread = std::mem::take(&mut self.unread)
+            .into_iter()
+            .map(|path| {
+                if tells(&path) {
+                    "a file named with a word of yours".to_owned()
+                } else {
+                    path
+                }
+            })
+            .collect();
+    }
+
     /// Each place once, the first ones in the order of their paths, and how
     /// many more there are.
     fn told(mut self, looked: Looked) -> Leaks {
@@ -430,12 +680,17 @@ impl Finding {
         });
         let more = self.found.len().saturating_sub(MOST_TOLD);
         self.found.truncate(MOST_TOLD);
+        let unread = self.unread.iter().take(MOST_UNREAD);
+        let more_unread = self.unread.len().saturating_sub(MOST_UNREAD);
         Leaks {
             looked,
             found: self.found,
             more: more.try_into().unwrap_or(u32::MAX),
             trouble: self.trouble.join("; "),
             head: String::new(),
+            rules: self.rules,
+            unread: unread.map(|path| shown(path, PATH_CHARACTERS)).collect(),
+            more_unread: more_unread.try_into().unwrap_or(u32::MAX),
         }
     }
 }
@@ -449,7 +704,7 @@ fn countless() -> Leak {
 }
 
 /// Whether this is the name of a commit, in full or in part.
-fn is_commit(name: &str) -> bool {
+pub(crate) fn is_commit(name: &str) -> bool {
     !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
@@ -458,6 +713,8 @@ fn word_in(words: &[String], commit: &str, added: Added<'_>) -> Option<Leak> {
     let (text, path, line, kind) = match added {
         Added::Message(text) => (text, "", 0, "word of yours, in a commit message"),
         Added::Path(path) => (path, "", 0, "word of yours, in the name of a file"),
+        // It has one, which is looked at.
+        Added::Unread(_) => return None,
         Added::Line { path, number, text } => (text, path, number, "word of yours"),
     };
     let text = text.to_lowercase();
@@ -499,13 +756,14 @@ impl Repositories {
         } else {
             vec![head.clone(), format!("^{}", main.head)]
         };
-        let leaks = self.leaks_of(&known, &commits);
+        let leaks = self.leaks_of(&known, &commits, &asked.env);
         Ok(Leaks { head, ..leaks })
     }
 
     /// The same for worktrees that are merged at once: what was tested, less
-    /// what the user was told of.
-    pub(crate) fn leaks_of_merge(&self, merge: &Merge) -> Leaks {
+    /// what the user was told of. `env` is the environment of the script that
+    /// looks, if there is one.
+    pub(crate) fn leaks_of_merge(&self, merge: &Merge, env: &[(String, String)]) -> Leaks {
         let Ok(known) = self.resolve(&merge.repository, None) else {
             return Leaks::default();
         };
@@ -516,12 +774,12 @@ impl Repositories {
             .into_iter()
             .chain(seen.map(|commit| format!("^{commit}")))
             .collect();
-        self.leaks_of(&known, &commits)
+        self.leaks_of(&known, &commits, env)
     }
 
     /// What the commits add that `commits` stand for, as `git log` takes
     /// them.
-    fn leaks_of(&self, known: &Known, commits: &[String]) -> Leaks {
+    fn leaks_of(&self, known: &Known, commits: &[String], env: &[(String, String)]) -> Leaks {
         if !self.looks_for_leaks(known) {
             return Leaks {
                 looked: Looked::Off,
@@ -544,26 +802,22 @@ impl Repositories {
         }
         let until = Instant::now() + LONGEST;
         match (looked, program) {
-            (Looked::WithScript, _) => finding.with_script(&script, root, commits, until),
+            (Looked::WithScript, _) => finding.with_script(&script, root, commits, env, until),
             (_, Some(program)) => finding.with_betterleaks(program, root, commits, until),
             _ => {}
         }
-        match self.leak_tools.read_words() {
-            Ok(words) if words.is_empty() => {}
-            Ok(words) => {
-                let left = until.saturating_duration_since(Instant::now());
-                let read = self.git.added(root, commits, left, &mut |commit, added| {
-                    if finding.found.len() < MOST_FOUND {
-                        finding.found.extend(word_in(&words, commit, added));
-                    }
-                });
-                if let Err(error) = read {
-                    let why = format!("your own words were not looked for everywhere: {error}");
-                    finding.trouble.push(why);
-                }
-            }
-            Err(why) => finding.trouble.push(why),
+        let words = self.leak_tools.read_words().unwrap_or_else(|why| {
+            finding.trouble.push(why);
+            Vec::new()
+        });
+        let by_betterleaks = looked == Looked::WithBetterleaks;
+        if by_betterleaks || !words.is_empty() {
+            let left = until.saturating_duration_since(Instant::now());
+            finding.read_through(&words, by_betterleaks, |each| {
+                self.git.added(root, commits, left, each)
+            });
         }
+        finding.hide(&words);
         finding.told(looked)
     }
 

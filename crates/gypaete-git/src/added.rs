@@ -26,8 +26,12 @@ const NAMED_COMMITS: usize = 500;
 pub enum Added<'a> {
     /// A line of its message.
     Message(&'a str),
-    /// The path of a file it changes, from the top of the tree.
+    /// The path of a file it adds, changes or gives another name, from the top
+    /// of the tree.
     Path(&'a str),
+    /// The path of one whose lines git does not show: it is not text, or its
+    /// attributes say so.
+    Unread(&'a str),
     /// A line of a file, or a part of a line that is very long.
     Line {
         path: &'a str,
@@ -95,20 +99,52 @@ impl Reader {
         if let Some(commit) = line.strip_prefix(COMMIT) {
             commit.clone_into(&mut self.commit);
             self.in_message = true;
+        } else if line.starts_with(':') {
+            if let Some(path) = named(line) {
+                each(&self.commit, Added::Path(path));
+            }
         } else if let Some(path) = line.strip_prefix("+++ ") {
             // One with a space in it ends with a tab.
             let path = path.strip_suffix('\t').unwrap_or(path);
-            // Git quotes one that has a character which is not to be printed.
-            let path = path.strip_prefix('"').unwrap_or(path);
             // A file that goes away adds nothing, and has no name here.
-            self.path = path.strip_prefix("b/").unwrap_or_default().to_owned();
-            if !self.path.is_empty() {
-                each(&self.commit, Added::Path(&self.path));
-            }
+            let path = unquoted(path).strip_prefix("b/").unwrap_or_default();
+            path.clone_into(&mut self.path);
+        } else if let Some(path) = not_shown(line) {
+            each(&self.commit, Added::Unread(path));
         } else if let Some((before, after, number)) = part(line) {
             (self.before, self.after, self.number) = (before, after, number);
         }
     }
+}
+
+/// A path without the quotes that git puts around one with a character which is
+/// not to be printed.
+fn unquoted(path: &str) -> &str {
+    let inside = path
+        .strip_prefix('"')
+        .and_then(|path| path.strip_suffix('"'));
+    inside.unwrap_or(path)
+}
+
+/// The name that a file has from now on, in the list of what a commit changes:
+/// `:100644 100644 2c8eac4 489ce0f R100`, then its paths, each after a tab.
+/// Nothing for one that goes away.
+fn named(line: &str) -> Option<&str> {
+    let (about, paths) = line.split_once('\t')?;
+    let goes_away = about.ends_with(" D");
+    let path = paths.rsplit('\t').next()?;
+    (!goes_away).then(|| unquoted(path))
+}
+
+/// The path of a file that git says no more of than that it changed: `Binary
+/// files a/x and b/x differ`. Nothing for one that goes away.
+fn not_shown(line: &str) -> Option<&str> {
+    let paths = line
+        .strip_prefix("Binary files ")?
+        .strip_suffix(" differ")?;
+    let last = |and: &str| Some(paths.rfind(and)? + " and ".len());
+    let at = last(" and b/").or_else(|| last(" and \"b/"))?;
+    unquoted(&paths[at..]).strip_prefix("b/")
 }
 
 /// How many lines a part of a change takes away and adds, and the number of
@@ -190,6 +226,8 @@ impl GitCli {
                 "-c",
                 "core.quotePath=false",
                 "log",
+                // The names too: a patch has none for a file that is empty.
+                "--raw",
                 "--patch",
                 "--unified=0",
                 // What a merge adds is what its sides do not make by
@@ -257,6 +295,7 @@ mod tests {
                 told.push(match added {
                     Added::Message(text) => format!("{commit} says {text}"),
                     Added::Path(path) => format!("{commit} has {path}"),
+                    Added::Unread(path) => format!("{commit} hides {path}"),
                     Added::Line { path, number, text } => {
                         format!("{commit} {path}:{number} {text}")
                     }
@@ -269,11 +308,15 @@ mod tests {
 
     #[test]
     fn what_a_commit_adds_is_told_line_by_line() {
-        let written = "\u{1}c1\nfix: one\n\n\u{2}\n\ndiff --git a/a b/a\nindex 1..2 100644\n\
+        let written = "\u{1}c1\nfix: one\n\n\u{2}\n\n:100644 100644 1 2 M\ta\n\
+            :100644 000000 3 0 D\tgone\n:100644 100644 4 4 R100\told\ta b\n\
+            :000000 100644 0 5 A\t\"c\\n\"\n\ndiff --git a/a b/a\nindex 1..2 100644\n\
             --- a/a\n+++ b/a\n@@ -1 +1,2 @@ fn\n--- a/not a heading\n+++ b/an added line\n+two\n\
             @@ -9,0 +11 @@\n+three\n\\ No newline at end of file\n\
             diff --git a/gone b/gone\n--- a/gone\n+++ /dev/null\n@@ -1 +0,0 @@\n-was\n\
             diff --git a/a b b/a b\n--- /dev/null\n+++ b/a b\t\n@@ -0,0 +1 @@\n+new\n\
+            Binary files a/x and b/y and b/y differ\nBinary files a/gone and /dev/null differ\n\
+            Binary files /dev/null and \"b/c\\n\" differ\n\
             \u{1}c2\nsecond\n\u{2}\n";
         assert_eq!(
             told(written),
@@ -281,11 +324,14 @@ mod tests {
                 "c1 says fix: one",
                 "c1 says ",
                 "c1 has a",
+                "c1 has a b",
+                "c1 has c\\n",
                 "c1 a:1 ++ b/an added line",
                 "c1 a:2 two",
                 "c1 a:11 three",
-                "c1 has a b",
                 "c1 a b:1 new",
+                "c1 hides y",
+                "c1 hides c\\n",
                 "c2 says second",
             ]
         );
@@ -297,8 +343,8 @@ mod tests {
         let written =
             format!("\u{1}c\nm\n\u{2}\n--- a/a\n+++ b/a\n@@ -0,0 +1,2 @@\n+{long}\n+after\n");
         let told = told(&written);
-        assert!(told[2].starts_with("c a:1 xxx") && told[3].starts_with("c a:1 xxx"));
-        assert_eq!(told[4..], ["c a:2 after"]);
+        assert!(told[1].starts_with("c a:1 xxx") && told[2].starts_with("c a:1 xxx"));
+        assert_eq!(told[3..], ["c a:2 after"]);
     }
 
     #[test]

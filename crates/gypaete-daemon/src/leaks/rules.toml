@@ -1,6 +1,11 @@
 # What Gypaete looks for besides the rules of Betterleaks: what tells who the
 # user is, or where their machines are. What is captured is what is masked,
 # and what the lists of exceptions below are read against.
+#
+# A pattern takes in nothing of the line before, or the line that is told is
+# one too early, and nothing that the next find needs before it, or the second
+# of two side by side is missed. What must not come right after is therefore
+# taken in when it is there, and such a match is then an exception.
 
 title = "Gypaete"
 
@@ -11,7 +16,15 @@ useDefault = true
 id = "gypaete-ip-address"
 description = "A public IP address"
 # Not a version, as in Chrome/120.0.6099.71: a letter and a slash before.
-regex = '''(?:^|[^\w.\-+/]|[^\w]/)((?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d))(?:\.?[^\w.\-+]|\.?$)'''
+regex = '''(?m)(?:^/?|[^\w.\-+/\n]|[^\w\n]/)((?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d))(?:\.?[\w\-+])?'''
+[[rules.allowlists]]
+description = "More of it comes right after: it is something else"
+regexTarget = "match"
+regexes = [
+  '''\.\d+\.?[A-Za-z_\-+]$''',
+  '''(?:\d+\.){4}\d$''',
+  '''\.(?:2[6-9]\d|25[6-9]|[3-9]\d\d|\d{4}|0\d)$''',
+]
 [[rules.allowlists]]
 description = "Private, shared, local, for documentation or for tests, and not of one machine"
 regexes = [
@@ -37,7 +50,11 @@ regexes = [
 [[rules]]
 id = "gypaete-ipv6-address"
 description = "A public IPv6 address"
-regex = '''(?i)(?:^|[^\w:.])([23][0-9a-f]{3}(?::[0-9a-f]{1,4}){7}|[23][0-9a-f]{3}(?::[0-9a-f]{1,4}){1,6}::(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,5})?)(?:[^\w:]|$)'''
+regex = '''(?im)(?:^|[^\w:.\n])([23][0-9a-f]{3}(?::[0-9a-f]{1,4}){7}|[23][0-9a-f]{3}(?::[0-9a-f]{1,4}){1,6}::(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,5})?)(?:[\w:]{1,99})?'''
+[[rules.allowlists]]
+description = "More of it comes right after: it is something else"
+regexTarget = "match"
+regexes = ['''(?i)[g-z_]''', '''(?i)[0-9a-f]{5}''', '''(?::[^:]+){8}''', ''':::|::.*::''']
 [[rules.allowlists]]
 description = "For documentation, and name servers that everyone uses"
 regexes = [
@@ -50,7 +67,11 @@ regexes = [
 [[rules]]
 id = "gypaete-email"
 description = "An e-mail address"
-regex = '''(?i)(?:^|[^\w.%+\-/@])([a-z0-9][\w.%+\-]*@(?:[a-z0-9](?:[a-z0-9\-]*[a-z0-9])?\.)+[a-z]{2,18})(?:\.?[^\w.\-@]|\.?$)'''
+regex = '''(?im)(?:^|[^\w.%+\-/@\n])([a-z0-9][\w.%+\-]*@(?:[a-z0-9](?:[a-z0-9\-]*[a-z0-9])?\.)+[a-z]{2,18})(?:\.?[\w\-@])?'''
+[[rules.allowlists]]
+description = "More of it comes right after: it is something else"
+regexTarget = "match"
+regexes = ['''[\d_\-@]$''', '''(?i)\.[a-z]$''', '''(?i)[a-z]{19}$''']
 [[rules.allowlists]]
 description = "Names that belong to nobody"
 regexes = [
@@ -71,7 +92,7 @@ id = "gypaete-home"
 description = "The home directory of someone"
 # The name alone is captured: the rules of Betterleaks pass over what is
 # captured when it is a whole path.
-regex = '''(?:^|[^\w.\-}*])(?:/home/|/Users/|[A-Za-z]:\\{1,2}Users\\{1,2})([A-Za-z][\w.\-]*\w)'''
+regex = '''(?m)(?:^|[^\w.\-}*\n])(?:/home/|/Users/|[A-Za-z]:\\{1,2}Users\\{1,2})([A-Za-z][\w.\-]*\w)'''
 [[rules.allowlists]]
 description = "Names that belong to nobody"
 regexes = [

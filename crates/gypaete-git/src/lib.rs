@@ -372,7 +372,15 @@ pub trait Git: Send + Sync + fmt::Debug + 'static {
     /// nothing else, whatever `push.default` says. A branch that followed
     /// none follows that one from then on. Git refuses when the remote has
     /// commits that the branch does not: nothing is overwritten.
-    fn push(&self, directory: &Path, branch: &Published) -> Result<(), GitError>;
+    ///
+    /// With a `commit`, by its full name, that one is sent, and not what the
+    /// branch became since.
+    fn push(
+        &self,
+        directory: &Path,
+        branch: &Published,
+        commit: Option<&str>,
+    ) -> Result<(), GitError>;
 
     /// Asks the remotes of the repository `directory` is in what they have.
     /// Only what git remembers of them changes: no branch, no file, and not

@@ -368,7 +368,8 @@ pub(crate) fn of_repository(
     repository: &str,
     missing: bool,
     reviewed: bool,
-    looks_for_leaks: bool,
+    // `None` where the daemon does not know of it.
+    looks_for_leaks: Option<bool>,
     agents: &[AgentInfo],
 ) -> Vec<Action> {
     let repository = repository.to_owned();
@@ -399,10 +400,10 @@ pub(crate) fn of_repository(
         repository: repository.clone(),
         on: !reviewed,
     });
-    actions.push(Action::SetLeaks {
+    actions.extend(looks_for_leaks.map(|on| Action::SetLeaks {
         repository: repository.clone(),
-        on: !looks_for_leaks,
-    });
+        on: !on,
+    }));
     actions.push(Action::ForgetRepository { repository });
     actions
 }
@@ -664,7 +665,7 @@ mod tests {
         );
         assert_eq!(lines(&of_worktree(&fix, &[])), ["Rename branch"]);
         assert_eq!(
-            lines(&of_repository("app", false, true, true, &agents())),
+            lines(&of_repository("app", false, true, Some(true), &agents())),
             ["Stop looking for leaks"]
         );
     }
@@ -711,7 +712,7 @@ mod tests {
         };
         let agents = agents();
         assert_eq!(
-            labels(&of_repository("app", false, true, true, &agents)),
+            labels(&of_repository("app", false, true, Some(true), &agents)),
             [
                 "New worktree with Claude Code",
                 "New worktree with Mistral Vibe",
@@ -723,7 +724,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            labels(&of_repository("app", false, false, true, &[])),
+            labels(&of_repository("app", false, false, Some(true), &[])),
             [
                 "New worktree with a terminal",
                 "New task in a worktree",
@@ -732,6 +733,9 @@ mod tests {
                 "Forget repository"
             ]
         );
+        // An older daemon, which would refuse it, is not asked for it.
+        let older = of_repository("app", false, true, None, &[]);
+        assert!(!labels(&older).iter().any(|label| label.contains("leaks")));
         // The main working tree is neither renamed nor removed.
         assert_eq!(
             labels(&of_worktree(&main, &agents)),
@@ -859,7 +863,7 @@ mod tests {
             ..main.clone()
         };
         assert_eq!(
-            labels(&of_repository("app", true, true, true, &agents())),
+            labels(&of_repository("app", true, true, Some(true), &agents())),
             ["Find its new location", "Forget repository"]
         );
         assert_eq!(

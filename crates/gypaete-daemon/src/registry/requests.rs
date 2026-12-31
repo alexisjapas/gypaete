@@ -359,9 +359,17 @@ impl Registry {
                         .map(|()| ServerReply::Ok)
                 });
             }
-            ClientRequest::PushBranch { repository, name } => {
+            ClientRequest::PushBranch {
+                repository,
+                name,
+                commit,
+            } => {
                 self.work(request, Work::Changes, move |all| {
-                    all.push(&repository, &name).map(|()| ServerReply::Ok)
+                    if commit.is_empty() {
+                        return all.push(&repository, &name).map(|()| ServerReply::Ok);
+                    }
+                    let left = all.push_up_to(&repository, &name, &commit)?;
+                    Ok(ServerReply::Pushed { left })
                 });
             }
             ClientRequest::PullBranch { repository, name } => {

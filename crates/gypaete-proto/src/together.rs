@@ -1,6 +1,6 @@
 //! Worktrees that are merged at once (ADR 0044).
 
-use crate::leaks::{Leak, leak_from_wire, leak_to_wire};
+use crate::leaks::{Leak, Looked, leak_from_wire, leak_to_wire, looked_from_wire, looked_to_wire};
 use crate::message::{SessionId, StartSession, start_from_wire, start_to_wire};
 use crate::{ProtocolError, wire};
 
@@ -159,6 +159,11 @@ pub struct MergedTogether {
     /// For each whose agent resolved a conflict, a sentence that names the
     /// files.
     pub resolved: Vec<String>,
+    /// Who looked at it for what should not leave the computer, and why not
+    /// all of it could be: nobody was asked before it went. Unknown from a
+    /// daemon that does not look.
+    pub looked: Looked,
+    pub trouble: String,
 }
 
 fn candidates_to_wire(candidates: &[Candidate]) -> Vec<wire::Candidate> {
@@ -363,6 +368,8 @@ pub(crate) fn merged_to_wire(merged: &MergedTogether) -> wire::MergedTogether {
         left: merged.left.clone(),
         round: merged.round,
         resolved: merged.resolved.clone(),
+        looked: looked_to_wire(merged.looked),
+        trouble: merged.trouble.clone(),
     }
 }
 
@@ -374,5 +381,7 @@ pub(crate) fn merged_from_wire(merged: wire::MergedTogether) -> MergedTogether {
         left: merged.left,
         round: merged.round,
         resolved: merged.resolved,
+        looked: looked_from_wire(merged.looked),
+        trouble: merged.trouble,
     }
 }

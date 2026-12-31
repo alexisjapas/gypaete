@@ -13,7 +13,7 @@ use std::sync::{Mutex, PoisonError};
 use gypaete_git::{Against, Checkout, Combined, Git, GitError, MergeCommit, Worktree};
 use gypaete_proto::local::MERGING_FOLDER;
 use gypaete_proto::{
-    Candidate, Combination, CombinedMember, Comparison, Conflict, ErrorReply, SessionId,
+    Candidate, Combination, CombinedMember, Comparison, Conflict, ErrorReply, Looked, SessionId,
     TogetherMember,
 };
 
@@ -417,6 +417,8 @@ impl Repositories {
             carry: Carry::default(),
             leaks: Vec::new(),
             more_leaks: 0,
+            looked: Looked::Unknown,
+            trouble: String::new(),
         })
     }
 

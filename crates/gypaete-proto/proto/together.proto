@@ -176,4 +176,8 @@ message MergedTogether {
   // For each worktree of the set whose agent resolved a conflict, a
   // sentence that names the files it resolved.
   repeated string resolved = 6;
+  // Who looked at it for what should not leave the computer, and why not all
+  // of it could be, as in `Leaks`: nobody was asked before it went.
+  Leaks.Looked looked = 7;
+  string trouble = 8;
 }

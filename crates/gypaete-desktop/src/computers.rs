@@ -504,6 +504,17 @@ impl Daemons {
         client.push_branch(repository, name)
     }
 
+    /// The same up to a commit: returns how many come after it.
+    pub(crate) fn push_commit(
+        &self,
+        repository: &str,
+        name: &str,
+        commit: &str,
+    ) -> Result<u64, ClientError> {
+        let (client, repository) = self.of_name(repository)?;
+        client.push_commit(repository, name, commit)
+    }
+
     pub(crate) fn pull_branch(&self, repository: &str, name: &str) -> Result<(), ClientError> {
         let (client, repository) = self.of_name(repository)?;
         client.pull_branch(repository, name)

@@ -642,7 +642,30 @@ impl Client {
         self.inner.request_ok(ClientRequest::PushBranch {
             repository: repository.to_owned(),
             name: name.to_owned(),
+            commit: String::new(),
         })
+    }
+
+    /// The same up to `commit` alone, which was looked at: returns how many
+    /// commits the branch has since, which stay here. Refused when it no
+    /// longer has that one.
+    pub fn push_commit(
+        &self,
+        repository: &str,
+        name: &str,
+        commit: &str,
+    ) -> Result<u64, ClientError> {
+        let request = ClientRequest::PushBranch {
+            repository: repository.to_owned(),
+            name: name.to_owned(),
+            commit: commit.to_owned(),
+        };
+        match self.inner.request(request)? {
+            ServerReply::Pushed { left } => Ok(left),
+            // From a daemon that pushes all of it.
+            ServerReply::Ok => Ok(0),
+            other => Err(unexpected(other)),
+        }
     }
 
     /// Brings a worktree forward to the branch of the same name on its

@@ -116,7 +116,8 @@ message ClientMessage {
     UpdateWorktree update_worktree = 45;
     // Reply: `Ok`, also when it is in no line.
     LeaveWorktree leave_worktree = 46;
-    // Reply: `Ok`, once the remote has it.
+    // Reply: `Ok`, once the remote has it, or `Pushed` when it was for a
+    // commit.
     PushBranch push_branch = 47;
     // Reply: `Ok`, once the worktree has it.
     PullBranch pull_branch = 48;
@@ -150,11 +151,11 @@ message ClientMessage {
     // gave: a host that gives none does not answer. Reply: `Lines`.
     ReadLines read_lines = 60;
     // Reply: `Leaks`.
-    LookForLeaks look_for_leaks = 61;
+    LookForLeaks look_for_leaks = 63;
     // Reply: `Ok`.
-    SetLeaks set_leaks = 62;
+    SetLeaks set_leaks = 64;
     // Reply: `LeakSettings`.
-    ReadLeakSettings read_leak_settings = 63;
+    ReadLeakSettings read_leak_settings = 65;
     // About what waits for the user. Those of a session, `ask`, `answered`
     // and `follow`, are about this one.
     QuestionRequest questions = 70;
@@ -200,8 +201,9 @@ message ServerMessage {
     Picture picture = 28;
     Overview overview = 29;
     Lines lines = 60;
-    Leaks leaks = 61;
-    LeakSettings leak_settings = 63;
+    Leaks leaks = 63;
+    Pushed pushed = 64;
+    LeakSettings leak_settings = 65;
     QuestionList questions = 70;
     uint64 number = 71;
     Document document = 72;

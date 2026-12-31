@@ -105,6 +105,42 @@ fn a_program_that_lasts_is_ended_with_what_it_started() {
 }
 
 #[test]
+fn a_program_that_closes_what_it_writes_is_ended_all_the_same() {
+    let begun = Instant::now();
+    let until = begun + Duration::from_millis(200);
+    let ended = run(sh("exec >&- 2>&-; sleep 60"), until);
+    assert!(ended.is_err_and(|why| why.contains("took more than")));
+    assert!(begun.elapsed() < Duration::from_secs(20));
+}
+
+#[test]
+fn what_a_program_leaves_behind_ends_with_it() {
+    let begun = Instant::now();
+    // It holds what is read, or lets go of it.
+    for apart in ["", ">&- 2>&-"] {
+        let script = format!("sleep 60 {apart} & echo $!; exit 1");
+        let ended = run(sh(&script), begun + Duration::from_secs(30)).expect("it ends");
+        assert_eq!(ended.code, Some(1));
+        let left = String::from_utf8(ended.written).expect("a number");
+        // Gone, or waited for by nobody, as soon as the signal reached it.
+        let goes_on = || {
+            let status = std::fs::read_to_string(format!("/proc/{}/stat", left.trim()));
+            status.is_ok_and(|status| !status.contains(") Z "))
+        };
+        while goes_on() {
+            assert!(begun.elapsed() < Duration::from_secs(20), "it goes on");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+    assert!(begun.elapsed() < Duration::from_secs(20));
+}
+
+#[test]
+fn a_name_does_not_change_how_the_rest_is_read() {
+    assert_eq!(shown("a\u{202e}gnp.\u{200b}b\u{1b}[31m", 50), "agnp.b[31m");
+}
+
+#[test]
 fn a_program_that_writes_too_much_ends_and_it_is_said() {
     let until = Instant::now() + Duration::from_secs(20);
     let script = format!("head -c {} /dev/zero; echo no >&2; exit 3", MOST_BYTES + 9);

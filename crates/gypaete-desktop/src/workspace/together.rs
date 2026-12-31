@@ -12,11 +12,12 @@ use gpui::{
     prelude::*, px,
 };
 use gypaete_client::{
-    Candidate, Client, ClientError, Combination, Conflict, MergeTogether, MergedTogether,
+    Candidate, Client, ClientError, Combination, Conflict, Leaks, MergeTogether, MergedTogether,
     SessionId, SessionInfo, StartSession, Together, TogetherMember, TogetherRequest, TogetherStep,
     WorktreeInfo,
 };
 
+use super::dialogs::TAKES_A_CLICK;
 use super::leaks;
 use super::list::{tie, tree_line};
 use super::look::{
@@ -1383,10 +1384,20 @@ impl Workspace {
             [one] => format!("{one} merged into {base}{then}"),
             _ => format!("{} merged into {base}{then}", names.len()),
         };
+        let not_looked_at = self.not_looked_at(
+            &merged.repository,
+            &Leaks {
+                looked: merged.looked,
+                trouble: merged.trouble.clone(),
+                ..Leaks::default()
+            },
+            cx,
+        );
         let body: Vec<String> = [names.join(", ")]
             .into_iter()
             .chain(merged.resolved.iter().cloned())
             .chain(merged.left.iter().cloned())
+            .chain(not_looked_at)
             .collect();
         let notice = Notice {
             about: About::Merge(merged.repository.clone()),
@@ -1699,7 +1710,11 @@ impl Workspace {
                 .child(div().text_color(colors.dim).child(SharedString::from(text)))
                 .children(carry)
                 .children(branches),
-            "Enter agrees, Space ticks",
+            if self.takes_a_click() {
+                TAKES_A_CLICK
+            } else {
+                "Enter agrees, Space ticks"
+            },
             [Some(refuse), Some(agree)],
             look,
         )

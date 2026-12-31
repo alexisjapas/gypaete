@@ -4,15 +4,16 @@
 
 use std::collections::HashMap;
 
-use gpui::{AnyElement, ClickEvent, Context, Div, SharedString, Window, div, prelude::*, px};
+use gpui::{AnyElement, App, ClickEvent, Context, Div, SharedString, Window, div, prelude::*, px};
 use gypaete_client::{ClientError, Leak, LeakSettings, Leaks, LookForLeaks, Looked};
 
 use super::look::{Look, small, tick_box};
 use super::settings_page::{chooses, setting, settings_group, ticked_by_a_click};
 use super::{End, Said, Workspace};
-use crate::computers::Daemons;
+use crate::computers::{Daemons, computer_of};
 use crate::drawn::Named as _;
 use crate::places::Place;
+use crate::status::{About, Notice};
 use crate::voices::Voices;
 use crate::{describe, settings};
 
@@ -24,6 +25,8 @@ pub(super) struct Looks {
     /// The user agreed while it was looked for: it is merged once nothing is
     /// found.
     pub(super) goes_on: bool,
+    /// They agreed, and are asked again for what came of it since.
+    pub(super) came_back: bool,
     /// Whether something looks for them, as it was last told.
     is_there: bool,
     /// Nothing does, and this is the one time where it is said.
@@ -35,6 +38,75 @@ pub(super) struct Looks {
 /// How many things were found.
 fn count(leaks: &Leaks) -> usize {
     leaks.found.len() + leaks.more as usize
+}
+
+/// Whether it could be looked at, all of it. Without a scanner, there is
+/// nothing to try.
+fn could_look(leaks: &Leaks) -> bool {
+    leaks.trouble.is_empty() && leaks.looked != Looked::Unknown
+}
+
+/// What is said once where nothing looks for them.
+const NO_SCANNER: &str = "Nothing looks for passwords or keys in it: Betterleaks is not \
+                          installed. This is only said once.";
+
+/// How many files that were not read are named.
+const NAMED: usize = 3;
+
+/// Which files were not read.
+fn unread_in_words(leaks: &Leaks) -> String {
+    let named = leaks.unread.iter().take(NAMED);
+    let more = leaks.unread.len().saturating_sub(NAMED) + leaks.more_unread as usize;
+    let mut named: Vec<String> = named.cloned().collect();
+    if more > 0 {
+        named.push(format!("{more} more"));
+    }
+    match named.split_last() {
+        Some((last, before)) if !before.is_empty() => {
+            format!("{} and {last}", before.join(", "))
+        }
+        Some((last, _)) => last.clone(),
+        None => String::new(),
+    }
+}
+
+/// Who looked, by whose rules, and what they did not read or could not: so
+/// that nothing found is never taken for more than it is. Nothing where the
+/// user turned it off, and without a scanner, which is said once.
+fn who_looked(leaks: &Leaks) -> Option<String> {
+    if !leaks.trouble.is_empty() {
+        let trouble = &leaks.trouble;
+        return Some(if leaks.looked == Looked::Unknown {
+            format!("It could not be looked at: {trouble}.")
+        } else {
+            format!("Not all of it was looked at: {trouble}.")
+        });
+    }
+    let who = match leaks.looked {
+        Looked::Off | Looked::WithoutScanner => return None,
+        Looked::Unknown => {
+            return Some(
+                "Nothing looked for passwords or keys in it: the daemon is of another build. \
+                 Restart it: the sessions keep running."
+                    .to_owned(),
+            );
+        }
+        Looked::WithBetterleaks => "Betterleaks",
+        Looked::WithScript => "The script of this project (.gypaete/scan)",
+    };
+    let rules = (!leaks.rules.is_empty())
+        .then(|| format!(" by the rules of this project ({})", leaks.rules.join(", ")));
+    let unread =
+        (!leaks.unread.is_empty()).then(|| format!(" Not read: {}.", unread_in_words(leaks)));
+    let found = if count(leaks) == 0 {
+        format!(" found nothing{}.", rules.unwrap_or_default())
+    } else if leaks.looked == Looked::WithScript || rules.is_some() {
+        format!(" looked{}.", rules.unwrap_or_default())
+    } else {
+        // What it found is there to be seen.
+        return unread.map(|unread| unread.trim_start().to_owned());
+    };
+    Some(format!("{who}{found}{}", unread.unwrap_or_default()))
 }
 
 /// How many things are to be looked at, in a sentence.
@@ -133,12 +205,29 @@ fn to_look_at(title: String, list: Div, look: Look) -> Div {
 }
 
 impl Daemons {
-    /// Asks what a merge or a push would add.
-    pub(super) fn leaks(&self, place: &Place, push: bool) -> Result<Leaks, ClientError> {
-        self.look_for_leaks(LookForLeaks {
+    /// Asks what a merge or a push would add. When it cannot be known, that
+    /// is told in its place.
+    pub(super) fn leaks(&self, place: &Place, push: bool) -> Leaks {
+        // The script that looks has the environment of the others, on this
+        // computer: that of this window is not for another one.
+        let env = match computer_of(&place.repository) {
+            None => crate::environment::for_a_session(),
+            Some(_) => Vec::new(),
+        };
+        let leaks = self.look_for_leaks(LookForLeaks {
             repository: place.repository.clone(),
             name: place.worktree.clone(),
             push,
+            env,
+        });
+        leaks.unwrap_or_else(|error| Leaks {
+            // A daemon that does not know of it says who looked: nobody.
+            trouble: if error.is_unsupported() {
+                String::new()
+            } else {
+                describe(&error)
+            },
+            ..Leaks::default()
         })
     }
 }
@@ -157,7 +246,7 @@ impl Workspace {
         self.looks.says_none_is = false;
         let asked: Vec<_> = asked
             .into_iter()
-            .filter(|(place, _)| self.looks_for_leaks(&place.repository))
+            .filter(|(place, _)| self.looks_for_leaks(&place.repository) != Some(false))
             .collect();
         self.looks
             .told
@@ -167,15 +256,7 @@ impl Workspace {
             for (place, head) in asked {
                 let (daemons, of) = (daemons.clone(), place.clone());
                 let looking = cx.background_spawn(async move { daemons.leaks(&of, false) });
-                // A daemon that does not know of it looked for nothing.
-                let leaks = looking.await.unwrap_or_else(|error| Leaks {
-                    trouble: if error.is_unsupported() {
-                        String::new()
-                    } else {
-                        describe(&error)
-                    },
-                    ..Leaks::default()
-                });
+                let leaks = looking.await;
                 let goes_on = this.update_in(cx, |this, window, cx| {
                     this.leaks_are_told((place, head), leaks, window, cx);
                     this.said.is_some()
@@ -196,30 +277,73 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         // Something else is asked since.
-        let Some(told) = self.looks.told.get_mut(&of) else {
+        if !self.looks.told.contains_key(&of) {
             return;
-        };
+        }
         match leaks.looked {
             Looked::WithBetterleaks | Looked::WithScript => self.looks.is_there = true,
             Looked::WithoutScanner => {
                 self.looks.is_there = false;
-                if !settings::current(cx).knows_no_scanner {
-                    self.looks.says_none_is = true;
-                    settings::change(|settings| settings.knows_no_scanner = true, cx);
-                }
+                self.looks.says_none_is |= says_none_is(&of.0.repository, cx);
             }
             Looked::Off | Looked::Unknown => {}
         }
-        // The commit moved on: the question is about to be taken back.
-        let is_of_it = leaks.head.is_empty() || leaks.head == of.1;
-        *told = Some(if is_of_it { leaks } else { Leaks::default() });
+        if leaks.head.is_empty() || leaks.head == of.1 {
+            self.looks.told.insert(of.clone(), Some(leaks));
+        } else {
+            // The commit moved on: the question is about to be taken back.
+            self.looks.told.remove(&of);
+        }
         cx.notify();
         if self.looks.goes_on && !self.is_looking() {
             self.looks.goes_on = false;
-            if self.count_of_leaks() == 0 {
-                self.answer(true, window, cx);
+            if self.count_of_leaks() > 0 || !self.could_look() {
+                self.looks.came_back = true;
+                return;
             }
+            // The question goes, with what it says.
+            if self.looks.says_none_is {
+                let place = &of.0;
+                let notice = Notice {
+                    about: About::Merge(place.repository.clone()),
+                    title: format!("{} was not looked at", self.place_label(place)),
+                    body: NO_SCANNER.to_owned(),
+                };
+                self.tell(notice, cx);
+            }
+            self.answer(true, window, cx);
         }
+    }
+
+    /// Whether all that the window asks to merge could be looked at, as far
+    /// as it is known.
+    fn could_look(&self) -> bool {
+        let asked = self.asked_about();
+        let mut told = asked
+            .iter()
+            .filter_map(|asked| self.looks.told.get(asked)?.as_ref());
+        told.all(could_look)
+    }
+
+    /// Whether only a click agrees to what the window asks: it was not there,
+    /// or not like this, when a key could be on its way.
+    pub(super) fn takes_a_click(&self) -> bool {
+        self.leaves_the_keys() || self.looks.came_back
+    }
+
+    /// What the user is told of what went without a question, when it was not
+    /// looked at, or not all of it.
+    pub(super) fn not_looked_at(
+        &mut self,
+        repository: &str,
+        leaks: &Leaks,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
+        if leaks.looked == Looked::WithoutScanner && leaks.trouble.is_empty() {
+            return says_none_is(repository, cx).then(|| NO_SCANNER.to_owned());
+        }
+        let is_whole = could_look(leaks) && leaks.unread.is_empty();
+        (!is_whole).then(|| who_looked(leaks)).flatten()
     }
 
     /// Whether what the window asks would be merged at once, without the
@@ -298,7 +422,7 @@ impl Workspace {
     pub(crate) fn agree_in_words(&self, words: &'static str) -> &'static str {
         if self.looks.goes_on {
             "Merge without waiting"
-        } else if self.count_of_leaks() > 0 {
+        } else if self.count_of_leaks() > 0 || (self.looks.came_back && !self.could_look()) {
             if self.is_merged_at_once() {
                 "Merge anyway"
             } else {
@@ -332,58 +456,61 @@ impl Workspace {
         let count = self.count_of_leaks();
         let found =
             (count > 0).then(|| to_look_at(in_words(count), listed(found, more, look), look));
-        let trouble = told
+        let who = told
             .iter()
-            .filter(|(_, leaks)| !leaks.trouble.is_empty())
-            .map(|(place, leaks)| {
-                named(
-                    place,
-                    format!("Not all of it was looked at: {}", leaks.trouble),
-                )
-            });
-        let mut notes: Vec<String> = trouble.collect();
+            .filter_map(|(place, leaks)| Some((*place, who_looked(leaks)?)));
+        let who: Vec<(&Place, String)> = who.collect();
+        // The same of all of them is said once.
+        let is_the_same =
+            who.len() == asked.len() && who.windows(2).all(|two| two[0].1 == two[1].1);
+        let mut notes: Vec<String> = if is_the_same {
+            who.into_iter().take(1).map(|(_, words)| words).collect()
+        } else {
+            let who = who.into_iter();
+            who.map(|(place, words)| named(place, words)).collect()
+        };
         if self.is_looking() && (self.looks.is_there || self.looks.goes_on) {
             notes.push("Looking for what should not leave this computer…".to_owned());
         } else if self.looks.says_none_is {
-            notes.push(
-                "Nothing looks for passwords or keys in it: Betterleaks is not installed. This \
-                 is only said once."
-                    .to_owned(),
-            );
-        } else if found.is_none()
-            && notes.is_empty()
-            && told.iter().any(|(_, leaks)| {
-                matches!(leaks.looked, Looked::WithBetterleaks | Looked::WithScript)
-            })
-        {
-            notes.push("Nothing was found that should not leave this computer.".to_owned());
+            notes.push(NO_SCANNER.to_owned());
         }
         if found.is_none() && notes.is_empty() {
             return None;
         }
+        Some(self.found_and_noted(found, notes, look))
+    }
+
+    fn found_and_noted(&self, found: Option<Div>, notes: Vec<String>, look: Look) -> AnyElement {
         let notes = notes
             .into_iter()
             .map(|words| small(words).text_color(look.colors.dim));
-        Some(
-            div()
-                .named(&self.drawn, || "leaks".to_owned())
-                .relative()
-                .flex()
-                .flex_col()
-                .gap(px(6.))
-                .children(found)
-                .children(notes)
-                .into_any_element(),
-        )
+        div()
+            .named(&self.drawn, || "leaks".to_owned())
+            .relative()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .children(found)
+            .children(notes)
+            .into_any_element()
     }
 
-    /// What was found in what is pushed, once it is asked about.
-    pub(super) fn leaks_of_a_push(leaks: &Leaks, look: Look) -> Option<AnyElement> {
-        (count(leaks) > 0).then(|| {
+    /// What was found in what is pushed, once it is asked about, and what was
+    /// not looked at.
+    pub(super) fn leaks_of_a_push(&self, leaks: &Leaks, look: Look) -> AnyElement {
+        let found = (count(leaks) > 0).then(|| {
             let found = leaks.found.iter().map(|leak| (None, leak));
             let list = listed(found, leaks.more as usize, look);
-            to_look_at(in_words(count(leaks)), list, look).into_any_element()
-        })
+            to_look_at(in_words(count(leaks)), list, look)
+        });
+        self.found_and_noted(found, who_looked(leaks).into_iter().collect(), look)
+    }
+
+    /// What the question says of who looked, for each.
+    #[cfg(test)]
+    pub(crate) fn what_was_looked_at(&self) -> Vec<String> {
+        let told = self.looks.told.values().flatten();
+        told.filter_map(who_looked).collect()
     }
 
     #[cfg(test)]
@@ -400,9 +527,9 @@ impl Workspace {
     // ------------------------------------------------------ The choices
 
     /// Whether they are looked for in a repository, as its user chose.
-    pub(crate) fn looks_for_leaks(&self, repository: &str) -> bool {
-        self.worktree(&Place::new(repository, ""))
-            .is_none_or(|main| !main.leaks_off)
+    /// `None` when its daemon does not know of it.
+    pub(crate) fn looks_for_leaks(&self, repository: &str) -> Option<bool> {
+        self.worktree(&Place::new(repository, ""))?.leaks
     }
 
     /// Has them looked for in a repository, or in none without a name, or no
@@ -499,6 +626,22 @@ impl Workspace {
     }
 }
 
+/// Whether it is to be said now that nothing looks for them on the computer of
+/// a repository: it is, once for each.
+fn says_none_is(repository: &str, cx: &mut App) -> bool {
+    let computer = computer_of(repository).unwrap_or_default().to_owned();
+    if settings::current(cx).knows_no_scanner.contains(&computer) {
+        return false;
+    }
+    settings::change(
+        |settings| {
+            settings.knows_no_scanner.insert(computer);
+        },
+        cx,
+    );
+    true
+}
+
 /// A path of this computer, from the home directory when it is in it.
 fn in_home(path: &str) -> String {
     let home = std::env::var("HOME").unwrap_or_default();
@@ -529,6 +672,63 @@ mod tests {
         assert_eq!(
             in_words(1),
             "1 thing should perhaps not leave this computer"
+        );
+    }
+
+    #[test]
+    fn nothing_found_says_who_looked_and_at_what() {
+        let looked = |looked, rules: &[&str], unread: &[&str], more_unread, trouble: &str| Leaks {
+            looked,
+            rules: rules.iter().map(|&file| file.to_owned()).collect(),
+            unread: unread.iter().map(|&file| file.to_owned()).collect(),
+            more_unread,
+            trouble: trouble.to_owned(),
+            ..Leaks::default()
+        };
+        let says = |leaks: &Leaks| who_looked(leaks).unwrap_or_default();
+        let with = Looked::WithBetterleaks;
+        assert_eq!(
+            says(&looked(with, &[], &[], 0, "")),
+            "Betterleaks found nothing."
+        );
+        let rules = [".gitleaks.toml", ".gitleaksignore"];
+        assert_eq!(
+            says(&looked(with, &rules, &["a.png", "b.lock"], 0, "")),
+            "Betterleaks found nothing by the rules of this project (.gitleaks.toml, \
+             .gitleaksignore). Not read: a.png and b.lock."
+        );
+        assert_eq!(
+            says(&looked(with, &[], &["a", "b", "c", "d"], 5, "")),
+            "Betterleaks found nothing. Not read: a, b, c and 6 more."
+        );
+        assert_eq!(
+            says(&looked(Looked::WithScript, &[], &[], 0, "")),
+            "The script of this project (.gypaete/scan) found nothing."
+        );
+        // Never that nothing was found when it could not be looked at.
+        for leaks in [
+            looked(with, &[], &[], 0, "it took too long"),
+            looked(Looked::Unknown, &[], &[], 0, "no answer"),
+            looked(Looked::Unknown, &[], &[], 0, ""),
+        ] {
+            assert!(!could_look(&leaks) && !says(&leaks).contains("found nothing"));
+            assert!(!says(&leaks).is_empty());
+        }
+        for quiet in [Looked::Off, Looked::WithoutScanner] {
+            assert_eq!(who_looked(&looked(quiet, &[], &[], 0, "")), None);
+        }
+
+        // What was found speaks for itself, but for what was not read.
+        let mut leaks = looked(with, &[], &[], 0, "");
+        leaks.more = 1;
+        assert_eq!(who_looked(&leaks), None);
+        leaks.unread.push("a.png".to_owned());
+        assert_eq!(says(&leaks), "Not read: a.png.");
+        leaks.looked = Looked::WithScript;
+        leaks.unread.clear();
+        assert_eq!(
+            says(&leaks),
+            "The script of this project (.gypaete/scan) looked."
         );
     }
 }

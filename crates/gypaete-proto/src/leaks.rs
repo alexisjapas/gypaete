@@ -12,6 +12,9 @@ pub struct LookForLeaks {
     pub name: String,
     /// To its remote, rather than to the main working tree.
     pub push: bool,
+    /// The complete environment of the script of the repository that looks,
+    /// if it has one. Empty: the daemon's own.
+    pub env: Vec<(String, String)>,
 }
 
 /// Who looked.
@@ -41,6 +44,12 @@ pub struct Leaks {
     pub trouble: String,
     /// The commit that was looked at.
     pub head: String,
+    /// The files of the repository that say what Betterleaks passes over.
+    pub rules: Vec<String>,
+    /// Files that whoever looked did not read, for what they are, and how
+    /// many more.
+    pub unread: Vec<String>,
+    pub more_unread: u32,
 }
 
 /// Something that was found. What it is is never told: only its kind, and
@@ -87,38 +96,52 @@ pub(crate) fn leak_from_wire(leak: wire::Leak) -> Leak {
     }
 }
 
-pub(crate) fn leaks_to_wire(leaks: &Leaks) -> wire::Leaks {
+pub(crate) fn looked_to_wire(looked: Looked) -> i32 {
     use wire::leaks::Looked as Wire;
-    let looked = match leaks.looked {
+    let looked = match looked {
         Looked::Unknown => Wire::Unspecified,
         Looked::Off => Wire::Off,
         Looked::WithoutScanner => Wire::WithoutScanner,
         Looked::WithBetterleaks => Wire::WithBetterleaks,
         Looked::WithScript => Wire::WithScript,
     };
+    looked as i32
+}
+
+pub(crate) fn looked_from_wire(looked: i32) -> Looked {
+    use wire::leaks::Looked as Wire;
+    match Wire::try_from(looked) {
+        Ok(Wire::Off) => Looked::Off,
+        Ok(Wire::WithoutScanner) => Looked::WithoutScanner,
+        Ok(Wire::WithBetterleaks) => Looked::WithBetterleaks,
+        Ok(Wire::WithScript) => Looked::WithScript,
+        Ok(Wire::Unspecified) | Err(_) => Looked::Unknown,
+    }
+}
+
+pub(crate) fn leaks_to_wire(leaks: &Leaks) -> wire::Leaks {
     wire::Leaks {
-        looked: looked as i32,
+        looked: looked_to_wire(leaks.looked),
         found: leaks.found.iter().map(leak_to_wire).collect(),
         more: leaks.more,
         trouble: leaks.trouble.clone(),
         head: leaks.head.clone(),
+        rules: leaks.rules.clone(),
+        unread: leaks.unread.clone(),
+        more_unread: leaks.more_unread,
     }
 }
 
 pub(crate) fn leaks_from_wire(leaks: wire::Leaks) -> Leaks {
-    use wire::leaks::Looked as Wire;
     Leaks {
-        looked: match Wire::try_from(leaks.looked) {
-            Ok(Wire::Off) => Looked::Off,
-            Ok(Wire::WithoutScanner) => Looked::WithoutScanner,
-            Ok(Wire::WithBetterleaks) => Looked::WithBetterleaks,
-            Ok(Wire::WithScript) => Looked::WithScript,
-            Ok(Wire::Unspecified) | Err(_) => Looked::Unknown,
-        },
+        looked: looked_from_wire(leaks.looked),
         found: leaks.found.into_iter().map(leak_from_wire).collect(),
         more: leaks.more,
         trouble: leaks.trouble,
         head: leaks.head,
+        rules: leaks.rules,
+        unread: leaks.unread,
+        more_unread: leaks.more_unread,
     }
 }
 

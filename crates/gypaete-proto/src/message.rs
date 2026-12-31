@@ -490,9 +490,10 @@ pub struct WorktreeInfo {
     /// repository that were closed since, and waits for the user there (ADR
     /// 0061). Empty for the others, and from a daemon of before.
     pub proposals: Vec<Proposal>,
-    /// What a merge or a push of its repository would add is not looked at
-    /// for what should not leave the computer, as its user chose.
-    pub leaks_off: bool,
+    /// Whether what a merge or a push of its repository would add is looked
+    /// at for what should not leave the computer, as its user chose. `None`
+    /// from a daemon that does not know of it.
+    pub leaks: Option<bool>,
 }
 
 /// The branch of a remote that has the name of a local one, as of the last
@@ -871,8 +872,15 @@ pub enum ClientRequest {
     /// [`ServerReply::Changes`].
     ListChanges { repository: String, name: String },
     /// Sends the branch of a worktree to the one of the same name on its
-    /// remote. Answered with [`ServerReply::Ok`] once the remote has it.
-    PushBranch { repository: String, name: String },
+    /// remote. Answered with [`ServerReply::Ok`] once the remote has it, or
+    /// with [`ServerReply::Pushed`] when it is only up to a commit.
+    PushBranch {
+        repository: String,
+        name: String,
+        /// The commit that was looked at: what the branch has since stays
+        /// here. Empty for all of it.
+        commit: String,
+    },
     /// Brings a worktree forward to the branch of the same name on its
     /// remote, as it is known: no remote is asked. Refused when the worktree
     /// has commits that one does not. Answered with [`ServerReply::Ok`].
@@ -1111,6 +1119,10 @@ pub enum ServerReply {
     /// A PNG.
     Picture(Vec<u8>),
     Leaks(Leaks),
+    /// It was pushed up to a commit, and the branch has that many since.
+    Pushed {
+        left: u64,
+    },
     LeakSettings(LeakSettings),
     Overview(Box<Overview>),
     Activity(Activity),
@@ -1394,11 +1406,16 @@ impl WireMessage for ClientMessage {
                     name: name.clone(),
                 }),
             ),
-            ClientRequest::PushBranch { repository, name } => (
+            ClientRequest::PushBranch {
+                repository,
+                name,
+                commit,
+            } => (
                 None,
                 Body::PushBranch(wire::PushBranch {
                     repository: repository.clone(),
                     name: name.clone(),
+                    commit: commit.clone(),
                 }),
             ),
             ClientRequest::PullBranch { repository, name } => (
@@ -1428,6 +1445,7 @@ impl WireMessage for ClientMessage {
                     repository: look.repository.clone(),
                     name: look.name.clone(),
                     push: look.push,
+                    env: env_to_wire(&look.env),
                 }),
             ),
             ClientRequest::SetLeaks { repository, on } => (
@@ -1730,6 +1748,7 @@ impl WireMessage for ClientMessage {
             Some(Body::PushBranch(push)) => ClientRequest::PushBranch {
                 repository: push.repository,
                 name: push.name,
+                commit: push.commit,
             },
             Some(Body::PullBranch(pull)) => ClientRequest::PullBranch {
                 repository: pull.repository,
@@ -1747,6 +1766,7 @@ impl WireMessage for ClientMessage {
                 repository: look.repository,
                 name: look.name,
                 push: look.push,
+                env: env_from_wire(look.env),
             }),
             Some(Body::SetLeaks(set)) => ClientRequest::SetLeaks {
                 repository: set.repository,
@@ -1907,6 +1927,7 @@ impl WireMessage for ServerMessage {
                     ServerReply::Activity(activity) => Body::Activity(activity_to_wire(activity)),
                     ServerReply::ChangedLines(lines) => Body::ChangedLines(lines_to_wire(lines)),
                     ServerReply::Leaks(leaks) => Body::Leaks(leaks::leaks_to_wire(leaks)),
+                    ServerReply::Pushed { left } => Body::Pushed(wire::Pushed { left: *left }),
                     ServerReply::LeakSettings(settings) => {
                         Body::LeakSettings(leaks::settings_to_wire(settings))
                     }
@@ -1967,7 +1988,7 @@ impl WireMessage for ServerMessage {
                                 }),
                                 together: worktree.together.as_ref().map(together_to_wire),
                                 review_off: !worktree.reviewed,
-                                leaks_off: worktree.leaks_off,
+                                leaks: worktree.leaks,
                                 proposals: worktree
                                     .proposals
                                     .iter()
@@ -2100,6 +2121,7 @@ impl WireMessage for ServerMessage {
                 reply(ServerReply::ChangedLines(lines_from_wire(lines)))
             }
             Some(Body::Leaks(leaks)) => reply(ServerReply::Leaks(leaks::leaks_from_wire(leaks))),
+            Some(Body::Pushed(pushed)) => reply(ServerReply::Pushed { left: pushed.left }),
             Some(Body::LeakSettings(settings)) => reply(ServerReply::LeakSettings(
                 leaks::settings_from_wire(settings),
             )),
@@ -2152,7 +2174,7 @@ impl WireMessage for ServerMessage {
                         }),
                         together: worktree.together.map(together_from_wire),
                         reviewed: !worktree.review_off,
-                        leaks_off: worktree.leaks_off,
+                        leaks: worktree.leaks,
                         proposals: worktree
                             .proposals
                             .into_iter()
@@ -3086,6 +3108,7 @@ mod tests {
             ClientRequest::PushBranch {
                 repository: "gypaete".to_owned(),
                 name: String::new(),
+                commit: "16e6af1".to_owned(),
             },
             ClientRequest::PullBranch {
                 repository: "gypaete".to_owned(),
@@ -3111,6 +3134,7 @@ mod tests {
                 repository: "gypaete".to_owned(),
                 name: "tarn".to_owned(),
                 push: true,
+                env: vec![("LANG".to_owned(), "C".to_owned())],
             }),
             ClientRequest::SetLeaks {
                 repository: "gypaete".to_owned(),
@@ -3470,7 +3494,11 @@ mod tests {
                 more: 2,
                 trouble: "it took too long".to_owned(),
                 head: "16e6af1".to_owned(),
+                rules: vec![".gitleaks.toml".to_owned()],
+                unread: vec!["logo.png".to_owned()],
+                more_unread: 3,
             }),
+            ServerReply::Pushed { left: 2 },
             ServerReply::LeakSettings(LeakSettings {
                 on: true,
                 betterleaks: "/usr/bin/betterleaks".to_owned(),
@@ -3526,7 +3554,7 @@ mod tests {
                         from_worktree: "scroll".to_owned(),
                         ..Proposal::default()
                     }],
-                    leaks_off: true,
+                    leaks: Some(false),
                 },
                 WorktreeInfo {
                     repository: "gypaete".to_owned(),
@@ -3563,7 +3591,7 @@ mod tests {
                         step: UpdateStep::After("ibex".to_owned()),
                         session: Some(SessionId::new("s7")),
                     }),
-                    leaks_off: true,
+                    leaks: Some(true),
                     ..WorktreeInfo::default()
                 },
                 WorktreeInfo {
@@ -3583,7 +3611,7 @@ mod tests {
                     together: None,
                     reviewed: true,
                     proposals: Vec::new(),
-                    leaks_off: false,
+                    leaks: None,
                 },
             ]),
             ServerReply::Worktrees(Vec::new()),
@@ -3675,6 +3703,8 @@ mod tests {
                     left: vec!["ibex has 1 commit since".to_owned()],
                     round: 1,
                     resolved: vec!["tarn: its agent resolved src/tabs.rs".to_owned()],
+                    looked: crate::Looked::WithScript,
+                    trouble: "it took too long".to_owned(),
                 }),
                 ServerEvent::Quitting,
             ]

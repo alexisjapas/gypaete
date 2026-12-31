@@ -759,7 +759,7 @@ impl Workspace {
             .filter(|there| *there != name && !self.others.is_away(there))
             .flat_map(|there| {
                 let agents = self.agents_of(&there);
-                menu::of_repository(&there, false, true, true, agents)
+                menu::of_repository(&there, false, true, None, agents)
                     .into_iter()
                     .filter(|action| matches!(action, Action::NewWorktree { .. }))
                     .collect::<Vec<_>>()

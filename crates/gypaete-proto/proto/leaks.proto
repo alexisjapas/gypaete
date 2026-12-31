@@ -5,6 +5,8 @@ syntax = "proto3";
 
 package gypaete;
 
+import "sessions.proto";
+
 // Look at what a worktree would add. Reply: `Leaks`.
 message LookForLeaks {
   // The name of the repository, or a path inside it.
@@ -14,6 +16,9 @@ message LookForLeaks {
   // To its remote, which what is looked at depends on. To the branch of the
   // main working tree otherwise.
   bool push = 3;
+  // The complete environment of `.gypaete/scan`, as for the other scripts.
+  // Empty: the daemon's own.
+  repeated EnvVar env = 4;
 }
 
 message Leaks {
@@ -37,6 +42,13 @@ message Leaks {
   string trouble = 4;
   // The commit that was looked at.
   string head = 5;
+  // The files of the repository that say what Betterleaks passes over, such
+  // as `.gitleaks.toml`. Empty when it has none.
+  repeated string rules = 6;
+  // Files that whoever looked did not read, for what they are, and how many
+  // more. Their names were looked at for the words of the user all the same.
+  repeated string unread = 7;
+  uint32 more_unread = 8;
 }
 
 // Something that was found. What it is is never told: only its kind, and

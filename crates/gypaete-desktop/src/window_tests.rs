@@ -909,7 +909,12 @@ fn open_window(
         theme::install(None, cx);
         settings::install(None, cx);
         // The daemon of a test has no scanner, and only one test is about that.
-        settings::change(|settings| settings.knows_no_scanner = true, cx);
+        settings::change(
+            |settings| {
+                settings.knows_no_scanner.insert(String::new());
+            },
+            cx,
+        );
     });
     let connection = connector.connect().expect("connect to the daemon");
     let connector = connector.clone();
@@ -2782,7 +2787,7 @@ fn repositories_and_worktrees_are_managed_from_the_window() {
     let offered = harness
         .window
         .update(&mut harness.cx, |window, _, _| {
-            menu::of_repository("app", false, true, true, &window.agents)
+            menu::of_repository("app", false, true, Some(true), &window.agents)
         })
         .expect("window is open");
     let task = Action::NewTask {

@@ -6,6 +6,7 @@
 //! in a file: one word and its value on each line. A line that is not
 //! understood, as one a later version wrote, says nothing.
 
+use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -46,7 +47,7 @@ impl Frame {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Settings {
     pub(crate) frame: Frame,
     /// Whether what goes on is shown by something that moves.
@@ -54,9 +55,10 @@ pub(crate) struct Settings {
     /// Whether the remotes of the repositories are asked now and then what
     /// they have.
     pub(crate) fetches: bool,
-    /// Whether the user was told that nothing on this computer looks for what
-    /// should not leave it: it is only said once.
-    pub(crate) knows_no_scanner: bool,
+    /// The computers where the user was told that nothing looks for what
+    /// should not leave them: it is only said once for each. This one has an
+    /// empty name.
+    pub(crate) knows_no_scanner: BTreeSet<String>,
     /// How large what is read is.
     pub(crate) zoom: Zoom,
 }
@@ -67,7 +69,7 @@ impl Default for Settings {
             frame: Frame::default(),
             animations: true,
             fetches: true,
-            knows_no_scanner: false,
+            knows_no_scanner: BTreeSet::new(),
             zoom: Zoom::default(),
         }
     }
@@ -86,7 +88,9 @@ impl Settings {
                     settings.frame = named.unwrap_or_default();
                 }
                 Some(("fetches", value)) => settings.fetches = value != "off",
-                Some(("knows-no-scanner", value)) => settings.knows_no_scanner = value == "on",
+                Some(("knows-no-scanner", computer)) => {
+                    settings.knows_no_scanner.insert(computer.to_owned());
+                }
                 Some(("zoom", percent)) => {
                     if let Ok(percent) = percent.parse() {
                         settings.zoom = Zoom::percent(percent);
@@ -98,19 +102,22 @@ impl Settings {
         settings
     }
 
-    fn in_words(self) -> String {
+    fn in_words(&self) -> String {
         let word = |is_on| if is_on { "on" } else { "off" };
-        format!(
-            "frame {}\nanimations {}\nfetches {}\nknows-no-scanner {}\nzoom {}\n",
+        let mut words = format!(
+            "frame {}\nanimations {}\nfetches {}\nzoom {}\n",
             self.frame.name(),
             word(self.animations),
             word(self.fetches),
-            word(self.knows_no_scanner),
             self.zoom.in_percent()
-        )
+        );
+        for computer in &self.knows_no_scanner {
+            words.push_str(&format!("knows-no-scanner {computer}\n"));
+        }
+        words
     }
 
-    fn write(self, file: &Path) -> io::Result<()> {
+    fn write(&self, file: &Path) -> io::Result<()> {
         if let Some(directory) = file.parent() {
             std::fs::create_dir_all(directory)?;
         }
@@ -139,7 +146,7 @@ pub(crate) fn install(file: Option<PathBuf>, cx: &mut App) {
 
 pub(crate) fn current(cx: &App) -> Settings {
     cx.try_global::<Chosen>()
-        .map(|chosen| chosen.settings)
+        .map(|chosen| chosen.settings.clone())
         .unwrap_or_default()
 }
 
@@ -155,8 +162,9 @@ pub(crate) fn change(change: impl FnOnce(&mut Settings), cx: &mut App) -> Settin
     {
         log::warn!("the settings cannot be kept in {}: {error}", file.display());
     }
+    let kept = settings.clone();
     cx.set_global(Chosen { settings, file });
-    settings
+    kept
 }
 
 #[cfg(test)]
@@ -171,7 +179,7 @@ mod tests {
                     frame,
                     animations,
                     fetches,
-                    knows_no_scanner: fetches,
+                    knows_no_scanner: ["", "loft"].map(str::to_owned).into(),
                     zoom: Zoom::percent(125),
                 };
                 assert_eq!(Settings::from_words(&settings.in_words()), settings);

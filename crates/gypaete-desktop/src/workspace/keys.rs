@@ -44,8 +44,10 @@ impl Workspace {
             return;
         }
         // What the window said or asked is answered by the next key: Enter
-        // for what was asked to be done, any key for the rest to go away.
-        if self.said.is_some() {
+        // for what was asked to be done, any key for the rest to go away. One
+        // that came by itself while something else was typed leaves the keys
+        // to that.
+        if self.said.is_some() && !self.leaves_the_keys() {
             let held = event.keystroke.modifiers;
             // The arrows are for the boxes, where there are several.
             if let (Some(Said::Together(picks)), "up" | "down") =
@@ -62,7 +64,11 @@ impl Workspace {
                 return;
             }
             let agreed = event.keystroke.key == "enter" && !held.modified();
-            self.answer(agreed, window, cx);
+            // It is not what it was when the user agreed: they agree again
+            // with a click, and not with a key that was for before.
+            if !agreed || !self.takes_a_click() {
+                self.answer(agreed, window, cx);
+            }
             cx.stop_propagation();
             return;
         }

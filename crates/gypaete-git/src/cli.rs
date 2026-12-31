@@ -366,8 +366,13 @@ impl Git for GitCli {
         self.list_published(directory)
     }
 
-    fn push(&self, directory: &Path, branch: &Published) -> Result<(), GitError> {
-        self.push_branch(directory, branch)
+    fn push(
+        &self,
+        directory: &Path,
+        branch: &Published,
+        commit: Option<&str>,
+    ) -> Result<(), GitError> {
+        self.push_branch(directory, branch, commit)
     }
 
     fn fetch(&self, directory: &Path, attended: bool) -> Result<bool, GitError> {

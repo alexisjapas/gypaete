@@ -503,7 +503,7 @@ impl Workspace {
             colors: theme.colors(),
             compact: window.viewport_size().height < COMPACT_HEIGHT,
             folded: self.panel.folded,
-            around: Around::of(window, settings, cx),
+            around: Around::of(window, settings.frame, cx),
             moves: settings.animations,
             turn: if settings.animations {
                 self.turn(cx)
@@ -663,7 +663,10 @@ impl Render for Workspace {
         );
 
         // Over everything else.
-        let asked = if let Some(said) = &self.said {
+        let said = self.said.as_ref();
+        // What leaves the keys alone leaves its place to what takes them.
+        let said = said.filter(|_| self.prompt.is_none() || !self.leaves_the_keys());
+        let asked = if let Some(said) = said {
             Some(match said {
                 Said::Together(picks) => self.together_dialog(picks, look, cx),
                 said => self.said_dialog(said, look, cx),

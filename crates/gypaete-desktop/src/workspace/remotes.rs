@@ -13,6 +13,7 @@ use super::{Said, Workspace};
 use crate::computers::Daemons;
 use crate::drawn::Named as _;
 use crate::places::Place;
+use crate::status::{About, Notice};
 use crate::theme::Words as _;
 use crate::voices::Voices;
 use crate::{describe, settings, status};
@@ -25,6 +26,9 @@ const FETCHED_EVERY: Duration = Duration::from_secs(5 * 60);
 pub(super) struct Remotes {
     /// What the user asked for, and that is not done yet.
     asked: Vec<(Place, Exchange)>,
+    /// The pushes the user is asked about, one after the other, with what
+    /// was found in each.
+    to_ask: Vec<(Place, Leaks)>,
     /// What asks the remotes from time to time.
     asking: Option<Task<()>>,
 }
@@ -39,17 +43,35 @@ pub(crate) enum Exchange {
 
 /// What came of it.
 enum Exchanged {
-    Done,
+    Done {
+        /// Who looked at what was pushed, if anybody was to.
+        leaks: Option<Leaks>,
+        /// How many commits the branch has since what was looked at.
+        left: u64,
+    },
     /// Nothing was pushed: this is to be looked at first.
     Found(Leaks),
 }
 
+/// What is done before a push.
+enum Before {
+    /// It is looked at.
+    Look,
+    /// Nothing, for the commit the user agreed to push: all of it when it is
+    /// not known.
+    Agreed(String),
+}
+
 impl Exchange {
-    fn run(self, daemons: &Daemons, place: &Place) -> Result<(), ClientError> {
+    /// Returns how many commits come after `commit`, which is all that is
+    /// pushed when it has a name.
+    fn run(self, daemons: &Daemons, place: &Place, commit: &str) -> Result<u64, ClientError> {
+        let (repository, name) = (&place.repository, &place.worktree);
         match self {
-            Self::Push => daemons.push_branch(&place.repository, &place.worktree),
-            Self::Pull => daemons.pull_branch(&place.repository, &place.worktree),
-            Self::Fetch => daemons.fetch_remotes(&place.repository),
+            Self::Push if !commit.is_empty() => daemons.push_commit(repository, name, commit),
+            Self::Push => daemons.push_branch(repository, name).map(|()| 0),
+            Self::Pull => daemons.pull_branch(repository, name).map(|()| 0),
+            Self::Fetch => daemons.fetch_remotes(repository).map(|()| 0),
         }
     }
 
@@ -120,11 +142,18 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let looks = exchange == Exchange::Push && self.looks_for_leaks(&place.repository);
-        self.exchange_as_is(place, exchange, looks, window, cx);
+        let looks =
+            exchange == Exchange::Push && self.looks_for_leaks(&place.repository) != Some(false);
+        let before = if looks {
+            Before::Look
+        } else {
+            Before::Agreed(String::new())
+        };
+        self.exchange_after(before, place, exchange, window, cx);
     }
 
-    /// Pushes what the user was asked about, if it is still that.
+    /// Pushes what the user was asked about, and nothing that was committed
+    /// since.
     pub(super) fn push_anyway(
         &mut self,
         place: Place,
@@ -132,15 +161,15 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let is_it = leaks.head.is_empty() || self.head_of(&place) == leaks.head;
-        self.exchange_as_is(place, Exchange::Push, !is_it, window, cx);
+        let agreed = Before::Agreed(leaks.head.clone());
+        self.exchange_after(agreed, place, Exchange::Push, window, cx);
     }
 
-    fn exchange_as_is(
+    fn exchange_after(
         &mut self,
+        before: Before,
         place: Place,
         exchange: Exchange,
-        looks: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -153,14 +182,19 @@ impl Workspace {
         cx.notify();
         let of = place.clone();
         let running = cx.background_spawn(async move {
-            // What cannot be asked at all is said by the push itself.
-            if looks
-                && let Ok(leaks) = daemons.leaks(&of, true)
-                && (!leaks.found.is_empty() || !leaks.trouble.is_empty())
-            {
-                return Ok(Exchanged::Found(leaks));
-            }
-            exchange.run(&daemons, &of).map(|()| Exchanged::Done)
+            let (leaks, commit) = match before {
+                Before::Agreed(commit) => (None, commit),
+                Before::Look => {
+                    let leaks = daemons.leaks(&of, true);
+                    if !leaks.found.is_empty() || !leaks.trouble.is_empty() {
+                        return Ok(Exchanged::Found(leaks));
+                    }
+                    let commit = leaks.head.clone();
+                    (Some(leaks), commit)
+                }
+            };
+            let left = exchange.run(&daemons, &of, &commit)?;
+            Ok::<_, ClientError>(Exchanged::Done { leaks, left })
         });
         cx.spawn_in(window, async move |this, cx| {
             let done = running.await;
@@ -171,9 +205,12 @@ impl Workspace {
                 // waiting to be told, all the same.
                 this.list_worktrees(window, cx);
                 match done {
-                    Ok(Exchanged::Done) => {}
+                    Ok(Exchanged::Done { leaks, left }) => {
+                        this.was_pushed(&place, leaks.as_ref(), left, cx);
+                    }
                     Ok(Exchanged::Found(leaks)) => {
-                        this.say(Said::Pushing { place, leaks }, window, cx);
+                        this.is_to_ask(place, leaks);
+                        this.ask_about_pushes(cx);
                     }
                     Err(error) => {
                         let why = if error.is_unsupported() {
@@ -190,6 +227,77 @@ impl Workspace {
             });
         })
         .detach();
+    }
+
+    /// Says of a push what the user would not know otherwise: that it was not
+    /// looked at, or not all of it, and what stays here.
+    pub(crate) fn was_pushed(
+        &mut self,
+        place: &Place,
+        leaks: Option<&Leaks>,
+        left: u64,
+        cx: &mut Context<Self>,
+    ) {
+        let not_looked_at =
+            leaks.and_then(|leaks| self.not_looked_at(&place.repository, leaks, cx));
+        let stays = (left > 0).then(|| {
+            let commits = status::commits_in_words(left);
+            format!("{commits} made meanwhile is not looked at, and stays here: push again")
+        });
+        let words: Vec<String> = not_looked_at.into_iter().chain(stays).collect();
+        if words.is_empty() {
+            return;
+        }
+        let notice = Notice {
+            about: About::Push(place.repository.clone()),
+            title: format!("{} was pushed", self.heading_of(place)),
+            body: words.join(". "),
+        };
+        self.tell(notice, cx);
+    }
+
+    // What is found in a push comes by itself, up to half a minute after the
+    // user asked for it: the question waits for its turn, and leaves the keys
+    // to what they are used for.
+
+    /// Has the user asked about a push, once nothing else is.
+    fn is_to_ask(&mut self, place: Place, leaks: Leaks) {
+        self.remotes.to_ask.retain(|(asked, _)| *asked != place);
+        if matches!(&self.said, Some(Said::Pushing { place: asked, .. }) if *asked == place) {
+            self.said = None;
+        }
+        self.remotes.to_ask.push((place, leaks));
+    }
+
+    /// Asks about the first push that waits for it, when nothing else is
+    /// asked or typed over the window. It is still to be answered when
+    /// something else takes its place.
+    pub(super) fn ask_about_pushes(&mut self, cx: &mut Context<Self>) {
+        let is_free = self.said.is_none()
+            && self.prompt.is_none()
+            && self.naming.is_none()
+            && self.renaming.is_none()
+            && self.menu.is_none();
+        if let Some((place, leaks)) = self.remotes.to_ask.first()
+            && is_free
+        {
+            let (place, leaks) = (place.clone(), leaks.clone());
+            self.said = Some(Said::Pushing { place, leaks });
+            cx.notify();
+        }
+    }
+
+    /// What the window asks about a push is being answered.
+    pub(super) fn push_is_answered(&mut self) {
+        if let Some(Said::Pushing { place, .. }) = &self.said {
+            self.remotes.to_ask.retain(|(asked, _)| asked != place);
+        }
+    }
+
+    /// Whether what the window asks came by itself, and leaves the keys to
+    /// what they were used for.
+    pub(super) fn leaves_the_keys(&self) -> bool {
+        matches!(self.said, Some(Said::Pushing { .. }))
     }
 
     /// Whether something the user asked of a remote is not done yet.

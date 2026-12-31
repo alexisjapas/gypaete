@@ -587,8 +587,13 @@ impl Registry {
                 agreed,
                 leaks,
             } => {
-                one.merge.leaks = leaks.found;
-                one.merge.more_leaks = leaks.more;
+                // What the user agreed to was looked at before.
+                if !agreed {
+                    one.merge.leaks = leaks.found;
+                    one.merge.more_leaks = leaks.more;
+                    one.merge.looked = leaks.looked;
+                    one.merge.trouble = leaks.trouble;
+                }
                 self.take_outcome(repository, outcome, agreed);
             }
             Done::BuiltAgain(Ok(merge)) => {
@@ -616,6 +621,8 @@ impl Registry {
                     left,
                     round: one.merge.carry.round,
                     resolved: one.merge.carry.resolved.clone(),
+                    looked: one.merge.looked,
+                    trouble: one.merge.trouble.clone(),
                 };
                 // Those that conflicted go next, once their agents resolved
                 // it, if the user agreed to it (ADR 0056).
@@ -728,13 +735,15 @@ impl Registry {
     }
 
     fn bring_forward(&mut self, repository: &str, agreed: bool) {
+        let known = self.merges.of(repository);
+        let env = known.map_or_else(Vec::new, |one| one.start.env.clone());
         self.go_on(repository, move |all, _, merge| {
             // Nothing moves that the user did not have in front of them, nor
             // what they would perhaps not have leave this computer.
             let leaks = if agreed {
                 Leaks::default()
             } else {
-                all.leaks_of_merge(merge)
+                all.leaks_of_merge(merge, &env)
             };
             let is_to_ask = merge.repairs > 0 || !merge.ask.is_empty() || !leaks.found.is_empty();
             Done::Forward {

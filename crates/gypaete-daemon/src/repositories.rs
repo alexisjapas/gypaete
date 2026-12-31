@@ -709,7 +709,7 @@ impl Repositories {
                                 .then(Together::default),
                             reviewed: known.review,
                             proposals: Vec::new(),
-                            leaks_off: !known.leaks,
+                            leaks: Some(known.leaks),
                         }
                     });
                     let mut described: Vec<WorktreeInfo> = described.collect();
@@ -729,7 +729,7 @@ impl Repositories {
                     path: known.path.to_string_lossy().into_owned(),
                     missing: true,
                     reviewed: known.review,
-                    leaks_off: !known.leaks,
+                    leaks: Some(known.leaks),
                     ..WorktreeInfo::default()
                 }),
                 Err(error) => return Err(git_error(error)),
@@ -2155,7 +2155,7 @@ mod tests {
             Ok(Vec::new())
         }
 
-        fn push(&self, _: &Path, _: &Published) -> Result<(), GitError> {
+        fn push(&self, _: &Path, _: &Published, _: Option<&str>) -> Result<(), GitError> {
             Ok(())
         }
 

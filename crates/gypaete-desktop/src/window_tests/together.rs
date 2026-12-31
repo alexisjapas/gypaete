@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use gypaete_client::{Ask, Query, TogetherStep};
 
 use super::*;
-use crate::status::Mark;
+use crate::status::{About, Mark};
 use crate::workspace::Picks;
 
 /// The folder where worktrees are put together, by the name the daemon
@@ -946,6 +946,75 @@ impl Bench {
         });
     }
 
+    /// The same repository with another script, and with a remote, which is
+    /// returned.
+    fn with_a_remote(scan: &str) -> (Self, PathBuf) {
+        let mut bench = Self::empty(Some("true"));
+        if !scan.is_empty() {
+            let script = format!("#!/bin/sh\nOUT={}\n{scan}\n", bench.out().display());
+            write_program(&bench.app.join(".gypaete/scan"), &script);
+            git(&bench.app, &["add", "."]);
+            git(&bench.app, &["commit", "--quiet", "--message", "scan"]);
+        }
+        let hub = bench.add_a_remote();
+        (bench, hub)
+    }
+
+    fn add_a_remote(&mut self) -> PathBuf {
+        let hub = self.harness.connector.runtime_dir.path().join("hub.git");
+        let path = hub.to_string_lossy();
+        git(&self.app, &["init", "--quiet", "--bare", &path]);
+        git(&self.app, &["remote", "add", "origin", &path]);
+        self.harness
+            .act(|window, w, cx| window.list_worktrees(w, cx));
+        self.harness.wait_for_window("it has a remote", |window| {
+            window.worktrees[0].remote.is_some()
+        });
+        hub
+    }
+
+    fn push(&mut self) {
+        let main = Place::new("app", "");
+        self.harness.act(|window, w, cx| {
+            window.exchange(main, crate::workspace::Exchange::Push, w, cx);
+        });
+    }
+
+    fn wait_for_the_push(&mut self) {
+        self.harness.wait_for_window("it is done", |window| {
+            !window.is_exchanging() && window.said.is_none()
+        });
+    }
+
+    /// What was told of the last push, if anything was.
+    fn told_of_a_push(&mut self) -> Option<String> {
+        self.harness.act_for(|window| {
+            let mut told = window.notices.iter().rev();
+            let told = told.find(|told| matches!(told.about, About::Push(_)));
+            told.map(|told| told.body.clone())
+        })
+    }
+
+    /// The words of the last notification.
+    fn told_last(&mut self) -> String {
+        let last = |window: &Workspace| window.notices.last().map(|told| told.body.clone());
+        self.harness.act_for(last).expect("something is told")
+    }
+
+    fn knows_no_scanner(&mut self, knows: bool) {
+        self.harness.cx.update(|cx| {
+            settings::change(
+                |settings| {
+                    settings.knows_no_scanner.clear();
+                    if knows {
+                        settings.knows_no_scanner.insert(String::new());
+                    }
+                },
+                cx,
+            );
+        });
+    }
+
     fn wait_until_gone(&mut self, name: &str) {
         self.harness.wait_for_window("it is merged", |window| {
             window.worktrees.iter().all(|known| known.name != name)
@@ -970,7 +1039,14 @@ fn what_should_not_leave_the_computer_is_in_the_question_and_prevents_nothing() 
     );
     bench.in_both_themes("leaks_found");
     assert!(bench.app.join(".gypaete/scan").exists() && !bench.app.join("tabs").exists());
+    // It came back after the user agreed: a key that was for before does not
+    // agree to it.
     bench.harness.press("enter");
+    bench.harness.press("enter");
+    let is_asked = |window: &Workspace| matches!(window.said, Some(Said::Ending { .. }));
+    assert!(bench.harness.act_for(is_asked));
+    assert!(!bench.app.join("tabs").exists());
+    bench.harness.click_on("agree");
     bench.wait_until_gone(COLORS);
     assert!(bench.app.join("tabs").exists());
 
@@ -981,32 +1057,184 @@ fn what_should_not_leave_the_computer_is_in_the_question_and_prevents_nothing() 
     bench.wait_until_gone(BLINKS);
 
     // The same before a push.
-    let hub = bench.harness.connector.runtime_dir.path().join("hub.git");
-    let hub = hub.to_string_lossy().into_owned();
-    git(&bench.app, &["init", "--quiet", "--bare", &hub]);
-    git(&bench.app, &["remote", "add", "origin", &hub]);
+    let hub = bench.add_a_remote();
     bench.found(FOUND);
-    let main = Place::new("app", "");
-    bench.harness.act(|window, w, cx| {
-        window.list_worktrees(w, cx);
-    });
-    bench.harness.wait_for_window("it has a remote", |window| {
-        window.worktrees[0].remote.is_some()
-    });
-    bench.harness.act(|window, w, cx| {
-        window.exchange(main.clone(), crate::workspace::Exchange::Push, w, cx);
-    });
+    bench.push();
     bench.harness.wait_for_window("it is asked", |window| {
         matches!(&window.said, Some(Said::Pushing { leaks, .. }) if leaks.found.len() == 3)
     });
     bench.in_both_themes("leaks_found_in_a_push");
-    let there = || git_says(std::path::Path::new(&hub), &["branch", "--list"]);
+    let there = || git_says(&hub, &["branch", "--list"]);
     assert_eq!(there(), "");
-    bench.harness.press("enter");
-    bench.harness.wait_for_window("it is pushed", |window| {
-        !window.is_exchanging() && window.said.is_none()
-    });
+    bench.harness.click_on("agree");
+    bench.wait_for_the_push();
     assert!(there().contains("main"));
+    // All of it was looked at: there is nothing more to tell.
+    assert_eq!(bench.told_of_a_push(), None);
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_look_that_fails_stops_at_the_question_and_says_why() {
+    let mut bench = Bench::empty(Some("true"));
+    write_program(&bench.app.join(".gypaete/scan"), "#!/bin/sh\nexit 4\n");
+    git(&bench.app, &["add", "."]);
+    git(&bench.app, &["commit", "--quiet", "--message", "scan"]);
+    bench.make(COLORS, "tabs", "the color of its agent on each tab");
+    bench.ask_and_agree(COLORS);
+    bench
+        .harness
+        .wait_for_window("it was looked at", |window| !window.is_looking());
+    assert!(!bench.app.join("tabs").exists());
+    let words = bench.harness.act_for(|window| {
+        assert!(matches!(window.said, Some(Said::Ending { .. })));
+        window.agree_in_words("")
+    });
+    assert_eq!(words, "Merge anyway");
+    let said = bench.harness.act_for(Workspace::what_was_looked_at);
+    assert_eq!(
+        said,
+        ["Not all of it was looked at: .gypaete/scan could not look: it ended with exit code 4."]
+    );
+    bench.in_both_themes("leaks_not_looked_at");
+    bench.harness.press("enter");
+    assert!(!bench.app.join("tabs").exists());
+    bench.harness.click_on("agree");
+    bench.wait_until_gone(COLORS);
+
+    // One that goes by itself goes, and it is told once it is merged.
+    bench.make(BLINKS, "tray", "the eye blinks");
+    bench.make(ROUTE, "route", "a request goes to the agent on its subject");
+    bench.harness.click_on("together:app");
+    bench
+        .harness
+        .wait_for_window("they can be agreed to", |window| {
+            window.can_agree() && !window.is_looking()
+        });
+    bench.harness.press("enter");
+    bench.wait_until_gone(BLINKS);
+    bench
+        .harness
+        .wait_for_window("it is told", |window| !window.notices.is_empty());
+    let told = bench.told_last();
+    assert!(told.contains("it ended with exit code 4"), "{told}");
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn the_question_of_a_push_leaves_the_keys_to_the_terminal() {
+    let (mut bench, hub) = Bench::with_a_remote(SCAN);
+    bench.found(FOUND);
+    let is_asked = |window: &Workspace| matches!(window.said, Some(Said::Pushing { .. }));
+    // Something else is asked when it comes: it waits for its turn.
+    let session = bench
+        .harness
+        .act_for(|window| window.sessions[0].id.clone());
+    bench.harness.act(|window, w, cx| {
+        window.say(Said::Closing(session), w, cx);
+    });
+    bench.push();
+    bench
+        .harness
+        .wait_for_window("it was looked at", |window| !window.is_exchanging());
+    assert!(!bench.harness.act_for(is_asked));
+    bench.harness.press("escape");
+    assert!(bench.harness.act_for(is_asked));
+
+    // What is typed goes on to the terminal, and answers nothing.
+    for key in ["o", "k", "enter"] {
+        bench.harness.press(key);
+    }
+    bench.harness.wait_until("it is typed", |snapshot| {
+        snapshot.row_text(0).ends_with("oneok") && snapshot.row_text(1) == "ok"
+    });
+    assert!(bench.harness.act_for(is_asked));
+    let there = || git_says(&hub, &["branch", "--list"]);
+    assert_eq!(there(), "");
+    // What the user asks with a key comes first, and it is not forgotten.
+    bench.harness.act(|window, w, cx| {
+        let refusal = Said::Refusal {
+            what: "Something".to_owned(),
+            why: "of theirs".to_owned(),
+        };
+        window.say(refusal, w, cx);
+    });
+    assert!(!bench.harness.act_for(is_asked));
+    bench.harness.press("escape");
+    assert!(bench.harness.act_for(is_asked));
+
+    bench.harness.click_on("refuse");
+    bench.wait_for_the_push();
+    assert_eq!(there(), "");
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_push_says_what_was_not_looked_at_and_what_stays() {
+    // Without a scanner, once.
+    let (mut bench, hub) = Bench::with_a_remote("");
+    let there = |hub: &std::path::Path| git_says(hub, &["rev-parse", "main"]);
+    bench.knows_no_scanner(false);
+    bench.push();
+    bench.wait_for_the_push();
+    assert_eq!(there(&hub), git_says(&bench.app, &["rev-parse", "HEAD"]));
+    let told = bench.told_of_a_push().expect("it is told");
+    assert!(told.contains("Betterleaks is not installed"), "{told}");
+    bench.harness.act(|window, _, _| window.notices.clear());
+    git(
+        &bench.app,
+        &["commit", "--quiet", "--allow-empty", "-m", "b"],
+    );
+    bench.push();
+    bench.wait_for_the_push();
+    assert_eq!(bench.told_of_a_push(), None);
+
+    // By a daemon of before, each time; and of the files that were not read.
+    let main = Place::new("app", "");
+    let mut told = |leaks: &gypaete_client::Leaks| {
+        let place = main.clone();
+        bench.harness.act(|window, _, cx| {
+            window.was_pushed(&place, Some(leaks), 0, cx);
+        });
+        bench.told_of_a_push().expect("it is told")
+    };
+    let older = gypaete_client::Leaks::default();
+    for _ in 0..2 {
+        assert!(told(&older).contains("the daemon is of another build"));
+    }
+    let not_read = gypaete_client::Leaks {
+        looked: gypaete_client::Looked::WithBetterleaks,
+        unread: vec!["logo.png".to_owned()],
+        ..older
+    };
+    assert_eq!(
+        told(&not_read),
+        "Betterleaks found nothing. Not read: logo.png."
+    );
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn what_is_committed_while_a_push_is_looked_at_stays_here() {
+    let scan = "echo > $OUT/looks\nwhile [ ! -e $OUT/go ]; do sleep 0.01; done";
+    let (mut bench, hub) = Bench::with_a_remote(scan);
+    let looked_at = git_says(&bench.app, &["rev-parse", "HEAD"]);
+    // The window waits on the thread of the test: the commit is made by the
+    // time the script goes on.
+    let (app, out) = (bench.app.clone(), bench.out());
+    let meanwhile = std::thread::spawn(move || {
+        while !out.join("looks").exists() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        git(&app, &["commit", "--quiet", "--allow-empty", "-m", "late"]);
+        std::fs::write(out.join("go"), "").expect("write a file");
+    });
+    bench.push();
+    bench.wait_for_the_push();
+    meanwhile.join().expect("it commits");
+    assert_eq!(git_says(&hub, &["rev-parse", "main"]), looked_at);
+    let told = bench.told_of_a_push().expect("it is told");
+    assert!(told.starts_with("1 commit made meanwhile"), "{told}");
 }
 
 #[test]
@@ -1066,9 +1294,7 @@ fn a_merge_that_waits_for_what_was_found_says_it() {
 #[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
 fn the_scan_is_turned_off_and_its_absence_is_said_once() {
     let mut bench = Bench::empty(None);
-    bench.harness.cx.update(|cx| {
-        settings::change(|settings| settings.knows_no_scanner = false, cx);
-    });
+    bench.knows_no_scanner(false);
     let has_note = |bench: &mut Bench| {
         bench.harness.draw();
         bench
@@ -1091,6 +1317,12 @@ fn the_scan_is_turned_off_and_its_absence_is_said_once() {
         .wait_for_window("it was looked at", |window| !window.is_looking());
     assert!(!has_note(&mut bench));
     bench.harness.press("escape");
+    // Agreed to before it could be said: it is told all the same.
+    bench.knows_no_scanner(false);
+    bench.ask_and_agree(COLORS);
+    bench.wait_until_gone(COLORS);
+    let told = bench.told_last();
+    assert!(told.contains("Betterleaks is not installed"), "{told}");
 
     // In a repository, then in all of them.
     let looks = |bench: &mut Bench| {
@@ -1098,15 +1330,15 @@ fn the_scan_is_turned_off_and_its_absence_is_said_once() {
             .harness
             .act_for(|window| window.looks_for_leaks("app"))
     };
-    assert!(looks(&mut bench));
+    assert_eq!(looks(&mut bench), Some(true));
     let off = Action::SetLeaks {
         repository: "app".to_owned(),
         on: false,
     };
     bench.harness.act(|window, w, cx| window.choose(off, w, cx));
-    bench
-        .harness
-        .wait_for_window("it is off", |window| !window.looks_for_leaks("app"));
+    bench.harness.wait_for_window("it is off", |window| {
+        window.looks_for_leaks("app") == Some(false)
+    });
     bench.harness.resize(1240., 960.);
     bench
         .harness

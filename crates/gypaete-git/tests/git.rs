@@ -891,7 +891,7 @@ fn a_branch_is_pushed_to_its_remote_and_what_others_pushed_is_fetched() {
 
     // Only the branch that is asked for, which follows it from then on.
     fixture.run(&["branch", "other"]);
-    git.push(&repo, &main).expect("main is pushed");
+    git.push(&repo, &main, None).expect("main is pushed");
     let main = of("main");
     assert_eq!(main.commit, Some(head("main")));
     assert!(main.follows);
@@ -902,10 +902,23 @@ fn a_branch_is_pushed_to_its_remote_and_what_others_pushed_is_fetched() {
     fixture.run(&["branch", "--track", "fix", "origin/main"]);
     let fix = of("fix");
     assert_eq!((&fix.commit, fix.follows), (&None, true));
-    git.push(&repo, &fix).expect("fix is pushed");
+    git.push(&repo, &fix, None).expect("fix is pushed");
     assert_eq!(of("fix").commit, Some(head("fix")));
     let followed = fixture.run(&["rev-parse", "--abbrev-ref", "fix@{upstream}"]);
     assert_eq!(followed, "origin/main");
+
+    // One commit of it, and not what it became since: it follows all the
+    // same.
+    fixture.run(&["checkout", "--quiet", "other"]);
+    let looked_at = head("other");
+    fixture.commit("later");
+    git.push(&repo, &of("other"), Some(&looked_at))
+        .expect("the commit is pushed");
+    let other = of("other");
+    assert_eq!((&other.commit, other.follows), (&Some(looked_at), true));
+    let followed = fixture.run(&["rev-parse", "--abbrev-ref", "other@{upstream}"]);
+    assert_eq!(followed, "origin/other");
+    fixture.run(&["checkout", "--quiet", "main"]);
 
     // Somebody else pushes.
     let elsewhere = fixture.root.join("elsewhere");
@@ -922,7 +935,7 @@ fn a_branch_is_pushed_to_its_remote_and_what_others_pushed_is_fetched() {
 
     // What they pushed is not overwritten.
     fixture.commit("mine");
-    let refused = git.push(&repo, &of("main"));
+    let refused = git.push(&repo, &of("main"), None);
     assert!(matches!(&refused, Err(GitError::Refused(said)) if said.contains("rejected")));
     assert_eq!(of("main").commit, Some(theirs));
 
@@ -1357,8 +1370,36 @@ fn what_a_remote_lacks_is_read_line_by_line() {
             "é b:2 b",
         ]
     );
-    let nothing = std::time::Duration::from_secs(30);
+    let within = std::time::Duration::from_secs(30);
     let unknown = ["0123456789".to_owned()];
-    let refused = fixture.git.added(&repo, &unknown, nothing, &mut |_, _| {});
+    let refused = fixture.git.added(&repo, &unknown, within, &mut |_, _| {});
     assert!(refused.is_err());
+
+    // Every file it touches is named, those without a line to read too.
+    let before = head();
+    std::fs::write(repo.join(".gitattributes"), "*.csv -diff\n").expect("write a file");
+    std::fs::write(repo.join("x.csv"), "one\n").expect("write a file");
+    std::fs::write(repo.join("logo.png"), b"\0\x01").expect("write a file");
+    std::fs::write(repo.join("empty"), "").expect("write a file");
+    fixture.run(&["mv", "é b", "moved"]);
+    fixture.run(&["rm", "--quiet", "README"]);
+    fixture.run(&["add", "."]);
+    fixture.run(&["commit", "--quiet", "--message", "names"]);
+    let (mut named, mut unread) = (Vec::new(), Vec::new());
+    let commits = [head(), format!("^{before}")];
+    let read = fixture
+        .git
+        .added(&repo, &commits, within, &mut |_, added| match added {
+            Added::Path(path) => named.push(path.to_owned()),
+            Added::Unread(path) => unread.push(path.to_owned()),
+            _ => {}
+        });
+    read.expect("read what it adds");
+    named.sort();
+    unread.sort();
+    assert_eq!(
+        named,
+        [".gitattributes", "empty", "logo.png", "moved", "x.csv"]
+    );
+    assert_eq!(unread, ["logo.png", "x.csv"]);
 }
