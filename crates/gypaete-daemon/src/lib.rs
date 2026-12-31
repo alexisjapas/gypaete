@@ -36,11 +36,13 @@ mod registry;
 mod remotes;
 mod repositories;
 mod reviews;
+mod setup;
 mod together;
 mod topics;
 mod updates;
 mod usage;
 
+use std::ffi::OsString;
 use std::fs::{File, TryLockError};
 use std::io::{self, BufReader, ErrorKind, Write as _};
 use std::net::Shutdown;
@@ -66,6 +68,7 @@ use crate::questions::Questions;
 use crate::records::Records;
 use crate::registry::{Event, Parts, Registry};
 use crate::repositories::Repositories;
+use crate::setup::Programs;
 
 pub use crate::launcher::{HostLauncher, Launch, ProcessLauncher, Report, ThreadLauncher};
 // What a `DaemonConfig` is made of, for those who start a daemon.
@@ -104,6 +107,9 @@ pub struct DaemonConfig {
     /// user: the list of repositories, and the worktrees it creates. Unlike
     /// the runtime directory, it survives a reboot.
     pub data_dir: PathBuf,
+    /// Where the programs a project can need are looked for, such as `gh`,
+    /// written as `PATH` is; `None` for the `PATH` of the daemon.
+    pub programs: Option<OsString>,
 }
 
 impl std::fmt::Debug for dyn HostLauncher {
@@ -265,7 +271,8 @@ impl Daemon {
         let identity = Arc::new(Identity { build, replaced });
         let (events, inbox) = mpsc::sync_channel(INBOX_EVENTS);
         let (ask_to_stop, stop_asked) = mpsc::sync_channel(1);
-        let repositories = Repositories::new(config.git, config.data_dir.clone());
+        let repositories = Repositories::new(config.git, config.data_dir.clone())
+            .with_programs(Programs::new(config.programs));
         let news = events.clone();
         repositories.trying.tell_with(move || {
             let _ = news.send(Event::WorktreesChanged);

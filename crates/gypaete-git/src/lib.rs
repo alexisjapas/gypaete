@@ -11,6 +11,7 @@
 //! such as the thread that owns the state of the daemon, call from another
 //! thread.
 
+mod about;
 mod changes;
 mod cli;
 mod combine;
@@ -134,6 +135,41 @@ pub struct TreeFile {
     pub object: String,
     /// How many bytes that is.
     pub size: u64,
+}
+
+/// Where a copy of a repository is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Remote {
+    pub name: String,
+    /// All that a push goes to, as git reads its configuration. They can
+    /// hold a password.
+    pub addresses: Vec<String>,
+}
+
+/// A path that a rule leaves out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ignored {
+    pub path: String,
+    /// The rule is in a file of the project, and not one that this user has
+    /// for all of theirs.
+    pub by_the_project: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tag {
+    pub name: String,
+    /// When it was made, in seconds since 1970; 0 when git does not tell.
+    pub made_at: i64,
+}
+
+/// Whether a tag can be made with a name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tagging {
+    Possible,
+    /// There is one of this name.
+    Exists,
+    /// Git allows no such name.
+    NotAName,
 }
 
 /// A merge commit to make, of what [`Git::combine`] found.
@@ -445,6 +481,13 @@ pub trait Git: Send + Sync + fmt::Debug + 'static {
         Err(GitError::Refused("this git cannot read trees".to_owned()))
     }
 
+    /// The names of all that is right in a tree, or in that of a commit:
+    /// folders and links as well.
+    fn names(&self, directory: &Path, tree: &str) -> Result<Vec<String>, GitError> {
+        let _ = (directory, tree);
+        Err(GitError::Refused("this git cannot read trees".to_owned()))
+    }
+
     /// The contents of several blobs, in the same order.
     fn blobs(&self, directory: &Path, objects: &[&str]) -> Result<Vec<Vec<u8>>, GitError> {
         let _ = (directory, objects);
@@ -464,5 +507,96 @@ pub trait Git: Send + Sync + fmt::Debug + 'static {
     fn clone_shared(&self, from: &Path, to: &Path, git_dir: &Path) -> Result<(), GitError> {
         let _ = (from, to, git_dir);
         Err(GitError::Refused("this git cannot clone".to_owned()))
+    }
+
+    /// The copies of the repository that `directory` knows. None of them is
+    /// asked anything.
+    fn remotes(&self, directory: &Path) -> Result<Vec<Remote>, GitError> {
+        let _ = directory;
+        Err(GitError::Refused("this git cannot list remotes".to_owned()))
+    }
+
+    /// Those of `paths`, given from `directory`, that git is told to leave
+    /// out. They do not have to exist.
+    fn ignored(&self, directory: &Path, paths: &[&str]) -> Result<Vec<Ignored>, GitError> {
+        let _ = (directory, paths);
+        Err(GitError::Refused(
+            "this git cannot tell what is ignored".to_owned(),
+        ))
+    }
+
+    /// The tags of `commit` and of what leads to it, or all of them, the last
+    /// one made first, no more than `most` of them.
+    fn tags(
+        &self,
+        directory: &Path,
+        commit: Option<&str>,
+        most: usize,
+    ) -> Result<Vec<Tag>, GitError> {
+        let _ = (directory, commit, most);
+        Err(GitError::Refused("this git cannot list tags".to_owned()))
+    }
+
+    /// How many of the commits that lead to `commit`, itself included, are in
+    /// no branch of a remote, as far as git heard of it.
+    fn unpublished(&self, directory: &Path, commit: &str, remote: &str) -> Result<u64, GitError> {
+        let _ = (directory, commit, remote);
+        Err(GitError::Refused("this git cannot count".to_owned()))
+    }
+
+    /// The first lines of the messages of the commits that lead to `commit`
+    /// and not to `since`, the newest first, no more than `most` of them and
+    /// without the merges.
+    fn subjects(
+        &self,
+        directory: &Path,
+        commit: &str,
+        since: Option<&str>,
+        most: usize,
+    ) -> Result<Vec<String>, GitError> {
+        let _ = (directory, commit, since, most);
+        Err(GitError::Refused("this git cannot read commits".to_owned()))
+    }
+
+    /// The branch that a remote says is its main one, as of when it was
+    /// cloned. `None` when git was not told.
+    fn main_branch(&self, directory: &Path, remote: &str) -> Result<Option<String>, GitError> {
+        let _ = (directory, remote);
+        Err(GitError::Refused("this git cannot read refs".to_owned()))
+    }
+
+    /// Whether a tag can have this name, and is not there yet.
+    fn can_tag(&self, directory: &Path, name: &str) -> Result<Tagging, GitError> {
+        let _ = (directory, name);
+        Err(GitError::Refused("this git cannot read tags".to_owned()))
+    }
+
+    /// Marks `commit` with a tag that holds `message`, on this computer only.
+    /// Signing and identity are those of the configuration; nothing can ask
+    /// on a terminal.
+    fn tag(
+        &self,
+        directory: &Path,
+        name: &str,
+        commit: &str,
+        message: &str,
+    ) -> Result<(), GitError> {
+        let _ = (directory, name, commit, message);
+        Err(GitError::Refused("this git cannot tag".to_owned()))
+    }
+
+    /// What runs on this computer before a push is sent, if anything does:
+    /// the path of the hook, or its name in the configuration.
+    fn push_hook(&self, directory: &Path) -> Result<Option<String>, GitError> {
+        let _ = directory;
+        Err(GitError::Refused("this git cannot find hooks".to_owned()))
+    }
+
+    /// Sends a tag to a remote, with the commits it leads to that are not
+    /// there, and nothing else whatever the configuration adds to a push. It
+    /// is given up when the other machine does not answer.
+    fn push_tag(&self, directory: &Path, remote: &str, name: &str) -> Result<(), GitError> {
+        let _ = (directory, remote, name);
+        Err(GitError::Refused("this git cannot push".to_owned()))
     }
 }

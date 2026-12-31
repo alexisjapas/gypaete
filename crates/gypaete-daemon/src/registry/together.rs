@@ -752,7 +752,8 @@ impl Registry {
         }
         // Everything was asked to stop: the next daemon runs them.
         if self.quitting.is_none() {
-            let started = self.start_the_tests(request, &folder, &root, start, set_up);
+            let started =
+                self.start_the_tests(request, repository, [&folder, &root], start, set_up);
             if let Some(one) = self.merges.of(repository) {
                 match started {
                     Ok(id) => one.merge.tests = Some(id),
@@ -769,8 +770,8 @@ impl Registry {
     fn start_the_tests(
         &mut self,
         request: Request,
-        folder: &Path,
-        root: &Path,
+        repository: &str,
+        [folder, root]: [&Path; 2],
         start: StartSession,
         set_up: bool,
     ) -> Result<SessionId, String> {
@@ -782,7 +783,8 @@ impl Registry {
             return Err("the tests have nowhere to run".to_owned());
         };
         self.records.forget_terminal(&id);
-        let setup = root.join(SETUP_SCRIPT);
+        let setup = self.repositories.file_of(repository, root, SETUP_SCRIPT);
+        let check = self.repositories.file_of(repository, root, CHECK_SCRIPT);
         let starting = Starting {
             launch: Launch {
                 config: HostConfig {
@@ -794,7 +796,7 @@ impl Registry {
                     repository: String::new(),
                     worktree: String::new(),
                     command: Command {
-                        program: Some(root.join(CHECK_SCRIPT).into_os_string()),
+                        program: Some(check.into_os_string()),
                         args: Vec::new(),
                         cwd: Some(folder.to_owned()),
                         env: self.session_env(&id),
@@ -1015,7 +1017,7 @@ impl Registry {
         let message = Agent::asked_to_repair(
             &merge.branch,
             &members,
-            &merge.root.join(CHECK_SCRIPT),
+            &(self.repositories).file_of(repository, &merge.root, CHECK_SCRIPT),
             &merge.failure,
             printed,
             &program,
@@ -1084,7 +1086,7 @@ impl Registry {
         let message = Agent::asked_to_fix_the_check(
             &member.about.branch,
             &merge.branch,
-            &merge.root.join(CHECK_SCRIPT),
+            &(self.repositories).file_of(repository, &merge.root, CHECK_SCRIPT),
             &merge.failure,
             printed,
             &self.program,

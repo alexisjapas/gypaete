@@ -16,6 +16,7 @@ mod project;
 mod questions;
 mod review;
 mod reviewer;
+mod setup;
 mod together;
 mod topics;
 mod updates;
@@ -896,6 +897,8 @@ fn daemon_config(connector: &Connector) -> DaemonConfig {
                 .env("GIT_CONFIG_NOSYSTEM", "1"),
         ),
         data_dir: connector.runtime_dir.path().join("data"),
+        // Those a test put there, and never those of whoever runs it.
+        programs: Some(connector.runtime_dir.path().join("programs").into()),
     }
 }
 
@@ -2794,6 +2797,9 @@ fn repositories_and_worktrees_are_managed_from_the_window() {
                 runs: Runs::Terminal,
             },
             task.clone(),
+            Action::NewVersion {
+                repository: "app".to_owned(),
+            },
             Action::SetReview {
                 repository: "app".to_owned(),
                 on: false,

@@ -135,6 +135,7 @@ impl GitCli {
         // Each message ends with a byte that no message has.
         let mut args = vec![
             "log",
+            "--no-show-signature",
             "--no-merges",
             "--format=%B%x00",
             "--end-of-options",

@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use gypaete_proto::{
     ClientRequest, ErrorCode, ErrorReply, HostRequest, Input, ServerEvent, ServerReply, SessionId,
+    SetupAbout,
 };
 
 use crate::repositories::{Closing, Removal, Repositories, Running};
@@ -412,6 +413,15 @@ impl Registry {
                     all.decisions(&repository, &other_mains)
                         .map(ServerReply::Decisions)
                 });
+            }
+            ClientRequest::Setup(setup) => {
+                let work = match setup.about {
+                    SetupAbout::Read | SetupAbout::Skip { .. } | SetupAbout::PlanVersion { .. } => {
+                        Work::Reads
+                    }
+                    SetupAbout::Settle { .. } | SetupAbout::MakeVersion(_) => Work::Changes,
+                };
+                self.work(request, work, move |all| all.about_setup(setup));
             }
             ClientRequest::ReadDecisionDocument(read) => {
                 self.work(request, Work::Reads, move |all| {

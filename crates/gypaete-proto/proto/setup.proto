@@ -1,0 +1,171 @@
+// What is set up in a project and what could be: a line for each thing, as the
+// page of the project shows it. Nothing of it has to be there.
+
+syntax = "proto3";
+
+package gypaete;
+
+message SetupRequest {
+  // The repository: its name, or an absolute path anywhere inside it.
+  string repository = 1;
+  oneof body {
+    // Reply: `Setup`.
+    ReadSetup read = 2;
+    // Reply: `Ok`.
+    SkipSetup skip = 3;
+    // Reply: `SetupDone`.
+    SettleSetup settle = 4;
+    // Reply: `VersionPlan`.
+    PlanVersion plan_version = 5;
+    // Reply: `SetupDone`.
+    MakeVersion make_version = 6;
+  }
+}
+
+message ReadSetup {}
+
+// The user says that a line is not for this project, or takes it back.
+message SkipSetup {
+  string key = 1;
+  bool skipped = 2;
+}
+
+// Does what `SetupLine.direct` says.
+message SettleSetup {
+  string key = 1;
+  // `SetupDirect.seen` of what the user agreed to: what would now be done is
+  // refused when it is something else.
+  string seen = 2;
+}
+
+// What marking a version with a tag would do. Nothing is written.
+message PlanVersion {
+  // Its name; empty for the likeliest one.
+  string name = 1;
+}
+
+message MakeVersion {
+  string name = 1;
+  // `VersionPlan.seen` of what the user was shown: it is refused when what
+  // would be marked, where it would go or what that starts is another.
+  string seen = 2;
+  // The text it holds.
+  string notes = 3;
+  // Send it to the remote as well.
+  bool push = 4;
+}
+
+message VersionPlan {
+  string name = 1;
+  // The names that are proposed, the likeliest first.
+  repeated VersionName names = 2;
+  // The last version; empty when there is none.
+  string last = 3;
+  // The commit that would be marked, and the branch it is on.
+  string head = 4;
+  string branch = 5;
+  // The text it would hold, which the user can change before: what came
+  // since the last version.
+  string notes = 6;
+  // What is good to know before, each in a sentence.
+  repeated string remarks = 7;
+  // Why it cannot be made with this name; empty when it can.
+  string trouble = 8;
+  // What leaves the computer if it is sent, and what that starts there;
+  // empty where there is nowhere to send it.
+  string leaves = 9;
+  string starts = 10;
+  // An agent can make the files of the project say the same.
+  SetupAgent agent = 11;
+  // What tells this from what would be done once the project, or where its
+  // copy is, has changed.
+  string seen = 12;
+}
+
+message VersionName {
+  string name = 1;
+  // What it is for, in a few words.
+  string what = 2;
+}
+
+message SetupDone {
+  // What was done, in a sentence.
+  string said = 1;
+  // The worktree it was done in, which is ready to be merged; empty when it
+  // was done elsewhere.
+  string worktree = 2;
+}
+
+message Setup {
+  repeated SetupLine lines = 1;
+}
+
+message SetupLine {
+  // What tells it from the others, whatever it is called.
+  string key = 1;
+  // What it is shown under: the lines of a group follow each other.
+  string group = 2;
+  string title = 3;
+  // What those who program call it.
+  string technical = 4;
+  SetupState state = 5;
+  // What was found, in a sentence.
+  string found = 6;
+  // What it is good for.
+  string brings = 7;
+  // What comes with it: files, time, what leaves the computer.
+  repeated string implies = 8;
+  // What only the user can do about it; empty when there is nothing.
+  string needs = 9;
+  // The user said that it is not for this project.
+  bool skipped = 10;
+  // An agent can settle it; not there where none can, or has to.
+  SetupAgent agent = 11;
+  // Gypaete can do it by itself; not there where it cannot, or has not to.
+  SetupDirect direct = 12;
+  // The worktree where it is being settled, as its name says; empty when
+  // there is none.
+  string under_way = 13;
+}
+
+// What Gypaete does once the user agreed to it, and nothing else.
+message SetupDirect {
+  // Where it is done, and what comes of it, in a sentence.
+  string what = 1;
+  repeated SetupWrite writes = 2;
+  // The commands that are run, as one would type them.
+  repeated string runs = 3;
+  // What leaves this computer; empty when nothing does.
+  string leaves = 4;
+  // The words of the button.
+  string label = 5;
+  // What tells it from another plan.
+  string seen = 6;
+}
+
+message SetupWrite {
+  // What is done to which file.
+  string what = 1;
+  // The text that is written; empty when none is.
+  string text = 2;
+}
+
+message SetupAgent {
+  // A name for the worktree it would work in.
+  string branch = 1;
+  // What it would be asked, which the user can change before.
+  string request = 2;
+}
+
+enum SetupState {
+  // It cannot be known, or is not known to whoever reads this.
+  SETUP_STATE_UNKNOWN = 0;
+  SETUP_STATE_IN_PLACE = 1;
+  SETUP_STATE_MISSING = 2;
+  // It is there, and something is wrong with it.
+  SETUP_STATE_TO_CORRECT = 3;
+  // The project has nothing it would be for.
+  SETUP_STATE_NOTHING_TO_DO = 4;
+  // This build of Gypaete cannot do it.
+  SETUP_STATE_NOT_AVAILABLE = 5;
+}

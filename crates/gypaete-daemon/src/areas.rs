@@ -33,9 +33,9 @@ pub(crate) struct Touched {
     pub(crate) named: bool,
 }
 
-/// What `paths` touch, as the main working tree at `main` names it.
-pub(crate) fn touched<'a>(main: &Path, paths: impl IntoIterator<Item = &'a str>) -> Touched {
-    let areas = read(main);
+/// What `paths` touch, as the file of the areas names it.
+pub(crate) fn touched<'a>(file: &Path, paths: impl IntoIterator<Item = &'a str>) -> Touched {
+    let areas = read(file);
     let named = areas.is_some();
     let areas = areas.unwrap_or_default();
     let mut found = vec![false; areas.len()];
@@ -74,11 +74,10 @@ pub(crate) fn touched<'a>(main: &Path, paths: impl IntoIterator<Item = &'a str>)
     }
 }
 
-/// The areas the main working tree at `main` names, or `None` without the
-/// file.
-fn read(main: &Path) -> Option<Vec<Area>> {
+/// The areas a file names, or `None` without it.
+fn read(file: &Path) -> Option<Vec<Area>> {
     use std::io::Read as _;
-    let file = std::fs::File::open(main.join(AREAS_FILE)).ok()?;
+    let file = std::fs::File::open(file).ok()?;
     let mut text = String::new();
     file.take(AREAS_BYTES).read_to_string(&mut text).ok()?;
     Some(parse(&text))
@@ -155,7 +154,7 @@ mod tests {
             "crates/app-window/assets/eye.svg",
         ];
         assert_eq!(
-            touched(main.path(), paths),
+            touched(&main.path().join(AREAS_FILE), paths),
             Touched {
                 // The longest prefix is the one: an ADR is not the rest of
                 // the documentation.
@@ -165,7 +164,7 @@ mod tests {
             }
         );
         assert_eq!(
-            touched(main.path(), []),
+            touched(&main.path().join(AREAS_FILE), []),
             Touched {
                 touches: Vec::new(),
                 untouched: named(&[
@@ -190,7 +189,7 @@ mod tests {
             "flake.nix",
         ];
         assert_eq!(
-            touched(main.path(), paths),
+            touched(&main.path().join(AREAS_FILE), paths),
             Touched {
                 touches: named(&["docs", "crates", "flake.nix"]),
                 untouched: Vec::new(),

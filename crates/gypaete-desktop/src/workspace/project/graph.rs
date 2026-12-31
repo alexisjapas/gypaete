@@ -191,17 +191,22 @@ fn draw_links(picture: Rc<Picture>, lit: Rc<HashSet<usize>>, colors: Colors) -> 
     .size_full()
 }
 
-/// One of the two ways to show the topics.
-fn half(id: &'static str, words: &'static str, shown: bool, look: Look) -> Stateful<Div> {
+/// One of the things the page can show, side by side. `ends` says whether it
+/// is the first one and the last one.
+pub(super) fn half(
+    id: &'static str,
+    words: &'static str,
+    shown: bool,
+    ends: (bool, bool),
+    look: Look,
+) -> Stateful<Div> {
     let colors = look.colors;
     let half = div()
         .id(id)
         .relative()
         // What a box holds is not cut at its round corners.
-        .map(|half| match id {
-            "topics-graph" => half.rounded_l(px(5.)),
-            _ => half.rounded_r(px(5.)),
-        })
+        .when(ends.0, |half| half.rounded_l(px(5.)))
+        .when(ends.1, |half| half.rounded_r(px(5.)))
         .px(px(16.))
         .py(px(6.))
         .cursor_pointer()
@@ -258,29 +263,6 @@ impl Workspace {
             count(Group::Stopped),
         );
         summary_in_words(at_work, &waits, &picture.roadmap)
-    }
-
-    /// The switch between the graph and the board.
-    pub(super) fn topics_switch(&self, look: Look, cx: &mut Context<Self>) -> Div {
-        let board = self.projects.board;
-        div()
-            .flex_shrink_0()
-            .flex()
-            .rounded(px(6.))
-            .border_1()
-            .border_color(look.colors.quiet_line)
-            .child(
-                half("topics-graph", "Graph", !board, look)
-                    .named(&self.drawn, || "topics-graph".to_owned())
-                    .on_click(
-                        cx.listener(|this, _: &ClickEvent, _, cx| this.show_board(false, cx)),
-                    ),
-            )
-            .child(
-                half("topics-board", "Board", board, look)
-                    .named(&self.drawn, || "topics-board".to_owned())
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.show_board(true, cx))),
-            )
     }
 
     /// The graph or the board, and what of the topics is not on it.
