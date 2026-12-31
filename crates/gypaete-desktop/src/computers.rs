@@ -22,7 +22,8 @@ use gypaete_client::{
     AgentInfo, ChangedLines, Client, ClientError, CommitChanges, Comparison, CreateSession,
     DecisionList, Document, Overview, QueryAnswer, QuestionChange, QuestionList, QuestionStep,
     ReadChange, ReadDecisionDocument, ReadPicture, RemoteEvent, RemoteTerminal, RepositoryInfo,
-    SessionId, SessionInfo, Setup, SetupDone, StartSession, WorktreeChanges, WorktreeInfo,
+    SessionId, SessionInfo, Setup, SetupDone, StartSession, VersionMade, VersionPlan,
+    WorktreeChanges, WorktreeInfo,
 };
 
 /// What parts the name of a computer from a name its daemon gives.
@@ -497,6 +498,24 @@ impl Daemons {
     ) -> Result<SetupDone, ClientError> {
         let (client, repository) = self.of_name(repository)?;
         client.settle_setup(repository, key, seen)
+    }
+
+    pub(crate) fn plan_version(
+        &self,
+        repository: &str,
+        name: &str,
+    ) -> Result<VersionPlan, ClientError> {
+        let (client, repository) = self.of_name(repository)?;
+        client.plan_version(repository, name)
+    }
+
+    pub(crate) fn make_version(
+        &self,
+        repository: &str,
+        made: VersionMade,
+    ) -> Result<SetupDone, ClientError> {
+        let (client, repository) = self.of_name(repository)?;
+        client.make_version(repository, made)
     }
 
     pub(crate) fn read_decision_document(

@@ -199,3 +199,82 @@ fn gypaete_settles_a_line_by_itself_once_it_was_shown_what_it_does() {
         window.shows_place(&Place::new("harbour", "same-instructions"))
     });
 }
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_version_is_marked_once_the_user_agreed_to_what_is_shown() {
+    let mut harness = Harness::start("printf one; cat");
+    harness.resize(1160., 900.);
+    harness.wait_until("the first session", |snapshot| {
+        snapshot.row_text(0) == "one"
+    });
+    harness.install_agent("claude");
+    let harbour = add_a_repository(&mut harness, "harbour");
+    write(&harbour, FILES);
+    let release = "on:\n  push:\n    tags: ['v*']\n";
+    write(&harbour, &[(".github/workflows/release.yml", release)]);
+    for (key, value) in [
+        ("user.name", "Test"),
+        ("user.email", "test@example.invalid"),
+    ] {
+        git(&harbour, &["config", key, value]);
+    }
+    git(&harbour, &["tag", "v0.4.0"]);
+    let hub = harbour.with_file_name("hub.git").display().to_string();
+    git(&harbour, &["init", "--quiet", "--bare", &hub]);
+    git(&harbour, &["remote", "add", "origin", &hub]);
+    for (name, message) in [
+        ("tides.js", "feat: the tides of the week on one page"),
+        ("ferries.js", "fix: a ferry that is late is told as late"),
+    ] {
+        std::fs::write(harbour.join(name), "\n").expect("written");
+        git(&harbour, &["add", "--all"]);
+        git(&harbour, &["commit", "--quiet", "--message", message]);
+    }
+    let shown = |harness: &mut Harness, name: &'static str, push: bool| {
+        harness.wait_for_window("this version can be marked", move |window| {
+            window.version_can_be_marked(name, push)
+        });
+    };
+    let tags = || git_says(&harbour, &["tag"]);
+
+    // From the menu of the project, to where it is decided.
+    harness.act(|window, native, cx| {
+        let action = Action::NewVersion {
+            repository: "harbour".to_owned(),
+        };
+        window.choose(action, native, cx);
+    });
+    shown(&mut harness, "v0.5.0", false);
+    show(&mut harness, "setup-version", WIDE_AND_NARROW);
+    show_whole(&mut harness, "setup-version-whole");
+    assert_eq!(tags(), "v0.4.0");
+
+    // Another name is another plan, and what was agreed to is agreed to
+    // again.
+    harness.click_on("version-push");
+    shown(&mut harness, "v0.5.0", true);
+    harness.click_on("version-name:v0.4.1");
+    shown(&mut harness, "v0.4.1", false);
+    harness.click_on("version-name");
+    harness.press("ctrl-end backspace 0");
+    harness.wait_for_window("one that is there cannot", |window| {
+        window.version_trouble().contains("already")
+    });
+    assert!(harness.act_for(|window| window.drawn.at("version-mark").is_none()));
+    harness.press("backspace 2");
+    shown(&mut harness, "v0.4.2", false);
+    // Enter only leaves the box.
+    harness.press("enter");
+    assert_eq!(tags(), "v0.4.0");
+
+    harness.click_on("version-push");
+    harness.click_on("version-mark");
+    harness.wait_for_window("it is said", |window| {
+        window.setup_settled() == Some(("v0.4.2 is marked, and is online.", true))
+    });
+    assert_eq!(tags(), "v0.4.0\nv0.4.2");
+    let there = git_says(&harbour, &["ls-remote", "--tags", &hub]);
+    assert!(there.contains("refs/tags/v0.4.2"), "{there}");
+    show_whole(&mut harness, "setup-version-marked");
+}

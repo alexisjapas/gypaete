@@ -2797,6 +2797,9 @@ fn repositories_and_worktrees_are_managed_from_the_window() {
                 runs: Runs::Terminal,
             },
             task.clone(),
+            Action::NewVersion {
+                repository: "app".to_owned(),
+            },
             Action::SetReview {
                 repository: "app".to_owned(),
                 on: false,

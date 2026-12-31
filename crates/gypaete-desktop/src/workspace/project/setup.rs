@@ -11,9 +11,10 @@ use gpui::{
     AnyElement, ClickEvent, Context, Div, Entity, Focusable as _, FontWeight, SharedString,
     Subscription, Window, div, prelude::*, px,
 };
-use gypaete_client::{Setup, SetupLine, SetupState};
+use gypaete_client::{Setup, SetupAgent, SetupLine, SetupState};
 
 use super::graph::half;
+use super::version::{Making, VERSIONS};
 use super::{Section, Told, Trouble};
 use crate::describe;
 use crate::drawn::Named as _;
@@ -35,7 +36,9 @@ pub(super) struct Shown {
     setup: Option<Setup>,
     trouble: Option<Trouble>,
     /// The line that is open, by its key.
-    open: Option<String>,
+    pub(super) open: Option<String>,
+    /// The version that is about to be marked.
+    pub(super) making: Option<Making>,
     /// What its agent would be asked, where the user can change it.
     request: Option<Request>,
     /// What the user made of the requests, by the key of their line.
@@ -44,7 +47,7 @@ pub(super) struct Shown {
     settling: HashSet<String>,
     /// What came of it the last time, in a sentence, for a line; and
     /// whether it was done.
-    settled: Option<(String, String, bool)>,
+    pub(super) settled: Option<(String, String, bool)>,
 }
 
 struct Request {
@@ -121,6 +124,17 @@ impl Shown {
         let open = self.open.as_ref()?;
         let mut lines = self.setup.as_ref()?.lines.iter();
         lines.find(|line| line.key == *open)
+    }
+
+    /// The agent that can settle a line, and what its request is kept
+    /// under.
+    fn agent_of<'a>(&'a self, line: &'a SetupLine) -> Option<(String, &'a SetupAgent)> {
+        if line.skipped {
+            return None;
+        }
+        let making = self.making.as_ref().filter(|_| line.key == VERSIONS);
+        let agent = line.agent.as_ref().map(|agent| (line.key.clone(), agent));
+        making.and_then(Making::agent).or(agent)
     }
 }
 
@@ -258,7 +272,7 @@ impl Workspace {
     /// Puts what the agent of the line that is open would be asked in a box,
     /// as the user left it. The one that is there stays while nothing else
     /// is told.
-    fn write_the_request(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn write_the_request(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let inks = box_inks(self.look(window, cx));
         let Some(project) = self.project_open().map(str::to_owned) else {
             return;
@@ -268,8 +282,8 @@ impl Workspace {
         };
         let shown = &mut told.setup;
         let wanted = shown.open_line().and_then(|line| {
-            let agent = line.agent.as_ref()?;
-            Some((line.key.clone(), agent.request.clone()))
+            let (key, agent) = shown.agent_of(line)?;
+            Some((key, agent.request.clone()))
         });
         let Some((key, request)) = wanted else {
             shown.request = None;
@@ -360,8 +374,8 @@ impl Workspace {
         }
         let shown = self.projects.told.get(&project).map(|told| &told.setup);
         let asked = shown.and_then(|shown| {
-            let branch = shown.open_line()?.agent.as_ref()?.branch.clone();
-            Some((branch, shown.request.as_ref()?.text.clone()))
+            let (_, agent) = shown.agent_of(shown.open_line()?)?;
+            Some((agent.branch.clone(), shown.request.as_ref()?.text.clone()))
         });
         let (Some((branch, text)), Some(runs)) = (asked, self.agent_to_start(&project)) else {
             return;
@@ -370,7 +384,7 @@ impl Workspace {
         self.ask_for_a_worktree(project, runs, &branch, request, window, cx);
     }
 
-    fn shown_project_mut(&mut self) -> Option<&mut Told> {
+    pub(super) fn shown_project_mut(&mut self) -> Option<&mut Told> {
         let project = self.project_open()?.to_owned();
         self.projects.told.get_mut(&project)
     }
@@ -450,7 +464,7 @@ impl Workspace {
             let drawn = lines
                 .iter()
                 .map(|line| {
-                    let line = self.setup_line(project, line, shown, look, cx);
+                    let line = self.setup_line(project, line, told, look, cx);
                     line.into_any_element()
                 })
                 .collect();
@@ -474,11 +488,12 @@ impl Workspace {
         &self,
         project: &str,
         line: &SetupLine,
-        shown: &Shown,
+        told: &Told,
         look: Look,
         cx: &mut Context<Self>,
     ) -> Div {
         let colors = look.colors;
+        let shown = &told.setup;
         let is_open = shown.open.as_ref() == Some(&line.key);
         let key = line.key.clone();
         let stands_back = line.skipped || line.state == SetupState::NotAvailable;
@@ -526,7 +541,7 @@ impl Workspace {
             )
             .child(state.flex_shrink_0().pt(px(2.)));
         div().child(head).when(is_open, |drawn| {
-            drawn.child(self.setup_opened(project, line, shown, look, cx))
+            drawn.child(self.setup_opened(project, line, told, look, cx))
         })
     }
 
@@ -535,11 +550,12 @@ impl Workspace {
         &self,
         project: &str,
         line: &SetupLine,
-        shown: &Shown,
+        told: &Told,
         look: Look,
         cx: &mut Context<Self>,
     ) -> Div {
         let colors = look.colors;
+        let shown = &told.setup;
         let heading = |words: &'static str| small(words).ours().text_color(colors.dim);
         let implies = line.implies.iter().map(|words| {
             div()
@@ -549,6 +565,10 @@ impl Workspace {
                 .child(div().text_color(colors.dim).child("·"))
                 .child(div().flex_1().min_w_0().child(words.clone()))
         });
+        let versions = (line.key == VERSIONS).then(|| self.version_buttons(shown, look, cx));
+        let versions = versions.into_iter().flatten();
+        let form = (line.key == VERSIONS).then(|| self.version_form(told, look, cx));
+        let form = form.flatten();
         let (key, skipped) = (line.key.clone(), line.skipped);
         let words = if skipped {
             "Bring it back"
@@ -582,6 +602,7 @@ impl Workspace {
                     .child(SharedString::from(line.needs.clone()))
             }))
             .children(self.setup_direct(line, look))
+            .children(form)
             .children(self.setup_agent(project, line, shown, look, cx))
             .children(settled_in_words(line, shown, look))
             .child(
@@ -593,7 +614,8 @@ impl Workspace {
                     .gap(px(8.))
                     .children(self.setup_worktree(project, line, look, cx))
                     .children(self.setup_settle(line, shown, look, cx))
-                    .children(self.setup_start(project, line, look, cx))
+                    .children(versions)
+                    .children(self.setup_start(project, line, shown, look, cx))
                     .child(skip),
             )
     }
@@ -722,8 +744,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let colors = look.colors;
-        line.agent.as_ref().filter(|_| !line.skipped)?;
-        let request = shown.request.as_ref().filter(|it| it.of == line.key)?;
+        let (key, _) = shown.agent_of(line)?;
+        let request = shown.request.as_ref().filter(|it| it.of == key)?;
         if self.agent_to_start(project).is_none() {
             let words = "An agent can do it, and none that can be asked as it starts is found on \
                          this computer.";
@@ -738,9 +760,14 @@ impl Workspace {
                 .flex_col()
                 .gap(px(4.))
                 .child(
-                    small("An agent can do it, in a worktree of its own. It is asked:")
-                        .ours()
-                        .text_color(colors.dim),
+                    small(if line.key == VERSIONS {
+                        "An agent can make the project say the same, in a worktree of its own. \
+                         It is asked:"
+                    } else {
+                        "An agent can do it, in a worktree of its own. It is asked:"
+                    })
+                    .ours()
+                    .text_color(colors.dim),
                 )
                 .child(
                     div()
@@ -765,12 +792,13 @@ impl Workspace {
         &self,
         project: &str,
         line: &SetupLine,
+        shown: &Shown,
         look: Look,
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement> {
-        line.agent.as_ref().filter(|_| !line.skipped)?;
+        shown.agent_of(line)?;
         self.agent_to_start(project)?;
-        let is_main = line.under_way.is_empty() && line.direct.is_none();
+        let is_main = line.under_way.is_empty() && line.direct.is_none() && line.key != VERSIONS;
         let start = button("setup-start", "Start an agent", is_main, look)
             .named(&self.drawn, || "setup-start".to_owned())
             .relative()

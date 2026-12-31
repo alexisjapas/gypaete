@@ -23,6 +23,7 @@ mod graph;
 mod home;
 mod setup;
 mod topics;
+mod version;
 mod view;
 
 pub(super) use home::HOME_CELL;
