@@ -160,6 +160,34 @@ by side.
   file of the topic names that branch. What is finished is folded, unless
   something that is not needs it; the board folds what was put aside too.
   A topic with something to decide is gold, and its card says what.
+- **What is set up in a project.** "Setup", at the top right of its page, has a
+  line for each thing a project can have to be worked on with agents: a copy
+  online, instructions for the agents, a check before a merge, versions. None
+  of it has to be there, and nothing else in the window speaks of it. A line
+  says whether it is in place, missing, to be corrected, or not known, with
+  what was found: Gypaete looks at files and asks git, without the network, when
+  the page is shown. A click opens the line, on what it brings, what it implies
+  and what can be done:
+  - an agent, in a worktree of its own. You read what it is asked, and can
+    change it;
+  - Gypaete itself, for what needs no thinking: leaving out what is generated,
+    giving all agents the same instructions, letting a script run. What is
+    written is shown first, and it is done in a worktree that you merge;
+  - a private repository at GitHub, with `gh` when it is installed and logged
+    in, and a look for known faults in what the project uses, with `cargo
+    audit`, `cargo deny`, `npm` or `pnpm` when they are there. What leaves the
+    computer is said over the button;
+  - "Not for this project", which is kept on this computer and can be taken
+    back.
+
+  When a project is on two computers, the page says which copy was looked at.
+- **A new version.** "New version", in the menu of a repository and on the line
+  of its versions, proposes the next number in the form of the last tag, or
+  the one a file of the project already says, with what came since. It says
+  when the folder is not on the main branch and when a file says another
+  number, which an agent can be asked to correct. Nothing is marked before you
+  click. "Put it online too" is a box that is not ticked: under it are what
+  goes there and the workflows of GitHub that start for that name.
 - **Agents at work, as it happens.** On that page the card of a topic says what
   its agent is doing now, such as "Edits view.rs" or "Runs cargo test", and "At
   work now" has every agent of the project, on every computer. Only the name of
@@ -216,6 +244,12 @@ A repository can have executable scripts:
   for it elsewhere, as a directory of builds.
 - `.gypaete/check` runs the tests before several worktrees are
   [merged at once](#review-and-merge).
+
+These scripts, with `.gypaete/review` and `.gypaete/areas`, can also be kept on
+this computer only, for a project that is not to have them: on
+[its page](#the-window), the line of each, once an agent wrote it in its
+worktree, shows all of it and keeps it out of the project. What the project has
+itself is always used first.
 
 The folder `.gypaete/topics` of a repository can say what the project works on,
 one small text file for each topic: what it is for, its stage, its steps.
@@ -727,5 +761,7 @@ Once they are paired, the window of each shows the other too:
 - Showing text while an input method composes it, and the kitty keyboard
   protocol.
 - Scrolling back in `gypaete attach`.
+- Looking for passwords in new commits and in the history of a project: the
+  page of the project has a line for each, which says so.
 - The icon of the other computer.
 - The rest of [the known gaps](architecture.md#known-gaps).

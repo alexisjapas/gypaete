@@ -367,6 +367,9 @@ not the runtime directory: `$GYPAETE_DATA_DIR` if set, else
 | `repositories.lock` | Locked while that list is changed, so that two daemons sharing the directory do not lose each other's change. |
 | `agents.json` | Which agents the user wants offered where one is started, and which one is preferred ([ADR-0025](adr/0025-the-daemon-knows-which-agents-are-offered.md)). Not there until a choice is made. Written beside itself and renamed. A file that cannot be read is left as it is: the agents are not listed until it is dealt with. |
 | `ready.json` | The worktrees that were said to be ready to be merged ([ADR-0028](adr/0028-the-agent-of-a-worktree-says-it-is-ready-to-merge.md)): the path of each, the commit it was said of, what was done, the session it was said from, and the card of its author for the user ([ADR-0059](adr/0059-a-review-in-words-tells-what-was-checked-from-what-is-claimed.md)), cut at 1200 characters a heading; and where its review is ([ADR-0058](adr/0058-an-agent-that-did-not-write-a-change-reviews-it.md)): its step and round, the commit it read, its reviewer and its author, the verdict, with each point and what the author answered, and the commit the user agreed to merge once it is reviewed, with its repository and worktree ([ADR-0064](adr/0064-merge-waits-for-the-review-at-work-unless-asked-not-to.md)). Written beside itself and renamed, under the lock `ready.lock`. A file that cannot be read is left as it is: nothing is shown as ready until it is dealt with. |
+| `projects/<repository>/setup.json` | The lines of the page "Setup" the user said are not for that project. Written beside itself and renamed, under the lock `setup.lock`. One of a later version, or that cannot be read, is left as it is. |
+| `projects/<repository>/setup`, `teardown`, `check`, `review`, `areas` | What the user keeps on this computer only of the files of `.gypaete/`. Each is used when the main working tree has none of that name, whatever it is there. They are written only from the worktree where an agent wrote them, once the user was shown all of it; one that is no longer used stays as `<name>.before`. |
+| `projects-forgotten/<repository>/` | What was in `projects/` for a repository that was forgotten, so that another one of that name does not run its scripts. |
 | `worktrees/<repository>/<worktree>/` | The worktrees Gypaete created. They hold work that may not be committed, which is why they are not in the runtime directory. |
 | `sessions/<runtime directory>/sessions.json` | What it takes to start each session of that runtime directory again ([ADR-0023](adr/0023-sessions-are-kept-and-started-again-on-request.md)): the command that was asked for, the directory, the agent and its conversation, the last title. The directory is named after the path of the runtime directory, with `%2F` for each `/`, so that two daemons that share a data directory keep their sessions apart. For the user alone, like its directory: the arguments of an agent hold what was asked of it. Written beside itself and renamed. A file that cannot be read is put aside as `sessions.json.unusable`, and the list starts empty. |
 | `sessions/<runtime directory>/asked.json` | What the user typed in each session of a worktree, the last 200 requests of each, and the request a handover carried, for the reviewer of that worktree ([ADR-0058](adr/0058-an-agent-that-did-not-write-a-change-reviews-it.md)). What Gypaete typed there itself is left out. For the user alone. Forgotten with its session. |
@@ -477,7 +480,8 @@ glance: its branches, how many commits each day had, its README
 ([ADR-0065](adr/0065-a-project-opens-on-a-page-of-its-own.md)) and the files of
 its [topics](#topics). `ReadDecisions` tells what the files of a repository leave to
 the user to [decide](#topics), and `ReadDecisionDocument` the document of one of
-them. `NextActivity` is answered once what an agent is doing is
+them. `Setup` tells what is [set up](#in-the-window) in a repository, and settles a
+line of it or marks a version. `NextActivity` is answered once what an agent is doing is
 no longer what the client has seen. `TellAgent` hands
 the agent of a session a message of its user, if it is at rest. The branch of a
 worktree is given another name by
@@ -1255,7 +1259,7 @@ command line, and from the window for what is said at the end:
   of the author (`asked.json`, above), the questions the author asked and
   their answers, what the author said with `gypaete ready`, the messages of
   its commits, the command that shows the change, and `.gypaete/review` read
-  from the main working tree; not the conversation of the author. The
+  from the main working tree, or as it is kept on this computer when there is none; not the conversation of the author. The
   reviewer ends with `gypaete reviewed`, its verdict on the standard input
   in the form `gypaete reviewed --help` gives. The daemon checks with git
   that the worktree is at the commit it read with nothing changed, or the
@@ -1717,7 +1721,8 @@ one that is shown is brought into sight. From the list and the tabs:
   the page from what the daemon says, and draws nothing: the line and the
   card of `gypaete ready`, the verdict of the reviewer when it counts, and
   what `ListChanges` tells of git (`touches` and `untouched`, named by the
-  file `.gypaete/areas` of the main working tree, read by `areas.rs` of the
+  file `.gypaete/areas` of the main working tree, or the one kept on this
+  computer, read by `areas.rs` of the
   daemon; whether there is a `.gypaete/check`; how many commits came after
   the one the reviewer read). Each thing it says has who says it: Gypaete,
   the reviewer, or the author, whose words are in the italic face of the
@@ -1865,6 +1870,35 @@ topic, or when the file names its branch. Nothing on the page is
 done without the user: starting an agent opens the prompt for a new worktree,
 which shows the first request that will be sent.
 
+**What is set up in a project** is worked out by the daemon, in `setup/`, and
+the window only draws it (`workspace/project/setup.rs`, `version.rs`). `facts.rs`
+looks at the main working tree and asks git, `lines.rs` makes a line of it with
+its state and its words. What is read of a repository has a limit, no link is
+followed out of it, nothing of it is run and the network is not used; what cannot
+be told is "not known", never "missing". It is asked for when the page is shown,
+and again with the rest of the page.
+
+- **An agent** is asked a text that is constant but for the names of a few known
+  files: what a file of the repository says is never repeated in it.
+- **What Gypaete does itself** (`direct.rs`) is told whole before: files, commands
+  and what leaves the computer. The answer carries a mark of all of it, and what
+  the user agrees to is sent with that mark: when it would no longer be the same,
+  nothing is done. Files of the project are changed in a new worktree, committed
+  and said to be ready.
+- **Looking for known faults** runs a program of the user's computer on a copy
+  of the list of what the project uses, so that the project does not say what is
+  run. `cargo deny` needs the project itself: it is not offered where that says
+  how cargo runs.
+- **A version** (`release.rs`) is planned, then made of the commit that was shown
+  and of no other. Which workflows start for its name is read from their files
+  (`forge.rs`), without a full reader of YAML: what is written another way is
+  said to be possible.
+- **A file of `.gypaete/` kept on this computer only** (`own.rs`) is found by
+  `Repositories::file_of`, which all that uses these files goes through. One
+  that the project has comes first, even when it cannot run.
+- **Passwords in commits** are a line that says "not in this build":
+  `scans.rs` is where a scanner is to be joined.
+
 **The page of all projects**, which "All projects" opens above the repositories,
 is made of the same: what waits for the user in any project, then a line for
 each repository of the list, one that two computers have being there once. `ReadOverview` is asked for each repository, no
@@ -1982,11 +2016,14 @@ is not committed, counting the commits one has and another lacks, finding
 their common ancestor, telling which files changed and the lines of one of
 them, committing named files as they are on the disk, listing the branches with
 their last commit, counting the commits of each day, and repairing worktrees
-after a move. Git 2.38 or later is required, and
+after a move, and what is around the branches: the remotes, what is ignored,
+the tags, making one and sending it. Git 2.38 or later is required, and
 checked the first time git is needed: a machine without git still gets
 sessions, and whoever asks for a repository is told what is missing. Git is
 run without a terminal to ask anything on, and what it says when it refuses
-is passed on to the user. Everything GitHub is planned.
+is passed on to the user. Of GitHub there is one thing, which goes through `gh`
+without the second trait: making a private repository from the
+[setup of a project](#in-the-window). The rest is planned.
 
 Using the user's own `git` is the most reliable way to get worktrees right and
 to respect the user's configuration, hooks, credential helpers and commit

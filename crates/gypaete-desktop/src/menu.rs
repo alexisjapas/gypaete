@@ -661,7 +661,7 @@ mod tests {
         assert_eq!(lines(&of_worktree(&fix, &[])), ["Rename branch"]);
         assert_eq!(
             lines(&of_repository("app", false, true, &agents())),
-            ["New version", "Stop reviewing the work that is ready"]
+            ["Stop reviewing the work that is ready"]
         );
     }
 
