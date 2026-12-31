@@ -168,6 +168,12 @@ A repository can have executable scripts:
 - `.gypaete/check` runs the tests before several worktrees are
   [merged at once](#review-and-merge).
 
+The folder `.gypaete/topics` of a repository can say what the project works on,
+one small text file for each topic: what it is for, its stage, its steps.
+`gypaete topic list`, typed in the repository, lists them, and `gypaete topic
+--help` says how they are written and changed, by hand or by an agent. They are
+as public as the repository. The window does not show them yet.
+
 The menu of the line of a worktree removes it with its tabs, once it has said
 whether its commits are in the branch of the main working tree. The menu of a
 repository forgets it. A repository whose folder was moved says so, and asks

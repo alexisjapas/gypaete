@@ -1942,6 +1942,19 @@ lines. They are written to the data directory when a host ends on request,
 and only then: a host that is killed outright, or a machine that loses its
 power, leaves what the stop before wrote, or nothing.
 
+### Topics
+
+**Exists today:** the format and the commands. **Planned:** all the rest.
+
+The topics of a project
+([ADR-0066](adr/0066-each-topic-of-a-project-is-a-small-file-of-its-repository.md),
+proposed) are files of its repository, `.gypaete/topics/<name>.md`, and the
+daemon keeps nothing of them. `gypaete-topics` reads one whatever is in it, with
+a list of what is to be corrected and where, and changes only the line it is
+asked to change. A file over 64 KB, one that is not UTF-8 and a symbolic link
+are not read. `gypaete topic` runs it on the working tree it is typed in, which
+it finds with git, and neither asks nor starts the daemon.
+
 ## Security model
 
 - **Local clients.** The local sockets are in a directory that Gypaete creates
@@ -2002,6 +2015,7 @@ power, leaves what the stop before wrote, or nothing.
 | `gypaete-tray` | Binary `gypaete-tray`: the icon of the notification area, with its drawings. | Exists today, on Linux |
 | `gypaete-link` | Binary `gypaete-link`: the link to the other computers of the user, over iroh, and their pairing. The only crate with iroh and tokio. | Exists today, on Linux, without the icon |
 | `gypaete-agents` | Agent adapters: how to start an agent so that it reports its status, and what its reports mean. | Exists today, for Claude Code |
+| `gypaete-topics` | The topics of a project: the format of their files. No dependency on the daemon, on git or on a UI. | Exists today |
 | `gypaete-git` | Git and GitHub layer: the `git` program behind a trait. | Exists today, for worktrees; the rest in milestones 3 and 6 |
 
 Dependency direction: UI crates depend on `gypaete-client`; `gypaete-client`

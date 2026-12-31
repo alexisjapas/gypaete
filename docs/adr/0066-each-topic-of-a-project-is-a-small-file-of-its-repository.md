@@ -206,7 +206,7 @@ they start come after this decision is accepted.
 - A topic says it is finished only once its branch is merged. A change of
   priority or an idea that comes with no work needs a small commit on main.
 - One file for each open topic, and those of the last milestone. Here that is
-  seven today. A project that never closes a milestone keeps them all: a
+  eight today. A project that never closes a milestone keeps them all: a
   hundred files of one kilobyte, folded, which is untidy and harmless.
 - The roadmap of a project stays: it says why and in which order. A topic says
   where one thing stands, and can link to it. The two can contradict each
@@ -265,4 +265,4 @@ they start come after this decision is accepted.
 - [ADR-0053](0053-each-computer-merges-into-its-own-main-branch.md): until the
   main branches of two computers follow each other, the topics of main reach
   the other computer through the remote, as the work does
-- The roadmap, [what comes next](../roadmap.md)
+- The roadmap, [what comes next](../roadmap.md#next-in-this-order)
