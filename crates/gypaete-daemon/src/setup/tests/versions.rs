@@ -161,7 +161,8 @@ fn what_was_not_read_may_start() {
 fn a_signature_is_not_a_line_of_what_a_version_holds() {
     let project = Project::new("signed");
     let gpg = project.at("gpg").display().to_string();
-    let script = "case \"$*\" in *--verify*) echo '[GNUPG:] GOODSIG 1 Me'; \
+    // It reads all it is given first: git would find nobody at the other end.
+    let script = "cat > /dev/null; case \"$*\" in *--verify*) echo '[GNUPG:] GOODSIG 1 Me'; \
                   echo 'gpg: Good signature from Me' >&2; exit 0;; esac\n\
                   echo '[GNUPG:] SIG_CREATED ' >&2\n\
                   printf -- '-----BEGIN PGP SIGNATURE-----\\n\\na\\n-----END PGP SIGNATURE-----\\n'";
