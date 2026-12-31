@@ -7,13 +7,13 @@
 
 use std::fs;
 use std::io::{BufRead, BufReader, Write as _};
-use std::net::{SocketAddr, UdpSocket};
+use std::net::{SocketAddr, TcpListener, UdpSocket};
 use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, LazyLock, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -24,6 +24,16 @@ const LINK: &str = env!("CARGO_BIN_EXE_gypaete-link");
 
 /// The longest a test waits for something that comes at once.
 const PATIENCE: Duration = Duration::from_secs(20);
+
+/// A hundred ports for the tests of this process, below those the system
+/// gives to who asks for any. The first one, of TCP, is what claims them
+/// from the same tests when they run elsewhere at the same time.
+static PORTS: LazyLock<(TcpListener, u16)> = LazyLock::new(|| {
+    (200..320)
+        .map(|hundred| hundred * 100)
+        .find_map(|first| Some((TcpListener::bind(("127.0.0.1", first)).ok()?, first)))
+        .expect("ports for the tests")
+});
 
 /// Each computer of each test listens on a port of its own.
 static NEXT_PORT: AtomicU16 = AtomicU16::new(0);
@@ -61,8 +71,7 @@ impl Computer {
             fs::set_permissions(root.join(directory), fs::Permissions::from_mode(0o700))
                 .expect("keep them to the user");
         }
-        let base = 40_000 + (std::process::id() % 2000) as u16 * 10;
-        let port = base + NEXT_PORT.fetch_add(1, Ordering::Relaxed);
+        let port = PORTS.1 + NEXT_PORT.fetch_add(1, Ordering::Relaxed);
         let computer = Computer {
             root,
             port,
@@ -1014,4 +1023,76 @@ fn an_offline_computer_has_no_connection_and_binds_nothing() {
     }
     laptop.connect_to("desktop").expect("let in again");
     desktop.connect_to("laptop").expect("reaches it again");
+}
+
+/// A link lets go of its port before it is said to have stopped, whatever
+/// it is connected to: the one that takes its place, when Gypaete is
+/// updated, finds it free.
+#[test]
+fn a_link_that_stopped_no_longer_holds_its_port() {
+    let laptop = Computer::new("let-go", "laptop");
+    let desktop = Computer::new("let-go", "desktop");
+    pair(&laptop, "laptop", &desktop, "desktop");
+    for _ in 0..5 {
+        let there = laptop.connect_to("desktop").expect("the desktop");
+        let here = desktop.connect_to("laptop").expect("the laptop");
+        let stopped = laptop.run(&["stop"]);
+        assert!(stopped.status.success(), "{stopped:?}");
+        UdpSocket::bind(("127.0.0.1", laptop.port)).expect("the port is free at once");
+        drop((there, here));
+    }
+}
+
+/// A link whose port is still held, by the one before it or by another
+/// program, says so, reaches the others meanwhile, and lets them in as soon
+/// as the port is free, without being asked anything.
+#[test]
+fn a_link_that_finds_its_port_held_accepts_once_it_is_free() {
+    let laptop = Computer::new("held-port", "laptop");
+    let desktop = Computer::new("held-port", "desktop");
+    pair(&laptop, "laptop", &desktop, "desktop");
+    let status = || {
+        gypaete_client::ask_link(&desktop.runtime(), serde_json::json!({"ask": "status"}))
+            .expect("asked")
+            .expect("a link runs")
+    };
+    let accepts = || {
+        let until = Instant::now() + PATIENCE;
+        while status()["accepting"] != true && Instant::now() < until {
+            thread::sleep(Duration::from_millis(20));
+        }
+        let status = status();
+        assert_eq!(status["accepting"], true, "{status}\n{}", desktop.log());
+        assert!(status.get("bind_error").is_none(), "{status}");
+    };
+
+    // For an instant, as after a link that was just stopped.
+    desktop.run(&["stop"]);
+    let other = UdpSocket::bind(("127.0.0.1", desktop.port)).expect("the port of the desktop");
+    desktop.start(None);
+    thread::sleep(Duration::from_millis(300));
+    drop(other);
+    accepts();
+    laptop.connect_to("desktop").expect("the laptop comes in");
+
+    // For longer.
+    desktop.run(&["stop"]);
+    let other = UdpSocket::bind(("127.0.0.1", desktop.port)).expect("the port of the desktop");
+    desktop.start(None);
+    let to_laptop = desktop
+        .connect_to("laptop")
+        .expect("the desktop reaches the laptop meanwhile");
+    let held = status();
+    assert_eq!(held["accepting"], false, "{held}");
+    let why = held["bind_error"].as_str().expect("why nobody comes in");
+    assert!(why.contains(&desktop.port.to_string()), "{why}");
+    assert!(why.contains("tried again"), "{why}");
+    let listed = String::from_utf8_lossy(&desktop.run(&["computer", "list"]).stdout).into_owned();
+    assert!(listed.contains("lets nobody in: cannot bind"), "{listed}");
+    // The connection it dialed is not lost to a try that fails.
+    thread::sleep(Duration::from_secs(2));
+    assert!(!is_closed(&to_laptop), "{}", desktop.log());
+    drop(other);
+    accepts();
+    laptop.connect_to("desktop").expect("the laptop comes in");
 }
