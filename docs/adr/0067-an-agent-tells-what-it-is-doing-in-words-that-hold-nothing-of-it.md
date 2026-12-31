@@ -29,14 +29,29 @@ say the kind of the tool, and at most:
 
 - the **name of a file**, without its folder ("Edits view.rs"), and the number of
   a decision record instead of its name ("Reads ADR-0053");
-- the **name of the program** a command runs ("Runs ls"), and, for a short list of
-  programs known to be given the name of a task first, that task when it is a
-  plain lowercase word ("Runs cargo test").
+- for a command, **words of a closed list that is in our code**
+  (`crates/gypaete-agents/src/doing/programs.rs`): the common programs of
+  developers ("Runs ls") and, for some of them, their usual tasks ("Runs cargo
+  test").
+
+**What is shown of a command is the entry of that list, never a part of the
+command.** The command is only looked at to choose the entry. A program that is
+not in the list is "Runs a command", and a task that is not is left out: `git
+hunter` is "Runs git". So is a command where something computed, an array or a
+text given in place comes before the program. The shell is read roughly, and a
+mistake there can only choose a wrong entry, not let out what was typed.
+
+The name of a file loses the characters that are not seen or that turn the
+direction of the text, as they can make it look like another one.
 
 Nothing else is taken from what the tool is given: no argument, no variable, no
-address, no question, no content. A word of a command that is quoted or computed
-is never shown, and a tool that is not known is "Uses a tool", as the name of one
-that was added can say more than its user would.
+address, no question, no content. A tool that is not known is "Uses a tool", as
+the name of one that was added can say more than its user would.
+
+**What an agent waits for is not said with it.** A permission that is asked shows the
+command, and one has to read it to answer: it is in the panel of what waits and in
+the list, as before. The cards, the agents at work and the working trees of the page
+say "Waits for you".
 
 **Only what the agent of the session does itself is told.** What a sub-agent does
 carries its name, and is left out: the main agent "Hands work to a sub-agent".
@@ -63,17 +78,22 @@ in a session whose daemon is from before.
 - The words stay until the next tool: an agent that thinks for a minute after an
   edit is still said to edit. "At work" is what the status says; this is what it
   did last.
-- They say less than they could: "Runs a command" where the shell is used in a way
-  that is not understood. The error is on the side of silence.
+- They say less than they could: "Runs a command" for the scripts of a project, for
+  a program that is not common, and where the shell is used in a way that is not
+  understood. The error is on the side of silence.
 - The name of a file can itself say something. It is shown on the computers of the
   user only, whose clients can read the terminal of the agent as well.
 - The hook does a little more work, in the same process
   ([performance.md](../performance.md)).
 - Whoever adds a tool or a program to the lists decides what can be seen on a
-  screen: the tests hold what must never be.
+  screen. A test runs many odd commands and checks that all it gets is in the list.
 
 ## Alternatives considered
 
+- **The words of the command itself, when they are plain**: any name of a program and
+  any lowercase task. It was built first. A review found ten commands, with arrays,
+  nested quotes or texts given in place, that let a secret out as the name of a
+  program. Refusing each of them is to write a shell, and to miss the next one.
 - **The description the agent gives with each command** ("Show the working tree
   status"). It reads better, and it is free text: nothing says what is in it.
 - **The words of a permission that is asked** (`status_detail`), which show the
