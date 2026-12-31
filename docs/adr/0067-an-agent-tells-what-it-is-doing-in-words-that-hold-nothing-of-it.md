@@ -1,6 +1,6 @@
 # ADR-0067: An agent tells what it is doing, in words that hold nothing of what it is given
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-31
 - Refines: [ADR-0017](0017-agent-status-from-hooks-given-at-launch.md) and
   [ADR-0015](0015-clients-pull-grid-updates.md)
