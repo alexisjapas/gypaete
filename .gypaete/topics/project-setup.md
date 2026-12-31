@@ -18,7 +18,7 @@ to settle each thing, or to put it aside.
 - [x] A new version marked from the page or the menu
 - [x] Files kept on this computer only
 - [ ] The scan of commits for passwords joined to its two lines
-- [ ] Reviewed by an agent that did not write it
+- [x] Reviewed by an agent that did not write it
 - [ ] Used on several projects
 
 ## What is left

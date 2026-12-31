@@ -368,7 +368,8 @@ not the runtime directory: `$GYPAETE_DATA_DIR` if set, else
 | `agents.json` | Which agents the user wants offered where one is started, and which one is preferred ([ADR-0025](adr/0025-the-daemon-knows-which-agents-are-offered.md)). Not there until a choice is made. Written beside itself and renamed. A file that cannot be read is left as it is: the agents are not listed until it is dealt with. |
 | `ready.json` | The worktrees that were said to be ready to be merged ([ADR-0028](adr/0028-the-agent-of-a-worktree-says-it-is-ready-to-merge.md)): the path of each, the commit it was said of, what was done, the session it was said from, and the card of its author for the user ([ADR-0059](adr/0059-a-review-in-words-tells-what-was-checked-from-what-is-claimed.md)), cut at 1200 characters a heading; and where its review is ([ADR-0058](adr/0058-an-agent-that-did-not-write-a-change-reviews-it.md)): its step and round, the commit it read, its reviewer and its author, the verdict, with each point and what the author answered, and the commit the user agreed to merge once it is reviewed, with its repository and worktree ([ADR-0064](adr/0064-merge-waits-for-the-review-at-work-unless-asked-not-to.md)). Written beside itself and renamed, under the lock `ready.lock`. A file that cannot be read is left as it is: nothing is shown as ready until it is dealt with. |
 | `projects/<repository>/setup.json` | The lines of the page "Setup" the user said are not for that project. Written beside itself and renamed, under the lock `setup.lock`. One of a later version, or that cannot be read, is left as it is. |
-| `projects/<repository>/setup`, `teardown`, `check`, `review`, `areas` | What the user keeps on this computer only of the files of `.gypaete/`. Each is used when the main working tree has none of that name, whatever it is there. They are written only from the worktree where an agent wrote them, once the user was shown all of it; one that is no longer used stays as `<name>.before`. |
+| `projects/<repository>/setup`, `teardown`, `check`, `review`, `areas` | What the user keeps on this computer only of the files of `.gypaete/`. Each is used when the main working tree has none of that name, whatever it is there; `setup` and `teardown` go together, from one place or the other. They are written only from the worktree where an agent wrote them, once the user was shown all of it; one that is no longer used stays as `<name>.before`. |
+| `projects/<repository>/own.json` | The first commits of the project those files are for. They are not used for a repository that has none of these commits: it took the name or the place of the other. |
 | `projects-forgotten/<repository>/` | What was in `projects/` for a repository that was forgotten, so that another one of that name does not run its scripts. |
 | `worktrees/<repository>/<worktree>/` | The worktrees Gypaete created. They hold work that may not be committed, which is why they are not in the runtime directory. |
 | `sessions/<runtime directory>/sessions.json` | What it takes to start each session of that runtime directory again ([ADR-0023](adr/0023-sessions-are-kept-and-started-again-on-request.md)): the command that was asked for, the directory, the agent and its conversation, the last title. The directory is named after the path of the runtime directory, with `%2F` for each `/`, so that two daemons that share a data directory keep their sessions apart. For the user alone, like its directory: the arguments of an agent hold what was asked of it. Written beside itself and renamed. A file that cannot be read is put aside as `sessions.json.unusable`, and the list starts empty. |
@@ -1887,15 +1888,27 @@ and again with the rest of the page.
   and said to be ready.
 - **Looking for known faults** runs a program of the user's computer on a copy
   of the list of what the project uses, so that the project does not say what is
-  run. `cargo deny` needs the project itself: it is not offered where that says
-  how cargo runs.
+  run. `cargo deny` needs the project itself: it is given rules of ours in the
+  place of its `deny.toml`, and is not offered where the project says how cargo
+  runs. What was found, and when, is kept in memory until the daemon ends.
 - **A version** (`release.rs`) is planned, then made of the commit that was shown
-  and of no other. Which workflows start for its name is read from their files
-  (`forge.rs`), without a full reader of YAML: what is written another way is
-  said to be possible.
+  and of no other. The files that say its number and the workflows are those of
+  that commit (`committed.rs`), and not of the folder. Which workflows start for
+  its name is read without a full reader of YAML (`forge.rs`): all that is not
+  understood to the end, and the files of other services, are said to be
+  possible. Where it goes is what `git remote get-url --push --all` answers. The
+  mark that is sent back covers the commit, the name, these addresses, the
+  `pre-push` hook and what starts: nothing is marked when one of them changed.
+  Only the tag that is named is pushed, whatever `push.followTags` says; the hook
+  of the user or of the project runs, which the page says.
+- **A name that comes from the repository** goes through `shown.rs` before it is
+  put among our words: it has a longest length, nothing that cannot be seen, and
+  quotes when it is not plain.
 - **A file of `.gypaete/` kept on this computer only** (`own.rs`) is found by
   `Repositories::file_of`, which all that uses these files goes through. One
-  that the project has comes first, even when it cannot run.
+  that the project has comes first, even when it cannot run. What is used is
+  shown on its line, and can be stopped there, also when the line was said not
+  to be for this project.
 - **Passwords in commits** are a line that says "not in this build":
   `scans.rs` is where a scanner is to be joined.
 

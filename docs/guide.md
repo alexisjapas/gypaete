@@ -178,7 +178,8 @@ by side.
     audit`, `cargo deny`, `npm` or `pnpm` when they are there. What leaves the
     computer is said over the button;
   - "Not for this project", which is kept on this computer and can be taken
-    back.
+    back. What you kept on this computer only for that line is still used until
+    you stop it, on the same line.
 
   When a project is on two computers, the page says which copy was looked at.
 - **A new version.** "New version", in the menu of a repository and on the line
@@ -187,7 +188,11 @@ by side.
   when the folder is not on the main branch and when a file says another
   number, which an agent can be asked to correct. Nothing is marked before you
   click. "Put it online too" is a box that is not ticked: under it are what
-  goes there and the workflows of GitHub that start for that name.
+  goes there, each place it goes to, the `pre-push` hook if one runs before,
+  and the workflows of GitHub that start for that name, or that may when
+  Gypaete cannot tell. A service that is told what to do elsewhere than in the
+  files of the project is not known. Only that version is sent, with the
+  commits it needs.
 - **Agents at work, as it happens.** On that page the card of a topic says what
   its agent is doing now, such as "Edits view.rs" or "Runs cargo test", and "At
   work now" has every agent of the project, on every computer. Only the name of
@@ -249,7 +254,8 @@ These scripts, with `.gypaete/review` and `.gypaete/areas`, can also be kept on
 this computer only, for a project that is not to have them: on
 [its page](#the-window), the line of each, once an agent wrote it in its
 worktree, shows all of it and keeps it out of the project. What the project has
-itself is always used first.
+itself is always used first, and the scripts for the setup and the teardown go
+together: with one of them in the project, neither of yours is used.
 
 The folder `.gypaete/topics` of a repository can say what the project works on,
 one small text file for each topic: what it is for, its stage, its steps.
