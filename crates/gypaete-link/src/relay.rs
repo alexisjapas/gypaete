@@ -238,7 +238,7 @@ impl Keeper {
                     }
                 };
                 tokio::select! {
-                    () = gone(&self.endpoint, &url) => {
+                    () = gone(&self.endpoint, &url, || link.relay_is(Some(url.clone()))) => {
                         log::info!("the relay {} was lost", name(&url));
                         link.lost_relay(&url);
                         lost = Some(url.clone());
@@ -295,11 +295,14 @@ async fn connected(endpoint: &Endpoint, url: &RelayUrl, wanted: bool) -> bool {
     }
 }
 
-/// Waits until the relay `url` is lost, and did not come back soon.
-async fn gone(endpoint: &Endpoint, url: &RelayUrl) {
+/// Waits until the relay `url` is lost, and did not come back soon. When it
+/// did, as after a sleep or on another network, `back` is told.
+async fn gone(endpoint: &Endpoint, url: &RelayUrl, back: impl Fn()) {
     while connected(endpoint, url, false).await
         && tokio::time::timeout(GRACE, connected(endpoint, url, true)).await == Ok(true)
-    {}
+    {
+        back();
+    }
 }
 
 /// Whether the relay `url` lets this computer in: asked from an endpoint

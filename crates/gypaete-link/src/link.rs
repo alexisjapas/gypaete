@@ -8,7 +8,7 @@
 //! forgotten is hung up on, and one that is paired gets its socket.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -492,6 +492,8 @@ impl Link {
                 None => false,
             };
             if !keeps && !(is_busy && current.is_some()) {
+                let connected: BTreeSet<PublicKey> =
+                    lock(&self.connections).iter().map(|t| t.key).collect();
                 if let Some((_, old)) = self.endpoint.send_replace(None) {
                     self.relay_is(None);
                     // A computer that was forgotten is told so before the
@@ -529,6 +531,10 @@ impl Link {
                     },
                 };
                 self.start(endpoint);
+                // Those that were connected are again, for their clients.
+                for key in connected {
+                    tokio::spawn(Arc::clone(&self).tell(key));
+                }
             }
             if let Some(held) = &held {
                 self.port_is(Some(held.in_words()));
@@ -1164,8 +1170,15 @@ impl Link {
                     .to_owned(),
             );
         }
-        let endpoint = self.endpoint().await?;
-        let connection = match self.dial(&endpoint, &computer).await {
+        let mut endpoint = self.endpoint().await?;
+        let mut dialed = self.dial(&endpoint, &computer).await;
+        // Bound again meanwhile, as when the user has just said that it is
+        // reached from anywhere: nothing was asked of the other computer.
+        while dialed.is_err() && endpoint.is_closed() {
+            endpoint = self.endpoint().await?;
+            dialed = self.dial(&endpoint, &computer).await;
+        }
+        let connection = match dialed {
             Ok(connection) => connection,
             Err(Some(error)) => {
                 log::info!("cannot reach {}: {error}", computer.name);

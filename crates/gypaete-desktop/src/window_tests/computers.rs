@@ -8,7 +8,7 @@ use std::os::unix::net::UnixListener;
 use std::path::Path;
 use std::sync::mpsc;
 
-use gypaete_client::{Ask, Client, Query, RuntimeDir};
+use gypaete_client::{Anywhere, Ask, Client, Query, RuntimeDir};
 use gypaete_daemon::{Daemon, DaemonConfig};
 
 use super::{Harness, git, repository};
@@ -462,6 +462,8 @@ struct RealLink {
 }
 
 impl RealLink {
+    /// Its only relay is one of this computer where nothing listens: a test
+    /// never contacts another one.
     fn start(root: &Path, runtime: &Path, port: u16) -> Self {
         use std::os::unix::fs::PermissionsExt as _;
         let data = root.join("data");
@@ -474,7 +476,8 @@ impl RealLink {
         std::fs::write(
             &book,
             format!(
-                r#"{{"accepting": true, "port": {port}, "bind": ["127.0.0.1"], "local_network": false, "computers": []}}"#
+                r#"{{"accepting": true, "port": {port}, "bind": ["127.0.0.1"], "local_network": false,
+                     "relays": ["http://127.0.0.1:9"], "computers": []}}"#
             ),
         )
         .expect("write its list");
@@ -663,6 +666,13 @@ fn a_computer_is_paired_closed_and_forgotten_from_the_page_of_the_computers() {
             },
         );
     harness.picture("computers-code");
+    // Asked with the code, and yes unless the box is unticked.
+    let ticked = |window: &Workspace| window.others.pairing.as_ref().map(|it| it.anywhere);
+    assert_eq!(harness.act_for(|window| ticked(window)), Some(true));
+    harness.click_on("pairing-anywhere");
+    harness.wait_for_window("it is unticked", |window| ticked(window) == Some(false));
+    harness.click_on("pairing-anywhere");
+    harness.wait_for_window("it is ticked again", |window| ticked(window) == Some(true));
     assert_eq!(code_here, code_there.trim(), "both show the same code");
     harness.click_on("code-same");
     writeln!(joining.stdin.as_mut().expect("its terminal"), "yes").expect("yes there");
@@ -676,6 +686,13 @@ fn a_computer_is_paired_closed_and_forgotten_from_the_page_of_the_computers() {
     harness.wait_for_window("the computer is listed", |window| {
         window.others.computers.len() == 1
     });
+    let anywhere = |window: &Workspace| window.others.link.as_ref().map(|link| link.anywhere);
+    harness.wait_for_window("what the box said is done", |window| {
+        anywhere(window) == Some(Anywhere::Said(true))
+    });
+    harness.wait_for_window("and the other computer answers", |window| {
+        window.others.computers[0].answers()
+    });
     harness.picture("computers-paired");
     harness.click_on("pairing-cancel");
     let name = harness.act_for(|window| {
@@ -685,6 +702,16 @@ fn a_computer_is_paired_closed_and_forgotten_from_the_page_of_the_computers() {
             .unwrap_or_default()
             .to_owned()
     });
+
+    harness.click_on("anywhere:No");
+    harness.wait_for_window("on the same network only", |window| {
+        anywhere(window) == Some(Anywhere::Said(false))
+    });
+    assert!(
+        laptop.book().contains("\"anywhere\": false"),
+        "{}",
+        laptop.book()
+    );
 
     // Closed, then open again.
     harness.click_on("presence:Closed");
@@ -799,4 +826,67 @@ fn a_computer_is_paired_closed_and_forgotten_from_the_page_of_the_computers() {
         window.others.computers.is_empty()
     });
     assert!(!laptop.book().contains("\"key\""), "{}", laptop.book());
+}
+
+/// Computers paired before there were relays: the page asks once whether to
+/// reach them from anywhere, and says how each one is reached.
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn the_page_asks_once_to_reach_the_computers_from_anywhere_and_says_how_they_are() {
+    let mut harness = Harness::start("cat");
+    harness.resize(1160., 720.);
+    let here = harness.connector.runtime_dir.path().to_path_buf();
+    let _others = ["tower", "attic"].map(|name| {
+        let runtime_dir = RuntimeDir::new(here.join("computers").join(name));
+        std::fs::create_dir_all(runtime_dir.path()).expect("create its directory");
+        start_daemon(&runtime_dir, &here.join(format!("{name}-data")))
+    });
+    let link = serve_link(&here.join("link.sock"));
+    let status = |anywhere: serde_json::Value, relay: Option<&str>, accepting: bool| {
+        let paired = |name: &str, out: u64, through: Option<bool>| {
+            serde_json::json!({
+                "name": name, "in": 0, "out": out, "nearby": false, "through_relay": through,
+            })
+        };
+        serde_json::json!({
+            "accepting": accepting,
+            "wants_to_accept": accepting,
+            "name": "laptop",
+            "build": gypaete_client::build_of(&gypaete_client::link_program()),
+            "anywhere": anywhere,
+            "relay": relay,
+            "computers": [
+                paired("tower", 1, Some(false)),
+                paired("attic", u64::from(relay.is_some()), relay.map(|_| true)),
+            ],
+        })
+        .to_string()
+    };
+    let is_asked = |window: &Workspace| window.drawn.at("anywhere:Yes").is_some();
+    link.send(status(serde_json::Value::Null, None, true))
+        .expect("the link is there");
+    harness.wait_for_window("the two are listed", |window| {
+        window.others.computers.len() == 2
+    });
+    harness.click_on("indicator");
+    harness.wait_for_window("it is asked", is_asked);
+    harness.picture("computers-anywhere-asked");
+
+    link.send(status(true.into(), Some("relay.example.org"), true))
+        .expect("the link is there");
+    harness.wait_for_window("one is reached through a relay", |window| {
+        window.others.computers[1].status.through_relay == Some(true)
+    });
+    harness.picture("computers-anywhere");
+
+    link.send(status(true.into(), None, false))
+        .expect("the link is there");
+    harness.wait_for_window("this computer is closed", |window| {
+        window
+            .others
+            .link
+            .as_ref()
+            .is_some_and(|link| !link.wants_to_accept)
+    });
+    harness.picture("computers-anywhere-closed");
 }

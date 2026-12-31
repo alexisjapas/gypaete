@@ -528,7 +528,7 @@ fn list() -> Result<ExitCode, String> {
     {
         match text(status, "relay") {
             Some(relay) => println!("This one is at the relay {relay}."),
-            None => println!("No relay answers now: this one is reached on its network only."),
+            None => println!("This one is at no relay for now: it is reached on its network only."),
         }
     }
     println!();

@@ -357,7 +357,8 @@ impl Workspace {
                     let mut other = self.others.computers.remove(at);
                     // What tells that it can be reached now.
                     let heard = told.nearby && !other.status.nearby;
-                    let came = told.connections_in > 0 && other.status.connections_in == 0;
+                    let came = told.is_connected() && !other.status.is_connected()
+                        || told.connections_in > 0 && other.status.connections_in == 0;
                     let connected_again = other.status.disconnected && !told.disconnected;
                     if (heard || came || connected_again || back_online) && !other.answers() {
                         to_reach.push(computer.clone());

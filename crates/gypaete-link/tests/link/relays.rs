@@ -351,3 +351,23 @@ fn a_stranger_who_comes_through_the_relay_is_refused() {
     );
     laptop.connect_to("desktop").expect("the laptop is let in");
 }
+
+/// Saying that this computer is reached from anywhere binds its endpoint
+/// again: the computers that were connected are again at once, relay or not.
+#[test]
+fn the_connections_come_back_when_the_setting_changes() {
+    let laptop = Computer::new("setting", "laptop");
+    let desktop = Computer::new("setting", "desktop");
+    pair(&laptop, "laptop", &desktop, "desktop");
+    // No relay is there.
+    laptop.does(&["computer", "relays", "set", "http://127.0.0.1:9"]);
+    laptop.connect_to("desktop").expect("the desktop");
+    let times = || laptop.log().matches("connected to desktop").count();
+    assert_eq!(times(), 1);
+    laptop.does(&["computer", "anywhere", "on"]);
+    laptop.wait_until("connected again", |status| {
+        times() == 2 && status["computers"][0]["out"] == 1
+    });
+    laptop.connect_to("desktop").expect("the same connection");
+    assert_eq!(times(), 2, "{}", laptop.log());
+}
