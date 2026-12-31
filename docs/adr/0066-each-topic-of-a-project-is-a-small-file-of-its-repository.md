@@ -2,15 +2,16 @@
 
 - Status: Accepted
 - Date: 2026-12-31
+- Amended: 2026-12-31, by the [theme and the needs](#amended-on-the-day-it-was-accepted-themes-and-needs)
 - Refines: [ADR-0010](0010-worktree-model.md),
   [ADR-0018](0018-git-is-the-record-of-worktrees.md) and
   [ADR-0038](0038-a-request-goes-to-the-agent-on-its-subject.md)
 
 **In short.** A topic is something a project works on for a while: a feature,
 a look, a study. Each one has one small text file in the repository,
-`.gypaete/topics/<name>.md`, that a person reads as it is: a title, four lines
-(kind, stage, whether it is meant to last, branch), what it is for, and its
-steps as a check list. Agents keep it up to date, in the same commits as the
+`.gypaete/topics/<name>.md`, that a person reads as it is: a title, a few lines
+(kind, stage, whether it is meant to last, theme, what it needs, branch), what
+it is for, and its steps as a check list. Agents keep it up to date, in the same commits as the
 work. What Gypaete can see by itself, who works on it now, on which computer,
 whether it is being reviewed, ready or merged, is never written in it. A
 finished topic stays, folded, until the milestone it was part of is closed;
@@ -62,6 +63,8 @@ and branches call the topic, and it does not change when the title does.
 - Kind: feature
 - Stage: development
 - Meant to last: yes
+- Theme: Following projects
+- Needs: topics
 - Branch: project-page
 
 See at a glance where a project stands without asking each agent.
@@ -78,8 +81,8 @@ Which of the drawings also works on a narrow window.
 ```
 
 - **The title** comes first, after `# `.
-- **Four lines at most** follow, in any order, each `- Name: value`. Only the
-  stage is required. These names and values are in English in every project,
+- **A few lines** follow, in any order, each `- Name: value`: `Kind`, `Stage`,
+  `Meant to last`, `Theme`, `Needs` and `Branch`. Only the stage is required. These names and values are in English in every project,
   so that a program can read them. The title, the steps and the text are in
   the language of the project.
 - **What it is for**: a few sentences.
@@ -117,6 +120,43 @@ not yet known to be good. "Review" is not a stage, see below.
 **Meant to last** is `yes` or `no`, and is about the topic, not about its
 stage: a prototype can be the start of something that stays. Without the line,
 nobody said yet.
+
+### Amended on the day it was accepted: themes and needs
+
+The owner asked on 2026-12-31 to see the roadmap as a graph, by thematic
+branches, with "the features but also the links, and so what is missing before
+a feature can be developed". Nothing in a file said either. Two lines were
+added, both optional:
+
+- **`- Theme: Review`**: the part of the project the topic is about. One for
+  each topic, in free words, in the language of the project. Topics with the
+  same words are shown together, whatever their capitals. There is no list of
+  themes to keep.
+- **`- Needs: second-review, link`**: the topics that have to be there before
+  this one can be done, by the names of their files. It is about what cannot
+  be done otherwise, not about an order of preference.
+
+What is read from them:
+
+- **A need is met when main says that the topic it names is in `trial` or
+  `shipped`.** What a branch says is not in the project yet. A topic that is
+  `paused` or `dropped` does not meet a need, and what needs it says so.
+- **What is missing before a topic** is all that it needs and that is not met,
+  with what those need in turn, in the order to do them in.
+- **A need that names no topic is taken as met.** The files of what is finished
+  are deleted when a milestone is closed, and topics that are still open may
+  name them: to call them missing would be false, and would stay so for ever.
+  The price is that a name with a mistake in it is taken as met too. So it is
+  never silent: `gypaete topic check` reports the line, the page of the project
+  says "without a file", and `gypaete topic needs` refuses to write a name that
+  has no file. Closing a milestone includes taking the names of the deleted
+  files out of the lines that `check` reports.
+- **Topics that wait for each other**, and a topic that needs itself, are
+  mistakes that `check` reports. They are read all the same: each need is
+  followed once.
+
+A theme and needs are changed with `gypaete topic theme` and `gypaete topic
+needs`, or by hand.
 
 ### What Gypaete finds out itself is never written
 
@@ -189,9 +229,10 @@ the other computers, and no project of the owner asks for it yet.
 
 The format, in a crate of its own that needs neither the daemon nor a window,
 and `gypaete topic`, which works on the files of the folder it is typed in:
-`list`, `show`, `new`, `stage`, `step`, `branch`, `check`. Reading the topics
-of every branch, showing them on the page of a project and telling agents of
-them when they start come after this decision is accepted.
+`list`, `show`, `new`, `stage`, `step`, `theme`, `needs`, `branch`, `check`.
+Reading the topics of every branch, showing them on the page of a project and
+telling agents of them when they start came once the owner had accepted this
+decision, on 2026-12-31.
 
 ## Consequences
 
@@ -211,7 +252,7 @@ them when they start come after this decision is accepted.
 - The roadmap of a project stays: it says why and in which order. A topic says
   where one thing stands, and can link to it. The two can contradict each
   other; the stage of a topic is then the one to believe.
-- Four names and their values are now a format that others may write by hand.
+- Six names and their values are now a format that others may write by hand.
   A value that an older Gypaete does not know is shown as it is written.
 
 ## Alternatives considered
@@ -258,6 +299,15 @@ them when they start come after this decision is accepted.
 - **For finished topics: a folder `done/`.** The same files, moved: one more
   thing to do, and two places that can contradict each other, the folder and
   the stage.
+
+- **Links written on both sides, or in one file of links.** A link in the topic
+  that is needed too ("opens the way to") would be true twice and changed twice;
+  one file of links would be changed by every branch. What a topic opens the
+  way to is found from the needs of the others.
+- **For a need without a file: calling it missing.** A mistake in a name would be
+  seen at once in the graph. Every milestone that is closed would then make
+  topics that can start look as if they could not, until someone corrects each
+  line.
 
 ## References
 

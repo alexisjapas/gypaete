@@ -3,6 +3,8 @@
 - Kind: feature
 - Stage: trial
 - Meant to last: yes
+- Theme: Review
+- Needs: independent-review
 
 Someone who does not read code knows what a change does for them before they
 merge it, and which part of it was checked.

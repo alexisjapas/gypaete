@@ -3,6 +3,7 @@
 - Kind: feature
 - Stage: development
 - Meant to last: yes
+- Theme: Following projects
 
 Know, for each project, what is worked on and how far it is, from small files
 that live with the code and that agents keep up to date.

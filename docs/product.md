@@ -203,9 +203,9 @@ roadmap's last milestone lists the ones already expected.
 - **PTY** (pseudo-terminal): the operating-system device that makes a program
   believe it is talking to a terminal. Gypaete runs each agent in one.
 - **Topic**: something a project works on for a while, such as a feature or a
-  study, with a stage and steps. One small file of its repository. See
-  [ADR-0066](adr/0066-each-topic-of-a-project-is-a-small-file-of-its-repository.md),
-  proposed.
+  study, with a stage, a theme, steps and the topics it needs. One small file of
+  its repository. See
+  [ADR-0066](adr/0066-each-topic-of-a-project-is-a-small-file-of-its-repository.md).
 - **Worktree**: an additional working directory attached to the same git
   repository, on its own branch, sharing the repository's object store. See
   [ADR-0010](adr/0010-worktree-model.md).

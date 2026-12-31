@@ -3,6 +3,7 @@
 - Kind: feature
 - Stage: trial
 - Meant to last: yes
+- Theme: Computers
 
 Start work on another computer of one's own, and follow and drive it from the
 window of this one.

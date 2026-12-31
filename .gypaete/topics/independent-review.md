@@ -3,6 +3,7 @@
 - Kind: feature
 - Stage: trial
 - Meant to last: yes
+- Theme: Review
 
 A mistake that the author of a change does not see is found before the merge,
 without asking the user to read code.

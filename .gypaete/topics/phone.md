@@ -3,6 +3,8 @@
 - Kind: feature
 - Stage: design
 - Meant to last: yes
+- Theme: Away from the desk
+- Needs: all-projects, other-computers
 
 Follow the work and drive it when away from the computer, with a native client
 that is fast and fluid. The computer stays the main cockpit.
