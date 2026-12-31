@@ -370,7 +370,7 @@ not the runtime directory: `$GYPAETE_DATA_DIR` if set, else
 | `worktrees/<repository>/<worktree>/` | The worktrees Gypaete created. They hold work that may not be committed, which is why they are not in the runtime directory. |
 | `sessions/<runtime directory>/sessions.json` | What it takes to start each session of that runtime directory again ([ADR-0023](adr/0023-sessions-are-kept-and-started-again-on-request.md)): the command that was asked for, the directory, the agent and its conversation, the last title. The directory is named after the path of the runtime directory, with `%2F` for each `/`, so that two daemons that share a data directory keep their sessions apart. For the user alone, like its directory: the arguments of an agent hold what was asked of it. Written beside itself and renamed. A file that cannot be read is put aside as `sessions.json.unusable`, and the list starts empty. |
 | `sessions/<runtime directory>/asked.json` | What the user typed in each session of a worktree, the last 200 requests of each, and the request a handover carried, for the reviewer of that worktree ([ADR-0058](adr/0058-an-agent-that-did-not-write-a-change-reviews-it.md)). What Gypaete typed there itself is left out. For the user alone. Forgotten with its session. |
-| `sessions/<runtime directory>/questions.json` | What agents ask, the answers, the points to follow ([ADR-0043](adr/0043-what-waits-for-the-user-is-kept-in-one-panel.md)), and the sheets they tell ([ADR-0049](adr/0049-an-explanation-is-told-on-a-sheet-beside-the-terminal.md)), and what the user answers to what the files of a repository leave to them. For the user alone. Written beside itself and renamed, before the daemon says that it has what it was given. |
+| `sessions/<runtime directory>/questions.json` | What agents ask, the answers, the points to follow ([ADR-0043](adr/0043-what-waits-for-the-user-is-kept-in-one-panel.md)), and the sheets they tell ([ADR-0049](adr/0049-an-explanation-is-told-on-a-sheet-beside-the-terminal.md)), and what the user answers to what the files of a repository leave to them. For the user alone. Written beside itself and renamed, before the daemon says that it has what it was given. A file that cannot be read is put aside as `questions.json.unusable`; an entry that cannot is left out alone, and is no longer there once the file is written again. |
 | `sessions/<runtime directory>/proposals.json` | The sessions agents proposed and the user did not start or dismiss yet ([ADR-0061](adr/0061-what-waits-for-the-user-is-kept-on-disk.md)), with the repository and the worktree of each, and the dismissals their agents are not told of yet. For the user alone: it holds what agents are to be asked. When that session is closed they wait in the main working tree of its repository, and are no longer told to anyone. |
 | `sessions/<runtime directory>/handovers.json` | The requests handed over from one agent to another ([ADR-0038](adr/0038-a-request-goes-to-the-agent-on-its-subject.md)), and the step of each: held, given, or lost. A daemon that starts holds again those not written. For the user alone. |
 | `sessions/<runtime directory>/<session>.terminal` | What the terminal of a session held when its host ended on request: its history and its screen, as the bytes that print them again. For the user alone. Removed when the session is closed, and before a new session is given the same number. |
@@ -1905,9 +1905,12 @@ what the files say goes with it, quoted. An agent that is started for an answer 
 in its first request, and the window tells the daemon so. An answer has come back
 when its agent is no longer at work on it, from how the session is now and not from a
 change that somebody saw: gone, or at rest since it began, or at rest for a minute
-without having begun, which is looked at when something happens there. The decision is
-in the list again once it was read after that, if it is still there. A question of an
-agent about a record is followed in the same way.
+without having begun, which is looked at when something happens there. An agent with a
+task in the background is at work still. The decision is in the list again once the
+repository of that agent was read after that, if it is still there: no other computer
+is waited for, nor that one for more than ten seconds, by a timer that runs once for
+each reading. What is being read is not asked for again until it is there. A question
+of an agent about a record is followed in the same way.
 
 The edge of the list is dragged to give it another width. Two clicks there,
 or on the marble under its last line, make it as wide as what is written in

@@ -85,6 +85,9 @@ fn is_let_go(info: Option<&SessionInfo>, since: u64, begun: bool, now: u64) -> b
     match info.status {
         // An agent that starts has said nothing yet; one that ended has.
         Status::None => info.status_unix_ms != 0,
+        // Nor is it done while a task of its own runs in the background: it
+        // goes on once that ends (ADR 0039).
+        Status::Working if begun => false,
         _ if !info.is_at_rest() => false,
         _ => (begun && info.status_unix_ms >= since) || now.saturating_sub(since) > NOT_BEGUN_MS,
     }
@@ -631,6 +634,14 @@ mod tests {
             (Some(at(Status::Idle, 90)), AnswerStep::Taken),
             (Some(at(Status::Working, 115)), AnswerStep::Taken),
             (Some(at(Status::Waiting, 120)), AnswerStep::Taken),
+            // Its turn ended, and a task it started runs on.
+            (
+                Some(SessionInfo {
+                    background_tasks: 1,
+                    ..at(Status::Working, 120)
+                }),
+                AnswerStep::Taken,
+            ),
             (Some(at(Status::Done, 120)), ended.clone()),
             (Some(at(Status::Idle, 120)), ended.clone()),
             // Its agent ended, and its tab is there.
