@@ -19,13 +19,13 @@ use gypaete_proto::local::{REPOSITORY_VARIABLE, RuntimeDir, WORKTREE_VARIABLE, b
 use gypaete_proto::{
     AgentEvent, AgentEventKind, Ask, Asked, Candidate, Card, ChangedFile, ClientMessage,
     ClientRequest, Combination, CombinedMember, CommitChanges, Comparison, Conflict, CreateSession,
-    Document, ErrorCode, ErrorReply, Exit, FileExtent, HandoverStep, InWorktree, Input, LineChange,
-    MergeTogether, MergedTogether, Outcome, Overview, Point, Proposal, Query, QueryAnswer,
-    Question, QuestionRequest, QuestionStep, ReadChange, ReadLines, Readiness, Receiver,
-    RemoteBranch, RepositoryInfo, Resize, ReviewStep, Sender, ServerEvent, ServerMessage,
-    ServerReply, SessionId, SessionInfo, SessionReview, StartSession, Status, Together,
-    TogetherRequest, TogetherStep, TopicFiles, UpdateStep, Usage, UsageLimit, Verdict,
-    WorktreeInfo,
+    Decision, Document, ErrorCode, ErrorReply, Exit, FileExtent, HandoverStep, InWorktree, Input,
+    LineChange, MergeTogether, MergedTogether, Outcome, Overview, Point, Proposal, Query,
+    QueryAnswer, Question, QuestionRequest, QuestionStep, ReadChange, ReadDecisionDocument,
+    ReadLines, Readiness, Receiver, RemoteBranch, RepositoryInfo, Resize, ReviewStep, Sender,
+    ServerEvent, ServerMessage, ServerReply, SessionId, SessionInfo, SessionReview, StartSession,
+    Status, Together, TogetherRequest, TogetherStep, TopicFiles, UpdateStep, Usage, UsageLimit,
+    Verdict, WorktreeInfo,
 };
 use gypaete_term::{GridSize, Modes, Snapshot};
 
@@ -4052,6 +4052,119 @@ fn the_topics_are_those_of_main_and_of_the_branches_that_work_on_them() {
     // Once it is merged, main has it all.
     git(&app, &["merge", "--quiet", "home"]);
     assert_eq!(told().0.len(), 5);
+}
+
+#[test]
+fn what_the_files_of_a_repository_leave_to_its_owner_is_found() {
+    let directory = TestDir::new();
+    let _daemon = directory.start();
+    let mut client = directory.client();
+    let app = directory.repository("app");
+    let write = |top: &Path, path: &str, text: &str| {
+        let path = top.join(path);
+        std::fs::create_dir_all(path.parent().expect("it has one")).expect("a directory");
+        std::fs::write(path, text).expect("write a file");
+    };
+    let record = |title: &str, status: &str| {
+        format!("# {title}\n\n- Status: {status}\n\n## Context\n\n**In short.** {title}.\n")
+    };
+    write(&app, "docs/adr/0001-one.md", &record("One", "Accepted"));
+    write(&app, "docs/adr/0002-two.md", &record("Two", "Proposed"));
+    write(&app, "docs/adr/0003-three.md", &record("Three", "Proposed"));
+    write(&app, "docs/adr/template.md", &record("NNNN", "Proposed"));
+    let link = app.join("docs/adr/0009-link.md");
+    std::os::unix::fs::symlink("/etc/hostname", link).expect("a link");
+    write(
+        &app,
+        ".gypaete/topics/fix.md",
+        "# The fix\n\n- Stage: idea\n- Decide: Accept [two](../../docs/adr/0002-two.md)?\n  \
+         Recommended: Yes.\n\nIt is wanted.\n",
+    );
+    git(&app, &["add", "--all"]);
+    git(&app, &["commit", "--quiet", "--message", "records"]);
+    client.add_repository(&app, "").expect("added");
+    client
+        .create_in_worktree(branch("app", "fix"), "exec cat")
+        .expect("the session starts");
+    let fix = directory.worktree("app", "fix");
+    let told = |client: &mut TestClient| {
+        let request = ClientRequest::ReadDecisions {
+            repository: "app".to_owned(),
+        };
+        let ServerReply::Decisions(list) = client.request(request) else {
+            panic!("decisions are expected");
+        };
+        list
+    };
+    let list = told(&mut client);
+    // The link is not followed.
+    assert_eq!(list.left_out, 1);
+    let two = Decision {
+        topic: "fix".to_owned(),
+        topic_title: "The fix".to_owned(),
+        purpose: "It is wanted.".to_owned(),
+        question: "Accept two?".to_owned(),
+        document: "docs/adr/0002-two.md".to_owned(),
+        record_title: "Two".to_owned(),
+        short: "Two.".to_owned(),
+        recommended: "Yes.".to_owned(),
+        ..Decision::default()
+    };
+    let three = Decision {
+        document: "docs/adr/0003-three.md".to_owned(),
+        record_title: "Three".to_owned(),
+        short: "Three.".to_owned(),
+        ..Decision::default()
+    };
+    // A record that a topic names is there once.
+    assert_eq!(list.decisions, [two, three.clone()]);
+
+    let mut read = |worktree: &str, document: &str| {
+        client.request(ClientRequest::ReadDecisionDocument(ReadDecisionDocument {
+            repository: "app".to_owned(),
+            worktree: worktree.to_owned(),
+            document: document.to_owned(),
+        }))
+    };
+    let ServerReply::Document(document) = read("", "docs/adr/0003-three.md") else {
+        panic!("the document is expected");
+    };
+    assert_eq!(document.name, "0003-three.md");
+    assert!(document.text.starts_with("# Three"));
+    // Nothing else is read that way.
+    for other in ["docs/adr/0001-one.md", "README", "../secret", ""] {
+        let refused = read("", other);
+        assert!(
+            matches!(refused, ServerReply::Error(_)),
+            "{other}: {refused:?}"
+        );
+    }
+
+    // The branch answers one, takes its line out, and asks another one.
+    write(&fix, "docs/adr/0003-three.md", &record("Three", "Accepted"));
+    write(&fix, "docs/adr/0002-two.md", &record("Two", "Rejected"));
+    write(&fix, "docs/adr/0004-four.md", &record("Four", "Proposed"));
+    write(
+        &fix,
+        ".gypaete/topics/fix.md",
+        "# The fix\n\n- Stage: idea\n- Decide: Now?\n\nIt is wanted.\n",
+    );
+    let list = told(&mut client);
+    let asked: Vec<(&str, &str, &str)> = list
+        .decisions
+        .iter()
+        .map(|d| (&*d.question, &*d.document, &*d.worktree))
+        .collect();
+    assert_eq!(
+        asked,
+        [("Now?", "", "fix"), ("", "docs/adr/0004-four.md", "fix")]
+    );
+
+    // An old copy says nothing of a record that main accepted since.
+    git(&fix, &["checkout", "--quiet", "--", "."]);
+    write(&app, "docs/adr/0003-three.md", &record("Three", "Accepted"));
+    let list = told(&mut client);
+    assert!(!list.decisions.contains(&three), "{list:?}");
 }
 
 #[test]

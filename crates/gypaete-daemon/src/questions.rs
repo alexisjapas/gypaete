@@ -57,7 +57,7 @@ const REASON_CHARACTERS: usize = 300;
 /// And in bytes, for what can be long.
 const CONTEXT_BYTES: usize = 12 << 10;
 const NOTE_BYTES: usize = 8 << 10;
-const DOCUMENT_BYTES: usize = 256 << 10;
+pub(crate) const DOCUMENT_BYTES: usize = 256 << 10;
 /// An explanation longer than this is not read beside a terminal.
 const SHEET_BYTES: usize = 64 << 10;
 

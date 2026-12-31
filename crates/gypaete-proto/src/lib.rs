@@ -17,6 +17,7 @@
 //! - [`local`] says where the processes of one machine find each other.
 
 mod changes;
+mod decisions;
 mod frame;
 mod framing;
 pub mod handshake;
@@ -45,6 +46,7 @@ pub use changes::{
     ChangedFile, ChangedLine, ChangedLines, CommitChanges, FileChange, FileExtent, LineChange,
     ReadChange, WorktreeChanges,
 };
+pub use decisions::{Decision, DecisionList, ReadDecisionDocument};
 pub use frame::{Frame, FrameError};
 pub use framing::{MAX_MESSAGE_BYTES, ProtocolError, Receiver, Sender, WireMessage};
 pub use lines::ReadLines;

@@ -141,7 +141,7 @@ fn readme(root: &Path) -> Option<Readme> {
 /// The file `name` at `root` is, once links are followed. A repository can
 /// come from anywhere: a link in it that leads out of it is not followed,
 /// and what is not a file, such as a pipe, is not opened.
-fn inside(root: &Path, name: &str) -> Option<PathBuf> {
+pub(crate) fn inside(root: &Path, name: &str) -> Option<PathBuf> {
     let path = root.join(name).canonicalize().ok()?;
     let is_file = path.metadata().is_ok_and(|found| found.is_file());
     (is_file && path.starts_with(root)).then_some(path)
@@ -149,7 +149,7 @@ fn inside(root: &Path, name: &str) -> Option<PathBuf> {
 
 /// What was read, as text. What is not valid is replaced, but for a last
 /// character that was cut in the middle, which goes.
-fn text_of(mut bytes: Vec<u8>) -> String {
+pub(crate) fn text_of(mut bytes: Vec<u8>) -> String {
     if let Err(error) = std::str::from_utf8(&bytes)
         && error.error_len().is_none()
     {

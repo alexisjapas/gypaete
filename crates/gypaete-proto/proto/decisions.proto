@@ -1,0 +1,52 @@
+// What the files of a repository say its owner has to decide: the lines
+// `- Decide: ...` of its topics (ADR 0066) and the decision records that are
+// still proposed. What an agent asks with `ask` is in questions.proto.
+
+syntax = "proto3";
+
+package gypaete;
+
+message ReadDecisions {
+  // The repository: its name, or an absolute path anywhere inside it.
+  string repository = 1;
+}
+
+message DecisionList {
+  // Those of the topics first, in the order of their names, then the
+  // records, the last one first.
+  repeated Decision decisions = 1;
+  // How many files were not looked at: too many, or it took too long. There
+  // can be a decision in them.
+  uint64 left_out = 2;
+}
+
+message Decision {
+  // The topic that has it, by its name, its title, and what it is for. Empty
+  // for a record that no topic names.
+  string topic = 1;
+  string topic_title = 2;
+  string purpose = 3;
+  // In one line; empty for a record that no topic names.
+  string question = 4;
+  // What there is to read, as a path from the top of the working tree; empty
+  // for none.
+  string document = 5;
+  // When that is a record that is still proposed: its title, and what it
+  // says in short.
+  string record_title = 6;
+  string short = 7;
+  // In the words of whoever asked; empty when they did not say.
+  string changes = 8;
+  string recommended = 9;
+  string refused = 10;
+  // The worktree it was read in; empty for the main one.
+  string worktree = 11;
+}
+
+// The document of one of those decisions. Any other file is refused.
+message ReadDecisionDocument {
+  string repository = 1;
+  // As in the `Decision`.
+  string worktree = 2;
+  string document = 3;
+}

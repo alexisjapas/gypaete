@@ -43,15 +43,15 @@ pub use gypaete_proto::local::{
 pub use gypaete_proto::{
     Activity, AgentChoice, AgentEvent, AgentEventKind, AgentInfo, AgentModel, Apart, Ask, Asked,
     BranchOverview, Candidate, Card, ChangedFile, ChangedLine, ChangedLines, ChangedScene,
-    Combination, CombinedMember, CommitChanges, Comparison, Conflict, CreateSession, Document,
-    ErrorCode, Exit, FileChange, FileExtent, FollowUp, Handover, HandoverStep, InWorktree,
-    LineChange, MergeTogether, MergedTogether, NamedTest, Outcome, Overview, Pictures,
-    PicturesStep, Point, PointAnswer, Proposal, Query, QueryAnswer, Question, QuestionChange,
-    QuestionList, QuestionStep, ReadChange, ReadPicture, Readiness, Readme, RemoteBranch,
-    RepositoryInfo, Review, ReviewNews, ReviewStep, ReviewedTests, SessionId, SessionInfo,
-    SessionReview, Sheet, StartSession, Status, Tell, Together, TogetherMember, TogetherRequest,
-    TogetherStep, TopicFile, TopicFiles, Update, UpdateStep, Usage, UsageLimit, Verdict,
-    WorktreeChanges, WorktreeInfo,
+    Combination, CombinedMember, CommitChanges, Comparison, Conflict, CreateSession, Decision,
+    DecisionList, Document, ErrorCode, Exit, FileChange, FileExtent, FollowUp, Handover,
+    HandoverStep, InWorktree, LineChange, MergeTogether, MergedTogether, NamedTest, Outcome,
+    Overview, Pictures, PicturesStep, Point, PointAnswer, Proposal, Query, QueryAnswer, Question,
+    QuestionChange, QuestionList, QuestionStep, ReadChange, ReadDecisionDocument, ReadPicture,
+    Readiness, Readme, RemoteBranch, RepositoryInfo, Review, ReviewNews, ReviewStep, ReviewedTests,
+    SessionId, SessionInfo, SessionReview, Sheet, StartSession, Status, Tell, Together,
+    TogetherMember, TogetherRequest, TogetherStep, TopicFile, TopicFiles, Update, UpdateStep,
+    Usage, UsageLimit, Verdict, WorktreeChanges, WorktreeInfo,
 };
 
 pub use crate::computers::{
@@ -612,6 +612,32 @@ impl Client {
         };
         match self.inner.request(request)? {
             ServerReply::Overview(overview) => Ok(*overview),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// What the files of a repository say its owner has to decide: the
+    /// lines of its topics and the records that are still proposed. What
+    /// agents ask is told with the questions. A daemon older than this client
+    /// does not know of it ([`ClientError::is_unsupported`]).
+    pub fn read_decisions(&self, repository: &str) -> Result<DecisionList, ClientError> {
+        let request = ClientRequest::ReadDecisions {
+            repository: repository.to_owned(),
+        };
+        match self.inner.request(request)? {
+            ServerReply::Decisions(list) => Ok(list),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// The document of one of those decisions.
+    pub fn read_decision_document(
+        &self,
+        read: ReadDecisionDocument,
+    ) -> Result<Document, ClientError> {
+        let request = ClientRequest::ReadDecisionDocument(read);
+        match self.inner.request(request)? {
+            ServerReply::Document(document) => Ok(document),
             other => Err(unexpected(other)),
         }
     }
