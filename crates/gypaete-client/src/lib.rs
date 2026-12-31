@@ -40,6 +40,7 @@ use crate::terminal::Shared;
 pub use gypaete_proto::local::{
     MERGING_FOLDER, RUNTIME_DIR_VARIABLE, RuntimeDir, build_of, data_dir_from_env,
 };
+pub use gypaete_proto::software;
 pub use gypaete_proto::{
     Activity, AgentChoice, AgentEvent, AgentEventKind, AgentInfo, AgentModel, AnswerDecision,
     AnswerStep, Apart, Ask, Asked, BranchOverview, Candidate, Card, ChangedFile, ChangedLine,
@@ -100,6 +101,20 @@ pub enum ClientError {
     /// The daemon answered that it could not do what was asked.
     #[error(transparent)]
     Refused(#[from] ErrorReply),
+    /// Another computer does not know what it was asked: the Gypaete there
+    /// is older than the request, or so much newer that it no longer has it
+    /// (ADR 0050).
+    #[error(
+        "{computer} has Gypaete {there}, which does not know how to do this: {update}, \
+         this computer has {}",
+        software::Release::here()
+    )]
+    UnknownThere {
+        computer: String,
+        there: String,
+        /// Which of the two is to be updated, in words.
+        update: &'static str,
+    },
     #[error("the daemon gave an answer that does not fit the question")]
     UnexpectedReply,
     /// No computer of that name is paired with this one (ADR 0051).
@@ -127,7 +142,7 @@ impl ClientError {
     pub fn is_unsupported(&self) -> bool {
         match self {
             Self::Refused(reply) => reply.code == ErrorCode::Unsupported,
-            Self::TooOldToStop => true,
+            Self::TooOldToStop | Self::UnknownThere { .. } => true,
             _ => false,
         }
     }
@@ -215,6 +230,8 @@ enum Waiter {
 pub(crate) struct Inner {
     sender: Mutex<Sender<UnixStream, ClientMessage>>,
     stream: UnixStream,
+    /// The paired computer the daemon is on; `None` for this one.
+    computer: Option<String>,
     /// Name and version of the daemon, from the handshake.
     daemon: String,
     /// Which build of its program the daemon said it is; empty when it did
@@ -240,6 +257,27 @@ impl Client {
         software: &str,
         on_event: impl Fn(ClientEvent) + Send + Sync + 'static,
     ) -> Result<Client, ClientError> {
+        Self::open(socket, None, software, on_event)
+    }
+
+    /// The same for the daemon of the paired computer called `computer`, on
+    /// the socket the link gives it: what that daemon is too old to know is
+    /// then said of that computer, as [`ClientError::UnknownThere`].
+    pub fn connect_through(
+        socket: &Path,
+        computer: &str,
+        software: &str,
+        on_event: impl Fn(ClientEvent) + Send + Sync + 'static,
+    ) -> Result<Client, ClientError> {
+        Self::open(socket, Some(computer.to_owned()), software, on_event)
+    }
+
+    fn open(
+        socket: &Path,
+        computer: Option<String>,
+        software: &str,
+        on_event: impl Fn(ClientEvent) + Send + Sync + 'static,
+    ) -> Result<Client, ClientError> {
         let connect = |source| ClientError::Connect {
             path: socket.to_owned(),
             source,
@@ -252,7 +290,10 @@ impl Client {
         let inner = Arc::new(Inner {
             sender: Mutex::new(Sender::new(writing)),
             stream,
-            daemon: daemon.software,
+            computer,
+            // Shown to the user, and said by a program that can be that of
+            // another computer.
+            daemon: software::printable(&daemon.software),
             daemon_build: daemon.build,
             daemon_replaced: daemon.replaced,
             next_id: AtomicU64::new(1),
@@ -1183,10 +1224,26 @@ impl Inner {
             return Err(error);
         }
         match replied.recv() {
-            Ok(Ok(ServerReply::Error(error))) => Err(ClientError::Refused(error)),
+            Ok(Ok(ServerReply::Error(error))) => Err(self.refused(error)),
             Ok(reply) => reply,
             // The reading thread ended without answering.
             Err(_) => Err(ClientError::Disconnected),
+        }
+    }
+
+    fn refused(&self, reply: ErrorReply) -> ClientError {
+        match &self.computer {
+            Some(computer) if reply.code == ErrorCode::Unsupported => {
+                let there = software::Release::of(&self.daemon);
+                ClientError::UnknownThere {
+                    computer: computer.clone(),
+                    there: software::Release::in_words(&self.daemon),
+                    update: there.map_or("update it there", |there| {
+                        there.what_to_update(software::Version::HERE)
+                    }),
+                }
+            }
+            _ => ClientError::Refused(reply),
         }
     }
 

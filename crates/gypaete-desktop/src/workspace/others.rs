@@ -14,6 +14,7 @@
 use std::collections::HashMap;
 
 use gpui::{AppContext as _, Context, Task, Window};
+use gypaete_client::software::Release;
 use gypaete_client::{
     AgentInfo, Client, ClientError, ClientEvent, ComputerStatus, LinkStatus, QuestionList,
     RepositoryInfo, SessionInfo, WorktreeInfo, link_is_running, link_program, start_link,
@@ -80,6 +81,8 @@ pub(crate) struct Other {
     listing_questions: Listing,
     listing_agents: Listing,
     events: Option<Task<()>>,
+    /// How its daemon named itself when it last answered.
+    pub(crate) software: Option<String>,
 }
 
 impl Other {
@@ -98,7 +101,13 @@ impl Other {
             listing_questions: Listing::default(),
             listing_agents: Listing::default(),
             events: None,
+            software: None,
         }
+    }
+
+    /// The version of Gypaete its daemon had when it last answered.
+    pub(crate) fn release(&self) -> Option<Release> {
+        Release::of(self.software.as_deref()?)
     }
 
     /// Whether its daemon can be asked now.
@@ -227,7 +236,7 @@ fn reach(connector: &super::Connector, computer: Computer) -> Result<Reached, Cl
         .computer_socket(&name)
         .ok_or_else(|| ClientError::NoSuchComputer(name.clone()))?;
     let (sender, events) = async_channel::unbounded();
-    let client = Client::connect(&socket, SOFTWARE, move |event| {
+    let client = Client::connect_through(&socket, &name, &SOFTWARE, move |event| {
         // Fails only when the window is gone.
         let _ = sender.try_send(event);
     })?;
@@ -465,6 +474,7 @@ impl Workspace {
         };
         client.set_palette(theme::current(cx).palette());
         if let Some(other) = self.others.of_mut(&name) {
+            other.software = Some(client.daemon().to_owned());
             other.client = Some(client);
             other.reached = true;
             other.trouble = None;
@@ -783,6 +793,30 @@ impl Workspace {
     /// The lines of the list, with the repositories of every computer.
     pub(crate) fn rows(&self) -> Vec<places::Row> {
         places::rows_with(&self.sessions, &self.worktrees, &self.others.same)
+    }
+
+    /// Which Gypaete does not know what this window asked, and what to do
+    /// about it: another computer with its version, or the daemon of this one.
+    pub(crate) fn older_gypaete(&self, computer: Option<&str>) -> String {
+        let Some(name) = computer else {
+            return "The daemon of this computer is older than this window: \u{201c}gypaete \
+                    daemon restart\u{201d} replaces it, and the sessions keep running."
+                .to_owned();
+        };
+        let there = self.others.of(name).and_then(Other::release);
+        let here = Release::here();
+        let Some(there) = there else {
+            return format!(
+                "{name} has a Gypaete older than this window, which is {here}: update it there."
+            );
+        };
+        let update = there.what_to_update(here.version);
+        let than = if there.version > here.version {
+            "newer"
+        } else {
+            "older"
+        };
+        format!("{name} has Gypaete {there}, {than} than this window, which is {here}: {update}.")
     }
 
     /// The computer of what the window calls `name`, in words, when it is

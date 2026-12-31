@@ -687,7 +687,7 @@ chooses what this computer calls the other; by default, its host name.
 gypaete --computer desktop list        # the sessions of the desktop
 gypaete --computer desktop new -C /home/me/project -- claude
 gypaete --computer desktop attach 3    # Ctrl+\ detaches
-gypaete computer list                  # the paired computers, and whether this one accepts
+gypaete computer list                  # the paired computers, their versions, and whether this one accepts
 gypaete computer accept off            # let nobody in, as in a café; this one still reaches the others
 gypaete computer offline on            # no connection either way, nothing on the network
 gypaete computer disconnect desktop    # refused both ways until `gypaete computer connect desktop`
@@ -731,6 +731,13 @@ Once they are paired, the window of each shows the other too:
   that runs is another build than the window, the page says so, and "Restart
   the link" starts the one of the window. Restarting the daemon replaces it
   too.
+- The two need not be updated at the same moment. The page "Computers" says
+  which Gypaete each computer has, and says so when one is behind or ahead of
+  this one, or has the same version from another commit. Two versions with the same first two numbers, such as 0.3.0 and
+  0.3.4, work together, less what is new in the later one; when these differ,
+  update the one that is behind. What an older computer does not know how to do
+  is said where you ask for it, with its version. `--version` says that of each
+  program, with the commit it was built from.
 - The task asked for with Ctrl+Shift+N, and putting worktrees together, are
   of this computer only.
 

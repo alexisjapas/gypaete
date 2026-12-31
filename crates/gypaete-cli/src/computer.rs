@@ -10,6 +10,7 @@ use std::sync::{OnceLock, mpsc};
 
 use gypaete_client::{Client, ClientEvent, link_program};
 use gypaete_proto::local::{RuntimeDir, is_computer_name};
+use gypaete_proto::software::{Release, Version};
 
 use crate::args::Command;
 use crate::{SOFTWARE, STOP_PATIENCE, explain};
@@ -110,7 +111,7 @@ pub(crate) fn connect(name: &str) -> Result<Client, String> {
         &RuntimeDir::from_env(),
         name,
         &link_program(),
-        SOFTWARE,
+        &SOFTWARE,
         |_| {},
     )
     .map_err(explain)
@@ -129,15 +130,18 @@ pub(crate) fn stop(name: &str) -> Result<(), String> {
         &RuntimeDir::from_env(),
         name,
         &link_program(),
-        SOFTWARE,
+        &SOFTWARE,
         on_event,
     )
     .map_err(explain)?;
     client.stop_daemon().map_err(|error| {
-        if error.is_unsupported() {
+        let there = Release::of(client.daemon());
+        let is_ahead = there.is_some_and(|there| there.version > Version::HERE);
+        if error.is_unsupported() && !is_ahead {
             format!(
-                "the daemon of {name} is too old to be asked to stop: `gypaete daemon restart` \
-                 there replaces it"
+                "the daemon of {name}, {}, is too old to be asked to stop: `gypaete daemon \
+                 restart` there replaces it",
+                client.daemon()
             )
         } else {
             explain(error)

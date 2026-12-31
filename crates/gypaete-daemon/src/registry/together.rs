@@ -254,7 +254,7 @@ impl Registry {
             TogetherRequest::Unknown => self.fail(
                 request,
                 ErrorCode::Unsupported,
-                format!("{} does not know this request", crate::SOFTWARE),
+                format!("{} does not know this request", *crate::SOFTWARE),
             ),
             _ if self.quitting.is_some() => self.fail(
                 request,

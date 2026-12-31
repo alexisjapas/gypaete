@@ -662,10 +662,11 @@ fn mistakes_are_reported_without_side_effects() {
     );
 
     let run = sandbox.run(&["--version"]);
-    assert_eq!(
-        run,
-        Run::ok(&format!("gypaete {}\n", env!("CARGO_PKG_VERSION")), "")
-    );
+    // With the commit it was built from, which is not known everywhere.
+    let version = format!("gypaete {} (", env!("CARGO_PKG_VERSION"));
+    assert_eq!(run.code, Some(0));
+    assert!(run.stdout.starts_with(&version), "{run:?}");
+    assert!(run.stdout.ends_with(")\n"), "{run:?}");
     assert!(
         sandbox
             .run(&["--help"])

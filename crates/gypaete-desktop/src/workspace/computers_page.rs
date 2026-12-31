@@ -10,6 +10,7 @@ use gpui::{
     AnyElement, ClickEvent, ClipboardItem, Context, Div, Entity, MouseButton, MouseDownEvent,
     SharedString, Subscription, Task, Window, div, prelude::*, px,
 };
+use gypaete_client::software::Release;
 use gypaete_client::{
     Pairing, PairingNews, ask_link, link_is_running, link_program, replace_link, start_link,
 };
@@ -361,7 +362,14 @@ impl Workspace {
     pub(super) fn computers_page(&self, look: Look, cx: &mut Context<Self>) -> AnyElement {
         let colors = look.colors;
         let link = self.others.link.as_ref();
-        let mut here = Vec::new();
+        let mut here = vec![
+            line(
+                format!("Gypaete {}", Release::here()),
+                "The version of this window, with which those of the other computers are compared.",
+                look,
+            )
+            .into_any_element(),
+        ];
         match link {
             None => here.push(
                 line(
@@ -552,11 +560,22 @@ impl Workspace {
             .child(dot)
             .child(div().flex_shrink_0().child(SharedString::from(name)))
             .child(
-                small(computer_in_words(other, offline))
+                div()
                     .flex_grow(1.)
+                    .flex_basis(px(150.))
                     .min_w_0()
-                    .text_color(colors.dim)
-                    .ours(),
+                    .child(
+                        small(computer_in_words(other, offline))
+                            .text_color(colors.dim)
+                            .ours(),
+                    )
+                    .children(
+                        version_in_words(other, &Release::here()).map(|(words, differs)| {
+                            small(words)
+                                .text_color(if differs { colors.text } else { colors.dim })
+                                .ours()
+                        }),
+                    ),
             )
             .children(connect)
             .child(menu)
@@ -810,6 +829,24 @@ fn computer_in_words(other: &Other, offline: bool) -> String {
         }
         None => "Not connected".to_owned(),
     }
+}
+
+/// Which Gypaete a paired computer has, or had when it last answered, and
+/// what it means when it is not the version of this one, which is said too.
+/// `None` while it was not reached since the window opened.
+pub(crate) fn version_in_words(other: &Other, here: &Release) -> Option<(String, bool)> {
+    let there = other.release()?;
+    let mut words = if other.answers() {
+        format!("Gypaete {there}")
+    } else {
+        format!("Last seen with Gypaete {there}")
+    };
+    let differs = there.version != here.version;
+    if let Some(beside) = there.beside(here) {
+        words.push_str(", ");
+        words.push_str(&beside);
+    }
+    Some((words, differs))
 }
 
 /// A group of the page: a title, and a box where each thing is a line, as

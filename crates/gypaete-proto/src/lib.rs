@@ -15,6 +15,7 @@
 //!   [`HostRequest`] and [`HostMessage`] the host protocol.
 //! - [`Frame`] describes a terminal screen, or what changed on it (ADR 0015).
 //! - [`local`] says where the processes of one machine find each other.
+//! - [`software`] is how a program names itself, with its version.
 
 mod changes;
 mod decisions;
@@ -28,6 +29,7 @@ mod overview;
 mod pictures;
 mod questions;
 mod review;
+pub mod software;
 mod together;
 mod usage;
 

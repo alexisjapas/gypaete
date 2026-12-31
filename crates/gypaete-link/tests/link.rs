@@ -387,6 +387,15 @@ fn two_computers_that_paired_reach_each_other_and_log_no_key() {
     assert_eq!(to_laptop.list_sessions().expect("its sessions"), []);
     assert!(desktop.log().contains("comes from the computer \"laptop\""));
 
+    // It says which Gypaete the other has, as its daemon tells it.
+    let listed = laptop.run(&["computer", "list"]).stdout;
+    let listed = String::from_utf8_lossy(&listed);
+    let desktop_line = listed.lines().find(|line| line.starts_with("desktop "));
+    assert!(
+        desktop_line.is_some_and(|line| line.contains(env!("CARGO_PKG_VERSION"))),
+        "{listed}"
+    );
+
     // No key and no secret was written in a log.
     let secret = line.rsplit('#').next().expect("the secret").to_owned();
     let public = line

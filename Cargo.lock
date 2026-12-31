@@ -2758,7 +2758,7 @@ dependencies = [
 
 [[package]]
 name = "gypaete-agents"
-version = "0.0.0"
+version = "0.3.0"
 dependencies = [
  "gypaete-proto",
  "gypaete-term",
@@ -2769,7 +2769,7 @@ dependencies = [
 
 [[package]]
 name = "gypaete-cli"
-version = "0.0.0"
+version = "0.3.0"
 dependencies = [
  "gypaete-agents",
  "gypaete-client",
@@ -2786,7 +2786,7 @@ dependencies = [
 
 [[package]]
 name = "gypaete-client"
-version = "0.0.0"
+version = "0.3.0"
 dependencies = [
  "gypaete-daemon",
  "gypaete-proto",
@@ -2800,7 +2800,7 @@ dependencies = [
 
 [[package]]
 name = "gypaete-daemon"
-version = "0.0.0"
+version = "0.3.0"
 dependencies = [
  "gypaete-agents",
  "gypaete-git",
@@ -2817,7 +2817,7 @@ dependencies = [
 
 [[package]]
 name = "gypaete-desktop"
-version = "0.0.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -2828,6 +2828,7 @@ dependencies = [
  "gypaete-daemon",
  "gypaete-eye",
  "gypaete-marble",
+ "gypaete-proto",
  "gypaete-term",
  "gypaete-topics",
  "image",
@@ -2839,11 +2840,11 @@ dependencies = [
 
 [[package]]
 name = "gypaete-eye"
-version = "0.0.0"
+version = "0.3.0"
 
 [[package]]
 name = "gypaete-git"
-version = "0.0.0"
+version = "0.3.0"
 dependencies = [
  "rustix",
  "thiserror 2.0.21",
@@ -2851,7 +2852,7 @@ dependencies = [
 
 [[package]]
 name = "gypaete-host"
-version = "0.0.0"
+version = "0.3.0"
 dependencies = [
  "gypaete-proto",
  "gypaete-term",
@@ -2862,7 +2863,7 @@ dependencies = [
 
 [[package]]
 name = "gypaete-link"
-version = "0.0.0"
+version = "0.3.0"
 dependencies = [
  "getrandom 0.3.4",
  "gypaete-client",
@@ -2879,14 +2880,14 @@ dependencies = [
 
 [[package]]
 name = "gypaete-marble"
-version = "0.0.0"
+version = "0.3.0"
 dependencies = [
  "gypaete-term",
 ]
 
 [[package]]
 name = "gypaete-proto"
-version = "0.0.0"
+version = "0.3.0"
 dependencies = [
  "gypaete-term",
  "prost",
@@ -2896,7 +2897,7 @@ dependencies = [
 
 [[package]]
 name = "gypaete-term"
-version = "0.0.0"
+version = "0.3.0"
 dependencies = [
  "alacritty_terminal",
  "bitflags 2.13.2",
@@ -2907,14 +2908,14 @@ dependencies = [
 
 [[package]]
 name = "gypaete-topics"
-version = "0.0.0"
+version = "0.3.0"
 dependencies = [
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "gypaete-tray"
-version = "0.0.0"
+version = "0.3.0"
 dependencies = [
  "gypaete-client",
  "gypaete-daemon",

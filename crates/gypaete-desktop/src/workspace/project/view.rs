@@ -242,11 +242,11 @@ impl Workspace {
             }));
         let quiet = |words: Voices| small_said(words).text_color(colors.dim);
         let trouble = match (&told.trouble, &told.overview) {
-            (Some(Trouble::TooOld), _) => Some(quiet(Voices::theirs(
-                "Its daemon is older than this window: it does not tell of the branches, of what \
-                 was committed lately nor of the README. \u{201c}gypaete daemon restart\u{201d} \
-                 replaces it, and the sessions keep running.",
-            ))),
+            (Some(Trouble::TooOld), _) => Some(quiet(Voices::theirs(format!(
+                "{} Until then it does not tell of the branches, of what was committed lately \
+                 nor of the README.",
+                self.older_gypaete(computer_of(project)),
+            )))),
             (Some(Trouble::Failed(why)), _) => Some(
                 small(format!("What git knows of it cannot be read: {why}"))
                     .text_color(colors.failed),

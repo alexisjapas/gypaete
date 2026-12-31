@@ -11,7 +11,7 @@ use super::send::hindrance;
 use super::view::Held;
 use crate::places::{self, Place};
 use crate::review::is_reviewer;
-use crate::{describe, status};
+use crate::{describe, status, too_old};
 
 /// What asks for a point to be fixed, ahead of the point.
 const FIX: &str = "I read the review of this working tree. Please fix this point, then say \
@@ -178,9 +178,10 @@ impl Workspace {
         let sending = cx.spawn(async move |this, cx| {
             let answer = match sending.await {
                 Ok(()) => Answer::OnTheirWay,
-                Err(error) if error.is_unsupported() => Answer::Refused(
-                    "the daemon that runs is older than this window: restart it".to_owned(),
-                ),
+                Err(error) if error.is_unsupported() => Answer::Refused(too_old(
+                    &error,
+                    "the daemon that runs is older than this window: restart it",
+                )),
                 Err(error) => Answer::Refused(describe(&error)),
             };
             let _ = this.update(cx, |this, cx| {

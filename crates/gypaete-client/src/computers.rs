@@ -161,7 +161,7 @@ impl Client {
         if !link_is_running(directory) {
             start_link(program, directory)?;
         }
-        match Client::connect(&socket, software, on_event) {
+        match Client::connect_through(&socket, computer, software, on_event) {
             Err(error) if error.is_not_running() => {
                 Err(ClientError::NoSuchComputer(computer.to_owned()))
             }

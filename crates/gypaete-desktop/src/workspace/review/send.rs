@@ -10,7 +10,7 @@ use super::super::look::{Look, Tip, button, mark_color, small};
 use crate::comments::{self, Comment};
 use crate::drawn::Named as _;
 use crate::places::{self, Place};
-use crate::{describe, status};
+use crate::{describe, status, too_old};
 
 /// Comments that were handed to an agent.
 pub(super) struct Sent {
@@ -107,9 +107,10 @@ impl Workspace {
         let sending = cx.spawn(async move |this, cx| {
             let answer = match sending.await {
                 Ok(()) => Answer::OnTheirWay,
-                Err(error) if error.is_unsupported() => Answer::Refused(
-                    "the daemon that runs is older than this window: restart it".to_owned(),
-                ),
+                Err(error) if error.is_unsupported() => Answer::Refused(too_old(
+                    &error,
+                    "the daemon that runs is older than this window: restart it",
+                )),
                 Err(error) => Answer::Refused(describe(&error)),
             };
             let _ = this.update(cx, |this, cx| {

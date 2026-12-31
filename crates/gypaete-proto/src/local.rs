@@ -55,17 +55,31 @@ pub const MERGING_FOLDER: &str = "merging..together";
 /// Where a project says which environment it is worked on in, for `direnv`.
 pub const ENVIRONMENT_FILE: &str = ".envrc";
 
+/// Where a package says which build its programs are, from the directory
+/// above that of its programs.
+const BUILD_FILE: &str = "share/gypaete/build";
+
 /// Tells one build of a program from another, on one machine: where the
 /// file of the program really is, how long it is and when it was written.
 /// A daemon says it of the program it runs, and a client compares it with
 /// that of the program it would start a daemon with.
 ///
 /// A program that is built again where it was has another date, and one that
-/// is installed elsewhere, as every build is by Nix, has another place.
+/// is installed elsewhere, as every build is by Nix, has another place. A
+/// package can say by itself which build its programs are, in
+/// [`BUILD_FILE`]: one that is made again of the same programs, as Nix does
+/// at each commit, which it writes beside them, is then the same build.
 /// `None` when the file cannot be looked at, such as a name that is only
 /// found on the `PATH`.
 pub fn build_of(program: &Path) -> Option<String> {
     let file = std::fs::canonicalize(program).ok()?;
+    let package = file.parent().and_then(Path::parent);
+    if let Some(said) =
+        package.and_then(|package| std::fs::read_to_string(package.join(BUILD_FILE)).ok())
+        && !said.trim().is_empty()
+    {
+        return Some(said.trim().to_owned());
+    }
     let about = std::fs::metadata(&file).ok()?;
     let written = about.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
     Some(format!(
@@ -507,6 +521,36 @@ mod tests {
                 .mode();
             assert_eq!(mode & 0o777, 0o700, "{}", path.display());
         }
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn a_package_says_which_build_its_programs_are() {
+        let base = std::env::temp_dir().join(format!("gypaete-package-{}", std::process::id()));
+        let package = |name: &str, build: &str| {
+            let root = base.join(name);
+            std::fs::create_dir_all(root.join("bin")).expect("create");
+            std::fs::create_dir_all(root.join("share/gypaete")).expect("create");
+            std::fs::write(root.join(BUILD_FILE), build).expect("write");
+            let program = root.join("bin/gypaete");
+            std::fs::write(&program, name).expect("write");
+            build_of(&program)
+        };
+        assert_eq!(
+            package("one", "abc-programs\n").as_deref(),
+            Some("abc-programs")
+        );
+        assert_eq!(
+            package("two", "abc-programs\n"),
+            package("one", "abc-programs\n")
+        );
+        assert_ne!(
+            package("three", "def-programs\n"),
+            package("one", "abc-programs\n")
+        );
+        // One that says nothing is told by its file.
+        let empty = package("four", "\n").expect("a file has a build");
+        assert!(empty.contains("four/bin/gypaete"), "{empty}");
         let _ = std::fs::remove_dir_all(base);
     }
 
