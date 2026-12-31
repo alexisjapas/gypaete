@@ -16,7 +16,7 @@ mod text;
 mod words;
 
 pub use crate::folder::{
-    DIRECTORY, Entry, MOST_BYTES, Topics, TopicsError, is_name, name_of, name_of_file, on,
+    DIRECTORY, Entry, Held, MOST_BYTES, Topics, TopicsError, is_name, name_of, name_of_file, on,
 };
 pub use crate::layout::Layout;
 pub use crate::roadmap::{Known, Live, Roadmap, Standing, State};

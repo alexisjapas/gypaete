@@ -55,7 +55,8 @@ fn a_topic_is_written_and_read_back() {
 
     let mut changed = topic;
     changed.set_stage(Stage::Design);
-    topics.write("page", &changed).expect("written");
+    let held = topics.hold().expect("held");
+    held.write("page", &changed).expect("written");
     assert_eq!(topics.read("page").expect("read"), changed);
     // Nothing is left beside it.
     let files = fs::read_dir(tree.0.join(DIRECTORY)).expect("the folder");
@@ -193,4 +194,31 @@ fn a_folder_that_a_link_leads_out_of_the_tree_is_neither_read_nor_changed() {
     std::os::unix::fs::symlink("../docs/topics", tree.0.join(DIRECTORY)).expect("a link");
     tree.topics().create("page", &topic).expect("created");
     assert_eq!(tree.topics().names().expect("read"), ["page"]);
+}
+
+#[test]
+fn what_is_changed_at_the_same_moment_is_all_kept() {
+    let tree = Tree::new();
+    tree.put("page.md", "# Page\n\n- Stage: idea\n\nWhy.\n");
+    std::thread::scope(|scope| {
+        for writer in 0..8 {
+            let topics = tree.topics();
+            scope.spawn(move || {
+                for step in 0..10 {
+                    let held = topics.hold().expect("held");
+                    let mut topic = held.read("page").expect("read");
+                    topic.add_step(&format!("step {step} of {writer}"));
+                    held.write("page", &topic).expect("written");
+                }
+            });
+        }
+    });
+    let topic = tree.topics().read("page").expect("read");
+    assert_eq!(topic.steps().len(), 80);
+    // Nothing is left there, and nothing is made where there is no folder.
+    let files = fs::read_dir(tree.0.join(DIRECTORY)).expect("the folder");
+    assert_eq!(files.count(), 1);
+    let none = Tree::new();
+    drop(none.topics().hold().expect("nothing to hold"));
+    assert!(!none.0.join(DIRECTORY).exists());
 }

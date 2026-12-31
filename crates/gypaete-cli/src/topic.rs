@@ -428,12 +428,15 @@ impl Here {
         change: impl FnOnce(&mut Topic) -> Result<(), String>,
     ) -> Result<(), String> {
         let name = plain_name(name);
+        // Another agent may change it at the same moment.
+        let held = self.topics.hold().map_err(explain)?;
         let mut topic = self.read(name)?;
         let before = topic.clone();
         change(&mut topic)?;
         if topic != before {
-            self.topics.write(name, &topic).map_err(explain)?;
+            held.write(name, &topic).map_err(explain)?;
         }
+        drop(held);
         print(&standing(name, &topic));
         remarks(self, name, &topic);
         Ok(())

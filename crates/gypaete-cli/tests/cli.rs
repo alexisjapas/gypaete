@@ -2143,6 +2143,19 @@ fn what_a_topic_needs_is_said_and_checked() {
     assert_eq!(topic(&["needs", "graph", "link", "--undo"]), graph);
     assert_eq!(topic(&["check"]).code, Some(0));
 
+    // Two agents can say something of one topic at the same moment.
+    std::thread::scope(|scope| {
+        for step in 0..12 {
+            let text = format!("Step {step}");
+            scope.spawn(move || topic(&["step", "page", "--add", &text]));
+        }
+    });
+    assert!(
+        topic(&["show", "page"])
+            .stdout
+            .contains("\n0 of 12 steps\n")
+    );
+
     // Those that wait for each other are read all the same.
     let round = topic(&["needs", "page", "home"]);
     assert_eq!(round.code, Some(0), "{round:?}");

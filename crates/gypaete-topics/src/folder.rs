@@ -200,9 +200,30 @@ impl Topics {
         Ok(path)
     }
 
-    /// Writes a topic that was read in its place, beside it first, so that
-    /// nobody reads half of it.
-    pub fn write(&self, name: &str, topic: &Topic) -> Result<(), TopicsError> {
+    /// Waits until nobody else changes the topics, and keeps others from it
+    /// until what is returned is dropped. A topic that is to be changed is
+    /// read after this: read before, it may be out of date once written.
+    pub fn hold(&self) -> Result<Held<'_>, TopicsError> {
+        self.check_place()?;
+        let lock = match fs::File::open(&self.directory) {
+            // Where files cannot be locked, it is as if nobody else was there.
+            Ok(folder) => folder.lock().is_ok().then_some(folder),
+            // There is nothing to change.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(source) => {
+                return Err(TopicsError::Read {
+                    path: self.directory.clone(),
+                    source,
+                });
+            }
+        };
+        Ok(Held {
+            topics: self,
+            _lock: lock,
+        })
+    }
+
+    fn write(&self, name: &str, topic: &Topic) -> Result<(), TopicsError> {
         if !can_be_read(name) {
             return Err(TopicsError::NotAName(name.to_owned()));
         }
@@ -218,6 +239,27 @@ impl Topics {
             let _ = fs::remove_file(&beside);
             TopicsError::Write { path, source }
         })
+    }
+}
+
+/// The topics of a working tree while nobody else changes them.
+#[derive(Debug)]
+pub struct Held<'a> {
+    topics: &'a Topics,
+    /// The folder itself, for no other file to be left there. Let go of when
+    /// it is closed, be it by the end of the process.
+    _lock: Option<fs::File>,
+}
+
+impl Held<'_> {
+    pub fn read(&self, name: &str) -> Result<Topic, TopicsError> {
+        self.topics.read(name)
+    }
+
+    /// Writes a topic that was read in its place, beside it first, so that
+    /// nobody reads half of it.
+    pub fn write(&self, name: &str, topic: &Topic) -> Result<(), TopicsError> {
+        self.topics.write(name, topic)
     }
 }
 
