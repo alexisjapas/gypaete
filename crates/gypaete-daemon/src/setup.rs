@@ -14,10 +14,12 @@
 mod audits;
 mod direct;
 mod facts;
+mod forge;
 mod kept;
 mod lines;
 mod look;
 mod programs;
+mod release;
 mod requests;
 mod scans;
 mod versions;
@@ -44,6 +46,12 @@ impl Repositories {
                 .map(|()| ServerReply::Ok),
             SetupAbout::Settle { key, seen } => self
                 .settle_setup(repository, &key, &seen)
+                .map(ServerReply::SetupDone),
+            SetupAbout::PlanVersion { name } => self
+                .plan_version(repository, &name)
+                .map(|plan| ServerReply::VersionPlan(Box::new(plan))),
+            SetupAbout::MakeVersion(made) => self
+                .make_version(repository, &made)
                 .map(ServerReply::SetupDone),
         }
     }

@@ -4,7 +4,7 @@ use std::process::Command;
 use std::sync::Arc;
 
 use gypaete_git::GitCli;
-use gypaete_proto::{SetupDirect, SetupDone, SetupLine};
+use gypaete_proto::{SetupDirect, SetupDone, SetupLine, VersionMade, VersionPlan};
 
 use super::look::tests::Folder;
 use super::programs::tests::stand_in;
@@ -383,4 +383,116 @@ fn cargo_is_not_run_where_the_project_says_how() {
     assert_eq!(project.direct("dependencies").runs, ["cargo audit"]);
     project.settle("dependencies").expect("it looked");
     assert_eq!(project.state("dependencies"), State::InPlace);
+}
+
+fn made(plan: &VersionPlan, push: bool) -> VersionMade {
+    VersionMade {
+        name: plan.name.clone(),
+        head: plan.head.clone(),
+        notes: plan.notes.clone(),
+        push,
+    }
+}
+
+#[test]
+fn a_version_is_marked_with_what_was_shown_and_only_then() {
+    let project = Project::new("version");
+    let plan = |name: &str| project.all.plan_version("app", name).expect("planned");
+    assert!(project.all.plan_version("app", "").is_err());
+    project.commit("first");
+    let first = plan("");
+    assert_eq!((first.name.as_str(), first.last.as_str()), ("v0.1.0", ""));
+    assert_eq!(first.notes, "v0.1.0\n\n- first");
+    assert_eq!((first.leaves.as_str(), first.starts.as_str()), ("", ""));
+    // To plan it writes nothing.
+    assert_eq!(project.git(&["tag"]), "");
+
+    // Something came since it was shown.
+    project.commit("feat: more");
+    let refused = project.all.make_version("app", &made(&first, false));
+    assert!(refused.is_err_and(|error| error.message.contains("nothing was marked")));
+    assert_eq!(project.git(&["tag"]), "");
+    let done = project.all.make_version("app", &made(&plan(""), false));
+    assert_eq!(
+        done.expect("made").said,
+        "v0.1.0 is marked, on this computer only."
+    );
+    let text = project.git(&["tag", "--list", "--format=%(objecttype) %(contents)"]);
+    assert_eq!(text, "tag v0.1.0\n\n- feat: more\n- first");
+    assert!(!plan("v0.1.0").trouble.is_empty() && !plan("a b").trouble.is_empty());
+    assert_eq!(plan("").remarks, ["Nothing came since v0.1.0."]);
+    assert!(
+        project
+            .all
+            .make_version("app", &made(&plan("v0.1.0"), false))
+            .is_err()
+    );
+
+    // Nowhere to send it: it is not marked either.
+    let refused = project.all.make_version("app", &made(&plan(""), true));
+    assert!(refused.is_err());
+    assert_eq!(project.git(&["tag"]), "v0.1.0");
+}
+
+#[test]
+fn a_version_says_what_leaves_and_what_it_starts_and_is_sent_when_asked() {
+    let project = Project::new("sent");
+    project.write("Cargo.toml", "[package]\nversion = \"0.3.0\"\n");
+    project.write(
+        ".github/workflows/ci.yml",
+        "on:\n  push:\n    branches: [main]\n",
+    );
+    project.write(
+        ".github/workflows/release.yml",
+        "on:\n  push:\n    tags: ['v*']\n",
+    );
+    project.commit("first");
+    project.git(&["tag", "v0.2.0"]);
+    let hub = project.at("hub.git").display().to_string();
+    project.git(&["init", "--quiet", "--bare", &hub]);
+    project.git(&["remote", "add", "origin", &hub]);
+    project.git(&["push", "--quiet", "origin", "main"]);
+    project.commit("fix: less");
+
+    let plan = |name: &str| project.all.plan_version("app", name).expect("planned");
+    let shown = plan("");
+    assert_eq!(shown.name, "v0.3.0");
+    assert_eq!(shown.names[0].what, "As Cargo.toml says");
+    assert_eq!(shown.remarks, [""; 0]);
+    assert!(
+        shown.leaves.contains("1 commit that is not"),
+        "{}",
+        shown.leaves
+    );
+    assert!(shown.starts.contains("release.yml starts") && !shown.starts.contains("ci.yml"));
+    // Another number is not the one of the file, and what starts is asked
+    // for that name.
+    let other = plan("0.2.1");
+    assert_eq!(other.remarks, ["Cargo.toml says 0.3.0, and not 0.2.1."]);
+    assert!(
+        other
+            .agent
+            .is_some_and(|agent| agent.request.contains("0.2.1"))
+    );
+    assert!(other.starts.starts_with("Nothing starts"));
+
+    // On another branch, and with changes, it says so.
+    project.git(&["switch", "--quiet", "--create", "next"]);
+    project.write("Cargo.toml", "[package]\nversion = \"0.3.0\"\n# more\n");
+    let remarks = plan("").remarks;
+    assert!(remarks[0].contains("on next") && remarks[1].contains("not committed"));
+
+    let done = project.all.make_version("app", &made(&plan(""), true));
+    assert_eq!(done.expect("sent").said, "v0.3.0 is marked, and is online.");
+    let there = project.git(&["ls-remote", &hub]);
+    assert!(there.contains("refs/tags/v0.3.0") && !there.contains("refs/heads/next"));
+
+    // One that cannot be sent is marked all the same, and that is said.
+    std::fs::remove_dir_all(&hub).expect("removed");
+    let refused = project
+        .all
+        .make_version("app", &made(&plan("v0.4.0"), true));
+    let why = refused.expect_err("nobody is there").message;
+    assert!(why.contains("marked on this computer") && why.contains("git push origin v0.4.0"));
+    assert!(project.git(&["tag"]).contains("v0.4.0"));
 }

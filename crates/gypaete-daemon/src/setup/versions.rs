@@ -44,6 +44,10 @@ impl Version {
     fn rank(&self) -> (&[u64], bool) {
         (&self.numbers, self.suffix.is_empty())
     }
+
+    pub(super) fn is_after(&self, other: &Self) -> bool {
+        self.rank() > other.rank()
+    }
 }
 
 /// The last version among the tags of a commit, which are given with the last

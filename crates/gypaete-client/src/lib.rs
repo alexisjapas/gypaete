@@ -52,7 +52,7 @@ pub use gypaete_proto::{
     SessionId, SessionInfo, SessionReview, Setup, SetupAgent, SetupDirect, SetupDone, SetupLine,
     SetupState, SetupWrite, Sheet, StartSession, Status, Tell, Together, TogetherMember,
     TogetherRequest, TogetherStep, TopicFile, TopicFiles, Update, UpdateStep, Usage, UsageLimit,
-    Verdict, WorktreeChanges, WorktreeInfo,
+    Verdict, VersionMade, VersionName, VersionPlan, WorktreeChanges, WorktreeInfo,
 };
 
 pub use crate::computers::{
@@ -680,6 +680,29 @@ impl Client {
     ) -> Result<SetupDone, ClientError> {
         let (key, seen) = (key.to_owned(), seen.to_owned());
         match self.about_setup(repository, SetupAbout::Settle { key, seen })? {
+            ServerReply::SetupDone(done) => Ok(done),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// What marking a version of a repository with a tag would do. Without a
+    /// name, the likeliest one is taken. Nothing is written.
+    pub fn plan_version(&self, repository: &str, name: &str) -> Result<VersionPlan, ClientError> {
+        let name = name.to_owned();
+        match self.about_setup(repository, SetupAbout::PlanVersion { name })? {
+            ServerReply::VersionPlan(plan) => Ok(*plan),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// Marks a version as the user agreed to it. It can wait for another
+    /// machine when it is sent.
+    pub fn make_version(
+        &self,
+        repository: &str,
+        made: VersionMade,
+    ) -> Result<SetupDone, ClientError> {
+        match self.about_setup(repository, SetupAbout::MakeVersion(made))? {
             ServerReply::SetupDone(done) => Ok(done),
             other => Err(unexpected(other)),
         }

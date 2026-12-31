@@ -24,7 +24,7 @@ use crate::overview::{Overview, overview_from_wire, overview_to_wire};
 use crate::pictures::{self, Pictures, ReadPicture};
 use crate::questions::{self, Document, QuestionList, QuestionRequest};
 use crate::review::{self, Card, PointAnswer, Review, ReviewNews, Verdict};
-use crate::setup::{self, Setup, SetupDone, SetupRequest};
+use crate::setup::{self, Setup, SetupDone, SetupRequest, VersionPlan};
 use crate::together::{
     Combination, MergedTogether, Together, TogetherRequest, combination_from_wire,
     combination_to_wire, merged_from_wire, merged_to_wire, request_from_wire, request_to_wire,
@@ -1108,6 +1108,7 @@ pub enum ServerReply {
     Decisions(DecisionList),
     Setup(Setup),
     SetupDone(SetupDone),
+    VersionPlan(Box<VersionPlan>),
     Activity(Activity),
     Combination(Combination),
     /// The lines from the first one asked for on; none when the terminal
@@ -1893,6 +1894,7 @@ impl WireMessage for ServerMessage {
                     ServerReply::Decisions(list) => Body::Decisions(decisions::list_to_wire(list)),
                     ServerReply::Setup(told) => Body::Setup(setup::setup_to_wire(told)),
                     ServerReply::SetupDone(done) => Body::SetupDone(setup::done_to_wire(done)),
+                    ServerReply::VersionPlan(plan) => Body::VersionPlan(setup::plan_to_wire(plan)),
                     ServerReply::Activity(activity) => Body::Activity(activity_to_wire(activity)),
                     ServerReply::ChangedLines(lines) => Body::ChangedLines(lines_to_wire(lines)),
                     ServerReply::Picture(png) => Body::Picture(wire::Picture { png: png.clone() }),
@@ -2080,6 +2082,10 @@ impl WireMessage for ServerMessage {
             Some(Body::Setup(told)) => reply(ServerReply::Setup(setup::setup_from_wire(told))),
             Some(Body::SetupDone(done)) => {
                 reply(ServerReply::SetupDone(setup::done_from_wire(done)))
+            }
+            Some(Body::VersionPlan(plan)) => {
+                let plan = setup::plan_from_wire(plan);
+                reply(ServerReply::VersionPlan(Box::new(plan)))
             }
             Some(Body::Decisions(list)) => {
                 reply(ServerReply::Decisions(decisions::list_from_wire(list)))
@@ -2744,7 +2750,10 @@ mod tests {
     use crate::changes::{ChangedFile, ChangedLine, FileChange, FileExtent, LineChange};
     use crate::framing::{Receiver, Sender};
     use crate::overview::{Apart, BranchOverview, Readme, TopicFile, TopicFiles};
-    use crate::setup::{SetupAbout, SetupAgent, SetupDirect, SetupLine, SetupState, SetupWrite};
+    use crate::setup::{
+        SetupAbout, SetupAgent, SetupDirect, SetupLine, SetupState, SetupWrite, VersionMade,
+        VersionName,
+    };
     use crate::together::{
         Candidate, CombinedMember, Conflict, MergeTogether, TogetherMember, TogetherStep,
     };
@@ -3120,6 +3129,21 @@ mod tests {
                     seen: "1f".to_owned(),
                 },
             }),
+            ClientRequest::Setup(SetupRequest {
+                repository: "gypaete".to_owned(),
+                about: SetupAbout::PlanVersion {
+                    name: "v0.3.0".to_owned(),
+                },
+            }),
+            ClientRequest::Setup(SetupRequest {
+                repository: "gypaete".to_owned(),
+                about: SetupAbout::MakeVersion(VersionMade {
+                    name: "v0.3.0".to_owned(),
+                    head: "16e6af1".to_owned(),
+                    notes: "The third.".to_owned(),
+                    push: true,
+                }),
+            }),
             ClientRequest::NextActivity { seen: 7 },
             ClientRequest::AgentEvent {
                 session: SessionId::new("3"),
@@ -3415,6 +3439,26 @@ mod tests {
                 since_reviewed: 2,
             }),
             ServerReply::Overview(Box::default()),
+            ServerReply::VersionPlan(Box::default()),
+            ServerReply::VersionPlan(Box::new(VersionPlan {
+                name: "v0.3.0".to_owned(),
+                names: vec![VersionName {
+                    name: "v0.3.0".to_owned(),
+                    what: "Something new".to_owned(),
+                }],
+                last: "v0.2.0".to_owned(),
+                head: "16e6af1".to_owned(),
+                branch: "main".to_owned(),
+                notes: "v0.3.0\n\n- feat: more\n".to_owned(),
+                remarks: vec!["Cargo.toml says 0.2.0.".to_owned()],
+                trouble: "It is there already.".to_owned(),
+                leaves: "It goes to host.example.".to_owned(),
+                starts: "Nothing starts.".to_owned(),
+                agent: Some(SetupAgent {
+                    branch: "version".to_owned(),
+                    request: "Change the number.".to_owned(),
+                }),
+            })),
             ServerReply::SetupDone(SetupDone {
                 said: "It is written.".to_owned(),
                 worktree: "licence".to_owned(),

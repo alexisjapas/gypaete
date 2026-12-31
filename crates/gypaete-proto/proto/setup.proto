@@ -15,6 +15,10 @@ message SetupRequest {
     SkipSetup skip = 3;
     // Reply: `SetupDone`.
     SettleSetup settle = 4;
+    // Reply: `VersionPlan`.
+    PlanVersion plan_version = 5;
+    // Reply: `SetupDone`.
+    MakeVersion make_version = 6;
   }
 }
 
@@ -32,6 +36,53 @@ message SettleSetup {
   // `SetupDirect.seen` of what the user agreed to: what would now be done is
   // refused when it is something else.
   string seen = 2;
+}
+
+// What marking a version with a tag would do. Nothing is written.
+message PlanVersion {
+  // Its name; empty for the likeliest one.
+  string name = 1;
+}
+
+message MakeVersion {
+  string name = 1;
+  // `VersionPlan.head` of what the user was shown: it is refused when
+  // something was committed since.
+  string head = 2;
+  // The text it holds.
+  string notes = 3;
+  // Send it to the remote as well.
+  bool push = 4;
+}
+
+message VersionPlan {
+  string name = 1;
+  // The names that are proposed, the likeliest first.
+  repeated VersionName names = 2;
+  // The last version; empty when there is none.
+  string last = 3;
+  // The commit that would be marked, and the branch it is on.
+  string head = 4;
+  string branch = 5;
+  // The text it would hold, which the user can change before: what came
+  // since the last version.
+  string notes = 6;
+  // What is good to know before, each in a sentence.
+  repeated string remarks = 7;
+  // Why it cannot be made with this name; empty when it can.
+  string trouble = 8;
+  // What leaves the computer if it is sent, and what that starts there;
+  // empty where there is nowhere to send it.
+  string leaves = 9;
+  string starts = 10;
+  // An agent can make the files of the project say the same.
+  SetupAgent agent = 11;
+}
+
+message VersionName {
+  string name = 1;
+  // What it is for, in a few words.
+  string what = 2;
 }
 
 message SetupDone {

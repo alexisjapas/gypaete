@@ -21,6 +21,57 @@ pub enum SetupAbout {
     /// is that of what they were shown. Answered with
     /// [`crate::ServerReply::SetupDone`].
     Settle { key: String, seen: String },
+    /// What marking a version with a tag would do; without a name, the
+    /// likeliest one is taken. Nothing is written. Answered with
+    /// [`crate::ServerReply::VersionPlan`].
+    PlanVersion { name: String },
+    /// Mark a version. Answered with [`crate::ServerReply::SetupDone`].
+    MakeVersion(VersionMade),
+}
+
+/// A version the user agreed to mark.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct VersionMade {
+    pub name: String,
+    /// [`VersionPlan::head`] of what they were shown: it is refused when
+    /// something was committed since.
+    pub head: String,
+    /// The text it holds.
+    pub notes: String,
+    /// Send it to the remote as well.
+    pub push: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct VersionPlan {
+    pub name: String,
+    /// The names that are proposed, the likeliest first.
+    pub names: Vec<VersionName>,
+    /// The last version; empty when there is none.
+    pub last: String,
+    /// The commit that would be marked, and the branch it is on.
+    pub head: String,
+    pub branch: String,
+    /// The text it would hold, which the user can change before: what came
+    /// since the last version.
+    pub notes: String,
+    /// What is good to know before, each in a sentence.
+    pub remarks: Vec<String>,
+    /// Why it cannot be made with this name; empty when it can.
+    pub trouble: String,
+    /// What leaves the computer if it is sent, and what that starts there;
+    /// empty where there is nowhere to send it.
+    pub leaves: String,
+    pub starts: String,
+    /// An agent can make the files of the project say the same.
+    pub agent: Option<SetupAgent>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct VersionName {
+    pub name: String,
+    /// What it is for, in a few words.
+    pub what: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -137,6 +188,60 @@ fn state_from_wire(state: wire::SetupState) -> SetupState {
     }
 }
 
+fn agent_to_wire(agent: &SetupAgent) -> wire::SetupAgent {
+    wire::SetupAgent {
+        branch: agent.branch.clone(),
+        request: agent.request.clone(),
+    }
+}
+
+fn agent_from_wire(agent: wire::SetupAgent) -> SetupAgent {
+    SetupAgent {
+        branch: agent.branch,
+        request: agent.request,
+    }
+}
+
+pub(crate) fn plan_to_wire(plan: &VersionPlan) -> wire::VersionPlan {
+    let names = plan.names.iter().map(|one| wire::VersionName {
+        name: one.name.clone(),
+        what: one.what.clone(),
+    });
+    wire::VersionPlan {
+        name: plan.name.clone(),
+        names: names.collect(),
+        last: plan.last.clone(),
+        head: plan.head.clone(),
+        branch: plan.branch.clone(),
+        notes: plan.notes.clone(),
+        remarks: plan.remarks.clone(),
+        trouble: plan.trouble.clone(),
+        leaves: plan.leaves.clone(),
+        starts: plan.starts.clone(),
+        agent: plan.agent.as_ref().map(agent_to_wire),
+    }
+}
+
+pub(crate) fn plan_from_wire(plan: wire::VersionPlan) -> VersionPlan {
+    let names = plan.names.into_iter().map(|one| VersionName {
+        name: one.name,
+        what: one.what,
+    });
+    VersionPlan {
+        name: plan.name,
+        names: names.collect(),
+        last: plan.last,
+        head: plan.head,
+        branch: plan.branch,
+        notes: plan.notes,
+        remarks: plan.remarks,
+        trouble: plan.trouble,
+        leaves: plan.leaves,
+        starts: plan.starts,
+        agent: plan.agent.map(agent_from_wire),
+    }
+}
+
 fn line_to_wire(line: &SetupLine) -> wire::SetupLine {
     wire::SetupLine {
         key: line.key.clone(),
@@ -149,10 +254,7 @@ fn line_to_wire(line: &SetupLine) -> wire::SetupLine {
         implies: line.implies.clone(),
         needs: line.needs.clone(),
         skipped: line.skipped,
-        agent: line.agent.as_ref().map(|agent| wire::SetupAgent {
-            branch: agent.branch.clone(),
-            request: agent.request.clone(),
-        }),
+        agent: line.agent.as_ref().map(agent_to_wire),
         direct: line.direct.as_ref().map(direct_to_wire),
         under_way: line.under_way.clone(),
     }
@@ -215,10 +317,7 @@ fn line_from_wire(line: wire::SetupLine) -> SetupLine {
         implies: line.implies,
         needs: line.needs,
         skipped: line.skipped,
-        agent: line.agent.map(|agent| SetupAgent {
-            branch: agent.branch,
-            request: agent.request,
-        }),
+        agent: line.agent.map(agent_from_wire),
         direct: line.direct.map(direct_from_wire),
         under_way: line.under_way,
     }
@@ -248,6 +347,15 @@ pub(crate) fn request_to_wire(request: &SetupRequest) -> wire::SetupRequest {
             key: key.clone(),
             seen: seen.clone(),
         }),
+        SetupAbout::PlanVersion { name } => {
+            Body::PlanVersion(wire::PlanVersion { name: name.clone() })
+        }
+        SetupAbout::MakeVersion(made) => Body::MakeVersion(wire::MakeVersion {
+            name: made.name.clone(),
+            head: made.head.clone(),
+            notes: made.notes.clone(),
+            push: made.push,
+        }),
     };
     wire::SetupRequest {
         repository: request.repository.clone(),
@@ -268,6 +376,13 @@ pub(crate) fn request_from_wire(request: wire::SetupRequest) -> Option<SetupRequ
             key: settle.key,
             seen: settle.seen,
         },
+        Body::PlanVersion(plan) => SetupAbout::PlanVersion { name: plan.name },
+        Body::MakeVersion(made) => SetupAbout::MakeVersion(VersionMade {
+            name: made.name,
+            head: made.head,
+            notes: made.notes,
+            push: made.push,
+        }),
     };
     Some(SetupRequest {
         repository: request.repository,

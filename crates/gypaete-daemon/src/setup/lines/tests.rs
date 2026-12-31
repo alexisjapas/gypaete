@@ -7,6 +7,7 @@ use crate::setup::scans::Scans;
 fn bare() -> Facts {
     Facts {
         branch: "main".to_owned(),
+        head: "a1".to_owned(),
         commits: Some(1),
         remotes: Some(Vec::new()),
         licence: Found::NotThere,

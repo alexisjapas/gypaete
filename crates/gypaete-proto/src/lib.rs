@@ -70,7 +70,7 @@ pub use review::{
 };
 pub use setup::{
     Setup, SetupAbout, SetupAgent, SetupDirect, SetupDone, SetupLine, SetupRequest, SetupState,
-    SetupWrite,
+    SetupWrite, VersionMade, VersionName, VersionPlan,
 };
 pub use together::{
     Candidate, Combination, CombinedMember, Conflict, MergeTogether, MergedTogether, Together,

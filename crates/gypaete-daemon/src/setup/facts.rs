@@ -104,6 +104,8 @@ pub(super) struct Written {
 #[derive(Clone, Debug)]
 pub(super) struct Facts {
     pub(super) branch: String,
+    /// The last commit of the branch; empty when there is none.
+    pub(super) head: String,
     /// How many commits there are; `None` when git could not tell.
     pub(super) commits: Option<u64>,
     /// The remotes, by name, with where they are when that is another
@@ -275,6 +277,7 @@ impl Facts {
             .collect();
         Ok(Self {
             branch: main.branch.clone().unwrap_or_default(),
+            head: head.unwrap_or_default().to_owned(),
             commits,
             remotes,
             licence,

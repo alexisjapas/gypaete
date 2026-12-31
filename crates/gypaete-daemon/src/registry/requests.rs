@@ -412,8 +412,10 @@ impl Registry {
             }
             ClientRequest::Setup(setup) => {
                 let work = match setup.about {
-                    SetupAbout::Read | SetupAbout::Skip { .. } => Work::Reads,
-                    SetupAbout::Settle { .. } => Work::Changes,
+                    SetupAbout::Read | SetupAbout::Skip { .. } | SetupAbout::PlanVersion { .. } => {
+                        Work::Reads
+                    }
+                    SetupAbout::Settle { .. } | SetupAbout::MakeVersion(_) => Work::Changes,
                 };
                 self.work(request, work, move |all| all.about_setup(setup));
             }

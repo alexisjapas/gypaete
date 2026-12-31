@@ -205,6 +205,7 @@ message ServerMessage {
     DecisionList decisions = 61;
     Setup setup = 65;
     SetupDone setup_done = 66;
+    VersionPlan version_plan = 67;
     QuestionList questions = 70;
     uint64 number = 71;
     Document document = 72;
