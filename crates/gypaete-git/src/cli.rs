@@ -8,7 +8,8 @@ use std::sync::OnceLock;
 
 use crate::{
     Against, Branches, Change, Changes, Checkout, Combined, Git, GitError, Lines, MINIMUM_VERSION,
-    Made, MergeCommit, Part, Published, Remote, Tag, TreeFile, Version, Worktree, porcelain,
+    Made, MergeCommit, Part, Published, Remote, Tag, Tagging, TreeFile, Version, Worktree,
+    porcelain,
 };
 
 /// Variables that point git at a repository. Whoever started the daemon may
@@ -491,6 +492,43 @@ impl Git for GitCli {
 
     fn main_branch(&self, directory: &Path, remote: &str) -> Result<Option<String>, GitError> {
         self.find_main_branch(directory, remote)
+    }
+
+    fn can_tag(&self, directory: &Path, name: &str) -> Result<Tagging, GitError> {
+        // Git reads a name that starts with a dash as an option.
+        if name.is_empty() || name.starts_with('-') {
+            return Ok(Tagging::NotAName);
+        }
+        let reference = format!("refs/tags/{name}");
+        let named = self.git(None, ["check-ref-format", &reference])?;
+        if !named.status.success() {
+            return Ok(Tagging::NotAName);
+        }
+        let args = ["show-ref", "--verify", "--quiet", &reference];
+        let output = self.git(Some(directory), args)?;
+        match output.status.code() {
+            Some(0) => Ok(Tagging::Exists),
+            Some(1) => Ok(Tagging::Possible),
+            _ => Err(GitError::Refused(said(&output.stderr))),
+        }
+    }
+
+    fn tag(
+        &self,
+        directory: &Path,
+        name: &str,
+        commit: &str,
+        message: &str,
+    ) -> Result<(), GitError> {
+        // A line of the message that starts with `#` is no remark.
+        let how = ["tag", "--annotate", "--cleanup=whitespace", "--message"];
+        let what = [message, "--", name, commit];
+        let output = self.git(Some(directory), how.iter().chain(&what))?;
+        refusal(&output)
+    }
+
+    fn push_tag(&self, directory: &Path, remote: &str, name: &str) -> Result<(), GitError> {
+        self.send_tag(directory, remote, name)
     }
 }
 

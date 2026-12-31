@@ -152,6 +152,16 @@ pub struct Tag {
     pub made_at: i64,
 }
 
+/// Whether a tag can be made with a name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tagging {
+    Possible,
+    /// There is one of this name.
+    Exists,
+    /// Git allows no such name.
+    NotAName,
+}
+
 /// A merge commit to make, of what [`Git::combine`] found.
 #[derive(Clone, Copy, Debug)]
 pub struct MergeCommit<'a> {
@@ -531,5 +541,32 @@ pub trait Git: Send + Sync + fmt::Debug + 'static {
     fn main_branch(&self, directory: &Path, remote: &str) -> Result<Option<String>, GitError> {
         let _ = (directory, remote);
         Err(GitError::Refused("this git cannot read refs".to_owned()))
+    }
+
+    /// Whether a tag can have this name, and is not there yet.
+    fn can_tag(&self, directory: &Path, name: &str) -> Result<Tagging, GitError> {
+        let _ = (directory, name);
+        Err(GitError::Refused("this git cannot read tags".to_owned()))
+    }
+
+    /// Marks `commit` with a tag that holds `message`, on this computer only.
+    /// Signing and identity are those of the configuration; nothing can ask
+    /// on a terminal.
+    fn tag(
+        &self,
+        directory: &Path,
+        name: &str,
+        commit: &str,
+        message: &str,
+    ) -> Result<(), GitError> {
+        let _ = (directory, name, commit, message);
+        Err(GitError::Refused("this git cannot tag".to_owned()))
+    }
+
+    /// Sends a tag to a remote, with the commits it leads to that are not
+    /// there. It is given up when the other machine does not answer.
+    fn push_tag(&self, directory: &Path, remote: &str, name: &str) -> Result<(), GitError> {
+        let _ = (directory, remote, name);
+        Err(GitError::Refused("this git cannot push".to_owned()))
     }
 }

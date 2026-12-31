@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use gypaete_git::{
     Against, Change, Changes, Checkout, Combined, Extent, Git, GitCli, GitError, LineKind, Lines,
-    MergeCommit, Part, Published, Worktree,
+    MergeCommit, Part, Published, Tagging, Worktree,
 };
 
 /// A directory that goes away with the test, holding one repository with
@@ -1320,4 +1320,34 @@ fn what_a_repository_has_around_its_branches_is_told() {
     fixture.run(&["remote", "set-head", "origin", "main"]);
     let main = git.main_branch(&repo, "origin").expect("told");
     assert_eq!(main.as_deref(), Some("main"));
+}
+
+#[test]
+fn a_tag_holds_its_message_and_stays_here_until_it_is_sent() {
+    let fixture = Fixture::new();
+    let (repo, git) = (fixture.repo(), &fixture.git);
+    fixture.run(&["config", "user.name", "Test"]);
+    fixture.run(&["config", "user.email", "test@example.org"]);
+    let can = |name: &str| git.can_tag(&repo, name).expect("git answers");
+    for name in ["", "-d", "a b", "v1..0", "v1.lock"] {
+        assert_eq!(can(name), Tagging::NotAName, "{name:?}");
+    }
+    assert_eq!(can("v0.1.0"), Tagging::Possible);
+    let first = fixture.run(&["rev-parse", "HEAD"]);
+    fixture.commit("feat: more");
+    let message = "The first\n\n# As it is\n- one";
+    git.tag(&repo, "v0.1.0", &first, message).expect("made");
+    assert_eq!(can("v0.1.0"), Tagging::Exists);
+    assert!(git.tag(&repo, "v0.1.0", "HEAD", "again").is_err());
+    let told = fixture.run(&["tag", "--list", "--format=%(contents)", "v0.1.0"]);
+    assert_eq!(told.trim(), message);
+    assert_eq!(fixture.run(&["rev-parse", "v0.1.0^{commit}"]), first);
+
+    let hub = fixture.root.join("hub.git");
+    let hub = hub.to_str().expect("a readable path");
+    fixture.run(&["init", "--quiet", "--bare", hub]);
+    fixture.run(&["remote", "add", "origin", hub]);
+    git.push_tag(&repo, "origin", "v0.1.0").expect("sent");
+    let there = fixture.run(&["ls-remote", hub]);
+    assert!(there.contains("refs/tags/v0.1.0") && !there.contains("refs/heads"));
 }

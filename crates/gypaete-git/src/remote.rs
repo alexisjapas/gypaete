@@ -139,6 +139,24 @@ impl GitCli {
         refusal(&output)
     }
 
+    pub(crate) fn send_tag(
+        &self,
+        directory: &Path,
+        remote: &str,
+        name: &str,
+    ) -> Result<(), GitError> {
+        self.check_version()?;
+        let mut command = self.command(Some(directory));
+        let refspec = format!("refs/tags/{name}:refs/tags/{name}");
+        command
+            .args(["push", "--quiet", "--", remote, &refspec])
+            // Git and ssh would open a window of their own to ask. What a
+            // credential helper or an agent holds is used all the same.
+            .env("GIT_ASKPASS", "true")
+            .env("SSH_ASKPASS_REQUIRE", "never");
+        within(FETCH, command)
+    }
+
     pub(crate) fn fetch_remotes(&self, directory: &Path, attended: bool) -> Result<bool, GitError> {
         self.check_version()?;
         let before = self.list_published(directory)?;
