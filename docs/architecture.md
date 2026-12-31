@@ -362,7 +362,7 @@ not the runtime directory: `$GYPAETE_DATA_DIR` if set, else
 | `repositories.json` | The repositories the daemon was told about: a name and the path of the main working tree, for each, in the order of the list, and the names of its other worktrees in theirs. For each, the commits of its history that have no parent, asked of git once, which is how another computer finds the same repository (ADR-0052). Also whether its work is reviewed, and whether leaks are looked for. Written beside itself and renamed, so that it is never read half written. |
 | `theme` | The theme the window was left in, `light` or `dark`. Written by the window, not by the daemon. |
 | `list` | The width the user gave the list of the window, in pixels, and `folded` when it was left folded. Written by the window, not by the daemon. |
-| `settings` | Who draws the title and the buttons of the window (`frame desktop`, `own` or `bare`), whether anything moves in it (`animations on` or `off`), whether the remotes are fetched (`fetches on` or `off`), whether the user was told that nothing looks for leaks (`knows-no-scanner on`), and the zoom in percent (`zoom 125`). Written by the window, not by the daemon, once a choice is made. |
+| `settings` | Who draws the title and the buttons of the window (`frame desktop`, `own` or `bare`), whether anything moves in it (`animations on` or `off`), whether the remotes are fetched (`fetches on` or `off`), the computers where the user was told that nothing looks for leaks (a line `knows-no-scanner loft` for each, without a name for this one), and the zoom in percent (`zoom 125`). Written by the window, not by the daemon, once a choice is made. |
 | `window.json` | How the last window was left: its size and whether it filled the screen, the tab it showed, or that it showed the page of a project or that of all projects, whether topics are a board there, the tabs that were looked at, the pages of each working tree in their order, which turns of agents were read, of which commits the changes were opened, the comments on them that were not sent, the answers to questions that were not, which review in words was on the screen last, and the points of reviews the user said do not matter. Written by the window, not by the daemon, half a second after one of them changed and when it closes. Written beside itself and renamed. What cannot be read of it is as if it were not there. |
 | `repositories.lock` | Locked while that list is changed, so that two daemons sharing the directory do not lose each other's change. |
 | `agents.json` | Which agents the user wants offered where one is started, and which one is preferred ([ADR-0025](adr/0025-the-daemon-knows-which-agents-are-offered.md)). Not there until a choice is made. Written beside itself and renamed. A file that cannot be read is left as it is: the agents are not listed until it is dealt with. |
@@ -1329,7 +1329,15 @@ command line, and from the window for what is said at the end:
   does any merge or push it is asked for, and it is the window that looks before
   it asks, and shows the kind and the place of what is found, never what it is.
   A merge asked for while it is still looked at goes once nothing is found, or at
-  once if the user agrees again.
+  once if the user agrees again; when something is found, or it could not be
+  looked at, it stops at the question.
+  - `Leaks` says who looked, by which rules of the repository, which files were
+    not read, and why it could not look, so that nothing found is never taken for
+    more than it is. `leaks.rs` has a copy of the names that Betterleaks 1.10
+    passes over, which it does not report: to be compared when it is updated.
+  - `PushBranch` can name a commit: that one is pushed, whatever the branch became,
+    and `Pushed` says how many come after it. The window names the one that was
+    looked at.
   - What is looked at is named by commits: that of the worktree less the main one
     for a merge, and for a push that of the branch less all that git last heard
     of the remote. What a merge commit adds is what its sides do not make by
@@ -1343,18 +1351,22 @@ command line, and from the window for what is said at the end:
     read.
   - `.gypaete/scan` of the main working tree, never that of the worktree, takes its
     place. It is given the commits as arguments: no shell reads anything of the
-    repository.
+    repository. Its environment is that of the window that asks, when it is on the
+    same computer, and otherwise that of the daemon.
   - The words of the user are looked for by the daemon itself, in what
     `Git::added` reads of `git log`, line after line. Betterleaks reads neither the
     messages of commits nor the names of their authors, so that only these words
     are looked for in messages, and nothing in the names of authors.
-  - All of it has 30 seconds, then its processes are ended. What is read of a
-    program is bounded, and what it writes is not logged.
+  - All of it has 30 seconds, whether or not a program closes its outputs. The
+    whole process group is ended then, and also what a program leaves behind when
+    it ends. Its temporary files go in a directory of its own, which is removed.
+    What is read of a program is bounded, and what it writes is not logged.
   - Several merged at once are looked at again once tested, just before the main
     working tree moves, less the commits whose leaks the user had in front of
     them (`MergeTogether.seen`). Something found there makes the merge wait, as
     for a repair to review. That it could not be looked at does not: nothing
-    leaves the computer yet, and the push looks again.
+    leaves the computer yet, and the push looks again. `MergedTogether` says it,
+    and the window tells it with the merge.
 - **When their tests fail**, the main branch has not moved. An agent can be
   started in the folder apart, with the end of what the tests printed and what
   each branch was for. It says that it is done with `gypaete ready`, and the

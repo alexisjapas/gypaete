@@ -435,26 +435,47 @@ its kind, its file and its line, never what it is, and the button says "Merge
 anyway" or "Push anyway". A merge that would go by itself, as several at once or
 once reviewed, waits for you instead.
 
+The question of a push can come a while after your click, so it leaves the
+keyboard to the terminal: only a click answers it. It is the same for a merge
+you agreed to while it was still looked at, and that stops because of what came
+of it. A push sends the commit that was looked at; if the branch got others
+meanwhile, they stay here and a notification says so.
+
 - **Who looks.** [Betterleaks](https://github.com/betterleaks/betterleaks), which
   the Nix package brings along, or else the one on your `PATH`. Without it
-  nothing is blocked nor delayed: it is said once, in the question of a merge.
-  It runs on your computer and asks nobody whether a key works. It is given up
-  after 30 seconds: a merge then goes on, and a push asks you.
+  nothing is blocked nor delayed: it is said once for each computer. It runs on
+  your computer and asks nobody whether a key works.
+- **What "found nothing" covers.** The question says who looked, by whose rules,
+  and names files that were not read: those git shows as binary, and those
+  Betterleaks passes over, as pictures, lock files and `node_modules`. A push that
+  asks nothing says the same in a notification when some were not read.
+- **When it could not look**, as after an error, after 30 seconds, or with a
+  daemon of before an update, it is said with the reason. A push asks you first,
+  except with such a daemon, where it goes and a notification says so. A merge
+  you agreed to meanwhile stops at its question. One that goes by itself goes on,
+  and its notification says so.
 - **Words of yours**, as your name or your street, go in
   `~/.config/gypaete/private-words`, one on each line; an empty line, or one
   that starts with `#`, says nothing. They are looked for whatever their case, in
-  the lines that are added, the names of files and the messages of commits, with
-  or without Betterleaks. They are never shown, logged or put in a repository.
+  the lines that are added, the names of all files, binary ones too, and the
+  messages of commits, with or without Betterleaks. They are never shown, logged
+  or put in a repository: a file whose name holds one is told without its name.
 - **What is not worth telling.** A comment `betterleaks:allow` on a line has it
   passed over. A repository with a `.betterleaks.toml` or a `.gitleaks.toml` has
   its own rules followed; what they allow everywhere is allowed to those of
-  Gypaete too. Private addresses and those of documentation are never told.
+  Gypaete too. So is a `.betterleaksignore` or a `.gitleaksignore`. The question
+  names these files when there are some. Private addresses and those of
+  documentation are never told.
 - **Another tool.** An executable `.gypaete/scan` runs instead of Betterleaks, in
   the main working tree, with commits as arguments, as `git log` takes them:
   `git log -p "$@"` shows what is added. It ends with 0 when it finds nothing,
   with 1 when it finds something, and with anything else when it could not look.
   Each line it prints is one thing it found, `path:line: kind`, without what it
-  is. As the other scripts, only the one of the main working tree runs.
+  is. As the other scripts, only the one of the main working tree runs. It runs
+  without a terminal and without asking: as soon as the question of a merge
+  opens, at each push, and before a merge that goes by itself. It has the
+  environment of the window, and `GYPAETE_REPOSITORY`; on another computer, that
+  of its daemon.
 - **Turning it off.** "Stop looking for leaks" in the menu of a repository, or
   "Settings" for all of them. Both are kept on your computer, not in the
   repository.
