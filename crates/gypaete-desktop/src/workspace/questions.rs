@@ -201,7 +201,7 @@ pub(super) fn now_unix_ms() -> u64 {
 }
 
 /// How long ago something was, as short as it can be said.
-fn age(then: u64, now: u64) -> String {
+pub(super) fn age(then: u64, now: u64) -> String {
     let minutes = now.saturating_sub(then) / 60_000;
     match (minutes, minutes / 60, minutes / 60 / 24) {
         (0, ..) => "now".to_owned(),

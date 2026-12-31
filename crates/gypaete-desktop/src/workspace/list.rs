@@ -28,7 +28,7 @@ use crate::voices::Voices;
 
 /// The room the number of agents that wait takes next to the name of the
 /// window, with what is around it.
-const WAITING_WIDTH: Pixels = px(96.);
+const WAITING_WIDTH: Pixels = px(110.);
 
 /// What is under the list.
 const ADD_A_REPOSITORY: &str = "+ Add a repository";
@@ -773,7 +773,7 @@ impl Workspace {
                 this.open_menu(event.position, actions.clone(), window, cx);
             }),
         );
-        let asked = self.asked_in(&name);
+        let asked = self.decisions_in(&name);
         let line = line.children((asked > 0).then(|| {
             div()
                 .id(("asked", index))
@@ -783,7 +783,10 @@ impl Workspace {
                 .mr(px(6.))
                 .font_family(TEXT_FONT)
                 .cursor_pointer()
-                .tooltip(Tip::of("Show what its agents ask you".to_owned(), look))
+                .tooltip(Tip::of(
+                    "Show what you have to decide there".to_owned(),
+                    look,
+                ))
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     this.open_overview(window, cx);
                 }))

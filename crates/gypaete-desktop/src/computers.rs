@@ -20,9 +20,9 @@ use std::sync::Arc;
 
 use gypaete_client::{
     AgentInfo, ChangedLines, Client, ClientError, CommitChanges, Comparison, CreateSession,
-    Document, Overview, QueryAnswer, QuestionChange, QuestionList, QuestionStep, ReadChange,
-    ReadPicture, RemoteEvent, RemoteTerminal, RepositoryInfo, SessionId, SessionInfo, StartSession,
-    WorktreeChanges, WorktreeInfo,
+    DecisionList, Document, Overview, QueryAnswer, QuestionChange, QuestionList, QuestionStep,
+    ReadChange, ReadDecisionDocument, ReadPicture, RemoteEvent, RemoteTerminal, RepositoryInfo,
+    SessionId, SessionInfo, StartSession, WorktreeChanges, WorktreeInfo,
 };
 
 /// What parts the name of a computer from a name its daemon gives.
@@ -467,6 +467,22 @@ impl Daemons {
     pub(crate) fn read_overview(&self, repository: &str) -> Result<Overview, ClientError> {
         let (client, repository) = self.of_name(repository)?;
         client.read_overview(repository)
+    }
+
+    pub(crate) fn read_decisions(&self, repository: &str) -> Result<DecisionList, ClientError> {
+        let (client, repository) = self.of_name(repository)?;
+        client.read_decisions(repository)
+    }
+
+    pub(crate) fn read_decision_document(
+        &self,
+        read: ReadDecisionDocument,
+    ) -> Result<Document, ClientError> {
+        let (client, repository) = self.of_name(&read.repository)?;
+        client.read_decision_document(ReadDecisionDocument {
+            repository: repository.to_owned(),
+            ..read
+        })
     }
 
     pub(crate) fn list_changes(

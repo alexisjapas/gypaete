@@ -363,7 +363,7 @@ not the runtime directory: `$GYPAETE_DATA_DIR` if set, else
 | `theme` | The theme the window was left in, `light` or `dark`. Written by the window, not by the daemon. |
 | `list` | The width the user gave the list of the window, in pixels, and `folded` when it was left folded. Written by the window, not by the daemon. |
 | `settings` | Who draws the title and the buttons of the window (`frame desktop`, `own` or `bare`), whether anything moves in it (`animations on` or `off`), whether the remotes are fetched (`fetches on` or `off`), and the zoom in percent (`zoom 125`). Written by the window, not by the daemon, once a choice is made. |
-| `window.json` | How the last window was left: its size and whether it filled the screen, the tab it showed, or that it showed the page of a project or that of all projects, whether topics are a board there, the tabs that were looked at, the pages of each working tree in their order, which turns of agents were read, of which commits the changes were opened, the comments on them that were not sent, the answers to questions that were not, which review in words was on the screen last, and the points of reviews the user said do not matter. Written by the window, not by the daemon, half a second after one of them changed and when it closes. Written beside itself and renamed. What cannot be read of it is as if it were not there. |
+| `window.json` | How the last window was left: its size and whether it filled the screen, the tab it showed, or that it showed the page of a project or that of all projects, whether topics are a board there, the tabs that were looked at, the pages of each working tree in their order, which turns of agents were read, of which commits the changes were opened, the comments on them that were not sent, the answers to questions that were not, those to what is written in the files of the projects, which review in words was on the screen last, and the points of reviews the user said do not matter. Written by the window, not by the daemon, half a second after one of them changed and when it closes. Written beside itself and renamed. What cannot be read of it is as if it were not there. |
 | `repositories.lock` | Locked while that list is changed, so that two daemons sharing the directory do not lose each other's change. |
 | `agents.json` | Which agents the user wants offered where one is started, and which one is preferred ([ADR-0025](adr/0025-the-daemon-knows-which-agents-are-offered.md)). Not there until a choice is made. Written beside itself and renamed. A file that cannot be read is left as it is: the agents are not listed until it is dealt with. |
 | `ready.json` | The worktrees that were said to be ready to be merged ([ADR-0028](adr/0028-the-agent-of-a-worktree-says-it-is-ready-to-merge.md)): the path of each, the commit it was said of, what was done, the session it was said from, and the card of its author for the user ([ADR-0059](adr/0059-a-review-in-words-tells-what-was-checked-from-what-is-claimed.md)), cut at 1200 characters a heading; and where its review is ([ADR-0058](adr/0058-an-agent-that-did-not-write-a-change-reviews-it.md)): its step and round, the commit it read, its reviewer and its author, the verdict, with each point and what the author answered, and the commit the user agreed to merge once it is reviewed, with its repository and worktree ([ADR-0064](adr/0064-merge-waits-for-the-review-at-work-unless-asked-not-to.md)). Written beside itself and renamed, under the lock `ready.lock`. A file that cannot be read is left as it is: nothing is shown as ready until it is dealt with. |
@@ -475,7 +475,9 @@ and `ReadChange` the lines of one of them, part by part; `CommitChanges`
 commits those that are not committed. `ReadOverview` tells a repository at a
 glance: its branches, how many commits each day had, its README
 ([ADR-0065](adr/0065-a-project-opens-on-a-page-of-its-own.md)) and the files of
-its [topics](#topics). `NextActivity` is answered once what an agent is doing is
+its [topics](#topics). `ReadDecisions` tells what the files of a repository leave to
+the user to [decide](#topics), and `ReadDecisionDocument` the document of one of
+them. `NextActivity` is answered once what an agent is doing is
 no longer what the client has seen. `TellAgent` hands
 the agent of a session a message of its user, if it is at rest. The branch of a
 worktree is given another name by
@@ -1539,9 +1541,8 @@ one that is shown is brought into sight. From the list and the tabs:
   for, and a question that is open, "asks" with its title. "Review" and
   "Merge" stay beside it. The check is only for what was said to be ready. A
   turn that ended without that has still lids, half closed, and "turn over";
-  an agent that was asked nothing yet has them wide open. The count at the
-  top of the list has them all, once for each session, as the icon has; a
-  click goes from one to the next, and opens what is asked.
+  an agent that was asked nothing yet has them wide open. The eye at the
+  top of the list counts them all, once for each session, as the icon does.
 - **A worktree that is ready to be merged** says so on its line, with what
   was done and the mark of what is done, or that the main working tree moved
   on since. An agent that works or that waits there is told first. "Mark as
@@ -1587,9 +1588,11 @@ one that is shown is brought into sight. From the list and the tabs:
   unfolded there.
 - **All that waits for the user** is under the pill at the top of the list,
   which is there when something waits, or, without gold, when points are
-  followed. A click, Ctrl+Shift+Q where the agent on the screen asks nothing,
-  or the gold count of a project unfolds it, over the list: the agents that
-  cannot go on, the questions of every project, those of closed sessions too,
+  followed. It counts what the user has to decide, or else the agents that
+  cannot go on. A click, Ctrl+Shift+Q where the agent on the screen asks nothing,
+  or the gold count of a project unfolds it, over the list: what
+  is to be decided in every project, the questions of closed sessions too, the
+  agents that cannot go on,
   the points to follow, with "Add a point", and what is over, folded. A click
   outside or Escape folds it. The
   questions asked before a tab is closed, or a worktree merged or removed,
@@ -1864,8 +1867,7 @@ which shows the first request that will be sent.
 
 **The page of all projects**, which "All projects" opens above the repositories,
 is made of the same: what waits for the user in any project, then a line for
-each repository of the list, one that two computers have being there once. It
-adds no request to the protocol. `ReadOverview` is asked for each repository, no
+each repository of the list, one that two computers have being there once. `ReadOverview` is asked for each repository, no
 more than two at a time of one computer, since a large one takes seconds to
 read; the names, the agents and what waits are known already and are drawn at
 once. All are asked for when the page opens and when a computer answers again;
@@ -1878,6 +1880,21 @@ the first sentence of the first paragraph of its README. What an agent that
 cannot go on was about to do is not on this page: it is said where it is
 answered. The page is over what was shown, the page of a project included, and
 goes back to it (`workspace/project/home.rs`).
+
+**What the user has to decide** is one list, `to_decide` in
+`workspace/decisions.rs`: the open questions, then what is written in the files
+of the projects, without the records that a question is about. The pill, the gold
+counts of the list and the blocks of both pages are all made from it. What is
+written is asked of the daemon with `ReadDecisions`, in the background and no
+more than two projects of a computer at a time: once the window has its list, when
+a computer answers again, when worktrees changed, when an agent stopped working,
+and, when the window is active again or the page of all projects opens, for what
+was read more than a minute ago. Nothing is read on a timer nor while a frame is
+drawn, and a daemon that does not know the request leaves the questions alone in
+the list. An answer (`replies.rs`) is kept in `window.json` until it is given with
+`TellAgent`, or in the first request of a new agent. The decision is not in the
+list from then on, until it is read again after the turn of that agent and is
+still there, or until that session is closed.
 
 The edge of the list is dragged to give it another width. Two clicks there,
 or on the marble under its last line, make it as wide as what is written in
@@ -2028,6 +2045,27 @@ own topic first. The page says how many were left out. A topic that others need 
 once *main* says it is in trial or shipped, and one that has no file is taken as
 there. The hook that starts an agent tells it of the topics where the working tree
 has some, and says nothing elsewhere.
+
+What the owner has to decide on a topic is a line of its header, which can be
+there several times:
+
+```markdown
+- Decide: [Do lights go out at midnight?](../../docs/adr/0012-lights.md)
+  Changes: The empty berths are dark.
+  Recommended: Accept.
+  If refused: They stay lit.
+```
+
+The link, to a document of the repository, and the three lines under it can be left
+out. `gypaete topic decide` adds one and takes it out, and `check` says what is
+wrong with it, a document that is not there included. For `ReadDecisions` the daemon
+reads these lines, and the records of `docs/adr` whose header says `- Status:
+Proposed`, in the main working tree and in the worktrees, as it reads topics: at
+most the last 1000 records of a working tree, 16 KiB of each and two seconds in all,
+links not followed. A
+record that a topic names is told with it, once. It tells how many files it left
+out, and the page says so. Only the document of a decision that waits can be read by
+`ReadDecisionDocument`.
 
 ## Security model
 

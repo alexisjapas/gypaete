@@ -123,10 +123,10 @@ by side.
   and those that are stopped too. Their tips say both in words.
 - **All projects.** A click on "All projects", above the repositories in the
   list, or Ctrl+Shift+H opens a page with a line for each of them. In gold at
-  its top is what waits for you in any of them, once for each agent: a
-  question, an agent that cannot go on, and a worktree that is ready to be
-  merged, which the number above the list does not count. A click on one goes
-  where it is answered. The line of a project has its name and the first
+  its top is [what you have to decide](#what-you-have-to-decide) in any of
+  them, and beside it, quieter, the worktrees that are ready to be merged and
+  the agents that cannot go on. A click on one goes where it is answered. The
+  line of a project has its name and the first
   sentence of its README; the agents at work and what they are on, or since
   when nothing was committed and the topic that can go on or start next; a
   square with a sign for each topic, whose name is under the pointer; and a
@@ -137,7 +137,7 @@ by side.
   the last one was left on it.
 - **The page of a project.** A click on the name of a repository opens it:
   when it was last worked on, a bar for each day of the last twelve weeks, a
-  few numbers, what waits for you there, who works in which working tree and
+  few numbers, what you have to decide there and what else waits for you, who works in which working tree and
   how far each is, the other branches, and the README. A click on a working
   tree, an agent or a question goes to it; "Merge" is there for a worktree
   that is ready. Escape or Ctrl+Shift+W goes back to where you were. "Ahead"
@@ -159,6 +159,7 @@ by side.
   to an agent when the branch it is on has the name of the topic, or when the
   file of the topic names that branch. What is finished is folded, unless
   something that is not needs it; the board folds what was put aside too.
+  A topic with something to decide is gold, and its card says what.
 - **Agents at work, as it happens.** On that page the card of a topic says what
   its agent is doing now, such as "Edits view.rs" or "Runs cargo test", and "At
   work now" has every agent of the project, on every computer. Only the name of
@@ -223,7 +224,8 @@ one small text file for each topic: what it is for, its stage, its steps.
 as public as the repository. A topic can have a theme and need other topics. The
 page of the project shows them, those of the main working tree with what each
 branch made of its own, and an agent that starts there is told to keep them up to
-date.
+date. A topic also says what you have to decide on it, with `gypaete topic decide`
+([below](#what-you-have-to-decide)).
 
 The menu of the line of a worktree removes it with its tabs, once it has said
 whether its commits are in the branch of the main working tree. The menu of a
@@ -450,16 +452,52 @@ answer, the question goes.
   said so on its card: what you read is the text that was asked. Claude Code
   is told of it as its turn ends, and asks again.
 - **All that waits for you**, in every project, is under the pill at the top of
-  the list ("3 waiting"), which is only there when something waits: what is
-  asked, the agents that cannot go on, the questions whose session was closed,
-  the points you follow, and what was answered, folded. A line leads to its
-  agent, and opens its question. When only points to follow are left, the pill
-  says how many, without gold.
+  the list, which is only there when something waits: what you have to
+  decide, the questions whose session was closed included, the agents that
+  cannot go on, the points you follow, and what was answered, folded. A line
+  leads to its agent, and opens its question. The pill says "3 to decide", and
+  counts decisions only; without any, "1 stopped" when an agent cannot go on,
+  and, when only points to follow are left, how many, without gold.
 
 Your answer is given to the agent as a message once it is at rest, and you can
 take it back until then. All of it is kept on disk: a question outlives its
 conversation, its worktree and the daemon. Only Claude Code is told of the
 command, and only it can be given an answer: for another agent, you copy it.
+
+## What you have to decide
+
+Not every decision is asked by an agent that is there to wait. In gold on the
+page of all projects, and on that of a project for its own, "To decide" has:
+
+- the open questions of agents;
+- what the topics of a project say is yours to decide, a line of their file:
+  `- Decide: Which quay comes first?`;
+- the decision records of `docs/adr` whose status is still `Proposed`, in a
+  repository that has that folder.
+
+The same decision is there once: a question about a record stands for it, and so
+does the line of a topic that links to it. The gold number beside a project and
+the pill above the list count the same.
+
+A question opens beside its agent. Anything else opens on a page: what it
+changes for you, what is recommended and what happens if you refuse, when whoever
+wrote it said so, or else what the record says in short, or what the topic is
+for. "Accept" and "Refuse" are there when there is a record or a
+recommendation, and "Answer in words" always. Up and down go from one to the
+next, Escape goes back, and what you wrote stays until it is given.
+
+Your answer goes to the agent that is on that topic, once it is at rest; you can
+take it back until then. Without one, you are asked whether to start one, and
+shown what it is asked first, your answer included. Gypaete does not write in
+your files: the agent writes the answer down where it was asked. If it ends its
+turn without doing so, or if its session is closed, the decision waits for you
+again.
+
+`gypaete topic decide <topic> "<question>"` adds a line, with `--read` for a
+document of the repository, and `--changes`, `--recommended` and `--refused` for
+what helps you decide; `--undo` takes it out once it is answered. Agents that
+start in a repository with topics are told of it. What is on a branch is seen
+when that branch is on the topic, or once it is merged.
 
 ## What agents explain to you
 

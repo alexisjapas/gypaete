@@ -167,7 +167,7 @@ fn a_click_on_the_name_of_a_project_opens_its_page() {
             .any(|tab| tab.status == Status::Waiting)
     });
     assert!(is_drawn(&mut harness, "project-waiting"));
-    harness.click_on(&format!("blocked:{agent}"));
+    harness.click_on(&format!("waits:{agent}"));
     let shown = agent.clone();
     harness.wait_for_window("the agent is shown", move |window| {
         window.selected() == Some(&shown) && window.project_shown().is_none()
