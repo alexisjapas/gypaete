@@ -3,8 +3,8 @@
 //! `gypaete-proto` itself, on which every crate depends: a commit has cargo
 //! build the programs again, and nothing else of the workspace.
 //!
-//! The commit is the last one that changed the code, so that one that only
-//! writes documentation gives the same. What is not committed is not told.
+//! The commit is the one that is checked out, as the package and the archives
+//! say it (flake.nix). What is not committed is not told.
 //! Without git, outside a checkout or in a package, nothing is said, and the
 //! build goes on.
 
@@ -40,9 +40,11 @@ fn main() {
             break;
         }
     }
-    let code = ["crates", "Cargo.toml", "Cargo.lock"];
-    let log = ["log", "-1", "--abbrev=7", "--format=%h", "--"];
-    if let Some(commit) = git(&[&log[..], &code[..]].concat()) {
-        println!("cargo::rustc-env=GYPAETE_COMMIT={commit}");
+    // Cut and not abbreviated by git, which takes more digits in a
+    // repository that has more objects.
+    if let Some(commit) = git(&["rev-parse", "HEAD"])
+        && let Some(short) = commit.get(..7)
+    {
+        println!("cargo::rustc-env=GYPAETE_COMMIT={short}");
     }
 }

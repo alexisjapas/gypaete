@@ -110,29 +110,26 @@
 
           inherit ((lib.importTOML ./Cargo.toml).workspace.package) version;
 
-          # The last commit that changed the code, which each program says
-          # with its version; null when nothing here tells it, as in a
-          # worktree, whose `.git` only names a directory that is not there
-          # to read. git tells it from the `.git` that `path:.` copies: a
-          # derivation of its own, read back here, so that what it says is
-          # all that the package depends on. The archives of GitHub have
-          # theirs written in a file.
+          # The commit the programs say with their version: the one these sources
+          # are of, from whichever way they came, so that two devices built
+          # from one commit say the same. Null when nothing here tells it, as
+          # in a worktree, whose `.git` only names a directory that is not
+          # there to read. It is only read, never asked of git, which would
+          # have to be built and run to know what to build.
           commit =
             let
-              archived = lib.trim (builtins.readFile ./scripts/archive-commit);
-              told = pkgs.runCommand "gypaete-commit" { nativeBuildInputs = [ pkgs.git ]; } ''
-                git -c safe.directory='*' -C ${self} log -1 --abbrev=7 --format=%h \
-                  -- crates Cargo.toml Cargo.lock > $out || true
-              '';
-              read =
-                if self ? shortRev then
-                  self.shortRev
-                else if builtins.pathExists ./.git && builtins.readFileType ./.git == "directory" then
-                  lib.trim (builtins.readFile told)
+              isRepository = builtins.pathExists ./.git && builtins.readFileType ./.git == "directory";
+              ofRepository = builtins.tryEval (lib.commitIdFromGitRepo ./.git);
+              said =
+                if self ? rev then
+                  self.rev
+                else if isRepository then
+                  lib.optionalString ofRepository.success ofRepository.value
                 else
-                  archived;
+                  # An archive of GitHub has it written there.
+                  lib.trim (builtins.readFile ./scripts/archive-commit);
             in
-            if builtins.match "[0-9a-f]{4,64}" read == null then null else read;
+            if builtins.match "[0-9a-f]{40,64}" said == null then null else builtins.substring 0 7 said;
 
           commonArgs = {
             inherit src nativeBuildInputs buildInputs;
@@ -193,7 +190,9 @@
           # itself, the icon of the notification area with the `gypaete-tray`
           # there, and the clients reach the other computers with the
           # `gypaete-link` there. Each finds the commit it says with its
-          # version in the file written here.
+          # version in a file written here. Another one says which build they
+          # are: the same one while only the commit changes, so that nothing
+          # offers to replace a daemon by itself (ADR 0019).
           #
           # The window finds the libraries GPUI opens, and is told which
           # directories were added for that: it takes them out of the
@@ -219,8 +218,10 @@
               ''
                 cp -r ${programs} $out
                 chmod -R u+w $out
+                mkdir -p $out/share/gypaete
+                echo ${baseNameOf (builtins.unsafeDiscardStringContext programs.outPath)} \
+                  > $out/share/gypaete/build
                 ${lib.optionalString (commit != null) ''
-                  mkdir -p $out/share/gypaete
                   echo ${commit} > $out/share/gypaete/commit
                 ''}
                 wrapProgram $out/bin/gypaete-desktop \
