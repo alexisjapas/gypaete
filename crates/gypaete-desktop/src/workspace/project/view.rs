@@ -74,7 +74,7 @@ fn is_agent(tab: &SessionInfo, look: Look) -> bool {
 }
 
 /// A title, and a box with a line for each thing that goes under it.
-fn group(title: Voices, lines: Vec<AnyElement>, look: Look) -> Div {
+pub(super) fn group(title: Voices, lines: Vec<AnyElement>, look: Look) -> Div {
     let colors = look.colors;
     let lines = lines.into_iter().enumerate().map(|(index, line)| {
         div()
@@ -164,6 +164,7 @@ impl Workspace {
                     let drawn = div().child(drawn);
                     drawn.when(row > 0, |drawn| drawn.pt(above))
                 }),
+            Part::Block(_) if self.projects.setup => None,
             Part::Block(at) => blocks
                 .get(at)
                 .map(|block| div().child(prose::block(at, block, self.prose_inks(look)))),
@@ -197,6 +198,12 @@ impl Workspace {
     ) -> Option<Div> {
         match section {
             Section::Head => Some(self.project_head(project, told, look, cx)),
+            Section::Setup if self.projects.setup => {
+                Some(self.project_setup(project, told, look, cx))
+            }
+            // What is set up is a page of its own.
+            Section::Setup => None,
+            _ if self.projects.setup => None,
             Section::Waiting => self.project_waiting(project, told, look, cx),
             Section::Topics if told.topics.are_none() => Some(how_topics_begin(look)),
             Section::Topics => {
@@ -274,7 +281,17 @@ impl Workspace {
                         }))
                         .children(trouble),
                 )
-                .child(self.topics_switch(look, cx));
+                .child(self.views_switch(true, look, cx));
+        }
+        let words = words.child(title);
+        if self.projects.setup {
+            return div()
+                .flex()
+                .flex_wrap()
+                .items_end()
+                .gap(px(12.))
+                .child(words)
+                .child(self.views_switch(false, look, cx));
         }
         let overview = told.overview.as_ref();
         div()
@@ -282,11 +299,18 @@ impl Workspace {
             .flex_col()
             .gap(if look.compact { px(8.) } else { px(14.) })
             .child(
-                words
+                div()
                     .w_full()
-                    .child(title)
-                    .children(overview.map(|overview| last_commit(overview, look)))
-                    .children(trouble),
+                    .flex()
+                    .flex_wrap()
+                    .items_end()
+                    .gap(px(12.))
+                    .child(
+                        words
+                            .children(overview.map(|overview| last_commit(overview, look)))
+                            .children(trouble),
+                    )
+                    .child(self.views_switch(false, look, cx)),
             )
             .children(overview.and_then(|overview| days_strip(&overview.days, look)))
             .child(self.project_numbers(project, overview, look))

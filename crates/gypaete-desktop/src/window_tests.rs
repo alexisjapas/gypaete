@@ -16,6 +16,7 @@ mod project;
 mod questions;
 mod review;
 mod reviewer;
+mod setup;
 mod together;
 mod topics;
 mod updates;
