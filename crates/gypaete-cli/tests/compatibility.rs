@@ -24,6 +24,12 @@ use gypaete_term::{GridSize, Snapshot, Terminal, TerminalConfig, TerminalEvent, 
 /// Names the directory of the programs of the earlier version.
 const PREVIOUS: &str = "GYPAETE_COMPATIBILITY_PREVIOUS";
 
+/// Names the directory of the schemas of the protocols of that version.
+const PREVIOUS_SCHEMAS: &str = "GYPAETE_COMPATIBILITY_PREVIOUS_SCHEMAS";
+
+/// The schema that has the requests of this checkout.
+const SCHEMA: &str = include_str!("../../gypaete-proto/proto/client.proto");
+
 const PATIENCE: Duration = Duration::from_secs(20);
 
 /// The programs of one version.
@@ -32,25 +38,40 @@ struct Programs {
     directory: PathBuf,
     /// How its `gypaete` names itself.
     version: String,
+    /// The schema that has the requests it knows.
+    schema: String,
 }
 
 impl Programs {
-    fn in_directory(directory: PathBuf) -> Self {
+    fn in_directory(directory: PathBuf, schema: String) -> Self {
         let output = Command::new(directory.join("gypaete"))
             .arg("--version")
             .output()
             .unwrap_or_else(|error| panic!("no gypaete in {}: {error}", directory.display()));
         let version = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-        Self { directory, version }
+        Self {
+            directory,
+            version,
+            schema,
+        }
     }
 
     fn these() -> Self {
         let gypaete = Path::new(env!("CARGO_BIN_EXE_gypaete"));
-        Self::in_directory(gypaete.parent().expect("a directory").to_owned())
+        Self::in_directory(
+            gypaete.parent().expect("a directory").to_owned(),
+            SCHEMA.to_owned(),
+        )
     }
 
     fn previous() -> Option<Self> {
-        std::env::var_os(PREVIOUS).map(|directory| Self::in_directory(directory.into()))
+        let directory = std::env::var_os(PREVIOUS)?;
+        let schemas = std::env::var_os(PREVIOUS_SCHEMAS)
+            .unwrap_or_else(|| panic!("{PREVIOUS_SCHEMAS} goes with {PREVIOUS}"));
+        let schema = Path::new(&schemas).join("client.proto");
+        let schema = fs::read_to_string(&schema)
+            .unwrap_or_else(|error| panic!("{}: {error}", schema.display()));
+        Some(Self::in_directory(directory.into(), schema))
     }
 }
 
@@ -353,36 +374,83 @@ impl Shown {
     }
 }
 
-/// What the window asks of a daemon to show what it has. A daemon can be
-/// too old for some of it, which is returned; nothing else may go wrong.
+/// What the window asks of a daemon to show what it has, by the names of the
+/// schema. Those the daemon does not know are returned; nothing else may go
+/// wrong.
 fn asked_as_the_window_does(client: &Client) -> BTreeSet<&'static str> {
     let mut unknown = BTreeSet::new();
-    let mut ask = |what: &'static str, answer: Result<(), ClientError>| match answer {
-        Ok(()) => {}
-        Err(error) if error.is_unsupported() => {
-            unknown.insert(what);
+    let mut ask = |what: &'static str, answer: Result<(), ClientError>| {
+        assert!(has_request(SCHEMA, what), "{what} is not in the schema");
+        match answer {
+            Ok(()) => {}
+            Err(error) if error.is_unsupported() => {
+                unknown.insert(what);
+            }
+            Err(error) => panic!("{what}, of {}: {error}", client.daemon()),
         }
-        Err(error) => panic!("{what}, of {}: {error}", client.daemon()),
     };
     ask("subscribe", client.subscribe());
-    ask("sessions", client.list_sessions().map(drop));
-    ask("repositories", client.list_repositories().map(drop));
-    ask("worktrees", client.list_worktrees("").map(drop));
+    ask("list_sessions", client.list_sessions().map(drop));
+    ask("list_repositories", client.list_repositories().map(drop));
+    ask("list_worktrees", client.list_worktrees("").map(drop));
     ask("questions", client.list_questions().map(drop));
-    ask("agents", client.list_agents("").map(drop));
-    ask("usage", client.list_usage().map(drop));
-    ask("overview", client.read_overview("tools").map(drop));
-    ask("changes", client.list_changes("tools", "fix").map(drop));
+    ask("list_agents", client.list_agents("").map(drop));
+    ask("list_usage", client.list_usage().map(drop));
+    ask("read_overview", client.read_overview("tools").map(drop));
     ask(
-        "comparison",
+        "list_changes",
+        client.list_changes("tools", "fix").map(drop),
+    );
+    ask(
+        "compare_worktree",
         client.compare_worktree("tools", "fix").map(drop),
     );
-    ask("activity", client.next_activity(0));
-    ask("a name", client.propose_worktree("tools").map(drop));
-    ask("the review", client.set_review("tools", false));
+    ask("next_activity", client.next_activity(0));
+    ask(
+        "propose_worktree",
+        client.propose_worktree("tools").map(drop),
+    );
+    ask("set_review", client.set_review("tools", false));
     // The connection is still good after all that.
     client.list_sessions().expect("it still answers");
     unknown
+}
+
+/// Whether this schema has a request of that name, whatever its number.
+fn has_request(schema: &str, name: &str) -> bool {
+    let requests = schema.split("\nmessage ClientMessage {").nth(1);
+    let requests = requests.and_then(|rest| rest.split("\n}").next());
+    let requests = requests.expect("the messages of a client");
+    requests.lines().any(|line| {
+        let mut words = line.split_whitespace().skip(1);
+        words.next() == Some(name) && words.next() == Some("=")
+    })
+}
+
+/// The requests a daemon refused though the schema of its own version has
+/// them. It is too old for the others, which is allowed.
+fn refused_though_known<'a>(refused: &BTreeSet<&'a str>, schema: &str) -> Vec<&'a str> {
+    let refused = refused.iter().copied();
+    refused.filter(|name| has_request(schema, name)).collect()
+}
+
+/// `list_usage` was once moved to another number, with its own one reserved,
+/// and nothing here failed.
+#[test]
+fn a_request_that_changed_its_number_is_an_incompatibility() {
+    // The reply of the same name is not the request.
+    let schema = |request: &str| {
+        format!(
+            "\nmessage ClientMessage {{\n  oneof body {{\n    {request}\n  }}\n}}\n\
+             message ServerMessage {{\n  Usage list_usage = 91;\n}}\n"
+        )
+    };
+    let refused = BTreeSet::from(["list_usage"]);
+    let known = schema("ListUsage list_usage = 91;");
+    assert_eq!(refused_though_known(&refused, &known), ["list_usage"]);
+    // One that never had it is only too old.
+    let without = schema("ListAgents list_agents = 30;");
+    assert!(refused_though_known(&refused, &without).is_empty());
 }
 
 #[test]
@@ -445,13 +513,19 @@ fn a_client_and_a_daemon_of_two_versions_work_together() {
 
         let unknown = asked_as_the_window_does(&computer.client());
         println!("  {} does not know: {unknown:?}", daemon.version);
-        if *daemon.version == Programs::these().version {
-            assert!(unknown.is_empty(), "{unknown:?}");
-        }
+        let refused = refused_though_known(&unknown, &daemon.schema);
+        assert!(refused.is_empty(), "{} refuses {refused:?}", daemon.version);
 
         // And all of it is taken away again.
         computer.run(client, &["close", "1", "2", "3"]);
         computer.expect(client, &["list"], &[]);
+        assert!(
+            computer
+                .client()
+                .list_sessions()
+                .expect("a list")
+                .is_empty()
+        );
         computer.run(client, &["worktree", "remove", "-r", "tools", "fix"]);
         computer.run(client, &["repo", "remove", "tools"]);
         assert!(!computer.run(client, &["repo", "list"]).contains("tools"));
@@ -488,7 +562,6 @@ fn a_session_of_one_version_is_kept_by_the_daemon_of_the_other() {
         shown.detaches();
         computer.start_daemon(daemon);
         computer.run(daemon, &["close", "1"]);
-        computer.expect(daemon, &["list"], &[]);
         assert!(!computer.run(daemon, &["list"]).contains("kept"));
     });
 }

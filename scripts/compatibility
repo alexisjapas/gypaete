@@ -1,57 +1,165 @@
 #!/usr/bin/env bash
-# Says whether this checkout works with an earlier version: a client, a
-# daemon, a session host and a link of either with those of the other, and
-# what one keeps in the data directory read by the other. To run before a
-# version is made (see CONTRIBUTING.md), in the development shell.
+# Says whether this checkout works with earlier versions: a client, a daemon,
+# a session host and a link of either with those of the other, and what one
+# keeps in the data directory read by the other. To run before a version is
+# made (see CONTRIBUTING.md), in the development shell.
 #
-#   scripts/compatibility            # with the last tag
+#   scripts/compatibility            # with the versions that are tagged
 #   scripts/compatibility 09946d5    # with the version at any commit
 #
-# Nix builds the earlier version from what git archives of it, since it
-# cannot fetch from a repository in the SHA-256 format; the same version is
-# built once. The schemas of the protocols are compared too, which covers
-# what the window asks and no test here does.
-set -euo pipefail
-cd "$(dirname "$0")/.."
+# Versions with one minor number promise to work together, all of them. So,
+# without a commit, the schemas of the protocols are compared with those of
+# every tag that has the minor number of the last one, and the programs are
+# tried against the first and the last of these tags. The schemas cover what
+# the window asks and no test here does.
+#
+# Nix builds an earlier version from what git archives of it, since it cannot
+# fetch from a repository in the SHA-256 format; each is built once.
+#
+# Ends with 0 when they work together, 1 when they do not, and 2 when that
+# could not be tried.
+set -uo pipefail
 
-previous=${1:-}
-if [ -z "$previous" ]; then
-  tags=(git describe --tags --abbrev=0 --match 'v[0-9]*')
-  previous=$("${tags[@]}" 2>/dev/null) || {
-    echo "compatibility: there is no tag yet: name a commit" >&2
-    exit 2
-  }
-  # The version that is being looked at was tagged already.
-  if [ "$(git rev-parse "$previous^{commit}")" = "$(git rev-parse HEAD)" ]; then
-    previous=$("${tags[@]}" HEAD^)
-  fi
-fi
-commit=$(git rev-parse --verify --quiet "$previous^{commit}") || {
-  echo "compatibility: $previous names no commit" >&2
-  exit 2
-}
+# What was found not to work with this checkout.
+broken=()
 
-sources=$(mktemp -d)
-trap 'rm -rf "$sources"' EXIT
-git archive "$commit" | tar -x -C "$sources"
-
-echo "The protocols, against $previous:"
-schema=0
-(cd crates/gypaete-proto/proto && buf breaking . --against "$sources/crates/gypaete-proto/proto" \
-  --config '{"version":"v2","breaking":{"use":["WIRE"]}}') || schema=$?
-[ "$schema" -ne 0 ] || echo "nothing was changed or removed, only added"
-
-echo "Building $previous:"
-programs=$(nix build "path:$sources#gypaete" --no-link --print-out-paths)
-
-echo "The programs, against $previous:"
-cargo build --workspace
-tests=0
-GYPAETE_COMPATIBILITY_PREVIOUS=$programs/bin \
-  cargo test --workspace --test compatibility -- --nocapture --test-threads=1 || tests=$?
-
-if [ "$schema" -ne 0 ] || [ "$tests" -ne 0 ]; then
-  echo "compatibility: this checkout does not work with $previous as it is." >&2
+# Says what was found, if anything was, and ends.
+conclude() {
+  [ ${#broken[@]} -gt 0 ] || exit "$1"
+  echo "compatibility: this checkout does not work with:" >&2
+  printf '  %s\n' "${broken[@]}" >&2
   echo "Correct it, or raise the minor number: every device then has to be updated." >&2
   exit 1
+}
+
+# Something else than the versions is in the way.
+cannot() {
+  echo "compatibility: $1" >&2
+  echo "This by itself says nothing of whether the versions work together." >&2
+  conclude 2
+}
+
+cd "$(dirname "$0")/.." || cannot "there is no checkout around this script"
+
+# Short whatever TMPDIR is: the path of a socket is limited to about a hundred
+# bytes. All that the tests start has a path of it in its environment.
+work=$(mktemp -d /tmp/gypaete-XXXXXX) || cannot "no temporary directory"
+running=
+
+# Ends what the tests left when they were interrupted: daemons, hosts and
+# links go on by themselves.
+clean_up() {
+  trap - EXIT
+  trap '' INT TERM HUP
+  [ -z "$running" ] || kill "$running" 2>/dev/null
+  local signal left
+  for signal in TERM TERM KILL; do
+    mapfile -t left < <(grep -lasF "=$work/" /proc/[0-9]*/environ | cut -d/ -f3)
+    [ ${#left[@]} -gt 0 ] || break
+    kill -s "$signal" "${left[@]}" 2>/dev/null
+    sleep 1
+  done
+  rm -rf "$work"
+}
+trap clean_up EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
+
+# Runs the tests of tests/compatibility.rs. In the background, so that a
+# signal is not kept waiting for them.
+tests() {
+  mkdir -p "$work/t"
+  TMPDIR="$work/t" cargo test --workspace --test compatibility -- \
+    --nocapture --test-threads=1 &
+  running=$!
+  wait "$running"
+  local ended=$?
+  running=
+  return "$ended"
+}
+
+# Whether the schemas of $1 can take the place of those of $2: 0 or 1. What
+# was there has to stay as it was, also what the format alone would allow:
+# a field that is removed and reserved is one the other version still sends.
+# Names, and places in the files, can change.
+compare() {
+  (cd "$1" && buf breaking . --against "$2" --config '{
+    "version": "v2",
+    "breaking": {
+      "use": ["PACKAGE"],
+      "except": ["FIELD_SAME_NAME", "FIELD_SAME_JSON_NAME", "ENUM_VALUE_SAME_NAME",
+                 "ENUM_VALUE_SAME_JSON_NAME"]
+    }
+  }')
+  case $? in
+    0) return 0 ;;
+    100) return 1 ;;
+    *) cannot "the schemas could not be compared" ;;
+  esac
+}
+
+if [ $# -gt 0 ]; then
+  to_compare=("$1")
+  to_try=("$1")
+else
+  # A version that is looked at once it is tagged is not an earlier one.
+  mapfile -t tags < <(git tag --list 'v[0-9]*' --merged HEAD --no-contains HEAD --sort=v:refname)
+  [ ${#tags[@]} -gt 0 ] || cannot "there is no earlier version yet: name a commit"
+  last=${tags[-1]}
+  to_compare=()
+  for tag in "${tags[@]}"; do
+    [ "${tag%.*}" != "${last%.*}" ] || to_compare+=("$tag")
+  done
+  to_try=("${to_compare[0]}")
+  [ "${to_compare[0]}" = "$last" ] || to_try+=("$last")
 fi
+
+schemas=crates/gypaete-proto/proto
+here=$PWD/$schemas
+for version in "${to_compare[@]}"; do
+  commit=$(git rev-parse --verify --quiet "$version^{commit}") ||
+    cannot "$version names no commit"
+  mkdir -p "$work/sources/$version" || cannot "no place for the sources of $version"
+  git archive "$commit" | tar -x -C "$work/sources/$version" ||
+    cannot "the sources of $version could not be unpacked"
+done
+
+# First, that this comparison can fail. A request that is given another
+# number, its own one reserved, once passed.
+mkdir "$work/before" "$work/after" || cannot "no place for the schemas"
+schema='syntax = "proto3"; message ListUsage {} message ClientMessage {'
+echo "$schema ListUsage list_usage = 91; }" >"$work/before/client.proto"
+echo "$schema reserved 91; ListUsage list_usage = 991; }" >"$work/after/client.proto"
+if compare "$work/after" "$work/before" >/dev/null; then
+  cannot "the comparison of the schemas does not see a request that changed its number"
+fi
+
+for version in "${to_compare[@]}"; do
+  echo "The protocols, against $version:"
+  if compare "$here" "$work/sources/$version/$schemas"; then
+    echo "nothing was changed or removed, only added"
+  else
+    broken+=("the protocols of $version")
+  fi
+done
+
+echo "Building this checkout:"
+if ! cargo build --workspace || ! cargo test --workspace --test compatibility --no-run; then
+  cannot "this checkout does not build"
+fi
+echo "The programs, against themselves:"
+if ! tests >"$work/itself" 2>&1; then
+  cat "$work/itself"
+  cannot "the programs of this checkout do not even work with themselves here"
+fi
+for version in "${to_try[@]}"; do
+  echo "Building $version:"
+  programs=$(nix build "path:$work/sources/$version#gypaete" --no-link --print-out-paths) ||
+    cannot "$version could not be built"
+  echo "The programs, against $version:"
+  GYPAETE_COMPATIBILITY_PREVIOUS=$programs/bin \
+    GYPAETE_COMPATIBILITY_PREVIOUS_SCHEMAS=$work/sources/$version/$schemas \
+    tests || broken+=("the programs of $version")
+done
+
+conclude 0
