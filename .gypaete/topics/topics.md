@@ -12,7 +12,7 @@ that live with the code and that agents keep up to date.
 
 - [x] The format of a file, and what it never holds
 - [x] The commands that read and change them
-- [ ] The decision accepted (ADR-0066)
+- [x] The decision accepted (ADR-0066)
 - [ ] Agents are told of the topics when they start
 - [ ] Gypaete reads those of main and of each branch
 - [ ] Kept true through two weeks of real work

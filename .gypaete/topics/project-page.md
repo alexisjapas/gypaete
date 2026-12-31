@@ -1,7 +1,7 @@
 # The page of a project
 
 - Kind: feature
-- Stage: development
+- Stage: trial
 - Meant to last: yes
 - Theme: Following projects
 
@@ -10,7 +10,7 @@ what waits. It comes first in the order decided on 2026-12-31.
 
 ## Steps
 
-- [ ] What the daemon tells of a project
-- [ ] The page in the window
+- [x] What the daemon tells of a project
+- [x] The page in the window
 - [ ] The topics of the project on it
 - [ ] Used every day on several projects

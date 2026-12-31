@@ -1971,8 +1971,8 @@ power, leaves what the stop before wrote, or nothing.
 **Exists today:** the format and the commands. **Planned:** all the rest.
 
 The topics of a project
-([ADR-0066](adr/0066-each-topic-of-a-project-is-a-small-file-of-its-repository.md),
-proposed) are files of its repository, `.gypaete/topics/<name>.md`, and the
+([ADR-0066](adr/0066-each-topic-of-a-project-is-a-small-file-of-its-repository.md))
+are files of its repository, `.gypaete/topics/<name>.md`, and the
 daemon keeps nothing of them. `gypaete-topics` reads one whatever is in it, with
 a list of what is to be corrected and where, and changes only the line it is
 asked to change. A file over 64 KB, one that is not UTF-8 and a symbolic link

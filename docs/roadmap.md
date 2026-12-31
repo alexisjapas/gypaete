@@ -31,11 +31,13 @@ milestones kept their numbers, so that what refers to them still does.
 The owner decided it on 2026-12-31: Gypaete becomes the place where they run
 all their projects, and what follows a project comes before the phone.
 
-1. **The page of a project**: where it stands, at a glance. Being built.
+1. **The page of a project**: where it stands, at a glance
+   ([ADR-0065](adr/0065-a-click-on-a-project-opens-its-page.md)). It **exists**
+   since 2026-12-31, tried in tests; the owner has yet to use it.
 2. **Topics with their stages**: what a project works on for a while, one small
    file each in its repository, kept up to date by the agents
-   ([ADR-0066](adr/0066-each-topic-of-a-project-is-a-small-file-of-its-repository.md),
-   proposed). The format and `gypaete topic` **exist** since 2026-12-31, tried
+   ([ADR-0066](adr/0066-each-topic-of-a-project-is-a-small-file-of-its-repository.md)).
+   The format and `gypaete topic` **exist** since 2026-12-31, tried
    in tests and on this repository, whose topics are in `.gypaete/topics`.
    Reading them on every branch, showing them on the page of the project and
    telling agents of them are planned.
