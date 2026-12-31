@@ -2647,7 +2647,7 @@ mod tests {
     use super::*;
     use crate::changes::{ChangedFile, ChangedLine, FileChange, FileExtent, LineChange};
     use crate::framing::{Receiver, Sender};
-    use crate::overview::{BranchOverview, Readme, TopicFile, TopicFiles};
+    use crate::overview::{Apart, BranchOverview, Readme, TopicFile, TopicFiles};
     use crate::together::{
         Candidate, CombinedMember, Conflict, MergeTogether, TogetherMember, TogetherStep,
     };
@@ -3296,8 +3296,10 @@ mod tests {
                         name: "tarn".to_owned(),
                         committed_at: 1_798_759_800,
                         subject: "fix: the scroll".to_owned(),
-                        ahead: 2,
-                        behind: 5,
+                        apart: worktree.is_some().then_some(Apart {
+                            ahead: 2,
+                            behind: 5,
+                        }),
                         worktree,
                     })
                     .into(),

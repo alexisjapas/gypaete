@@ -1160,13 +1160,13 @@ fn what_was_worked_on_lately_is_told_by_branch_and_by_day() {
     let brief: Vec<_> = told
         .branches
         .iter()
-        .map(|it| (it.name.as_str(), it.subject.as_str(), it.ahead, it.behind))
+        .map(|it| (it.name.as_str(), it.subject.as_str(), it.apart))
         .collect();
     assert_eq!(brief.len(), 3);
     // Made in the same second, or nearly: either comes first.
-    assert!(brief[..2].contains(&("main", "second", 0, 0)));
-    assert!(brief[..2].contains(&("merged", "first", 0, 1)));
-    assert_eq!(brief[2], ("work", "the last", 2, 1));
+    assert!(brief[..2].contains(&("main", "second", Some((0, 0)))));
+    assert!(brief[..2].contains(&("merged", "first", Some((0, 1)))));
+    assert_eq!(brief[2], ("work", "the last", Some((2, 1))));
     assert_eq!(told.left_out, 0);
     let work = &told.branches[2];
     assert_eq!(work.commit, fixture.run(&["rev-parse", "work"]));
@@ -1175,7 +1175,7 @@ fn what_was_worked_on_lately_is_told_by_branch_and_by_day() {
 
     let few = fixture.git.branches(&repo, "", 1).expect("list");
     assert_eq!((few.branches.len(), few.left_out), (1, 2));
-    assert_eq!((few.branches[0].ahead, few.branches[0].behind), (0, 0));
+    assert_eq!(few.branches[0].apart, None);
 
     let count = |commit: &str| fixture.git.count_commits(&repo, commit).expect("count");
     assert_eq!((count(&base), count(&main)), (2, 1));

@@ -146,7 +146,7 @@ fn changed_on(
         Some((0, _)) => return Ok(Files::new()),
         Some((_, worktree)) => in_folder(&worktree.path).0,
         // It has nothing that main does not.
-        None if branch.ahead == 0 => return Ok(Files::new()),
+        None if branch.apart.is_some_and(|(ahead, _)| ahead == 0) => return Ok(Files::new()),
         None => trees.unlike_main(&branch.commit)?,
     };
     files.retain(|name, text| {

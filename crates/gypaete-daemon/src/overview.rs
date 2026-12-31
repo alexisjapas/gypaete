@@ -10,7 +10,7 @@ use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 use gypaete_git::LocalBranch;
-use gypaete_proto::{BranchOverview, ErrorReply, Overview, Readme};
+use gypaete_proto::{Apart, BranchOverview, ErrorReply, Overview, Readme};
 
 use crate::repositories::{Repositories, git_error, name_of, usable};
 use crate::topics::{self, Places};
@@ -80,8 +80,7 @@ impl Repositories {
                 name: branch.name.clone(),
                 committed_at: branch.committed_at,
                 subject: branch.subject.chars().take(SUBJECT_CHARACTERS).collect(),
-                ahead: branch.ahead,
-                behind: branch.behind,
+                apart: branch.apart.map(|(ahead, behind)| Apart { ahead, behind }),
                 worktree: held_by(branch),
             })
             .collect();

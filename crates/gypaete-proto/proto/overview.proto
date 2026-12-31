@@ -65,6 +65,10 @@ message BranchOverview {
   // one when it is empty.
   bool checked_out = 6;
   string worktree = 7;
+  // It is not known how far it is: `ahead` and `behind` say nothing. So it is
+  // while the main working tree has no commit, and in a history that takes
+  // too long to go through.
+  bool apart_unknown = 8;
 }
 
 message Readme {

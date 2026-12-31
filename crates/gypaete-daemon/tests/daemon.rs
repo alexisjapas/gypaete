@@ -3841,16 +3841,17 @@ fn a_repository_is_told_of_at_a_glance() {
         .iter()
         .map(|branch| {
             let worktree = branch.worktree.as_deref();
-            (branch.name.as_str(), branch.ahead, branch.behind, worktree)
+            let apart = branch.apart.map(|apart| (apart.ahead, apart.behind));
+            (branch.name.as_str(), apart, worktree)
         })
         .collect();
     branches.sort_unstable();
     assert_eq!(
         branches,
         [
-            ("fix", 2, 1, Some("fix")),
-            ("main", 0, 0, Some("")),
-            ("old", 0, 1, None),
+            ("fix", Some((2, 1)), Some("fix")),
+            ("main", Some((0, 0)), Some("")),
+            ("old", Some((0, 1)), None),
         ]
     );
     assert_eq!(overview.left_out, 0);
@@ -3885,6 +3886,20 @@ fn a_repository_is_told_of_at_a_glance() {
             ..Overview::default()
         }))
     );
+    // Nor when another branch has one: there is nothing it could be merged in.
+    git(&new, &["checkout", "--quiet", "-b", "work"]);
+    git(&new, &commit);
+    git(&new, &["checkout", "--quiet", "--orphan", "later"]);
+    let request = ClientRequest::ReadOverview {
+        repository: "new".to_owned(),
+    };
+    let ServerReply::Overview(overview) = client.request(request) else {
+        panic!("an overview is expected");
+    };
+    assert_eq!((overview.branch.as_str(), overview.commits), ("later", 0));
+    let work = &overview.branches[0];
+    assert_eq!((work.name.as_str(), work.apart), ("work", None));
+    assert!(!work.is_merged());
 }
 
 #[test]

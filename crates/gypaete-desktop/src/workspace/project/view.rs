@@ -5,7 +5,7 @@ use gpui::{
     AnyElement, ClickEvent, Context, Div, ElementId, FontWeight, SharedString, Stateful, Window,
     div, list, prelude::*, px, relative,
 };
-use gypaete_client::{BranchOverview, Overview, Question, SessionInfo, Status};
+use gypaete_client::{Apart, BranchOverview, Overview, Question, SessionInfo, Status};
 
 use super::{Part, SECTIONS, Section, Told, Trouble, part_at};
 use crate::computers::{bare, computer_of};
@@ -49,7 +49,10 @@ fn day_in_words(before: usize) -> String {
 /// How far a branch is from the main working tree: what it has that this one
 /// does not, and what it lacks. Nothing for one that is at the same commit.
 fn apart_in_words(branch: &BranchOverview) -> Option<String> {
-    match (branch.ahead, branch.behind) {
+    let Some(Apart { ahead, behind }) = branch.apart else {
+        return Some("not known how far".to_owned());
+    };
+    match (ahead, behind) {
         (0, 0) => None,
         (0, behind) => Some(format!("{behind} behind")),
         (ahead, 0) => Some(format!("{ahead} ahead")),
@@ -476,7 +479,7 @@ impl Workspace {
             .filter(|_| agents.is_empty() || self.end_of(place).is_some())
             .or_else(|| {
                 // The last thing that was done there, where nobody is.
-                let branch = branch.filter(|branch| tabs.is_empty() && branch.ahead > 0)?;
+                let branch = branch.filter(|branch| tabs.is_empty() && !branch.is_merged())?;
                 Some(Voices::theirs(&branch.subject))
             });
         let to_show = place.clone();

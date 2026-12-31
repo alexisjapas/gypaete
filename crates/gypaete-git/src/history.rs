@@ -2,12 +2,22 @@
 //! commit, and how many commits were made each day (ADR 0065).
 
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use crate::cli::{GitCli, refusal, said, unexpected};
-use crate::{Branches, GitError, LocalBranch};
+use crate::{Branches, GitError, LocalBranch, Version};
 
 const BRANCH_FORMAT: &str =
     "--format=%(refname:lstrip=2)%00%(objectname)%00%(committerdate:unix)%00%(contents:subject)";
+
+/// The first git that tells how far branches are in one run.
+const AHEAD_BEHIND: Version = Version {
+    major: 2,
+    minor: 41,
+};
+
+/// How long the branches are gone through one by one with an older one.
+const ONE_BY_ONE: Duration = Duration::from_secs(2);
 
 const DAY: i64 = 24 * 60 * 60;
 
@@ -23,8 +33,7 @@ fn branches(answer: &str) -> Option<Vec<LocalBranch>> {
                 commit: fields.next()?.to_owned(),
                 committed_at: fields.next()?.parse().ok()?,
                 subject: fields.next()?.to_owned(),
-                ahead: 0,
-                behind: 0,
+                apart: None,
             })
         })
         .collect()
@@ -72,12 +81,60 @@ impl GitCli {
         })?;
         let left_out = branches.len().saturating_sub(most) as u64;
         branches.truncate(most);
-        for branch in &mut branches {
-            if !base.is_empty() && branch.commit != base {
-                (branch.ahead, branch.behind) = self.apart(directory, base, &branch.commit)?;
-            }
+        if !base.is_empty() {
+            self.tell_apart(directory, base, &mut branches)?;
         }
         Ok(Branches { branches, left_out })
+    }
+
+    /// Finds how far each branch is from `base`: at once with a git that can,
+    /// which goes through the history once for all of them.
+    fn tell_apart(
+        &self,
+        directory: &Path,
+        base: &str,
+        branches: &mut [LocalBranch],
+    ) -> Result<(), GitError> {
+        let mut others = Vec::new();
+        for branch in branches {
+            if branch.commit == base {
+                branch.apart = Some((0, 0));
+            } else {
+                others.push(branch);
+            }
+        }
+        if others.is_empty() {
+            return Ok(());
+        }
+        if self.check_version()? >= AHEAD_BEHIND {
+            let format = format!("--format=%(ahead-behind:{base}) %(refname:lstrip=2)");
+            let refs = others.iter().map(|it| format!("refs/heads/{}", it.name));
+            let mut args = vec!["for-each-ref".to_owned(), format];
+            args.extend(refs);
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            let answer = self.read_lossy(directory, &args)?;
+            for line in answer.lines() {
+                // "<ahead> <behind> <name>"
+                let mut words = line.splitn(3, ' ');
+                let mut count = || words.next()?.parse().ok();
+                let apart = count().zip(count());
+                let name = words.next();
+                if let Some(branch) = others.iter_mut().find(|it| Some(&*it.name) == name) {
+                    branch.apart = apart;
+                }
+            }
+            return Ok(());
+        }
+        // Those committed to last matter the most: the others are not told
+        // when the history is too long to go through for each.
+        let started = Instant::now();
+        for branch in others {
+            if started.elapsed() > ONE_BY_ONE {
+                break;
+            }
+            branch.apart = Some(self.apart(directory, base, &branch.commit)?);
+        }
+        Ok(())
     }
 
     /// How many commits `commit` has that `base` does not, and the other way

@@ -41,16 +41,17 @@ pub use gypaete_proto::local::{
     MERGING_FOLDER, RUNTIME_DIR_VARIABLE, RuntimeDir, build_of, data_dir_from_env,
 };
 pub use gypaete_proto::{
-    AgentChoice, AgentEvent, AgentEventKind, AgentInfo, AgentModel, Ask, Asked, BranchOverview,
-    Candidate, Card, ChangedFile, ChangedLine, ChangedLines, ChangedScene, Combination,
-    CombinedMember, CommitChanges, Comparison, Conflict, CreateSession, Document, ErrorCode, Exit,
-    FileChange, FileExtent, FollowUp, Handover, HandoverStep, InWorktree, LineChange,
-    MergeTogether, MergedTogether, NamedTest, Outcome, Overview, Pictures, PicturesStep, Point,
-    PointAnswer, Proposal, Query, QueryAnswer, Question, QuestionChange, QuestionList,
-    QuestionStep, ReadChange, ReadPicture, Readiness, Readme, RemoteBranch, RepositoryInfo, Review,
-    ReviewNews, ReviewStep, ReviewedTests, SessionId, SessionInfo, SessionReview, Sheet,
-    StartSession, Status, Tell, Together, TogetherMember, TogetherRequest, TogetherStep, TopicFile,
-    TopicFiles, Update, UpdateStep, Usage, UsageLimit, Verdict, WorktreeChanges, WorktreeInfo,
+    AgentChoice, AgentEvent, AgentEventKind, AgentInfo, AgentModel, Apart, Ask, Asked,
+    BranchOverview, Candidate, Card, ChangedFile, ChangedLine, ChangedLines, ChangedScene,
+    Combination, CombinedMember, CommitChanges, Comparison, Conflict, CreateSession, Document,
+    ErrorCode, Exit, FileChange, FileExtent, FollowUp, Handover, HandoverStep, InWorktree,
+    LineChange, MergeTogether, MergedTogether, NamedTest, Outcome, Overview, Pictures,
+    PicturesStep, Point, PointAnswer, Proposal, Query, QueryAnswer, Question, QuestionChange,
+    QuestionList, QuestionStep, ReadChange, ReadPicture, Readiness, Readme, RemoteBranch,
+    RepositoryInfo, Review, ReviewNews, ReviewStep, ReviewedTests, SessionId, SessionInfo,
+    SessionReview, Sheet, StartSession, Status, Tell, Together, TogetherMember, TogetherRequest,
+    TogetherStep, TopicFile, TopicFiles, Update, UpdateStep, Usage, UsageLimit, Verdict,
+    WorktreeChanges, WorktreeInfo,
 };
 
 pub use crate::computers::{

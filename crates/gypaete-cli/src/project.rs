@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
-use gypaete_client::{Overview, SessionInfo, TopicFiles};
+use gypaete_client::{Apart, Overview, SessionInfo, TopicFiles};
 use gypaete_topics::{Live, Roadmap, State, roadmap};
 
 use crate::{columns, shorten, table};
@@ -126,15 +126,16 @@ pub(crate) fn in_words(
                     Some("") => "(main)".to_owned(),
                     Some(worktree) => worktree.to_owned(),
                 },
-                match branch.ahead {
+                match branch.apart {
                     _ if is_main => "-".to_owned(),
-                    0 => "merged".to_owned(),
-                    ahead => ahead.to_string(),
+                    None => "?".to_owned(),
+                    Some(Apart { ahead: 0, .. }) => "merged".to_owned(),
+                    Some(apart) => apart.ahead.to_string(),
                 },
-                if is_main {
-                    "-".to_owned()
-                } else {
-                    branch.behind.to_string()
+                match branch.apart {
+                    _ if is_main => "-".to_owned(),
+                    None => "?".to_owned(),
+                    Some(apart) => apart.behind.to_string(),
                 },
                 ago(branch.committed_at, now),
                 shorten(&branch.subject, 60),
@@ -170,8 +171,10 @@ mod tests {
             name: name.to_owned(),
             committed_at: 1_000_000 - hours * 3600,
             subject: format!("what {name} does"),
-            ahead: apart.0,
-            behind: apart.1,
+            apart: Some(Apart {
+                ahead: apart.0,
+                behind: apart.1,
+            }),
             worktree: worktree.map(str::to_owned),
         }
     }

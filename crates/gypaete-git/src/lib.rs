@@ -112,9 +112,9 @@ pub struct LocalBranch {
     /// The first line of its message.
     pub subject: String,
     /// How many commits it has that the other one does not, and how many it
-    /// lacks.
-    pub ahead: u64,
-    pub behind: u64,
+    /// lacks. `None` when there is no other one, or when it takes git too
+    /// long to tell.
+    pub apart: Option<(u64, u64)>,
 }
 
 /// The local branches of a repository.
@@ -390,7 +390,9 @@ pub trait Git: Send + Sync + fmt::Debug + 'static {
 
     /// The local branches of the repository `directory` is in, the one
     /// committed to last first, no more than `most` of them, and how far
-    /// each is from the commit `base`. Without a base, it is not told.
+    /// each is from the commit `base`. Without a base, it is not told, nor for
+    /// all of them where an old git has to go through a long history once for
+    /// each.
     fn branches(&self, directory: &Path, base: &str, most: usize) -> Result<Branches, GitError> {
         let _ = (directory, base, most);
         Err(GitError::Refused(

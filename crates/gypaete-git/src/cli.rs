@@ -4,11 +4,11 @@ use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
 
 use crate::{
     Against, Branches, Change, Changes, Checkout, Combined, Git, GitError, Lines, MINIMUM_VERSION,
-    Made, MergeCommit, Part, Published, TreeFile, Worktree, porcelain,
+    Made, MergeCommit, Part, Published, TreeFile, Version, Worktree, porcelain,
 };
 
 /// Variables that point git at a repository. Whoever started the daemon may
@@ -33,10 +33,10 @@ const SAID_CHARACTERS: usize = 600;
 pub struct GitCli {
     program: PathBuf,
     env: Vec<(OsString, OsString)>,
-    /// Whether the version was found recent enough. Only a success is
+    /// The version that was found recent enough. Only a success is
     /// remembered: a git that is installed or upgraded later is found
     /// without restarting anything.
-    checked: AtomicBool,
+    version: OnceLock<Version>,
 }
 
 impl Default for GitCli {
@@ -51,7 +51,7 @@ impl GitCli {
         Self {
             program: program.into(),
             env: Vec::new(),
-            checked: AtomicBool::new(false),
+            version: OnceLock::new(),
         }
     }
 
@@ -104,20 +104,20 @@ impl GitCli {
         self.run(command)
     }
 
-    /// Refuses a git this crate cannot read.
-    pub(crate) fn check_version(&self) -> Result<(), GitError> {
-        if !self.checked.load(Ordering::Relaxed) {
-            let mut command = self.command(None);
-            command.arg("--version");
-            let output = self.run(command)?;
-            let found = porcelain::version(&output.stdout)
-                .ok_or_else(|| unexpected("--version", &output))?;
-            if found < MINIMUM_VERSION {
-                return Err(GitError::TooOld { found });
-            }
-            self.checked.store(true, Ordering::Relaxed);
+    /// Refuses a git this crate cannot read. Returns its version.
+    pub(crate) fn check_version(&self) -> Result<Version, GitError> {
+        if let Some(version) = self.version.get() {
+            return Ok(*version);
         }
-        Ok(())
+        let mut command = self.command(None);
+        command.arg("--version");
+        let output = self.run(command)?;
+        let found =
+            porcelain::version(&output.stdout).ok_or_else(|| unexpected("--version", &output))?;
+        if found < MINIMUM_VERSION {
+            return Err(GitError::TooOld { found });
+        }
+        Ok(*self.version.get_or_init(|| found))
     }
 }
 

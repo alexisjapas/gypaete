@@ -54,19 +54,26 @@ pub struct BranchOverview {
     pub committed_at: i64,
     /// The first line of the message of that commit.
     pub subject: String,
-    /// How many commits it has that the main working tree does not.
-    pub ahead: u64,
-    /// How many the main working tree has that it does not.
-    pub behind: u64,
+    /// How far it is from the main working tree; `None` when that is not
+    /// known, as while that one has no commit.
+    pub apart: Option<Apart>,
     /// The worktree that has it checked out, by its name: empty for the main
     /// working tree. `None` when none has.
     pub worktree: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Apart {
+    /// How many commits the branch has that the main working tree does not.
+    pub ahead: u64,
+    /// How many the main working tree has that it does not.
+    pub behind: u64,
+}
+
 impl BranchOverview {
-    /// Whether the main working tree has all of it.
+    /// Whether the main working tree is known to have all of it.
     pub fn is_merged(&self) -> bool {
-        self.ahead == 0
+        self.apart.is_some_and(|apart| apart.ahead == 0)
     }
 }
 
@@ -85,8 +92,9 @@ pub(crate) fn overview_to_wire(overview: &Overview) -> wire::Overview {
         name: branch.name.clone(),
         committed_at: branch.committed_at,
         subject: branch.subject.clone(),
-        ahead: branch.ahead,
-        behind: branch.behind,
+        ahead: branch.apart.unwrap_or_default().ahead,
+        behind: branch.apart.unwrap_or_default().behind,
+        apart_unknown: branch.apart.is_none(),
         checked_out: branch.worktree.is_some(),
         worktree: branch.worktree.clone().unwrap_or_default(),
     };
@@ -122,8 +130,10 @@ pub(crate) fn overview_from_wire(overview: wire::Overview) -> Overview {
         name: branch.name,
         committed_at: branch.committed_at,
         subject: branch.subject,
-        ahead: branch.ahead,
-        behind: branch.behind,
+        apart: (!branch.apart_unknown).then_some(Apart {
+            ahead: branch.ahead,
+            behind: branch.behind,
+        }),
         worktree: branch.checked_out.then_some(branch.worktree),
     };
     Overview {
