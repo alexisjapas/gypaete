@@ -30,7 +30,7 @@ use std::time::{Duration, Instant};
 
 use gypaete_client::{Client, daemon_program, start_link};
 use gypaete_proto::local::{READY_LINE, RuntimeDir, data_dir_from_env, is_computer_name};
-use gypaete_proto::software::{self, Release, Version};
+use gypaete_proto::software::{self, Release};
 use serde_json::{Value, json};
 
 use crate::book::Files;
@@ -433,10 +433,11 @@ fn list() -> Result<ExitCode, String> {
             .collect();
         println!("{}", cells.join("  ").trim_end());
     }
-    println!("\nThis computer has Gypaete {}.", Release::here());
+    let here = Release::here();
+    println!("\nThis computer has Gypaete {here}.");
     for (name, release) in &releases {
-        if let Some(beside) = release.beside(Version::HERE) {
-            println!("{name} is {beside}.");
+        if let Some(beside) = release.beside(&here) {
+            println!("{name} has Gypaete {release}, {beside}.");
         }
     }
     Ok(ExitCode::SUCCESS)

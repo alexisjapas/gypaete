@@ -794,7 +794,7 @@ impl Workspace {
         places::rows_with(&self.sessions, &self.worktrees, &self.others.same)
     }
 
-    /// Which Gypaete is too old to tell what this window asked, and what to do
+    /// Which Gypaete does not know what this window asked, and what to do
     /// about it: another computer with its version, or the daemon of this one.
     pub(crate) fn older_gypaete(&self, computer: Option<&str>) -> String {
         let Some(name) = computer else {
@@ -803,14 +803,19 @@ impl Workspace {
                 .to_owned();
         };
         let there = self.others.of(name).and_then(Other::release);
-        let there = there.map_or_else(
-            || "a Gypaete".to_owned(),
-            |there| format!("Gypaete {there},"),
-        );
-        format!(
-            "{name} has {there} older than this window, which is {}: update it there.",
-            Release::here()
-        )
+        let here = Release::here();
+        let Some(there) = there else {
+            return format!(
+                "{name} has a Gypaete older than this window, which is {here}: update it there."
+            );
+        };
+        let update = there.what_to_update(here.version);
+        let than = if there.version > here.version {
+            "newer"
+        } else {
+            "older"
+        };
+        format!("{name} has Gypaete {there}, {than} than this window, which is {here}: {update}.")
     }
 
     /// The computer of what the window calls `name`, in words, when it is

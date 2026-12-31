@@ -10,7 +10,7 @@ use gpui::{
     AnyElement, ClickEvent, ClipboardItem, Context, Div, Entity, MouseButton, MouseDownEvent,
     SharedString, Subscription, Task, Window, div, prelude::*, px,
 };
-use gypaete_client::software::{Release, Version};
+use gypaete_client::software::Release;
 use gypaete_client::{
     Pairing, PairingNews, ask_link, link_is_running, link_program, replace_link, start_link,
 };
@@ -569,11 +569,13 @@ impl Workspace {
                             .text_color(colors.dim)
                             .ours(),
                     )
-                    .children(version_in_words(other).map(|(words, differs)| {
-                        small(words)
-                            .text_color(if differs { colors.text } else { colors.dim })
-                            .ours()
-                    })),
+                    .children(
+                        version_in_words(other, &Release::here()).map(|(words, differs)| {
+                            small(words)
+                                .text_color(if differs { colors.text } else { colors.dim })
+                                .ours()
+                        }),
+                    ),
             )
             .children(connect)
             .child(menu)
@@ -832,16 +834,15 @@ fn computer_in_words(other: &Other, offline: bool) -> String {
 /// Which Gypaete a paired computer has, or had when it last answered, and
 /// what it means when it is not the version of this one, which is said too.
 /// `None` while it was not reached since the window opened.
-pub(crate) fn version_in_words(other: &Other) -> Option<(String, bool)> {
+pub(crate) fn version_in_words(other: &Other, here: &Release) -> Option<(String, bool)> {
     let there = other.release()?;
     let mut words = if other.answers() {
         format!("Gypaete {there}")
     } else {
         format!("Last seen with Gypaete {there}")
     };
-    let beside = there.beside(Version::HERE);
-    let differs = beside.is_some();
-    if let Some(beside) = beside {
+    let differs = there.version != here.version;
+    if let Some(beside) = there.beside(here) {
         words.push_str(", ");
         words.push_str(&beside);
     }

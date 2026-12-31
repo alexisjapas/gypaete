@@ -869,38 +869,43 @@ fn a_computer_that_is_behind_says_so_and_what_it_cannot_do() {
     use crate::workspace::version_in_words;
     use gypaete_client::software::{Release, Version};
 
+    // As the program of the window does, for the picture: another test can
+    // have asked for the commit before.
+    gypaete_client::software::built_from(Some("09946d5"));
     let mut harness = Harness::start("cat");
     harness.resize(1160., 720.);
     let here = Version::HERE;
+    let release = Release::of(&format!("gypaete {here} (09946d5)")).expect("a release");
     let ahead = format!("{}.{}.{}", here.major, here.minor, here.patch + 1);
-    serve_daemon(
-        &harness,
-        "tower",
-        &gypaete_client::software::named("gypaete"),
-    );
+    serve_daemon(&harness, "tower", &format!("gypaete {here} (09946d5)"));
     serve_daemon(&harness, "attic", "gypaete 0.0.0");
     serve_daemon(&harness, "cabin", &format!("gypaete {ahead} (1a2b3c4)"));
+    // Built from another commit of the version of this window, whose tests
+    // are given a commit for that. One that says none has nothing to compare.
+    serve_daemon(&harness, "cellar", &format!("gypaete {here} (5e6f7a8)"));
     let link = serve_link(&harness.connector.runtime_dir.path().join("link.sock"));
     let paired = |name: &str| serde_json::json!({"name": name, "in": 0, "out": 1, "nearby": true});
     let status = serde_json::json!({
         "accepting": true,
         "name": "laptop",
         "build": gypaete_client::build_of(&gypaete_client::link_program()),
-        "computers": [paired("tower"), paired("attic"), paired("cabin")],
+        "computers": [paired("tower"), paired("attic"), paired("cabin"), paired("cellar")],
     });
     link.send(status.to_string()).expect("the link is there");
-    harness.wait_for_window("the three are reached", |window| {
-        window.others.computers.len() == 3 && window.others.computers.iter().all(|it| it.answers())
+    harness.wait_for_window("the four are reached", |window| {
+        window.others.computers.len() == 4 && window.others.computers.iter().all(|it| it.answers())
     });
 
     let said = harness.act_for(|window| {
         let computers = window.others.computers.iter();
-        computers.map(version_in_words).collect::<Vec<_>>()
+        computers
+            .map(|other| version_in_words(other, &release))
+            .collect::<Vec<_>>()
     });
     assert_eq!(
         said,
         [
-            Some((format!("Gypaete {}", Release::here()), false)),
+            Some((format!("Gypaete {release}"), false)),
             Some((
                 format!(
                     "Gypaete 0.0.0, behind this computer, which has {here}: update it, the two \
@@ -914,6 +919,13 @@ fn a_computer_that_is_behind_says_so_and_what_it_cannot_do() {
                      works, less what is new there"
                 ),
                 true
+            )),
+            Some((
+                format!(
+                    "Gypaete {here} (5e6f7a8), the same version as this computer, from another \
+                     commit"
+                ),
+                false
             )),
         ]
     );
@@ -935,6 +947,10 @@ fn a_computer_that_is_behind_says_so_and_what_it_cannot_do() {
             Release::here()
         )
     );
+    // One that is newer is not the one to update.
+    let why = harness.act_for(|window| window.older_gypaete(Some("cabin")));
+    assert!(why.contains(", newer than this window"), "{why}");
+    assert!(why.ends_with(": update this computer."), "{why}");
     // So does what any other request answers.
     let error = harness.act_for(|window| {
         let daemons = window.daemons();

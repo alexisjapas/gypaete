@@ -83,7 +83,7 @@ pub(crate) fn describe(error: &dyn std::error::Error) -> String {
 /// another computer which Gypaete it has and that it is to be updated.
 pub(crate) fn too_old(error: &gypaete_client::ClientError, here: &str) -> String {
     match error {
-        gypaete_client::ClientError::OlderThere { .. } => describe(error),
+        gypaete_client::ClientError::UnknownThere { .. } => describe(error),
         _ => here.to_owned(),
     }
 }

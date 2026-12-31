@@ -8,7 +8,8 @@
 //! in the later one, and two that differ by it may not.
 //!
 //! It tells nothing of the build that [`crate::local::build_of`] compares
-//! (ADR 0019): two builds can have the same version, and the same commit.
+//! (ADR 0019): two builds can have the same version, and the same commit, and
+//! one build can be packaged at two commits.
 
 use std::cmp::Ordering;
 use std::fmt;
@@ -114,6 +115,12 @@ pub struct Release {
 }
 
 impl Release {
+    /// What `software` says, for the user: its version and commit, or as much
+    /// of what it calls itself as can be shown.
+    pub fn in_words(software: &str) -> String {
+        Self::of(software).map_or_else(|| printable(software), |release| release.to_string())
+    }
+
     /// Reads what [`named`] writes, by this version or another one. `None`
     /// for a program that names itself otherwise.
     pub fn of(software: &str) -> Option<Self> {
@@ -137,15 +144,34 @@ impl Release {
         }
     }
 
+    /// Whether the two are of one commit, `None` when one does not say its
+    /// own. One can be shortened more than the other.
+    fn same_commit(&self, other: &Self) -> Option<bool> {
+        let (one, other) = (self.commit.as_ref()?, other.commit.as_ref()?);
+        Some(one.starts_with(other.as_str()) || other.starts_with(one.as_str()))
+    }
+
+    /// What to update when a computer with this version does not know what
+    /// this one, which has `here`, asks of it. With the same number it is the
+    /// one that is asked: between two commits, requests are only added.
+    pub fn what_to_update(&self, here: Version) -> &'static str {
+        if self.version > here {
+            "update this computer"
+        } else {
+            "update it there"
+        }
+    }
+
     /// What to say to the user when another computer has this version and
     /// this one has `here`: which one is behind, whether the two work
-    /// together all the same, and what to update. `None` when both have the
-    /// same version.
-    pub fn beside(&self, here: Version) -> Option<String> {
-        let there = self.version;
+    /// together all the same, and what to update. With the same version, only
+    /// that the commits differ. `None` when there is nothing to say.
+    pub fn beside(&self, release: &Self) -> Option<String> {
+        let (there, here) = (self.version, release.version);
         let works = there.works_with(here);
         match there.cmp(&here) {
-            Ordering::Equal => None,
+            Ordering::Equal => (self.same_commit(release) == Some(false))
+                .then(|| "the same version as this computer, from another commit".to_owned()),
             Ordering::Less if works => Some(format!(
                 "behind this computer, which has {here}: it works, less what is new"
             )),
@@ -162,6 +188,18 @@ impl Release {
             )),
         }
     }
+}
+
+/// How much is shown of what another program says of itself.
+const SHOWN: usize = 200;
+
+/// Something the other end of a connection said, as it can be shown in a
+/// terminal: nothing that one would take for a command, and not too long.
+pub fn printable(text: &str) -> String {
+    text.chars()
+        .filter(|c| !c.is_control())
+        .take(SHOWN)
+        .collect()
 }
 
 impl fmt::Display for Release {
@@ -211,11 +249,11 @@ mod tests {
     #[test]
     fn the_minor_number_says_whether_two_versions_work_together() {
         let said = |there: &str, here: &str| {
-            Release {
-                version: version(there),
+            let release = |text| Release {
+                version: version(text),
                 commit: None,
-            }
-            .beside(version(here))
+            };
+            release(there).beside(&release(here))
         };
         assert_eq!(said("0.3.1", "0.3.1"), None);
         let is = |said: Option<String>, start: &str, works: bool| {
@@ -227,6 +265,46 @@ mod tests {
         is(said("0.0.0", "0.3.0"), "behind this computer", false);
         is(said("0.3.10", "0.3.9"), "ahead of this computer", true);
         is(said("0.4.0", "0.3.9"), "ahead of this computer", false);
+    }
+
+    #[test]
+    fn two_commits_of_one_version_are_told_apart_when_both_are_known() {
+        let said = |there: &str, here: &str| {
+            let release =
+                |commit| Release::of(&format!("gypaete 0.3.0 ({commit})")).expect("a release");
+            release(there).beside(&release(here))
+        };
+        assert_eq!(said("09946d5", "09946d5"), None);
+        assert_eq!(said("09946d5", "09946d5a1"), None);
+        assert_eq!(said("unknown", "09946d5"), None);
+        assert_eq!(said("09946d5", "unknown"), None);
+        let other = said("1a2b3c4", "09946d5").expect("something is said");
+        assert!(other.contains("the same version"), "{other}");
+        assert!(!other.contains("update"), "{other}");
+    }
+
+    #[test]
+    fn the_one_that_is_behind_is_the_one_to_update() {
+        let update = |there: &str| {
+            let release = Release::of(&format!("gypaete {there}")).expect("a release");
+            release.what_to_update(version("0.3.1"))
+        };
+        assert_eq!(update("0.3.0"), "update it there");
+        assert_eq!(update("0.3.1"), "update it there");
+        assert_eq!(update("0.4.0"), "update this computer");
+    }
+
+    #[test]
+    fn what_another_program_calls_itself_is_shown_without_commands() {
+        assert_eq!(
+            Release::in_words("gypaete 0.3.1 (09946d5)"),
+            "0.3.1 (09946d5)"
+        );
+        assert_eq!(Release::in_words("\x1b]0;mine\x07\nx"), "]0;minex");
+        assert_eq!(Release::in_words(&"x".repeat(5000)).len(), SHOWN);
+        // A number is no way around it.
+        let long = format!("gypaete 0.3.1 \x1b[2J{}", "x".repeat(5000));
+        assert_eq!(Release::in_words(&long), "0.3.1");
     }
 
     #[test]
