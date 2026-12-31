@@ -89,6 +89,12 @@ impl RelayServer {
         let metrics = &server.metrics().server;
         metrics.accepts.get() - metrics.disconnects.get()
     }
+
+    /// How many packets it handed over since it started.
+    fn handed_over(&self) -> u64 {
+        let (_, server) = self.running.as_ref().expect("it runs");
+        server.metrics().server.send_packets_sent.get()
+    }
 }
 
 impl Drop for RelayServer {
@@ -339,9 +345,9 @@ fn a_computer_that_went_to_another_relay_is_found_by_the_list() {
 }
 
 /// Being at a relay gives no right (ADR 0068): who has the key of this
-/// computer and its relay is refused as on the local network.
+/// computer and its relay is not even answered.
 #[test]
-fn a_stranger_who_comes_through_the_relay_is_refused() {
+fn a_stranger_who_comes_through_the_relay_gets_no_answer() {
     let relay = RelayServer::new();
     let (laptop, _desktop) = apart("stranger", [&[&relay], &[&relay]], true);
     let known: Value = serde_json::from_str(&laptop.book()).expect("the book");
@@ -359,10 +365,7 @@ fn a_stranger_who_comes_through_the_relay_is_refused() {
     stranger.start(None);
     stranger.waits_at(&relay);
     let refused = stranger.connect_to("desktop").expect_err("not let in");
-    assert!(
-        refused.contains("desktop does not know this computer"),
-        "{refused}"
-    );
+    assert!(refused.contains("desktop does not answer"), "{refused}");
     laptop.connect_to("desktop").expect("the laptop is let in");
 }
 
@@ -386,13 +389,21 @@ fn the_connections_come_back_when_the_setting_changes() {
     laptop.connect_to("desktop").expect("the desktop again");
 }
 
-/// A relay in front of `relay` that hangs up on each connection a moment
-/// after it let it in, and how many came.
-fn hanging_up(relay: &RelayServer) -> (String, Arc<AtomicU16>) {
+/// A relay in front of another that hangs up on each connection a moment
+/// after it let it in.
+struct Unsteady {
+    url: String,
+    /// How many came.
+    came: Arc<AtomicU16>,
+    hangs_up: Arc<AtomicBool>,
+}
+
+fn hanging_up(relay: &RelayServer) -> Unsteady {
     let port = PORTS.1 + 1 + NEXT_PORT.fetch_add(1, Ordering::Relaxed);
     let listener = TcpListener::bind(("127.0.0.1", port)).expect("a port");
     let came = Arc::new(AtomicU16::new(0));
-    let (counted, behind) = (Arc::clone(&came), relay.port);
+    let hangs_up = Arc::new(AtomicBool::new(true));
+    let (counted, does, behind) = (Arc::clone(&came), Arc::clone(&hangs_up), relay.port);
     thread::spawn(move || {
         for one in listener.incoming().flatten() {
             counted.fetch_add(1, Ordering::Relaxed);
@@ -406,6 +417,9 @@ fn hanging_up(relay: &RelayServer) -> (String, Arc<AtomicU16>) {
                     let _ = to.shutdown(Shutdown::Both);
                 });
             }
+            if !does.load(Ordering::Relaxed) {
+                continue;
+            }
             thread::spawn(move || {
                 thread::sleep(Duration::from_millis(700));
                 let _ = one.shutdown(Shutdown::Both);
@@ -413,7 +427,11 @@ fn hanging_up(relay: &RelayServer) -> (String, Arc<AtomicU16>) {
             });
         }
     });
-    (format!("http://127.0.0.1:{port}/"), came)
+    Unsteady {
+        url: format!("http://127.0.0.1:{port}/"),
+        came,
+        hangs_up,
+    }
 }
 
 /// A relay that lets in and hangs up at once is one that does not work: it
@@ -426,7 +444,9 @@ fn a_relay_that_lets_in_and_hangs_up_is_left() {
     let desktop = Computer::new("cuts", "desktop");
     pair(&laptop, "laptop", &desktop, "desktop");
     desktop.does(&["stop"]);
-    let (cuts, came) = hanging_up(&behind);
+    let Unsteady {
+        url: cuts, came, ..
+    } = hanging_up(&behind);
     laptop.does(&["computer", "relays", "set", &cuts, &good.url()]);
     laptop.change_book(|book| book["computers"][0]["relays"] = json!([good.url()]));
     laptop.start(None);
@@ -450,6 +470,63 @@ fn a_relay_that_lets_in_and_hangs_up_is_left() {
     laptop.wait_until("left", |status| {
         status["relay"].is_null() && laptop.log().matches("lets in and hangs up").count() > 1
     });
+}
+
+/// However often the relays were tried in vain, this computer is at one again
+/// once it works: the only one of a list, or the second behind one that never
+/// does.
+#[test]
+fn a_relay_that_works_again_after_many_tries_is_gone_back_to() {
+    let behind = RelayServer::new();
+    let mut good = RelayServer::new();
+    for alone in [true, false] {
+        let name = if alone { "back-alone" } else { "back-second" };
+        let laptop = Computer::new(name, "laptop");
+        let desktop = Computer::new(name, "desktop");
+        pair(&laptop, "laptop", &desktop, "desktop");
+        laptop.does(&["stop"]);
+        let first = hanging_up(&behind);
+        let (one, second) = (first.url.clone(), good.url());
+        let list = if alone { vec![one] } else { vec![one, second] };
+        laptop.change_book(|book| {
+            book["anywhere"] = json!(true);
+            book["relays"] = json!(list);
+        });
+        // Its waits are of milliseconds.
+        let mut link = laptop
+            .command(&["run"])
+            .env("GYPAETE_LINK_RELAY_WAIT_MS", "1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(fs::File::create(laptop.root.join("link.err")).expect("a log"))
+            .spawn()
+            .expect("start the link");
+        let until = Instant::now() + LONG;
+        let many = 13;
+        let vain = if alone {
+            "lets in and hangs up"
+        } else {
+            "still does not work"
+        };
+        while laptop.log().matches(vain).count() < many {
+            assert!(Instant::now() < until, "{}", laptop.log());
+            thread::sleep(Duration::from_millis(50));
+        }
+        if alone {
+            first.hangs_up.store(false, Ordering::Relaxed);
+            laptop.wait_until("at it", |status| status["relay"].is_string());
+        } else {
+            laptop.waits_at(&good);
+            good.stop();
+            laptop.wait_until("at none", |status| {
+                status["relay"].is_null() && laptop.log().contains("no relay of the list answers")
+            });
+            good.start();
+            laptop.waits_at(&good);
+        }
+        laptop.does(&["stop"]);
+        link.wait().expect("it ends");
+    }
 }
 
 /// What a paired computer says of relays does not have this one ask
@@ -499,8 +576,13 @@ fn runtime() -> Runtime {
 
 /// Somebody nobody knows, at `relay`.
 async fn stranger_at(relay: &RelayServer) -> Endpoint {
+    with_key_at(SecretKey::generate(), relay).await
+}
+
+async fn with_key_at(key: SecretKey, relay: &RelayServer) -> Endpoint {
     let relays = RelayMap::from(relay.url().parse::<iroh::RelayUrl>().expect("a relay"));
     let endpoint = Endpoint::builder(presets::Minimal)
+        .secret_key(key)
         .relay_mode(RelayMode::Custom(relays))
         .bind()
         .await
@@ -526,8 +608,8 @@ fn at(computer: &Computer, relay: &RelayServer) -> EndpointAddr {
     EndpointAddr::from_parts(secret_of(computer).public(), [relay])
 }
 
-/// Two computers are paired in front of both: whoever comes through a relay
-/// is not one of them, and does not end what waits.
+/// Two computers are paired in front of both: a stranger who comes through a
+/// relay is not one of them, and does not end what waits.
 #[test]
 fn a_stranger_who_comes_through_the_relay_does_not_end_a_pairing() {
     let relay = RelayServer::new();
@@ -541,16 +623,10 @@ fn a_stranger_who_comes_through_the_relay_does_not_end_a_pairing() {
     let mut waits = laptop.pair(&["--name", "attic"]);
     let line = waits.line();
     runtime().block_on(async {
+        let to = at(&laptop, &relay);
         let stranger = stranger_at(&relay).await;
-        let connection = knocks(&stranger, &at(&laptop, &relay), b"gypaete/pair/1")
-            .await
-            .expect("heard");
-        if let Ok((mut send, _recv)) = connection.open_bi().await {
-            let _ = send
-                .write_all(b"{\"name\":\"x\",\"secret\":\"00\"}\n")
-                .await;
-        }
-        connection.closed().await;
+        let heard = knocks(&stranger, &to, b"gypaete/pair/1").await;
+        assert!(heard.is_none(), "a stranger is heard");
         stranger.close().await;
     });
     let mut joining = attic.pair(&["with", &line, "--name", "laptop"]);
@@ -560,29 +636,194 @@ fn a_stranger_who_comes_through_the_relay_does_not_end_a_pairing() {
     assert!(waits.ended() && joining.ended());
 }
 
-/// A stranger who comes again and again is soon not heard any more, and the
-/// computers that are paired are.
+/// A way to the port `to` of 127.0.0.1 that takes a while, from the IPv6 of
+/// the loopback interface.
+fn slow_way(to: u16) -> SocketAddr {
+    let way = Arc::new(UdpSocket::bind("[::1]:0").expect("a port"));
+    let at = way.local_addr().expect("its address");
+    thread::spawn(move || {
+        let mut ways: Vec<(SocketAddr, Arc<UdpSocket>)> = Vec::new();
+        let mut buffer = [0; 65_535];
+        while let Ok((read, from)) = way.recv_from(&mut buffer) {
+            let known = ways.iter().find(|(who, _)| *who == from);
+            let there = match known {
+                Some((_, there)) => Arc::clone(there),
+                None => {
+                    let there = Arc::new(UdpSocket::bind("127.0.0.1:0").expect("a port"));
+                    there.connect(("127.0.0.1", to)).expect("the port");
+                    ways.push((from, Arc::clone(&there)));
+                    let (back, way) = (Arc::clone(&there), Arc::clone(&way));
+                    thread::spawn(move || {
+                        let mut buffer = [0; 65_535];
+                        while let Ok(read) = back.recv(&mut buffer) {
+                            let way = Arc::clone(&way);
+                            late(&buffer[..read], move |packet| {
+                                let _ = way.send_to(packet, from);
+                            });
+                        }
+                    });
+                    there
+                }
+            };
+            late(&buffer[..read], move |packet| {
+                let _ = there.send(packet);
+            });
+        }
+    });
+    at
+}
+
+fn late(packet: &[u8], send: impl FnOnce(&[u8]) + Send + 'static) {
+    let packet = packet.to_vec();
+    thread::spawn(move || {
+        thread::sleep(Duration::from_millis(150));
+        send(&packet);
+    });
+}
+
+/// A computer that already knows the relay of the one it is paired with
+/// again dials it by both ways: its packets that come first, through the
+/// relay, do not end the pairing, whichever of the two forgot the other.
 #[test]
-fn a_stranger_who_insists_is_heard_a_few_times_and_holds_up_nobody() {
+fn computers_are_paired_again_though_the_relay_is_the_faster_way() {
+    let relay = RelayServer::new();
+    let (laptop, desktop) = apart("again", [&[&relay], &[&relay]], true);
+    // Each has another one too, and so stays at the relay.
+    for computer in [&laptop, &desktop] {
+        computer.change_book(|book| {
+            let mut other = book["computers"][0].clone();
+            other["name"] = json!("attic");
+            other["key"] = json!(key_of_nobody());
+            let computers = book["computers"].as_array_mut().expect("computers");
+            computers.push(other);
+        });
+        computer.start(None);
+        computer.waits_at(&relay);
+    }
+    for (forgets, forgotten) in [(&desktop, "laptop"), (&laptop, "desktop")] {
+        laptop.connect_to("desktop").expect("the desktop");
+        forgets.does(&["computer", "forget", forgotten]);
+        let mut waits = desktop.pair(&["--name", "laptop"]);
+        let here = format!("127.0.0.1:{}", desktop.port);
+        let line = waits.line();
+        assert!(line.contains(&here), "{line}");
+        let line = line.replace(&here, &slow_way(desktop.port).to_string());
+        let mut joins = laptop.pair(&["with", &line, "--name", "desktop"]);
+        assert_eq!(waits.code(), joins.code());
+        waits.answer("yes");
+        joins.answer("yes");
+        assert!(waits.ended() && joins.ended());
+    }
+    laptop.connect_to("desktop").expect("paired again");
+}
+
+/// A stranger who comes again and again is sent nothing at all, thus no
+/// address of this computer, and the computers that are paired are let in
+/// meanwhile.
+#[test]
+fn a_stranger_who_insists_is_sent_nothing_and_holds_up_nobody() {
+    const TRIES: u64 = 200;
     let relay = RelayServer::new();
     let (laptop, desktop) = apart("insists", [&[&relay], &[&relay]], true);
-    let heard = runtime().block_on(async {
-        let stranger = stranger_at(&relay).await;
-        let to = at(&laptop, &relay);
-        let mut tries = tokio::task::JoinSet::new();
-        for _ in 0..40 {
-            let (stranger, to) = (stranger.clone(), to.clone());
-            tries.spawn(async move { knocks(&stranger, &to, b"gypaete/link/1").await.is_some() });
+    let to = at(&laptop, &relay);
+    let runtime = runtime();
+    let before = relay.handed_over();
+    let tries = runtime.spawn({
+        let stranger = runtime.block_on(stranger_at(&relay));
+        let to = to.clone();
+        async move {
+            let mut tries = tokio::task::JoinSet::new();
+            for _ in 0..TRIES {
+                let (stranger, to) = (stranger.clone(), to.clone());
+                tries.spawn(async move {
+                    let heard = knocks(&stranger, &to, b"gypaete/link/1").await;
+                    heard.is_some()
+                });
+            }
+            let heard = tries.join_all().await.into_iter().filter(|heard| *heard);
+            let heard = heard.count();
+            let known = stranger.remote_info(to.id).await;
+            let addresses = known.map_or(0, |known| {
+                let known = known.addrs();
+                known.filter(|known| known.addr().is_ip()).count()
+            });
+            let sent = stranger.metrics().socket.recv_data_relay.get();
+            stranger.close().await;
+            (heard, addresses, sent)
         }
-        let heard = tries.join_all().await.into_iter().filter(|heard| *heard);
-        let heard = heard.count();
-        stranger.close().await;
-        heard
     });
-    assert!((1..=11).contains(&heard), "{heard} tries were heard");
-    let refused = laptop.log().matches("refused a computer").count();
-    assert!((1..=2).contains(&refused), "{refused} lines in the log");
     desktop.connect_to("laptop").expect("it is paired");
+    let (heard, addresses, sent) = runtime.block_on(tries).expect("the tries end");
+    assert_eq!(
+        (heard, addresses, sent),
+        (0, 0, 0),
+        "heard, addresses, bytes"
+    );
+    let came = relay.handed_over() - before;
+    assert!(came >= TRIES, "only {came} packets came to the laptop");
+    let said = laptop.log().matches("gave no answer to a computer").count();
+    assert!((1..=2).contains(&said), "{said} lines in the log");
+
+    // The same count sees what one that is paired is sent.
+    desktop.does(&["stop"]);
+    let sent = runtime.block_on(async {
+        let paired = with_key_at(secret_of(&desktop), &relay).await;
+        let heard = knocks(&paired, &to, b"gypaete/link/1").await;
+        assert!(heard.is_some(), "a paired computer is not heard");
+        let sent = paired.metrics().socket.recv_data_relay.get();
+        paired.close().await;
+        sent
+    });
+    assert!(sent > 0);
+}
+
+/// A computer that was just paired is let in through a relay by one that was
+/// there before, and goes on.
+#[test]
+fn a_computer_that_was_just_paired_gets_in_through_the_relay() {
+    let relay = RelayServer::new();
+    let laptop = Computer::new("just", "laptop");
+    let desktop = Computer::new("just", "desktop");
+    let attic = Computer::new("just", "attic");
+    pair(&desktop, "desktop", &attic, "attic");
+    for computer in [&laptop, &desktop] {
+        computer.start(None);
+        computer.does(&["computer", "relays", "set", &relay.url()]);
+        computer.does(&["computer", "anywhere", "on"]);
+    }
+    desktop.waits_at(&relay);
+    pair(&laptop, "laptop", &desktop, "desktop");
+    laptop.waits_at(&relay);
+    laptop.was_told(&relay);
+    laptop.moves_to("::1");
+    laptop.connect_to("desktop").expect("just paired");
+    let way = way_to(&laptop);
+    assert!(way.contains("through a relay"), "{way}");
+}
+
+/// One that gets no answer because it is not in the list is heard once it
+/// is, without dialing again.
+#[test]
+fn a_computer_listed_while_it_dials_through_the_relay_gets_in() {
+    let relay = RelayServer::new();
+    let (laptop, desktop) = apart("listed", [&[&relay], &[&relay]], true);
+    let with = laptop.book();
+    laptop.change_book(|book| book["computers"][0]["key"] = json!(key_of_nobody()));
+    laptop.start(None);
+    laptop.waits_at(&relay);
+    thread::scope(|scope| {
+        let reaching = scope.spawn(|| desktop.connect_to("laptop").map(|_| ()));
+        laptop.wait_until("it comes", |_| {
+            laptop.log().contains("gave no answer to a computer")
+        });
+        assert!(!reaching.is_finished());
+        laptop.write_book(&with);
+        reaching.join().expect("it ends").expect("let in");
+    });
+}
+
+fn key_of_nobody() -> String {
+    SecretKey::generate().public().to_string()
 }
 
 /// A paired computer can say where it is as often as it likes: the book is

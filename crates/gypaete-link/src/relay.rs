@@ -5,8 +5,8 @@
 //! relay at a time, the first of the list that answers. The next one is
 //! taken when it fails, and the first is gone back to once it works again.
 //! What says so is what iroh says of its connection to the relay, a change
-//! of the network, and a wait that doubles each time and ends: there is no
-//! permanent timer here.
+//! of the network, and a wait that doubles up to an hour, only while the
+//! first relay is not the one that is used.
 
 use std::collections::BTreeSet;
 use std::net::IpAddr;
@@ -46,11 +46,12 @@ const STEADY: Duration = Duration::from_secs(30);
 /// left: one that lets in and cuts off at once would otherwise never be.
 const CUTS: u32 = 3;
 
-/// How many times the first relays of the list are tried again while
-/// another is used, or none, without any other reason: after one minute,
-/// then two, then four, and so on over some seventeen hours. A change of the
-/// network begins it again.
-const TRIES: u32 = 10;
+/// How many times the wait doubles before the first relays of the list are
+/// tried again while another is used, or none, without any other reason:
+/// after one minute, then two, then four, and so on, then about every hour. A
+/// change of the network, or the loss of a relay that worked, begins it
+/// again.
+const DOUBLED: u32 = 6;
 
 /// The first of these waits. The tests of a debug build shorten it.
 fn first_wait() -> Duration {
@@ -320,44 +321,36 @@ impl Keeper {
             let is_first = url == first;
             let (endpoint, at) = (self.endpoint.clone(), url.clone());
             let gone = gone(&endpoint, &at, || link.relay_is(Some(at.clone())));
-            tokio::pin!(gone);
-            loop {
-                let first_may_work = async {
-                    if is_first {
-                        std::future::pending::<()>().await;
-                    }
+            // Tried while the one that is used is still watched.
+            let first_works = async {
+                if is_first {
+                    std::future::pending::<()>().await;
+                }
+                loop {
                     tokio::select! {
                         () = self.again.next() => {}
                         () = self.network.changed() => self.again = Again::new(),
                     }
-                };
-                tokio::select! {
-                    how = &mut gone => {
-                        if how.cuts {
-                            log::warn!("the relay {} lets in and hangs up: it is left", name(&url));
-                            cutting.push(url.clone());
-                        } else {
-                            log::info!("the relay {} was lost", name(&url));
-                        }
-                        // One that worked is worth trying again soon.
-                        if is_first && how.worked {
-                            self.again = Again::new();
-                        }
-                        link.lost_relay(&url);
-                        lost = Some(url.clone());
-                        break;
+                    if works(&first, link.secret.clone()).await {
+                        return;
                     }
-                    () = other_list(&mut self.book, &list) => {
-                        cutting.clear();
-                        break;
-                    }
-                    () = first_may_work => {
-                        if works(&first, link.secret.clone()).await {
-                            cutting.clear();
-                            break;
-                        }
-                    }
+                    log::debug!("the relay {} still does not work", name(&first));
                 }
+            };
+            tokio::select! {
+                how = gone => {
+                    if how.cuts {
+                        log::warn!("the relay {} lets in and hangs up: it is left", name(&url));
+                        cutting.push(url.clone());
+                    } else {
+                        log::info!("the relay {} was lost", name(&url));
+                    }
+                    self.again.lost(how.worked);
+                    link.lost_relay(&url);
+                    lost = Some(url.clone());
+                }
+                () = other_list(&mut self.book, &list) => cutting.clear(),
+                () = first_works => cutting.clear(),
             }
         }
     }
@@ -464,28 +457,33 @@ async fn works(url: &RelayUrl, secret: SecretKey) -> bool {
     works
 }
 
-/// The waits after which the relays are tried again: they double, and end.
+/// The waits after which the relays are tried again: they double up to about
+/// an hour, and go on, for nothing else may say that a relay works again.
 struct Again {
-    next: Option<Instant>,
+    next: Instant,
     passed: u32,
 }
 
 impl Again {
     fn new() -> Self {
         Self {
-            next: Some(Instant::now() + first_wait()),
+            next: Instant::now() + first_wait(),
             passed: 0,
         }
     }
 
+    /// A relay was lost, the first or not: when it worked, it is worth
+    /// trying again soon.
+    fn lost(&mut self, worked: bool) {
+        if worked {
+            *self = Self::new();
+        }
+    }
+
     async fn next(&mut self) {
-        let Some(next) = self.next else {
-            return std::future::pending().await;
-        };
-        tokio::time::sleep_until(next).await;
-        self.passed += 1;
-        self.next = (self.passed < TRIES)
-            .then(|| Instant::now() + first_wait() * 2u32.saturating_pow(self.passed));
+        tokio::time::sleep_until(self.next).await;
+        self.passed = (self.passed + 1).min(DOUBLED);
+        self.next = Instant::now() + first_wait() * 2u32.pow(self.passed);
     }
 }
 
@@ -620,17 +618,20 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn the_waits_double_and_end() {
-        let started = Instant::now();
+    async fn the_waits_double_up_to_an_hour_go_on_and_begin_again_once_a_relay_that_worked_is_lost()
+    {
         let mut again = Again::new();
-        for _ in 0..TRIES {
+        let mut waits = Vec::new();
+        for n in 0..14 {
+            match n {
+                10 => again.lost(false),
+                12 => again.lost(true),
+                _ => {}
+            }
+            let asked = Instant::now();
             again.next().await;
+            waits.push(asked.elapsed().as_secs() / 60);
         }
-        assert_eq!(started.elapsed().as_secs() / 60, (1 << TRIES) - 1);
-        assert!(
-            tokio::time::timeout(Duration::from_secs(1_000_000), again.next())
-                .await
-                .is_err()
-        );
+        assert_eq!(waits, [1, 2, 4, 8, 16, 32, 64, 64, 64, 64, 64, 64, 1, 2]);
     }
 }

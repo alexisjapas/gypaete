@@ -569,7 +569,9 @@ client.
   endpoint, and so sends and listens to nothing on the network; it reaches
   nobody, and refuses to pair. The choice of accepting is kept for when it
   is left, which binds the endpoint again.
-- **The gate.** After the handshake of QUIC, and before any byte reaches the
+- **The gate.** What comes through a relay with a key that is not in the list
+  is dropped before the handshake (below). After the handshake of QUIC, and
+  before any byte reaches the
   link, a connection for `gypaete/link/1` whose key is not in the list, or
   is marked `disconnected` there, is closed with a code that says which, and
   one for `gypaete/pair/1` when no pairing waits. The list is read again for each connection, and when it
@@ -597,7 +599,10 @@ client.
   it, is dialed for once more. When the
   other computer refused, the client is told why in words, in the reply to
   its `Hello`: that it does not know this computer, that it forgot it, that
-  it does not answer. The address that worked is kept first in the list. Who
+  it does not answer. The link says that it refused until it answers
+  again: a connection is made before the refusal comes, and the window does not
+  dial again for that, nor for the connection its own dial made. The address
+  that worked is kept first in the list. Who
   waits for a dial that fails is told the same, and does not dial again; and
   the list is looked at once more after it, for a computer that was forgotten
   meanwhile.
@@ -617,9 +622,11 @@ client.
   three times in a row, each less than 30 seconds after it let this computer
   in, is left too, and not contacted until the first is tried again. While another than
   the first is used, or none, the first is tried again when an address of
-  this computer appears, and after 1, 2, 4 minutes and so on, ten times: from
-  an endpoint for that alone, so that the one that is used is not left for
-  one that does not work.
+  this computer appears, and after 1, 2, 4 minutes and so on, then every 64
+  minutes: from an endpoint for that alone, so that the one that is used is not
+  left for one that does not work. When none works, the list is tried again after the
+  same waits, which begin again at one minute each time a relay that had worked
+  for 30 seconds is lost.
   The two computers of a connection each open a stream that goes one way,
   and write on it `{"relays": [...]}`: the relay they are at, then the
   others of their list; again when it changes; empty when they use none.
@@ -633,11 +640,12 @@ client.
   client uses is closed after 10 seconds. A link of an earlier version
   ignores that stream, tells nothing, and is reached at its addresses only.
   The names of relays are asked of the DNS of the system alone: iroh by itself
-  turns to public ones when that one fails. A connection for a pairing that
-  comes through a relay is refused, and leaves the pairing that waits as it is.
-  Keys that are not paired are heard ten times through a relay, then once a
-  minute; the others get no answer. A relay names the key of who comes before
-  the handshake, so this holds up no paired computer.
+  turns to public ones when that one fails.
+  A relay names the key of who comes before the handshake: one that is not
+  paired gets no answer, not even a refusal, and the log says so once a minute
+  at most. One that is listed while it dials is heard at its next packet. A
+  computer is thus not paired through a relay, unless this one still has it in
+  its list, and a stranger who comes that way does not end a pairing that waits.
   The local network is announced no relay, and no address that is not one of
   the interfaces of this computer; nor does the line of a pairing hold any.
 - **The local network.** With `local_network` on, which is the default, the
@@ -2232,9 +2240,10 @@ repository, and nothing under a `.git` is one.
   read the key or change the list. Forgetting a computer closes its
   connections at once. With accepting turned off a computer lets nobody in,
   announces nothing, and still reaches the others. No key and no secret is
-  written in a log; a test checks it. An unknown key is refused just after
-  the handshake of QUIC, and iroh may have sent it addresses of this computer
-  by then: whoever has the public key and insists sees them. Accepted for now
+  written in a log; a test checks it. Through a relay, an unknown key gets no
+  answer. By a direct address it is refused just after the handshake of QUIC,
+  and iroh has most often sent it the other addresses of this computer by then.
+  Accepted for now
   ([ADR-0069](adr/0069-one-relay-at-a-time-and-what-a-refused-stranger-can-see.md)),
   and said in the guide. A relay sees the addresses and the public keys of
   the two computers, when they are connected and how much passes, and

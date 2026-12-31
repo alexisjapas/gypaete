@@ -262,6 +262,8 @@ async fn keep(
     .await
     .map_err(|error| error.to_string())??;
     link.reload();
+    // What it said when it refused this one is over.
+    link.is_let_in_by(&key);
     link.wait_until_reachable(&name).await;
     log::info!("paired with {name}");
     let _ = tokio::task::spawn_blocking(crate::autostart::add).await;

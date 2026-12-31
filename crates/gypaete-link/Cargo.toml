@@ -33,6 +33,8 @@ serde_json.workspace = true
 sha2.workspace = true
 
 [dev-dependencies]
+# Counts what a stranger is sent.
+iroh = { version = "1.7", default-features = false, features = ["metrics"] }
 # The relays of the tests, on this computer: they use no other.
 iroh-relay = { version = "1.7", default-features = false, features = ["server"] }
 tokio = { version = "1", features = ["test-util"] }

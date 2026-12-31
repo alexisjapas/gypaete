@@ -60,13 +60,6 @@ const TELLING: Duration = Duration::from_secs(10);
 /// as it likes, and each time the book is written and read again.
 const WRITTEN_APART: Duration = Duration::from_secs(10);
 
-/// How many tries of computers it does not know a link hears through a
-/// relay in a row, and how long until it hears one more. One that was
-/// forgotten is told so within the first ones. The others are left without
-/// an answer, before the handshake.
-const STRANGERS: u32 = 10;
-const ONE_MORE_STRANGER: Duration = Duration::from_secs(60);
-
 /// How long passes, at least, between two lines of the log that say that
 /// computers were refused for the same reason.
 const REFUSALS_APART: Duration = Duration::from_secs(60);
@@ -153,35 +146,6 @@ struct Slot {
     /// When it was last dialed in vain, and why. Whoever waited meanwhile
     /// is told the same, and does not dial it once more.
     failed: Option<(Instant, String)>,
-}
-
-/// How many tries of strangers are left, which come back with time.
-struct Strangers {
-    left: u32,
-    since: Instant,
-}
-
-impl Strangers {
-    fn new() -> Self {
-        Self {
-            left: STRANGERS,
-            since: Instant::now(),
-        }
-    }
-
-    /// Whether one more is heard.
-    fn one_more(&mut self) -> bool {
-        while self.left < STRANGERS && self.since.elapsed() >= ONE_MORE_STRANGER {
-            self.left += 1;
-            self.since += ONE_MORE_STRANGER;
-        }
-        if self.left == STRANGERS {
-            self.since = Instant::now();
-        }
-        let is_heard = self.left > 0;
-        self.left = self.left.saturating_sub(1);
-        is_heard
-    }
 }
 
 /// Says in the log that computers were refused, without a line for each: a
@@ -325,7 +289,6 @@ pub(crate) struct Link {
     connections: Mutex<Vec<Tracked>>,
     /// What each computer said of where it is.
     said: Mutex<HashMap<PublicKey, Said>>,
-    strangers: Mutex<Strangers>,
     /// What each computer that refused this one said, until it lets it in
     /// again: a computer that forgot this one may no longer accept anyone,
     /// and then only this tells why it does not answer.
@@ -385,7 +348,6 @@ impl Link {
             outgoing: Mutex::new(HashMap::new()),
             connections: Mutex::new(Vec::new()),
             said: Mutex::new(HashMap::new()),
-            strangers: Mutex::new(Strangers::new()),
             refusals: Mutex::new(HashMap::new()),
             nearby: Mutex::new(HashMap::new()),
             pairable: Mutex::new(HashMap::new()),
@@ -863,17 +825,21 @@ impl Link {
     }
 
     async fn accept(self: Arc<Self>, endpoint: Endpoint) {
+        let refusals = Refusals::default();
         while let Some(incoming) = endpoint.accept().await {
-            // Through a relay, which says who comes before anything else.
+            // A relay names the key of who comes, before the handshake, in
+            // which iroh could tell the addresses of this computer. One that
+            // is not paired is sent nothing at all: `refuse` would answer.
+            // One that is paired meanwhile is heard at its next packet.
             let relayed = match incoming.remote_addr() {
                 IncomingAddr::Relay { endpoint_id, .. } => Some(endpoint_id),
                 _ => None,
             };
             if let Some(key) = relayed
                 && self.book.borrow().computer(&key).is_none()
-                && !lock(&self.strangers).one_more()
             {
                 incoming.ignore();
+                refusals.say("gave no answer to a computer it does not know, through a relay");
                 continue;
             }
             let link = Arc::clone(&self);
@@ -887,11 +853,10 @@ impl Link {
                 };
                 match connection.alpn() {
                     LINK_ALPN => link.serve(connection).await,
-                    // Two computers are paired in front of both, on one
-                    // network: whoever comes from elsewhere could only end
-                    // a pairing that waits.
-                    PAIR_ALPN if relayed.is_some() => {
-                        connection.close(code(close::NOT_PAIRING), b"not through a relay");
+                    // The relay named another key than the one it has: it
+                    // could only end a pairing that waits.
+                    PAIR_ALPN if relayed.is_some_and(|key| key != connection.remote_id()) => {
+                        connection.close(code(close::NOT_PAIRING), b"not the key of the relay");
                     }
                     PAIR_ALPN => crate::pairing::asked(link, connection).await,
                     _ => connection.close(code(close::NOT_PAIRED), b"unknown protocol"),
@@ -1036,6 +1001,7 @@ impl Link {
         let hear = async {
             loop {
                 let stream = connection.accept_uni().await.ok()?;
+                self.is_let_in_by(key);
                 let mut said = BufReader::new(stream);
                 while let Ok(Some(line)) = lines::read(&mut said).await {
                     if line.get("relays").is_some() {
@@ -1301,6 +1267,7 @@ impl Link {
             };
             match bridge::open(&hello, &connection.connection).await {
                 Ok(opened) => {
+                    self.is_let_in_by(&key);
                     return bridge::carry_out((read, write), opened, &connection.connection).await;
                 }
                 // The other end closed it, and it was not known here yet; or
@@ -1313,11 +1280,27 @@ impl Link {
                 {
                     dialed_again = true;
                 }
-                Err(bridge::NotOpened::Closed(reason)) => break refused(&name, &reason),
+                Err(bridge::NotOpened::Closed(reason)) => {
+                    let why = refused(&name, &reason);
+                    // Said of the computer before its client hears it.
+                    if is_refusal(&reason) {
+                        lock(&self.refusals).insert(key, why.clone());
+                        self.bump();
+                    }
+                    break why;
+                }
                 Err(bridge::NotOpened::HungUp(why)) => break why,
             }
         };
         bridge::refuse(write, &why).await;
+    }
+
+    /// The computer of `key` let this one in: it answered. That a connection
+    /// to it was made says nothing of it, for it refuses after that.
+    pub(crate) fn is_let_in_by(&self, key: &PublicKey) {
+        if lock(&self.refusals).remove(key).is_some() {
+            self.bump();
+        }
     }
 
     /// The connection to the computer of `key`, dialed if there is none, for
@@ -1395,7 +1378,6 @@ impl Link {
             return Err(why);
         }
         log::info!("connected to {}", computer.name);
-        lock(&self.refusals).remove(key);
         held.dialed = Some(Dialed {
             connection: connection.clone(),
             used: for_client,
@@ -1782,18 +1764,6 @@ impl EndpointHooks for Gate {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[tokio::test(start_paused = true)]
-    async fn strangers_are_heard_a_few_times_then_seldom() {
-        let mut strangers = Strangers::new();
-        let mut heard = |tries: u32| (0..tries).filter(|_| strangers.one_more()).count();
-        assert_eq!(heard(1000), 10);
-        tokio::time::sleep(ONE_MORE_STRANGER).await;
-        assert_eq!(heard(1000), 1);
-        // No more than at first, however long it was quiet.
-        tokio::time::sleep(ONE_MORE_STRANGER * 1000).await;
-        assert_eq!(heard(1000), 10);
-    }
 
     #[tokio::test(start_paused = true)]
     async fn the_log_says_seldom_that_strangers_are_refused() {

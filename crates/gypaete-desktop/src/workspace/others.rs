@@ -17,7 +17,7 @@ use gpui::{AppContext as _, Context, Task, Window};
 use gypaete_client::software::Release;
 use gypaete_client::{
     AgentInfo, Client, ClientError, ClientEvent, ComputerStatus, LinkStatus, QuestionList,
-    RepositoryInfo, SessionInfo, WorktreeInfo, link_is_running, link_program, start_link,
+    RepositoryInfo, SessionInfo, WorktreeInfo, ask_link, link_is_running, link_program, start_link,
     watch_link,
 };
 
@@ -68,9 +68,11 @@ pub(crate) struct Other {
     /// What the link last said of it.
     pub(crate) status: ComputerStatus,
     connecting: bool,
-    /// The link lost it while the window still has a client of it, which is
-    /// about to say so.
+    /// The link lost it since the window began to connect: a client the
+    /// window has of it is about to say so.
     dropped: bool,
+    /// The link connected to it since then, as the window's own dial does.
+    dialed: bool,
     /// The link said that it can be reached while the window was trying, or
     /// still had that client: it is tried once more when that fails.
     again: bool,
@@ -99,6 +101,7 @@ impl Other {
             status,
             connecting: false,
             dropped: false,
+            dialed: false,
             again: false,
             reached: false,
             trouble: None,
@@ -122,6 +125,12 @@ impl Other {
     pub(crate) fn answers(&self) -> bool {
         self.client.is_some()
     }
+}
+
+/// Whether the link has a connection to a computer that did not refuse it
+/// the last time: it says so until that computer answers.
+fn lets_in(status: &ComputerStatus) -> bool {
+    status.is_connected() && status.refused.is_none()
 }
 
 /// What the window knows of the other computers.
@@ -374,12 +383,17 @@ impl Workspace {
                     let mut other = self.others.computers.remove(at);
                     // What tells that it can be reached now.
                     let heard = told.nearby && !other.status.nearby;
-                    let came = told.is_connected() && !other.status.is_connected()
-                        || told.connections_in > 0 && other.status.connections_in == 0;
+                    // The window's own dial connects for an instant to a
+                    // computer that refuses it: that is no news of it.
+                    let is_own = other.connecting && !other.dropped;
+                    let connects = lets_in(told) && !lets_in(&other.status);
+                    other.dialed |= connects && is_own;
+                    let came = told.connections_in > 0 && other.status.connections_in == 0
+                        || connects && !is_own;
                     let connected_again = other.status.disconnected && !told.disconnected;
                     let comes = heard || came || connected_again || back_online;
+                    other.dropped |= other.status.is_connected() && !told.is_connected();
                     if other.answers() {
-                        other.dropped |= other.status.is_connected() && !told.is_connected();
                         other.again |= comes && other.dropped;
                     } else if other.connecting {
                         other.again |= comes;
@@ -442,6 +456,8 @@ impl Workspace {
         }
         other.connecting = true;
         other.again = false;
+        other.dropped = false;
+        other.dialed = false;
         let connector = self.connector.clone();
         let reaching = cx.background_spawn(async move { reach(&connector, computer) });
         cx.spawn_in(window, async move |this, cx| {
@@ -459,9 +475,12 @@ impl Workspace {
                     Ok(_) => {}
                     Err(error) => {
                         other.trouble = Some(describe(&error));
+                        let dialed = std::mem::take(&mut other.dialed);
+                        let computer = other.computer.clone();
                         if again {
-                            let computer = other.computer.clone();
                             this.reach(computer, window, cx);
+                        } else if dialed {
+                            this.reach_if_let_in(computer, window, cx);
                         }
                     }
                 }
@@ -471,9 +490,30 @@ impl Workspace {
         .detach();
     }
 
+    /// Tries once more to reach a computer the link connected to while the
+    /// window failed to: the connection may have been replaced under it, and
+    /// not refused. The link knows by now which it was.
+    fn reach_if_let_in(&mut self, computer: Computer, window: &mut Window, cx: &mut Context<Self>) {
+        let directory = self.connector.runtime_dir.clone();
+        let asked = cx.background_spawn(async move {
+            let status = ask_link(&directory, serde_json::json!({"ask": "status"})).ok()??;
+            LinkStatus::from_json(&status)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let is_let_in = asked.await.is_some_and(|link| {
+                let mut computers = link.computers.iter();
+                computers.any(|it| Some(it.name.as_str()) == computer.name() && lets_in(it))
+            });
+            if is_let_in {
+                let _ = this.update_in(cx, |this, window, cx| this.reach(computer, window, cx));
+            }
+        })
+        .detach();
+    }
+
     /// Tries again to reach the computer of a name of the window, if it does
     /// not answer: the user clicked on something of it.
-    pub(super) fn reach_again(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn reach_again(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.others.is_away(name) {
             let computer = self.computer_of(name);
             self.reach(computer, window, cx);

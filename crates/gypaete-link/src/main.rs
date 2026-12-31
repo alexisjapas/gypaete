@@ -373,11 +373,12 @@ fn pair(words: &[&str]) -> Result<ExitCode, String> {
 
 /// What the user agrees to, said wherever they are asked; the page of the
 /// computers says the same.
-const WHAT_A_RELAY_IS: &str = "This computer then stays connected all the time, at home too, to a \
-                               relay: a computer on the Internet run by somebody else (number 0, \
-                               who make iroh, for the public ones). It sees the addresses of your \
-                               computers, when they are connected and how much they exchange, \
-                               never what";
+const WHAT_A_RELAY_IS: &str = "When your computers are on different networks, they talk through a \
+                               relay: a server on the Internet, run by the company number 0 \
+                               unless you choose your own. This computer stays connected to it \
+                               all the time, at home too. The relay sees the Internet addresses \
+                               of your computers, when they are connected and how much they \
+                               exchange, never what";
 
 /// Asks once whether this computer reaches the others from anywhere, with
 /// yes chosen beforehand (ADR 0068). Somebody who is not in front of a

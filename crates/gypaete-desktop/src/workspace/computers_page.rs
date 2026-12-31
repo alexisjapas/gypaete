@@ -33,11 +33,12 @@ const COMMAND: &str = "gypaete pair with ";
 
 /// What the user agrees to (ADR 0068), said wherever they choose; the
 /// commands of the link say the same.
-const WHAT_A_RELAY_IS: &str = "This computer then stays connected all the time, at home too, to a \
-                               relay: a computer on the Internet run by somebody else (number 0, \
-                               who make iroh, for the public ones). It sees the addresses of your \
-                               computers, when they are connected and how much they exchange, \
-                               never what.";
+const WHAT_A_RELAY_IS: &str = "When your computers are on different networks, they talk through a \
+                               relay: a server on the Internet, run by the company number 0 \
+                               unless you choose your own. This computer stays connected to it \
+                               all the time, at home too. The relay sees the Internet addresses \
+                               of your computers, when they are connected and how much they \
+                               exchange, never what.";
 
 /// A pairing asked for in this window, while it lasts, and what came of
 /// it until the user closes it.

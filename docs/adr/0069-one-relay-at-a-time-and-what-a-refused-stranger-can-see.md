@@ -7,9 +7,10 @@
 **In short.** A trial of the public relays showed that two things ADR-0068
 took for granted are not so. iroh does not follow the order of a list of
 relays, so Gypaete follows it itself: one relay at a time, the next one when it
-fails. And a stranger who has the public key of a computer and insists sees its
-addresses, though it is refused each time. This is accepted for now, and said in
-the guide.
+fails. And a stranger who has the public key of a computer was sent its
+addresses, though it was refused each time. Through a relay it now gets no
+answer at all. By a direct address it is still refused only after some were
+sent: this is accepted for now, and said in the guide.
 
 ## Context
 
@@ -23,9 +24,13 @@ networks works. Two things did not go as written:
   that way, and 56 ms with the European relay alone. Idle, four relays cost
   about 206 MB a day and one about 75 MB.
 - iroh begins to send the addresses of a computer before the link can refuse
-  the caller. In 6 of 61 attempts a stranger was sent some, and was then
-  refused. Nothing stops a stranger from trying again: whoever insists sees
-  them, those on the local network included.
+  the caller. In 6 of 61 attempts the program of a stranger showed some, those
+  on the local network included. They are sent more often than that: counted
+  later as they arrive, on one computer with a relay of its own, they were in
+  10 of 10 attempts through the relay.
+
+A relay names the key of who comes before the handshake. Who comes by a direct
+address says its key only in the handshake.
 
 ## Decision
 
@@ -33,14 +38,16 @@ networks works. Two things did not go as written:
 and goes to the next when it fails. It comes back to the first one when that
 one works again. The public relays are in the list with the European one first.
 
-**That a stranger who insists sees the addresses is accepted for now.** It
-takes the public key of the computer, which its paired devices have, those that
-were forgotten too, which the relay sees, and which the link announces on the
-local network while it lets others in. It gives no access. Through a relay, the
-link hears ten tries of keys that are not paired, then one a minute: this
-lessens what they cost, and only delays who insists. The guide
-says it in plain words, where it says what a relay sees. A way to refuse
-earlier is looked for before Gypaete is given to people other than its owner.
+**Through a relay, a key that is not paired gets no answer.** Its attempt is
+dropped before the handshake, without a word that would tell it more. In 200
+attempts through a relay of the tests, a stranger was sent nothing.
+
+**What a stranger sees by a direct address is accepted for now.** It takes the
+public key of the computer, which its paired devices have, those that were
+forgotten too, which the relay sees, and which the link announces on the local
+network, with the addresses, while it lets others in. It takes one of its
+addresses as well. It gives no access. The guide says it in plain words, where
+it says what a relay sees.
 
 ## Consequences
 
@@ -48,9 +55,20 @@ earlier is looked for before Gypaete is given to people other than its owner.
   is really the one that is used.
 - Changing relay is code of ours: what notices that one failed, without a
   periodic timer of ours, and how the paired computers learn where to go. The
-  two ends can be on different relays for a while.
+  two ends can be on different relays for a while. While the first is not the
+  one that is used, it is tried again after waits that double up to about an
+  hour, and go on: nothing else would say that it works again.
 - A relay that fails cuts the connections it carries until the next one is
   used.
+- A computer that was forgotten while it was away is not told so through a
+  relay, as ADR-0051 has it: this computer does not answer it.
+- Who has the public key can still learn whether the computer is at a relay,
+  and when it leaves: iroh answers a packet of a version of QUIC it does not
+  know with those it knows, before the link hears of it. There is no address
+  in that answer.
+- By a direct address, 55 of 60 attempts one after the other were sent the
+  other addresses of the computer before the refusal, and 133 of 200 made ten
+  at a time.
 - The European relay suits the owner. Somebody far from it changes the order.
 
 ## Alternatives considered
@@ -61,5 +79,7 @@ earlier is looked for before Gypaete is given to people other than its owner.
   then chose the European one, but no longer learns its own public address, and
   direct connections away from home become unlikely.
 - **A secret shared at the pairing, checked before anything is sent.** It would
-  close the second point. It is only an idea today, and it changes the protocol
-  of the link.
+  close what is left by a direct address. It is only an idea today, and it
+  changes the protocol of the link.
+- **Hear a few attempts through a relay, then one a minute.** A computer that
+  was forgotten was told so. It only delayed who insisted.

@@ -6,8 +6,9 @@
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gypaete_client::{
     AnswerDecision, Anywhere, Ask, Client, CreateSession, DecisionChoice, InWorktree, Query,
@@ -536,6 +537,28 @@ impl RealLink {
         command
     }
 
+    /// Writes its list with one computer in it, or none: its name, its key,
+    /// whether it is disconnected and its port.
+    fn lists(&self, port: u16, computer: Option<(&str, &str, bool, u16)>) {
+        let computers = computer.map_or(String::new(), |(name, key, disconnected, at)| {
+            format!(
+                r#"{{"name": "{name}", "key": "{key}", "paired": 1, "connected": 1,
+                     "disconnected": {disconnected}, "addresses": ["127.0.0.1:{at}"]}}"#
+            )
+        });
+        let new = self.root.join("data/new");
+        std::fs::write(
+            &new,
+            format!(
+                r#"{{"accepting": true, "port": {port}, "bind": ["127.0.0.1"], "local_network": false,
+                     "relays": ["http://127.0.0.1:9"], "computers": [{computers}]}}"#
+            ),
+        )
+        .expect("write its list");
+        for_the_user_alone(&new, 0o600);
+        std::fs::rename(new, self.root.join("data/computers.json")).expect("in its place");
+    }
+
     fn book(&self) -> String {
         std::fs::read_to_string(self.root.join("data/computers.json")).unwrap_or_default()
     }
@@ -585,9 +608,97 @@ impl Drop for RealLink {
     }
 }
 
-/// Two ports of the loopback interface for the links of a test.
+/// A computer that forgot this one, or disconnected it, is dialed once: that
+/// it was connected to for the instant it took to refuse is no news of it.
+/// The user can still have it dialed, and it is shown once it lets this one
+/// in.
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn a_computer_that_refuses_this_one_is_dialed_once() {
+    // The keys of a computer whose secret is 32 times the same byte: 7 for
+    // this one, 8 for the other, 9 for one that is not there.
+    const HERE: &str = "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c";
+    const THERE: &str = "1398f62c6d1a457c51ba6a4b5f3dbd2f69fca93216218dc8997e416bd17d93ca";
+    const ELSE: &str = "fd1724385aa0c75b64fb78cd602fa1d991fdebf76b13c58ed702eac835e9f618";
+
+    let mut harness = Harness::start("cat");
+    let root = harness.connector.runtime_dir.path().to_path_buf();
+    let (laptop_port, desktop_port) = ports();
+    for (name, byte) in [("laptop", 7), ("desktop", 8)] {
+        let data = root.join(name).join("data");
+        std::fs::create_dir_all(&data).expect("its directory");
+        for_the_user_alone(&data, 0o700);
+        std::fs::write(data.join("computer.key"), [byte; 32]).expect("its key");
+        for_the_user_alone(&data.join("computer.key"), 0o600);
+    }
+    let laptop = RealLink::start(&root.join("laptop"), &root, laptop_port);
+    let desktop = RealLink::start(&root.join("desktop"), &root.join("other"), desktop_port);
+    harness.wait_for_window("the link is followed", |window| {
+        window.others.link.is_some()
+    });
+    let dials = || laptop.log().matches("connected to desktop").count();
+    let settle = |harness: &mut Harness| {
+        let until = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < until {
+            harness.draw();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    for (known, disconnected, why) in [
+        (ELSE, false, "does not know this computer"),
+        (HERE, true, "disconnected this computer"),
+    ] {
+        desktop.lists(
+            desktop_port,
+            Some(("laptop", known, disconnected, laptop_port)),
+        );
+        settle(&mut harness);
+        let before = dials();
+        laptop.lists(laptop_port, Some(("desktop", THERE, false, desktop_port)));
+        harness.wait_for_window("it is refused", |window| {
+            window.others.of("desktop").is_some_and(|other| {
+                other
+                    .status
+                    .refused
+                    .as_deref()
+                    .is_some_and(|it| it.contains(why))
+            })
+        });
+        settle(&mut harness);
+        assert_eq!(dials() - before, 1, "{why}");
+        harness.act(|window, whole, cx| window.reach_again("desktop/", whole, cx));
+        settle(&mut harness);
+        assert_eq!(dials() - before, 2, "{why}");
+        if disconnected {
+            desktop.lists(desktop_port, Some(("laptop", HERE, false, laptop_port)));
+            settle(&mut harness);
+            harness.act(|window, whole, cx| window.reach_again("desktop/", whole, cx));
+            harness.wait_for_window("it is let in", |window| {
+                window
+                    .others
+                    .of("desktop")
+                    .is_some_and(|other| other.answers() && other.status.refused.is_none())
+            });
+        }
+        laptop.lists(laptop_port, None);
+        harness.wait_for_window("none is listed", |window| {
+            window.others.computers.is_empty()
+        });
+    }
+}
+
+fn for_the_user_alone(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+        .expect("for the user alone");
+}
+
+/// Two ports of the loopback interface for the links of a test: others for
+/// each, in this process and in one that runs at the same time.
 fn ports() -> (u16, u16) {
-    let base = 46_000 + (std::process::id() % 1000) as u16 * 2;
+    static TESTS: AtomicU16 = AtomicU16::new(0);
+    let test = TESTS.fetch_add(1, Ordering::Relaxed);
+    let base = 46_000 + (std::process::id() % 1000) as u16 * 4 + test * 2;
     (base, base + 1)
 }
 

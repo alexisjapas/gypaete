@@ -773,24 +773,30 @@ gypaete computer relays set https://relay.example.org public
 - **To use your own relay only**, put it alone in the list of every computer.
   A computer waits at the relays of its own list, but goes to that of another
   one to reach it: if the other still has the public ones, this one contacts
-  them too. It never goes to a relay without encryption, nor to one on its own
-  network that only another computer names.
+  them too. It never goes to a relay without encryption, nor to one that only
+  another computer names and whose address is of a private network. A public
+  name that leads to such an address is not noticed: it is still contacted.
 - With "No", or while this computer is closed or offline, it contacts no
   relay: closed and away from home, it reaches the others only on the network
   it shares with them.
-- **What a stranger can do:** nothing without being paired. But somebody who
-  has the public key of your computer and insists sees its addresses, those on
-  your network included: each try is refused, and some show them first.
-  Gypaete hears ten tries through a relay, then one a minute, which only makes
-  it slower. The computers you paired have that key, and so do those you
-  forgot, the relay sees it, and it is announced on the local network while
-  your computer lets others in.
+- **What a stranger can do:** nothing without being paired. Through a relay
+  they get no answer from Gypaete, and so none of your addresses. Somebody who
+  has the public key of your computer can still learn there whether it is at
+  that relay, and when it leaves. Somebody who reaches one of its addresses
+  directly is refused, but is most often sent the others first, those on your
+  network included. The computers you paired have that key, and so do those
+  you forgot, the relay sees it, and it is announced on the local network,
+  with the addresses of your computer, while it lets others in.
+- **A computer you forgot** gets no answer through a relay either: it only
+  says that yours does not answer. It says that it was forgotten when it was
+  connected at that moment, or when it comes directly.
 - It costs some traffic also when nothing is done: some 75 to 110 MB a day,
   as measured with the European relay
   ([performance.md](performance.md#through-a-relay)). Think of it on a mobile
   connection.
 - Pairing itself needs both computers on the same network, or one that
-  reaches the other directly: one that comes through a relay is refused.
+  reaches the other directly: through a relay, one that is not paired yet gets no
+  answer.
 - After an update, the link that runs may still be the earlier one:
   `gypaete computer anywhere on` says so and changes nothing until
   `gypaete daemon restart`. If you go back to a Gypaete from before relays,
@@ -823,8 +829,9 @@ Once they are paired, the window of each shows the other too:
   paired with it. The menu of each has "Disconnect", which refuses it both
   ways until "Connect", without pairing again, and "Forget computer", which
   asks first and is for good: only a new pairing, in front of both, brings
-  it back. The other computer says which it was: disconnected, forgotten or
-  offline. When the link
+  it back. The other computer says which it was, disconnected, forgotten or
+  offline, unless it was away when you forgot it and comes through a relay.
+  When the link
   that runs is another build than the window, the page says so, and "Restart
   the link" starts the one of the window. Restarting the daemon replaces it
   too.
