@@ -96,7 +96,10 @@ The X11 backend is compiled in but has not been tried.
   stops is left for the next one, and taken again once it is back; a computer
   that went to another relay is found by the list it told; a direct path is
   taken when there is one, before a relay and after; a stranger who comes
-  through the relay is refused. By hand on 2026-12-31, with throwaway keys and
+  through the relay is refused, and does not end a pairing that waits; a relay
+  that lets in and hangs up at once is left. That only the DNS of the system
+  is asked, and that iroh does not follow what is announced on the local
+  network, was looked at in a network namespace. By hand on 2026-12-31, with throwaway keys and
   the public European relay, two links in network namespaces, each behind a
   NAT of its own: paired on one network, one moved to the other, was reached
   at once, and again 5 s after a cut of 40 s. Both NAT were simulated: that

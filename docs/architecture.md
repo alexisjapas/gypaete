@@ -597,7 +597,10 @@ client.
   it, is dialed for once more. When the
   other computer refused, the client is told why in words, in the reply to
   its `Hello`: that it does not know this computer, that it forgot it, that
-  it does not answer. The address that worked is kept first in the list.
+  it does not answer. The address that worked is kept first in the list. Who
+  waits for a dial that fails is told the same, and does not dial again; and
+  the list is looked at once more after it, for a computer that was forgotten
+  meanwhile.
 - **From anywhere**
   ([ADR-0068](adr/0068-computers-reach-each-other-from-anywhere-through-relays-of-a-list.md),
   [ADR-0069](adr/0069-one-relay-at-a-time-and-what-a-refused-stranger-can-see.md)).
@@ -610,7 +613,9 @@ client.
   public ones. iroh has one of them at a time: the first that lets this
   computer in within 10 seconds. One that is lost for 3 seconds is left for
   the next; the connections through it are closed, because iroh would keep
-  them for 30 seconds and send any new one the same way. While another than
+  them for 30 seconds and send any new one the same way. One that hangs up
+  three times in a row, each less than 30 seconds after it let this computer
+  in, is left too, and not contacted until the first is tried again. While another than
   the first is used, or none, the first is tried again when an address of
   this computer appears, and after 1, 2, 4 minutes and so on, ten times: from
   an endpoint for that alone, so that the one that is used is not left for
@@ -618,18 +623,30 @@ client.
   The two computers of a connection each open a stream that goes one way,
   and write on it `{"relays": [...]}`: the relay they are at, then the
   others of their list; again when it changes; empty when they use none.
-  Pairing says the same. Each keeps what the other said in `computers.json`.
+  Pairing says the same. Each keeps what the other said in `computers.json`,
+  written every 10 seconds at most for each computer. A relay
+  the other named is dialed there only with TLS, and not when its address is
+  of this computer or of a private network, unless the list of the user has it;
+  a public name that leads to such an address is not noticed.
   A link that comes to a relay, or whose list changes, also dials the paired
   computers that are not connected, once, so that they know; a connection no
   client uses is closed after 10 seconds. A link of an earlier version
   ignores that stream, tells nothing, and is reached at its addresses only.
+  The names of relays are asked of the DNS of the system alone: iroh by itself
+  turns to public ones when that one fails. A connection for a pairing that
+  comes through a relay is refused, and leaves the pairing that waits as it is.
+  Keys that are not paired are heard ten times through a relay, then once a
+  minute; the others get no answer. A relay names the key of who comes before
+  the handshake, so this holds up no paired computer.
   The local network is announced no relay, and no address that is not one of
   the interfaces of this computer; nor does the line of a pairing hold any.
 - **The local network.** With `local_network` on, which is the default, the
   link listens there by mDNS under the service `gypaete`, and announces
   itself under its key while it accepts. It asks the network every 5
   seconds at least, not every 0.7 as swarm-discovery would. What it hears of
-  a paired computer is used when it dials and said in its status. While a
+  a paired computer is used when it dials and said in its status: its
+  addresses alone, for anybody there can announce anything under its key. iroh
+  itself is told nothing of what is heard. While a
   pairing waits, the announcement carries as user data
   `gypaete-pairing:<secret>:<host name>`, and the status lists as `pairable`
   the computers that are not paired and announce so, each with the line made
@@ -2217,7 +2234,7 @@ repository, and nothing under a `.git` is one.
   announces nothing, and still reaches the others. No key and no secret is
   written in a log; a test checks it. An unknown key is refused just after
   the handshake of QUIC, and iroh may have sent it addresses of this computer
-  by then: accepted for now
+  by then: whoever has the public key and insists sees them. Accepted for now
   ([ADR-0069](adr/0069-one-relay-at-a-time-and-what-a-refused-stranger-can-see.md)),
   and said in the guide. A relay sees the addresses and the public keys of
   the two computers, when they are connected and how much passes, and

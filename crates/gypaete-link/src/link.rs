@@ -17,7 +17,7 @@ use gypaete_proto::local::RuntimeDir;
 use iroh::address_lookup::AddrFilter;
 use iroh::endpoint::{
     AfterHandshakeOutcome, ConnectError, ConnectingError, Connection, ConnectionError,
-    EndpointHooks, Side, TransportErrorCode, VarInt, presets,
+    EndpointHooks, IncomingAddr, Side, TransportErrorCode, VarInt, presets,
 };
 use iroh::{Endpoint, EndpointAddr, PublicKey, RelayUrl, SecretKey, TransportAddr};
 use n0_future::StreamExt as _;
@@ -54,6 +54,22 @@ const CLOSING_WAIT: Duration = Duration::from_millis(100);
 /// How long a connection that was made to tell another computer where this
 /// one is stays, for a client to use it.
 const TELLING: Duration = Duration::from_secs(10);
+
+/// How long passes, at least, before what a computer says of where it is,
+/// or that it connected again, is written once more: it can say it as often
+/// as it likes, and each time the book is written and read again.
+const WRITTEN_APART: Duration = Duration::from_secs(10);
+
+/// How many tries of computers it does not know a link hears through a
+/// relay in a row, and how long until it hears one more. One that was
+/// forgotten is told so within the first ones. The others are left without
+/// an answer, before the handshake.
+const STRANGERS: u32 = 10;
+const ONE_MORE_STRANGER: Duration = Duration::from_secs(60);
+
+/// How long passes, at least, between two lines of the log that say that
+/// computers were refused for the same reason.
+const REFUSALS_APART: Duration = Duration::from_secs(60);
 
 /// How many addresses are kept of each computer, the last that worked first.
 const KEPT_ADDRESSES: usize = 4;
@@ -124,6 +140,82 @@ struct Dialed {
     connection: Connection,
     /// A client used it: it is kept until it is lost.
     used: bool,
+}
+
+/// The last word of a computer on where it is, until it is written down, and
+/// when the next one may be.
+type Said = (Instant, Option<Vec<RelayUrl>>);
+
+/// What came of dialing a computer, for all those who reach it.
+#[derive(Default)]
+struct Slot {
+    dialed: Option<Dialed>,
+    /// When it was last dialed in vain, and why. Whoever waited meanwhile
+    /// is told the same, and does not dial it once more.
+    failed: Option<(Instant, String)>,
+}
+
+/// How many tries of strangers are left, which come back with time.
+struct Strangers {
+    left: u32,
+    since: Instant,
+}
+
+impl Strangers {
+    fn new() -> Self {
+        Self {
+            left: STRANGERS,
+            since: Instant::now(),
+        }
+    }
+
+    /// Whether one more is heard.
+    fn one_more(&mut self) -> bool {
+        while self.left < STRANGERS && self.since.elapsed() >= ONE_MORE_STRANGER {
+            self.left += 1;
+            self.since += ONE_MORE_STRANGER;
+        }
+        if self.left == STRANGERS {
+            self.since = Instant::now();
+        }
+        let is_heard = self.left > 0;
+        self.left = self.left.saturating_sub(1);
+        is_heard
+    }
+}
+
+/// Says in the log that computers were refused, without a line for each: a
+/// stranger can come back as often as it likes.
+#[derive(Debug, Default)]
+struct Refusals(Mutex<HashMap<&'static str, (Instant, u32)>>);
+
+impl Refusals {
+    fn say(&self, what: &'static str) {
+        if let Some(line) = self.line(what) {
+            log::info!("{line}");
+        }
+    }
+
+    /// What is to be written, if anything is now.
+    fn line(&self, what: &'static str) -> Option<String> {
+        let now = Instant::now();
+        let mut said = lock(&self.0);
+        match said.get_mut(what) {
+            Some((last, more)) if last.elapsed() < REFUSALS_APART => {
+                *more += 1;
+                None
+            }
+            before => {
+                let more = before.map_or(0, |(_, more)| *more);
+                said.insert(what, (now, 0));
+                Some(if more == 0 {
+                    what.to_owned()
+                } else {
+                    format!("{what}; and {more} times more since it was last said")
+                })
+            }
+        }
+    }
 }
 
 /// What the endpoint is bound as.
@@ -229,8 +321,11 @@ pub(crate) struct Link {
     pub(crate) port_asked: Notify,
     /// The connection to each computer that was dialed, shared by the
     /// clients of this computer that reach it.
-    outgoing: Mutex<HashMap<PublicKey, Arc<tokio::sync::Mutex<Option<Dialed>>>>>,
+    outgoing: Mutex<HashMap<PublicKey, Arc<tokio::sync::Mutex<Slot>>>>,
     connections: Mutex<Vec<Tracked>>,
+    /// What each computer said of where it is.
+    said: Mutex<HashMap<PublicKey, Said>>,
+    strangers: Mutex<Strangers>,
     /// What each computer that refused this one said, until it lets it in
     /// again: a computer that forgot this one may no longer accept anyone,
     /// and then only this tells why it does not answer.
@@ -289,6 +384,8 @@ impl Link {
             port_asked: Notify::new(),
             outgoing: Mutex::new(HashMap::new()),
             connections: Mutex::new(Vec::new()),
+            said: Mutex::new(HashMap::new()),
+            strangers: Mutex::new(Strangers::new()),
             refusals: Mutex::new(HashMap::new()),
             nearby: Mutex::new(HashMap::new()),
             pairable: Mutex::new(HashMap::new()),
@@ -630,7 +727,7 @@ impl Link {
     async fn let_go_of_connections(&self) {
         for slot in lock(&self.outgoing).values() {
             if let Ok(mut held) = slot.try_lock() {
-                *held = None;
+                held.dialed = None;
             }
         }
         let mut changed = self.changed.subscribe();
@@ -671,9 +768,11 @@ impl Link {
         let mut builder = Endpoint::builder(presets::Minimal)
             .secret_key(self.secret.clone())
             .clear_ip_transports()
+            .dns_resolver(relay::names())
             .hooks(Gate {
                 book: self.book.subscribe(),
                 pairing: self.pairing_open.subscribe(),
+                refusals: Refusals::default(),
             });
         if bound.relays {
             builder = builder
@@ -757,6 +856,18 @@ impl Link {
 
     async fn accept(self: Arc<Self>, endpoint: Endpoint) {
         while let Some(incoming) = endpoint.accept().await {
+            // Through a relay, which says who comes before anything else.
+            let relayed = match incoming.remote_addr() {
+                IncomingAddr::Relay { endpoint_id, .. } => Some(endpoint_id),
+                _ => None,
+            };
+            if let Some(key) = relayed
+                && self.book.borrow().computer(&key).is_none()
+                && !lock(&self.strangers).one_more()
+            {
+                incoming.ignore();
+                continue;
+            }
             let link = Arc::clone(&self);
             tokio::spawn(async move {
                 let connection = match incoming.await {
@@ -768,6 +879,12 @@ impl Link {
                 };
                 match connection.alpn() {
                     LINK_ALPN => link.serve(connection).await,
+                    // Two computers are paired in front of both, on one
+                    // network: whoever comes from elsewhere could only end
+                    // a pairing that waits.
+                    PAIR_ALPN if relayed.is_some() => {
+                        connection.close(code(close::NOT_PAIRING), b"not through a relay");
+                    }
                     PAIR_ALPN => crate::pairing::asked(link, connection).await,
                     _ => connection.close(code(close::NOT_PAIRED), b"unknown protocol"),
                 }
@@ -792,6 +909,8 @@ impl Link {
         }
         log::info!("{} connected", computer.name);
         self.track(&key, Way::In, &connection);
+        // It may have been forgotten meanwhile.
+        self.hang_up_on_strangers();
         loop {
             let (send, recv) = match connection.accept_bi().await {
                 Ok(streams) => streams,
@@ -836,7 +955,16 @@ impl Link {
             .flatten();
         tokio::spawn(async move {
             let files = link.files.clone();
+            // One that connects again and again is written down once.
+            let is_known = link.book.borrow().computer(&key).is_some_and(|computer| {
+                let since = now().saturating_sub(computer.connected);
+                u128::from(since) < WRITTEN_APART.as_millis()
+                    && worked.is_none_or(|worked| computer.addresses.first() == Some(&worked))
+            });
             let _ = tokio::task::spawn_blocking(move || {
+                if is_known {
+                    return Ok(());
+                }
                 files.change(|book| {
                     if let Some(computer) = book.computers.iter_mut().find(|c| c.key == key) {
                         computer.connected = now();
@@ -878,7 +1006,7 @@ impl Link {
     ///
     /// Each end tells it on a stream of its own that goes one way. A link of
     /// an earlier version opens none, and never looks at this one.
-    async fn tell_and_hear(&self, key: &PublicKey, connection: &Connection) {
+    async fn tell_and_hear(self: &Arc<Self>, key: &PublicKey, connection: &Connection) {
         let tell = async {
             let mut whereabouts = self.whereabouts.subscribe();
             let mut told = None;
@@ -903,7 +1031,7 @@ impl Link {
                 let mut said = BufReader::new(stream);
                 while let Ok(Some(line)) = lines::read(&mut said).await {
                     if line.get("relays").is_some() {
-                        self.is_found_at(key, relays_said(&line)).await;
+                        self.hears(key, relays_said(&line));
                     }
                 }
             }
@@ -920,6 +1048,36 @@ impl Link {
             }
         };
         let _: (Option<()>, Option<()>, ()) = tokio::join!(tell, hear, follow);
+    }
+
+    /// Takes in where another computer says it can be found: written at once,
+    /// or once enough time passed since the last time, the last word alone.
+    fn hears(self: &Arc<Self>, key: &PublicKey, relays: Vec<RelayUrl>) {
+        let mut whereabouts = lock(&self.said);
+        let is_known = self
+            .book
+            .borrow()
+            .computer(key)
+            .is_none_or(|computer| computer.relays == relays);
+        let now = Instant::now();
+        let next = match whereabouts.get_mut(key) {
+            Some((_, Some(waiting))) => {
+                *waiting = relays;
+                return;
+            }
+            _ if is_known => return,
+            Some((next, _)) => (*next).max(now),
+            None => now,
+        };
+        whereabouts.insert(*key, (next + WRITTEN_APART, Some(relays)));
+        let (link, key) = (Arc::clone(self), *key);
+        tokio::spawn(async move {
+            tokio::time::sleep_until(next).await;
+            let last = lock(&link.said).get_mut(&key).and_then(|(_, it)| it.take());
+            if let Some(relays) = last {
+                link.is_found_at(&key, relays).await;
+            }
+        });
     }
 
     /// Writes down where another computer says it can be found.
@@ -970,7 +1128,15 @@ impl Link {
     /// soon as they are connected. The clients of both hear of it, and those
     /// that had lost the other computer can take the connection; without
     /// any, it ends.
+    ///
+    /// Nothing is done when somebody dials it already, or has just: the
+    /// connection that comes of it tells as much.
     async fn tell(self: Arc<Self>, key: PublicKey) {
+        let slot = Arc::clone(lock(&self.outgoing).entry(key).or_default());
+        if slot.try_lock().is_err() {
+            return;
+        }
+        drop(slot);
         let Ok(reached) = self.connection_to(&key, false).await else {
             return;
         };
@@ -980,10 +1146,11 @@ impl Link {
         let mut held = slot.lock().await;
         let id = reached.connection.stable_id();
         if held
+            .dialed
             .as_ref()
             .is_some_and(|it| !it.used && it.connection.stable_id() == id)
         {
-            *held = None;
+            held.dialed = None;
             reached.connection.close(code(close::TOLD), b"told");
         }
     }
@@ -1145,8 +1312,15 @@ impl Link {
         for_client: bool,
     ) -> Result<Reached, String> {
         let slot = Arc::clone(lock(&self.outgoing).entry(*key).or_default());
+        let asked = Instant::now();
         let mut held = slot.lock().await;
+        if let Some((failed, why)) = &held.failed
+            && *failed > asked
+        {
+            return Err(why.clone());
+        }
         if let Some(dialed) = held
+            .dialed
             .as_mut()
             .filter(|it| it.connection.close_reason().is_none())
         {
@@ -1156,25 +1330,15 @@ impl Link {
                 kept: true,
             });
         }
+        if let Some(why) = self.is_barred(key) {
+            return Err(why);
+        }
         let computer = self
             .book
             .borrow()
             .computer(key)
             .cloned()
-            .ok_or_else(|| "this computer was forgotten".to_owned())?;
-        if computer.disconnected {
-            return Err(format!(
-                "{} is disconnected here: connect it again on the page of the computers, or with \
-                 `gypaete computer connect {}`",
-                computer.name, computer.name
-            ));
-        }
-        if self.book.borrow().offline {
-            return Err(
-                "this computer is offline: it reaches the others once it is open or closed again"
-                    .to_owned(),
-            );
-        }
+            .ok_or_else(|| FORGOTTEN.to_owned())?;
         let mut endpoint = self.endpoint().await?;
         let mut dialed = self.dial(&endpoint, &computer).await;
         // Bound again meanwhile, as when the user has just said that it is
@@ -1185,25 +1349,36 @@ impl Link {
         }
         let connection = match dialed {
             Ok(connection) => connection,
-            Err(Some(error)) => {
-                log::info!("cannot reach {}: {error}", computer.name);
-                return Err(format!("{} cannot be reached: {error}", computer.name));
-            }
-            Err(None) => {
-                if let Some(refused) = lock(&self.refusals).get(key) {
-                    return Err(format!("{refused}, and it does not answer since"));
-                }
-                return Err(format!(
-                    "{} does not answer: it may be off, on another network, or not accepting \
-                     connections",
-                    computer.name
-                ));
+            Err(error) => {
+                let why = match error {
+                    Some(error) => {
+                        log::info!("cannot reach {}: {error}", computer.name);
+                        format!("{} cannot be reached: {error}", computer.name)
+                    }
+                    None => match lock(&self.refusals).get(key) {
+                        Some(refused) => format!("{refused}, and it does not answer since"),
+                        None => format!(
+                            "{} does not answer: it may be off, on another network, or not \
+                             accepting connections",
+                            computer.name
+                        ),
+                    },
+                };
+                held.failed = Some((Instant::now(), why.clone()));
+                return Err(why);
             }
         };
+        self.track(key, Way::Out, &connection);
+        // The user may have forgotten or disconnected it while it was
+        // dialed. Looked at once it is among the connections, so that it is
+        // hung up on here or when the book changes.
+        self.hang_up_on_strangers();
+        if let Some(why) = self.is_barred(key) {
+            return Err(why);
+        }
         log::info!("connected to {}", computer.name);
         lock(&self.refusals).remove(key);
-        self.track(key, Way::Out, &connection);
-        *held = Some(Dialed {
+        held.dialed = Some(Dialed {
             connection: connection.clone(),
             used: for_client,
         });
@@ -1213,25 +1388,88 @@ impl Link {
         })
     }
 
-    /// Dials a computer: where it was, and where it is heard on the local
-    /// network; then, when both use relays, at the one where it was last;
-    /// then at all those of its list, for it may have gone to another one
-    /// without this computer being told. The error is `None` when nothing
+    /// Why this computer does not reach the one of `key`, when the user
+    /// wants it so.
+    fn is_barred(&self, key: &PublicKey) -> Option<String> {
+        let book = self.book.borrow();
+        let Some(computer) = book.computer(key) else {
+            return Some(FORGOTTEN.to_owned());
+        };
+        if computer.disconnected {
+            return Some(format!(
+                "{} is disconnected here: connect it again on the page of the computers, or with \
+                 `gypaete computer connect {}`",
+                computer.name, computer.name
+            ));
+        }
+        book.offline.then(|| {
+            "this computer is offline: it reaches the others once it is open or closed again"
+                .to_owned()
+        })
+    }
+
+    /// Dials a computer, and again when it is heard at another address of
+    /// the local network meanwhile. The error is `None` when nothing
     /// answered.
     async fn dial(
         &self,
         endpoint: &Endpoint,
         computer: &Computer,
     ) -> Result<Connection, Option<String>> {
-        let direct: Vec<TransportAddr> = computer
-            .addresses
-            .iter()
-            .chain(lock(&self.nearby).get(&computer.key).into_iter().flatten())
-            .copied()
-            .map(TransportAddr::Ip)
-            .collect();
+        let until = Instant::now() + DIAL_PATIENCE;
+        let mut changed = self.changed.subscribe();
+        loop {
+            let heard = lock(&self.nearby).get(&computer.key).cloned();
+            let mut direct = computer.addresses.clone();
+            for address in heard.into_iter().flatten() {
+                if !direct.contains(&address) {
+                    direct.push(address);
+                }
+            }
+            let elsewhere = changed.wait_for(|_| {
+                lock(&self.nearby)
+                    .get(&computer.key)
+                    .is_some_and(|heard| heard.iter().any(|address| !direct.contains(address)))
+            });
+            let is_listening = lock(&self.listening).is_some();
+            let dialed = async {
+                let dialed = self.dial_at(endpoint, computer, &direct).await;
+                // Nobody knows where it is: it may be heard in a moment.
+                if direct.is_empty() && is_listening && dialed.is_err() {
+                    tokio::time::sleep_until(until).await;
+                }
+                dialed
+            };
+            tokio::select! {
+                dialed = dialed => return dialed,
+                heard = elsewhere, if Instant::now() < until => if heard.is_err() {
+                    return Err(None);
+                },
+            }
+        }
+    }
+
+    /// Dials a computer: where it was, and where it is heard on the local
+    /// network; then, when both use relays, at the one where it was last;
+    /// then at all those of its list, for it may have gone to another one
+    /// without this computer being told.
+    async fn dial_at(
+        &self,
+        endpoint: &Endpoint,
+        computer: &Computer,
+        direct: &[SocketAddr],
+    ) -> Result<Connection, Option<String>> {
+        let direct: Vec<TransportAddr> = direct.iter().copied().map(TransportAddr::Ip).collect();
         let uses_relays = matches!(&*self.endpoint.borrow(), Some((bound, _)) if bound.relays);
-        let relays: &[RelayUrl] = if uses_relays { &computer.relays } else { &[] };
+        let relays = if uses_relays {
+            let own = self.book.borrow().relays();
+            let told = computer.relays.iter();
+            told.filter(|url| relay::may_be_asked(url, &own))
+                .cloned()
+                .collect()
+        } else {
+            Vec::new()
+        };
         let mut tries = Vec::new();
         if !relays.is_empty() {
             if !direct.is_empty() {
@@ -1361,6 +1599,9 @@ impl Link {
     }
 }
 
+/// Why a computer that left the book is not reached.
+const FORGOTTEN: &str = "this computer was forgotten";
+
 /// Whether nobody answered but an endpoint that takes no connection any
 /// more.
 fn is_closing(error: &ConnectError) -> bool {
@@ -1470,6 +1711,7 @@ pub(crate) fn refused(name: &str, reason: &ConnectionError) -> String {
 struct Gate {
     book: watch::Receiver<Book>,
     pairing: watch::Receiver<bool>,
+    refusals: Refusals,
 }
 
 impl EndpointHooks for Gate {
@@ -1501,13 +1743,14 @@ impl EndpointHooks for Gate {
         } else {
             // Its key is not written: a log is no place for one.
             let (why, reason): (u32, &[u8]) = if disconnected {
-                log::info!("refused a computer that is disconnected");
+                self.refusals.say("refused a computer that is disconnected");
                 (close::DISCONNECTED, b"disconnected")
             } else if connection.alpn() == PAIR_ALPN {
-                log::info!("refused a computer that came to pair: this one is not pairing");
+                self.refusals
+                    .say("refused a computer that came to pair: this one is not pairing");
                 (close::NOT_PAIRING, b"not pairing")
             } else {
-                log::info!("refused a computer it does not know");
+                self.refusals.say("refused a computer it does not know");
                 (close::NOT_PAIRED, b"not paired")
             };
             AfterHandshakeOutcome::Reject {
@@ -1515,5 +1758,37 @@ impl EndpointHooks for Gate {
                 reason: reason.to_vec(),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn strangers_are_heard_a_few_times_then_seldom() {
+        let mut strangers = Strangers::new();
+        let mut heard = |tries: u32| (0..tries).filter(|_| strangers.one_more()).count();
+        assert_eq!(heard(1000), 10);
+        tokio::time::sleep(ONE_MORE_STRANGER).await;
+        assert_eq!(heard(1000), 1);
+        // No more than at first, however long it was quiet.
+        tokio::time::sleep(ONE_MORE_STRANGER * 1000).await;
+        assert_eq!(heard(1000), 10);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_log_says_seldom_that_strangers_are_refused() {
+        let refusals = Refusals::default();
+        let said = |times: u32| {
+            let lines = (0..times).filter_map(|_| refusals.line("refused"));
+            lines.collect::<Vec<_>>()
+        };
+        assert_eq!(said(1000), ["refused"]);
+        tokio::time::sleep(REFUSALS_APART).await;
+        assert_eq!(
+            said(1000),
+            ["refused; and 999 times more since it was last said"]
+        );
     }
 }

@@ -31,10 +31,13 @@ use crate::theme::{PAGE_TITLE_SIZE, TITLE_FONT, Words};
 /// with the command that types it in a terminal.
 const COMMAND: &str = "gypaete pair with ";
 
-/// What a relay learns (ADR 0068), said wherever the user chooses.
-const WHAT_A_RELAY_SEES: &str = "On different networks they meet at a relay, which sees their \
-                                 addresses, when they are connected and how much they exchange, \
-                                 never what.";
+/// What the user agrees to (ADR 0068), said wherever they choose; the
+/// commands of the link say the same.
+const WHAT_A_RELAY_IS: &str = "This computer then stays connected all the time, at home too, to a \
+                               relay: a computer on the Internet run by somebody else (number 0, \
+                               who make iroh, for the public ones). It sees the addresses of your \
+                               computers, when they are connected and how much they exchange, \
+                               never what.";
 
 /// A pairing asked for in this window, while it lasts, and what came of
 /// it until the user closes it.
@@ -857,7 +860,7 @@ impl Workspace {
                                         .min_w_0()
                                         .child(said("Reach each other from anywhere".to_owned()))
                                         .child(
-                                            small(WHAT_A_RELAY_SEES).text_color(colors.dim).ours(),
+                                            small(WHAT_A_RELAY_IS).text_color(colors.dim).ours(),
                                         ),
                                 ),
                         );
@@ -927,7 +930,7 @@ fn anywhere_in_words(link: &LinkStatus) -> String {
         (Anywhere::Said(true), None) if !link.computers.is_empty() => {
             "Directly when they can, else through a relay. This one is at none for now.".to_owned()
         }
-        _ => WHAT_A_RELAY_SEES.to_owned(),
+        _ => WHAT_A_RELAY_IS.to_owned(),
     }
 }
 

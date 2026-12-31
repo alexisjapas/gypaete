@@ -371,10 +371,13 @@ fn pair(words: &[&str]) -> Result<ExitCode, String> {
     }
 }
 
-/// What the relays learn, which is said wherever the user is asked.
-const WHAT_A_RELAY_SEES: &str = "On different networks they meet at a relay, which sees their \
-                                 addresses, when they are connected and how much they exchange, \
-                                 never what";
+/// What the user agrees to, said wherever they are asked; the page of the
+/// computers says the same.
+const WHAT_A_RELAY_IS: &str = "This computer then stays connected all the time, at home too, to a \
+                               relay: a computer on the Internet run by somebody else (number 0, \
+                               who make iroh, for the public ones). It sees the addresses of your \
+                               computers, when they are connected and how much they exchange, \
+                               never what";
 
 /// Asks once whether this computer reaches the others from anywhere, with
 /// yes chosen beforehand (ADR 0068). Somebody who is not in front of a
@@ -383,12 +386,16 @@ fn ask_anywhere() -> Result<(), String> {
     if files().read()?.anywhere.is_some() {
         return Ok(());
     }
+    if let Err(why) = knows_relays() {
+        println!("{why}");
+        return Ok(());
+    }
     if !io::stdin().is_terminal() {
         println!("{}", anywhere_in_words(None));
         return Ok(());
     }
     println!(
-        "\nReach each other from anywhere? {WHAT_A_RELAY_SEES}.\nType yes or no, then Enter; Enter alone is yes."
+        "\nReach each other from anywhere? {WHAT_A_RELAY_IS}.\nType yes or no, then Enter; Enter alone is yes."
     );
     print!("> ");
     let _ = io::stdout().flush();
@@ -421,7 +428,7 @@ fn anywhere_in_words(said: Option<bool>) -> String {
     match said {
         None => format!(
             "The computers reach each other on the same network only. From anywhere? \
-             `gypaete computer anywhere on`, or `off` not to be asked again. {WHAT_A_RELAY_SEES}."
+             `gypaete computer anywhere on`, or `off` not to be asked again. {WHAT_A_RELAY_IS}."
         ),
         Some(false) => "They reach each other on the same network only: `gypaete computer \
                         anywhere on` changes it."
@@ -430,7 +437,24 @@ fn anywhere_in_words(said: Option<bool>) -> String {
     }
 }
 
+/// Whether the link that runs, if one does, knows of relays. One of an
+/// earlier version writes the book without what it does not know: the answer
+/// of the user would be lost at the next connection.
+fn knows_relays() -> Result<(), String> {
+    match ask(json!({"ask": "status"}), false)? {
+        Some(status) if status.get("anywhere").is_none() => Err(
+            "The link that runs is of an earlier version, which reaches no computer from \
+             anywhere and would forget what you say of it. `gypaete daemon restart` replaces it, \
+             and the sessions keep running; then `gypaete computer anywhere on` or `off`. \
+             Nothing was changed."
+                .to_owned(),
+        ),
+        _ => Ok(()),
+    }
+}
+
 fn anywhere(on: bool) -> Result<ExitCode, String> {
+    knows_relays()?;
     let book = files().change(|book| {
         book.anywhere = Some(on);
         Ok(book.clone())
@@ -444,7 +468,7 @@ fn anywhere(on: bool) -> Result<ExitCode, String> {
     } else {
         println!(
             "This computer and the paired ones reach each other from anywhere, once it is said \
-             on each. {WHAT_A_RELAY_SEES}."
+             on each. {WHAT_A_RELAY_IS}."
         );
         if book.offline || !book.accepting {
             println!("Not while this computer lets nobody in: no relay is contacted then.");
@@ -474,6 +498,7 @@ fn relays() -> Result<ExitCode, String> {
 
 fn set_relays(list: &[&str]) -> Result<ExitCode, String> {
     let list = relay::list(list.iter().copied())?;
+    knows_relays()?;
     files().change(|book| {
         // The public ones are those of the version that runs, unless the
         // user has a list of their own.

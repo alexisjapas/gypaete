@@ -13,6 +13,7 @@ use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use iroh::dns::{DnsResolver, FallbackMode};
 use iroh::endpoint::{NetReportConfig, presets};
 use iroh::{
     Endpoint, EndpointAddr, RelayConfig, RelayMap, RelayMode, RelayUrl, SecretKey, Watcher as _,
@@ -36,6 +37,14 @@ const PATIENCE: Duration = Duration::from_secs(10);
 /// How long a relay that was lost is given to come back, as one that is
 /// restarted or a network that changes, before the next one is taken.
 const GRACE: Duration = Duration::from_secs(3);
+
+/// How long a relay keeps this computer connected, at least, when all is
+/// well. One that hangs up sooner did not work.
+const STEADY: Duration = Duration::from_secs(30);
+
+/// How many times in a row a relay hangs up sooner than that before it is
+/// left: one that lets in and cuts off at once would otherwise never be.
+const CUTS: u32 = 3;
 
 /// How many times the first relays of the list are tried again while
 /// another is used, or none, without any other reason: after one minute,
@@ -92,8 +101,13 @@ pub(crate) fn parse(text: &str) -> Result<RelayUrl, String> {
         "http" if is_here => {}
         _ => return Err(not("it has to start with https://")),
     }
+    // The longest name there is.
+    if host.len() > 253 {
+        return Err(not("its name is too long"));
+    }
     if !url.username().is_empty()
         || url.password().is_some()
+        || !matches!(url.path(), "" | "/")
         || url.query().is_some()
         || url.fragment().is_some()
     {
@@ -122,6 +136,57 @@ pub(crate) fn list<'a>(texts: impl IntoIterator<Item = &'a str>) -> Result<Vec<R
         return Err(format!("a list holds {MOST} relays at most"));
     }
     Ok(list)
+}
+
+/// Whether the relay `url`, which another computer says it is at, may be
+/// contacted: anywhere on the Internet, but on the network of this computer
+/// or on this computer itself only when the user has it in the list, `own`.
+/// Otherwise a paired computer would choose what this one asks there.
+///
+/// A name that only its DNS sends there is not seen here.
+pub(crate) fn may_be_asked(url: &RelayUrl, own: &[RelayUrl]) -> bool {
+    own.contains(url) || url.host_str().is_some_and(|host| !is_near(host))
+}
+
+/// Whether a host is of this computer or of the networks around it.
+fn is_near(host: &str) -> bool {
+    let host = host.trim_matches(['[', ']']).trim_end_matches('.');
+    match host.parse::<IpAddr>().map(|ip| ip.to_canonical()) {
+        Ok(IpAddr::V4(ip)) => {
+            let [first, second, ..] = ip.octets();
+            ip.is_loopback()
+                || ip.is_private()
+                || ip.is_link_local()
+                || ip.is_multicast()
+                || ip.is_broadcast()
+                || first == 0
+                // Between a provider and its clients, and in VPNs.
+                || (first == 100 && (64..128).contains(&second))
+        }
+        Ok(IpAddr::V6(ip)) => {
+            ip.is_loopback()
+                || ip.is_unspecified()
+                || ip.is_unique_local()
+                || ip.is_unicast_link_local()
+                || ip.is_multicast()
+        }
+        Err(_) => {
+            let last = host.rsplit('.').next().unwrap_or_default();
+            !host.contains('.')
+                || ["localhost", "local", "internal", "lan", "home"].contains(&last)
+                || host.ends_with(".home.arpa")
+        }
+    }
+}
+
+/// How the names of the relays are looked up: by the DNS of the system, as
+/// everything else of this computer. iroh would ask public ones when that one
+/// fails, and so tell them that Gypaete runs here.
+pub(crate) fn names() -> DnsResolver {
+    DnsResolver::builder()
+        .with_system_defaults()
+        .with_fallback_mode(FallbackMode::Never)
+        .build()
 }
 
 /// The name of a relay, for the user.
@@ -187,6 +252,9 @@ impl Keeper {
     async fn follow(&mut self, link: &Link) {
         // The one that was just lost, which is tried after the others.
         let mut lost: Option<RelayUrl> = None;
+        // Those that let this computer in and cut it off, again and again:
+        // left alone until the relays are tried again.
+        let mut cutting: Vec<RelayUrl> = Vec::new();
         'rounds: loop {
             let list = self.book.borrow_and_update().relays();
             let Some(first) = list.first().cloned() else {
@@ -199,7 +267,11 @@ impl Keeper {
                 .iter()
                 .filter(|url| Some(*url) != lost.as_ref())
                 .chain(lost.iter().filter(|lost| list.contains(lost)))
+                .filter(|url| !cutting.contains(url))
+                .cloned()
+                .collect::<Vec<_>>()
             {
+                let url = &url;
                 self.take(url).await;
                 let answers = tokio::select! {
                     answers = tokio::time::timeout(PATIENCE, connected(&self.endpoint, url, true)) => {
@@ -209,6 +281,7 @@ impl Keeper {
                     // again on this one.
                     () = self.network.changed() => {
                         lost = None;
+                        cutting.clear();
                         continue 'rounds;
                     }
                 };
@@ -220,24 +293,34 @@ impl Keeper {
             }
             lost = None;
             let Some(url) = found else {
-                // The first is left to iroh, which goes on trying it.
-                self.take(&first).await;
+                // The first is left to iroh, which goes on trying it, unless
+                // it only lets in to cut off.
+                let is_left = !cutting.contains(&first);
+                if is_left {
+                    self.take(&first).await;
+                } else {
+                    self.leave().await;
+                }
                 link.relay_is(None);
                 log::warn!("no relay of the list answers");
                 tokio::select! {
-                    is = connected(&self.endpoint, &first, true) => if !is { return },
+                    is = connected(&self.endpoint, &first, true), if is_left => {
+                        if !is { return }
+                        continue;
+                    }
                     () = other_list(&mut self.book, &list) => {}
                     () = self.again.next() => {}
                     () = self.network.changed() => self.again = Again::new(),
                 }
+                cutting.clear();
                 continue;
             };
             log::info!("reachable through the relay {}", name(&url));
             link.relay_is(Some(url.clone()));
             let is_first = url == first;
-            if is_first {
-                self.again = Again::new();
-            }
+            let (endpoint, at) = (self.endpoint.clone(), url.clone());
+            let gone = gone(&endpoint, &at, || link.relay_is(Some(at.clone())));
+            tokio::pin!(gone);
             loop {
                 let first_may_work = async {
                     if is_first {
@@ -249,15 +332,28 @@ impl Keeper {
                     }
                 };
                 tokio::select! {
-                    () = gone(&self.endpoint, &url, || link.relay_is(Some(url.clone()))) => {
-                        log::info!("the relay {} was lost", name(&url));
+                    how = &mut gone => {
+                        if how.cuts {
+                            log::warn!("the relay {} lets in and hangs up: it is left", name(&url));
+                            cutting.push(url.clone());
+                        } else {
+                            log::info!("the relay {} was lost", name(&url));
+                        }
+                        // One that worked is worth trying again soon.
+                        if is_first && how.worked {
+                            self.again = Again::new();
+                        }
                         link.lost_relay(&url);
                         lost = Some(url.clone());
                         break;
                     }
-                    () = other_list(&mut self.book, &list) => break,
+                    () = other_list(&mut self.book, &list) => {
+                        cutting.clear();
+                        break;
+                    }
                     () = first_may_work => {
                         if works(&first, link.secret.clone()).await {
+                            cutting.clear();
                             break;
                         }
                     }
@@ -275,6 +371,13 @@ impl Keeper {
         let config = Arc::new(config(url));
         self.endpoint.insert_relay(url.clone(), config).await;
         if let Some(before) = self.used.replace(url.clone()) {
+            self.endpoint.remove_relay(&before).await;
+        }
+    }
+
+    /// Takes from iroh the relay it has: it contacts none.
+    async fn leave(&mut self) {
+        if let Some(before) = self.used.take() {
             self.endpoint.remove_relay(&before).await;
         }
     }
@@ -306,30 +409,57 @@ async fn connected(endpoint: &Endpoint, url: &RelayUrl, wanted: bool) -> bool {
     }
 }
 
-/// Waits until the relay `url` is lost, and did not come back soon. When it
-/// did, as after a sleep or on another network, `back` is told.
-async fn gone(endpoint: &Endpoint, url: &RelayUrl, back: impl Fn()) {
-    while connected(endpoint, url, false).await
-        && tokio::time::timeout(GRACE, connected(endpoint, url, true)).await == Ok(true)
-    {
+/// How a relay was lost.
+struct Gone {
+    /// It hung up [`CUTS`] times in a row, soon after it let this computer
+    /// in.
+    cuts: bool,
+    /// It kept this computer connected for a while before.
+    worked: bool,
+}
+
+/// Waits until the relay `url`, which has just let this computer in, is
+/// lost, and did not come back soon, or cuts each time it does. When it came
+/// back for good, as after a sleep or on another network, `back` is told.
+async fn gone(endpoint: &Endpoint, url: &RelayUrl, back: impl Fn()) -> Gone {
+    let (mut cuts, mut worked) = (0, false);
+    loop {
+        let since = Instant::now();
+        let is_there = connected(endpoint, url, false).await;
+        if since.elapsed() >= STEADY {
+            (cuts, worked) = (0, true);
+        } else {
+            cuts += 1;
+        }
+        let cuts = cuts >= CUTS;
+        if cuts
+            || !is_there
+            || tokio::time::timeout(GRACE, connected(endpoint, url, true)).await != Ok(true)
+        {
+            return Gone { cuts, worked };
+        }
         back();
     }
 }
 
-/// Whether the relay `url` lets this computer in: asked from an endpoint
-/// for that alone, without leaving the relay that is used.
+/// Whether the relay `url` lets this computer in, and stays: asked from an
+/// endpoint for that alone, without leaving the relay that is used.
 async fn works(url: &RelayUrl, secret: SecretKey) -> bool {
     let bound = Endpoint::builder(presets::Minimal)
         .secret_key(secret)
         .clear_ip_transports()
         .relay_mode(RelayMode::Custom(RelayMap::from_iter([config(url)])))
         .net_report_config(reports())
+        .dns_resolver(names())
         .bind()
         .await;
     let Ok(endpoint) = bound else {
         return false;
     };
-    let works = tokio::time::timeout(PATIENCE, connected(&endpoint, url, true)).await == Ok(true);
+    let works = tokio::time::timeout(PATIENCE, connected(&endpoint, url, true)).await == Ok(true)
+        && tokio::time::timeout(GRACE, connected(&endpoint, url, false))
+            .await
+            .is_err();
     endpoint.close().await;
     works
 }
@@ -437,12 +567,56 @@ mod tests {
             "ftp://relay.example.org",
             "https://me:word@relay.example.org",
             "https://relay.example.org/?a=b",
+            "https://relay.example.org/a/path",
         ] {
             assert!(parse(not).is_err(), "{not}");
         }
         let url = parse("https://relay.example.org:8443").expect("a relay");
         assert_eq!(name(&url), "relay.example.org:8443");
         assert!(parse("http://127.0.0.1:3340").is_ok());
+    }
+
+    #[test]
+    fn another_computer_does_not_choose_a_relay_of_the_network_of_this_one() {
+        let ask = |text: &str| may_be_asked(&parse(text).expect(text), &[]);
+        for near in [
+            "http://127.0.0.1:3340",
+            "https://127.1",
+            "https://0x7f000001",
+            "https://localhost",
+            "https://printer",
+            "https://nas.local.",
+            "https://10.0.0.1",
+            "https://192.168.1.1:8443",
+            "https://169.254.169.254",
+            "https://100.64.0.1",
+            "https://0.0.0.0",
+            "https://[::1]",
+            "https://[fe80::1]",
+            "https://[fd00::1]",
+            "https://[::ffff:192.168.1.1]",
+        ] {
+            assert!(!ask(near), "{near}");
+            let own = parse(near).expect("a relay");
+            assert!(may_be_asked(&own, std::slice::from_ref(&own)), "{near}");
+        }
+        for far in ["https://relay.example.org", "https://192.0.2.1"] {
+            assert!(ask(far), "{far}");
+        }
+        assert!(public().iter().all(|url| may_be_asked(url, &[])));
+    }
+
+    #[test]
+    fn names_are_asked_of_the_dns_of_the_system_only() {
+        let asked = |names: DnsResolver| format!("{names:?}").to_lowercase();
+        let by_itself = asked(DnsResolver::builder().with_system_defaults().build());
+        let here = asked(names());
+        for public in ["1.1.1.1", "8.8.8.8"] {
+            assert!(by_itself.contains(public), "{by_itself}");
+            // Unless it is what this system uses.
+            let theirs = std::fs::read_to_string("/etc/resolv.conf").unwrap_or_default();
+            assert!(!here.contains(public) || theirs.contains(public), "{here}");
+        }
     }
 
     #[tokio::test(start_paused = true)]

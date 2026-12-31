@@ -746,6 +746,10 @@ When you pair them, Gypaete asks whether they reach each other from anywhere,
 with yes chosen beforehand; for computers paired before, the page "Computers"
 asks once. Say it on both. It is off until you do.
 
+With yes, this computer stays connected to a relay all the time, at home too,
+so that the others find it: a relay is a computer on the Internet run by
+somebody else, number 0, who make iroh, for the public ones.
+
 ```sh
 gypaete computer anywhere on|off
 gypaete computer relays                # the relays, in order, and the one used now
@@ -761,23 +765,37 @@ gypaete computer relays set https://relay.example.org public
   they exchange. Never what: it is encrypted from one computer to the other.
 - The relays are the public ones of the company that makes iroh, the European
   one first; you need no account. The first of the list that answers is used,
-  the next when it fails, and the first again once it works: a connection
-  through a relay that fails is cut for a few seconds. A relay of your own can
-  be put in the list, on each computer; `public` stands for the public ones.
+  the next when it fails, and the first again once it works. A connection
+  through a relay that fails is cut for a few seconds, and for up to half a
+  minute when the two computers were at different relays. A relay of your own
+  can be put in the list, on each computer; `public` stands for the public
+  ones.
+- **To use your own relay only**, put it alone in the list of every computer.
+  A computer waits at the relays of its own list, but goes to that of another
+  one to reach it: if the other still has the public ones, this one contacts
+  them too. It never goes to a relay without encryption, nor to one on its own
+  network that only another computer names.
 - With "No", or while this computer is closed or offline, it contacts no
   relay: closed and away from home, it reaches the others only on the network
   it shares with them.
-- **What a stranger can do:** nothing without being paired. But who has the
-  public key of your computer and knows its relay can sometimes learn its
-  addresses, those on your network included, before being refused. The
-  computers you paired have that key, the relay sees it, and it is announced
-  on the local network while your computer lets others in.
+- **What a stranger can do:** nothing without being paired. But somebody who
+  has the public key of your computer and insists sees its addresses, those on
+  your network included: each try is refused, and some show them first.
+  Gypaete hears ten tries through a relay, then one a minute, which only makes
+  it slower. The computers you paired have that key, and so do those you
+  forgot, the relay sees it, and it is announced on the local network while
+  your computer lets others in.
 - It costs some traffic also when nothing is done: some 75 to 110 MB a day,
   as measured with the European relay
   ([performance.md](performance.md#through-a-relay)). Think of it on a mobile
   connection.
 - Pairing itself needs both computers on the same network, or one that
-  reaches the other directly.
+  reaches the other directly: one that comes through a relay is refused.
+- After an update, the link that runs may still be the earlier one:
+  `gypaete computer anywhere on` says so and changes nothing until
+  `gypaete daemon restart`. If you go back to a Gypaete from before relays,
+  your answer and your list of relays are forgotten: no relay is contacted,
+  and it asks you again once you update.
 
 Once they are paired, the window of each shows the other too:
 
