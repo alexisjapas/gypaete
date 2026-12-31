@@ -154,6 +154,13 @@ impl Computer {
         self.told(programs, None, args, "")
     }
 
+    /// Whether `gypaete` of these programs has this command.
+    fn has(&self, programs: &Programs, command: &str) -> bool {
+        let help = self.run(programs, &["--help"]);
+        help.lines()
+            .any(|line| line.split_whitespace().take(2).any(|word| word == command))
+    }
+
     /// Runs `gypaete` of these programs as the agent of a session would,
     /// with `input` on its standard input.
     fn told(&self, programs: &Programs, session: Option<&str>, args: &[&str], input: &str) -> Said {
@@ -395,7 +402,21 @@ fn a_client_and_a_daemon_of_two_versions_work_together() {
         assert_eq!(computer.run(client, &new), "2\n");
         computer.expect(client, &["list"], &["1   running  one", "2   running"]);
         computer.expect(client, &["worktree", "list"], &["fix"]);
-        computer.expect(client, &["project", "tools"], &["fix", "first"]);
+        // What is new in the later one may be refused by the earlier one, in
+        // words that say why. What both have has to work.
+        let project = ["project", "tools"];
+        match (
+            computer.has(client, "project"),
+            computer.has(daemon, "project"),
+        ) {
+            (true, true) => computer.expect(client, &project, &["fix", "first"]),
+            (true, false) => {
+                let refused = computer.says(client, &project);
+                assert!(!refused.ok && refused.err.contains("older"), "{refused:?}");
+                println!("  {} does not know `gypaete project`", daemon.version);
+            }
+            (false, _) => {}
+        }
 
         // A terminal, both ways.
         let shown = computer.attach(client, "1");
