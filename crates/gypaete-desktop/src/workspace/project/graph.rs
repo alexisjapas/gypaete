@@ -10,14 +10,14 @@ use gpui::{
     AnyElement, Bounds, ClickEvent, Context, Div, ElementId, Hsla, PathBuilder, Pixels,
     SharedString, Stateful, canvas, div, point, prelude::*, px, relative,
 };
-use gypaete_client::{SessionInfo, Status};
+use gypaete_client::SessionInfo;
 use gypaete_topics::layout::{CARD, LANE_HEAD, Stroke};
 use gypaete_topics::roadmap::{Standing, State};
 
 use super::Told;
 use super::topics::{
-    Picture, board_columns, facts_in_words, folded_in_words, goal_of, head_in_words,
-    stage_in_words, state_in_words, summary_in_words, text_of,
+    Picture, agent_in_words, board_columns, facts_in_words, folded_in_words, goal_of,
+    head_in_words, stage_in_words, state_in_words, summary_in_words, text_of,
 };
 use crate::computers::computer_of;
 use crate::drawn::Named as _;
@@ -308,14 +308,13 @@ impl Workspace {
         });
         let left_out = (told.topics.left_out > 0).then(|| {
             let words = match told.topics.left_out {
-                1 => "One file of a topic cannot be read: \u{201c}gypaete topic check\u{201d} \
-                      says why"
-                    .to_owned(),
-                count => format!(
-                    "{count} files of topics cannot be read, or are too many: \u{201c}gypaete \
-                     topic check\u{201d} says why"
-                ),
+                1 => "One file of a topic is not shown".to_owned(),
+                count => format!("{count} files of topics are not shown"),
             };
+            let words = format!(
+                "{words}: there is too much of them, or \u{201c}gypaete topic check\u{201d} says \
+                 what is wrong"
+            );
             small(words).text_color(colors.dim)
         });
         div()
@@ -673,6 +672,7 @@ impl Workspace {
         let topics = &picture.roadmap.topics;
         let topic = &topics[at];
         let ink = tone(topic.state, false, false, &colors).ink;
+        let has_agent = self.agent_on_topic(project, told, &topic.name).is_some();
         let dim = |words: String| small(words).text_color(colors.dim);
         let titles = |of: &[usize]| -> String {
             let titles: Vec<&str> = of.iter().map(|at| topics[*at].title()).collect();
@@ -751,7 +751,7 @@ impl Workspace {
                                     .line_height(relative(1.2))
                                     .child(SharedString::from(topic.title().to_owned())),
                             )
-                            .child(div().text_color(ink).child(head_in_words(topic))),
+                            .child(div().text_color(ink).child(head_in_words(topic, has_agent))),
                     )
                     .children(self.topic_button(project, told, topic, look, cx)),
             )
@@ -876,15 +876,7 @@ impl Workspace {
         } else {
             colors.working
         };
-        let says = match self.doing(tab) {
-            Some(doing) if mark == Mark::Working => doing.to_owned(),
-            _ if mark == Mark::Waiting => match tab.status_detail.as_str() {
-                detail if tab.status == Status::Waiting && !detail.is_empty() => detail.to_owned(),
-                _ => "Waits for you".to_owned(),
-            },
-            _ if tab.status_detail.is_empty() => "At work".to_owned(),
-            _ => tab.status_detail.clone(),
-        };
+        let says = agent_in_words(mark, self.doing(tab)).to_owned();
         let since = i64::try_from(tab.status_unix_ms / 1000).unwrap_or(now);
         let name = name_of_line(&place, self.worktree(&place));
         let on = computer_of(&place.repository)

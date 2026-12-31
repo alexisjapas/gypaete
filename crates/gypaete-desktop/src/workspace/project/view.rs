@@ -7,6 +7,7 @@ use gpui::{
 };
 use gypaete_client::{Apart, BranchOverview, Overview, Question, SessionInfo, Status};
 
+use super::topics::agent_in_words;
 use super::{Part, SECTIONS, Section, Told, Trouble, part_at};
 use crate::computers::{bare, computer_of};
 use crate::drawn::Named as _;
@@ -610,10 +611,13 @@ impl Workspace {
     fn project_agent(&self, tab: &SessionInfo, look: Look, cx: &mut Context<Self>) -> AnyElement {
         let colors = look.colors;
         let id = tab.id.clone();
-        let mark = self.mark_of_line(MARK, Some(self.mark_of_tab(tab)), false, colors.dim, look);
-        let said = match self.doing(tab) {
-            Some(doing) => Some(Voices::ours(doing)),
-            None => status::badge(tab).map(|badge| badge.text),
+        let state = self.mark_of_tab(tab);
+        let mark = self.mark_of_line(MARK, Some(state), false, colors.dim, look);
+        let said = match state {
+            Mark::Waiting | Mark::Working => {
+                Some(Voices::ours(agent_in_words(state, self.doing(tab))))
+            }
+            _ => status::badge(tab).map(|badge| badge.text),
         };
         let edge = colors.agent(status::agent(tab)).map(|agent| {
             div()
