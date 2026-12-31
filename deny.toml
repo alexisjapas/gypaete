@@ -53,8 +53,8 @@ allow = ["Unlicense"]
 
 # A permissive licence for data, which asks only that it be given with what
 # is shared of the data. The crate is the list of the certificate
-# authorities of Mozilla, which iroh links for relays and the resolution of
-# names; the link uses neither (ADR 0050).
+# authorities of Mozilla, which iroh links for relays (ADR 0068) and the
+# resolution of names, which the link does not use (ADR 0050).
 [[licenses.exceptions]]
 crate = "webpki-roots" # through iroh, in gypaete-link alone
 allow = ["CDLA-Permissive-2.0"]

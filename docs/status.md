@@ -44,7 +44,8 @@ the [user guide](guide.md).
 | Two computers of one user: `gypaete-link`, pairing in a terminal by six digits shown on both, forgetting a computer, accepting turned off, and `gypaete --computer <name>` | 4 | Implemented without the window; tried in tests and by hand with two computers on one, on the loopback interface. Finding them by mDNS is not tried |
 | The other computer in the window: one connection to each, a repository of both shown once, its worktrees labelled with its name and grayed while it does not answer, the arrow beside the "+", what waits there in the panel, and whether this computer is open and to how many it is connected | 4 | Implemented, tried in tests only, with a second daemon and a stand-in for the link |
 | The page "Computers", opened by the indicator: this computer open, closed or offline, a computer disconnected and connected again, pairing in both directions with the computers of the local network that wait to be paired, forgetting a computer after a question, a link of another build said and restarted | 4 | Implemented; tried with two links on one computer, in a window test and by hand, not between two computers. What was not tried is said below |
-| The icon for the other computer, main branches that follow each other, relays, QR pairing, Android client | 4 | Planned |
+| Computers reached from other networks through the public relays or one of the user's own, off until the user says yes, and whether each is reached directly or through a relay (ADR-0068, ADR-0069) | 4 | Implemented; tried in tests with relays on one computer, and by hand through the public European relay between two simulated networks of one computer. Not between two real homes, on a mobile network or across a sleep |
+| The icon for the other computer, main branches that follow each other, QR pairing, Android client | 4 | Planned |
 | GitHub pull requests and CI status | 6 | Planned |
 | macOS, push notifications, Windows, structured (ACP) mode, minimal editor, plugins | 7 | Planned |
 
@@ -84,6 +85,21 @@ The X11 backend is compiled in but has not been tried.
   attaching to and typing in a session of the other, accepting turned off,
   and a computer forgotten while attached to one of its sessions. Whether
   mDNS alone finds the other was not looked at apart.
+- **The relays** are those of iroh run by the tests on 127.0.0.1, and two
+  "computers" that share no address, one with IPv4 only and one with IPv6
+  only: each reaches the other at its own relay; nothing is contacted before
+  the user said so, nor closed, nor offline, nor after a "no"; a relay that
+  stops is left for the next one, and taken again once it is back; a computer
+  that went to another relay is found by the list it told; a direct path is
+  taken when there is one, before a relay and after; a stranger who comes
+  through the relay is refused. By hand on 2026-12-31, with throwaway keys and
+  the public European relay, two links in network namespaces, each behind a
+  NAT of its own: paired on one network, one moved to the other, was reached
+  at once, and again 5 s after a cut of 40 s. Both NAT were simulated: that
+  two computers behind real ones come to a direct path was not seen. A relay
+  of the user's own with a certificate was not tried, only its place in the
+  list. A Gypaete without relays pairs and works with this one, in both
+  directions, on one network.
 - **The other computer in the window** was tried in a window test only: a
   second daemon in the test process, behind the socket the link gives each
   computer, and a stand-in for `link.sock` that says what a link says. Its

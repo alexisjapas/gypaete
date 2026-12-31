@@ -632,10 +632,48 @@ gypaete computer forget desktop        # refused at once, its connections closed
 
 A paired computer can do everything you can do here, its terminals included:
 pair only computers that are yours. A path given to another computer is the
-whole path there. Nothing goes through the Internet: the two computers must
-reach each other directly, on the same network, on UDP port 7393, which the
-firewall of each has to let through. On NixOS:
+whole path there. On the same network they reach each other directly, on UDP
+port 7393, which the firewall of each has to let through. On NixOS:
 `networking.firewall.allowedUDPPorts = [ 7393 ];`.
+
+### From anywhere
+
+When you pair them, Gypaete asks whether they reach each other from anywhere,
+with yes chosen beforehand; for computers paired before, the page "Computers"
+asks once. Say it on both. It is off until you do.
+
+```sh
+gypaete computer anywhere on|off
+gypaete computer relays                # the relays, in order, and the one used now
+gypaete computer relays set https://relay.example.org public
+```
+
+- They still go directly whenever they can. When they cannot, what they
+  exchange goes through a relay: a computer on the Internet that both can
+  reach. The page says for each "Connected directly" or "Connected through a
+  relay", and at which relay this computer is.
+- **What a relay sees:** the Internet addresses of your computers, their
+  public keys, when they are connected, with which other one, and how much
+  they exchange. Never what: it is encrypted from one computer to the other.
+- The relays are the public ones of the company that makes iroh, the European
+  one first; you need no account. The first of the list that answers is used,
+  the next when it fails, and the first again once it works: a connection
+  through a relay that fails is cut for a few seconds. A relay of your own can
+  be put in the list, on each computer; `public` stands for the public ones.
+- With "No", or while this computer is closed or offline, it contacts no
+  relay: closed and away from home, it reaches the others only on the network
+  it shares with them.
+- **What a stranger can do:** nothing without being paired. But who has the
+  public key of your computer and knows its relay can sometimes learn its
+  addresses, those on your network included, before being refused. The
+  computers you paired have that key, the relay sees it, and it is announced
+  on the local network while your computer lets others in.
+- It costs some traffic also when nothing is done: some 75 to 110 MB a day,
+  as measured with the European relay
+  ([performance.md](performance.md#through-a-relay)). Think of it on a mobile
+  connection.
+- Pairing itself needs both computers on the same network, or one that
+  reaches the other directly.
 
 Once they are paired, the window of each shows the other too:
 
@@ -656,7 +694,8 @@ Once they are paired, the window of each shows the other too:
   how many of those paired with it are connected now.
 - A click on that line opens the page "Computers". This computer is one of
   three there: *Open*, the paired computers come in and this one reaches
-  them; *Closed*, none comes in and this one still reaches them; *Offline*,
+  them; *Closed*, none comes in and this one still reaches them, without a
+  relay; *Offline*,
   no connection either way and nothing sent on the network, until you choose
   another, also when the computer starts again. Below are the computers
   paired with it. The menu of each has "Disconnect", which refuses it both
