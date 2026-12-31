@@ -143,3 +143,59 @@ fn an_agent_settles_a_line_with_the_request_the_user_read_and_changed() {
         tabs.any(|tab| tab.worktree == "review-rules" && tab.args.iter().any(|arg| arg == "--"))
     });
 }
+
+/// A program that stands for one of those a project can need.
+fn stand_in(harness: &Harness, name: &str, does: &str) {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let directory = harness.connector.runtime_dir.path().join("programs");
+    std::fs::create_dir_all(&directory).expect("a directory");
+    let program = directory.join(name);
+    std::fs::write(&program, format!("#!/bin/sh\n{does}\n")).expect("written");
+    let runs = std::fs::Permissions::from_mode(0o755);
+    std::fs::set_permissions(program, runs).expect("it can run");
+}
+
+#[test]
+#[ignore = "needs a graphics adapter and system fonts; run with `cargo test -- --ignored`"]
+fn gypaete_settles_a_line_by_itself_once_it_was_shown_what_it_does() {
+    let mut harness = Harness::start("printf one; cat");
+    harness.resize(1160., 1900.);
+    harness.wait_until("the first session", |snapshot| {
+        snapshot.row_text(0) == "one"
+    });
+    // Nothing of it leaves this test: the program stands for another.
+    stand_in(&harness, "gh", "exit 1");
+    let harbour = add_a_repository(&mut harness, "harbour");
+    git(&harbour, &["config", "user.name", "Test"]);
+    git(&harbour, &["config", "user.email", "test@example.invalid"]);
+    write(&harbour, FILES);
+    open_the_page(&mut harness, "harbour");
+    open_the_setup(&mut harness);
+
+    harness.click_on("setup:online");
+    assert!(super::project::is_drawn(&mut harness, "setup-direct"));
+    show(&mut harness, "setup-online", WIDE_AND_NARROW);
+    harness.resize(1160., 1900.);
+    harness.click_on("setup-settle");
+    harness.wait_for_window("what gh said is told", |window| {
+        matches!(window.setup_settled(), Some((said, false)) if said.contains("not logged in"))
+    });
+
+    harness.click_on("setup:shared-instructions");
+    show_whole(&mut harness, "setup-direct");
+    harness.click_on("setup-settle");
+    harness.wait_for_window("it is done in a worktree", |window| {
+        let mut listed = window.worktrees.iter();
+        matches!(window.setup_settled(), Some((_, true)))
+            && listed.any(|one| one.name == "same-instructions")
+    });
+    harness.wait_for_window("the line leads to it", |window| {
+        window.setup_under_way("shared-instructions") == "same-instructions"
+    });
+    show_whole(&mut harness, "setup-under-way");
+    harness.click_on("setup-worktree");
+    harness.wait_for_window("the worktree is shown", |window| {
+        window.shows_place(&Place::new("harbour", "same-instructions"))
+    });
+}

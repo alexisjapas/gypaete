@@ -237,7 +237,7 @@ impl Workspace {
 
     /// Whether what is shown is a place itself, and not the page of its
     /// project, nor that of all of them.
-    pub(super) fn shows_place(&self, place: &Place) -> bool {
+    pub(crate) fn shows_place(&self, place: &Place) -> bool {
         self.place == *place && !self.home_open() && self.project_open().is_none()
     }
 

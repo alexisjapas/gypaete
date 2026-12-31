@@ -5,7 +5,7 @@
 //!
 //! It is asked for when it is shown, and again when the page is.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use gpui::{
     AnyElement, ClickEvent, Context, Div, Entity, Focusable as _, FontWeight, SharedString,
@@ -23,7 +23,7 @@ use crate::status::Mark;
 use crate::text_box::{TextBox, TextBoxEvent};
 use crate::theme::Words as _;
 use crate::voices::Voices;
-use crate::workspace::look::{Look, button, small, small_said};
+use crate::workspace::look::{Look, SMALL_TEXT_SIZE, button, small, small_said};
 use crate::workspace::others::Listing;
 use crate::workspace::questions::box_inks;
 use crate::workspace::{Said, Workspace};
@@ -40,6 +40,11 @@ pub(super) struct Shown {
     request: Option<Request>,
     /// What the user made of the requests, by the key of their line.
     changed: HashMap<String, String>,
+    /// The lines Gypaete is settling, by their keys.
+    settling: HashSet<String>,
+    /// What came of it the last time, in a sentence, for a line; and
+    /// whether it was done.
+    settled: Option<(String, String, bool)>,
 }
 
 struct Request {
@@ -64,6 +69,28 @@ fn state_in_words(line: &SetupLine) -> &'static str {
         SetupState::NothingToDo => "Nothing to do",
         SetupState::NotAvailable => "Not in this build",
     }
+}
+
+/// What came of what was asked for a line, or where it is being settled.
+fn settled_in_words(line: &SetupLine, shown: &Shown, look: Look) -> Option<Div> {
+    let colors = look.colors;
+    if let Some((key, said, done)) = &shown.settled
+        && *key == line.key
+    {
+        let color = if *done { colors.done } else { colors.failed };
+        return Some(
+            div()
+                .text_color(color)
+                .child(SharedString::from(said.clone())),
+        );
+    }
+    (!line.under_way.is_empty()).then(|| {
+        let words = format!(
+            "There is a worktree for it, {}. This line changes once it is merged.",
+            line.under_way
+        );
+        div().child(SharedString::from(words))
+    })
 }
 
 fn mark_of(line: &SetupLine, look: Look) -> AnyElement {
@@ -278,6 +305,49 @@ impl Workspace {
         });
     }
 
+    /// Has the daemon do what a line says it can, as the user was just shown
+    /// it.
+    fn settle_setup(&mut self, key: &str, seen: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(project) = self.project_open().map(str::to_owned) else {
+            return;
+        };
+        if !self.answers(&project) {
+            self.reach_again(&project, window, cx);
+            return;
+        }
+        let Some(told) = self.projects.told.get_mut(&project) else {
+            return;
+        };
+        if !told.setup.settling.insert(key.to_owned()) {
+            return;
+        }
+        told.setup.settled = None;
+        told.remeasure(Section::Setup);
+        cx.notify();
+        let daemons = self.daemons();
+        let (asked, key, seen) = (project.clone(), key.to_owned(), seen.to_owned());
+        let settling = cx.background_spawn(async move {
+            let done = daemons.settle_setup(&asked, &key, &seen);
+            (key, done)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let (key, done) = settling.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if let Some(told) = this.projects.told.get_mut(&project) {
+                    told.setup.settling.remove(&key);
+                    told.setup.settled = Some(match done {
+                        Ok(done) => (key, done.said, true),
+                        Err(error) => (key, describe(&error), false),
+                    });
+                    told.remeasure(Section::Setup);
+                }
+                this.read_setup(project, window, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// Asks what to call the worktree of the agent that settles the line
     /// that is open: nothing starts until the user agrees.
     fn start_on_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -347,6 +417,19 @@ impl Workspace {
         let colors = look.colors;
         let shown = &told.setup;
         let quiet = |words: Voices| small_said(words).text_color(colors.dim);
+        // The one of another computer can be further, or behind.
+        let shown_as = self.others.shown_as(project);
+        let has_another = self.worktrees.iter().any(|known| {
+            known.repository != project && self.others.shown_as(&known.repository) == shown_as
+        });
+        let copy = match self.computer_label(project) {
+            Some(computer) => format!(" This is what the copy on {computer} says."),
+            None if has_another => {
+                " This is what the copy on this computer says; the project is on another one too."
+                    .to_owned()
+            }
+            None => String::new(),
+        };
         let trouble = match (&shown.trouble, &shown.setup) {
             (Some(Trouble::TooOld), _) => Some(quiet(Voices::theirs(
                 "Its daemon is older than this window, and does not tell what is set up. \
@@ -379,10 +462,10 @@ impl Workspace {
             .flex()
             .flex_col()
             .gap(px(20.))
-            .child(small(
+            .child(small(format!(
                 "What a project can have to be worked on with agents. None of it has to be there: \
-                 Gypaete works without.",
-            ))
+                 Gypaete works without.{copy}"
+            )))
             .children(trouble)
             .children(groups)
     }
@@ -498,16 +581,134 @@ impl Workspace {
                     .child(heading("What it takes"))
                     .child(SharedString::from(line.needs.clone()))
             }))
+            .children(self.setup_direct(line, look))
             .children(self.setup_agent(project, line, shown, look, cx))
+            .children(settled_in_words(line, shown, look))
             .child(
                 div()
                     .pt(px(4.))
                     .flex()
                     .flex_wrap()
+                    .items_center()
                     .gap(px(8.))
+                    .children(self.setup_worktree(project, line, look, cx))
+                    .children(self.setup_settle(line, shown, look, cx))
                     .children(self.setup_start(project, line, look, cx))
                     .child(skip),
             )
+    }
+
+    /// What Gypaete would do for a line: what it writes and runs, and what
+    /// leaves the computer.
+    fn setup_direct(&self, line: &SetupLine, look: Look) -> Option<Div> {
+        let colors = look.colors;
+        let direct = line.direct.as_ref().filter(|_| !line.skipped)?;
+        let font = self.prose_inks(look).code;
+        let code = |text: &str| {
+            div()
+                .px(px(10.))
+                .py(px(6.))
+                .rounded(px(5.))
+                .border_1()
+                .border_color(colors.line)
+                .bg(colors.background)
+                .font_family(font.clone())
+                .text_size(SMALL_TEXT_SIZE)
+                .child(SharedString::from(text.to_owned()))
+        };
+        let writes = direct.writes.iter().map(|write| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(SharedString::from(write.what.clone()))
+                .children((!write.text.is_empty()).then(|| code(&write.text)))
+        });
+        let runs = (!direct.runs.is_empty()).then(|| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child("This is run:")
+                .child(code(&direct.runs.join("\n")))
+        });
+        let leaves = (!direct.leaves.is_empty()).then(|| {
+            div()
+                .child(
+                    small("What leaves this computer")
+                        .ours()
+                        .text_color(colors.dim),
+                )
+                .child(SharedString::from(direct.leaves.clone()))
+        });
+        Some(
+            div()
+                .named(&self.drawn, || "setup-direct".to_owned())
+                .relative()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .child(small("Without an agent").ours().text_color(colors.dim))
+                        .child(SharedString::from(direct.what.clone())),
+                )
+                .children(writes)
+                .children(runs)
+                .children(leaves),
+        )
+    }
+
+    /// The button that has it done, or that it is being done.
+    fn setup_settle(
+        &self,
+        line: &SetupLine,
+        shown: &Shown,
+        look: Look,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let direct = line.direct.as_ref().filter(|_| !line.skipped)?;
+        if shown.settling.contains(&line.key) {
+            let words = small("Being done…").ours().text_color(look.colors.dim);
+            return Some(words.into_any_element());
+        }
+        // What is under way is not to be done a second time by mistake.
+        let main = line.under_way.is_empty();
+        let (key, seen) = (line.key.clone(), direct.seen.clone());
+        let words = if main {
+            direct.label.clone()
+        } else {
+            format!("{} again", direct.label)
+        };
+        let settle = button("setup-settle", words, main, look)
+            .named(&self.drawn, || "setup-settle".to_owned())
+            .relative()
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.settle_setup(&key, &seen, window, cx);
+            }));
+        Some(settle.into_any_element())
+    }
+
+    /// What leads to the worktree where a line is being settled.
+    fn setup_worktree(
+        &self,
+        project: &str,
+        line: &SetupLine,
+        look: Look,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        let place = Place::new(project, &line.under_way);
+        if line.under_way.is_empty() || self.worktree(&place).is_none() {
+            return None;
+        }
+        let words = format!("Go to {}", line.under_way);
+        let go = button("setup-worktree", words, true, look)
+            .named(&self.drawn, || "setup-worktree".to_owned())
+            .relative()
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.select_place(place.clone(), window, cx);
+            }));
+        Some(go)
     }
 
     /// What an agent would be asked to settle a line. Nothing for a line
@@ -569,7 +770,8 @@ impl Workspace {
     ) -> Option<impl IntoElement> {
         line.agent.as_ref().filter(|_| !line.skipped)?;
         self.agent_to_start(project)?;
-        let start = button("setup-start", "Start an agent", true, look)
+        let is_main = line.under_way.is_empty() && line.direct.is_none();
+        let start = button("setup-start", "Start an agent", is_main, look)
             .named(&self.drawn, || "setup-start".to_owned())
             .relative()
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
@@ -587,5 +789,25 @@ impl Workspace {
         lines
             .map(|line| (line.key.clone(), line.state, line.skipped))
             .collect()
+    }
+
+    /// What came of what was done last, and whether it was done.
+    #[cfg(test)]
+    pub(crate) fn setup_settled(&self) -> Option<(&str, bool)> {
+        let told = self.projects.told.get(self.project_open()?)?;
+        let (_, said, done) = told.setup.settled.as_ref()?;
+        Some((said, *done))
+    }
+
+    /// The worktree where a line is being settled.
+    #[cfg(test)]
+    pub(crate) fn setup_under_way(&self, key: &str) -> String {
+        let told = self
+            .project_open()
+            .and_then(|name| self.projects.told.get(name));
+        let setup = told.and_then(|told| told.setup.setup.as_ref());
+        let mut lines = setup.map_or(&[][..], |setup| &setup.lines).iter();
+        let line = lines.find(|line| line.key == key);
+        line.map_or_else(String::new, |line| line.under_way.clone())
     }
 }
